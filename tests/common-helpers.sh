@@ -717,6 +717,24 @@ out="$(ibs '5 5 0' 'tmux /tmp/s %3')"
 [ "$out" = draft ] && pass box-tmux-draft2 "two-line draft 123/456, cursor col 5 of the second row -> draft" || bad box-tmux-draft2 "got" "$out"
 out="$(ibs '2 3 0' 'tmux /tmp/s %3')"
 [ "$out" = draft ] && pass box-tmux-draft2-home "two box lines, cursor at the prompt -> still draft" || bad box-tmux-draft2-home "got" "$out"
+# Claude Code writes the session name into the top border: rules, a space, the
+# name, a space and one more rule (seen on agf as 106 ─ + " AGF-#184 ─").
+LABELED="${RULE}${RULE}${RULE}${RULE}${RULE} AGF-#184 ─"
+tfix "${HIST[@]}" "$LABELED" "❯$NB" "$RULE" '  ? for shortcuts'
+out="$(ibs '2 4 0' 'tmux /tmp/s %3')"
+[ "$out" = empty ] && pass box-tmux-labeled-top "session name inside the top border -> still a box, empty" || bad box-tmux-labeled-top "got" "$out"
+tfix "${HIST[@]}" "$LABELED" "❯${NB}hello" "$RULE" '  ? for shortcuts'
+out="$(ibs '7 4 0' 'tmux /tmp/s %3')"
+[ "$out" = draft ] && pass box-tmux-labeled-top-draft "session name inside the top border, text typed -> draft" || bad box-tmux-labeled-top-draft "got" "$out"
+tfix "${HIST[@]}" "──── not a border" "❯$NB" "$RULE" '  ? for shortcuts'
+out="$(ibs '2 4 0' 'tmux /tmp/s %3')"
+[ "$out" = unsure ] && pass box-tmux-short-label-top "4 ─ then text is not a top border -> unsure" || bad box-tmux-short-label-top "got" "$out"
+tfix "${HIST[@]}" "${RULE} AGF-#184" "❯$NB" "$RULE" '  ? for shortcuts'
+out="$(ibs '2 4 0' 'tmux /tmp/s %3')"
+[ "$out" = unsure ] && pass box-tmux-label-no-closing-rule "name without the closing ' ─' is not a top border -> unsure" || bad box-tmux-label-no-closing-rule "got" "$out"
+tfix "${HIST[@]}" "${RULE}text ─" "❯$NB" "$RULE" '  ? for shortcuts'
+out="$(ibs '2 4 0' 'tmux /tmp/s %3')"
+[ "$out" = unsure ] && pass box-tmux-glued-text-top "text glued to the rules (no space) is not a top border -> unsure" || bad box-tmux-glued-text-top "got" "$out"
 tfix "${HIST[@]}" "$RULE" "❯${NB}hello" '  ─' '' "$RULE" '  ? for shortcuts'
 out="$(ibs '2 4 0' 'tmux /tmp/s %3')"
 [ "$out" = draft ] && pass box-tmux-indented-rule "a draft line of ─ indented two spaces is not the bottom rule -> draft" || bad box-tmux-indented-rule "got" "$out"

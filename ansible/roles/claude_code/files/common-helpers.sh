@@ -676,19 +676,28 @@ __mux_backend() {
 # character such as 一/丁 has the same low byte as ─, so a short or
 # indented run of them is draft text, not a rule. Prints "<box lines>
 # <0-based line of the first one> <1 if text>", or nothing when there is
-# no such box. With a third argument `text`, prints the box's text instead
+# no such box. The line above the prompt may be a border with a name in it
+# (see istop). With a third argument `text`, prints the box's text instead
 # (prompt prefix and every space removed). Byte-based (LC_ALL=C).
 __mux_box_scan() {
   IC_P="$1" IC_R="$2" IC_M="${3:-}" LC_ALL=C awk '
     function isrule(s,    t, n) { t = s; sub(/ +$/, "", t); n = 0
       while (index(t, R) == 1) { t = substr(t, length(R) + 1); n++ }
       return t == "" && n >= 8 }
+    # The top border may carry the session name: >= 8 rules, a space, the
+    # name, and always a closing " " + one rule char. The bottom border never
+    # does, so it keeps using isrule.
+    function istop(s,    t, n) { if (isrule(s)) return 1
+      t = s; sub(/ +$/, "", t); n = 0
+      while (index(t, R) == 1) { t = substr(t, length(R) + 1); n++ }
+      return n >= 8 && substr(t, 1, 1) == " " && length(t) >= length(R) + 2 \
+        && substr(t, length(t) - length(R)) == " " R }
     BEGIN { P = ENVIRON["IC_P"]; R = ENVIRON["IC_R"] }
     { L[NR] = $0 }
     END {
       found = 0
       for (i = 1; i <= NR; i++) {
-        if (index(L[i], P) != 1 || i < 2 || !isrule(L[i - 1])) continue
+        if (index(L[i], P) != 1 || i < 2 || !istop(L[i - 1])) continue
         for (j = i + 1; j <= NR && !isrule(L[j]); j++) ;
         if (j > NR) continue
         text = substr(L[i], length(P) + 1)

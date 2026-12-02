@@ -45,6 +45,8 @@ claude_code_plugins:
   - codex@openai-codex
   - problem-router@timsu92
   - doc-formats@timsu92
+  - tools@timsu92
+  - anatomy@timsu92
 
 claude_code_dir: "{{ setup_user_home }}/.claude"
 claude_code_hook_dir: "{{ claude_code_dir }}/hooks"

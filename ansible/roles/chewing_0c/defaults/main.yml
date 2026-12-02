@@ -12,8 +12,8 @@ chewing_0c_in_supported_env: >-
 
 # The true installer/updater "0c-update"
 # Version, sha256sum, feed, and channel can be checked at https://s3.biggo.com/0c-releases/feeds/install.sh
-chewing_0c_version: 0.2.14
-chewing_0c_0c_update_sha256: 0d0f8609d508436c2228a964747e3e72bbcd9791c710f854934ca75ceaddf2d0
+chewing_0c_version: 0.2.16
+chewing_0c_0c_update_sha256: 2c152407a1fee97c7d7d97e4d3c56f2762777cce51c5d54df3541c215ad2d3f3
 chewing_0c_0c_update_url: https://s3.biggo.com/0c-releases/releases/{{ chewing_0c_version }}/bootstrap/linux-amd64/0c-update
 chewing_0c_feed: https://s3.biggo.com/0c-releases/feeds/public-beta.json
 chewing_0c_channel: public-beta

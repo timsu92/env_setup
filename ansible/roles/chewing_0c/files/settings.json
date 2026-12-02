@@ -25,6 +25,7 @@
   "shift_symbol_halfwidth": true,
   "all_symbols_halfwidth": true,
   "cjk_latin_space": true,
+  "cjk_digit_space": true,
   "zhuyin_error_hint": true,
   "personal_learning": true,
   "caps_lock_english": true,

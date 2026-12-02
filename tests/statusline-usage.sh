@@ -252,6 +252,14 @@ EOF2
   S_R5=$((E5+100)) S_R7=$((E7+100)) render $mode 41 51 running "$T/h-ok.json"
   hcheck "hint: neither matches, file untouched" "$([ "$(cat "$HF")" = "$b" ] && [ "$(stat -c %Y "$HF")" = "$(date -d 2020-01-01 +%s)" ] && echo 1)" "'$(cat "$HF")' $(stat -c %y "$HF")"
 
+  # The file's mtime is when the reading last changed (the helper compares it with
+  # cswap's last fetch), so a render that would write the same numbers leaves it alone.
+  mkdir -p "$HD"; printf '41 %s 51 %s\n' "$E5" "$E7" > "$HF"; touch -d '2020-01-01' "$HF"
+  render $mode 41 51 running "$T/h-ok.json"
+  hcheck "hint: same numbers again, file untouched (mtime = last change)" "$([ "$(cat "$HF")" = "41 $E5 51 $E7" ] && [ "$(stat -c %Y "$HF")" = "$(date -d 2020-01-01 +%s)" ] && echo 1)" "'$(cat "$HF")' $(stat -c %y "$HF")"
+  render $mode 42 51 running "$T/h-ok.json"
+  hcheck "hint: changed numbers rewrite the file with a fresh mtime" "$([ "$(cat "$HF")" = "42 $E5 51 $E7" ] && [ "$(stat -c %Y "$HF")" -gt "$(date -d 2020-01-01 +%s)" ] && echo 1)" "'$(cat "$HF")' $(stat -c %y "$HF")"
+
   # another session of the same account, older reading: same window keeps the higher pct
   mkdir -p "$HD"; printf '98 %s 99 %s\n' "$E5" "$E7" > "$HF"
   render $mode 96 50 running "$T/h-ok.json"

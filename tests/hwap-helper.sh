@@ -99,7 +99,20 @@ sethint $EA "98 $ES 0 $ES"
 hrun "alternate made unusable by its hint is not chosen" "$(hacct 2 true $EA 95 0),$(hacct 1 false $EB 0 0),$(hacct 3 false hwaptest-c@example.invalid 10 0)" 'switch 3'
 hrun "hint raises everyone: wait"        "$(hacct 2 true $EA 95 0),$(hacct 1 false $EB 0 0)" 'wait [0-9]+ [0-9]+'
 rm -f "$HD/usage-$EB-personal"
-for bad in "" "98 $ES 0" "abc $ES 0 $ES" "98" "98 $ES 0 $ES extra" "98 $ES 0 $ES
+# A hint only covers cswap's lag: one written before cswap's last fetch (here 30 s
+# ago) is older than what cswap knows, so it must not raise cswap's pct. A reset
+# coupon is the case that matters: usage drops to ~0 inside the same window (same
+# resetsAt), so the hint's reset still matches and its old 99 would win forever.
+sethint $EA "98 $ES 0 $ES"; touch -d '-5 minutes' "$HD/usage-$EA-personal"
+hrun "hint older than cswap's reading is ignored" "$ACT" 'ok'
+sethint $EA "98 $ES 0 $ES"; touch -d '-20 seconds' "$HD/usage-$EA-personal"
+hrun "hint newer than cswap's reading still applies" "$ACT" 'switch 1'
+sethint $EA "0 $ES 99 $ES"
+hrun "reset coupon control: fresh 7d hint 99 vs cswap 1 -> switch" "$(hacct 2 true $EA 5 1),$(hacct 1 false $EB 0 0)" 'switch 1'
+sethint $EA "0 $ES 99 $ES"; touch -d '-10 minutes' "$HD/usage-$EA-personal"
+hrun "reset coupon: stale 7d hint 99 vs cswap 1 -> ok" "$(hacct 2 true $EA 5 1),$(hacct 1 false $EB 0 0)" 'ok'
+hrun "reset coupon: stale hint, current mode shows cswap's 1" "$(hacct 2 true $EA 5 1),$(hacct 1 false $EB 0 0)" "usage $EA-personal 5(\.0)? [0-9]+ 1(\.0)? [0-9]+ .*" current
+for bad in """98 $ES 0" "abc $ES 0 $ES" "98" "98 $ES 0 $ES extra" "98 $ES 0 $ES
 98 $ES 0 $ES" "-98 $ES 0 $ES"; do
   sethint $EA "$bad"
   hrun "garbage hint '${bad//$'\n'/\\n}'" "$ACT" 'ok'

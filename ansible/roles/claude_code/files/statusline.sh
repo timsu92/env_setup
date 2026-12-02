@@ -449,6 +449,11 @@ __write_usage_hint() {
     if [ "$r7" = "$__stdin_r7" ] && awk -v a="$p7" -v b="$np" 'BEGIN{exit !(a+0 > b+0)}'; then np="$p7"; fi
     p7="$np"; r7="$__stdin_r7"
   fi
+  # Same numbers as the file holds: leave it alone. Its mtime is when the reading
+  # last changed, which the helper compares with cswap's last fetch. Rewriting the
+  # same frozen numbers on every render (Claude Code's stdin stays put while the
+  # gate holds the turn) would keep dating them as fresh.
+  [ "$cur" = "$p5 $r5 $p7 $r7" ] && return 0
   tmp="$(mktemp "$dir/.usage-tmp.XXXXXX" 2>/dev/null)" || return 0
   if printf '%s %s %s %s\n' "$p5" "$r5" "$p7" "$r7" > "$tmp" 2>/dev/null; then
     mv -f "$tmp" "$f" 2>/dev/null || rm -f "$tmp"

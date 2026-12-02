@@ -142,9 +142,16 @@ now="$(date +%s)"
 # Hint files: statusline.sh writes Claude Code's own numbers for the account in
 # use to <hint dir>/usage-<key> (see "usage" above for <key>) while a session is
 # mid-turn, as "<pct5> <resets5> <pct7> <resets7>". They are collected into
-# {"<key>": [pct5, resets5, pct7, resets7], ...}; a file that is missing,
+# {"<key>": [pct5, resets5, pct7, resets7, mtime], ...}; a file that is missing,
 # unreadable, vanishes meanwhile or isn't exactly that shape is skipped, which
-# means "no hint". HWAP_HINT_DIR is only a test seam.
+# means "no hint". The file's mtime goes along as a fifth number: statusline.sh
+# rewrites the file only when the numbers change, so it is when Claude Code's
+# reading last changed. A hint exists to cover cswap's lag, so it counts only
+# while that is not before cswap's last fetch (now - usageAgeSeconds, 1 s of
+# slack for the truncated mtime). Else cswap knows better: a reset coupon, say,
+# zeroes the usage inside the same window, so the reset still matches and the
+# old high pct, which never lowers, would keep the gate shut until the window
+# rolls over. HWAP_HINT_DIR is only a test seam.
 hint_dir="${HWAP_HINT_DIR:-/tmp/claude-$UID}"
 hints_json='{}'
 if [ -d "$hint_dir" ]; then
@@ -157,7 +164,9 @@ if [ -d "$hint_dir" ]; then
     hint_content="$(cat "$hint_file" 2>/dev/null)" || continue
     [[ "$hint_content" =~ ^(0|[1-9][0-9]*)(\.[0-9]+)?\ [0-9]{1,15}\ (0|[1-9][0-9]*)(\.[0-9]+)?\ [0-9]{1,15}$ ]] || continue
     read -r hint_p5 hint_r5 hint_p7 hint_r7 <<< "$hint_content"
-    hints_body="$hints_body$hint_sep\"$hint_key\":[$hint_p5,$((10#$hint_r5)),$hint_p7,$((10#$hint_r7))]"
+    hint_mtime="$(date -r "$hint_file" +%s 2>/dev/null)" || continue
+    [[ "$hint_mtime" =~ ^[0-9]{1,15}$ ]] || continue
+    hints_body="$hints_body$hint_sep\"$hint_key\":[$hint_p5,$((10#$hint_r5)),$hint_p7,$((10#$hint_r7)),$hint_mtime]"
     hint_sep=","
   done
   hints_json="{$hints_body}"
@@ -177,15 +186,17 @@ JQ_KEY_DEFS='
 JQ_PCT_DEFS="$JQ_KEY_DEFS"'
   def ts: sub("\\.[0-9]+"; "") | sub("\\+00:00$"; "Z") | fromdateiso8601;
   def rst($k): (.usage // {})[$k].resetsAt | if . == null then null else ts end;
-  # The cswap pct, raised to the hint file pct when the account is ok and the
-  # hint reset time is the same window (within the tolerance). Never lowers.
+  # The cswap pct, raised to the hint file pct when the account is ok, the hint
+  # reset time is the same window (within the tolerance) and the hint is not
+  # older than the cswap reading itself. Never lowers.
   def pct($k):
     ((.usage // {})[$k].pct // 0) as $c
     | if .usageStatus == "ok" and ($hints[key(.)] != null) then
         $hints[key(.)] as $h
         | (if $k == "fiveHour" then [$h[0], $h[1]] else [$h[2], $h[3]] end) as [$hp, $hr]
         | rst($k) as $cr
-        | if $hr != 0 and $cr != null and $cr != 0 and (($hr - $cr) | fabs) <= $tol then ([$c, $hp] | max) else $c end
+        | if $hr != 0 and $cr != null and $cr != 0 and (($hr - $cr) | fabs) <= $tol
+             and ($h[4] + 1 >= $now - (.usageAgeSeconds // 0)) then ([$c, $hp] | max) else $c end
       else $c end;
   # A window whose reset is already past reads 0, whatever the pct says.
   def fin($k): rst($k) as $r | (if $r != null and $r < $now then 0 else pct($k) end) as $p | "\($p) \($r // 0)";
@@ -225,8 +236,9 @@ def rst(a, k):
     r = win(a, k).get('resetsAt')
     return ts(r) if r else None
 
-# cswap's pct, raised to the hint file's pct when the account is ok and the
-# hint's reset time is the same window's (within the tolerance). Never lowers.
+# cswap's pct, raised to the hint file's pct when the account is ok, the hint's
+# reset time is the same window's (within the tolerance) and the hint is not
+# older than cswap's own reading. Never lowers.
 def pct(a, k):
     c = win(a, k).get('pct') or 0
     h = hints.get(key(a)) if a.get('usageStatus') == 'ok' else None
@@ -234,7 +246,7 @@ def pct(a, k):
         return c
     hp, hr = (h[0], h[1]) if k == 'fiveHour' else (h[2], h[3])
     cr = rst(a, k)
-    if hr != 0 and cr and abs(hr - cr) <= tol:
+    if hr != 0 and cr and abs(hr - cr) <= tol and h[4] + 1 >= now - (a.get('usageAgeSeconds') or 0):
         return max(c, hp)
     return c
 

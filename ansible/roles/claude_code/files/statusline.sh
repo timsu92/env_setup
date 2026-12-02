@@ -433,7 +433,19 @@ __write_usage_hint() {
   mkdir -p "$dir" 2>/dev/null || return 0
   cur="$(cat "$f" 2>/dev/null)"
   if [[ "$cur" =~ ^(0|[1-9][0-9]*)(\.[0-9]+)?\ [0-9]{1,15}\ (0|[1-9][0-9]*)(\.[0-9]+)?\ [0-9]{1,15}$ ]]; then
-    read -r p5 r5 p7 r7 <<< "$cur"
+    # A file older than cswap's last fetch (the helper ignores it) is superseded:
+    # what it holds must not be carried along below, or one window changing
+    # (5h rolling over, say) would re-date the other window's stale pct as fresh.
+    # A reset coupon zeroes usage inside the same window, so "usage only goes up"
+    # does not hold across it. The identical-content check further down still
+    # compares with the raw $cur, so frozen numbers never refresh the mtime.
+    local mt
+    mt="$(date -r "$f" +%s 2>/dev/null)"
+    if [[ "$mt" =~ ^[0-9]+$ ]] && [[ "${__u_age:-}" =~ ^[0-9]+$ ]] && [ $((mt + 1)) -lt $(( $(date +%s) - __u_age )) ]; then
+      :
+    else
+      read -r p5 r5 p7 r7 <<< "$cur"
+    fi
   fi
   # Usage only goes up inside one window, and other sessions of this account
   # (or one after Esc, whose stdin is frozen) write older readings: when the

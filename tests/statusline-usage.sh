@@ -260,6 +260,21 @@ EOF2
   render $mode 42 51 running "$T/h-ok.json"
   hcheck "hint: changed numbers rewrite the file with a fresh mtime" "$([ "$(cat "$HF")" = "42 $E5 51 $E7" ] && [ "$(stat -c %Y "$HF")" -gt "$(date -d 2020-01-01 +%s)" ] && echo 1)" "'$(cat "$HF")' $(stat -c %y "$HF")"
 
+  # A file older than cswap's last fetch (30 s ago) is superseded: its numbers must not
+  # be carried along by the keep-the-higher rule, or one window changing (here 5h
+  # rolls over) would re-date a stale 7d 99 as fresh, which is what a reset coupon hit.
+  mkdir -p "$HD"; printf '89 %s 99 %s\n' "$((E5-9000))" "$E7" > "$HF"; touch -d '-10 minutes' "$HF"
+  render $mode 8 2 running "$T/h-ok.json"
+  hcheck "hint: superseded file does not keep its higher 7d pct" "$([ "$(cat "$HF")" = "8 $E5 2 $E7" ] && echo 1)" "'$(cat "$HF")'"
+  hcheck "e2e: stale 7d 99 re-dated by a 5h rollover does not gate" "$([ "$(hhelper "$T/h-ok.json")" = ok ] && echo 1)" "$(hhelper "$T/h-ok.json")"
+  mkdir -p "$HD"; printf '89 %s 99 %s\n' "$((E5-9000))" "$E7" > "$HF"
+  render $mode 8 2 running "$T/h-ok.json"
+  hcheck "hint: file fresher than cswap still keeps its higher 7d pct" "$([ "$(cat "$HF")" = "8 $E5 99 $E7" ] && echo 1)" "'$(cat "$HF")'"
+  # only 5h matches and the file is superseded: the 7d pair it held is dropped, not kept
+  mkdir -p "$HD"; printf '9 5 99 %s\n' "$E7" > "$HF"; touch -d '-10 minutes' "$HF"
+  S_R7=$((E7+100)) render $mode 41 51 running "$T/h-ok.json"
+  hcheck "hint: superseded file, only 5h matches: held 7d pair dropped" "$([ "$(cat "$HF")" = "41 $E5 0 0" ] && echo 1)" "'$(cat "$HF")'"
+
   # another session of the same account, older reading: same window keeps the higher pct
   mkdir -p "$HD"; printf '98 %s 99 %s\n' "$E5" "$E7" > "$HF"
   render $mode 96 50 running "$T/h-ok.json"

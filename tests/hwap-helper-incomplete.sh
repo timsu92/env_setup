@@ -107,11 +107,13 @@ sethint "98 $E1H 0 0" "-1 hour"
 run "hint older than last good, last good 98% -> switch" "switch 2" "$(act "$(lg 98 "$R1H")" 60)$(alt)"
 
 # ---- nothing to go on ----
+# A cswap that manages accounts but has none active (a login it does not know)
+# answers unmanaged and never switch/wait; an empty account list stays ok.
 sethint none
 run "no hint and no last good -> ok" "ok" "$NOLG$(alt)"
 run "no hint, no last good, no spare -> ok" "ok" "$NOLG"
 SPARE="$(alt)"
-run "no active account at all -> ok" "ok" "${SPARE#,}"
+run "no active account, another account ok and usable -> unmanaged" "unmanaged" "${SPARE#,}"
 
 # ---- an ok active account is unchanged ----
 sethint none
@@ -159,6 +161,10 @@ runwait "active not ok, plan expired, last good exhausted with a known reset, no
 sethint none
 run "empty account list -> ok" "ok" ""
 SPARE="$(spare 2 98 null)"
-run "no active account, every managed account exhausted with null reset -> ok" "ok" "${SPARE#,}"
+run "no active account, every managed account exhausted with null reset -> unmanaged" "unmanaged" "${SPARE#,}"
+SPARE="$(spare 2 98 "$R1H")"
+run "no active account, every managed account exhausted with a known reset -> unmanaged, not wait" "unmanaged" "${SPARE#,}"
+SPARE="$(spare 2 98 "$R1H" 1)"
+run "no active account, only account has an expired plan -> unmanaged" "unmanaged" "${SPARE#,}"
 
 exit $fail

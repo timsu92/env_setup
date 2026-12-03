@@ -5,12 +5,19 @@
 #
 # Prints exactly one line:
 #   ok                          the active account is usable, or its usage can't be
-#                               judged: with no active account and nothing to wait
-#                               for among the managed accounts, or with one whose
-#                               usageStatus isn't ok and that has no usable hint and
-#                               no not yet reset last good window to go on (a hint
+#                               judged: cswap lists no account at all, or the active
+#                               one has a usageStatus that isn't ok and no usable hint
+#                               and no not yet reset last good window to go on (a hint
 #                               or window without a reset time doesn't count; see
 #                               below)
+#   unmanaged                   cswap lists accounts but none is active: the login
+#                               Claude Code is using isn't one cswap knows. Nothing
+#                               else is judged (no switch, since cswap couldn't switch
+#                               back, and no wait on the managed accounts' resets,
+#                               since they say nothing about this login). The gate
+#                               hook handles it by running `cswap add`, statusline.sh
+#                               shows a hint. An empty account list is ok instead:
+#                               cswap isn't in use, so nothing starts managing it
 #   switch <num>                the active account is exhausted, <num> is the usable
 #                               enabled account, its plan not expired, with the most
 #                               room left: the largest (100 - pct) x plan
@@ -705,7 +712,8 @@ if [ -z "$py" ]; then
     | ($accts | map(select(.active == true)) | .[0]) as $found
     | (if $found != null and $found.usageStatus != "ok" then ($found | rebuilt) else $found end) as $active
     | ($accts | map(select(eligible))) as $ok
-    | if $found != null and $active == null then "ok"
+    | if $found == null and ($accts | length) > 0 then "unmanaged"
+      elif $found != null and $active == null then "ok"
       elif $active != null and ($active | usable) then "ok"
       else
         ($ok | map(select(.active != true and usable))
@@ -737,7 +745,9 @@ active = rebuilt(found) if found is not None and found.get('usageStatus') != 'ok
 ok = [a for a in accts if eligible(a)]
 recheck = int(os.environ['HWAP_RECHECK'])
 
-if found is not None and active is None:
+if found is None and accts:
+    print('unmanaged', end='')
+elif found is not None and active is None:
     print('ok', end='')
 elif active is not None and usable(active):
     print('ok', end='')

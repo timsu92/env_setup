@@ -14,9 +14,12 @@ IDEAL_COMPACT_COMPACT_TTL_SEC=900
 IDEAL_COMPACT_STOPPED_TTL_SEC=900
 
 # ---- cswap add (the gate's handling of an unmanaged login, see __gate) ----
-# Tests may override both through the environment.
+# Tests may override all three through the environment.
 # Longest a `cswap add` may run (same as the limit on `cswap list`).
 CSWAP_ADD_TIMEOUT_SEC="${CSWAP_ADD_TIMEOUT_SEC:-30}"
+# How long after the TERM at the limit above a `cswap add` that ignores TERM
+# gets before it is killed (timeout -k), so the gate never waits on it forever.
+CSWAP_ADD_KILL_AFTER_SEC="${CSWAP_ADD_KILL_AFTER_SEC:-5}"
 # After a failed `cswap add`, the gate does not try again for this long.
 CSWAP_ADD_RETRY_SEC="${CSWAP_ADD_RETRY_SEC:-600}"
 
@@ -70,14 +73,18 @@ __clear_hold_until() {
   rm -f "${IC_TMP_BASE:-/tmp/claude-$(id -u)}/hwap-hold-until" 2>/dev/null
 }
 
+__cswap_add_failed_file() {
+  # Where the time of the last failed `cswap add` is recorded.
+  printf '%s/cswap-add-failed-at' "${IC_TMP_BASE:-/tmp/claude-$(id -u)}"
+}
+
 __cswap_add_failed() {
   # <message>: tells the user on stderr and records the time, so no gate
   # retries within CSWAP_ADD_RETRY_SEC.
-  local dir file tmp
+  local file tmp
   echo "high-watermark-auto-pause: $1" >&2
-  dir="${IC_TMP_BASE:-/tmp/claude-$(id -u)}"
-  file="$dir/cswap-add-failed-at"
-  mkdir -p "$dir" 2>/dev/null || return 0
+  file="$(__cswap_add_failed_file)"
+  mkdir -p "${file%/*}" 2>/dev/null || return 0
   tmp="$(mktemp "$file.XXXXXX" 2>/dev/null)" || return 0
   if date +%s > "$tmp" 2>/dev/null; then
     mv -f "$tmp" "$file" 2>/dev/null
@@ -93,8 +100,8 @@ __cswap_add() {
   # told and the time recorded, by __cswap_add_failed). Every gate runs on
   # every tool event, so a cswap add that hangs or keeps failing must not cost
   # each of them 30 seconds or a message: hence the record.
-  local file last now cswap rc=0 note=''
-  file="${IC_TMP_BASE:-/tmp/claude-$(id -u)}/cswap-add-failed-at"
+  local file last now cswap rc=0 note='' has_kill=0
+  file="$(__cswap_add_failed_file)"
   now=$(date +%s)
   if [ -r "$file" ]; then
     read -r last < "$file" 2>/dev/null
@@ -109,19 +116,29 @@ __cswap_add() {
   fi
   # Backgrounded and waited for, like every sleep here, so the caller's SIGTERM
   # trap fires at once; __SLEEP_PID is what that trap kills. timeout forwards
-  # the signal to cswap.
+  # the signal to cswap. -k makes timeout send KILL when cswap ignores that
+  # TERM, or timeout would wait on it forever; an old timeout without -k (some
+  # busybox) gets the plain form.
   if command -v timeout >/dev/null 2>&1; then
-    timeout "$CSWAP_ADD_TIMEOUT_SEC" "$cswap" add </dev/null >/dev/null 2>&1 & __SLEEP_PID=$!
+    if timeout -k 1 1 true >/dev/null 2>&1; then
+      has_kill=1
+      timeout -k "$CSWAP_ADD_KILL_AFTER_SEC" "$CSWAP_ADD_TIMEOUT_SEC" "$cswap" add </dev/null >/dev/null 2>&1 & __SLEEP_PID=$!
+    else
+      timeout "$CSWAP_ADD_TIMEOUT_SEC" "$cswap" add </dev/null >/dev/null 2>&1 & __SLEEP_PID=$!
+    fi
   else
     "$cswap" add </dev/null >/dev/null 2>&1 & __SLEEP_PID=$!
   fi
   wait "$__SLEEP_PID" || rc=$?
   if [ "$rc" -eq 0 ]; then
-    rm -f "${IC_TMP_BASE:-/tmp/claude-$(id -u)}/cswap-add-failed-at" 2>/dev/null
+    rm -f "$file" 2>/dev/null
     echo "high-watermark-auto-pause: the current login was not managed by cswap; ran cswap add to bring it under management" >&2
     return 0
   fi
-  [ "$rc" -eq 124 ] && note=" (timeout after ${CSWAP_ADD_TIMEOUT_SEC}s)"
+  # 124: timeout's own code after TERM; 137: GNU timeout -k after it had to KILL.
+  if [ "$rc" -eq 124 ] || { [ "$has_kill" -eq 1 ] && [ "$rc" -eq 137 ]; }; then
+    note=" (timeout after ${CSWAP_ADD_TIMEOUT_SEC}s)"
+  fi
   __cswap_add_failed "cswap add failed (rc=$rc)$note, so the current login is not managed by cswap: run cswap add yourself. Not retrying for ${CSWAP_ADD_RETRY_SEC}s"
   return 1
 }

@@ -2,12 +2,17 @@
 # Test double for cswap. Logs its argv to $FAKE_LOG, prints the file named by
 # $STUB_JSON for `list --json`, exits 1 when $STUB_FAIL is set, else exits 0.
 # `add` first sleeps $STUB_ADD_SLEEP seconds (default none), then exits with
-# $STUB_ADD_RC (default 0).
+# $STUB_ADD_RC (default 0). With $STUB_ADD_IGNORE_TERM set, that sleep ignores
+# SIGTERM (only KILL ends it early), so it always lasts the full time.
 [ -n "${FAKE_LOG:-}" ] && printf 'cswap %s\n' "$*" >> "$FAKE_LOG"
 [ -n "${STUB_FAIL:-}" ] && exit 1
 if [ "${1:-}" = list ] && [ "${2:-}" = --json ]; then cat "$STUB_JSON"; fi
 if [ "${1:-}" = add ]; then
-  if [ -n "${STUB_ADD_SLEEP:-}" ]; then
+  if [ -n "${STUB_ADD_SLEEP:-}" ] && [ -n "${STUB_ADD_IGNORE_TERM:-}" ]; then
+    trap '' TERM
+    end=$((SECONDS + STUB_ADD_SLEEP))
+    while [ "$SECONDS" -lt "$end" ]; do sleep 1; done
+  elif [ -n "${STUB_ADD_SLEEP:-}" ]; then
     sleep "$STUB_ADD_SLEEP" & trap 'kill $! 2>/dev/null; exit 143' TERM
     wait $!
   fi

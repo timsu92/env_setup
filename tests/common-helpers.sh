@@ -27,11 +27,11 @@ chmod +x "$T/hwap-helper.sh"
 export STUB_SEQ="$T/seq"
 
 seq_set() { printf '%s\n' "$@" > "$STUB_SEQ"; }
-# run_gate [abort_fn]: runs __gate in a fresh bash, prints "rc=<n> secs=<n>" and keeps stderr in $T/err
+# run_gate [abort_fn] [defer]: runs __gate in a fresh bash, prints "rc=<n> secs=<n>" and keeps stderr in $T/err
 run_gate() {
   local s e rc
   s=$(date +%s.%N)
-  bash -c '. "$1"; __HWAP_HELPER="$2"; __gate "${3:-}"; echo "rc=$?"' _ "$T/common-helpers.sh" "$T/hwap-helper.sh" "${1:-}" 2>"$T/err" >"$T/out"
+  bash -c '. "$1"; __HWAP_HELPER="$2"; __gate "${3:-}" "${4:-}"; echo "rc=$?"' _ "$T/common-helpers.sh" "$T/hwap-helper.sh" "${1:-}" "${2:-}" 2>"$T/err" >"$T/out"
   e=$(date +%s.%N)
   rc="$(grep -o 'rc=[0-9]*' "$T/out")"
   printf '%s secs=%s' "$rc" "$(awk -v a="$s" -v b="$e" 'BEGIN{printf "%.1f", b-a}')"
@@ -140,6 +140,15 @@ if [ "${r%% *}" = rc=0 ] && [ "$(grep -v '^cswap list' "$FAKE_LOG")" = $'cswap a
   pass gate-add-then-switch "unmanaged then switch 3 -> cswap add, then cswap switch 3 (normal rules once managed)"
 else bad gate-add-then-switch "order" "$r | $(cat "$FAKE_LOG")"; fi
 
+# the hwap hook's idle path runs the gate with defer: unmanaged, add, then a
+# switch is deferred (rc 5), not made
+add_reset
+seq_set unmanaged "switch 4"
+r="$(run_gate "" 1)"
+if [ "${r%% *}" = rc=5 ] && grep -q '^cswap add' "$FAKE_LOG" && ! grep -q '^cswap switch' "$FAKE_LOG"; then
+  pass gate-add-then-defer "unmanaged then switch 4 with defer -> cswap add, rc 5, no cswap switch"
+else bad gate-add-then-defer "rc/log" "$r | $(cat "$FAKE_LOG") | $(cat "$T/err")"; fi
+
 add_reset
 seq_set unmanaged
 r="$(STUB_ADD_RC=1 run_gate)"
@@ -181,6 +190,16 @@ r="$(CSWAP_ADD_TIMEOUT_SEC=1 STUB_ADD_SLEEP=5 run_gate)"
 if [ "${r%% *}" = rc=0 ] && secs_between "$r" 0.8 2.5 && grep -qi 'timeout' "$T/err" && [ -s "$FAILED_AT" ]; then
   pass gate-add-timeout "hung add + timeout 1 -> rc 0 after ~1 s, stderr says timeout, failure recorded ($r)"
 else bad gate-add-timeout "timing/stderr" "$r | $(cat "$T/err")"; fi
+
+# a cswap add that ignores TERM is KILLed CSWAP_ADD_KILL_AFTER_SEC after the
+# TERM. The fake lives 8 s on its own, so a gate without the kill-after takes
+# about 8 s and fails the bound (never hangs the suite).
+add_reset
+seq_set unmanaged
+r="$(CSWAP_ADD_TIMEOUT_SEC=1 CSWAP_ADD_KILL_AFTER_SEC=1 STUB_ADD_SLEEP=8 STUB_ADD_IGNORE_TERM=1 run_gate)"
+if [ "${r%% *}" = rc=0 ] && secs_between "$r" 1.5 4 && grep -qi 'timeout' "$T/err" && [ -s "$FAILED_AT" ]; then
+  pass gate-add-ignore-term "add ignoring TERM + timeout 1, kill-after 1 -> rc 0 after ~2 s, stderr says timeout, failure recorded ($r)"
+else bad gate-add-ignore-term "timing/stderr (a gate without kill-after takes ~8 s)" "$r | $(cat "$T/err")"; fi
 
 # no `timeout` command on PATH: add still runs (without a limit)
 NOTO="$T/notimeout"; mkdir -p "$NOTO"

@@ -152,3 +152,12 @@ Expected: 每個檔案都 `PASS`
 git add ansible/roles/claude_code/files/hwap-helper.sh ansible/roles/claude_code/files/common-helpers.sh tests/hwap-helper-incomplete.sh tests/common-helpers.sh
 git commit -m "feat(claude): 全部帳號用完又不知道何時 reset 時每 5 分鐘重問，不再放行 (#55)"
 ```
+
+## 執行紀錄
+
+由 `problem-router:closing-a-plan` 在 2026-12-03 回填，commit 範圍 `fc552b1..c529c5c`。下面幾處是計畫沒寫到或與上文不同的地方，以實作為準。
+
+- **`rst()` 也接受 epoch 數字** (`439929d`)：hint 的 reset 是 epoch，組出來的用量直接放 epoch，`rst()` 因此兩種格式都收。cswap 只給 ISO 字串，所以既有的輸入輸出不變
+- **方案過期的目前帳號用完時也回 `wait <now+300> 0`** (`1fc06ee`、`c529c5c`)：過期帳號不進等待池 (A1 的裁決)，所以它即使有已知的 reset，也走到「沒有已知 reset」那一支。它的 reset 不會讓它變得可用，所以每 5 分鐘重問而不是等它的 reset。檔頭已寫明，並有兩列測試
+- **非 ok 期間 hint 檔不會更新** (最終 review 的 Important)：statusline 只在 cswap 的讀數是 `usage` 時寫 hint，所以目前帳號變成非 ok 之後，hint 停在那一刻，這個來源幾乎帶不來比 last good 更新的資料。Ruling: 建議不修，另開 #72 — 現在修不選，因為沒有 cswap 的 reset 可比對時直接接受 Claude Code 的數字，會在切帳號後把前一個已用完帳號的凍結數字寫成新帳號的 hint，這需要使用者選取捨 — 使用者決定後照 #72 另做
+- **statusline 在 5 分鐘重問期間一直顯示「resuming in 5m」**：helper 每次重繪都重算 `now+300`，倒數不會減少。〈決策〉第五條已接受這個顯示，spec B6 / C 會重寫等待的顯示

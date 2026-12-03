@@ -672,29 +672,41 @@ __ic_sleep() {
 }
 
 # __pick_switch: switches to the account the helper's `planned` query names
-# (`switch <num>`); 0 when it did. Any other answer (`stay`, `error:*`, empty)
-# is no switch. The number switched to last (PC_LAST_SWITCH) is not tried
-# again until the next wait, so a switch that did not take effect cannot spin.
-PC_LAST_SWITCH='' PC_HOLD_KEY=''
+# (`switch <num>`) through __switch_to, which also confirms through the helper's
+# `accounts` that it is now the active one; 0 when it did. Any other answer
+# (`stay`, `error:*`, empty) is no switch. An account whose switch failed goes on
+# PC_FAILED (comma separated, one list for the whole PostCompact run) and every
+# later `planned` carries --exclude <list>, so it is not picked again; the next
+# candidate is asked for at once, until one switch works or none is left.
+# `planned` runs through __helper_run (in the background, its pid in
+# __SLEEP_PID), so the SIGTERM trap is not deferred while a `cswap list` hangs.
+PC_FAILED='' PC_HOLD_KEY=''
 __pick_switch() {
-  local ans verb n cswap
+  local verb n
   [ -x "$__HWAP_HELPER" ] || return 1
-  ans="$("$__HWAP_HELPER" planned 2>/dev/null)"
-  read -r verb n <<< "$ans"
-  [ "$verb" = switch ] && [[ "$n" =~ ^[0-9]+$ ]] && [ "$n" != "$PC_LAST_SWITCH" ] || return 1
-  cswap="$(__cswap_bin)" || return 1
-  "$cswap" switch "$n" >/dev/null 2>&1
-  PC_LAST_SWITCH="$n"
-  return 0
+  while :; do
+    __helper_run planned ${PC_FAILED:+--exclude "$PC_FAILED"} 2>/dev/null
+    __SLEEP_PID=
+    read -r verb n <<< "$__HELPER_OUT"
+    [ "$verb" = switch ] && [[ "$n" =~ ^[0-9]+$ ]] || return 1
+    # The helper names an account it was told to leave out: stop, don't spin.
+    case ",$PC_FAILED," in *",$n,"*) return 1 ;; esac
+    if __switch_to "$n"; then __SLEEP_PID=; return 0; fi
+    __SLEEP_PID=
+    PC_FAILED="${PC_FAILED:+$PC_FAILED,}$n"
+  done
 }
 
-# __helper_now: CUR and ACC, the helper's `current` and `accounts` (empty on failure).
+# __helper_now: CUR and ACC, the helper's `current` and `accounts` (empty on
+# failure). Both go through __helper_run, like __pick_switch's `planned`.
 __helper_now() {
   CUR='' ACC=''
   [ -x "$__HWAP_HELPER" ] || return 0
-  CUR="$("$__HWAP_HELPER" current 2>/dev/null)"
-  ACC="$("$__HWAP_HELPER" accounts 2>/dev/null)"
+  __helper_run current 2>/dev/null; CUR="$__HELPER_OUT"
+  __helper_run accounts 2>/dev/null; ACC="$__HELPER_OUT"
+  __SLEEP_PID=
   case "$CUR" in error:*) CUR='' ;; esac
+  case "$ACC" in error:*) ACC='' ;; esac
   return 0
 }
 
@@ -776,7 +788,6 @@ __on_post_compact() {
     fi
     s=$(( hold - now )); [ "$s" -gt "$maxw" ] && s="$maxw"
     [ "$s" -lt "${IC_MIN_WAIT_SEC:-30}" ] && s="${IC_MIN_WAIT_SEC:-30}"
-    PC_LAST_SWITCH=''
     __ic_sleep "$s"
   done
 

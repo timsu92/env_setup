@@ -13,13 +13,15 @@ IDEAL_COMPACT_SENT_TTL_SEC=120
 IDEAL_COMPACT_COMPACT_TTL_SEC=900
 IDEAL_COMPACT_STOPPED_TTL_SEC=900
 
-# ---- cswap add (the gate's handling of an unmanaged login, see __gate) ----
-# Tests may override all three through the environment.
+# ---- cswap add and cswap switch (what the gate runs itself, see __gate) ----
+# Tests may override all of these through the environment.
 # Longest a `cswap add` may run (same as the limit on `cswap list`).
 CSWAP_ADD_TIMEOUT_SEC="${CSWAP_ADD_TIMEOUT_SEC:-30}"
-# How long after the TERM at the limit above a `cswap add` that ignores TERM
-# gets before it is killed (timeout -k), so the gate never waits on it forever.
-CSWAP_ADD_KILL_AFTER_SEC="${CSWAP_ADD_KILL_AFTER_SEC:-5}"
+# Longest a `cswap switch` may run.
+CSWAP_SWITCH_TIMEOUT_SEC="${CSWAP_SWITCH_TIMEOUT_SEC:-30}"
+# How long after the TERM at either limit above a cswap that ignores TERM gets
+# before it is killed (timeout -k), so the gate never waits on it forever.
+CSWAP_KILL_AFTER_SEC="${CSWAP_KILL_AFTER_SEC:-5}"
 # After a failed `cswap add`, the gate does not try again for this long.
 CSWAP_ADD_RETRY_SEC="${CSWAP_ADD_RETRY_SEC:-600}"
 
@@ -100,7 +102,7 @@ __cswap_add() {
   # told and the time recorded, by __cswap_add_failed). Every gate runs on
   # every tool event, so a cswap add that hangs or keeps failing must not cost
   # each of them 30 seconds or a message: hence the record.
-  local file last now cswap rc=0 note='' has_kill=0
+  local file last now cswap rc=0 note=''
   file="$(__cswap_add_failed_file)"
   now=$(date +%s)
   if [ -r "$file" ]; then
@@ -114,32 +116,93 @@ __cswap_add() {
     __cswap_add_failed "the current login is not managed by cswap, and cswap was not found to run cswap add"
     return 1
   fi
-  # Backgrounded and waited for, like every sleep here, so the caller's SIGTERM
-  # trap fires at once; __SLEEP_PID is what that trap kills. timeout forwards
-  # the signal to cswap. -k makes timeout send KILL when cswap ignores that
-  # TERM, or timeout would wait on it forever; an old timeout without -k (some
-  # busybox) gets the plain form.
-  if command -v timeout >/dev/null 2>&1; then
-    if timeout -k 1 1 true >/dev/null 2>&1; then
-      has_kill=1
-      timeout -k "$CSWAP_ADD_KILL_AFTER_SEC" "$CSWAP_ADD_TIMEOUT_SEC" "$cswap" add </dev/null >/dev/null 2>&1 & __SLEEP_PID=$!
-    else
-      timeout "$CSWAP_ADD_TIMEOUT_SEC" "$cswap" add </dev/null >/dev/null 2>&1 & __SLEEP_PID=$!
-    fi
-  else
-    "$cswap" add </dev/null >/dev/null 2>&1 & __SLEEP_PID=$!
-  fi
-  wait "$__SLEEP_PID" || rc=$?
+  __run_cswap "$CSWAP_ADD_TIMEOUT_SEC" "$cswap" add || rc=$?
   if [ "$rc" -eq 0 ]; then
     rm -f "$file" 2>/dev/null
     echo "high-watermark-auto-pause: the current login was not managed by cswap; ran cswap add to bring it under management" >&2
     return 0
   fi
-  # 124: timeout's own code after TERM; 137: GNU timeout -k after it had to KILL.
-  if [ "$rc" -eq 124 ] || { [ "$has_kill" -eq 1 ] && [ "$rc" -eq 137 ]; }; then
+  if [ "$__CSWAP_TIMED_OUT" -eq 1 ]; then
     note=" (timeout after ${CSWAP_ADD_TIMEOUT_SEC}s)"
   fi
   __cswap_add_failed "cswap add failed (rc=$rc)$note, so the current login is not managed by cswap: run cswap add yourself. Not retrying for ${CSWAP_ADD_RETRY_SEC}s"
+  return 1
+}
+
+__run_cswap() {
+  # Usage: __run_cswap <seconds> <cswap> <args...>. Runs cswap with stdin and
+  # both outputs on /dev/null under a limit of <seconds> when `timeout`
+  # exists, and returns its exit status. Sets __CSWAP_TIMED_OUT to 1 when that
+  # status means the limit was hit, else 0.
+  # Backgrounded and waited for, like every sleep here, so the caller's SIGTERM
+  # trap fires at once; __SLEEP_PID is what that trap kills. timeout forwards
+  # the signal to cswap. -k makes timeout send KILL when cswap ignores that
+  # TERM, or timeout would wait on it forever; an old timeout without -k (some
+  # busybox) gets the plain form.
+  local secs="$1" cswap="$2" rc=0 has_kill=0 via_timeout=0
+  shift 2
+  __CSWAP_TIMED_OUT=0
+  if command -v timeout >/dev/null 2>&1; then
+    via_timeout=1
+    if timeout -k 1 1 true >/dev/null 2>&1; then
+      has_kill=1
+      timeout -k "$CSWAP_KILL_AFTER_SEC" "$secs" "$cswap" "$@" </dev/null >/dev/null 2>&1 & __SLEEP_PID=$!
+    else
+      timeout "$secs" "$cswap" "$@" </dev/null >/dev/null 2>&1 & __SLEEP_PID=$!
+    fi
+  else
+    "$cswap" "$@" </dev/null >/dev/null 2>&1 & __SLEEP_PID=$!
+  fi
+  wait "$__SLEEP_PID" || rc=$?
+  # Only when it ran under timeout: 124 is timeout's own code after TERM, 137
+  # is GNU timeout -k after it had to KILL, 143 is what BusyBox timeout exits
+  # with after TERM (the same three as the helper's cswap list).
+  if [ "$via_timeout" -eq 1 ] && { [ "$rc" -eq 124 ] || [ "$rc" -eq 143 ] || { [ "$has_kill" -eq 1 ] && [ "$rc" -eq 137 ]; }; }; then
+    __CSWAP_TIMED_OUT=1
+  fi
+  return "$rc"
+}
+
+__helper_run() {
+  # Usage: __helper_run [helper args...]. Runs the helper and leaves its stdout
+  # in __HELPER_OUT (trailing newlines cut), returning its exit status. Like
+  # __run_cswap it is backgrounded and waited for, with the pid in
+  # __SLEEP_PID: the helper runs `cswap list`, which can hang for up to
+  # CSWAP_LIST_TIMEOUT_SEC plus its kill-after, and the caller's SIGTERM trap
+  # must not wait that long. The output goes through a file that is unlinked
+  # at once (a write and a read descriptor on it), so a gate ended by SIGTERM
+  # leaves nothing behind.
+  local dir tmp wfd rfd rc=0
+  __HELPER_OUT=''
+  dir="${IC_TMP_BASE:-/tmp/claude-$(id -u)}"
+  mkdir -p "$dir" 2>/dev/null
+  if ! tmp="$(mktemp "$dir/hwap-helper-out.XXXXXX" 2>/dev/null)"; then
+    __HELPER_OUT="$("$__HWAP_HELPER" "$@")"  # no temp file: run in the foreground
+    return $?
+  fi
+  exec {wfd}>"$tmp" {rfd}<"$tmp"
+  rm -f "$tmp"
+  "$__HWAP_HELPER" "$@" >&"$wfd" & __SLEEP_PID=$!
+  wait "$__SLEEP_PID" || rc=$?
+  __HELPER_OUT="$(cat <&"$rfd")"
+  exec {wfd}>&- {rfd}<&-
+  return "$rc"
+}
+
+__switch_to() {
+  # Usage: __switch_to <num>. Switches to cswap account <num> and checks it
+  # took effect: 0 when `cswap switch` exited 0 and the helper's `accounts`
+  # then shows <num> as the active one, 1 otherwise (cswap missing, non-zero or
+  # timed out, the helper failed, or another account is active). Prints
+  # nothing and never sleeps: the gate decides what a failure means.
+  local num="$1" cswap n active
+  cswap="$(__cswap_bin)" || return 1
+  __run_cswap "$CSWAP_SWITCH_TIMEOUT_SEC" "$cswap" switch "$num" || return 1
+  [ -x "$__HWAP_HELPER" ] || return 1
+  __helper_run accounts || return 1
+  while read -r n _ active _; do
+    [ "$active" = 1 ] && [ "$n" = "$num" ] && return 0
+  done <<< "$__HELPER_OUT"
   return 1
 }
 
@@ -175,16 +238,25 @@ __gate() {
   # *different* account cleared (e.g. one enabled or added mid-pause), not
   # that the awaited one reset, so the buffer, which only exists to wait out a
   # reset that already landed, must not apply.
-  # Every sleep runs in the background and is waited for, so a SIGTERM trap in
-  # the caller fires at once instead of after the sleep finishes. Its pid goes
-  # in __SLEEP_PID, the same variable the caller's own sleeps use, so the trap
-  # kills whichever sleep is running.
-  local abort_fn="${1:-}" defer="${2:-}" hold_until=0 reset_at=0 switch_tried=0 add_tried=0
+  # "switch <num>": __switch_to runs `cswap switch` and confirms through the
+  # helper's `accounts` that <num> is now the active one. An account that fails
+  # (or that the helper names again after a confirmed switch, "did not take
+  # effect") goes on a failed list kept for this call, and every later helper
+  # question carries --exclude <list>, so the gate neither retries it nor
+  # sleeps over it.
+  # Every sleep, the helper call and the cswap commands run in the background
+  # and are waited for, so a SIGTERM trap in the caller fires at once instead
+  # of after they finish. Their pid goes in __SLEEP_PID, the same variable the
+  # caller's own sleeps use, so the trap kills whichever one is running.
+  local abort_fn="${1:-}" defer="${2:-}" hold_until=0 reset_at=0 add_tried=0 last_target='' failed=''
   __clear_hold_until
   while :; do
-    local result now wait_s cswap target
+    local result now wait_s target
     if [ -x "$__HWAP_HELPER" ]; then
-      result="$("$__HWAP_HELPER")"
+      # The accounts that failed to switch are left out of the helper's
+      # candidates (--exclude), though their resets still count for a wait.
+      __helper_run ${failed:+--exclude "$failed"}
+      result="$__HELPER_OUT"
     else
       result="error:hwap_helper_not_found ($__HWAP_HELPER)"
     fi
@@ -196,14 +268,14 @@ __gate() {
       wait\ *)
         read -r _ hold_until reset_at <<< "$result"
         __publish_hold_until "$hold_until"
-        switch_tried=0
+        last_target=''
         ;;
       unmanaged)
         # cswap lists accounts but none is active: the login in use is not one
         # cswap knows. Never switch it away (cswap could not switch back), and
         # whatever an earlier "wait" said no longer applies, so drop it
         # instead of sleeping on a stale hold_until.
-        hold_until=0 reset_at=0 switch_tried=0
+        hold_until=0 reset_at=0 last_target=''
         __clear_hold_until
         if [ "$add_tried" -eq 0 ]; then
           add_tried=1
@@ -217,27 +289,41 @@ __gate() {
         ;;
       switch\ *)
         # The active account is exhausted but an enabled one is usable. The
-        # helper only names it, so the switch happens here. The next
-        # iteration confirms it took effect (it then reports "ok").
+        # helper only names it, so the switch happens here, and __switch_to
+        # confirms it took effect. A failed account goes on the failed list,
+        # which the next helper question excludes, so it is not tried again
+        # during this call; the helper then names another one, or reports
+        # "wait"/"ok". No sleep is needed: every round either shrinks the
+        # candidates or ends the loop.
         target="${result#switch }"
         if [ "$defer" = 1 ]; then
           __clear_hold_until
           return 5
         fi
-        if [ "$switch_tried" -eq 1 ]; then
-          echo "high-watermark-auto-pause: switching to account $target did not take effect; retrying in 30s" >&2
-          if [ -n "$abort_fn" ] && ! "$abort_fn"; then __clear_hold_until; return 4; fi
-          sleep 30 >/dev/null 2>&1 & __SLEEP_PID=$!
-          wait "$__SLEEP_PID"
+        case ",$failed," in
+          *",$target,"*)
+            # Excluded, yet named again: the helper ignores --exclude. Stop
+            # here instead of spinning.
+            echo "high-watermark-auto-pause: the helper named account $target again after it failed (${failed}); skipping rate-limit gate for this turn" >&2
+            __clear_hold_until
+            return 3
+            ;;
+        esac
+        if [ "$target" = "$last_target" ]; then
+          # The last switch was confirmed, yet the helper wants this account
+          # again: whatever it sees differs from cswap's `accounts`.
+          echo "high-watermark-auto-pause: switching to account $target did not take effect" >&2
+          failed="${failed:+$failed,}$target"
+        elif __switch_to "$target"; then
+          last_target="$target"
+        else
+          echo "high-watermark-auto-pause: switching to account $target failed (cswap switch did not succeed, or the account is not active afterwards)" >&2
+          failed="${failed:+$failed,}$target"
         fi
-        if cswap="$(__cswap_bin)"; then
-          "$cswap" switch "$target" >/dev/null 2>&1
-        fi
-        switch_tried=1
         continue
         ;;
       *)
-        switch_tried=0
+        last_target=''
         ;;
     esac
     now=$(date +%s)

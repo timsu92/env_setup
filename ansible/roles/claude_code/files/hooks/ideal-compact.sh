@@ -677,7 +677,8 @@ __ic_sleep() {
 # (`stay`, `error:*`, empty) is no switch. An account whose switch failed goes on
 # PC_FAILED (comma separated, one list for the whole PostCompact run) and every
 # later `planned` carries --exclude <list>, so it is not picked again; the next
-# candidate is asked for at once, until one switch works or none is left.
+# candidate is asked for at once (unless __ic_wait_abort says the wait is over),
+# until one switch works or none is left.
 # `planned` runs through __helper_run (in the background, its pid in
 # __SLEEP_PID), so the SIGTERM trap is not deferred while a `cswap list` hangs.
 PC_FAILED='' PC_HOLD_KEY=''
@@ -685,6 +686,9 @@ __pick_switch() {
   local verb n
   [ -x "$__HWAP_HELPER" ] || return 1
   while :; do
+    # A failed switch can take a while (a timeout): the user or Claude's exit
+    # may have ended the wait meanwhile, and no other account is switched to then.
+    __ic_wait_abort || return 1
     __helper_run planned ${PC_FAILED:+--exclude "$PC_FAILED"} 2>/dev/null
     __SLEEP_PID=
     read -r verb n <<< "$__HELPER_OUT"

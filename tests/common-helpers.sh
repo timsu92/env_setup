@@ -265,6 +265,16 @@ if [ "${r%% *}" = rc=0 ] && [ "$(grep '^cswap switch' "$FAKE_LOG")" = $'cswap sw
   pass gate-switch-fail-next "switch 3 fails, switch 4 confirmed -> each switched once, --exclude 3 after the failure, rc 0 in under 1 s, no 'did not take effect'"
 else bad gate-switch-fail-next "log/err/timing" "$r | $(cat "$FAKE_LOG") | $(cat "$T/err")"; fi
 
+# switch 3 exits 1 although `accounts` shows 3 active (the switch took, the exit code says
+# otherwise): still a failure, so the next question excludes 3 (pins the exit-code check
+# apart from the active-account check)
+: > "$FAKE_LOG"
+seq_set "switch 3" ok
+r="$(STUB_SWITCH_RC_3=1 STUB_ACCOUNTS="$(acct 3)" run_gate)"
+if [ "${r%% *}" = rc=0 ] && [ "$(n_switch)" = 1 ] && [ "$(helper_calls)" = $'\n--exclude 3' ] && grep -q 'account 3 failed' "$T/err"; then
+  pass gate-switch-nonzero-exit "switch 3 exits 1 but accounts shows 3 active -> counted as failed, next question has --exclude 3"
+else bad gate-switch-nonzero-exit "log/err" "$r | $(cat "$FAKE_LOG") | $(cat "$T/err")"; fi
+
 # switch 3 exits 0 but cswap still has account 1 active: a failure, excluded from then on
 : > "$FAKE_LOG"
 seq_set "switch 3" ok

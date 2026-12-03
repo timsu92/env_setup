@@ -61,13 +61,15 @@ chmod +x "$T/hwap-helper.sh" "$T/hooks/ideal-compact.sh"
 export STUB_CURRENT="$T/current" STUB_ACCOUNTS="$T/accounts" STUB_PLANNED="$T/planned"
 # apply-switch: a STUB_SIDE for the stub helper. It makes the last `cswap switch <n>`
 # in $FAKE_LOG take effect (<n> becomes the active account in $STUB_ACCOUNTS), unless
-# the fake cswap was told to fail that switch (STUB_SWITCH_RC[_<n>]).
+# the fake cswap was told to fail that switch (STUB_SWITCH_RC[_<n>]); with
+# $APPLY_IGNORE_RC set it takes effect whatever the exit code (the switch took,
+# but cswap exited non-zero).
 cat > "$T/apply-switch" <<'APPLY'
 #!/usr/bin/env bash
 n="$(sed -n 's/^cswap switch //p' "$FAKE_LOG" | tail -n1)"
 [ -n "$n" ] || exit 0
 rcvar="STUB_SWITCH_RC_$n"
-[ "${!rcvar:-${STUB_SWITCH_RC:-0}}" = 0 ] || exit 0
+[ -n "${APPLY_IGNORE_RC:-}" ] || [ "${!rcvar:-${STUB_SWITCH_RC:-0}}" = 0 ] || exit 0
 awk -v n="$n" '{ $3 = ($1 == n) ? 1 : 0; print }' "$STUB_ACCOUNTS" > "$STUB_ACCOUNTS.new" \
   && mv "$STUB_ACCOUNTS.new" "$STUB_ACCOUNTS"
 APPLY
@@ -1012,7 +1014,7 @@ ck "pc-alt-mid-wait-hold-gone" "absent" "$(absent "$PCH")"
 # the failed list, so the next `planned` carries --exclude 2 and names 3, which
 # is switched to (and confirmed through `accounts`) -> 繼續 right away, no sleep.
 pchist 20 10; pc_cur $R5
-printf '1 KEY1 1 1 50 %s 20 %s 1 1\n2 KEY2 0 1 10 %s 20 %s 1 1\n3 KEY2 0 1 10 %s 20 %s 1 1\n' $R5 $R7 $R5 $R7 $R5 $R7 > "$T/accounts"
+printf '1 KEY1 1 1 50 %s 20 %s 1 1\n2 KEY2 0 1 10 %s 20 %s 1 1\n3 KEY3 0 1 10 %s 20 %s 1 1\n' $R5 $R7 $R5 $R7 $R5 $R7 > "$T/accounts"
 printf 'switch 2\nswitch 3\n' > "$T/planned"
 export STUB_SWITCH_RC_2=1
 export STUB_SIDE="grep -q '^cswap switch 3' \"\$FAKE_LOG\" && cp \"$T/current-alt\" \"\$STUB_CURRENT\"; \"$T/apply-switch\""
@@ -1023,6 +1025,23 @@ ck "pc-switch-fail-switched" "cswap switch 2|cswap switch 3" "$(switched | paste
 ck "pc-switch-fail-excluded" "helper planned --exclude 2" "$(grep -e 'helper planned --exclude' "$FAKE_LOG")"
 ck "pc-switch-fail-sent" "$EXP_CONT" "$(sent)"
 st_all "pc-switch-fail-state" "phase=continuing"
+
+# `cswap switch 2` exits 1 although `accounts` shows 2 as active afterwards (the
+# switch took, the exit code says otherwise): still a failure, so 2 is excluded
+# and the next candidate 3 is switched to. Pins the exit-code check apart from
+# the active-account check.
+pchist 20 10; pc_cur $R5
+printf '1 KEY1 1 1 50 %s 20 %s 1 1\n2 KEY2 0 1 10 %s 20 %s 1 1\n3 KEY3 0 1 10 %s 20 %s 1 1\n' $R5 $R7 $R5 $R7 $R5 $R7 > "$T/accounts"
+printf 'switch 2\nswitch 3\n' > "$T/planned"
+export STUB_SWITCH_RC_2=1 APPLY_IGNORE_RC=1
+export STUB_SIDE="grep -q '^cswap switch 3' \"\$FAKE_LOG\" && cp \"$T/current-alt\" \"\$STUB_CURRENT\"; \"$T/apply-switch\""
+pc_bg; pc_wait 10
+unset STUB_SIDE STUB_SWITCH_RC_2 APPLY_IGNORE_RC
+ck "pc-switch-nonzero-exit-rc" "0" "$RC"
+ck "pc-switch-nonzero-exit-switched" "cswap switch 2|cswap switch 3" "$(switched | paste -sd'|')"
+ck "pc-switch-nonzero-exit-excluded" "helper planned --exclude 2" "$(grep -e 'helper planned --exclude' "$FAKE_LOG")"
+ck "pc-switch-nonzero-exit-sent" "$EXP_CONT" "$(sent)"
+: > "$T/accounts"; : > "$T/planned"; pc_cur $R5
 
 # `cswap switch 2` exits 0 but `accounts` still shows 1 as active (the switch did
 # not take effect) -> 2 is excluded too. The helper has nothing else to name, so
@@ -1040,6 +1059,22 @@ ck "pc-confirm-fail-waiting" "waiting" "$(st phase)"
 ck "pc-confirm-fail-nothing-sent" "" "$(sent)"
 kill -TERM "$HPID"; pc_wait 2
 unset IC_MAX_WAIT_SEC
+: > "$T/accounts"; : > "$T/planned"; pc_cur $R5
+
+# `cswap switch 2` is slow and then fails; the user takes over (phase standby)
+# while it runs. The next candidate is not asked for or switched to: the hook
+# ends, nothing sent, no `cswap switch 3`.
+pchist 20 10; pc_cur $R5
+printf '1 KEY1 1 1 50 %s 20 %s 1 1\n2 KEY2 0 1 10 %s 20 %s 1 1\n3 KEY3 0 1 10 %s 20 %s 1 1\n' $R5 $R7 $R5 $R7 $R5 $R7 > "$T/accounts"
+printf 'switch 2\nswitch 3\n' > "$T/planned"
+export STUB_SWITCH_RC=1 STUB_SWITCH_SLEEP=2
+pc_bg; until_ok 5 grep -q '^cswap switch 2' "$FAKE_LOG"
+printf 'phase=standby\n' >> "$SDIR/ideal-compact-state"; pc_wait 8
+unset STUB_SWITCH_RC STUB_SWITCH_SLEEP
+ck "pc-switch-fail-takeover-rc" "0" "$RC"
+ck "pc-switch-fail-takeover-switched" "cswap switch 2" "$(switched)"
+ck "pc-switch-fail-takeover-nothing-sent" "" "$(sent)"
+ck "pc-switch-fail-takeover-phase" "standby" "$(st phase)"
 : > "$T/accounts"; : > "$T/planned"; pc_cur $R5
 
 # SIGTERM while the helper's `planned` hangs (a stuck `cswap list`) -> the hook

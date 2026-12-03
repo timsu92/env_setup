@@ -150,6 +150,13 @@ runwait "spare also exhausted with resetsAt null -> wait now+300 0" "$(okact 98 
 run "spare exhausted but resets in 1 hour: known reset still wins" "wait $((E1H + 120)) $E1H" "$(okact 98 null)$(spare 2 98 "$R1H")"
 run "active exhausted with a known reset, spare unknown: the known one wins" "wait $((E1H + 120)) $E1H" "$(okact 98 "$R1H")$(spare 2 98 null)"
 runwait "only spare has an expired plan -> wait now+300 0" "$(okact 98 null)$(spare 2 5 "$R1H" 1)"
+# xpl <account-json>: the same account with an expired plan
+xpl() { printf '%s,"plan":{"expired":true}}' "${1%\}}"; }
+sethint "98 $E1H 5 $E1H"
+runwait "active not ok, plan expired, hint exhausted with a known reset, no spare -> wait now+300 0" "$(xpl "$NOLG")"
+sethint none
+runwait "active not ok, plan expired, last good exhausted with a known reset, no spare -> wait now+300 0" "$(xpl "$(act "$(lg 98 "$R1H")" 60)")"
+sethint none
 run "empty account list -> ok" "ok" ""
 SPARE="$(spare 2 98 null)"
 run "no active account, every managed account exhausted with null reset -> ok" "ok" "${SPARE#,}"

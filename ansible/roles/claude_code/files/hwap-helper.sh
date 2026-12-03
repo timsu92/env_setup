@@ -4,7 +4,10 @@
 # one place. Pure function: reads `cswap list --json`, never switches anything.
 #
 # Prints exactly one line:
-#   ok                          the active account is usable (or can't be judged)
+#   ok                          the active account is usable, or its usage can't be
+#                               judged: no active account, or one whose usageStatus
+#                               isn't ok and that has neither a hint nor a not yet
+#                               reset last good window to go on (see below)
 #   switch <num>                the active account is exhausted, <num> is the usable
 #                               enabled account, its plan not expired, with the most
 #                               room left: the largest (100 - pct) x plan
@@ -109,6 +112,15 @@
 # --with-usage may be followed by --stdin-resets <r5> <r7>: Claude Code's own
 # resets_at (epoch seconds) for the 5-hour and 7-day windows. Anything that is
 # not all digits counts as 0. Without it <m5> and <m7> are 0.
+#
+# An active account whose usageStatus isn't ok has no usage from cswap, so the
+# decision rebuilds one from what is left, the first source that has a window
+# with a reset time winning: its hint file (a window whose reset is 0 is not
+# data; the hint must not be older than cswap's lastGoodUsage reading, and counts
+# whatever its age without lastGoodAgeSeconds), then cswap's lastGoodUsage
+# (needs lastGoodAgeSeconds; only windows with a resetsAt that, plus the buffer,
+# has not passed). A window without a reset never expires, so it is not data.
+# The windows that remain are judged like an ok account's, no hint applied.
 #
 # A window is "exhausted" while pct >= its own threshold (the 5-hour and 7-day
 # windows have separate ones below) and the clock is
@@ -227,13 +239,14 @@ JQ_KEY_DEFS='
 '
 
 # jq: key(), the reset epoch of a window, the cswap pct raised by a hint, the
-# "exhausted"/"usable" rule, plan_expired/eligible and the plan multipliers and
-# score. Shared by the decision, `current`, `accounts` and `planned`, so each rule
+# "exhausted"/"usable" rule, plan_expired/eligible, rebuilt (the usage of a not ok
+# account) and the plan multipliers and score. Shared by the decision, `current`, `accounts` and `planned`, so each rule
 # exists once. Needs $hints $tol
 # $now $thr5 $thr7 $buf; mults and score take the tiers object ($tiers below).
 JQ_PCT_DEFS="$JQ_KEY_DEFS"'
   def ts: sub("\\.[0-9]+"; "") | sub("\\+00:00$"; "Z") | fromdateiso8601;
-  def rst($k): (.usage // {})[$k].resetsAt | if . == null then null else ts end;
+  # A resetsAt is an ISO string from cswap, or an epoch number from rebuilt below.
+  def rst($k): (.usage // {})[$k].resetsAt | if . == null then null elif type == "number" then . else ts end;
   # The cswap pct, raised to the hint file pct when the account is ok, the hint
   # reset time is the same window (within the tolerance) and the hint is not
   # older than the cswap reading itself. Never lowers.
@@ -256,6 +269,27 @@ JQ_PCT_DEFS="$JQ_KEY_DEFS"'
   def plan_expired: (try .plan.expired catch null) == true;
   # An account the decision and `planned` may move to or wait for.
   def eligible: .usageStatus == "ok" and .disabled != true and (plan_expired | not);
+  # The usage of an account whose usageStatus is not ok, rebuilt from what is left
+  # of it (see the header): the account with .usage set to the windows that carry a
+  # reset time and .usageStatus "rebuilt" (so pct() applies no hint), or null when
+  # no source has one. Keep in sync with the Python rebuilt().
+  def rebuilt:
+    . as $a
+    | $hints[key($a)] as $h
+    | (if $h != null and ($a.lastGoodAgeSeconds == null or $h[4] + 1 >= $now - $a.lastGoodAgeSeconds)
+       then [ (["fiveHour", $h[0], $h[1]], ["sevenDay", $h[2], $h[3]]) as [$k, $p, $r]
+              | select($r != 0) | {($k): {pct: $p, resetsAt: $r}} ] | add
+       else null end) as $fh
+    | (if ($a.lastGoodUsage | type) == "object" and $a.lastGoodUsage != {} and $a.lastGoodAgeSeconds != null
+       then $a.lastGoodUsage as $u
+            | ($a | .usage = $u) as $t
+            | [ ("fiveHour", "sevenDay") as $k
+                | select(($u[$k] | type) == "object")
+                | select($t | rst($k) | . != null and . + $buf > $now)
+                | {($k): $u[$k]} ] | add
+       else null end) as $lg
+    | ($fh // $lg) as $u
+    | if $u == null then null else $a | .usage = $u | .usageStatus = "rebuilt" end;
   # The plan capacity of the 5-hour and 7-day windows relative to a Pro seat, null
   # where unknown. $tiers is {"<num>": {"s": seatTier, "u": userRateLimitTier,
   # "o": organizationRateLimitTier}}; keep in sync with the Python mults().
@@ -286,7 +320,7 @@ JQ_PCT_DEFS="$JQ_KEY_DEFS"'
 '
 
 # Python: the same shared definitions (key, reset epoch, hinted pct, exhausted,
-# usable, plan_expired/eligible, cfgs/tiers/mults/score), prepended to the
+# usable, plan_expired/eligible, rebuilt, cfgs/tiers/mults/score), prepended to the
 # decision, `current`, `accounts` and `planned` scripts.
 read -r -d '' PY_COMMON <<'PYEOF' || true
 import json, os, re
@@ -320,8 +354,11 @@ def ts(s):
 def win(a, k):
     return (a.get('usage') or {}).get(k) or {}
 
+# A resetsAt is an ISO string from cswap, or an epoch number from rebuilt() below.
 def rst(a, k):
     r = win(a, k).get('resetsAt')
+    if type(r) in (int, float):
+        return r
     return ts(r) if r else None
 
 # cswap's pct, raised to the hint file's pct when the account is ok, the hint's
@@ -363,6 +400,24 @@ def plan_expired(a):
 # An account the decision and `planned` may move to or wait for.
 def eligible(a):
     return a.get('usageStatus') == 'ok' and a.get('disabled') is not True and not plan_expired(a)
+
+# The usage of an account whose usageStatus is not ok, rebuilt from what is left
+# of it (see the header): the account with usage set to the windows that carry a
+# reset time and usageStatus 'rebuilt' (so pct() applies no hint), or None when no
+# source has one. Same rule as the jq rebuilt(): keep in sync.
+def rebuilt(a):
+    h = hints.get(key(a))
+    age = a.get('lastGoodAgeSeconds')
+    u = None
+    if h is not None and (age is None or h[4] + 1 >= now - age):
+        u = {k: {'pct': p, 'resetsAt': r} for k, p, r in (('fiveHour', h[0], h[1]), ('sevenDay', h[2], h[3])) if r != 0} or None
+    if u is None:
+        lg = a.get('lastGoodUsage')
+        if isinstance(lg, dict) and lg and age is not None:
+            t = dict(a, usage=lg)
+            u = {k: lg[k] for k in ('fiveHour', 'sevenDay')
+                 if isinstance(lg.get(k), dict) and rst(t, k) is not None and rst(t, k) + buf > now} or None
+    return None if u is None else dict(a, usage=u, usageStatus='rebuilt')
 
 def tiers(num):
     f = cfgs.get(str(num))
@@ -628,9 +683,10 @@ if [ -z "$py" ]; then
       [ ("fiveHour", "sevenDay") as $k | select(exhausted($k)) | rst($k) ]
       | if length > 0 and all(. != null) then max + $buf else null end;
     (.accounts // []) as $accts
-    | ($accts | map(select(.active == true)) | .[0]) as $active
+    | ($accts | map(select(.active == true)) | .[0]) as $found
+    | (if $found != null and $found.usageStatus != "ok" then ($found | rebuilt) else $found end) as $active
     | ($accts | map(select(eligible))) as $ok
-    | if $active != null and $active.usageStatus != "ok" then "ok"
+    | if $found != null and $active == null then "ok"
       elif $active != null and ($active | usable) then "ok"
       else
         ($ok | map(select(.active != true and usable))
@@ -638,7 +694,7 @@ if [ -z "$py" ]; then
         | if ($alts | length) > 0 then
             (if $active == null then "ok" else "switch \($alts[0].number)" end)
           else
-            ([ ($ok + ([$active] | map(select(. != null and .usageStatus == "ok" and (plan_expired | not)))))
+            ([ ($ok + ([$active] | map(select(. != null and (plan_expired | not)))))
                | unique_by(.number)[] | clears_at | select(. != null) ] ) as $times
             | if ($times | length) > 0 then ($times | min) as $r | "wait \($r) \($r - $buf)"
               else "ok" end
@@ -656,10 +712,11 @@ def clears_at(a):
     return max(times) + buf
 
 accts = d.get('accounts') or []
-active = next((a for a in accts if a.get('active') is True), None)
+found = next((a for a in accts if a.get('active') is True), None)
+active = rebuilt(found) if found is not None and found.get('usageStatus') != 'ok' else found
 ok = [a for a in accts if eligible(a)]
 
-if active is not None and active.get('usageStatus') != 'ok':
+if found is not None and active is None:
     print('ok', end='')
 elif active is not None and usable(active):
     print('ok', end='')
@@ -672,7 +729,7 @@ else:
         print('ok' if active is None else 'switch %s' % alts[0].get('number'), end='')
     else:
         pool = list(ok)
-        if active is not None and active.get('usageStatus') == 'ok' and not plan_expired(active) and active not in pool:
+        if active is not None and not plan_expired(active) and active not in pool:
             pool.append(active)
         times = [t for t in (clears_at(a) for a in pool) if t is not None]
         if times:

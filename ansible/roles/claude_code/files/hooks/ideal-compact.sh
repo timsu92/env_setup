@@ -723,7 +723,6 @@ __on_post_compact() {
   # One left behind by a run that was killed (SIGKILL runs no trap).
   rm -f "$pchold" 2>/dev/null
   hist="$(__hist_path)"
-  __helper_now
   __pick_switch || true
 
   while :; do
@@ -731,8 +730,9 @@ __on_post_compact() {
     __gate __ic_wait_abort; rc=$?
     __SLEEP_PID=
     case "$rc" in 3) break ;; 4) return 0 ;; esac
-    # Budget and pick every round, so a more ample account that shows up
-    # while waiting is switched to. go=0: the budget still has no room.
+    # The budget and the helper's `planned` query are asked again every round,
+    # so an account that becomes good enough while waiting is switched to.
+    # go=0: the budget still has no room.
     now="$(date +%s)" go=1 key='' r=''
     __helper_now
     if [ -n "$CUR" ]; then

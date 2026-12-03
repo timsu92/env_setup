@@ -93,7 +93,7 @@ hrun "hint reset 0 is ignored"           "$ACT" 'ok'
 sethint $EA "98 $ES 0 $ES"
 hrun "cswap has no 5h resetsAt: ignored" "$(hacct 2 true $EA 95 0 ok 1),$(hacct 1 false $EB 0 0)" 'ok'
 hrun "hint of another account is ignored" "$(hacct 2 true hwaptest-other@example.invalid 95 0),$(hacct 1 false $EB 0 0)" 'ok'
-hrun "active not ok: a matching hint with a reset is its usage -> switch" "$(hacct 2 true $EA 95 0 token_expired),$(hacct 1 false $EB 0 0)" 'switch 1'
+hrun "active not ok: a hint with a reset is its usage -> switch" "$(hacct 2 true $EA 95 0 token_expired),$(hacct 1 false $EB 0 0)" 'switch 1'
 sethint $EB "98 $ES 0 $ES"
 sethint $EA "98 $ES 0 $ES"
 hrun "alternate made unusable by its hint is not chosen" "$(hacct 2 true $EA 95 0),$(hacct 1 false $EB 0 0),$(hacct 3 false hwaptest-c@example.invalid 10 0)" 'switch 3'

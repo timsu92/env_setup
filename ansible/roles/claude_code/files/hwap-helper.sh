@@ -5,9 +5,12 @@
 #
 # Prints exactly one line:
 #   ok                          the active account is usable, or its usage can't be
-#                               judged: no active account, or one whose usageStatus
-#                               isn't ok and that has neither a hint nor a not yet
-#                               reset last good window to go on (see below)
+#                               judged: with no active account and nothing to wait
+#                               for among the managed accounts, or with one whose
+#                               usageStatus isn't ok and that has no usable hint and
+#                               no not yet reset last good window to go on (a hint
+#                               or window without a reset time doesn't count; see
+#                               below)
 #   switch <num>                the active account is exhausted, <num> is the usable
 #                               enabled account, its plan not expired, with the most
 #                               room left: the largest (100 - pct) x plan
@@ -21,7 +24,10 @@
 #                               nor any other eligible account has a known reset
 #                               (an exhausted window whose resetsAt is null), the
 #                               answer is "wait <now+RATE_LIMIT_UNKNOWN_RESET_RECHECK_SEC> 0":
-#                               <reset> 0 means unknown, <resume> is when to ask again
+#                               <reset> 0 means unknown, <resume> is when to ask again.
+#                               An exhausted active account whose plan has expired
+#                               gets it too, even with a known reset, because an
+#                               expired account never joins the wait pool
 #   error:<reason>              couldn't decide; callers must surface this
 #                               loudly instead of treating it as "clear"
 #
@@ -51,7 +57,9 @@
 #
 # With the single argument `current` (used by the rate-limit gate hook) nothing
 # above is printed. Instead exactly one line, ending in a newline, describes the
-# active account's usage as the decision above sees it:
+# active account's usage as the decision above sees an ok account; for one that
+# is not ok it shows cswap's last good numbers, without the hint the decision may
+# use:
 #   <tag> <key> <p5> <r5> <p7> <r7> <thr5> <thr7> <buf> <tol>
 #                               <tag> is usage (usageStatus ok), lastgood (cswap's
 #                               lastGoodUsage, no hint applied) or none (no active
@@ -250,9 +258,9 @@ JQ_KEY_DEFS='
 
 # jq: key(), the reset epoch of a window, the cswap pct raised by a hint, the
 # "exhausted"/"usable" rule, plan_expired/eligible, rebuilt (the usage of a not ok
-# account) and the plan multipliers and score. Shared by the decision, `current`, `accounts` and `planned`, so each rule
-# exists once. Needs $hints $tol
-# $now $thr5 $thr7 $buf; mults and score take the tiers object ($tiers below).
+# account) and the plan multipliers and score. Shared by the decision, `current`,
+# `accounts` and `planned`, so each rule exists once. Needs $hints $tol $now $thr5
+# $thr7 $buf; mults and score take the tiers object ($tiers below).
 JQ_PCT_DEFS="$JQ_KEY_DEFS"'
   def ts: sub("\\.[0-9]+"; "") | sub("\\+00:00$"; "Z") | fromdateiso8601;
   # A resetsAt is an ISO string from cswap, or an epoch number from rebuilt below.

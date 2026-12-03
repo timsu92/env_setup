@@ -5,8 +5,10 @@
 #
 # Prints exactly one line:
 #   ok                          the active account is usable (or can't be judged)
-#   switch <num>                the active account is exhausted, <num> is the best
-#                               enabled account that is usable instead
+#   switch <num>                the active account is exhausted, <num> is the usable
+#                               enabled account with the most room left: the
+#                               largest (100 - pct) x plan multiplier of its
+#                               tighter window, the lowest number on a tie
 #   wait <resume> <reset>       nothing is usable. <resume> is the epoch the
 #                               earliest account clears (<reset> plus the
 #                               buffer), <reset> is that account's raw resetsAt
@@ -180,9 +182,10 @@ JQ_KEY_DEFS='
     else "\($a.email | clean)-\(if ($a.organizationUuid // "") == "" then "personal" else ($a.organizationUuid | clean) end)" end;
 '
 
-# jq: key(), the reset epoch of a window, the cswap pct raised by a hint and the
-# "exhausted"/"usable" rule. Shared by the decision, `current` and `accounts`, so
-# each rule exists once. Needs $hints $tol $now $thr5 $thr7 $buf.
+# jq: key(), the reset epoch of a window, the cswap pct raised by a hint, the
+# "exhausted"/"usable" rule and the plan multipliers and score. Shared by the
+# decision, `current` and `accounts`, so each rule exists once. Needs $hints $tol
+# $now $thr5 $thr7 $buf; mults and score take the tiers object ($tiers below).
 JQ_PCT_DEFS="$JQ_KEY_DEFS"'
   def ts: sub("\\.[0-9]+"; "") | sub("\\+00:00$"; "Z") | fromdateiso8601;
   def rst($k): (.usage // {})[$k].resetsAt | if . == null then null else ts end;
@@ -199,10 +202,35 @@ JQ_PCT_DEFS="$JQ_KEY_DEFS"'
              and ($h[4] + 1 >= $now - (.usageAgeSeconds // 0)) then ([$c, $hp] | max) else $c end
       else $c end;
   # A window whose reset is already past reads 0, whatever the pct says.
-  def fin($k): rst($k) as $r | (if $r != null and $r < $now then 0 else pct($k) end) as $p | "\($p) \($r // 0)";
+  def finp($k): rst($k) as $r | if $r != null and $r < $now then 0 else pct($k) end;
+  def fin($k): "\(finp($k)) \(rst($k) // 0)";
   def thr($k): if $k == "fiveHour" then $thr5 else $thr7 end;
   def exhausted($k): pct($k) >= thr($k) and (rst($k) == null or rst($k) + $buf > $now);
   def usable: (exhausted("fiveHour") | not) and (exhausted("sevenDay") | not);
+  # The plan capacity of the 5-hour and 7-day windows relative to a Pro seat, null
+  # where unknown. $tiers is {"<num>": {"s": seatTier, "u": userRateLimitTier,
+  # "o": organizationRateLimitTier}}; keep in sync with the Python mults().
+  def mults($tiers):
+    $tiers[.number | tostring] as $t
+    | if $t.s != null then (if $t.s == "team_standard" then [1.25, null] elif $t.s == "team_tier_1" then [6.25, null] else [null, null] end)
+      elif $t.u == "default_claude_max_5x" then [5, 5]
+      elif $t.u == "default_claude_max_20x" then [20, 20]
+      elif $t.o == "default_claude_ai" then [1, 1]
+      elif $t.o == "default_claude_max_5x" then [5, 5]
+      elif $t.o == "default_claude_max_20x" then [20, 20]
+      else [null, null] end;
+  # The room left: the smaller (100 - pct after reset) x multiplier of the windows
+  # the account has. A window with an unknown multiplier borrows the one of the
+  # other window, then 1. A window that is absent (Ultra has no 5-hour one) does not
+  # constrain; a window present without a pct, or no window at all, is null
+  # (unknown). Keep in sync with the Python score().
+  def score($tiers):
+    mults($tiers) as $m
+    | ($m[0] // $m[1] // 1) as $m5 | ($m[1] // $m[0] // 1) as $m7
+    | [ (["fiveHour", $m5], ["sevenDay", $m7]) as [$k, $mm]
+        | select(((.usage // {})[$k] | type) == "object")
+        | if .usage[$k].pct == null then null else (100 - finp($k)) * $mm end ]
+    | if length == 0 or any(. == null) then null else min end;
 '
 
 # Python: the same shared definitions (key, reset epoch, hinted pct, exhausted,
@@ -216,6 +244,13 @@ hints = json.loads(os.environ['HWAP_HINTS'])
 now = int(os.environ['HWAP_NOW'])
 thr = {'fiveHour': float(os.environ['HWAP_THR_5H']), 'sevenDay': float(os.environ['HWAP_THR_7D'])}
 buf = int(os.environ['HWAP_BUF'])
+
+# "<num> <config file>" lines, empty outside the decision and `accounts` modes.
+cfgs = {}
+for ln in os.environ.get('HWAP_CFGS', '').split('\n'):
+    if ln:
+        n, f = ln.split(' ', 1)
+        cfgs[n] = f
 
 def clean(x):
     return re.sub(r'[^A-Za-z0-9._@+-]', '_', x)
@@ -251,9 +286,12 @@ def pct(a, k):
     return c
 
 # A window whose reset is already past reads 0, whatever the pct says.
-def fin(a, k):
+def finp(a, k):
     r = rst(a, k)
-    return '%s %d' % (0 if r is not None and r < now else pct(a, k), r or 0)
+    return 0 if r is not None and r < now else pct(a, k)
+
+def fin(a, k):
+    return '%s %d' % (finp(a, k), rst(a, k) or 0)
 
 def exhausted(a, k):
     if pct(a, k) < thr[k]:
@@ -263,6 +301,47 @@ def exhausted(a, k):
 
 def usable(a):
     return not exhausted(a, 'fiveHour') and not exhausted(a, 'sevenDay')
+
+def tiers(num):
+    f = cfgs.get(str(num))
+    if f is None:
+        return {}
+    try:
+        with open(f) as fh:
+            o = json.load(fh).get('oauthAccount') or {}
+        return {'s': o.get('seatTier'), 'u': o.get('userRateLimitTier'), 'o': o.get('organizationRateLimitTier')}
+    except (OSError, ValueError, AttributeError):
+        return {}
+
+# The plan capacity of the 5-hour and 7-day windows relative to a Pro seat, None
+# where unknown. Same table as the jq mults(): keep in sync.
+def mults(a):
+    t = tiers(a.get('number'))
+    s, u, o = t.get('s'), t.get('u'), t.get('o')
+    if s is not None:
+        return {'team_standard': (1.25, None), 'team_tier_1': (6.25, None)}.get(s, (None, None))
+    if u in ('default_claude_max_5x', 'default_claude_max_20x'):
+        return {'default_claude_max_5x': (5, 5), 'default_claude_max_20x': (20, 20)}[u]
+    return {'default_claude_ai': (1, 1), 'default_claude_max_5x': (5, 5), 'default_claude_max_20x': (20, 20)}.get(o, (None, None))
+
+# The room left: the smaller (100 - pct after reset) x multiplier of the windows
+# the account has. A window with an unknown multiplier borrows the one of the
+# other window, then 1. A window that is absent (Ultra has no 5-hour one) does not
+# constrain; a window present without a pct, or no window at all, is None
+# (unknown). Same rule as the jq score(): keep in sync.
+def score(a):
+    m5, m7 = mults(a)
+    mm = {'fiveHour': m5 if m5 is not None else m7 if m7 is not None else 1,
+          'sevenDay': m7 if m7 is not None else m5 if m5 is not None else 1}
+    vals = []
+    for k in ('fiveHour', 'sevenDay'):
+        w = (a.get('usage') or {}).get(k)
+        if not isinstance(w, dict):
+            continue
+        if w.get('pct') is None:
+            return None
+        vals.append((100 - finp(a, k)) * mm[k])
+    return min(vals) if vals else None
 PYEOF
 
 # Without jq a Python interpreter is needed, for every mode.
@@ -319,37 +398,44 @@ PYEOF
   exit 0
 fi
 
+# cswap's config file of each account number (the first one in glob order), as
+# "<num> <path>" lines, and with jq their plan tiers as JSON. They give the plan
+# multipliers the decision and `accounts` modes need (`current` does not).
+# HWAP_CSWAP_CONFIG_DIR is only a test seam.
+cfg_dir="${HWAP_CSWAP_CONFIG_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/claude-swap/configs}"
+cfg_list=""
+cfg_seen=" "
+for cfg_file in "$cfg_dir"/.claude-config-*; do
+  [ -f "$cfg_file" ] || continue
+  [[ "${cfg_file##*/}" =~ ^\.claude-config-([0-9]+)- ]] || continue
+  cfg_num=$((10#${BASH_REMATCH[1]}))
+  case "$cfg_seen" in *" $cfg_num "*) continue ;; esac
+  cfg_seen="$cfg_seen$cfg_num "
+  cfg_list="$cfg_list$cfg_num $cfg_file"$'\n'
+done
+# {"<num>": {"s": seatTier, "u": userRateLimitTier, "o": organizationRateLimitTier}, ...}
+tiers_json='{}'
+if [ -z "$py" ]; then
+  tiers_body=""
+  tiers_sep=""
+  while read -r cfg_num cfg_file; do
+    [ -n "$cfg_num" ] || continue
+    cfg_tiers="$(jq -c '(.oauthAccount // {}) | {s: .seatTier, u: .userRateLimitTier, o: .organizationRateLimitTier}' "$cfg_file" 2>/dev/null)" || cfg_tiers=""
+    [ -n "$cfg_tiers" ] || continue
+    tiers_body="$tiers_body$tiers_sep\"$cfg_num\":$cfg_tiers"
+    tiers_sep=","
+  done <<< "$cfg_list"
+  tiers_json="{$tiers_body}"
+fi
+
 if [ "$accounts" = 1 ]; then
   [ -n "$json" ] || { emit 'error:cswap_output_unparsable'; exit 0; }
-  # cswap's config file of each account number (the first one in glob order),
-  # as "<num> <path>" lines. HWAP_CSWAP_CONFIG_DIR is only a test seam.
-  cfg_dir="${HWAP_CSWAP_CONFIG_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/claude-swap/configs}"
-  cfg_list=""
-  cfg_seen=" "
-  for cfg_file in "$cfg_dir"/.claude-config-*; do
-    [ -f "$cfg_file" ] || continue
-    [[ "${cfg_file##*/}" =~ ^\.claude-config-([0-9]+)- ]] || continue
-    cfg_num=$((10#${BASH_REMATCH[1]}))
-    case "$cfg_seen" in *" $cfg_num "*) continue ;; esac
-    cfg_seen="$cfg_seen$cfg_num "
-    cfg_list="$cfg_list$cfg_num $cfg_file"$'\n'
-  done
   acc=""
   if [ -z "$py" ]; then
-    # {"<num>": {"s": seatTier, "u": userRateLimitTier, "o": organizationRateLimitTier}, ...}
-    tiers_body=""
-    tiers_sep=""
-    while read -r cfg_num cfg_file; do
-      [ -n "$cfg_num" ] || continue
-      cfg_tiers="$(jq -c '(.oauthAccount // {}) | {s: .seatTier, u: .userRateLimitTier, o: .organizationRateLimitTier}' "$cfg_file" 2>/dev/null)" || cfg_tiers=""
-      [ -n "$cfg_tiers" ] || continue
-      tiers_body="$tiers_body$tiers_sep\"$cfg_num\":$cfg_tiers"
-      tiers_sep=","
-    done <<< "$cfg_list"
     acc="$(printf '%s' "$json" | jq -r \
       --argjson hints "$hints_json" --argjson tol "$RATE_LIMIT_HINT_TOLERANCE_SEC" --argjson now "$now" \
       --argjson thr5 "$RATE_LIMIT_GATE_PCT_5H" --argjson thr7 "$RATE_LIMIT_GATE_PCT_7D" --argjson buf "$RATE_LIMIT_RESUME_BUFFER_SEC" \
-      --argjson tiers "{$tiers_body}" '
+      --argjson tiers "$tiers_json" '
       '"$JQ_PCT_DEFS"'
       # The account as `current` reads its numbers: usage when ok, else lastGoodUsage, else none.
       def shown:
@@ -357,46 +443,13 @@ if [ "$accounts" = 1 ]; then
         elif (.lastGoodUsage | type) == "object" and .lastGoodUsage != {} and .lastGoodAgeSeconds != null
         then .usage = .lastGoodUsage | .usageStatus = "lastgood"
         else .usage = null end;
-      def mult($t):
-        if $t.s != null then (if $t.s == "team_standard" then "1.25 -" elif $t.s == "team_tier_1" then "6.25 -" else "- -" end)
-        elif $t.u == "default_claude_max_5x" then "5 5"
-        elif $t.u == "default_claude_max_20x" then "20 20"
-        elif $t.o == "default_claude_ai" then "1 1"
-        elif $t.o == "default_claude_max_5x" then "5 5"
-        elif $t.o == "default_claude_max_20x" then "20 20"
-        else "- -" end;
       (.accounts // []) | sort_by(.number)[]
       | (.usageStatus == "ok" and .disabled != true and usable) as $u
-      | "\(.number) \(key(.)) \(if .active == true then 1 else 0 end) \(if $u then 1 else 0 end) \(shown | "\(fin("fiveHour")) \(fin("sevenDay"))") \(mult($tiers[.number | tostring]))"
+      | "\(.number) \(key(.)) \(if .active == true then 1 else 0 end) \(if $u then 1 else 0 end) \(shown | "\(fin("fiveHour")) \(fin("sevenDay"))") \(mults($tiers) | map(if . == null then "-" else tostring end) | join(" "))"
     ' 2>/dev/null)" || { emit 'error:cswap_output_unparsable'; exit 0; }
   else
     acc="$({ printf '%s\n' "$PY_COMMON"; cat <<'PYEOF'
 d = json.loads(os.environ['HWAP_JSON'])
-cfgs = {}
-for ln in os.environ['HWAP_CFGS'].split('\n'):
-    if ln:
-        n, f = ln.split(' ', 1)
-        cfgs[n] = f
-
-def tiers(num):
-    f = cfgs.get(str(num))
-    if f is None:
-        return {}
-    try:
-        with open(f) as fh:
-            o = json.load(fh).get('oauthAccount') or {}
-        return {'s': o.get('seatTier'), 'u': o.get('userRateLimitTier'), 'o': o.get('organizationRateLimitTier')}
-    except (OSError, ValueError, AttributeError):
-        return {}
-
-def mult(t):
-    s, u, o = t.get('s'), t.get('u'), t.get('o')
-    if s is not None:
-        return {'team_standard': '1.25 -', 'team_tier_1': '6.25 -'}.get(s, '- -')
-    if u in ('default_claude_max_5x', 'default_claude_max_20x'):
-        return {'default_claude_max_5x': '5 5', 'default_claude_max_20x': '20 20'}[u]
-    return {'default_claude_ai': '1 1', 'default_claude_max_5x': '5 5', 'default_claude_max_20x': '20 20'}.get(o, '- -')
-
 # The account as `current` reads its numbers: usage when ok, else lastGoodUsage, else none.
 def shown(a):
     if a.get('usageStatus') == 'ok':
@@ -410,7 +463,7 @@ for a in sorted(d.get('accounts') or [], key=lambda x: x.get('number', 0)):
     u = a.get('usageStatus') == 'ok' and a.get('disabled') is not True and usable(a)
     s = shown(a)
     print('%s %s %d %d %s %s %s' % (a.get('number'), key(a), 1 if a.get('active') is True else 0, 1 if u else 0,
-                                    fin(s, 'fiveHour'), fin(s, 'sevenDay'), mult(tiers(a.get('number')))))
+                                    fin(s, 'fiveHour'), fin(s, 'sevenDay'), ' '.join('-' if m is None else '%g' % m for m in mults(a))))
 PYEOF
     } | HWAP_JSON="$json" HWAP_HINTS="$hints_json" HWAP_TOL="$RATE_LIMIT_HINT_TOLERANCE_SEC" HWAP_NOW="$now" HWAP_CFGS="$cfg_list" \
       HWAP_THR_5H="$RATE_LIMIT_GATE_PCT_5H" HWAP_THR_7D="$RATE_LIMIT_GATE_PCT_7D" HWAP_BUF="$RATE_LIMIT_RESUME_BUFFER_SEC" "$py" - 2>/dev/null)" || { emit 'error:cswap_output_unparsable'; exit 0; }
@@ -423,7 +476,8 @@ out=""
 if [ -z "$py" ]; then
   out="$(printf '%s' "$json" | jq -r \
     --argjson hints "$hints_json" --argjson tol "$RATE_LIMIT_HINT_TOLERANCE_SEC" \
-    --argjson thr5 "$RATE_LIMIT_GATE_PCT_5H" --argjson thr7 "$RATE_LIMIT_GATE_PCT_7D" --argjson buf "$RATE_LIMIT_RESUME_BUFFER_SEC" --argjson now "$now" '
+    --argjson thr5 "$RATE_LIMIT_GATE_PCT_5H" --argjson thr7 "$RATE_LIMIT_GATE_PCT_7D" --argjson buf "$RATE_LIMIT_RESUME_BUFFER_SEC" --argjson now "$now" \
+    --argjson tiers "$tiers_json" '
     '"$JQ_PCT_DEFS"'
     # Epoch this account clears, or null when a window gives no resetsAt.
     def clears_at:
@@ -436,7 +490,7 @@ if [ -z "$py" ]; then
       elif $active != null and ($active | usable) then "ok"
       else
         ($ok | map(select(.active != true and usable))
-             | sort_by([ ([pct("fiveHour"), pct("sevenDay")] | max), .number ])) as $alts
+             | sort_by(score($tiers) as $s | [($s == null | if . then 1 else 0 end), (if $s == null then 0 else -$s end), .number])) as $alts
         | if ($alts | length) > 0 then
             (if $active == null then "ok" else "switch \($alts[0].number)" end)
           else
@@ -468,7 +522,7 @@ elif active is not None and usable(active):
 else:
     alts = sorted(
         (a for a in ok if a.get('active') is not True and usable(a)),
-        key=lambda a: (max(pct(a, 'fiveHour'), pct(a, 'sevenDay')), a.get('number', 0)),
+        key=lambda a: ((1, 0) if score(a) is None else (0, -score(a))) + (a.get('number', 0),),
     )
     if alts:
         print('ok' if active is None else 'switch %s' % alts[0].get('number'), end='')
@@ -483,7 +537,7 @@ else:
         else:
             print('ok', end='')
 PYEOF
-  } | HWAP_JSON="$json" HWAP_HINTS="$hints_json" HWAP_TOL="$RATE_LIMIT_HINT_TOLERANCE_SEC" HWAP_THR_5H="$RATE_LIMIT_GATE_PCT_5H" HWAP_THR_7D="$RATE_LIMIT_GATE_PCT_7D" HWAP_BUF="$RATE_LIMIT_RESUME_BUFFER_SEC" HWAP_NOW="$now" \
+  } | HWAP_JSON="$json" HWAP_HINTS="$hints_json" HWAP_TOL="$RATE_LIMIT_HINT_TOLERANCE_SEC" HWAP_THR_5H="$RATE_LIMIT_GATE_PCT_5H" HWAP_THR_7D="$RATE_LIMIT_GATE_PCT_7D" HWAP_BUF="$RATE_LIMIT_RESUME_BUFFER_SEC" HWAP_NOW="$now" HWAP_CFGS="$cfg_list" \
     "$py" - 2>/dev/null)" || out=""
 fi
 

@@ -15,9 +15,9 @@ Spec issue：#51。三份 spec 的 issue 依序是 #50、#51、#52。
 
 ## Solution
 
-兩支 hook 合併成一支 smart compact hook，用一個狀態檔、一把鎖。每一輪記住自己是**計畫切換**還是**強制切換**，前半段保留兩邊原本的停法，後半段共用。計畫切換的準備途中碰到門檻，就升級成強制切換。帳號用完又沒有帳號可切時的暫停 (gate) 仍然由同一支 hook 在 `PreToolUse`/`UserPromptSubmit` 執行。
+兩支 hook 合併成一支 smart compact hook，用一個狀態檔、一把鎖。每次**流程** (一個 session 從進入準備階段到回到待命) 記住自己是**計畫切換**還是**強制切換**，前半段保留兩邊原本的停法，後半段共用。計畫切換的準備途中碰到門檻，就升級成強制切換。帳號用完又沒有帳號可切時的暫停 (gate) 仍然由同一支 hook 在 `PreToolUse`/`UserPromptSubmit` 執行。
 
-所有名稱改成 smart compact，使用者指令變成 `/smart-compact-skip` 與 `/smart-compact-standby`。statusline 在任何一輪進行中都顯示目前的 phase，不再只限於有 ledger 的時候。順便修正上面三個行為：只在等 `idle_prompt` 時判斷使用者接手、compact 完帳號可用就繼續、context 不到 200k 不參與。
+所有名稱改成 smart compact，使用者指令變成 `/smart-compact-skip` 與 `/smart-compact-standby`。statusline 在流程進行中都顯示目前的 phase，不再只限於有 ledger 的時候。順便修正上面三個行為：只在等 `idle_prompt` 時判斷使用者接手、compact 完帳號可用就繼續、context 不到 200k 不參與。
 
 ## User Stories
 
@@ -25,15 +25,15 @@ Spec issue：#51。三份 spec 的 issue 依序是 #50、#51、#52。
 2. 身為使用者，我希望計畫切換仍然等 agent 做完這個 task 才停下，這樣不會在 task 做到一半時被打斷
 3. 身為使用者，我希望強制切換仍然在下一個 tool 事件就停下，這樣不會帶著用完的帳號繼續做事
 4. 身為使用者，我希望計畫切換的準備途中帳號到了門檻，就直接轉成強制切換，這樣不會等 task 做完才發現已經超過上限
-5. 身為使用者，我希望 agent 還在做 task 時我補充的一句話不會取消這一輪計畫切換，這樣我可以放心地跟 agent 說話
-6. 身為使用者，我希望 agent 停下之後、自動 compact 之前，我送出的 prompt 仍然會讓這一輪退出並設 suppress，這樣我想接手時系統會讓開
+5. 身為使用者，我希望 agent 還在做 task 時我補充的一句話不會取消這次計畫切換，這樣我可以放心地跟 agent 說話
+6. 身為使用者，我希望 agent 停下之後、自動 compact 之前，我送出的 prompt 仍然會讓這次流程退出並設 suppress，這樣我想接手時系統會讓開
 7. 身為使用者，我希望強制切換時我送出的 prompt 被擋下，compact 並切完帳號後再送出，跟現在一樣
 8. 身為使用者，我希望 compact 完只要帳號可以用就送「繼續」，不再因為預算估算偏低而等窗口 reset，這樣不會無故停很久
 9. 身為使用者，我希望 context 不到 200k 的 session 不參與 compact，直接照原本的方式處理，這樣不會為了省一點點而停下
 10. 身為使用者，我希望計畫切換挑帳號用 spec A 的計畫切換查詢，強制切換用 gate，這樣兩種切換挑帳號的規則一致
 11. 身為使用者，我希望指令改名成 `/smart-compact-skip`、`/smart-compact-standby`，而且意思不變，這樣名稱跟產品一致
 12. 身為使用者，我希望 statusline 在強制切換進行中也顯示 phase，這樣我看得出它停在哪一步
-13. 身為使用者，我希望沒有在跑 plan (沒有 ledger) 的 session，在一輪進行中也顯示 phase，這樣不跑 plan 的 session 一樣看得到狀態
+13. 身為使用者，我希望沒有在跑 plan (沒有 ledger) 的 session，在流程進行中也顯示 phase，這樣不跑 plan 的 session 一樣看得到狀態
 14. 身為使用者，我希望帳號用完、在等可用帳號時，第三行不重複顯示等待的狀態，而由 `⏸ Paused` 那一行說明，這樣同一件事不會出現兩次
 15. 身為使用者，我希望 statusline 的回合計時 (turn 開始與結束) 跟現在一樣準確，這樣合併不會影響計時
 16. 身為使用者，我希望部署新版本時，舊的 hook script、舊的 skill 與 `settings.json` 裡舊的註冊都被移除，這樣不會有兩支 hook 同時動作
@@ -51,16 +51,16 @@ Spec issue：#51。三份 spec 的 issue 依序是 #50、#51、#52。
 - 每個 session 一個狀態檔、一把鎖，取代兩邊各自的狀態檔。被擋下的多行 prompt 仍然另外存一個檔
 - 新版本不讀舊版本的狀態檔。部署時正在進行的舊流程會中斷，回到待命，舊檔留在 `/tmp` 直到重開機。每個 repo 的預算歷史也在 `/tmp`，重開機後會一起清掉，statusline 的預算會顯示 `?`，直到重新累積幾筆 task
 
-### 狀態：phase 加上一輪的種類
+### 狀態：phase 加上流程的種類
 
 - phase 是兩邊的聯集：`standby`，計畫切換準備階段的 `armed`、`stopped`、`to-compact`，強制切換準備階段的 `queued`、`stopping`，以及共用的 `compacting`、`waiting`、`continuing`
-- 進入準備階段時記下這一輪的種類 (計畫或強制)。共用的後半段依種類決定 compact 後要送什麼：強制切換照 hwap 現在的規則 (重送被擋下的 prompt、被打斷的才送「繼續」、其他不送)，計畫切換送「繼續」
+- 進入準備階段時記下這次流程的種類 (計畫或強制)。共用的後半段依種類決定 compact 後要送什麼：強制切換照 hwap 現在的規則 (重送被擋下的 prompt、被打斷的才送「繼續」、其他不送)，計畫切換送「繼續」
 - **升級**：在 `armed` 或 `stopped` 時 gate 判斷要切換，而且強制切換的啟動條件成立，就直接轉成 `queued`、種類改成強制。這取代現在 hwap 替 ideal-compact 設 `skip` 的做法
 - 兩邊的逾時、`skip`、`suppress`、`dirty`、`pending_inject`、ledger 相關欄位、送鍵與輸入框檢查都照附錄的現行行為保留，除了下面列出的改變
 
 ### 行為的改變 (只有這幾項)
 
-- **suppress 的時機**：計畫切換在 `armed` 時，使用者送出的一般 prompt 不再讓這一輪退出，維持 `armed`。只有在 `stopped` (agent 已經依要求停下，正在等 `idle_prompt`) 時使用者送出 prompt，才退回 `standby` 並設 suppress。強制切換不受影響
+- **suppress 的時機**：計畫切換在 `armed` 時，使用者送出的一般 prompt 不再讓這次流程退出，維持 `armed`。使用者的 prompt 可能讓 agent 改做別的事而忘了要停下，這由現行的「每完成一個 task 就再注入一次暫停指示」補上，不另外處理。只有在 `stopped` (agent 已經依要求停下，正在等 `idle_prompt`) 時使用者送出 prompt，才退回 `standby` 並設 suppress。強制切換不受影響
 - **拿掉 compact 後的預算等待**：計畫切換 compact 完後，用 spec A 的計畫切換查詢決定要不要切、切到哪個帳號，接著只要 gate 判斷帳號可以用就送「繼續」，不再看預算是否 > 2
 - **參與條件改成 context ≥ 200k**：計畫切換進入 `armed`、強制切換進入 `queued` 都要求目前的 context ≥ 200k (常數，之後可以調)。context 是 transcript 裡主對話最後一筆 assistant 紀錄的 `input_tokens`、`cache_read_input_tokens`、`cache_creation_input_tokens` 之和。最後一個 compact 邊界之後還沒有 assistant 紀錄時，視為剛 compact 完，context 小於門檻。讀不到 transcript 時視為達到門檻。這取代 hwap 現在的「上次 compact 後有 assistant 回覆」條件。強制切換因為 context 不足而不啟動時，照現在的做法直接切帳號
 
@@ -68,7 +68,7 @@ Spec issue：#51。三份 spec 的 issue 依序是 #50、#51、#52。
 
 - hook script、狀態檔、鎖檔、stderr 的前綴都改成 smart compact
 - 屬於這個機制的常數 (原本的 `IDEAL_COMPACT_*` 與 hwap 流程用的常數) 改成 `SMART_COMPACT_*`。gate 與 helper 的常數 (例如 `RATE_LIMIT_*`) 不改
-- 使用者指令與它們的 HTML 標記改成 `/smart-compact-skip`、`/smart-compact-standby`、`<!-- smart-compact:skip -->`、`<!-- smart-compact:standby -->`，意思不變
+- 使用者指令與它們的 HTML 標記改成 `/smart-compact-skip`、`/smart-compact-standby`、`<!-- smart-compact:skip -->`、`<!-- smart-compact:standby -->`，意思不變。這兩個指令只作用在計畫切換，強制切換跟現在一樣沒有使用者指令
 - hwap-helper 不改名，它是 gate 與 statusline 共用的帳號判斷工具，不屬於 smart compact
 
 ### statusline
@@ -86,7 +86,7 @@ Spec issue：#51。三份 spec 的 issue 依序是 #50、#51、#52。
 ## Testing Decisions
 
 - **好的測試**：從 stdin 餵 hook 的 JSON，只檢查外部看得到的結果：hook 的 stdout (注入的指示、block 的決定)、狀態檔、fake tmux/screen 收到的鍵、fake cswap 收到的呼叫。不檢查內部函式
-- **主要 seam：hook 本身**，搭配既有的 fake tmux、screen、cswap。前例是 `tests/ideal-compact-hook.sh` 與 `tests/hwap-compact-flow.sh`，兩支的所有情境都搬到新 hook 上，作為「行為沒變」的驗收。只有〈行為的改變〉列出的三項可以改預期結果，每一處改動都要能對應到其中一項
+- **主要 seam：hook 本身**，搭配既有的 fake tmux、screen、cswap。前例是 `tests/ideal-compact-hook.sh` 與 `tests/hwap-compact-flow.sh`，兩支的所有情境都搬到新 hook 上，作為「行為沒變」的驗收。可以改預期結果的只有：〈行為的改變〉的三項、〈改名〉、〈statusline〉一節，以及 spec A 已經改掉的挑帳號規則。每一處改動都要能對應到其中一項
 - **新增的情境**：計畫切換升級成強制切換、`armed` 時使用者送 prompt 維持 `armed`、`stopped` 時使用者送 prompt 退出並設 suppress、compact 後預算 ≤ 2 但帳號可用時立刻送「繼續」、context 剛好在 200k 上下、transcript 讀不到
 - **statusline**：沿用 `tests/statusline-ideal-compact.sh` 的做法，加上沒有 ledger、強制切換的 phase、等帳號時不加標籤
 - **role 的移除**：沿用 `tests/install-hooks.sh` 測 hook 註冊的新增與移除

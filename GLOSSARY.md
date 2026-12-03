@@ -14,16 +14,20 @@ _Avoid_: switch、換號
 在切帳號之前，先讓 session 在舊帳號上 compact，切完再讓它接著做的機制。由原本的 ideal-compact 與 hwap 的 compact-before-switch 合併而成。
 _Avoid_: ideal-compact、hwap 流程
 
+**流程**:
+一個 session 自己的 smart compact，從進入準備階段到回到待命的過程。計畫切換與強制切換是流程的兩種。
+_Avoid_: 一輪 (留給整台機器的切換)
+
 **計畫切換**:
-smart compact 依預算 (目前帳號還能做幾個 task) 預先安排的一輪，在 task 邊界停下，使用者可以中途接手或取消。
+依預算 (目前帳號還能做幾個 task) 預先安排的流程，在 task 邊界停下，使用者可以中途接手或取消。
 _Avoid_: 預算切換、ideal-compact 切換
 
 **強制切換**:
-smart compact 因為帳號用量到門檻而發動的一輪，agent 在下一個 tool 事件就停下，使用者不能取消。
+因為帳號用量到門檻而發動的流程，agent 在下一個 tool 事件就停下，使用者不能取消。
 _Avoid_: 門檻切換、hwap 切換
 
 **一輪**:
-從某個 session 判斷需要切帳號開始，到切完帳號或不再需要切為止的期間。計畫切換與強制切換都以一輪為單位。
+整台機器的一次切帳號，從某個 session 真的要切帳號開始 (目前帳號用完，或計畫切換 compact 完發現有更好的帳號)，到切完帳號或不再需要切為止。登記板以一輪為單位。
 _Avoid_: round、切換週期
 
 **登記板**:

@@ -84,6 +84,25 @@
 #                                 anything else - -, also a missing/unreadable file
 #   error:<reason>              cswap failed or its output is unusable (one line)
 #
+# With the single argument `planned` (used by the compact flow to decide, while
+# the active account still has room, whether to move to a clearly better one)
+# nothing of the above is printed. Instead exactly one line, ending in a newline:
+#   switch <num>                <num> is the best candidate and its score is at
+#                               least PLANNED_SWITCH_MIN_GAIN x the active account's
+#   stay                        anything else, including every case where the
+#                               active account's score is unknown: no active
+#                               account, its usageStatus not ok, its score null, or
+#                               neither of its plan multipliers known (the fallback
+#                               of 1 for an unknown multiplier would underrate it
+#                               and tip the answer toward switching)
+#   error:<reason>              cswap failed or its output is unusable
+# The score is the one the decision ranks by. A candidate is an account the
+# decision would consider (ok, not disabled, plan not expired) that is not the
+# active one and is usable, whose usageAgeSeconds is a number of at most
+# PLANNED_SWITCH_MAX_AGE_SEC, and whose score is known. The first by (highest score,
+# lowest number) is the only one compared: if it does not pass, none behind it
+# does. The active account need not be usable: only the scores are compared.
+#
 # --with-usage may be followed by --stdin-resets <r5> <r7>: Claude Code's own
 # resets_at (epoch seconds) for the 5-hour and 7-day windows. Anything that is
 # not all digits counts as 0. Without it <m5> and <m7> are 0.
@@ -100,12 +119,15 @@ set -u
 with_usage=0
 current=0
 accounts=0
+planned=0
 stdin_r5=0
 stdin_r7=0
 if [ "${1:-}" = "current" ]; then
   current=1
 elif [ "${1:-}" = "accounts" ]; then
   accounts=1
+elif [ "${1:-}" = "planned" ]; then
+  planned=1
 elif [ "${1:-}" = "--with-usage" ]; then
   with_usage=1
   if [ "${2:-}" = "--stdin-resets" ]; then
@@ -117,9 +139,9 @@ fi
 
 # Prints the answer ($1), plus the usage line ($2, default "usage none") in
 # --with-usage mode. Every exit goes through here so no path forgets line 2.
-# In `current` and `accounts` mode the line gets a trailing newline.
+# In `current`, `accounts` and `planned` mode the line gets a trailing newline.
 emit() {
-  if [ "$current" = 1 ] || [ "$accounts" = 1 ]; then printf '%s\n' "$1"; return; fi
+  if [ "$current" = 1 ] || [ "$accounts" = 1 ] || [ "$planned" = 1 ]; then printf '%s\n' "$1"; return; fi
   printf '%s' "$1"
   if [ "$with_usage" = 1 ]; then printf '\n%s' "${2:-usage none}"; fi
 }
@@ -136,6 +158,16 @@ RATE_LIMIT_RESUME_BUFFER_SEC=120
 # they differ by at most this many seconds (cswap's carries fractions, and it
 # is unknown whether Claude Code rounds or truncates).
 RATE_LIMIT_HINT_TOLERANCE_SEC=3
+
+# `planned` only trusts a candidate whose usage cswap fetched at most this long
+# ago. 660 is cswap 1.4.0's poll policy for an idle spare account (at most 600 s
+# between fetches, plus its +-10% random jitter). If cswap changes that schedule,
+# change this too.
+PLANNED_SWITCH_MAX_AGE_SEC=660
+
+# `planned` switches only when the best candidate's score is at least this many
+# times the active account's.
+PLANNED_SWITCH_MIN_GAIN=1.2
 
 cswap=""
 if command -v cswap >/dev/null 2>&1; then cswap=cswap
@@ -187,8 +219,9 @@ JQ_KEY_DEFS='
 '
 
 # jq: key(), the reset epoch of a window, the cswap pct raised by a hint, the
-# "exhausted"/"usable" rule and the plan multipliers and score. Shared by the
-# decision, `current` and `accounts`, so each rule exists once. Needs $hints $tol
+# "exhausted"/"usable" rule, plan_expired/eligible and the plan multipliers and
+# score. Shared by the decision, `current`, `accounts` and `planned`, so each rule
+# exists once. Needs $hints $tol
 # $now $thr5 $thr7 $buf; mults and score take the tiers object ($tiers below).
 JQ_PCT_DEFS="$JQ_KEY_DEFS"'
   def ts: sub("\\.[0-9]+"; "") | sub("\\+00:00$"; "Z") | fromdateiso8601;
@@ -211,6 +244,10 @@ JQ_PCT_DEFS="$JQ_KEY_DEFS"'
   def thr($k): if $k == "fiveHour" then $thr5 else $thr7 end;
   def exhausted($k): pct($k) >= thr($k) and (rst($k) == null or rst($k) + $buf > $now);
   def usable: (exhausted("fiveHour") | not) and (exhausted("sevenDay") | not);
+  # A missing plan, or one that does not say expired: true, is not expired.
+  def plan_expired: (try .plan.expired catch null) == true;
+  # An account the decision and `planned` may move to or wait for.
+  def eligible: .usageStatus == "ok" and .disabled != true and (plan_expired | not);
   # The plan capacity of the 5-hour and 7-day windows relative to a Pro seat, null
   # where unknown. $tiers is {"<num>": {"s": seatTier, "u": userRateLimitTier,
   # "o": organizationRateLimitTier}}; keep in sync with the Python mults().
@@ -241,7 +278,8 @@ JQ_PCT_DEFS="$JQ_KEY_DEFS"'
 '
 
 # Python: the same shared definitions (key, reset epoch, hinted pct, exhausted,
-# usable, cfgs/tiers/mults/score), prepended to the decision, `current` and `accounts` scripts.
+# usable, plan_expired/eligible, cfgs/tiers/mults/score), prepended to the
+# decision, `current`, `accounts` and `planned` scripts.
 read -r -d '' PY_COMMON <<'PYEOF' || true
 import json, os, re
 from datetime import datetime
@@ -252,7 +290,7 @@ now = int(os.environ['HWAP_NOW'])
 thr = {'fiveHour': float(os.environ['HWAP_THR_5H']), 'sevenDay': float(os.environ['HWAP_THR_7D'])}
 buf = int(os.environ['HWAP_BUF'])
 
-# "<num> <config file>" lines, empty outside the decision and `accounts` modes.
+# "<num> <config file>" lines, empty outside the decision, `accounts` and `planned` modes.
 cfgs = {}
 for ln in os.environ.get('HWAP_CFGS', '').split('\n'):
     if ln:
@@ -308,6 +346,15 @@ def exhausted(a, k):
 
 def usable(a):
     return not exhausted(a, 'fiveHour') and not exhausted(a, 'sevenDay')
+
+# A missing plan, or one that does not say expired: true, is not expired.
+def plan_expired(a):
+    p = a.get('plan')
+    return isinstance(p, dict) and p.get('expired') is True
+
+# An account the decision and `planned` may move to or wait for.
+def eligible(a):
+    return a.get('usageStatus') == 'ok' and a.get('disabled') is not True and not plan_expired(a)
 
 def tiers(num):
     f = cfgs.get(str(num))
@@ -485,6 +532,78 @@ PYEOF
   exit 0
 fi
 
+if [ "$planned" = 1 ]; then
+  [ -n "$json" ] || { emit 'error:cswap_output_unparsable'; exit 0; }
+  pl=""
+  if [ -z "$py" ]; then
+    pl="$(printf '%s' "$json" | jq -r \
+      --argjson hints "$hints_json" --argjson tol "$RATE_LIMIT_HINT_TOLERANCE_SEC" --argjson now "$now" \
+      --argjson thr5 "$RATE_LIMIT_GATE_PCT_5H" --argjson thr7 "$RATE_LIMIT_GATE_PCT_7D" --argjson buf "$RATE_LIMIT_RESUME_BUFFER_SEC" \
+      --argjson maxage "$PLANNED_SWITCH_MAX_AGE_SEC" --argjson gain "$PLANNED_SWITCH_MIN_GAIN" \
+      --argjson tiers "$tiers_json" '
+      '"$JQ_PCT_DEFS"'
+      # The score of the active account, null (unknown) when it cannot be judged.
+      def cur_score:
+        if . == null or .usageStatus != "ok" then null
+        else mults($tiers) as $m | if $m[0] == null and $m[1] == null then null else score($tiers) end end;
+      (.accounts // []) as $accts
+      | ($accts | map(select(.active == true)) | .[0]) as $cur
+      | ($cur | cur_score) as $cs
+      | if $cs == null then "stay"
+        else
+          ($accts | map(select(eligible and .active != true and usable
+                               and (.usageAgeSeconds | type) == "number" and .usageAgeSeconds <= $maxage)
+                        | {n: .number, s: score($tiers)})
+                  | map(select(.s != null))
+                  | sort_by([-.s, .n])) as $c
+          | if ($c | length) > 0 and $c[0].s >= $cs * $gain then "switch \($c[0].n)" else "stay" end
+        end
+    ' 2>/dev/null)" || { emit 'error:cswap_output_unparsable'; exit 0; }
+  else
+    pl="$({ printf '%s\n' "$PY_COMMON"; cat <<'PYEOF'
+d = json.loads(os.environ['HWAP_JSON'])
+maxage = float(os.environ['HWAP_MAX_AGE'])
+gain = float(os.environ['HWAP_MIN_GAIN'])
+
+# The active account's score, None (unknown) when it cannot be judged.
+def cur_score(a):
+    if a is None or a.get('usageStatus') != 'ok':
+        return None
+    m5, m7 = mults(a)
+    if m5 is None and m7 is None:
+        return None
+    return score(a)
+
+accts = d.get('accounts') or []
+cur = next((a for a in accts if a.get('active') is True), None)
+cs = cur_score(cur)
+if cs is None:
+    print('stay')
+else:
+    cands = []
+    for a in accts:
+        age = a.get('usageAgeSeconds')
+        if not (eligible(a) and a.get('active') is not True and usable(a)
+                and isinstance(age, (int, float)) and not isinstance(age, bool) and age <= maxage):
+            continue
+        s = score(a)
+        if s is not None:
+            cands.append((-s, a.get('number', 0), s))
+    cands.sort()
+    if cands and cands[0][2] >= cs * gain:
+        print('switch %s' % cands[0][1])
+    else:
+        print('stay')
+PYEOF
+    } | HWAP_JSON="$json" HWAP_HINTS="$hints_json" HWAP_TOL="$RATE_LIMIT_HINT_TOLERANCE_SEC" HWAP_NOW="$now" HWAP_CFGS="$cfg_list" \
+      HWAP_THR_5H="$RATE_LIMIT_GATE_PCT_5H" HWAP_THR_7D="$RATE_LIMIT_GATE_PCT_7D" HWAP_BUF="$RATE_LIMIT_RESUME_BUFFER_SEC" \
+      HWAP_MAX_AGE="$PLANNED_SWITCH_MAX_AGE_SEC" HWAP_MIN_GAIN="$PLANNED_SWITCH_MIN_GAIN" "$py" - 2>/dev/null)" || { emit 'error:cswap_output_unparsable'; exit 0; }
+  fi
+  [ -n "$pl" ] || { emit 'error:cswap_output_unparsable'; exit 0; }
+  emit "$pl"
+  exit 0
+fi
+
 out=""
 if [ -z "$py" ]; then
   out="$(printf '%s' "$json" | jq -r \
@@ -498,7 +617,7 @@ if [ -z "$py" ]; then
       | if length > 0 and all(. != null) then max + $buf else null end;
     (.accounts // []) as $accts
     | ($accts | map(select(.active == true)) | .[0]) as $active
-    | ($accts | map(select(.usageStatus == "ok" and .disabled != true and ((try .plan.expired catch null) != true)))) as $ok
+    | ($accts | map(select(eligible))) as $ok
     | if $active != null and $active.usageStatus != "ok" then "ok"
       elif $active != null and ($active | usable) then "ok"
       else
@@ -507,7 +626,7 @@ if [ -z "$py" ]; then
         | if ($alts | length) > 0 then
             (if $active == null then "ok" else "switch \($alts[0].number)" end)
           else
-            ([ ($ok + ([$active] | map(select(. != null and .usageStatus == "ok" and ((try .plan.expired catch null) != true)))))
+            ([ ($ok + ([$active] | map(select(. != null and eligible))))
                | unique_by(.number)[] | clears_at | select(. != null) ] ) as $times
             | if ($times | length) > 0 then ($times | min) as $r | "wait \($r) \($r - $buf)"
               else "ok" end
@@ -524,14 +643,9 @@ def clears_at(a):
         return None
     return max(times) + buf
 
-# A missing plan, or one that does not say expired: true, is not expired.
-def plan_expired(a):
-    p = a.get('plan')
-    return isinstance(p, dict) and p.get('expired') is True
-
 accts = d.get('accounts') or []
 active = next((a for a in accts if a.get('active') is True), None)
-ok = [a for a in accts if a.get('usageStatus') == 'ok' and a.get('disabled') is not True and not plan_expired(a)]
+ok = [a for a in accts if eligible(a)]
 
 if active is not None and active.get('usageStatus') != 'ok':
     print('ok', end='')

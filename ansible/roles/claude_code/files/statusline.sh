@@ -727,7 +727,7 @@ if [ -n "$__ic_sdir" ] && declare -F __state_read >/dev/null && declare -F __bud
     __ic_warn=0
     case "$__ic_n" in
       ''|*[!0-9]*) __ic_text+="?" ;;
-      *) __ic_text+="$__ic_n"; [ "$__ic_n" -le "${IDEAL_COMPACT_WARN_TASKS:-6}" ] && __ic_warn=1 ;;
+      *) __ic_text+="$__ic_n"; [ "$__ic_n" -le "${IDEAL_COMPACT_WARN_TASKS:-4}" ] && __ic_warn=1 ;;
     esac
     __ic_phase="$(__phase_display "$__ic_sdir" "$(date +%s)")"
     case "$__ic_phase" in ''|standby) ;; *) __ic_text+=" [$__ic_phase]" ;; esac

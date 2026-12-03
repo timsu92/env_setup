@@ -4,8 +4,8 @@
 # under `set -u`. Everything here is a constant or a function definition.
 
 # ---- constants (the only copy; nothing else defines these) ----
-IDEAL_COMPACT_WARN_TASKS=6
-IDEAL_COMPACT_ARM_TASKS=3
+IDEAL_COMPACT_WARN_TASKS=4
+IDEAL_COMPACT_ARM_TASKS=2
 IDEAL_COMPACT_MARKER='[[STOP_FOR_COMPACT]]'
 IDEAL_COMPACT_RATE_SAMPLES=5
 IDEAL_COMPACT_HISTORY_PER_ACCOUNT=20

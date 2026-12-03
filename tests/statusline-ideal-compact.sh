@@ -91,14 +91,18 @@ new_session; state phase=armed "ledger=$T/ledger/missing.md"
 render
 [ "$(printf '%s\n' "$TXT" | wc -l)" = 2 ] && ok "unreadable ledger: two lines" || bad "unreadable ledger: two lines" "$TXT"
 
-# 4. 2 of 4 done, budget 5 -> warning colour; phase standby is not shown.
-new_session; state phase=standby "ledger=$LEDGER"; hist 5.5
+# 4. 2 of 4 done, budget 4 (IDEAL_COMPACT_WARN_TASKS) -> warning colour; phase standby is not shown.
+new_session; state phase=standby "ledger=$LEDGER"; hist 7.0
 BACKEND_ENV="TMUX=$T/sock,1,0 TMUX_PANE=%1" render; BACKEND_ENV=''
-line3_is "budget 5: text" '📋 2 left · budget 5'
-has "$RAW" "$WARN_SGR" && ok "budget 5: warning colour" || bad "budget 5: warning colour" "no SGR 1;38;2;224;175;104"
+line3_is "budget 4: text" '📋 2 left · budget 4'
+has "$RAW" "$WARN_SGR" && ok "budget 4: warning colour" || bad "budget 4: warning colour" "no SGR 1;38;2;224;175;104"
 [ "$(grep -c '^current$' <<<"$CALLS")" = 1 ] && [ "$(grep -c '^accounts$' <<<"$CALLS")" = 1 ] && ok "ledger: one current and one accounts call" || bad "helper calls" "$CALLS"
 
-# 5. Budget 9: not the warning colour.
+# 5. Budget 5, just above the warning line, and budget 9: not the warning colour.
+new_session; state phase=standby "ledger=$LEDGER"; hist 5.5
+render
+line3_is "budget 5: text" '📋 2 left · budget 5'
+has "$RAW" "$WARN_SGR" && bad "budget 5: no warning colour" "SGR present" || ok "budget 5: no warning colour"
 new_session; state phase=standby "ledger=$LEDGER"; hist 3.3
 render
 line3_is "budget 9: text" '📋 2 left · budget 9'
@@ -133,14 +137,16 @@ line3_is "expired to-compact: no phase" '📋 2 left · budget 9'
 new_session; state phase=to-compact "phase_at=$((NOW-5))" "ledger=$LEDGER"; hist 3.3
 render; line3_is "fresh to-compact is shown" '📋 2 left · budget 9 [to-compact]'
 
-# 10. No backend: the text appears with budget <= 6 only.
+# 10. No backend: the text appears with budget <= 4 only.
+new_session; state phase=armed "ledger=$LEDGER"; hist 7.0
+render; line3_is "budget 4, no backend" '📋 2 left · budget 4 [armed] · no auto-compact: no tmux/screen'
 new_session; state phase=armed "ledger=$LEDGER"; hist 5.5
-render; line3_is "budget 5, no backend" '📋 2 left · budget 5 [armed] · no auto-compact: no tmux/screen'
+render; line3_lacks "budget 5, no backend: no such text" 'no auto-compact'
 new_session; state phase=armed "ledger=$LEDGER"; hist 3.3
 render; line3_lacks "budget 9, no backend: no such text" 'no auto-compact'
-new_session; state phase=armed "ledger=$LEDGER"; hist 5.5
+new_session; state phase=armed "ledger=$LEDGER"; hist 7.0
 BACKEND_ENV="TMUX=$T/sock,1,0 TMUX_PANE=%1" render; BACKEND_ENV=''
-line3_lacks "budget 5, tmux: no such text" 'no auto-compact'
+line3_lacks "budget 4, tmux: no such text" 'no auto-compact'
 new_session; state phase=armed "ledger=$LEDGER"
 render; line3_lacks "budget ?, no backend: no such text" 'no auto-compact'
 

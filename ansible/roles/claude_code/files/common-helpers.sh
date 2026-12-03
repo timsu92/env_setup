@@ -73,7 +73,11 @@ __gate() {
   # Blocks (never denies) until the active account is usable. Re-asks the
   # helper fresh every iteration (capped at 2 minutes between checks) rather
   # than trusting one static estimate, so a disabled/enabled account, a newly
-  # added one or an out-of-band reset is noticed promptly.
+  # added one or an out-of-band reset is noticed promptly. The one exception is
+  # a "wait" whose <reset> is 0: nothing is known about when any account
+  # clears, so <resume> is only the helper's chosen time to ask again (5
+  # minutes on) and the gate sleeps right up to it, uncapped. A newly added or
+  # re-enabled account is then noticed at most that much later.
   # The helper reports "wait <resume> <reset>" while nothing is usable. Both
   # are remembered, overwritten each time (never only moved forward, so the
   # estimate can shrink again): <resume> is reset plus the buffer. Once
@@ -141,7 +145,8 @@ __gate() {
       __clear_hold_until
       return 0
     fi
-    if [ "$wait_s" -gt 120 ]; then wait_s=120; fi
+    # The 2 minute cap does not apply while the reset is unknown (see above).
+    if [ "$wait_s" -gt 120 ] && ! { [[ "$result" == wait\ * ]] && [ "$reset_at" -eq 0 ]; }; then wait_s=120; fi
     if [ -n "$abort_fn" ] && ! "$abort_fn"; then __clear_hold_until; return 4; fi
     sleep "$wait_s" >/dev/null 2>&1 & __SLEEP_PID=$!
     wait "$__SLEEP_PID"

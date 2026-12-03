@@ -117,4 +117,41 @@ run "no active account at all -> ok" "ok" "${SPARE#,}"
 sethint none
 run "ok active account at 10%: stays ok" "ok" "$(printf '{"number":1,"email":"inc-1@example.invalid","organizationUuid":"","active":true,"usageStatus":"ok","disabled":false,"usage":{"fiveHour":{"pct":10,"resetsAt":"%s"},"sevenDay":{"pct":5,"resetsAt":"%s"}},"usageAgeSeconds":30}' "$R1H" "$R1D")$(alt)"
 
+# ---- every account exhausted and no reset known: ask again in 5 minutes ----
+# okact <pct5> <resets5|null>: the active account 1, ok, 5-hour window as given, 7-day 5%
+okact() {
+  local r5='null'
+  [ "$2" = null ] || r5="\"$2\""
+  printf '{"number":1,"email":"inc-1@example.invalid","organizationUuid":"","active":true,"usageStatus":"ok","disabled":false,"usage":{"fiveHour":{"pct":%s,"resetsAt":%s},"sevenDay":{"pct":5,"resetsAt":"%s"}},"usageAgeSeconds":30}' "$1" "$r5" "$R1D"
+}
+# spare <num> <pct5> <resets5|null> [<plan-expired 1>]: a spare account, ok, 7-day 5%
+spare() {
+  local r5='null' exp=''
+  [ "$3" = null ] || r5="\"$3\""
+  [ "${4:-}" != 1 ] || exp=',"plan":{"expired":true}'
+  printf ',{"number":%s,"email":"inc-%s@example.invalid","organizationUuid":"","active":false,"usageStatus":"ok","disabled":false,"usage":{"fiveHour":{"pct":%s,"resetsAt":%s},"sevenDay":{"pct":5,"resetsAt":"%s"}},"usageAgeSeconds":30%s}' "$1" "$1" "$2" "$r5" "$R1D" "$exp"
+}
+# runwait <label> <accounts-json>: the answer is wait <now+300> 0, <now> taken around the run
+runwait() {
+  local label="$1" mode out lo hi r
+  printf '{"accounts":[%s]}' "$2" > "$T/in.json"
+  for mode in jq python; do
+    lo="$(date +%s)"
+    out="$(HWAP_HINT_DIR="$HD" HWAP_CSWAP_CONFIG_DIR="$CFG" STUB_JSON="$T/in.json" PATH="$(paths $mode)" "$BASH_BIN" "$HELPER")"
+    hi="$(date +%s)"
+    r="${out#wait }"; r="${r% 0}"
+    if [[ "$out" =~ ^wait\ [0-9]+\ 0$ ]] && [ "$r" -ge $((lo + 300)) ] && [ "$r" -le $((hi + 300)) ]; then pass "$mode" "$label"
+    else bad "$mode" "$label" "got '$out' want 'wait <$((lo + 300))..$((hi + 300))> 0'"; fi
+  done
+}
+sethint none
+runwait "only account is the active one at 98%, resetsAt null -> wait now+300 0" "$(okact 98 null)"
+runwait "spare also exhausted with resetsAt null -> wait now+300 0" "$(okact 98 null)$(spare 2 98 null)"
+run "spare exhausted but resets in 1 hour: known reset still wins" "wait $((E1H + 120)) $E1H" "$(okact 98 null)$(spare 2 98 "$R1H")"
+run "active exhausted with a known reset, spare unknown: the known one wins" "wait $((E1H + 120)) $E1H" "$(okact 98 "$R1H")$(spare 2 98 null)"
+runwait "only spare has an expired plan -> wait now+300 0" "$(okact 98 null)$(spare 2 5 "$R1H" 1)"
+run "empty account list -> ok" "ok" ""
+SPARE="$(spare 2 98 null)"
+run "no active account, every managed account exhausted with null reset -> ok" "ok" "${SPARE#,}"
+
 exit $fail

@@ -16,7 +16,12 @@
 #                               ranks after every known one but can still be picked
 #   wait <resume> <reset>       nothing is usable. <resume> is the epoch the
 #                               earliest account clears (<reset> plus the
-#                               buffer), <reset> is that account's raw resetsAt
+#                               buffer), <reset> is that account's raw resetsAt.
+#                               When the active account is exhausted and neither it
+#                               nor any other eligible account has a known reset
+#                               (an exhausted window whose resetsAt is null), the
+#                               answer is "wait <now+RATE_LIMIT_UNKNOWN_RESET_RECHECK_SEC> 0":
+#                               <reset> 0 means unknown, <resume> is when to ask again
 #   error:<reason>              couldn't decide; callers must surface this
 #                               loudly instead of treating it as "clear"
 #
@@ -168,6 +173,11 @@ RATE_LIMIT_GATE_PCT_7D=99
 # Extra seconds to treat a window as exhausted after its resetsAt, so we don't
 # resume the instant the reset lands (usage data may lag behind the reset).
 RATE_LIMIT_RESUME_BUFFER_SEC=120
+
+# When every account is exhausted and none has a known reset, the decision is
+# "wait <now + this> 0": the gate asks again after this many seconds instead of
+# letting the turn through or sleeping for an unknown time.
+RATE_LIMIT_UNKNOWN_RESET_RECHECK_SEC=300
 
 # Claude Code's resets_at and cswap's resetsAt count as the same window when
 # they differ by at most this many seconds (cswap's carries fractions, and it
@@ -676,6 +686,7 @@ if [ -z "$py" ]; then
   out="$(printf '%s' "$json" | jq -r \
     --argjson hints "$hints_json" --argjson tol "$RATE_LIMIT_HINT_TOLERANCE_SEC" \
     --argjson thr5 "$RATE_LIMIT_GATE_PCT_5H" --argjson thr7 "$RATE_LIMIT_GATE_PCT_7D" --argjson buf "$RATE_LIMIT_RESUME_BUFFER_SEC" --argjson now "$now" \
+    --argjson recheck "$RATE_LIMIT_UNKNOWN_RESET_RECHECK_SEC" \
     --argjson tiers "$tiers_json" '
     '"$JQ_PCT_DEFS"'
     # Epoch this account clears, or null when a window gives no resetsAt.
@@ -697,6 +708,7 @@ if [ -z "$py" ]; then
             ([ ($ok + ([$active] | map(select(. != null and (plan_expired | not)))))
                | unique_by(.number)[] | clears_at | select(. != null) ] ) as $times
             | if ($times | length) > 0 then ($times | min) as $r | "wait \($r) \($r - $buf)"
+              elif $active != null then "wait \($now + $recheck) 0"
               else "ok" end
           end
       end
@@ -715,6 +727,7 @@ accts = d.get('accounts') or []
 found = next((a for a in accts if a.get('active') is True), None)
 active = rebuilt(found) if found is not None and found.get('usageStatus') != 'ok' else found
 ok = [a for a in accts if eligible(a)]
+recheck = int(os.environ['HWAP_RECHECK'])
 
 if found is not None and active is None:
     print('ok', end='')
@@ -735,11 +748,13 @@ else:
         if times:
             r = min(times)
             print('wait %d %d' % (r, r - buf), end='')
+        elif active is not None:
+            print('wait %d 0' % (now + recheck), end='')
         else:
             print('ok', end='')
 PYEOF
   } | HWAP_JSON="$json" HWAP_HINTS="$hints_json" HWAP_TOL="$RATE_LIMIT_HINT_TOLERANCE_SEC" HWAP_THR_5H="$RATE_LIMIT_GATE_PCT_5H" HWAP_THR_7D="$RATE_LIMIT_GATE_PCT_7D" HWAP_BUF="$RATE_LIMIT_RESUME_BUFFER_SEC" HWAP_NOW="$now" HWAP_CFGS="$cfg_list" \
-    "$py" - 2>/dev/null)" || out=""
+    HWAP_RECHECK="$RATE_LIMIT_UNKNOWN_RESET_RECHECK_SEC" "$py" - 2>/dev/null)" || out=""
 fi
 
 if [ -z "$out" ]; then

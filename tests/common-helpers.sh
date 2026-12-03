@@ -93,6 +93,34 @@ d="$(awk -v a="$s" -v b="$e" 'BEGIN{printf "%.1f", b-a}')"
 [ "$rc" = 0 ] && awk -v d="$d" 'BEGIN{exit !(d<=1.0)}' && pass gate-sigterm "TERM during a 300 s wait ended it in ${d}s" || bad gate-sigterm "rc=$rc after ${d}s" ""
 [ -n "$spid" ] && kill "$spid" 2>/dev/null
 
+# A wait whose <reset> is 0 (no account has a known reset) is slept to <resume>,
+# not capped at 2 minutes: the sleep subprocess is asked to sleep about 300 s.
+NOW=$(date +%s); seq_set "wait $((NOW + 300)) 0"
+( . "$T/common-helpers.sh"; __HWAP_HELPER="$T/hwap-helper.sh"; trap 'exit 0' TERM; __gate; exit 9 ) >/dev/null 2>&1 &
+pid=$!
+sleep 0.7
+spid="$(pgrep -P "$pid" sleep)"
+sarg="$(tr '\0' ' ' < "/proc/$spid/cmdline" 2>/dev/null)"; sarg="${sarg#sleep }"; sarg="${sarg% }"
+[[ "$sarg" =~ ^[0-9]+$ ]] && [ "$sarg" -ge 290 ] && [ "$sarg" -le 300 ] \
+  && pass gate-unknown-reset-sleep "wait <now+300> 0 -> sleep $sarg, not capped at 120" || bad gate-unknown-reset-sleep "sleep 290..300" "'$sarg'"
+s=$(date +%s.%N); kill -TERM "$pid"; wait "$pid"; rc=$?; e=$(date +%s.%N)
+d="$(awk -v a="$s" -v b="$e" 'BEGIN{printf "%.1f", b-a}')"
+[ "$rc" = 0 ] && awk -v d="$d" 'BEGIN{exit !(d<=1.0)}' && pass gate-unknown-reset-sigterm "TERM during an unknown-reset wait ended it in ${d}s" || bad gate-unknown-reset-sigterm "rc=$rc after ${d}s" ""
+[ -n "$spid" ] && kill "$spid" 2>/dev/null
+# a known reset is still capped at 2 minutes
+NOW=$(date +%s); seq_set "wait $((NOW + 300)) $((NOW + 180))"
+( . "$T/common-helpers.sh"; __HWAP_HELPER="$T/hwap-helper.sh"; trap 'exit 0' TERM; __gate; exit 9 ) >/dev/null 2>&1 &
+pid=$!
+sleep 0.7
+spid="$(pgrep -P "$pid" sleep)"
+sarg="$(tr '\0' ' ' < "/proc/$spid/cmdline" 2>/dev/null)"; sarg="${sarg#sleep }"; sarg="${sarg% }"
+[ "$sarg" = 120 ] && pass gate-known-reset-cap "wait with a known reset keeps the 120 s cap" || bad gate-known-reset-cap "sleep 120" "'$sarg'"
+kill -TERM "$pid" 2>/dev/null; wait "$pid" 2>/dev/null
+[ -n "$spid" ] && kill "$spid" 2>/dev/null
+# wait <now+2> 0, then ok: rc 0 after about 2 s
+NOW=$(date +%s); seq_set "wait $((NOW + 2)) 0" ok
+r="$(run_gate)"; case "$r" in rc=0*) secs_between "$r" 1.0 3.5 && pass gate-unknown-reset-ok "wait <now+2> 0 then ok -> rc 0 after ~2 s ($r)" || bad gate-unknown-reset-ok "timing" "$r" ;; *) bad gate-unknown-reset-ok "rc" "$r" ;; esac
+
 # ---- __gate defer (hwap's compact-before-switch) ----
 : > "$FAKE_LOG"
 seq_set "switch 4"

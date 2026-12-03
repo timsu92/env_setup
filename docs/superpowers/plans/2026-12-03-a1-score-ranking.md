@@ -141,3 +141,12 @@ Expected: 全部 PASS
 git add ansible/roles/claude_code/files/hwap-helper.sh tests/hwap-helper-ranking.sh
 git commit -m "feat(claude): hwap-helper 排序用 reset 後的百分比，排除過期方案 (#53)"
 ```
+
+## 執行紀錄
+
+由 `problem-router:closing-a-plan` 在 2026-12-03 回填，commit 範圍 `7b26834..167dbc8`。下面幾處與上文的計畫不同，以實作為準。
+
+- **reset 已過的 null 百分比讀成 0** (`97b2a2c`)：〈決策〉寫「窗口物件存在但 `pct` 是 null 才是未知」。實作把 resetsAt 已過的那種排除在外，讀成已知的 0。Ruling: reset 已過時照 `fin()` 讀 0 — 照字面當成未知 (Codex 在 Task 2 review 這樣主張) 不選，因為 spec〈挑帳號〉第二條要求排序用 reset 後歸零的數字，reset 已過時原本的百分比是數字還是 null 都不影響結果 — 若 cswap 對 reset 已過的窗口回 null 是因為新窗口的用量也抓不到，這個帳號會被排在資料完整的帳號前面
+- **過期帳號不決定 `wait` 時間** (`2157080`、`167dbc8`)：Task 1 寫「誰是候選、`wait`、`ok` 不變」。實作在共用的帳號池 (`$ok`/`ok`) 就排除 `plan.expired` 為 true 的帳號，等待時間的計算也不再加回過期的目前帳號。Ruling: 過期帳號完全不進等待池 — 只從候選排除不選，因為過期方案到了 reset 也不會變成可用，等它只會醒來再等一輪 — 目前帳號過期時，`wait` 會報其他帳號的 reset 時間，即使目前帳號自己的窗口先 reset
+- **jq 路徑跳過含有多份 JSON 的設定檔** (`167dbc8`)：倍數表在判斷模式也要讀之後，一個含有多份 JSON 的 cswap 設定檔會讓 jq 路徑的判斷模式、`--with-usage` 與 `accounts` 全部回 `error:cswap_output_unparsable`，python 路徑則把它當成倍數未知。jq 路徑改成跳過這種檔案，兩條路徑一致
+- **`accounts` 模式不看 `plan.expired`**：判斷模式的候選與等待池排除過期帳號，`accounts` 模式的 `<usable>` 與倍數照舊，檔頭註解已寫明。ideal-compact 的 `__budget_pick_account` 仍讀 `accounts`，所以在 A2 (#54) 換成計畫切換查詢之前，它可能挑到過期帳號

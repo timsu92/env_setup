@@ -713,19 +713,19 @@ if [ -z "$py" ]; then
     | (if $found != null and $found.usageStatus != "ok" then ($found | rebuilt) else $found end) as $active
     | ($accts | map(select(eligible))) as $ok
     | if $found == null and ($accts | length) > 0 then "unmanaged"
+      # No accounts at all: nothing to gate on (the only way $found and $active are both null past this point).
+      elif ($accts | length) == 0 then "ok"
       elif $found != null and $active == null then "ok"
       elif $active != null and ($active | usable) then "ok"
       else
         ($ok | map(select(.active != true and usable))
              | sort_by(score($tiers) as $s | [($s == null | if . then 1 else 0 end), (if $s == null then 0 else -$s end), .number])) as $alts
-        | if ($alts | length) > 0 then
-            (if $active == null then "ok" else "switch \($alts[0].number)" end)
+        | if ($alts | length) > 0 then "switch \($alts[0].number)"
           else
             ([ ($ok + ([$active] | map(select(. != null and (plan_expired | not)))))
                | unique_by(.number)[] | clears_at | select(. != null) ] ) as $times
             | if ($times | length) > 0 then ($times | min) as $r | "wait \($r) \($r - $buf)"
-              elif $active != null then "wait \($now + $recheck) 0"
-              else "ok" end
+              else "wait \($now + $recheck) 0" end
           end
       end
   ' 2>/dev/null)" || out=""
@@ -747,6 +747,9 @@ recheck = int(os.environ['HWAP_RECHECK'])
 
 if found is None and accts:
     print('unmanaged', end='')
+elif not accts:
+    # No accounts at all: nothing to gate on (the only way found and active are both None past this point).
+    print('ok', end='')
 elif found is not None and active is None:
     print('ok', end='')
 elif active is not None and usable(active):
@@ -757,7 +760,7 @@ else:
         key=lambda a: ((1, 0) if score(a) is None else (0, -score(a))) + (a.get('number', 0),),
     )
     if alts:
-        print('ok' if active is None else 'switch %s' % alts[0].get('number'), end='')
+        print('switch %s' % alts[0].get('number'), end='')
     else:
         pool = list(ok)
         if active is not None and not plan_expired(active) and active not in pool:
@@ -766,10 +769,8 @@ else:
         if times:
             r = min(times)
             print('wait %d %d' % (r, r - buf), end='')
-        elif active is not None:
-            print('wait %d 0' % (now + recheck), end='')
         else:
-            print('ok', end='')
+            print('wait %d 0' % (now + recheck), end='')
 PYEOF
   } | HWAP_JSON="$json" HWAP_HINTS="$hints_json" HWAP_TOL="$RATE_LIMIT_HINT_TOLERANCE_SEC" HWAP_THR_5H="$RATE_LIMIT_GATE_PCT_5H" HWAP_THR_7D="$RATE_LIMIT_GATE_PCT_7D" HWAP_BUF="$RATE_LIMIT_RESUME_BUFFER_SEC" HWAP_NOW="$now" HWAP_CFGS="$cfg_list" \
     HWAP_RECHECK="$RATE_LIMIT_UNKNOWN_RESET_RECHECK_SEC" "$py" - 2>/dev/null)" || out=""

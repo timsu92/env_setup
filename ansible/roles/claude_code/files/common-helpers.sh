@@ -171,14 +171,17 @@ __helper_run() {
   # CSWAP_LIST_TIMEOUT_SEC plus its kill-after, and the caller's SIGTERM trap
   # must not wait that long. The output goes through a file that is unlinked
   # at once (a write and a read descriptor on it), so a gate ended by SIGTERM
-  # leaves nothing behind.
+  # leaves nothing behind. When that file cannot be created the helper is not
+  # run at all: __HELPER_OUT is then error:helper_tmp_failed, returning 1.
   local dir tmp wfd rfd rc=0
   __HELPER_OUT=''
   dir="${IC_TMP_BASE:-/tmp/claude-$(id -u)}"
   mkdir -p "$dir" 2>/dev/null
   if ! tmp="$(mktemp "$dir/hwap-helper-out.XXXXXX" 2>/dev/null)"; then
-    __HELPER_OUT="$("$__HWAP_HELPER" "$@")"  # no temp file: run in the foreground
-    return $?
+    # No foreground fallback: it would defer the caller's SIGTERM trap while
+    # `cswap list` hangs. The gate treats any error:* as "skip this turn".
+    __HELPER_OUT='error:helper_tmp_failed'
+    return 1
   fi
   exec {wfd}>"$tmp" {rfd}<"$tmp"
   rm -f "$tmp"

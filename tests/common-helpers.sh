@@ -344,6 +344,15 @@ r="$(run_gate "" 1)"
 [ "${r%% *}" = rc=5 ] && [ "$(n_switch)" = 0 ] && ! grep -q '^helper accounts' "$FAKE_LOG" \
   && pass gate-switch-defer "defer=1 with switch 3 -> rc 5, no cswap switch" || bad gate-switch-defer "rc/log" "$r | $(cat "$FAKE_LOG")"
 
+# the helper's output file cannot be created (a failing fake mktemp first on PATH): the gate takes its
+# error branch, names the cause on stderr, and the helper is never run (not even in the foreground)
+BM="$T/badmktemp"; mkdir -p "$BM"; printf '#!/usr/bin/env bash\nexit 1\n' > "$BM/mktemp"; chmod +x "$BM/mktemp"
+: > "$FAKE_LOG"; seq_set "switch 3"
+r="$(PATH="$BM:$PATH" run_gate)"
+if [ "${r%% *}" = rc=3 ] && grep -q 'cswap check failed (helper_tmp_failed)' "$T/err" && ! grep -q '^helper ' "$FAKE_LOG" && [ "$(n_switch)" = 0 ]; then
+  pass gate-helper-tmp-failed "mktemp fails -> rc 3, stderr names helper_tmp_failed, the helper never ran, no switch"
+else bad gate-helper-tmp-failed "rc/log/err" "$r | $(cat "$FAKE_LOG") | $(cat "$T/err")"; fi
+
 # BusyBox timeout exits 143 (not 124) after a timeout: a fake timeout that always does, first on PATH
 BB="$T/bb"; mkdir -p "$BB"; printf '#!/usr/bin/env bash\nexit 143\n' > "$BB/timeout"; chmod +x "$BB/timeout"
 rc_info() { PATH="$1:$PATH" bash -c '. "$2"; __run_cswap 3 "$(command -v cswap)" list; rc=$?; echo "rc=$rc timed_out=$__CSWAP_TIMED_OUT"' _ "$1" "$T/common-helpers.sh"; }

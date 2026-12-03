@@ -141,6 +141,10 @@ pick "an expired account does not set the wait time" "wait $(( $(date -u -d "$R5
 # hour, the unexpired 2 (exhausted) in three: wait is 2's.
 pickall "an expired active account does not set the wait time" "wait $(( $(date -u -d "$R5" +%s) + 120 )) $(date -u -d "$R5" +%s)" \
   "$(acx 1 "{\"fiveHour\":$(w 98 "$(iso '+1 hour')"),\"sevenDay\":$(w 0 "$R7")}" ',"plan":{"expired":true}' | sed 's/"active":false/"active":true/'),$(acx 2 "{\"fiveHour\":$(w 98 "$R5"),\"sevenDay\":$(w 0 "$R7")}")"
+# A disabled ACTIVE account still sets the wait time (only the other accounts are
+# filtered on disabled): it is exhausted, has no alternatives, and resets in an hour.
+pickall "a disabled active account still sets the wait time" "wait $(( $(date -u -d "$R5" +%s) + 120 )) $(date -u -d "$R5" +%s)" \
+  "$(acx 1 "{\"fiveHour\":$(w 98 "$R5"),\"sevenDay\":$(w 0 "$R7")}" ',"disabled":true' | sed 's/"active":false/"active":true/;s/"disabled":false,//')"
 # plan missing, or present without expired = true, is an ordinary candidate.
 pick "no plan field is an ordinary candidate" "switch 3" \
   "$(ac 2 false 50 50),$(ac 3 false 0 0)"

@@ -626,7 +626,7 @@ if [ -z "$py" ]; then
         | if ($alts | length) > 0 then
             (if $active == null then "ok" else "switch \($alts[0].number)" end)
           else
-            ([ ($ok + ([$active] | map(select(. != null and eligible))))
+            ([ ($ok + ([$active] | map(select(. != null and .usageStatus == "ok" and (plan_expired | not)))))
                | unique_by(.number)[] | clears_at | select(. != null) ] ) as $times
             | if ($times | length) > 0 then ($times | min) as $r | "wait \($r) \($r - $buf)"
               else "ok" end

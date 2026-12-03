@@ -671,16 +671,17 @@ __ic_sleep() {
   __SLEEP_PID=
 }
 
-# __pick_switch <hist> <current> <accounts>: switches to the account
-# __budget_pick_account names; 0 when it did. The number switched to last
-# (PC_LAST_SWITCH) is not tried again until the next wait, so a switch that
-# did not take effect cannot spin.
+# __pick_switch: switches to the account the helper's `planned` query names
+# (`switch <num>`); 0 when it did. Any other answer (`stay`, `error:*`, empty)
+# is no switch. The number switched to last (PC_LAST_SWITCH) is not tried
+# again until the next wait, so a switch that did not take effect cannot spin.
 PC_LAST_SWITCH='' PC_HOLD_KEY=''
 __pick_switch() {
-  local n cswap
-  case "$2" in error:*|'') return 1 ;; esac
-  n="$(__budget_pick_account "$1" "$2" "$3")"
-  [ -n "$n" ] && [ "$n" != "$PC_LAST_SWITCH" ] || return 1
+  local ans verb n cswap
+  [ -x "$__HWAP_HELPER" ] || return 1
+  ans="$("$__HWAP_HELPER" planned 2>/dev/null)"
+  read -r verb n <<< "$ans"
+  [ "$verb" = switch ] && [[ "$n" =~ ^[0-9]+$ ]] && [ "$n" != "$PC_LAST_SWITCH" ] || return 1
   cswap="$(__cswap_bin)" || return 1
   "$cswap" switch "$n" >/dev/null 2>&1
   PC_LAST_SWITCH="$n"
@@ -697,8 +698,9 @@ __helper_now() {
   return 0
 }
 
-# Our /compact finished (compacting -> waiting). Switch to a better account,
-# then wait in rounds until the gate lets the account through and the budget
+# Our /compact finished (compacting -> waiting). Switch to the account the
+# helper's `planned` query names (it, not the budget, picks the account), then
+# wait in rounds until the gate lets the account through and the budget
 # has room (> IDEAL_COMPACT_ARM_TASKS tasks), or nothing can be known (helper
 # error, unknown budget, unknown reset); then send 繼續 (waiting ->
 # continuing). Any round ends the hook without sending once __ic_wait_abort
@@ -722,7 +724,7 @@ __on_post_compact() {
   rm -f "$pchold" 2>/dev/null
   hist="$(__hist_path)"
   __helper_now
-  __pick_switch "$hist" "$CUR" "$ACC" || true
+  __pick_switch || true
 
   while :; do
     __ic_wait_abort || return 0
@@ -759,7 +761,7 @@ __on_post_compact() {
       fi
       break
     fi
-    if __pick_switch "$hist" "$CUR" "$ACC"; then
+    if __pick_switch; then
       # The awaited account changed: its hold no longer applies.
       rm -f "$pchold" 2>/dev/null
       continue

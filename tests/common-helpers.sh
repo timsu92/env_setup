@@ -458,7 +458,7 @@ bash -c '. "$1"; '"$wr" _ "$T/common-helpers.sh" "$H" /l/n 2 & w2=$!
 wait "$w1" "$w2"
 [ "$(wc -l < "$H")" = 40 ] && [ "$(awk -F'\t' 'NF==17' "$H" | wc -l)" = 40 ] && pass hist-concurrent "2 writers x 20 records -> 40 whole lines" || bad hist-concurrent "lines" "$(wc -l < "$H")"
 
-# ---- budget and account picking ----
+# ---- budget ----
 BD="$T/budget"; mkdir -p "$BD"; BH="$BD/ideal-compact-history"
 # hl <key> <c5> <c7>: one history line (17 fields), appended to $BH
 hl() { printf '1\t/l/x\t1\t%s\t0\t0\t0\t0\t0\t%s\t%s\t0\t0\t0\t0\t0\t0\n' "$1" "$2" "$3" >> "$BH"; }
@@ -545,52 +545,8 @@ out="$(bud "usage k1 50 $R5 10 $R7 $TH" "")"
 [ "$out" = "unknown -" ] && pass bud-no-file "no history file -> unknown -" || bad bud-no-file "got" "$out"
 BH="$BH_SAVE"
 
-# pick
-pk() { sc "__budget_pick_account '$BH' '$1' '$2'"; }
-: > "$BH"; hl k1 2 -; hl k2 1 -; hl k3 5 -
-CUR="usage k1 95 $R5 10 $R7 $TH"
-ACC="1 k1 1 1 95 $R5 10 $R7 1 1
-2 k2 0 0 0 $R5 0 $R7 1 1
-3 k3 0 1 82 $R5 0 $R7 1 1
-4 k4 0 1 96 $R5 0 $R7 - -"
-# current: (97-95)/2 = 1 ; k2 not usable ; k3: (97-82)/5 = 3 ; k4 unknown
-out="$(pk "$CUR" "$ACC")"
-[ "$out" = 3 ] && pass pick-best "alt #3 budget 3 > current 1 -> 3" || bad pick-best "got" "$out"
-ACC="1 k1 1 1 95 $R5 10 $R7 1 1
-2 k2 0 1 0 $R5 0 $R7 1 1
-3 k3 0 1 82 $R5 0 $R7 1 1"
-out="$(pk "$CUR" "$ACC")"
-[ "$out" = 2 ] && pass pick-largest "k2 budget 97 beats k3 3" || bad pick-largest "got" "$out"
-ACC="1 k1 1 1 95 $R5 10 $R7 1 1
-3 k3 0 1 92 $R5 0 $R7 1 1"
-out="$(pk "$CUR" "$ACC")"
-[ -z "$out" ] && pass pick-not-larger "alt budget 1 = current 1 -> empty" || bad pick-not-larger "got" "$out"
-ACC="1 k1 1 1 95 $R5 10 $R7 1 1
-4 k4 0 1 5 $R5 0 $R7 - -"
-out="$(pk "$CUR" "$ACC")"
-[ -z "$out" ] && pass pick-alt-unknown "usable alt with no budget -> empty" || bad pick-alt-unknown "got" "$out"
-ACC="1 k1 1 1 95 $R5 10 $R7 1 1
-2 k2 0 0 0 $R5 0 $R7 1 1"
-out="$(pk "$CUR" "$ACC")"
-[ -z "$out" ] && pass pick-not-usable "alt not usable -> empty" || bad pick-not-usable "got" "$out"
-: > "$BH"; hl k3 5 -
-ACC="1 k1 1 1 95 $R5 10 $R7 - -
-3 k3 0 1 0 $R5 0 $R7 1 1"
-out="$(pk "$CUR" "$ACC")"
-[ -z "$out" ] && pass pick-cur-unknown "current budget unknown -> empty" || bad pick-cur-unknown "got" "$out"
-out="$(pk "$CUR" "")"
-[ -z "$out" ] && pass pick-no-accounts "no accounts text -> empty" || bad pick-no-accounts "got" "$out"
-out="$(pk "$CUR" "error:cswap failed")"
-[ -z "$out" ] && pass pick-error "error line -> empty" || bad pick-error "got" "$out"
-# the alternate is measured with its own row, thresholds from the current line
-: > "$BH"; hl k1 2 -; hl k3 1 -
-CUR="usage k1 95 $R5 10 $R7 97 99 120 3"
-ACC="1 k1 1 1 95 $R5 10 $R7 1 1
-3 k3 0 1 90 $R5 0 $R7 1 1"
-out="$(pk "$CUR" "$ACC")"
-[ "$out" = 3 ] && pass pick-alt-row "alt p5 90 from its own row: 7/1 = 7 > 1" || bad pick-alt-row "got" "$out"
 # read-only: no writes
-before="$(cksum < "$BH")"; pk "$CUR" "$ACC" >/dev/null; bud "$CUR" "$ACC" >/dev/null
+before="$(cksum < "$BH")"; bud "$CUR" "$ACC" >/dev/null
 [ "$before" = "$(cksum < "$BH")" ] && [ "$(ls "$BD" | wc -l)" = 1 ] && pass bud-read-only "history untouched, no lock or temp file created" || bad bud-read-only "dir" "$(ls "$BD")"
 
 # ---- backend detection ----

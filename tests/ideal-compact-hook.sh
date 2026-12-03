@@ -29,6 +29,8 @@ cat > "$T/hwap-helper.sh" <<'STUB'
 case "${1:-}" in
   current) cat "$STUB_CURRENT" 2>/dev/null ;;
   accounts) cat "$STUB_ACCOUNTS" 2>/dev/null ;;
+  # the planned-switch query: nothing (= not a switch) when the file is empty or missing
+  planned) cat "$STUB_PLANNED" 2>/dev/null ;;
   # the gate's call (no argument): $STUB_GATE is a snippet printing its answer,
   # nothing (= ok) when unset
   '') [ -n "${STUB_GATE:-}" ] && eval "$STUB_GATE" ;;
@@ -36,7 +38,7 @@ esac
 exit 0
 STUB
 chmod +x "$T/hwap-helper.sh" "$T/hooks/ideal-compact.sh"
-export STUB_CURRENT="$T/current" STUB_ACCOUNTS="$T/accounts"
+export STUB_CURRENT="$T/current" STUB_ACCOUNTS="$T/accounts" STUB_PLANNED="$T/planned"
 
 
 TP="$T/projects/-tmp-proj/sess1.jsonl"   # transcript_path: translated path -tmp-proj
@@ -842,10 +844,12 @@ in_sleep() { pgrep -P "$HPID" -x sleep >/dev/null; }
 switched() { grep '^cswap switch' "$FAKE_LOG" 2>/dev/null; }
 pc_cur() { printf 'usage KEY1 50 %s 20 %s 97 99 %s 3\n' "$1" $R7 "${2:-120}" > "$T/current"; }
 
-# budget 2, an alternate with budget 8 -> switch, then 繼續
+# the helper's planned query says `switch 2` -> switch, then 繼續. planned names the
+# account, the budget history only drives the wait (budget 2 here, the new account has room)
 pchist 20 10; pc_cur $R5
 printf 'usage KEY2 10 %s 20 %s 97 99 120 3\n' $R5 $R7 > "$T/current-alt"
 printf '1 KEY1 1 1 50 %s 20 %s 1 1\n2 KEY2 0 1 10 %s 20 %s 1 1\n' $R5 $R7 $R5 $R7 > "$T/accounts"
+echo 'switch 2' > "$T/planned"
 export STUB_SIDE="grep -q '^cswap switch 2' \"\$FAKE_LOG\" && cp \"$T/current-alt\" \"\$STUB_CURRENT\""
 pc_bg; pc_wait 10
 unset STUB_SIDE
@@ -854,9 +858,20 @@ ck "pc-switch-switched" "cswap switch 2" "$(switched)"
 ck "pc-switch-sent" "$EXP_CONT" "$(sent)"
 st_all "pc-switch-state" "phase=continuing suppress=0"
 no_stdout "pc-switch-quiet"
-: > "$T/accounts"
 
-# no better alternate, budget 5 -> no switch, 繼續
+# The budget history and accounts would make the old budget picker choose #2
+# (budget 2 vs 8, #2 usable), but planned does not say switch -> no switch, 繼續.
+# The reset is unknown (0), so nothing is waited for. `switch` without a number is no switch either.
+pchist 20 10; pc_cur 0
+for ans in stay error:boom error:cswap_list_failed '' 'switch' 'switch x' 'switch 2x'; do
+  printf '%s\n' "$ans" > "$T/planned"
+  pc_bg; pc_wait 10
+  ck "pc-planned-[$ans]-switched" "" "$(switched)"
+  ck "pc-planned-[$ans]-sent" "$EXP_CONT" "$(sent)"
+done
+: > "$T/planned"; : > "$T/accounts"
+
+# planned answers nothing, budget 5 -> no switch, 繼續
 pchist 9; pc_cur $R5
 pc_bg; pc_wait 10
 ck "pc-no-alt-switched" "" "$(switched)"
@@ -941,12 +956,12 @@ ck "pc-standby-budget-nothing-sent" "" "$(sent)"
 ck "pc-standby-budget-hold-gone" "absent" "$(absent "$PCH")"
 pc_cur $R5
 
-# an alternate gains budget while the hook waits for a far reset -> switch and 繼續
-# before the hold expires (budget and pick are re-evaluated every round)
+# planned changes its mind while the hook waits for a far reset -> switch and 繼續
+# before the hold expires (planned is asked every round)
 pchist 20 10; pc_cur $R5
 printf '1 KEY1 1 1 50 %s 20 %s 1 1\n2 KEY2 0 0 10 %s 20 %s 1 1\n' $R5 $R7 $R5 $R7 > "$T/accounts"
-printf '1 KEY1 1 1 50 %s 20 %s 1 1\n2 KEY2 0 1 10 %s 20 %s 1 1\n' $R5 $R7 $R5 $R7 > "$T/accounts-alt"
-export STUB_SIDE="[ -s \"$PCH\" ] && cp \"$T/accounts-alt\" \"\$STUB_ACCOUNTS\"; grep -q '^cswap switch 2' \"\$FAKE_LOG\" && cp \"$T/current-alt\" \"\$STUB_CURRENT\""
+echo stay > "$T/planned"
+export STUB_SIDE="[ -s \"$PCH\" ] && echo 'switch 2' > \"\$STUB_PLANNED\"; grep -q '^cswap switch 2' \"\$FAKE_LOG\" && cp \"$T/current-alt\" \"\$STUB_CURRENT\""
 export IC_MAX_WAIT_SEC=1
 pc_bg; pc_wait 10
 unset STUB_SIDE IC_MAX_WAIT_SEC
@@ -954,7 +969,17 @@ ck "pc-alt-mid-wait-rc" "0" "$RC"
 ck "pc-alt-mid-wait-switched" "cswap switch 2" "$(switched)"
 ck "pc-alt-mid-wait-sent" "$EXP_CONT" "$(sent)"
 ck "pc-alt-mid-wait-hold-gone" "absent" "$(absent "$PCH")"
-: > "$T/accounts"; pc_cur $R5
+: > "$T/accounts"; : > "$T/planned"; pc_cur $R5
+
+# planned keeps saying `switch 2` while current stays the same (the switch did not take
+# effect) -> one cswap switch per wait, not a spin; the number is tried again after a sleep
+pchist 20; pc_cur $R5
+echo 'switch 2' > "$T/planned"
+pc_bg; until_ok 5 test -s "$PCH"
+ck "pc-planned-once" "cswap switch 2" "$(switched)"
+ck "pc-planned-once-waiting" "waiting" "$(st phase)"
+kill -TERM "$HPID"; pc_wait 2
+: > "$T/planned"; pc_cur $R5
 
 # the limiting window's reset is unknown (0) with budget 2 -> 繼續 at once, no hold
 pchist 20; pc_cur 0

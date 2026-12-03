@@ -505,31 +505,6 @@ __budget_tasks() {
     }' "$__hist"
 }
 
-# __budget_pick_account <hist> <current_line> <accounts_text>: the number of the
-# usable, non-active account with the largest known budget, only when it is
-# larger than the current account's known budget; empty otherwise. An
-# alternate is measured as a `usage` line built from its own accounts row
-# plus the thresholds/buf/tol of <current_line>. Read-only.
-__budget_pick_account() {
-  local __hist="$1" __cur="$2" __acc="${3:-}"
-  local __tag __key __p5 __r5 __p7 __r7 __tail __cb __best='' __bestn=-1
-  local __num __akey __act __usable __a5 __ar5 __a7 __ar7 __rest __n __out
-  read -r __tag __key __p5 __r5 __p7 __r7 __tail <<< "$__cur"
-  __cb="$(__budget_tasks "$__hist" "$__cur" "$__acc")"
-  __cb="${__cb%% *}"
-  case "$__cb" in ''|unknown) return 0 ;; esac
-  __bestn="$__cb"
-  while read -r __num __akey __act __usable __a5 __ar5 __a7 __ar7 __rest; do
-    [ "$__act" = 0 ] && [ "$__usable" = 1 ] && [ -n "$__akey" ] && [ "$__akey" != - ] || continue
-    __out="$(__budget_tasks "$__hist" "usage $__akey $__a5 $__ar5 $__a7 $__ar7 $__tail" "$__acc")"
-    __n="${__out%% *}"
-    case "$__n" in ''|unknown) continue ;; esac
-    if [ "$__n" -gt "$__bestn" ]; then __bestn="$__n"; __best="$__num"; fi
-  done <<< "$__acc"
-  [ -n "$__best" ] && printf '%s' "$__best"
-  return 0
-}
-
 # ---- backend detection, input-box check and key sending ----
 # The backend is the multiplexer the claude process runs in, as words:
 # `tmux <socket> <pane>` or `screen <sty> <window>`. Every tmux call names

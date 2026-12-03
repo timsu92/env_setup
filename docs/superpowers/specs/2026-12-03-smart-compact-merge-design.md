@@ -90,7 +90,7 @@ Spec issue：#51。三份 spec 的 issue 依序是 #50、#51、#52。
 - **新增的情境**：計畫切換升級成強制切換、`armed` 時使用者送 prompt 維持 `armed`、`stopped` 時使用者送 prompt 退出並設 suppress、compact 後預算 ≤ 2 但帳號可用時立刻送「繼續」、context 剛好在 200k 上下、transcript 讀不到
 - **statusline**：沿用 `tests/statusline-ideal-compact.sh` 的做法，加上沒有 ledger、強制切換的 phase、等帳號時不加標籤
 - **role 的移除**：沿用 `tests/install-hooks.sh` 測 hook 註冊的新增與移除
-- **環境**：`bash tests/run`、`ansible-lint`、`--syntax-check` 與 role 的實際執行都先在 Docker 裡跑。role 在 container 裡先裝舊版本再跑新版本，確認舊的 hook、skill、註冊都被移除，再跑一次確認 `changed=0`。都通過之後才部署到這台機器
+- **環境**：`bash tests/run`、`ansible-lint`、`--syntax-check` 與 role 的實際執行都先在 Docker 裡跑。role 在 container 裡先裝舊版本再跑新版本，確認舊的 hook、skill、註冊都被移除，再跑一次確認 `changed=0`。只在 Docker 裡測試，不部署到這台機器 (使用者 2026-12-03 的決定)。部署由使用者自己決定
 
 ## Out of Scope
 

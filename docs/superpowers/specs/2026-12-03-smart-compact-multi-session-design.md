@@ -137,8 +137,8 @@ Claude Code 的 session 紀錄沒有公開文件，格式可能改版。讀取�
 - **主要 seam：同一個 hook seam，同時模擬好幾個 session**。新增的 seam 只有一個：Claude Code 的 session 紀錄目錄與 transcript 目錄的路徑可以用環境變數換掉，就像現有的 `IC_TMP_BASE`、`HWAP_HINT_DIR`。測試啟動幾個 `sleep` process 當成活著的 session，依它們的 `/proc` 寫出對應的紀錄 (含正確的 `procStart`) 與假 transcript (含 `api-request`、`away_summary`、assistant 的 usage)，這樣存活檢查會真的被跑到
 - **要涵蓋的情境**：強制切換時第二個 session 在下一個事件被拉進來、計畫切換時等其他 session、閒置熱 session 被送 `/compact` 而冷的不送、`waiting` 的 session 不送鍵但要等、SDK 與沒有 mux 的不等、死掉與 pid 被重用的紀錄被忽略、紀錄格式看不懂時退回單一 session、`sent` 逾時重送、`compacting` 逾時、所有種類的 compact 都被擋住、窗口 reset 時一輪結束、一輪只切一次、切換失敗不重試、結束一輪的 session 死掉後由別人清掉、exempt 與 unhold
 - **`smart-compact` 指令**：用同樣的環境變數直接執行，檢查輸出與登記板的變化。zsh completion 沿用 `tests/claude-screen-completion.zsh` 的做法
-- **環境**：`bash tests/run` 與 role 的實際執行 (跑兩次，第二次 `changed=0`) 都先在 Docker 裡跑，都通過之後才部署到這台機器
-- **端到端**：部署到這台機器後，開兩個真的 session 實測由強制切換開始的一輪，以及由計畫切換開始的一輪。這一步需要使用者在場
+- **環境**：只在 Docker 裡測試，不部署到這台機器 (使用者 2026-12-03 的決定)。部署由使用者自己決定。`bash tests/run` 與 role 的實際執行 (跑兩次，第二次 `changed=0`) 都在 Docker 裡跑
+- **沒有真實 session 的端到端測試**：開兩個真的 Claude Code session 實測一輪，需要登入的帳號與部署到真實機器，所以不在這份 spec 的驗收裡。多 session 的行為由 hook seam 模擬好幾個 session 來驗證，真實環境的試用由使用者在部署後自行決定
 
 ## Out of Scope
 

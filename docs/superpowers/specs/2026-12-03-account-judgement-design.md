@@ -91,7 +91,7 @@ gate 與 statusline 共用 hwap-helper 判斷「目前的帳號還能不能用�
 - **主要 seam：hwap-helper 的命令列**。用既有的 fake cswap 產生各種 `list --json`，前例是 `tests/hwap-helper*.sh`。新排序、資料新舊門檻、20% 門檻、disabled、過期方案、未知倍數、null 百分比、reset 後歸零，以及稽核附錄〈Test gaps〉列出的 10 個沒有測試的情況，都在這一層測
 - **次要 seam：gate 的迴圈**。在 `tests/common-helpers.sh` 用 fake cswap 記錄 `switch`、`add` 的呼叫與結束碼，測切換失敗、切換沒生效、目標改變、timeout、5 分鐘重問、`cswap add` 成功與失敗
 - **`cswap add` 的行為**：實作前先在 Docker 裡用暫時的 `HOME` 執行真的 `cswap add`，確認它在沒有 TTY 時會不會等待輸入、成功與失敗的結束碼。不碰使用者真正的 cswap 資料。結果決定 gate 是自動執行還是只提示
-- **環境**：`bash tests/run` 與 role 的實際執行都先在 Docker 裡跑 (照 CLAUDE.md 的做法，role 跑兩次，第二次要 `changed=0`)，都通過之後才部署到這台機器
+- **環境**：只在 Docker 裡測試，不部署到這台機器 (使用者 2026-12-03 的決定)。部署由使用者自己決定。`bash tests/run` 與 role 的實際執行都在 Docker 裡跑 (照 CLAUDE.md 的做法，role 跑兩次，第二次要 `changed=0`)
 
 ## Out of Scope
 

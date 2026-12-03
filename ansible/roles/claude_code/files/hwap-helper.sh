@@ -67,8 +67,9 @@
 # any other failure is error:cswap_list_failed.
 #
 # The decision (also with --with-usage) and `planned` accept --exclude
-# <num>[,<num>...] (a value that isn't all digits is ignored, the others still
-# count): the listed accounts are never a switch target (the `switch <num>` of
+# <num>[,<num>...] (comma separated, no spaces: in `2, 3` the part ` 3` isn't all
+# digits and is dropped; a value that isn't all digits is ignored, the others
+# still count): the listed accounts are never a switch target (the `switch <num>` of
 # the decision, a `planned` candidate), for a caller that tried one and found
 # the switch did not take. They stay in the wait pool: an excluded account's
 # reset still says when some account becomes usable again. `current` and
@@ -257,7 +258,7 @@ if command -v cswap >/dev/null 2>&1; then cswap=cswap
 elif [ -x "$HOME/.local/bin/cswap" ]; then cswap="$HOME/.local/bin/cswap"
 fi
 [ -n "$cswap" ] || { emit 'error:cswap_not_found'; exit 0; }
-# The probe follows __cswap_add in common-helpers.sh (this script doesn't source
+# The probe follows __run_cswap in common-helpers.sh (this script doesn't source
 # it): -k makes timeout send KILL when cswap ignores TERM, or timeout would wait
 # on it forever; an old timeout without -k (some busybox) gets the plain form,
 # and without timeout cswap just runs.

@@ -296,8 +296,9 @@ __gate() {
         # confirms it took effect. A failed account goes on the failed list,
         # which the next helper question excludes, so it is not tried again
         # during this call; the helper then names another one, or reports
-        # "wait"/"ok". No sleep is needed: every round either shrinks the
-        # candidates or ends the loop.
+        # "wait"/"ok". No sleep is needed: the loop is bounded because a failed
+        # account is excluded, and a target the helper names again right after a
+        # confirmed switch is treated as not having taken effect and excluded too.
         target="${result#switch }"
         if [ "$defer" = 1 ]; then
           __clear_hold_until

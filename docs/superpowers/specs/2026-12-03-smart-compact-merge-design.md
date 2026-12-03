@@ -104,3 +104,16 @@ Spec issue：#51。三份 spec 的 issue 依序是 #50、#51、#52。
 - 依使用者的決定，這份 spec 在 spec A 完成之後才開始，因為計畫切換要用到 spec A 的計畫切換查詢
 - 附錄的轉換表是 commit 377b8e8 時的行為，spec A 會改動 gate 與 helper，所以搬測試時以 spec A 完成後的程式碼為準
 - 舊設計文件裡的門檻寫的是 6 和 3，程式碼在 377b8e8 已經改成 4 和 2
+
+## Tickets
+
+由 `/mattpocock-skills:to-tickets` 在 2026-12-03 切出，依 blocking 順序排列。三份 spec 依序進行，spec 內互不依賴的 ticket 才並行。
+
+| issue | ticket | blocked by |
+|---|---|---|
+| #59 | B1：改名成 smart compact (行為不變) | 無 |
+| #60 | B2：合成一支 smart compact hook (行為不變) | #59 (B1) |
+| #61 | B3：統一成一個狀態機 | #60 (B2) |
+| #62 | B4：修正 suppress 的時機，拿掉 compact 後的預算等待 | #61 (B3) |
+| #63 | B5：context ≥ 200k 才參與 | #61 (B3) |
+| #64 | B6：statusline 顯示流程 | #61 (B3) |

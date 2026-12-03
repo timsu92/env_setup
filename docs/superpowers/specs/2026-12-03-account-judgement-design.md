@@ -105,3 +105,16 @@ gate 與 statusline 共用 hwap-helper 判斷「目前的帳號還能不能用�
 - spec B 的計畫切換要用到這份 spec 新增的計畫切換查詢，spec C 用這份 spec 的挑法確保每個 session 挑到同一個帳號，所以這份排在最前面。依使用者的決定，三份 spec 依序進行，spec 內互不依賴的 ticket 才並行
 - 這台機器目前能用的帳號都是 team seat，倍數相同，所以實際上排序會退化成比剩餘百分比，倍數的差異要在其他機器或方案組合上才看得出來
 - 稽核附錄記錄的是 commit 377b8e8 當時的行號與行為，是凍結的快照，實作時以程式碼為準
+
+## Tickets
+
+由 `/mattpocock-skills:to-tickets` 在 2026-12-03 切出，依 blocking 順序排列。三份 spec 依序進行，spec 內互不依賴的 ticket 才並行。
+
+| issue | ticket | blocked by |
+|---|---|---|
+| #53 | A1：挑帳號改成剩餘量乘方案倍數 (強制切換) | 無 |
+| #54 | A2：計畫切換查詢，ideal-compact 改用它 | #53 (A1) |
+| #55 | A3：用量資料不完整時的 gate 判斷 | #53 (A1) |
+| #56 | A4：未納管的登入自動 cswap add | #55 (A3) |
+| #57 | A5：呼叫 cswap 的穩健性 | 無 |
+| #58 | A6：jq 與 python 的時區一致 | 無 |

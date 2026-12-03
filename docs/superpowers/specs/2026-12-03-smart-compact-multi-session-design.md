@@ -152,3 +152,17 @@ Claude Code 的 session 紀錄沒有公開文件，格式可能改版。讀取�
 - 依使用者的決定，這份 spec 在 spec B 完成之後才開始
 - Claude Code 的 session 紀錄、transcript 的 `api-request` 與 `away_summary` 紀錄、權限對話框的按鍵行為，都是 2026-12-03 從 Claude Code 2.1.335 的程式碼查到的，都是沒有公開文件的內部行為。實作時先確認當時的版本仍然如此
 - 實測：新 session 的第一次回覆 context 就有 39k 到 114k，compact 後是 83k 到 133k，這是 200k 門檻的依據
+
+## Tickets
+
+由 `/mattpocock-skills:to-tickets` 在 2026-12-03 切出，依 blocking 順序排列。三份 spec 依序進行，spec 內互不依賴的 ticket 才並行。
+
+| issue | ticket | blocked by |
+|---|---|---|
+| #65 | C1：點名與 smart-compact status (唯讀) | 無 |
+| #66 | C2：登記板與一輪 (強制切換) | #65 (C1) |
+| #67 | C3：計畫切換加入一輪 | #66 (C2) |
+| #68 | C4：一輪進行中擋住所有 compact，以及 unhold | #66 (C2) |
+| #69 | C5：替 cache 還熱的閒置 session 送 /compact | #66 (C2) |
+| #70 | C6：豁免與 zsh completion | #66 (C2)、#68 (C4) |
+| #71 | C7：statusline 顯示登記板 | #66 (C2) |

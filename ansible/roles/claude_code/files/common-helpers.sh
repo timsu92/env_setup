@@ -13,6 +13,13 @@ IDEAL_COMPACT_SENT_TTL_SEC=120
 IDEAL_COMPACT_COMPACT_TTL_SEC=900
 IDEAL_COMPACT_STOPPED_TTL_SEC=900
 
+# ---- cswap add (the gate's handling of an unmanaged login, see __gate) ----
+# Tests may override both through the environment.
+# Longest a `cswap add` may run (same as the limit on `cswap list`).
+CSWAP_ADD_TIMEOUT_SEC="${CSWAP_ADD_TIMEOUT_SEC:-30}"
+# After a failed `cswap add`, the gate does not try again for this long.
+CSWAP_ADD_RETRY_SEC="${CSWAP_ADD_RETRY_SEC:-600}"
+
 # ---- copy texts (single-quoted: they contain backticks and CJK) ----
 IDEAL_COMPACT_PAUSE_TEXT='目前用量接近上限，系統會在這個 task 結束後壓縮對話並切換帳號。請把當前 task 做完，不要開始下一個 task，如果當前 task 已經完成，就直接停下。如果有需要使用者決定或確認的事項，請先記著並等使用者詢問時提問，不要等待回答。完成後，在最後一則訊息的最後一行單獨寫上 `[[STOP_FOR_COMPACT]]`，然後停止，不要再呼叫工具。系統預期停止時沒有任何的 subagent、shell、timer、monitor、`/loop`執行中，因此如果有需要在 compact 後使用的請先讓他跑完，或是先讓系統 compact 後再重新執行。'
 IDEAL_COMPACT_COMPACT_TEXT='使用者目前不在場，不知道上次查看之後發生了什麼事。摘要請保留這幾個 task 過程中發現的事、完成了什麼與結果如何，以及每一個還在等使用者回答的問題，讓使用者回來問的時候答得出來。compact 之後不用先回報，依摘要接著做下一個 task。'
@@ -63,6 +70,62 @@ __clear_hold_until() {
   rm -f "${IC_TMP_BASE:-/tmp/claude-$(id -u)}/hwap-hold-until" 2>/dev/null
 }
 
+__cswap_add_failed() {
+  # <message>: tells the user on stderr and records the time, so no gate
+  # retries within CSWAP_ADD_RETRY_SEC.
+  local dir file tmp
+  echo "high-watermark-auto-pause: $1" >&2
+  dir="${IC_TMP_BASE:-/tmp/claude-$(id -u)}"
+  file="$dir/cswap-add-failed-at"
+  mkdir -p "$dir" 2>/dev/null || return 0
+  tmp="$(mktemp "$file.XXXXXX" 2>/dev/null)" || return 0
+  if date +%s > "$tmp" 2>/dev/null; then
+    mv -f "$tmp" "$file" 2>/dev/null
+  else
+    rm -f "$tmp" 2>/dev/null
+  fi
+}
+
+__cswap_add() {
+  # Brings the login Claude Code is using under cswap's management. Returns 0
+  # when `cswap add` succeeded (the caller asks the helper again), 1 when it
+  # was not run (a failure is recent) or did not succeed (the user has been
+  # told and the time recorded, by __cswap_add_failed). Every gate runs on
+  # every tool event, so a cswap add that hangs or keeps failing must not cost
+  # each of them 30 seconds or a message: hence the record.
+  local file last now cswap rc=0 note=''
+  file="${IC_TMP_BASE:-/tmp/claude-$(id -u)}/cswap-add-failed-at"
+  now=$(date +%s)
+  if [ -r "$file" ]; then
+    read -r last < "$file" 2>/dev/null
+    case "$last" in
+      ''|*[!0-9]*) ;;  # unreadable record: treated as absent
+      *) [ "$now" -ge "$last" ] && [ $(( now - last )) -lt "$CSWAP_ADD_RETRY_SEC" ] && return 1 ;;
+    esac
+  fi
+  if ! cswap="$(__cswap_bin)"; then
+    __cswap_add_failed "the current login is not managed by cswap, and cswap was not found to run cswap add"
+    return 1
+  fi
+  # Backgrounded and waited for, like every sleep here, so the caller's SIGTERM
+  # trap fires at once; __SLEEP_PID is what that trap kills. timeout forwards
+  # the signal to cswap.
+  if command -v timeout >/dev/null 2>&1; then
+    timeout "$CSWAP_ADD_TIMEOUT_SEC" "$cswap" add </dev/null >/dev/null 2>&1 & __SLEEP_PID=$!
+  else
+    "$cswap" add </dev/null >/dev/null 2>&1 & __SLEEP_PID=$!
+  fi
+  wait "$__SLEEP_PID" || rc=$?
+  if [ "$rc" -eq 0 ]; then
+    rm -f "${IC_TMP_BASE:-/tmp/claude-$(id -u)}/cswap-add-failed-at" 2>/dev/null
+    echo "high-watermark-auto-pause: the current login was not managed by cswap; ran cswap add to bring it under management" >&2
+    return 0
+  fi
+  [ "$rc" -eq 124 ] && note=" (timeout after ${CSWAP_ADD_TIMEOUT_SEC}s)"
+  __cswap_add_failed "cswap add failed (rc=$rc)$note, so the current login is not managed by cswap: run cswap add yourself. Not retrying for ${CSWAP_ADD_RETRY_SEC}s"
+  return 1
+}
+
 __gate() {
   # Usage: __gate [abort_fn] [defer]. Returns 0 when the active account is
   # usable, 3 when the helper failed (the caller decides what that means; the
@@ -78,6 +141,14 @@ __gate() {
   # clears, so <resume> is only the helper's chosen time to ask again (5
   # minutes on) and the gate sleeps right up to it, uncapped. A newly added or
   # re-enabled account is then noticed at most that much later.
+  # "unmanaged" (the login in use is not a cswap account) is never switched
+  # away from nor waited on: the gate runs `cswap add` once per call, with
+  # stdin on /dev/null and a CSWAP_ADD_TIMEOUT_SEC limit when `timeout`
+  # exists, then asks the helper again. When add fails, times out, or the
+  # helper still says "unmanaged", the gate lets the turn through (return 0)
+  # with a stderr hint, and records the time in <IC_TMP_BASE>/cswap-add-failed-at:
+  # within CSWAP_ADD_RETRY_SEC of it no add is attempted, silently. Any earlier
+  # "wait" is forgotten, hold file included.
   # The helper reports "wait <resume> <reset>" while nothing is usable. Both
   # are remembered, overwritten each time (never only moved forward, so the
   # estimate can shrink again): <resume> is reset plus the buffer. Once
@@ -91,7 +162,7 @@ __gate() {
   # the caller fires at once instead of after the sleep finishes. Its pid goes
   # in __SLEEP_PID, the same variable the caller's own sleeps use, so the trap
   # kills whichever sleep is running.
-  local abort_fn="${1:-}" defer="${2:-}" hold_until=0 reset_at=0 switch_tried=0
+  local abort_fn="${1:-}" defer="${2:-}" hold_until=0 reset_at=0 switch_tried=0 add_tried=0
   __clear_hold_until
   while :; do
     local result now wait_s cswap target
@@ -109,6 +180,23 @@ __gate() {
         read -r _ hold_until reset_at <<< "$result"
         __publish_hold_until "$hold_until"
         switch_tried=0
+        ;;
+      unmanaged)
+        # cswap lists accounts but none is active: the login in use is not one
+        # cswap knows. Never switch it away (cswap could not switch back), and
+        # whatever an earlier "wait" said no longer applies, so drop it
+        # instead of sleeping on a stale hold_until.
+        hold_until=0 reset_at=0 switch_tried=0
+        __clear_hold_until
+        if [ "$add_tried" -eq 0 ]; then
+          add_tried=1
+          # Added: ask the helper again, so the normal rules apply to it now.
+          __cswap_add && continue
+        else
+          # Added once already, yet still not managed: do not loop.
+          __cswap_add_failed "cswap add succeeded but the current login is still not managed by cswap; not trying again for ${CSWAP_ADD_RETRY_SEC}s"
+        fi
+        return 0
         ;;
       switch\ *)
         # The active account is exhausted but an enabled one is usable. The

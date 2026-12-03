@@ -121,6 +121,104 @@ kill -TERM "$pid" 2>/dev/null; wait "$pid" 2>/dev/null
 NOW=$(date +%s); seq_set "wait $((NOW + 2)) 0" ok
 r="$(run_gate)"; case "$r" in rc=0*) secs_between "$r" 1.0 3.5 && pass gate-unknown-reset-ok "wait <now+2> 0 then ok -> rc 0 after ~2 s ($r)" || bad gate-unknown-reset-ok "timing" "$r" ;; *) bad gate-unknown-reset-ok "rc" "$r" ;; esac
 
+# ---- __gate: unmanaged login -> cswap add ----
+FAILED_AT="$IC_TMP_BASE/cswap-add-failed-at"
+add_reset() { rm -f "$FAILED_AT"; : > "$FAKE_LOG"; }
+
+add_reset
+seq_set unmanaged ok
+r="$(run_gate)"
+if [ "${r%% *}" = rc=0 ] && [ "$(grep -c '^cswap add' "$FAKE_LOG")" = 1 ] && ! grep -q '^cswap switch' "$FAKE_LOG" \
+   && grep -q 'cswap add' "$T/err" && grep -qi 'not managed' "$T/err" && [ ! -e "$FAILED_AT" ]; then
+  pass gate-add-ok "unmanaged then ok, add rc 0 -> one cswap add, rc 0, stderr explains, no failure file"
+else bad gate-add-ok "add/rc/stderr/file" "$r | $(cat "$FAKE_LOG") | $(cat "$T/err")"; fi
+
+add_reset
+seq_set unmanaged "switch 3"
+r="$(run_gate)"
+if [ "${r%% *}" = rc=0 ] && [ "$(grep -v '^cswap list' "$FAKE_LOG")" = $'cswap add\ncswap switch 3' ]; then
+  pass gate-add-then-switch "unmanaged then switch 3 -> cswap add, then cswap switch 3 (normal rules once managed)"
+else bad gate-add-then-switch "order" "$r | $(cat "$FAKE_LOG")"; fi
+
+add_reset
+seq_set unmanaged
+r="$(STUB_ADD_RC=1 run_gate)"
+if [ "${r%% *}" = rc=0 ] && grep -q 'cswap add' "$T/err" && grep -q 'rc=1' "$T/err" && [ -s "$FAILED_AT" ] \
+   && ! grep -q '^cswap switch' "$FAKE_LOG" && [ "$(grep -c '^cswap add' "$FAKE_LOG")" = 1 ]; then
+  pass gate-add-fail "add rc 1 -> rc 0 (not blocked), stderr names cswap add and rc, failure file written, no switch"
+else bad gate-add-fail "rc/stderr/file" "$r | $(cat "$T/err") | $(cat "$FAKE_LOG")"; fi
+case "$(cat "$FAILED_AT" 2>/dev/null)" in ''|*[!0-9]*) bad gate-add-fail-file "an epoch" "$(cat "$FAILED_AT" 2>/dev/null)" ;; *) pass gate-add-fail-file "failure file holds an epoch" ;; esac
+
+# Within the retry window: no add, no message. Past it: add again.
+add_reset
+echo $(( $(date +%s) - 60 )) > "$FAILED_AT"
+seq_set unmanaged
+r="$(run_gate)"
+if [ "${r%% *}" = rc=0 ] && ! grep -q '^cswap add' "$FAKE_LOG" && [ ! -s "$T/err" ]; then
+  pass gate-add-backoff "failure 60 s ago -> no cswap add, rc 0, silent"
+else bad gate-add-backoff "ran or spoke" "$r | $(cat "$FAKE_LOG") | $(cat "$T/err")"; fi
+add_reset
+echo $(( $(date +%s) - 601 )) > "$FAILED_AT"
+seq_set unmanaged ok
+r="$(run_gate)"
+if [ "${r%% *}" = rc=0 ] && grep -q '^cswap add' "$FAKE_LOG" && [ ! -e "$FAILED_AT" ]; then
+  pass gate-add-retry-after-window "failure 601 s ago -> cswap add runs again and the success clears the file"
+else bad gate-add-retry-after-window "did not retry" "$r | $(cat "$FAKE_LOG")"; fi
+
+# add succeeds but the helper still says unmanaged: one add, then let through
+add_reset
+seq_set unmanaged unmanaged unmanaged
+r="$(run_gate)"
+if [ "${r%% *}" = rc=0 ] && [ "$(grep -c '^cswap add' "$FAKE_LOG")" = 1 ] && [ -s "$FAILED_AT" ] && grep -q 'still' "$T/err" \
+   && secs_between "$r" 0 2; then
+  pass gate-add-still-unmanaged "add rc 0 but helper still unmanaged -> only one add, rc 0, notice, failure recorded"
+else bad gate-add-still-unmanaged "loop or no record" "$r | $(cat "$FAKE_LOG") | $(cat "$T/err")"; fi
+
+# a hung cswap add is cut off by CSWAP_ADD_TIMEOUT_SEC
+add_reset
+seq_set unmanaged
+r="$(CSWAP_ADD_TIMEOUT_SEC=1 STUB_ADD_SLEEP=5 run_gate)"
+if [ "${r%% *}" = rc=0 ] && secs_between "$r" 0.8 2.5 && grep -qi 'timeout' "$T/err" && [ -s "$FAILED_AT" ]; then
+  pass gate-add-timeout "hung add + timeout 1 -> rc 0 after ~1 s, stderr says timeout, failure recorded ($r)"
+else bad gate-add-timeout "timing/stderr" "$r | $(cat "$T/err")"; fi
+
+# no `timeout` command on PATH: add still runs (without a limit)
+NOTO="$T/notimeout"; mkdir -p "$NOTO"
+for c in env bash date id mkdir mktemp mv rm sleep dirname head sed cat; do ln -sf "$(command -v "$c")" "$NOTO/$c"; done
+NOTO_PATH="$NOTO:$TESTS_DIR/fakes"
+iso_guard "$NOTO_PATH" "$NOTO"
+PATH="$NOTO_PATH" command -v timeout >/dev/null 2>&1 && bad gate-add-no-timeout-setup "timeout still reachable" ""
+add_reset
+seq_set unmanaged ok
+PATH="$NOTO_PATH" "$(command -v bash)" -c '. "$1"; __HWAP_HELPER="$2"; __gate; echo "rc=$?"' _ "$T/common-helpers.sh" "$T/hwap-helper.sh" >"$T/out" 2>"$T/err"
+if grep -qx 'rc=0' "$T/out" && grep -q '^cswap add' "$FAKE_LOG" && [ ! -e "$FAILED_AT" ]; then
+  pass gate-add-no-timeout "no timeout command on PATH -> cswap add still runs and succeeds"
+else bad gate-add-no-timeout "not added" "$(cat "$T/out") | $(cat "$FAKE_LOG") | $(cat "$T/err")"; fi
+
+# unmanaged after an earlier wait: the stale hold must not make the gate sleep
+# again (a fake sleep, first on PATH, logs its arguments and returns at once)
+FS="$T/fakesleep"; mkdir -p "$FS"
+# Past 5 calls it kills the gate, so a gate that loops on stale state fails the row instead of spinning.
+cat > "$FS/sleep" <<'SLP'
+#!/usr/bin/env bash
+echo "$*" >> "$SLEEP_LOG"
+[ "$(wc -l < "$SLEEP_LOG")" -ge 5 ] && kill -9 "$PPID"
+exit 0
+SLP
+chmod +x "$FS/sleep"
+export SLEEP_LOG="$T/sleep.log"
+for variant in ok fail; do
+  add_reset; : > "$SLEEP_LOG"
+  NOW=$(date +%s)
+  # <resume> is in the future, <reset> already passed: the buffer after a reset
+  seq_set "wait $((NOW + 300)) $((NOW - 5))" unmanaged ok
+  if [ "$variant" = fail ]; then rc_add=1; else rc_add=0; fi
+  r="$(PATH="$FS:$PATH" STUB_ADD_RC=$rc_add run_gate)"
+  if [ "${r%% *}" = rc=0 ] && [ "$(wc -l < "$SLEEP_LOG")" = 1 ] && [ ! -e "$IC_TMP_BASE/hwap-hold-until" ]; then
+    pass "gate-unmanaged-clears-hold-$variant" "wait, then unmanaged (add rc $rc_add) -> the stale hold is dropped: one sleep only, no hold file"
+  else bad "gate-unmanaged-clears-hold-$variant" "slept again or hold left" "$r | sleeps: $(cat "$SLEEP_LOG") | $(ls "$IC_TMP_BASE")"; fi
+done
+
 # ---- __gate defer (hwap's compact-before-switch) ----
 : > "$FAKE_LOG"
 seq_set "switch 4"

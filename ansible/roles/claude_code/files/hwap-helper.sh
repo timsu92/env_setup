@@ -489,11 +489,11 @@ if [ -z "$py" ]; then
       | if length > 0 and all(. != null) then max + $buf else null end;
     (.accounts // []) as $accts
     | ($accts | map(select(.active == true)) | .[0]) as $active
-    | ($accts | map(select(.usageStatus == "ok" and .disabled != true))) as $ok
+    | ($accts | map(select(.usageStatus == "ok" and .disabled != true and ((try .plan.expired catch null) != true)))) as $ok
     | if $active != null and $active.usageStatus != "ok" then "ok"
       elif $active != null and ($active | usable) then "ok"
       else
-        ($ok | map(select(.active != true and ((try .plan.expired catch null) != true) and usable))
+        ($ok | map(select(.active != true and usable))
              | sort_by(score($tiers) as $s | [($s == null | if . then 1 else 0 end), (if $s == null then 0 else -$s end), .number])) as $alts
         | if ($alts | length) > 0 then
             (if $active == null then "ok" else "switch \($alts[0].number)" end)
@@ -522,7 +522,7 @@ def plan_expired(a):
 
 accts = d.get('accounts') or []
 active = next((a for a in accts if a.get('active') is True), None)
-ok = [a for a in accts if a.get('usageStatus') == 'ok' and a.get('disabled') is not True]
+ok = [a for a in accts if a.get('usageStatus') == 'ok' and a.get('disabled') is not True and not plan_expired(a)]
 
 if active is not None and active.get('usageStatus') != 'ok':
     print('ok', end='')
@@ -530,7 +530,7 @@ elif active is not None and usable(active):
     print('ok', end='')
 else:
     alts = sorted(
-        (a for a in ok if a.get('active') is not True and not plan_expired(a) and usable(a)),
+        (a for a in ok if a.get('active') is not True and usable(a)),
         key=lambda a: ((1, 0) if score(a) is None else (0, -score(a))) + (a.get('number', 0),),
     )
     if alts:

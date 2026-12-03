@@ -116,6 +116,10 @@ pick "null pct on an already reset window counts as 0%, not unknown" "switch 3" 
 # A plan that has expired is never picked, the next best is. 2 would win (100 vs 50).
 pick "plan.expired accounts are never picked" "switch 3" \
   "$(acx 2 "{\"fiveHour\":$(w 0 "$R5"),\"sevenDay\":$(w 0 "$R7")}" ',"plan":{"expired":true}'),$(ac 3 false 50 50)"
+# An expired account does not feed the wait time either: nothing is usable, the
+# expired 2 clears in an hour, the active 1 in three. wait is 1's, not 2's.
+pick "an expired account does not set the wait time" "wait $(( $(date -u -d "$R5" +%s) + 120 )) $(date -u -d "$R5" +%s)" \
+  "$(acx 2 "{\"fiveHour\":$(w 98 "$(iso '+1 hour')"),\"sevenDay\":$(w 0 "$R7")}" ',"plan":{"expired":true}')"
 # plan missing, or present without expired = true, is an ordinary candidate.
 pick "no plan field is an ordinary candidate" "switch 3" \
   "$(ac 2 false 50 50),$(ac 3 false 0 0)"

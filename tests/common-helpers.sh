@@ -545,9 +545,11 @@ out="$(bud "usage k1 50 $R5 10 $R7 $TH" "")"
 [ "$out" = "unknown -" ] && pass bud-no-file "no history file -> unknown -" || bad bud-no-file "got" "$out"
 BH="$BH_SAVE"
 
-# read-only: no writes
-before="$(cksum < "$BH")"; bud "$CUR" "$ACC" >/dev/null
-[ "$before" = "$(cksum < "$BH")" ] && [ "$(ls "$BD" | wc -l)" = 1 ] && pass bud-read-only "history untouched, no lock or temp file created" || bad bud-read-only "dir" "$(ls "$BD")"
+# read-only: no writes. The call must really read the history (a known budget,
+# not `unknown -`), or the row would pass without touching $BH.
+: > "$BH"; for c in 1 1 1 1 1 3; do hl k1 "$c" -; done
+before="$(cksum < "$BH")"; out="$(bud "usage k1 50 $R5 10 $R7 $TH" "")"
+[ "$out" != "unknown -" ] && [ "$before" = "$(cksum < "$BH")" ] && [ "$(ls "$BD" | wc -l)" = 1 ] && pass bud-read-only "history read (got '$out'), untouched, no lock or temp file created" || bad bud-read-only "known budget, history untouched, one file in dir" "out '$out', dir: $(ls "$BD")"
 
 # ---- backend detection ----
 # Wrapper scripts whose comm is their file name (the shebang names bash

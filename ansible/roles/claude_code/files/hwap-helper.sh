@@ -6,9 +6,10 @@
 # Prints exactly one line:
 #   ok                          the active account is usable (or can't be judged)
 #   switch <num>                the active account is exhausted, <num> is the usable
-#                               enabled account with the most room left: the
-#                               largest (100 - pct) x plan multiplier of its
-#                               tighter window, the lowest number on a tie
+#                               enabled account, its plan not expired, with the most
+#                               room left: the largest (100 - pct) x plan
+#                               multiplier of its tighter window, the lowest number
+#                               on a tie
 #   wait <resume> <reset>       nothing is usable. <resume> is the epoch the
 #                               earliest account clears (<reset> plus the
 #                               buffer), <reset> is that account's raw resetsAt
@@ -223,13 +224,14 @@ JQ_PCT_DEFS="$JQ_KEY_DEFS"'
   # the account has. A window with an unknown multiplier borrows the one of the
   # other window, then 1. A window that is absent (Ultra has no 5-hour one) does not
   # constrain; a window present without a pct, or no window at all, is null
-  # (unknown). Keep in sync with the Python score().
+  # (unknown), unless the reset of that window has passed: then the pct does not
+  # matter and it reads 0 like any reset window. Keep in sync with the Python score().
   def score($tiers):
     mults($tiers) as $m
     | ($m[0] // $m[1] // 1) as $m5 | ($m[1] // $m[0] // 1) as $m7
     | [ (["fiveHour", $m5], ["sevenDay", $m7]) as [$k, $mm]
         | select(((.usage // {})[$k] | type) == "object")
-        | if .usage[$k].pct == null then null else (100 - finp($k)) * $mm end ]
+        | if .usage[$k].pct == null and (rst($k) == null or rst($k) >= $now) then null else (100 - finp($k)) * $mm end ]
     | if length == 0 or any(. == null) then null else min end;
 '
 
@@ -328,7 +330,8 @@ def mults(a):
 # the account has. A window with an unknown multiplier borrows the one of the
 # other window, then 1. A window that is absent (Ultra has no 5-hour one) does not
 # constrain; a window present without a pct, or no window at all, is None
-# (unknown). Same rule as the jq score(): keep in sync.
+# (unknown), unless the reset of that window has passed: then the pct does not
+# matter and it reads 0 like any reset window. Same rule as the jq score(): keep in sync.
 def score(a):
     m5, m7 = mults(a)
     mm = {'fiveHour': m5 if m5 is not None else m7 if m7 is not None else 1,
@@ -338,7 +341,8 @@ def score(a):
         w = (a.get('usage') or {}).get(k)
         if not isinstance(w, dict):
             continue
-        if w.get('pct') is None:
+        r = rst(a, k)
+        if w.get('pct') is None and (r is None or r >= now):
             return None
         vals.append((100 - finp(a, k)) * mm[k])
     return min(vals) if vals else None
@@ -489,7 +493,7 @@ if [ -z "$py" ]; then
     | if $active != null and $active.usageStatus != "ok" then "ok"
       elif $active != null and ($active | usable) then "ok"
       else
-        ($ok | map(select(.active != true and usable))
+        ($ok | map(select(.active != true and ((try .plan.expired catch null) != true) and usable))
              | sort_by(score($tiers) as $s | [($s == null | if . then 1 else 0 end), (if $s == null then 0 else -$s end), .number])) as $alts
         | if ($alts | length) > 0 then
             (if $active == null then "ok" else "switch \($alts[0].number)" end)
@@ -511,6 +515,11 @@ def clears_at(a):
         return None
     return max(times) + buf
 
+# A missing plan, or one that does not say expired: true, is not expired.
+def plan_expired(a):
+    p = a.get('plan')
+    return isinstance(p, dict) and p.get('expired') is True
+
 accts = d.get('accounts') or []
 active = next((a for a in accts if a.get('active') is True), None)
 ok = [a for a in accts if a.get('usageStatus') == 'ok' and a.get('disabled') is not True]
@@ -521,7 +530,7 @@ elif active is not None and usable(active):
     print('ok', end='')
 else:
     alts = sorted(
-        (a for a in ok if a.get('active') is not True and usable(a)),
+        (a for a in ok if a.get('active') is not True and not plan_expired(a) and usable(a)),
         key=lambda a: ((1, 0) if score(a) is None else (0, -score(a))) + (a.get('number', 0),),
     )
     if alts:

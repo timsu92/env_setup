@@ -34,6 +34,15 @@ ac() {
   printf '{"number":%s,"email":"rank-%s@example.invalid","organizationUuid":"","active":%s,"usageStatus":"ok","disabled":false,"usage":{"fiveHour":{"pct":%s,"resetsAt":"%s"},"sevenDay":{"pct":%s,"resetsAt":"%s"}},"usageAgeSeconds":30}' \
     "$1" "$1" "$2" "$3" "$R5" "$4" "$R7"
 }
+# acx <num> <usage-json> [extra-json-fields]: an ok account, not active, with
+# the given usage object and extra top-level fields such as ,"plan":{...}
+acx() {
+  printf '{"number":%s,"email":"rank-%s@example.invalid","organizationUuid":"","active":false,"usageStatus":"ok","disabled":false,"usage":%s,"usageAgeSeconds":30%s}' \
+    "$1" "$1" "$2" "${3:-}"
+}
+# w <pct|null> <resetsAt>: one usage window
+w() { printf '{"pct":%s,"resetsAt":"%s"}' "$1" "$2"; }
+PAST="$(iso '-1 hour')"
 EXH="$(ac 1 true 98 0)"  # the active account is over the 5-hour threshold
 
 # pick <label> <expected-line> <accounts-json>: the decision on both paths
@@ -78,5 +87,50 @@ rm -rf "$CFG"
 pick "no config dir: lowest higher pct wins" "switch 3" "$(ac 2 false 50 10),$(ac 3 false 20 20)"
 mkdir -p "$CFG"
 pick "empty config dir: lowest higher pct wins" "switch 3" "$(ac 2 false 50 10),$(ac 3 false 20 20)"
+
+# Ranking uses the pct after a reset (fin), not cswap's raw pct. 3 shows 90% on
+# the 5-hour window but that reset an hour ago, so it leaves min(100, 100) = 100;
+# 2 at 50%/50% leaves 50. The raw pct would pick 2.
+rm -rf "$CFG"
+pick "a window already reset counts as 0%, not its raw pct" "switch 3" \
+  "$(ac 2 false 50 50),$(acx 3 "{\"fiveHour\":$(w 90 "$PAST"),\"sevenDay\":$(w 0 "$R7")}")"
+
+# A window present with pct null is unknown: it ranks after every known score
+# but stays a candidate. 2 (null 5-hour pct) would win on the lower number if
+# null counted as 0 (score 100 against 3's 20), so only "unknown goes last" picks 3.
+pick "unknown pct ranks after a known score" "switch 3" \
+  "$(acx 2 "{\"fiveHour\":$(w null "$R5"),\"sevenDay\":$(w 0 "$R7")}"),$(ac 3 false 80 80)"
+pick "the sole candidate is picked even when its score is unknown" "switch 2" \
+  "$(acx 2 "{\"fiveHour\":$(w null "$R5"),\"sevenDay\":$(w 0 "$R7")}")"
+pick "unknown scores tie by number" "switch 3" \
+  "$(acx 10 "{\"fiveHour\":$(w null "$R5"),\"sevenDay\":$(w 0 "$R7")}"),$(acx 3 "{\"fiveHour\":$(w 0 "$R5"),\"sevenDay\":$(w null "$R7")}")"
+# No window at all is unknown too (2 would win on number if it were known).
+pick "an account without any window is unknown, ranks last" "switch 3" \
+  "$(acx 2 '{}'),$(ac 3 false 80 80)"
+
+# pct null but its reset already passed: after a reset the pct does not matter,
+# so the window reads a known 0 and scores 100, ahead of a Pro 50%/50% (50).
+pick "null pct on an already reset window counts as 0%, not unknown" "switch 3" \
+  "$(ac 2 false 50 50),$(acx 3 "{\"fiveHour\":$(w null "$PAST"),\"sevenDay\":$(w 0 "$R7")}")"
+
+# A plan that has expired is never picked, the next best is. 2 would win (100 vs 50).
+pick "plan.expired accounts are never picked" "switch 3" \
+  "$(acx 2 "{\"fiveHour\":$(w 0 "$R5"),\"sevenDay\":$(w 0 "$R7")}" ',"plan":{"expired":true}'),$(ac 3 false 50 50)"
+# plan missing, or present without expired = true, is an ordinary candidate.
+pick "no plan field is an ordinary candidate" "switch 3" \
+  "$(ac 2 false 50 50),$(ac 3 false 0 0)"
+pick "plan.expired false is an ordinary candidate" "switch 3" \
+  "$(ac 2 false 50 50),$(acx 3 "{\"fiveHour\":$(w 0 "$R5"),\"sevenDay\":$(w 0 "$R7")}" ',"plan":{"expired":false}')"
+pick "a plan that is not an object is not expired" "switch 2" \
+  "$(acx 2 "{\"fiveHour\":$(w 0 "$R5"),\"sevenDay\":$(w 0 "$R7")}" ',"plan":"pro"'),$(ac 3 false 50 50)"
+# A disabled account is never picked, the next best is.
+pick "disabled accounts are never picked" "switch 3" \
+  "$(acx 2 "{\"fiveHour\":$(w 0 "$R5"),\"sevenDay\":$(w 0 "$R7")}" ',"disabled":true'),$(ac 3 false 50 50)"
+
+# Ultra has no 5-hour window: it does not constrain, so 7 days 10% at 20x leaves
+# 90 x 20 = 1800, ahead of a Pro at 0%/0% (100). Counting it unknown would pick 2.
+rm -rf "$CFG"; mkcfg 3 null null default_claude_max_20x
+pick "an absent window does not constrain" "switch 3" \
+  "$(ac 2 false 0 0),$(acx 3 "{\"sevenDay\":$(w 10 "$R7")}")"
 
 exit $fail

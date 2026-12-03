@@ -127,6 +127,16 @@ slow "--with-usage: a hung list ends in error:cswap_timeout and usage none" $'er
 slow "a list that ignores TERM is killed within timeout + kill-after" error:cswap_timeout 1 8 5
 slow "planned: a list that ignores TERM is killed within timeout + kill-after" error:cswap_timeout 1 8 5 planned
 
+# BusyBox timeout exits 143 (not 124) after a timeout. A fake timeout that
+# always exits 143 stands in, first on PATH, so no real busybox is needed.
+mkdir -p "$T/bb"
+printf '#!/usr/bin/env bash\nexit 143\n' > "$T/bb/timeout"; chmod +x "$T/bb/timeout"
+for mode in jq python; do
+  out="$(run "$mode" "$T/three.json" PATH="$T/bb:$(paths "$mode")" -- )"
+  if [ "$out" = error:cswap_timeout ]; then pass "$mode" "a timeout that exits 143 (BusyBox) is error:cswap_timeout"
+  else bad "$mode" "timeout exiting 143" "got '$out'"; fi
+done
+
 # a failing list is still error:cswap_list_failed, not a timeout
 for mode in jq python; do
   out="$(run "$mode" "$T/three.json" STUB_FAIL=1 -- )"

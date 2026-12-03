@@ -262,7 +262,9 @@ fi
 # on it forever; an old timeout without -k (some busybox) gets the plain form,
 # and without timeout cswap just runs.
 list_rc=0
+list_has_timeout=0
 if command -v timeout >/dev/null 2>&1; then
+  list_has_timeout=1
   if timeout -k 1 1 true >/dev/null 2>&1; then
     list_has_kill=1
     json="$(timeout -k "$CSWAP_LIST_KILL_AFTER_SEC" "$CSWAP_LIST_TIMEOUT_SEC" "$cswap" list --json </dev/null 2>/dev/null)" || list_rc=$?
@@ -275,8 +277,11 @@ else
   json="$("$cswap" list --json </dev/null 2>/dev/null)" || list_rc=$?
 fi
 if [ "$list_rc" -ne 0 ]; then
-  # 124: timeout's own code after TERM; 137: GNU timeout -k after it had to KILL.
-  if [ "$list_rc" -eq 124 ] || { [ "$list_has_kill" -eq 1 ] && [ "$list_rc" -eq 137 ]; }; then
+  # 124: timeout's own code after TERM; 137: GNU timeout -k after it had to KILL;
+  # 143: BusyBox timeout, which kills the command in place and exits with the
+  # signal's status (only under timeout: a bare cswap killed by TERM is a failure).
+  if [ "$list_rc" -eq 124 ] || { [ "$list_has_kill" -eq 1 ] && [ "$list_rc" -eq 137 ]; } \
+     || { [ "$list_has_timeout" -eq 1 ] && [ "$list_rc" -eq 143 ]; }; then
     emit 'error:cswap_timeout'
   else
     emit 'error:cswap_list_failed'

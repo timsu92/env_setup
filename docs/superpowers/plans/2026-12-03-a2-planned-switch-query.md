@@ -148,3 +148,13 @@ Expected: 每個檔案都 `PASS`
 git add ansible/roles/claude_code/files/hooks/ideal-compact.sh ansible/roles/claude_code/files/common-helpers.sh tests/ideal-compact-hook.sh tests/common-helpers.sh
 git commit -m "feat(claude): ideal-compact 的 PostCompact 改用計畫切換查詢挑帳號 (#54)"
 ```
+
+## 執行紀錄
+
+由 `problem-router:closing-a-plan` 在 2026-12-03 回填，commit 範圍 `893f322..b7d42d5`。下面幾處與上文的計畫不同，或是計畫沒寫到，以實作為準。
+
+- **門檻比較帶 1e-9 的容差** (`807664a`)：Codex 在最終 review 指出，一般帶小數的百分比會讓「剛好 1.2 倍」在 IEEE double 下差一點點 (目前 72.0%、候選 66.4% 時，候選算出 33.599999999999994，門檻算出 33.6)。新增 `PLANNED_SWITCH_EPSILON=1e-9`，比較改成 `候選 ≥ 目前 × 1.2 − ε`，兩條路徑相同。分數的最小差距遠大於 1e-9，所以不會讓真的不到門檻的候選被切過去
+- **沒有整數 `number` 的帳號不是候選** (`807664a`)：jq 原本會印 `switch null`、python 印 `switch 0`，後者會讓 PostCompact 執行 `cswap switch 0`。cswap 實際上一定給 number，這只是畸形輸入下的防護
+- **`plan_expired` 與 `eligible` 移進共用定義** (`7fe9e55`、`5465e96`)：判斷模式與 `planned` 共用同一份候選過濾。判斷模式的等待池對目前帳號仍用原本的條件 (不看 disabled)，第一次重構時 jq 路徑誤把 disabled 的目前帳號排除，task review 抓到後改回並補了回歸測試
+- **PostCompact 迴圈前的 `__helper_now` 刪掉** (`b7d42d5`)：`__pick_switch` 不再讀 `current`/`accounts`，迴圈第一輪會重新取，所以那次呼叫只是多跑兩次 `cswap list`
+- **compact 後的預算等待保留**：Task 2 的 reviewer 問 PostCompact 的等待迴圈仍用 task 預算是否違反 spec。Ruling: 保留 — spec A 只把「挑帳號」換成計畫切換查詢，等待迴圈不是挑帳號，而且 B4 (#62) 的標題就是「拿掉 compact 後的預算等待」— 若 B4 的範圍改掉，這段等待要另開 ticket

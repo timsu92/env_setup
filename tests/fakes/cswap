@@ -4,9 +4,21 @@
 # `add` first sleeps $STUB_ADD_SLEEP seconds (default none), then exits with
 # $STUB_ADD_RC (default 0). With $STUB_ADD_IGNORE_TERM set, that sleep ignores
 # SIGTERM (only KILL ends it early), so it always lasts the full time.
+# `list --json` does the same with $STUB_LIST_SLEEP and $STUB_LIST_IGNORE_TERM
+# before it prints, and exits 0.
 [ -n "${FAKE_LOG:-}" ] && printf 'cswap %s\n' "$*" >> "$FAKE_LOG"
 [ -n "${STUB_FAIL:-}" ] && exit 1
-if [ "${1:-}" = list ] && [ "${2:-}" = --json ]; then cat "$STUB_JSON"; fi
+if [ "${1:-}" = list ] && [ "${2:-}" = --json ]; then
+  if [ -n "${STUB_LIST_SLEEP:-}" ] && [ -n "${STUB_LIST_IGNORE_TERM:-}" ]; then
+    trap '' TERM
+    end=$((SECONDS + STUB_LIST_SLEEP))
+    while [ "$SECONDS" -lt "$end" ]; do sleep 1; done
+  elif [ -n "${STUB_LIST_SLEEP:-}" ]; then
+    sleep "$STUB_LIST_SLEEP" & trap 'kill $! 2>/dev/null; exit 143' TERM
+    wait $!
+  fi
+  cat "$STUB_JSON"
+fi
 if [ "${1:-}" = add ]; then
   if [ -n "${STUB_ADD_SLEEP:-}" ] && [ -n "${STUB_ADD_IGNORE_TERM:-}" ]; then
     trap '' TERM

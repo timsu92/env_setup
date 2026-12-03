@@ -62,6 +62,18 @@
 #                               cswap failed (any error:*)
 # Without the flag only the first line is printed, exactly as before.
 #
+# `cswap list --json` is cut off after CSWAP_LIST_TIMEOUT_SEC (plus a kill-after
+# grace for a cswap that ignores TERM): the answer is then error:cswap_timeout,
+# any other failure is error:cswap_list_failed.
+#
+# The decision (also with --with-usage) and `planned` accept --exclude
+# <num>[,<num>...] (a value that isn't all digits is ignored, the others still
+# count): the listed accounts are never a switch target (the `switch <num>` of
+# the decision, a `planned` candidate), for a caller that tried one and found
+# the switch did not take. They stay in the wait pool: an excluded account's
+# reset still says when some account becomes usable again. `current` and
+# `accounts` ignore the option.
+#
 # With the single argument `current` (used by the rate-limit gate hook) nothing
 # above is printed. Instead exactly one line, ending in a newline, describes the
 # active account's usage as the decision above sees an ok account; for one that
@@ -157,6 +169,27 @@ accounts=0
 planned=0
 stdin_r5=0
 stdin_r7=0
+# --exclude <list> may sit anywhere after the mode: take it out of the argument
+# list first, then parse what is left as before. excl_list is the validated
+# numbers, comma separated ("2,3", empty for none); a part that isn't all digits
+# (at most 15, so jq numbers stay exact) is dropped, and 10# drops leading zeros.
+excl_list=""
+args=()
+while [ "$#" -gt 0 ]; do
+  if [ "$1" = "--exclude" ]; then
+    if [ "$#" -ge 2 ]; then
+      IFS=, read -r -a excl_parts <<< "$2"
+      for excl_part in ${excl_parts[@]+"${excl_parts[@]}"}; do
+        [[ "$excl_part" =~ ^[0-9]{1,15}$ ]] && excl_list="${excl_list:+$excl_list,}$((10#$excl_part))"
+      done
+      shift
+    fi
+  else
+    args+=("$1")
+  fi
+  shift
+done
+set -- ${args[@]+"${args[@]}"}
 if [ "${1:-}" = "current" ]; then
   current=1
 elif [ "${1:-}" = "accounts" ]; then
@@ -214,12 +247,42 @@ PLANNED_SWITCH_MIN_GAIN=1.2
 # real shortfall through. Keep the jq and python paths on the same value.
 PLANNED_SWITCH_EPSILON=1e-9
 
+# `cswap list --json` is cut off after this long, then killed this much later if
+# it ignored the TERM. HWAP_CSWAP_LIST_* are only test seams.
+CSWAP_LIST_TIMEOUT_SEC="${HWAP_CSWAP_LIST_TIMEOUT_SEC:-30}"
+CSWAP_LIST_KILL_AFTER_SEC="${HWAP_CSWAP_LIST_KILL_AFTER_SEC:-5}"
+
 cswap=""
 if command -v cswap >/dev/null 2>&1; then cswap=cswap
 elif [ -x "$HOME/.local/bin/cswap" ]; then cswap="$HOME/.local/bin/cswap"
 fi
 [ -n "$cswap" ] || { emit 'error:cswap_not_found'; exit 0; }
-json="$("$cswap" list --json 2>/dev/null)" || { emit 'error:cswap_list_failed'; exit 0; }
+# The probe follows __cswap_add in common-helpers.sh (this script doesn't source
+# it): -k makes timeout send KILL when cswap ignores TERM, or timeout would wait
+# on it forever; an old timeout without -k (some busybox) gets the plain form,
+# and without timeout cswap just runs.
+list_rc=0
+if command -v timeout >/dev/null 2>&1; then
+  if timeout -k 1 1 true >/dev/null 2>&1; then
+    list_has_kill=1
+    json="$(timeout -k "$CSWAP_LIST_KILL_AFTER_SEC" "$CSWAP_LIST_TIMEOUT_SEC" "$cswap" list --json </dev/null 2>/dev/null)" || list_rc=$?
+  else
+    list_has_kill=0
+    json="$(timeout "$CSWAP_LIST_TIMEOUT_SEC" "$cswap" list --json </dev/null 2>/dev/null)" || list_rc=$?
+  fi
+else
+  list_has_kill=0
+  json="$("$cswap" list --json </dev/null 2>/dev/null)" || list_rc=$?
+fi
+if [ "$list_rc" -ne 0 ]; then
+  # 124: timeout's own code after TERM; 137: GNU timeout -k after it had to KILL.
+  if [ "$list_rc" -eq 124 ] || { [ "$list_has_kill" -eq 1 ] && [ "$list_rc" -eq 137 ]; }; then
+    emit 'error:cswap_timeout'
+  else
+    emit 'error:cswap_list_failed'
+  fi
+  exit 0
+fi
 now="$(date +%s)"
 
 # Hint files: statusline.sh writes Claude Code's own numbers for the account in
@@ -363,6 +426,15 @@ for ln in os.environ.get('HWAP_CFGS', '').split('\n'):
     if ln:
         n, f = ln.split(' ', 1)
         cfgs[n] = f
+
+# The accounts a caller asked not to be switched to (--exclude), as numbers.
+# Compared with ==, not hashed, so an odd "number" (a list, a bool) never raises
+# and never matches: same as the jq side.
+excl = [int(x) for x in os.environ.get('HWAP_EXCLUDE', '').split(',') if x]
+
+def excluded(a):
+    n = a.get('number')
+    return isinstance(n, (int, float)) and not isinstance(n, bool) and n in excl
 
 def clean(x):
     return re.sub(r'[^A-Za-z0-9._@+-]', '_', x)
@@ -628,7 +700,7 @@ if [ "$planned" = 1 ]; then
       --argjson hints "$hints_json" --argjson tol "$RATE_LIMIT_HINT_TOLERANCE_SEC" --argjson now "$now" \
       --argjson thr5 "$RATE_LIMIT_GATE_PCT_5H" --argjson thr7 "$RATE_LIMIT_GATE_PCT_7D" --argjson buf "$RATE_LIMIT_RESUME_BUFFER_SEC" \
       --argjson maxage "$PLANNED_SWITCH_MAX_AGE_SEC" --argjson gain "$PLANNED_SWITCH_MIN_GAIN" --argjson eps "$PLANNED_SWITCH_EPSILON" \
-      --argjson tiers "$tiers_json" '
+      --argjson tiers "$tiers_json" --argjson excl "[$excl_list]" '
       '"$JQ_PCT_DEFS"'
       # The score of the active account, null (unknown) when it cannot be judged.
       def cur_score:
@@ -640,6 +712,7 @@ if [ "$planned" = 1 ]; then
       | if $cs == null then "stay"
         else
           ($accts | map(select(eligible and .active != true and usable
+                               and (.number as $n | any($excl[]; . == $n) | not)
                                and (.number | type) == "number" and .number == (.number | floor)
                                and (.usageAgeSeconds | type) == "number" and .usageAgeSeconds <= $maxage)
                         | {n: .number, s: score($tiers)})
@@ -674,7 +747,7 @@ else:
     for a in accts:
         age = a.get('usageAgeSeconds')
         num = a.get('number')
-        if not (eligible(a) and a.get('active') is not True and usable(a)
+        if not (eligible(a) and a.get('active') is not True and usable(a) and not excluded(a)
                 and isinstance(num, (int, float)) and not isinstance(num, bool) and num == int(num)
                 and isinstance(age, (int, float)) and not isinstance(age, bool) and age <= maxage):
             continue
@@ -689,7 +762,7 @@ else:
 PYEOF
     } | HWAP_JSON="$json" HWAP_HINTS="$hints_json" HWAP_TOL="$RATE_LIMIT_HINT_TOLERANCE_SEC" HWAP_NOW="$now" HWAP_CFGS="$cfg_list" \
       HWAP_THR_5H="$RATE_LIMIT_GATE_PCT_5H" HWAP_THR_7D="$RATE_LIMIT_GATE_PCT_7D" HWAP_BUF="$RATE_LIMIT_RESUME_BUFFER_SEC" \
-      HWAP_MAX_AGE="$PLANNED_SWITCH_MAX_AGE_SEC" HWAP_MIN_GAIN="$PLANNED_SWITCH_MIN_GAIN" HWAP_EPS="$PLANNED_SWITCH_EPSILON" "$py" - 2>/dev/null)" || { emit 'error:cswap_output_unparsable'; exit 0; }
+      HWAP_MAX_AGE="$PLANNED_SWITCH_MAX_AGE_SEC" HWAP_MIN_GAIN="$PLANNED_SWITCH_MIN_GAIN" HWAP_EPS="$PLANNED_SWITCH_EPSILON" HWAP_EXCLUDE="$excl_list" "$py" - 2>/dev/null)" || { emit 'error:cswap_output_unparsable'; exit 0; }
   fi
   [ -n "$pl" ] || { emit 'error:cswap_output_unparsable'; exit 0; }
   emit "$pl"
@@ -702,7 +775,7 @@ if [ -z "$py" ]; then
     --argjson hints "$hints_json" --argjson tol "$RATE_LIMIT_HINT_TOLERANCE_SEC" \
     --argjson thr5 "$RATE_LIMIT_GATE_PCT_5H" --argjson thr7 "$RATE_LIMIT_GATE_PCT_7D" --argjson buf "$RATE_LIMIT_RESUME_BUFFER_SEC" --argjson now "$now" \
     --argjson recheck "$RATE_LIMIT_UNKNOWN_RESET_RECHECK_SEC" \
-    --argjson tiers "$tiers_json" '
+    --argjson tiers "$tiers_json" --argjson excl "[$excl_list]" '
     '"$JQ_PCT_DEFS"'
     # Epoch this account clears, or null when a window gives no resetsAt.
     def clears_at:
@@ -718,7 +791,8 @@ if [ -z "$py" ]; then
       elif $found != null and $active == null then "ok"
       elif $active != null and ($active | usable) then "ok"
       else
-        ($ok | map(select(.active != true and usable))
+        # An excluded account is no switch target but stays in $times below.
+        ($ok | map(select(.active != true and usable and (.number as $n | any($excl[]; . == $n) | not)))
              | sort_by(score($tiers) as $s | [($s == null | if . then 1 else 0 end), (if $s == null then 0 else -$s end), .number])) as $alts
         | if ($alts | length) > 0 then "switch \($alts[0].number)"
           else
@@ -756,7 +830,8 @@ elif active is not None and usable(active):
     print('ok', end='')
 else:
     alts = sorted(
-        (a for a in ok if a.get('active') is not True and usable(a)),
+        # An excluded account is no switch target but stays in the pool below.
+        (a for a in ok if a.get('active') is not True and usable(a) and not excluded(a)),
         key=lambda a: ((1, 0) if score(a) is None else (0, -score(a))) + (a.get('number', 0),),
     )
     if alts:
@@ -773,7 +848,7 @@ else:
             print('wait %d 0' % (now + recheck), end='')
 PYEOF
   } | HWAP_JSON="$json" HWAP_HINTS="$hints_json" HWAP_TOL="$RATE_LIMIT_HINT_TOLERANCE_SEC" HWAP_THR_5H="$RATE_LIMIT_GATE_PCT_5H" HWAP_THR_7D="$RATE_LIMIT_GATE_PCT_7D" HWAP_BUF="$RATE_LIMIT_RESUME_BUFFER_SEC" HWAP_NOW="$now" HWAP_CFGS="$cfg_list" \
-    HWAP_RECHECK="$RATE_LIMIT_UNKNOWN_RESET_RECHECK_SEC" "$py" - 2>/dev/null)" || out=""
+    HWAP_RECHECK="$RATE_LIMIT_UNKNOWN_RESET_RECHECK_SEC" HWAP_EXCLUDE="$excl_list" "$py" - 2>/dev/null)" || out=""
 fi
 
 if [ -z "$out" ]; then

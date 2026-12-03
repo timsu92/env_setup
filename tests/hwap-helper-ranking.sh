@@ -56,6 +56,18 @@ pick() {
   done
 }
 
+# pickall <label> <expected-line> <accounts-json>: like pick, but the accounts
+# list is the whole input (the active account included)
+pickall() {
+  local label="$1" want="$2" mode out
+  printf '{"accounts":[%s]}' "$3" > "$T/in.json"
+  for mode in jq python; do
+    out="$(HWAP_HINT_DIR="$HD" HWAP_CSWAP_CONFIG_DIR="$CFG" STUB_JSON="$T/in.json" PATH="$(paths $mode)" "$BASH_BIN" "$HELPER")"
+    if [ "$out" = "$want" ]; then pass "$mode" "$label"
+    else bad "$mode" "$label" "got '$out' want '$want'"; fi
+  done
+}
+
 rm -rf "$CFG" "$HD"; mkdir -p "$HD"
 
 # 20x at 50% leaves 50 x 20 = 1000, 5x at 30% leaves 70 x 5 = 350. The 5x one
@@ -104,6 +116,10 @@ pick "the sole candidate is picked even when its score is unknown" "switch 2" \
   "$(acx 2 "{\"fiveHour\":$(w null "$R5"),\"sevenDay\":$(w 0 "$R7")}")"
 pick "unknown scores tie by number" "switch 3" \
   "$(acx 10 "{\"fiveHour\":$(w null "$R5"),\"sevenDay\":$(w 0 "$R7")}"),$(acx 3 "{\"fiveHour\":$(w 0 "$R5"),\"sevenDay\":$(w null "$R7")}")"
+# A present window with pct null and no resetsAt stays unknown (there is no reset
+# to say it is past): 2 would win on the lower number if it counted as 0.
+pick "pct null without resetsAt is unknown, ranks after a known score" "switch 3" \
+  "$(acx 2 "{\"fiveHour\":{\"pct\":null},\"sevenDay\":$(w 0 "$R7")}"),$(ac 3 false 80 80)"
 # No window at all is unknown too (2 would win on number if it were known).
 pick "an account without any window is unknown, ranks last" "switch 3" \
   "$(acx 2 '{}'),$(ac 3 false 80 80)"
@@ -120,6 +136,11 @@ pick "plan.expired accounts are never picked" "switch 3" \
 # expired 2 clears in an hour, the active 1 in three. wait is 1's, not 2's.
 pick "an expired account does not set the wait time" "wait $(( $(date -u -d "$R5" +%s) + 120 )) $(date -u -d "$R5" +%s)" \
   "$(acx 2 "{\"fiveHour\":$(w 98 "$(iso '+1 hour')"),\"sevenDay\":$(w 0 "$R7")}" ',"plan":{"expired":true}')"
+# The same for an expired ACTIVE account: it will not become usable at its reset,
+# so it must not set the wait time. The active 1 (expired, exhausted) resets in an
+# hour, the unexpired 2 (exhausted) in three: wait is 2's.
+pickall "an expired active account does not set the wait time" "wait $(( $(date -u -d "$R5" +%s) + 120 )) $(date -u -d "$R5" +%s)" \
+  "$(acx 1 "{\"fiveHour\":$(w 98 "$(iso '+1 hour')"),\"sevenDay\":$(w 0 "$R7")}" ',"plan":{"expired":true}' | sed 's/"active":false/"active":true/'),$(acx 2 "{\"fiveHour\":$(w 98 "$R5"),\"sevenDay\":$(w 0 "$R7")}")"
 # plan missing, or present without expired = true, is an ordinary candidate.
 pick "no plan field is an ordinary candidate" "switch 3" \
   "$(ac 2 false 50 50),$(ac 3 false 0 0)"
@@ -130,6 +151,13 @@ pick "a plan that is not an object is not expired" "switch 2" \
 # A disabled account is never picked, the next best is.
 pick "disabled accounts are never picked" "switch 3" \
   "$(acx 2 "{\"fiveHour\":$(w 0 "$R5"),\"sevenDay\":$(w 0 "$R7")}" ',"disabled":true'),$(ac 3 false 50 50)"
+
+# A config file holding several JSON documents is unreadable as one: its account
+# has unknown tiers (1x) on both paths. 2 would be 20x (1000) if the first
+# document counted, against 3's 5x at 30% (350). The jq path must not error out.
+rm -rf "$CFG"; mkcfg 3 null null default_claude_max_5x
+printf '{"oauthAccount":{"organizationRateLimitTier":"default_claude_max_20x"}}\n{"x":1}\n' > "$CFG/.claude-config-2-fix"
+pick "a config file with two JSON documents counts as unknown tiers" "switch 3" "$(ac 2 false 50 50),$(ac 3 false 30 30)"
 
 # Ultra has no 5-hour window: it does not constrain, so 7 days 10% at 20x leaves
 # 90 x 20 = 1800, ahead of a Pro at 0%/0% (100). Counting it unknown would pick 2.

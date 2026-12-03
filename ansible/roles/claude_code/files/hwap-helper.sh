@@ -9,7 +9,8 @@
 #                               enabled account, its plan not expired, with the most
 #                               room left: the largest (100 - pct) x plan
 #                               multiplier of its tighter window, the lowest number
-#                               on a tie
+#                               on a tie. An account whose score is unknown
+#                               ranks after every known one but can still be picked
 #   wait <resume> <reset>       nothing is usable. <resume> is the epoch the
 #                               earliest account clears (<reset> plus the
 #                               buffer), <reset> is that account's raw resetsAt
@@ -64,8 +65,10 @@
 #   <num> <key> <active 0|1> <usable 0|1> <p5> <r5> <p7> <r7> <mult5> <mult7>
 #                               <key> as above. <usable> is 1 only for an ok,
 #                               not disabled account that the decision's own
-#                               "usable" rule passes (the filter it applies to
-#                               alternates). The pcts and resets are as in
+#                               "usable" rule passes (the pct/threshold part of
+#                               the filter it applies to alternates; unlike the
+#                               decision, `accounts` does not look at plan.expired).
+#                               The pcts and resets are as in
 #                               `current`, from usage when usageStatus is ok,
 #                               else from lastGoodUsage, else 0. <mult5>/<mult7>
 #                               are the plan's capacity relative to a Pro
@@ -225,7 +228,9 @@ JQ_PCT_DEFS="$JQ_KEY_DEFS"'
   # other window, then 1. A window that is absent (Ultra has no 5-hour one) does not
   # constrain; a window present without a pct, or no window at all, is null
   # (unknown), unless the reset of that window has passed: then the pct does not
-  # matter and it reads 0 like any reset window. Keep in sync with the Python score().
+  # matter and it reads 0 like any reset window. A pct over 100 or negative is not
+  # clamped: only usable accounts (pct below the gate threshold) are ranked.
+  # Keep in sync with the Python score().
   def score($tiers):
     mults($tiers) as $m
     | ($m[0] // $m[1] // 1) as $m5 | ($m[1] // $m[0] // 1) as $m7
@@ -236,7 +241,7 @@ JQ_PCT_DEFS="$JQ_KEY_DEFS"'
 '
 
 # Python: the same shared definitions (key, reset epoch, hinted pct, exhausted,
-# usable), prepended to the decision, `current` and `accounts` scripts.
+# usable, cfgs/tiers/mults/score), prepended to the decision, `current` and `accounts` scripts.
 read -r -d '' PY_COMMON <<'PYEOF' || true
 import json, os, re
 from datetime import datetime
@@ -331,7 +336,9 @@ def mults(a):
 # other window, then 1. A window that is absent (Ultra has no 5-hour one) does not
 # constrain; a window present without a pct, or no window at all, is None
 # (unknown), unless the reset of that window has passed: then the pct does not
-# matter and it reads 0 like any reset window. Same rule as the jq score(): keep in sync.
+# matter and it reads 0 like any reset window. A pct over 100 or negative is not
+# clamped: only usable accounts (pct below the gate threshold) are ranked.
+# Same rule as the jq score(): keep in sync.
 def score(a):
     m5, m7 = mults(a)
     mm = {'fiveHour': m5 if m5 is not None else m7 if m7 is not None else 1,
@@ -425,7 +432,9 @@ if [ -z "$py" ]; then
   while read -r cfg_num cfg_file; do
     [ -n "$cfg_num" ] || continue
     cfg_tiers="$(jq -c '(.oauthAccount // {}) | {s: .seatTier, u: .userRateLimitTier, o: .organizationRateLimitTier}' "$cfg_file" 2>/dev/null)" || cfg_tiers=""
+    # empty (unreadable) or several lines (several JSON documents): tiers unknown, as in Python
     [ -n "$cfg_tiers" ] || continue
+    [[ "$cfg_tiers" == *$'\n'* ]] && continue
     tiers_body="$tiers_body$tiers_sep\"$cfg_num\":$cfg_tiers"
     tiers_sep=","
   done <<< "$cfg_list"
@@ -498,7 +507,7 @@ if [ -z "$py" ]; then
         | if ($alts | length) > 0 then
             (if $active == null then "ok" else "switch \($alts[0].number)" end)
           else
-            ([ ($ok + ([$active] | map(select(. != null and .usageStatus == "ok"))))
+            ([ ($ok + ([$active] | map(select(. != null and .usageStatus == "ok" and ((try .plan.expired catch null) != true)))))
                | unique_by(.number)[] | clears_at | select(. != null) ] ) as $times
             | if ($times | length) > 0 then ($times | min) as $r | "wait \($r) \($r - $buf)"
               else "ok" end
@@ -537,7 +546,7 @@ else:
         print('ok' if active is None else 'switch %s' % alts[0].get('number'), end='')
     else:
         pool = list(ok)
-        if active is not None and active.get('usageStatus') == 'ok' and active not in pool:
+        if active is not None and active.get('usageStatus') == 'ok' and not plan_expired(active) and active not in pool:
             pool.append(active)
         times = [t for t in (clears_at(a) for a in pool) if t is not None]
         if times:

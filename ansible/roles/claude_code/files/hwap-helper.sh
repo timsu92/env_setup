@@ -85,7 +85,7 @@
 #   error:<reason>              cswap failed or its output is unusable (one line)
 #
 # With the single argument `planned` (used by the compact flow to decide, while
-# the active account still has room, whether to move to a clearly better one)
+# whether to move to a clearly better account)
 # nothing of the above is printed. Instead exactly one line, ending in a newline:
 #   switch <num>                <num> is the best candidate and its score is at
 #                               least PLANNED_SWITCH_MIN_GAIN x the active account's
@@ -98,10 +98,13 @@
 #   error:<reason>              cswap failed or its output is unusable
 # The score is the one the decision ranks by. A candidate is an account the
 # decision would consider (ok, not disabled, plan not expired) that is not the
-# active one and is usable, whose usageAgeSeconds is a number of at most
+# active one and is usable, whose number is an integer (a numberless account is
+# never a switch target), whose usageAgeSeconds is a number of at most
 # PLANNED_SWITCH_MAX_AGE_SEC, and whose score is known. The first by (highest score,
 # lowest number) is the only one compared: if it does not pass, none behind it
 # does. The active account need not be usable: only the scores are compared.
+# The comparison against the bar allows PLANNED_SWITCH_EPSILON of float noise, so
+# a candidate that is exactly 1.2x ahead in decimal (28 -> 33.6) is not missed.
 #
 # --with-usage may be followed by --stdin-resets <r5> <r7>: Claude Code's own
 # resets_at (epoch seconds) for the 5-hour and 7-day windows. Anything that is
@@ -168,6 +171,11 @@ PLANNED_SWITCH_MAX_AGE_SEC=660
 # `planned` switches only when the best candidate's score is at least this many
 # times the active account's.
 PLANNED_SWITCH_MIN_GAIN=1.2
+# Absolute slack on the comparison against that bar: 28 x 1.2 is
+# 33.599999999999994 in floating point, which would miss a candidate at exactly
+# 33.6. Scores are percentages with at most a few decimals, so 1e-9 never lets a
+# real shortfall through. Keep the jq and python paths on the same value.
+PLANNED_SWITCH_EPSILON=1e-9
 
 cswap=""
 if command -v cswap >/dev/null 2>&1; then cswap=cswap
@@ -539,7 +547,7 @@ if [ "$planned" = 1 ]; then
     pl="$(printf '%s' "$json" | jq -r \
       --argjson hints "$hints_json" --argjson tol "$RATE_LIMIT_HINT_TOLERANCE_SEC" --argjson now "$now" \
       --argjson thr5 "$RATE_LIMIT_GATE_PCT_5H" --argjson thr7 "$RATE_LIMIT_GATE_PCT_7D" --argjson buf "$RATE_LIMIT_RESUME_BUFFER_SEC" \
-      --argjson maxage "$PLANNED_SWITCH_MAX_AGE_SEC" --argjson gain "$PLANNED_SWITCH_MIN_GAIN" \
+      --argjson maxage "$PLANNED_SWITCH_MAX_AGE_SEC" --argjson gain "$PLANNED_SWITCH_MIN_GAIN" --argjson eps "$PLANNED_SWITCH_EPSILON" \
       --argjson tiers "$tiers_json" '
       '"$JQ_PCT_DEFS"'
       # The score of the active account, null (unknown) when it cannot be judged.
@@ -552,11 +560,12 @@ if [ "$planned" = 1 ]; then
       | if $cs == null then "stay"
         else
           ($accts | map(select(eligible and .active != true and usable
+                               and (.number | type) == "number" and .number == (.number | floor)
                                and (.usageAgeSeconds | type) == "number" and .usageAgeSeconds <= $maxage)
                         | {n: .number, s: score($tiers)})
                   | map(select(.s != null))
                   | sort_by([-.s, .n])) as $c
-          | if ($c | length) > 0 and $c[0].s >= $cs * $gain then "switch \($c[0].n)" else "stay" end
+          | if ($c | length) > 0 and $c[0].s >= $cs * $gain - $eps then "switch \($c[0].n)" else "stay" end
         end
     ' 2>/dev/null)" || { emit 'error:cswap_output_unparsable'; exit 0; }
   else
@@ -564,6 +573,7 @@ if [ "$planned" = 1 ]; then
 d = json.loads(os.environ['HWAP_JSON'])
 maxage = float(os.environ['HWAP_MAX_AGE'])
 gain = float(os.environ['HWAP_MIN_GAIN'])
+eps = float(os.environ['HWAP_EPS'])
 
 # The active account's score, None (unknown) when it cannot be judged.
 def cur_score(a):
@@ -583,21 +593,23 @@ else:
     cands = []
     for a in accts:
         age = a.get('usageAgeSeconds')
+        num = a.get('number')
         if not (eligible(a) and a.get('active') is not True and usable(a)
+                and isinstance(num, (int, float)) and not isinstance(num, bool) and num == int(num)
                 and isinstance(age, (int, float)) and not isinstance(age, bool) and age <= maxage):
             continue
         s = score(a)
         if s is not None:
-            cands.append((-s, a.get('number', 0), s))
+            cands.append((-s, int(num), s))
     cands.sort()
-    if cands and cands[0][2] >= cs * gain:
-        print('switch %s' % cands[0][1])
+    if cands and cands[0][2] >= cs * gain - eps:
+        print('switch %d' % cands[0][1])
     else:
         print('stay')
 PYEOF
     } | HWAP_JSON="$json" HWAP_HINTS="$hints_json" HWAP_TOL="$RATE_LIMIT_HINT_TOLERANCE_SEC" HWAP_NOW="$now" HWAP_CFGS="$cfg_list" \
       HWAP_THR_5H="$RATE_LIMIT_GATE_PCT_5H" HWAP_THR_7D="$RATE_LIMIT_GATE_PCT_7D" HWAP_BUF="$RATE_LIMIT_RESUME_BUFFER_SEC" \
-      HWAP_MAX_AGE="$PLANNED_SWITCH_MAX_AGE_SEC" HWAP_MIN_GAIN="$PLANNED_SWITCH_MIN_GAIN" "$py" - 2>/dev/null)" || { emit 'error:cswap_output_unparsable'; exit 0; }
+      HWAP_MAX_AGE="$PLANNED_SWITCH_MAX_AGE_SEC" HWAP_MIN_GAIN="$PLANNED_SWITCH_MIN_GAIN" HWAP_EPS="$PLANNED_SWITCH_EPSILON" "$py" - 2>/dev/null)" || { emit 'error:cswap_output_unparsable'; exit 0; }
   fi
   [ -n "$pl" ] || { emit 'error:cswap_output_unparsable'; exit 0; }
   emit "$pl"

@@ -44,6 +44,7 @@ noage()    { sed 's/,"usageAgeSeconds":30//'; }
 disabled() { sed 's/"disabled":false/"disabled":true/'; }
 notok()    { sed 's/"usageStatus":"ok"/"usageStatus":"token_expired"/'; }
 expired()  { sed 's/"usageAgeSeconds":30/"usageAgeSeconds":30,"plan":{"expired":true}/'; }
+nonum()    { sed 's/"number":[0-9]*,//'; }
 withusage() { sed 's/"usage":{[^}]*}[^}]*}}/"usage":'"$1"'/'; }
 
 # planned <label> <expected-line> <accounts-json>: the answer on both paths,
@@ -66,6 +67,9 @@ CUR="$(ac 1 true 50 20)"  # Pro, min(50, 80) = 50, so the bar is 60
 planned "a candidate 1.4x ahead (70 vs 50) is switched to" "switch 2" "$CUR,$(ac 2 false 30 10)"
 planned "exactly 1.2x ahead (60 vs 50) is switched to" "switch 2" "$CUR,$(ac 2 false 40 0)"
 planned "just under 1.2x ahead (59 vs 50) stays" "stay" "$CUR,$(ac 2 false 41 0)"
+# 28 x 1.2 is 33.599999999999994 in floating point, below the decimal 33.6 the
+# candidate scores: the comparison must tolerate that noise.
+planned "exactly 1.2x ahead in decimals (33.6 vs 28) is switched to" "switch 2" "$(ac 1 true 72 0),$(ac 2 false 66.4 0)"
 
 # The plan multiplier counts, not the pct: 5x at 60%/60% is 40 x 5 = 200 (bar
 # 240), a 20x candidate at 80%/80% is 20 x 20 = 400 although its pct is higher.
@@ -102,8 +106,20 @@ planned "an exhausted candidate (5-hour 98%) is not picked" "stay" "$CUR,$(ac 2 
 planned "a candidate with an unknown score is not picked" "stay" \
   "$CUR,$(ac 2 false 30 10 | withusage "$UNKNOWN_USAGE")"
 
+# 98% is over the 5-hour threshold, but its resetsAt is 60 s past, within the
+# 120 s resume buffer: still exhausted (not usable) although finp reads 0 and
+# the score is 100. Only the usable filter keeps it out; the 98%/0% row above
+# scores 2 and stays under the bar anyway.
+PAST_RESET="$(usage "$(w 98 "$(iso '-60 seconds')")" "$(w 0 "$R7")")"
+planned "a candidate exhausted within the resume buffer (score 100) is not picked" "stay" \
+  "$CUR,$(ac 2 false 98 0 | withusage "$PAST_RESET")"
+# A candidate without a number cannot be switched to, however well it scores.
+planned "a best candidate without a number is not picked" "stay" "$CUR,$(ac 2 false 10 0 | nonum)"
+planned "the next candidate with a number is picked instead" "switch 3" "$CUR,$(ac 2 false 10 0 | nonum),$(ac 3 false 30 10)"
+
 # The best candidate is compared: highest score, lowest number on a tie.
 planned "the highest score among candidates wins" "switch 2" "$CUR,$(ac 3 false 30 10),$(ac 2 false 10 0)"
+planned "the highest score wins over the lower number" "switch 3" "$CUR,$(ac 2 false 30 10),$(ac 3 false 10 0)"
 planned "a tie goes to the lower number" "switch 2" "$CUR,$(ac 3 false 30 10),$(ac 2 false 30 10)"
 
 # cswap failing is an error line, not a switch.

@@ -119,6 +119,13 @@ chk "accounts: +0800 is unparsable" "error:cswap_output_unparsable" 0 "$(act "\"
 chk "decision: +0800 is unparsable" "error:cswap_output_unparsable" 0 "$(act "\"$(fmt "$E" 28800 +0800)\"" 98)"
 chk "accounts: a space instead of T is unparsable" "error:cswap_output_unparsable" 0 "$(act "\"$(date -u -d "@$E" '+%F %T')Z\"")" accounts
 chk "accounts: true is unparsable" "error:cswap_output_unparsable" 0 "$(act true)" accounts
+# well-formed but not a real calendar time (a jq that normalizes it would disagree with python)
+for bad in 2026-02-31T00:00:00Z 2026-02-29T00:00:00Z 2026-01-01T10:00:60Z 0000-01-01T00:00:00Z; do
+  chk "accounts: $bad is unparsable" "error:cswap_output_unparsable" 0 "$(act "\"$bad\"")" accounts
+done
+chk "with-usage: 2026-02-31T00:00:00Z gives usage none" "usage none" 0 "$(act '"2026-02-31T00:00:00Z"')" --with-usage
+chk "accounts: a real leap day 2028-02-29 is parsed" "$(date -u -d '2028-02-29 00:00:00 UTC' +%s)" 6 "$(act '"2028-02-29T00:00:00Z"')" accounts
+chk "accounts: a real leap day with -05:30 is parsed" "$(date -u -d '2028-02-29 05:30:00 UTC' +%s)" 6 "$(act '"2028-02-29T00:00:00-05:30"')" accounts
 chk "with-usage: +0800 gives usage none" "usage none" 0 "$(act "\"$(fmt "$E" 28800 +0800)\"")" --with-usage
 
 # ---- rebuilt: the usage of a not ok active account ----

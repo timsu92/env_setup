@@ -348,7 +348,11 @@ JQ_KEY_DEFS='
 JQ_TS_DEFS='
   def ts:
     (capture("\\A(?<d>[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})(?:\\.[0-9]+)?(?:Z|(?<sg>[+-])(?<oh>[0-9]{2}):(?<om>[0-9]{2}))?\\z") // error("resetsAt is not in the accepted format")) as $m
-    | ($m.d + "Z" | fromdateiso8601)
+    | ($m.d + "Z") as $z
+    # fromdateiso8601 normalizes a date that does not exist (Feb 31, second 60), where
+    # the Python side raises: read the epoch back, a date that moved is unparsable.
+    | ($z | fromdateiso8601) as $e
+    | (if ($e | todate) == $z and $e >= -62135596800 then $e else error("resetsAt is not a real time") end)
       - (if $m.sg == null then 0 else (if $m.sg == "-" then -1 else 1 end) * (($m.oh | tonumber) * 3600 + ($m.om | tonumber) * 60) end);
 '
 

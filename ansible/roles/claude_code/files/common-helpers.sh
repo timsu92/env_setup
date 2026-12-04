@@ -17,6 +17,9 @@ SMART_COMPACT_STOPPED_TTL_SEC=900
 # Both flows start a compact only when the context has reached this many tokens
 # (see __context_ready).
 SMART_COMPACT_MIN_CONTEXT=200000
+# How long a prompt cache stays hot after the last request that used it (see
+# __cache_hot_until).
+SMART_COMPACT_CACHE_TTL_SEC=3600
 
 # ---- cswap add and cswap switch (what the gate runs itself, see __gate) ----
 # Tests may override all of these through the environment.
@@ -470,21 +473,69 @@ __project_dir() {
 # runs, so the file's size is taken before and after the scan, and the scan
 # is made once more when it changed.
 __context_ready() {
-  local tp="${1:-}" py="" res size1 size2 tries=0 c fd spid
-  [ -n "$tp" ] && [ -f "$tp" ] && [ -r "$tp" ] || return 0
-  for c in tac tail wc grep head; do command -v "$c" >/dev/null 2>&1 || return 0; done
+  local t
+  t="$(__context_tokens "${1:-}")"
+  [ -n "$t" ] || return 0
+  [ "$t" -ge "$SMART_COMPACT_MIN_CONTEXT" ]
+}
+
+# __context_tokens <transcript_path>: the context size that __context_ready
+# compares, as an integer: the sum described above for the newest main assistant
+# record, 0 when there is no assistant record after the last compact boundary or
+# none in the whole file. Prints nothing (and returns 0 all the same) when it
+# cannot tell, for the reasons listed at __context_ready: an empty answer is
+# never a 0, which would make a session look small. Every property of the scan
+# described there holds here, also when it is called as $(__context_tokens ...):
+# the answer comes at the first line, nothing the scan leaves behind holds this
+# call's stdout or stderr (so the $(...) does not wait for it), and tac and grep
+# are ended by __context_stop. A caller waits on nothing but the answer.
+__context_tokens() {
+  local res
+  __scan_run "${1:-}" __context_scan || return 0
+  res="${__SCAN_OUT%%$'\n'*}"
+  # "boundary" and "none" (no answer in the file) are 0, a number is the
+  # answer, anything else (the parser failed) is "cannot tell".
+  case "$res" in
+    boundary|none) printf '0\n' ;;
+    ''|*[!0-9]*) ;;
+    *) printf '%s\n' "$res" ;;
+  esac
+  return 0
+}
+
+# __scan_run <transcript_path> <scan function> [<last line>]: runs
+# `<scan function> <transcript> <python or empty for jq>` in a process
+# substitution and puts what it printed in __SCAN_OUT, one answer per line:
+# only the first line when there is no <last line>, else up to and including the
+# line equal to <last line>. Returns 1 (and sets nothing) when it cannot read the
+# transcript or has no tool or parser for it. The stopping steps are those
+# described at __context_ready: the substitution prints its own pid first,
+# __context_stop ends what it started, and the file's size before and after
+# decides whether the scan is made once more. Prints nothing itself.
+__scan_run() {
+  local tp="${1:-}" fn="$2" last="${3:-}" py="" size1 size2 tries=0 c fd spid line
+  [ -n "$tp" ] && [ -f "$tp" ] && [ -r "$tp" ] || return 1
+  for c in tac tail wc grep head; do command -v "$c" >/dev/null 2>&1 || return 1; done
   if ! command -v jq >/dev/null 2>&1; then
     if command -v python3 >/dev/null 2>&1; then py=python3
     elif command -v python >/dev/null 2>&1 && python -c 'import sys; sys.exit(sys.version_info[0] < 3)' 2>/dev/null; then py=python
-    else return 0
+    else return 1
     fi
   fi
   while :; do
     size1="$(wc -c < "$tp" 2>/dev/null)"
-    res='' spid=''
-    exec {fd}< <(exec 2>/dev/null; printf '%s\n' "$BASHPID"; __context_scan "$tp" "$py" | head -n1)
+    __SCAN_OUT='' spid=''
+    if [ -z "$last" ]; then
+      exec {fd}< <(exec 2>/dev/null; printf '%s\n' "$BASHPID"; "$fn" "$tp" "$py" | head -n1)
+    else
+      exec {fd}< <(exec 2>/dev/null; printf '%s\n' "$BASHPID"; "$fn" "$tp" "$py")
+    fi
     IFS= read -r spid <&"$fd" || true
-    IFS= read -r res <&"$fd" || true
+    while IFS= read -r line <&"$fd"; do
+      __SCAN_OUT+="$line"$'\n'
+      [ -z "$last" ] && break
+      [ "$line" = "$last" ] && break
+    done
     exec {fd}<&-
     __context_stop "$spid"
     size2="$(wc -c < "$tp" 2>/dev/null)"
@@ -492,13 +543,7 @@ __context_ready() {
     tries=$((tries + 1))
     [ "$tries" -lt 2 ] || break
   done
-  # "boundary" and "none" (no answer in the file) are below, a number is
-  # compared, anything else (the parser failed) is "cannot tell".
-  case "$res" in
-    boundary|none) return 1 ;;
-    ''|*[!0-9]*) return 0 ;;
-  esac
-  [ "$res" -ge "$SMART_COMPACT_MIN_CONTEXT" ]
+  return 0
 }
 
 # __context_stop <pid>: ends <pid> and everything below it (children, their
@@ -532,27 +577,35 @@ __context_stop() {
 # __context_scan <file> <python or empty for jq>: the candidate lines of the
 # file, newest first, through the parser. Prints one or more answers, the
 # first one counts: a number, "boundary", or "none" when the file holds neither.
-# When the file does not end in a newline, its last line is still being
-# written and tac would glue it to the line before it, so as many bytes as that
-# line has are cut off the front of tac's output.
 __context_scan() {
-  local tp="$1" py="$2" plen=0
+  __tail_lines "$1" | __context_filter | __context_parse "$2"
+}
+
+# __tail_lines <file>: the file's lines, newest first. When the file does not
+# end in a newline, its last line is still being written and tac would glue it
+# to the line before it, so as many bytes as that line has are cut off the front
+# of tac's output.
+__tail_lines() {
+  local tp="$1" plen=0
   [ -z "$(tail -c1 "$tp")" ] || plen="$(tail -n1 "$tp" | wc -c)"
   plen="${plen//[[:space:]]/}"
   case "$plen" in ''|*[!0-9]*) plen=0 ;; esac
-  {
-    if [ "$plen" -gt 0 ]; then tac "$tp" | tail -c +"$((plen + 1))"; else tac "$tp"; fi
-  } | __context_filter | __context_parse "$py"
+  if [ "$plen" -gt 0 ]; then tac "$tp" | tail -c +"$((plen + 1))"; else tac "$tp"; fi
 }
 
-# __context_filter: stdin lines that name a boundary or an assistant record,
-# passed on line by line. -a: a line with bytes that are not valid text (a tool
-# result with binary data) is a line like any other, not "Binary file matches".
-# A grep that cannot do that (BusyBox) is not used: everything goes to the
-# parser, which decides by parsing anyway.
+# __context_filter [<text>...]: stdin lines that hold one of the texts (by
+# default the boundary and the assistant marker), passed on line by line. -a: a
+# line with bytes that are not valid text (a tool result with binary data) is a
+# line like any other, not "Binary file matches". A grep that cannot do that
+# (BusyBox) is not used: everything goes to the parser, which decides by parsing
+# anyway.
 __context_filter() {
+  local -a pats=()
+  local t
+  [ "$#" -gt 0 ] || set -- '"subtype":"compact_boundary"' '"type":"assistant"'
+  for t in "$@"; do pats+=(-e "$t"); done
   if printf 'x\n' | grep -a --line-buffered -F -e x >/dev/null 2>&1; then
-    grep -a --line-buffered -F -e '"subtype":"compact_boundary"' -e '"type":"assistant"'
+    grep -a --line-buffered -F "${pats[@]}"
   else
     cat
   fi
@@ -602,6 +655,232 @@ else:
   fi
 }
 
+# ---- cache heat: how long a session's prompt cache stays hot ----
+
+# __cache_hot_until <transcript_path>: prints the epoch second after which the
+# session's prompt cache is cold, or 0 when it is cold already or cannot be
+# told (the transcript is missing or unreadable, no parser, no record). It is
+# the later of two moments plus SMART_COMPACT_CACHE_TTL_SEC: the newest
+# api-request record whose querySource is repl_main_thread (a request of the
+# main conversation, not a compact's or a subagent's) and the newest
+# away_summary record. When there is neither, the newest main-conversation
+# (not isSidechain) assistant record stands in for them. A record's time is its
+# timestamp read by GNU date; a timestamp date cannot read means no such record.
+# The file is read from the end, like the context scan (same stopping steps, see
+# __context_ready), and stops at the newest api-request: an away_summary
+# written before it is older than it, so only those after it can matter.
+__cache_hot_until() {
+  local line api='' away='' asst='' e best=0
+  __scan_run "${1:-}" __hot_scan END || { printf '0\n'; return 0; }
+  while IFS= read -r line; do
+    case "$line" in
+      'A '*) [ -n "$api" ] || { e="$(date -u -d "${line#A }" +%s 2>/dev/null)" && api="$e"; } ;;
+      'S '*) [ -n "$away" ] || { e="$(date -u -d "${line#S }" +%s 2>/dev/null)" && away="$e"; } ;;
+      'M '*) [ -n "$asst" ] || { e="$(date -u -d "${line#M }" +%s 2>/dev/null)" && asst="$e"; } ;;
+    esac
+  done <<< "$__SCAN_OUT"
+  if [ -n "$api" ] || [ -n "$away" ]; then
+    best="${api:-0}"
+    [ -z "$away" ] || [ "$away" -le "$best" ] || best="$away"
+  elif [ -n "$asst" ]; then
+    best="$asst"
+  fi
+  if [ "$best" -gt 0 ]; then printf '%s\n' $(( best + SMART_COMPACT_CACHE_TTL_SEC )); else printf '0\n'; fi
+  return 0
+}
+
+# __hot_scan <file> <python or empty for jq>: the lines of the file that may
+# hold one of the three records, newest first, through the parser.
+__hot_scan() {
+  __tail_lines "$1" | __context_filter '"type":"api-request"' '"subtype":"away_summary"' '"type":"assistant"' | __hot_parse "$2"
+}
+
+# __hot_parse <python or empty for jq>: stdin lines to answers, line by line:
+# "A <timestamp>" for a top-level api-request of the main thread, "S <timestamp>"
+# for an away_summary, "M <timestamp>" for a main assistant record. A record
+# without a plain timestamp gives nothing. It ends with "END", and right after
+# the first "A" (the record that decides, see __cache_hot_until): the parser
+# exits by itself there, jq with `halt`.
+__hot_parse() {
+  if [ -z "$1" ]; then
+    jq -nrR --unbuffered '
+      def ts: if (.timestamp | type) == "string" and (.timestamp | test("^[-0-9T:.+Z ]+$")) then .timestamp else empty end;
+      ((inputs | (fromjson? // empty) | select(type == "object") | (try (
+        if .type == "api-request" and .querySource == "repl_main_thread" then "A " + ts
+        elif .type == "system" and .subtype == "away_summary" then "S " + ts
+        elif .type == "assistant" and .isSidechain != true then "M " + ts
+        else empty end
+      ) catch empty) | (., (select(startswith("A ")) | ("END", halt)))), "END")'
+  else
+    "$1" -c '
+import json, re, sys
+ok = re.compile(r"[-0-9T:.+Z ]+")
+for raw in sys.stdin.buffer:
+    try:
+        d = json.loads(raw.decode("utf-8", "replace"))
+    except ValueError:
+        continue
+    if not isinstance(d, dict):
+        continue
+    t = d.get("timestamp")
+    if not (isinstance(t, str) and ok.fullmatch(t)):
+        continue
+    if d.get("type") == "api-request" and d.get("querySource") == "repl_main_thread":
+        print("A " + t)
+        break
+    if d.get("type") == "system" and d.get("subtype") == "away_summary":
+        print("S " + t)
+    elif d.get("type") == "assistant" and d.get("isSidechain") is not True:
+        print("M " + t)
+print("END")
+'
+  fi
+}
+
+# ---- the roll call: which sessions are alive, and which would need a compact ----
+# Claude Code keeps one record per running session in ~/.claude/sessions/<pid>.json
+# (its own format, not ours: it can change under a new version, so every reader
+# here skips what it does not understand) and the transcript of a session in
+# ~/.claude/projects/<project>/<sessionId>.jsonl. Both directories can be moved
+# with SMART_COMPACT_SESSIONS_DIR and SMART_COMPACT_PROJECTS_DIR.
+
+# __session_alive <pid> <procStart>: 0 when the process <pid> exists and its
+# start time, field 22 of /proc/<pid>/stat, is <procStart>. A record whose pid
+# another program has taken since has a different one. Prints nothing.
+__session_alive() {
+  local pid="${1:-}" start="${2:-}" s
+  local -a f
+  case "$pid" in ''|*[!0-9]*) return 1 ;; esac
+  [ -n "$start" ] || return 1
+  { read -r s < "/proc/$pid/stat"; } 2>/dev/null || return 1
+  s="${s##*) }"   # what follows the command name (which can hold spaces and parentheses)
+  read -ra f <<< "$s"
+  [ "${f[19]:-}" = "$start" ]
+}
+
+# __session_transcript <sessionId>: the first existing
+# $SMART_COMPACT_PROJECTS_DIR/*/<sessionId>.jsonl, nothing when there is none.
+__session_transcript() {
+  local sid="${1:-}" dir f
+  case "$sid" in ''|*/*) return 0 ;; esac
+  dir="${SMART_COMPACT_PROJECTS_DIR:-${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects}"
+  for f in "$dir"/*/"$sid".jsonl; do
+    [ -e "$f" ] || continue
+    printf '%s\n' "$f"
+    return 0
+  done
+  return 0
+}
+
+# __session_parse <python or empty for jq> <file>: one line, tab separated, of
+# the fields we read from a session record: pid sessionId status waitingFor
+# name nameSource cwd procStart entrypoint. An empty or missing field is "-",
+# a tab or newline inside a field becomes a space, so the line splits back into
+# nine fields. Fails (prints nothing) when the file is not a JSON object.
+__session_parse() {
+  if [ -z "$1" ]; then
+    jq -r '
+      def s: if type == "string" then . elif type == "number" then tostring else "" end;
+      def f: s | gsub("[\t\n]"; " ") | if . == "" then "-" else . end;
+      if type != "object" then error("not an object") else . end
+      | [(.pid | f), (.sessionId | f), (.status | f), (.waitingFor | f), (.name | f), (.nameSource | f), (.cwd | f), (.procStart | f), (.entrypoint | f)]
+      | join("\t")' "$2"
+  else
+    "$1" -I -c '
+import json, sys
+def f(v):
+    if v is None or isinstance(v, bool):
+        s = ""
+    elif isinstance(v, str):
+        s = v
+    elif isinstance(v, float) and v.is_integer():
+        s = str(int(v))
+    elif isinstance(v, (int, float)):
+        s = str(v)
+    else:
+        s = ""
+    s = s.replace("\t", " ").replace("\n", " ")
+    return s if s else "-"
+with open(sys.argv[1], "rb") as fh:
+    d = json.loads(fh.read().decode("utf-8", "replace"))
+if not isinstance(d, dict):
+    sys.exit(1)
+keys = ("pid", "sessionId", "status", "waitingFor", "name", "nameSource", "cwd", "procStart", "entrypoint")
+sys.stdout.buffer.write(("\t".join(f(d.get(k)) for k in keys) + "\n").encode("utf-8", "replace"))
+' "$2"
+  fi
+}
+
+# __sessions_scan: one line for every live interactive session, tab separated:
+# <pid> <sessionId> <status> <waitingFor> <name> <nameSource> <cwd>. An empty
+# field is "-" (a tab separates by IFS whitespace, so `IFS=$'\t' read` would
+# merge two in a row and shift the rest); a tab or newline inside a field is
+# a space. Only files named <number>.json are read (the directory holds other
+# files too), only a session whose entrypoint is cli (not the SDK's or
+# `claude -p`), only a live one (__session_alive, the pid alone is no proof).
+# A file that does not parse is read once more, because Claude Code may be
+# writing it, and skipped when it still does not: one broken file leaves the
+# others as they are. Nothing is printed, and 0 returned, when the directory
+# is missing or unreadable or there is no parser (jq or python 3).
+__sessions_scan() {
+  local dir f base n py='' line try pid sid status wf name ns cwd ps ep
+  dir="${SMART_COMPACT_SESSIONS_DIR:-${CLAUDE_CONFIG_DIR:-$HOME/.claude}/sessions}"
+  [ -d "$dir" ] && [ -r "$dir" ] && [ -x "$dir" ] || return 0
+  if ! command -v jq >/dev/null 2>&1; then
+    if command -v python3 >/dev/null 2>&1; then py=python3
+    elif command -v python >/dev/null 2>&1 && python -c 'import sys; sys.exit(sys.version_info[0] < 3)' 2>/dev/null; then py=python
+    else return 0
+    fi
+  fi
+  for f in "$dir"/*.json; do
+    base="${f##*/}"
+    n="${base%.json}"
+    case "$n" in ''|*[!0-9]*) continue ;; esac
+    [ -f "$f" ] && [ -r "$f" ] || continue
+    line=''
+    for try in 1 2; do
+      line="$(__session_parse "$py" "$f" 2>/dev/null)" && [ -n "$line" ] && break
+      line=''
+      [ "$try" = 1 ] && { sleep 0.1 2>/dev/null || true; }
+    done
+    [ -n "$line" ] || continue
+    IFS=$'\t' read -r pid sid status wf name ns cwd ps ep <<< "$line"
+    [ "$ep" = cli ] || continue
+    __session_alive "$pid" "$ps" || continue
+    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$pid" "$sid" "$status" "$wf" "$name" "$ns" "$cwd"
+  done
+  return 0
+}
+
+# __session_need <status> <context> <hot_until> <mux> <now>: prints "yes" when
+# the session would have to be compacted before an account switch, else "no
+# <reason>". A pure function of its arguments, checked in this order:
+#   1. status is none of busy, waiting, idle, shell: no status <status>
+#   2. no send target (mux is empty): no no tmux/screen
+#   3. context is a number below SMART_COMPACT_MIN_CONTEXT: no context <n> < <min>
+#      (an empty context is "cannot tell" and counts as reached, as in __context_ready)
+#   4. status is idle or shell and hot_until is not after now: no cache cold
+#      (nothing is waiting on a cold cache, so there is nothing to save by a compact)
+#   5. otherwise yes. A waiting session counts too: one stuck at a dialog still
+#      has to be waited for.
+__session_need() {
+  local status="${1:-}" ctx="${2:-}" hot="${3:-}" mux="${4:-}" now="${5:-0}"
+  case "$status" in busy|waiting|idle|shell) ;; *) printf 'no status %s\n' "$status"; return 0 ;; esac
+  [ -n "$mux" ] || { printf 'no no tmux/screen\n'; return 0; }
+  case "$ctx" in
+    ''|*[!0-9]*) ;;
+    *) if [ "${#ctx}" -le 15 ] && [ "$ctx" -lt "$SMART_COMPACT_MIN_CONTEXT" ]; then
+         printf 'no context %s < %s\n' "$ctx" "$SMART_COMPACT_MIN_CONTEXT"; return 0
+       fi ;;
+  esac
+  case "$status" in
+    idle|shell)
+      case "$hot" in ''|*[!0-9]*) hot=0 ;; esac
+      if [ "$hot" -le "$now" ]; then printf 'no cache cold\n'; return 0; fi ;;
+  esac
+  printf 'yes\n'
+}
+
 # ---- state file, locks and phase timeouts ----
 # <session dir>/smart-compact-state holds key=value lines, read into IC_<key>.
 # One file and one lock (smart-compact-state.lock) per session serve both switch
@@ -615,8 +894,12 @@ else:
 # it found them. From armed or stopped the forced flow starts by turning the
 # phase into queued with kind=forced (and suppress=1), see __hw_start. A phase
 # the other flow owns is read as standby: see __planned_owns.
+# `mux` is not part of either flow: it is where this session's keys can be sent
+# (the output of __mux_backend, empty when there is none), written by the
+# planned flow on every SessionStart, so that another session can find it from
+# this one's sessionId (see __session_dir).
 
-__IC_STATE_KEYS="phase kind phase_at skip suppress suppress_key suppress_win suppress_resets dirty ledger ledger_done last_record_ledger armed_key armed_win armed_resets cheap_obs inputbox_fail pending_inject stop_pending interrupted pc_pid"
+__IC_STATE_KEYS="phase kind phase_at skip suppress suppress_key suppress_win suppress_resets dirty ledger ledger_done last_record_ledger armed_key armed_win armed_resets cheap_obs inputbox_fail pending_inject stop_pending interrupted pc_pid mux"
 __IC_STATE_NUMERIC=" phase_at skip suppress suppress_resets dirty ledger_done armed_resets inputbox_fail stop_pending interrupted pc_pid "
 
 # Sets every IC_<key> (defaults for anything missing or malformed). Parsed
@@ -625,7 +908,7 @@ __state_read() {
   local __k __line __v
   IC_phase=standby IC_kind='' IC_phase_at=0 IC_skip=0 IC_suppress=0 IC_suppress_key='' IC_suppress_win=''
   IC_suppress_resets=0 IC_dirty=0 IC_ledger='' IC_ledger_done=0 IC_last_record_ledger='' IC_armed_key='' IC_armed_win='' IC_armed_resets=0
-  IC_cheap_obs='' IC_inputbox_fail=0 IC_pending_inject='' IC_stop_pending=0 IC_interrupted=0 IC_pc_pid=0
+  IC_cheap_obs='' IC_inputbox_fail=0 IC_pending_inject='' IC_stop_pending=0 IC_interrupted=0 IC_pc_pid=0 IC_mux=''
   [ -n "${1:-}" ] && [ -r "$1/smart-compact-state" ] || return 0
   while IFS= read -r __line || [ -n "$__line" ]; do
     case "$__line" in *=*) ;; *) continue ;; esac

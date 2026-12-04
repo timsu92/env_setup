@@ -155,14 +155,16 @@ __ttl_step() {
   __unlock
 }
 
-# __session_notice: SessionStart's systemMessage, one line for the user on the
+# __session_notice [<mux>]: SessionStart's systemMessage, one line for the user on the
 # mode this session runs in: tmux or screen (the hook can type /compact into
 # it), or disabled. Nothing for a headless claude, which has no one to read it.
+# <mux> is __mux_backend's output when the caller already has it.
 __session_notice() {
-  local pid mode
+  local pid mode mux
   pid="$(__proc_claude_pid)"
   if [ -n "$pid" ] && __proc_headless "$pid"; then return 0; fi
-  case "$(__mux_backend)" in
+  if [ "$#" -gt 0 ]; then mux="$1"; else mux="$(__mux_backend)"; fi
+  case "$mux" in
     tmux*) mode='tmux mode' ;;
     screen*) mode='screen mode' ;;
     *)
@@ -173,19 +175,27 @@ __session_notice() {
   printf '{"systemMessage":"smart-compact: %s"}\n' "$mode"
 }
 
-# New session (not the one /compact restarts): nothing of an old flow applies.
+# Every SessionStart, whatever its source (a compact included), records where
+# this session's keys can be sent (state field mux), so that the roll call of
+# smart-compact status can type into it from another session. The value is not
+# written again when it has not changed. A new session (startup, resume, clear;
+# not the one /compact restarts) also has nothing of an old flow apply:
 # dirty stays, it counts activity that already happened.
 __on_session_start() {
-  case "$(__field source)" in startup|resume|clear) ;; *) return 0 ;; esac
-  __session_notice
+  local new=0 changed=0 mux
+  case "$(__field source)" in startup|resume|clear) new=1 ;; esac
+  mux="$(__mux_backend)"
+  [ "$new" = 0 ] || __session_notice "$mux"
   __lock "$LOCK" || return 0
   __state_read "$SDIR"
-  if [ "$IC_phase" != standby ] || [ "$IC_skip" != 0 ] || [ "$IC_suppress" != 0 ] || [ -n "$IC_ledger" ] \
-     || [ -n "$IC_pending_inject" ] || [ "$IC_ledger_done" != 0 ]; then
+  if [ "$IC_mux" != "$mux" ]; then IC_mux="$mux"; changed=1; fi
+  if [ "$new" = 1 ] && { [ "$IC_phase" != standby ] || [ "$IC_skip" != 0 ] || [ "$IC_suppress" != 0 ] || [ -n "$IC_ledger" ] \
+     || [ -n "$IC_pending_inject" ] || [ "$IC_ledger_done" != 0 ]; }; then
     __phase_set standby
     IC_suppress=0 IC_suppress_key='' IC_suppress_win='' IC_suppress_resets=0 IC_ledger='' IC_ledger_done=0
-    __state_write "$SDIR"
+    changed=1
   fi
+  [ "$changed" = 0 ] || __state_write "$SDIR"
   __unlock
 }
 

@@ -154,6 +154,48 @@ no_stdout "ss-notice-headless-quiet"
 send SessionStart --arg source startup
 [ -e "$SDIR/smart-compact-state" ] && st_all "ss-clean-standby" "phase=standby dirty=0" || pass "ss-clean-standby" "no state"
 
+# The send target (mux) is recorded on every SessionStart, compact included: the roll call of
+# smart-compact status reads it from this state. The value is __mux_backend's output.
+TMUX_MUX="tmux $T/sock %3"
+for src in startup resume clear compact; do
+  set_state phase=standby mux=OLD
+  TMUX="$T/sock,1,0" TMUX_PANE=%3 send SessionStart --arg source "$src"
+  ck "session-start-records-mux-$src" "$TMUX_MUX" "$(st mux)"
+done
+set_state phase=armed suppress=1 skip=1 ledger=x dirty=1 armed_key=K mux=OLD
+TMUX="$T/sock,1,0" TMUX_PANE=%3 send SessionStart --arg source compact
+st_all "session-start-mux-compact-keeps-flow" "phase=armed suppress=1 skip=1 ledger=x dirty=1 armed_key=K"
+ck "session-start-mux-compact-sets-mux" "$TMUX_MUX" "$(st mux)"
+no_stdout "session-start-mux-compact-quiet"
+set_state phase=armed suppress=1 skip=1 ledger=x dirty=1 mux=OLD
+TMUX="$T/sock,1,0" TMUX_PANE=%3 send SessionStart --arg source startup
+st_all "session-start-mux-startup-resets" "phase=standby suppress=0 skip=0 ledger= dirty=1"
+ck "session-start-mux-startup-sets-mux" "$TMUX_MUX" "$(st mux)"
+notice "session-start-mux-startup-notice" '{"systemMessage":"smart-compact: tmux mode"}'
+set_state phase=standby
+STY="$$.x" WINDOW=2 send SessionStart --arg source resume
+ck "session-start-records-mux-screen" "screen $$.x 2" "$(st mux)"
+# the same value again is not written again (the file is replaced by a temp file plus mv, so its inode would change)
+set_state phase=standby mux="$TMUX_MUX"
+ino="$(stat -c %i "$SDIR/smart-compact-state")"
+TMUX="$T/sock,1,0" TMUX_PANE=%3 send SessionStart --arg source compact
+ck "session-start-mux-unchanged-no-write" "$ino" "$(stat -c %i "$SDIR/smart-compact-state")"
+# no multiplexer: the field is emptied, the old value does not stay; the notice is as before
+set_state phase=standby mux="tmux /old/sock %9"
+send SessionStart --arg source startup
+ck "session-start-no-mux" "|rc=0 out=$NOTICE_OFF" "$(st mux)|rc=$RC out=$(cat "$T/out")"
+set_state phase=standby mux="tmux /old/sock %9"
+send SessionStart --arg source compact
+ck "session-start-no-mux-compact" "|rc=0 out=" "$(st mux)|rc=$RC out=$(cat "$T/out")"
+# a claude -p has no multiplexer either
+set_state phase=standby mux="tmux /old/sock %9"
+IC_CLAUDE_PID=$HP TMUX="$T/sock,1,0" TMUX_PANE=%3 send SessionStart --arg source startup
+ck "session-start-headless-no-mux" "" "$(st mux)"
+# no state file and no multiplexer: nothing is created
+rm -rf "$SDIR"
+send SessionStart --arg source compact
+[ ! -e "$SDIR/smart-compact-state" ] && pass "session-start-no-mux-no-file" "no state file made for an empty value" || bad "session-start-no-mux-no-file" "no file" "created"
+
 # ---- UserPromptSubmit: dirty ----
 for ph in standby armed waiting to-compact compacting continuing stopped; do
   set_state phase=$ph dirty=4

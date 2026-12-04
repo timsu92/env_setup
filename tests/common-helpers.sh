@@ -509,9 +509,9 @@ seq_set ok
   && pass stamp-no-transcript "no transcript_path -> nothing written" || bad stamp-no-transcript "wrote" "$(find "$IC_TMP_BASE" -name 'turn_*')"
 
 # ---- state file ----
-KEYS="phase kind phase_at skip suppress suppress_key suppress_win suppress_resets dirty ledger ledger_done last_record_ledger armed_key armed_win armed_resets cheap_obs inputbox_fail pending_inject stop_pending interrupted pc_pid"
+KEYS="phase kind phase_at skip suppress suppress_key suppress_win suppress_resets dirty ledger ledger_done last_record_ledger armed_key armed_win armed_resets cheap_obs inputbox_fail pending_inject stop_pending interrupted pc_pid mux"
 DUMP='for k in '"$KEYS"'; do n=IC_$k; printf "%s=%s\n" "$k" "${!n}"; done'
-DEFAULTS="$(printf '%s\n' phase=standby kind= phase_at=0 skip=0 suppress=0 suppress_key= suppress_win= suppress_resets=0 dirty=0 ledger= ledger_done=0 last_record_ledger= armed_key= armed_win= armed_resets=0 cheap_obs= inputbox_fail=0 pending_inject= stop_pending=0 interrupted=0 pc_pid=0)"
+DEFAULTS="$(printf '%s\n' phase=standby kind= phase_at=0 skip=0 suppress=0 suppress_key= suppress_win= suppress_resets=0 dirty=0 ledger= ledger_done=0 last_record_ledger= armed_key= armed_win= armed_resets=0 cheap_obs= inputbox_fail=0 pending_inject= stop_pending=0 interrupted=0 pc_pid=0 mux=)"
 # sc '<script>': the script runs in a fresh bash with the library sourced under set -u
 sc() { bash -c 'set -u; . "$1"; shift; eval "$1"' _ "$T/common-helpers.sh" "$1"; }
 
@@ -521,16 +521,16 @@ out="$(sc "IC_phase=armed IC_dirty=7 IC_cheap_obs=old; __state_read '$T/sess/mis
 out="$(sc "__state_read ''; $DUMP" 2>&1)"
 [ "$out" = "$DEFAULTS" ] && pass state-no-dir "empty session dir -> defaults" || bad state-no-dir "got" "$out"
 
-sc "IC_phase=to-compact IC_phase_at=1700000000 IC_skip=1 IC_suppress=1 IC_suppress_key=sk IC_suppress_win=5h IC_suppress_resets=1700000500 IC_dirty=3 IC_ledger=/a/b/ledger.md IC_ledger_done=4 IC_last_record_ledger=/a/c/progress.md IC_armed_key=ak IC_armed_win=7d IC_armed_resets=1700009999 IC_cheap_obs='3 4  5=x' IC_inputbox_fail=2 IC_pending_inject='繼續 now' IC_kind=forced IC_stop_pending=1 IC_interrupted=1 IC_pc_pid=4242; __state_write '$SD'"
+sc "IC_phase=to-compact IC_phase_at=1700000000 IC_skip=1 IC_suppress=1 IC_suppress_key=sk IC_suppress_win=5h IC_suppress_resets=1700000500 IC_dirty=3 IC_ledger=/a/b/ledger.md IC_ledger_done=4 IC_last_record_ledger=/a/c/progress.md IC_armed_key=ak IC_armed_win=7d IC_armed_resets=1700009999 IC_cheap_obs='3 4  5=x' IC_inputbox_fail=2 IC_pending_inject='繼續 now' IC_kind=forced IC_stop_pending=1 IC_interrupted=1 IC_pc_pid=4242 IC_mux='tmux /s/sock %3'; __state_write '$SD'"
 [ -f "$SD/smart-compact-state" ] && [ "$(ls -A "$SD" | wc -l)" = 1 ] && pass state-write "mkdir -p, one file, no temp left behind" || bad state-write "dir" "$(ls -A "$SD" 2>&1)"
-want="$(printf '%s\n' phase=to-compact kind=forced phase_at=1700000000 skip=1 suppress=1 suppress_key=sk suppress_win=5h suppress_resets=1700000500 dirty=3 ledger=/a/b/ledger.md ledger_done=4 last_record_ledger=/a/c/progress.md armed_key=ak armed_win=7d armed_resets=1700009999 'cheap_obs=3 4  5=x' inputbox_fail=2 'pending_inject=繼續 now' stop_pending=1 interrupted=1 pc_pid=4242)"
+want="$(printf '%s\n' phase=to-compact kind=forced phase_at=1700000000 skip=1 suppress=1 suppress_key=sk suppress_win=5h suppress_resets=1700000500 dirty=3 ledger=/a/b/ledger.md ledger_done=4 last_record_ledger=/a/c/progress.md armed_key=ak armed_win=7d armed_resets=1700009999 'cheap_obs=3 4  5=x' inputbox_fail=2 'pending_inject=繼續 now' stop_pending=1 interrupted=1 pc_pid=4242 'mux=tmux /s/sock %3')"
 [ "$(sc "__state_read '$SD'; $DUMP")" = "$want" ] && pass state-roundtrip "every key survives write -> read (spaces, '=' and CJK in values)" || bad state-roundtrip "got" "$(sc "__state_read '$SD'; $DUMP")"
 [ "$(cat "$SD/smart-compact-state")" = "$want" ] && pass state-format "plain key=value lines" || bad state-format "file" "$(cat "$SD/smart-compact-state")"
 
 mkdir -p "$T/g"
 printf 'phase=bogus\n\nphase_at\n=x\nskip=1\ndirty=abc\nsuppress_key=kk\nunknown=zz\nsuppress_resets=-5\nlinewithout\nledger_done=x1\narmed_win=7d\ncheap_obs=a=b c\narme' > "$T/g/smart-compact-state"
 out="$(sc "__state_read '$T/g'; $DUMP" 2>&1)"
-want="$(printf '%s\n' phase=standby kind= phase_at=0 skip=1 suppress=0 suppress_key=kk suppress_win= suppress_resets=0 dirty=0 ledger= ledger_done=0 last_record_ledger= armed_key= armed_win=7d armed_resets=0 'cheap_obs=a=b c' inputbox_fail=0 pending_inject= stop_pending=0 interrupted=0 pc_pid=0)"
+want="$(printf '%s\n' phase=standby kind= phase_at=0 skip=1 suppress=0 suppress_key=kk suppress_win= suppress_resets=0 dirty=0 ledger= ledger_done=0 last_record_ledger= armed_key= armed_win=7d armed_resets=0 'cheap_obs=a=b c' inputbox_fail=0 pending_inject= stop_pending=0 interrupted=0 pc_pid=0 mux=)"
 [ "$out" = "$want" ] && pass state-garbage "bogus phase, '=x', no-'=', non-numbers, unknown key, truncated tail -> defaults, rest kept, no output" || bad state-garbage "got" "$out"
 : > "$T/g/smart-compact-state"
 [ "$(sc "__state_read '$T/g'; $DUMP" 2>&1)" = "$DEFAULTS" ] && pass state-empty "empty file -> defaults" || bad state-empty "got" "$(sc "__state_read '$T/g'; $DUMP" 2>&1)"
@@ -1466,5 +1466,155 @@ cat "$CTX/at" >> "$big"
 s=$(date +%s.%N); ctx_check ctx-big-transcript 0 "$big" "40 MB transcript with the decisive record at the end -> ready"; e=$(date +%s.%N)
 awk -v a="$s" -v b="$e" 'BEGIN{exit !(b-a < 3)}' && pass ctx-big-fast "answered in under 3 s ($(awk -v a="$s" -v b="$e" 'BEGIN{printf "%.2f", b-a}') s)" || bad ctx-big-fast "too slow" "$(awk -v a="$s" -v b="$e" 'BEGIN{printf "%.2f", b-a}') s"
 rm -f "$big"
+
+# ---- __context_tokens: the number itself, for the roll call (smart-compact status) ----
+# Same scan as __context_ready, which now asks it: the sum for the newest main assistant record, 0 when there is none after
+# the last boundary (or in the whole file), nothing at all when it cannot tell (a 0 there would make a session look small).
+tk() { ic __context_tokens "$1" 2>&1; }
+tk_check() { # <label> <want> <file> <what>
+  local got; got="$(tk "$3")"
+  [ "$got" = "$2" ] && pass "$1" "$4" || bad "$1" "want '$2'" "got '$got'"
+}
+tk_check tokens-number 200000 "$CTX/at" "2 + 199372 + 626 -> 200000 (a number, not an rc, not one field)"
+tk_check tokens-below 199999 "$CTX/below" "1 + 199372 + 626 -> 199999"
+tk_check tokens-last-wins 1000 "$CTX/last" "300000 then 1000 -> the newest decides"
+tk_check tokens-sidechain-ignored 1000 "$CTX/side" "a sidechain record after the main one is not counted"
+tk_check tokens-synthetic-skipped 300000 "$CTX/syn" "a <synthetic> all-zero record is skipped"
+tk_check tokens-boundary-zero 0 "$CTX/after-none" "only a user record after the last boundary -> 0"
+tk_check tokens-no-assistant-zero 0 "$CTX/only-user" "a readable file with no assistant record -> 0"
+tk_check tokens-empty-file-zero 0 "$CTX/zero-bytes" "an empty file -> 0"
+tk_check tokens-partial-last-line 300000 "$CTX/partial" "an unfinished last line is left out"
+tk_check tokens-unreadable-missing "" "$CTX/does-not-exist" "a missing file -> nothing (cannot tell), not 0"
+tk_check tokens-unreadable-empty-path "" "" "an empty path -> nothing"
+tk_check tokens-unreadable-directory "" "$CTX/adir" "a directory -> nothing"
+if [ "$(id -u)" != 0 ]; then
+  chmod 000 "$CTX/mode000"
+  tk_check tokens-unreadable-mode000 "" "$CTX/mode000" "a mode 000 file -> nothing"
+  chmod 600 "$CTX/mode000"
+fi
+fake_jq 'echo oops'
+got="$(PATH="$CTX_FJQ:$PATH" tk "$CTX/below")"
+[ -z "$got" ] && pass tokens-parser-garbage-empty "a parser that prints no answer -> nothing (cannot tell)" || bad tokens-parser-garbage-empty "empty" "got '$got'"
+fake_jq 'printf "%s\n" 300000 1 2'
+got="$(PATH="$CTX_FJQ:$PATH" tk "$CTX/below")"
+[ "$got" = 300000 ] && pass tokens-jq16-first-answer "a jq that prints 300000, 1, 2: the first line counts" || bad tokens-jq16-first-answer "300000" "got '$got'"
+got="$(PATH="$CTX_NOJQ" "$CTX_NOJQ/bash" -c 'set -u; . "$1"; __context_tokens "$2"' _ "$T/common-helpers.sh" "$CTX/at" 2>&1)"
+[ "$got" = 200000 ] && pass tokens-nojq-python "no jq: python3 prints 200000" || bad tokens-nojq-python "200000" "got '$got'"
+got="$(PATH="$CTX_NOPY" "$CTX_NOPY/bash" -c 'set -u; . "$1"; __context_tokens "$2"' _ "$T/common-helpers.sh" "$CTX/at" 2>&1)"
+[ -z "$got" ] && pass tokens-nojq-nopython-empty "neither jq nor python -> nothing" || bad tokens-nojq-nopython-empty "empty" "got '$got'"
+# __context_ready is __context_tokens plus a comparison: the same fixtures give the same rc through it
+for row in "at:0" "below:1" "after-none:1" "only-user:1" "does-not-exist:0"; do
+  cr "$CTX/${row%%:*}"
+  { [ "$CR_RC" = "${row##*:}" ] && [ -z "$CR_OUT" ]; } && pass "tokens-ready-agrees-${row%%:*}" "__context_ready on '${row%%:*}' gives rc ${row##*:}" || bad "tokens-ready-agrees-${row%%:*}" "rc ${row##*:}, silent" "rc=$CR_RC '$CR_OUT'"
+done
+
+# $(__context_tokens ...) must not wait for what the scan leaves behind: with a tac that stays open for 3 s (sleep), or that
+# never stops (yes), the whole call returns within 1.5 s with the right number, holds neither stdout nor stderr of the caller
+# (the outer $(...) and the pipe below are read to EOF), and leaves no yes, grep, jq or python3 of its own.
+tok_timed() { # <PATH> <mode>: TK_OUT, TK_EL; modes out (stdout read to EOF by $(...)) and err (stderr read to EOF through a pipe)
+  local s e
+  s=$(date +%s.%N)
+  case "$2" in
+    out) TK_OUT="$(PATH="$1" bash -c 'set -u; . "$1"; v="$(__context_tokens "$2")"; printf "%s" "$v"' _ "$T/common-helpers.sh" "$CTX/at" 2>/dev/null)" ;;
+    err) PATH="$1" bash -c 'set -u; . "$1"; v="$(__context_tokens "$2")"; printf "%s" "$v"' _ "$T/common-helpers.sh" "$CTX/at" 2>&1 >/dev/null | cat >/dev/null; TK_OUT='' ;;
+  esac
+  e=$(date +%s.%N)
+  TK_EL="$(awk -v a="$s" -v b="$e" 'BEGIN{printf "%.2f", b-a}')"
+}
+for pp in jq python3; do
+  if [ "$pp" = jq ]; then sl_path="$CTX_FTAC:$PATH"; ye_path="$CTX_FYES:$PATH"; else sl_path="$CTX_FTAC_PY"; ye_path="$CTX_FYES_PY"; fi
+  for kind in sleep yes; do
+    if [ "$kind" = sleep ]; then tp_path="$sl_path"; else tp_path="$ye_path"; fi
+    for mode in out err; do
+      CTX_ROW_MARK="tokens-$pp-$kind-$mode" tok_timed "$tp_path" "$mode"
+      sleep 0.5
+      left="$(ctx_row_procs "tokens-$pp-$kind-$mode" "yes|grep|sleep|tac|$pp" | paste -sd' ')"
+      if [ "$mode" = out ]; then okv=$([ "$TK_OUT" = 199999 ] && echo 1 || echo 0); else okv=1; fi
+      { [ "$okv" = 1 ] && awk -v x="$TK_EL" 'BEGIN{exit !(x < 1.5)}' && [ -z "$left" ]; } \
+        && pass "tokens-substitution-returns-$pp-$kind-$mode" "\$(__context_tokens) came back in $TK_EL s (${TK_OUT:+199999, }nothing of its scan left 0.5 s later)" \
+        || bad "tokens-substitution-returns-$pp-$kind-$mode" "199999 within 1.5 s, nothing left" "out='$TK_OUT' after $TK_EL s, left: ${left:-none}"
+      for e in $left; do kill "${e%%:*}" 2>/dev/null; done
+    done
+  done
+done
+
+# ---- __cache_hot_until: when the prompt cache stops being hot ----
+# (it converts timestamps with date, which the stripped-down PATHs of the rows above do not carry)
+for d in "$CTX_NOJQ" "$CTX_NOPY" "$CTX_FYES_PY"; do ln -sf "$(command -v date)" "$d/date"; done
+# max(newest api-request with querySource repl_main_thread, newest away_summary) + 1 hour; failing both, the newest main
+# assistant record; failing that 0 (cold). Timestamps are written the way Claude Code writes them.
+iso() { date -u -d "@$1" +%Y-%m-%dT%H:%M:%S.000Z; }
+h_api() { printf '{"type":"api-request","timestamp":"%s","querySource":"%s","model":"x"}\n' "$(iso "$1")" "${2:-repl_main_thread}"; }
+h_away() { printf '{"type":"system","subtype":"away_summary","isSidechain":false,"timestamp":"%s","content":"recap"}\n' "$(iso "$1")"; }
+h_asst() { printf '{"type":"assistant","isSidechain":%s,"timestamp":"%s","message":{"role":"assistant","usage":{"input_tokens":1,"cache_read_input_tokens":1,"cache_creation_input_tokens":1}}}\n' "${2:-false}" "$(iso "$1")"; }
+HT=1780000000
+hot() { ic __cache_hot_until "$1" 2>&1; }
+hot_check() { # <label> <want> <file> <what>
+  local got; got="$(hot "$3")"
+  [ "$got" = "$2" ] && pass "$1" "$4" || bad "$1" "want '$2'" "got '$got'"
+}
+HOT="$T/hot"; mkdir -p "$HOT"
+{ ctx_u; h_api $((HT - 500)); ctx_u; h_api "$HT"; ctx_u; } > "$HOT/api"
+hot_check hot-api-request $((HT + 3600)) "$HOT/api" "the newest api-request (not the first one) + 3600"
+{ h_api "$HT"; h_away $((HT + 100)); ctx_u; } > "$HOT/away-later"
+hot_check hot-away-summary-later $((HT + 3700)) "$HOT/away-later" "api-request at T, away_summary at T+100 -> T+3700"
+{ h_away "$HT"; h_api $((HT + 100)); ctx_u; } > "$HOT/api-later"
+hot_check hot-api-later-than-away $((HT + 3700)) "$HOT/api-later" "away_summary at T, api-request at T+100 -> T+3700"
+{ h_away $((HT - 900)); h_away "$HT"; ctx_u; } > "$HOT/away-only"
+hot_check hot-away-only $((HT + 3600)) "$HOT/away-only" "no api-request, two away_summary -> the newest + 3600"
+{ ctx_u; h_asst $((HT - 50)); h_asst "$HT"; ctx_u; } > "$HOT/asst"
+hot_check hot-fallback-assistant $((HT + 3600)) "$HOT/asst" "neither of the two: the newest main assistant record + 3600"
+{ ctx_u; ctx_u; } > "$HOT/none"
+hot_check hot-cold 0 "$HOT/none" "nothing at all -> 0"
+: > "$HOT/empty"
+hot_check hot-cold-empty-file 0 "$HOT/empty" "an empty file -> 0"
+hot_check hot-cold-missing 0 "$HOT/does-not-exist" "a missing file -> 0"
+hot_check hot-cold-empty-path 0 "" "an empty path -> 0"
+{ h_api $((HT - 700)); h_api $((HT + 200)) compact; ctx_u; } > "$HOT/qs"
+hot_check hot-ignores-other-querysource $((HT - 700 + 3600)) "$HOT/qs" "the newest api-request is a compact one: the older repl_main_thread one counts"
+{ h_asst "$HT"; h_asst $((HT + 500)) true; ctx_u; } > "$HOT/side"
+hot_check hot-ignores-sidechain-assistant $((HT + 3600)) "$HOT/side" "a sidechain assistant record at T+500 does not count: the main one at T does"
+{ h_api "$HT" compact; h_api "$HT" repl_sub_thread; } > "$HOT/qs-none"
+hot_check hot-other-querysource-only 0 "$HOT/qs-none" "api-requests that are not repl_main_thread, nothing else -> 0"
+# text matching alone is not enough: a record that only holds the marker in a nested object is not an api-request
+printf '{"type":"user","message":{"content":"x"},"meta":{"type":"api-request","querySource":"repl_main_thread","timestamp":"%s"}}\n' "$(iso $((HT + 900)))" > "$HOT/nest.tail"
+{ h_api "$HT"; cat "$HOT/nest.tail"; } > "$HOT/nested"
+hot_check hot-nested-marker $((HT + 3600)) "$HOT/nested" "a record with a nested api-request is not one: the real one at T counts"
+{ h_api "$HT"; printf '{"type":"api-request","timestamp":"%s","querySource":"repl_main_thread"' "$(iso $((HT + 400)))"; } > "$HOT/partial"
+hot_check hot-partial-last-line $((HT + 3600)) "$HOT/partial" "an unfinished last line is left out"
+{ h_api "$HT"; printf '{"type":"api-request","timestamp":"not a time","querySource":"repl_main_thread"}\n'; } > "$HOT/baddate"
+hot_check hot-bad-timestamp-skipped $((HT + 3600)) "$HOT/baddate" "a timestamp date cannot read counts as no such record"
+printf '{"type":"api-request","querySource":"repl_main_thread"}\n' > "$HOT/nots"
+hot_check hot-no-timestamp 0 "$HOT/nots" "an api-request with no timestamp -> 0"
+got="$(bash -c '. "$1"; echo "$SMART_COMPACT_CACHE_TTL_SEC"' _ "$T/common-helpers.sh")"
+[ "$got" = 3600 ] && pass hot-ttl-const "SMART_COMPACT_CACHE_TTL_SEC is 3600" || bad hot-ttl-const "3600" "got '$got'"
+# no jq: python3 reads the same; neither: cold
+for row in "api:$((HT + 3600))" "away-later:$((HT + 3700))" "api-later:$((HT + 3700))" "asst:$((HT + 3600))" "none:0" "qs:$((HT - 700 + 3600))" "side:$((HT + 3600))" "nested:$((HT + 3600))" "partial:$((HT + 3600))" "baddate:$((HT + 3600))"; do
+  got="$(PATH="$CTX_NOJQ" "$CTX_NOJQ/bash" -c 'set -u; . "$1"; __cache_hot_until "$2"' _ "$T/common-helpers.sh" "$HOT/${row%%:*}" 2>&1)"
+  [ "$got" = "${row##*:}" ] && pass "hot-nojq-${row%%:*}" "no jq: python3 gives ${row##*:}" || bad "hot-nojq-${row%%:*}" "${row##*:}" "got '$got'"
+done
+got="$(PATH="$CTX_NOPY" "$CTX_NOPY/bash" -c 'set -u; . "$1"; __cache_hot_until "$2"' _ "$T/common-helpers.sh" "$HOT/api" 2>&1)"
+[ "$got" = 0 ] && pass hot-nojq-nopython-cold "neither jq nor python -> 0 (cold)" || bad hot-nojq-nopython-cold "0" "got '$got'"
+# a long transcript whose newest api-request is at the end is answered from the tail
+hbig="$HOT/big"; : > "$hbig"
+for _ in $(seq 1 2000); do printf '{"type":"user","isSidechain":false,"message":{"role":"user","content":"%s"}}\n' "$(head -c 20000 /dev/zero | tr '\0' x)"; done >> "$hbig"
+h_api "$HT" >> "$hbig"
+s=$(date +%s.%N); got="$(hot "$hbig")"; e=$(date +%s.%N)
+{ [ "$got" = $((HT + 3600)) ] && awk -v a="$s" -v b="$e" 'BEGIN{exit !(b-a < 3)}'; } && pass hot-big-fast "40 MB transcript, api-request at the end: right answer in $(awk -v a="$s" -v b="$e" 'BEGIN{printf "%.2f", b-a}') s" || bad hot-big-fast "answer under 3 s" "'$got' in $(awk -v a="$s" -v b="$e" 'BEGIN{printf "%.2f", b-a}') s"
+rm -f "$hbig"
+# the scan stops at the answer: a tac that never ends (yes) leaves nothing of its own behind, and the call is quick
+h_api "$HT" > "$HOT/one-api"
+printf '#!/bin/sh\ncat "%s"\nexec yes filler\n' "$HOT/one-api" > "$CTX_FYES/tac"
+cp "$CTX_FYES/tac" "$CTX_FYES_PY/tac"
+for pp in jq python3; do
+  if [ "$pp" = jq ]; then ye_path="$CTX_FYES:$PATH"; else ye_path="$CTX_FYES_PY"; fi
+  s=$(date +%s.%N)
+  got="$(CTX_ROW_MARK="hot-stop-$pp" PATH="$ye_path" bash -c 'set -u; . "$1"; v="$(__cache_hot_until "$2")"; printf "%s" "$v"' _ "$T/common-helpers.sh" "$CTX/at" 2>/dev/null)"
+  e=$(date +%s.%N)
+  sleep 0.5
+  left="$(ctx_row_procs "hot-stop-$pp" "yes|grep|$pp" | paste -sd' ')"
+  { [ "$got" = $((HT + 3600)) ] && [ -z "$left" ] && awk -v a="$s" -v b="$e" 'BEGIN{exit !(b-a < 1.5)}'; } && pass "hot-producers-stopped-$pp" "back in $(awk -v a="$s" -v b="$e" 'BEGIN{printf "%.2f", b-a}') s, no yes, grep or $pp left 0.5 s later" || bad "hot-producers-stopped-$pp" "right answer within 1.5 s, nothing left" "left: ${left:-none}, got '$got'"
+  for e in $left; do kill "${e%%:*}" 2>/dev/null; done
+done
 
 exit $fail

@@ -152,3 +152,13 @@ Expected：`ansible-lint` 沒有違規，兩個 `--syntax-check` 通過，新版
 git add -A ansible/roles/claude_code tests README.md
 git commit -m "refactor(claude): ideal-compact 與 hwap 流程的名稱、常數、skill 改成 smart compact (#59)"
 ```
+
+## 執行紀錄
+
+- **hook script、狀態檔、鎖檔的檔名留給 B2**：Ruling: B1 只改常數、skill、標記、stderr 前綴，`ideal-compact.sh`、`high-watermark-auto-pause.sh`、各自的狀態檔與鎖檔、role 裡註冊與部署 hook 的 task 名稱都不動 — 現在改名的話，B2 把兩支 script 合成一支、換成一個狀態檔時要再改一次 — spec〈改名〉要求的這幾個檔名要由 B2 完成，B2 的 plan 必須列進去。程式註解裡還寫著 ideal-compact 的地方 (`common-helpers.sh` 約第 31-38、266、772、784 行，`statusline.sh` 約第 711 行) 也一起留給 B2
+- **SessionStart 的 `systemMessage`** (`4f0561a`)：`ideal-compact: <mode>` 也改成 `smart-compact: <mode>`。它不是 stderr，但使用者看得到，屬於 spec〈改名〉的「名稱」，所以測試預期跟著改
+- **舊指令的測試不比 `phase_at`** (`bbd5da9`)：`old-command-*` 拿舊指令與一般 prompt 在同一個狀態下的結果比對。`armed`、`stopped` 時一般 prompt 會寫入 `phase_at=$(date +%s)`，兩次執行跨秒時整個狀態檔不同，task review 在 Docker 跑 5 次重現 1 次。改成兩邊都濾掉 `phase_at=` 再比，其他欄位照舊逐字比
+- **`--remove` 的 jq 遇到格式不對的 `settings.json`** (`42c6470`)：最終 review 的 fix wave 讓 jq 只把「陣列裡、是物件、`.hooks` 是陣列、`.hooks[0]` 是物件而且 command 相符」的 entry 當成自己的，其他原樣保留，跟 python 一致。加註冊模式有同樣的差異，是 main 上就有的行為，開成 #77
+- **fix wave 一併做的小項** (`42c6470`)：`tasks/main.yml` 的 include 名稱改成 "Install ideal-compact hook and smart compact skills"，舊指令測試補上 `<!-- ideal-compact:standby -->`，`--remove` 的測試改成整個 entry 比對 (外來 entry 帶 `matcher`、`timeout`)，並補「原本就空的 event 保留」兩列
+- **Task 2 Step 5 的 lint 預期**：plan 寫「`ansible-lint` 沒有違規」，實際上 container 裡 (沒有 `.git`) 一直有 17 條 main 就有的違規 (例如 `roles/zplug/tasks/main.yml` 的 risky-shell-pipe)。判準改成「跟 base 的 lint 輸出相同、改到的檔案沒有違規」，三次 role 檢查都符合
+- **既有的不穩定測試**：`pc-claude-gone-gate-rc`、`pc-claude-gone-gate-no-hold` 在 Docker 連跑 9 次失敗 1 次，跟改名無關，記在 #75

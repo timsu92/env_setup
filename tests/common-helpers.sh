@@ -1185,4 +1185,96 @@ want="$(printf 'screen -S 123.x -p 2 -X stuff a\\\\b 繼續\nscreen -S 123.x -p 
 sc '__mux_send "" "" "" x'; rc=$?
 [ "$rc" != 0 ] && [ ! -s "$FAKE_LOG" ] && pass send-no-backend "no backend -> non-zero, nothing sent" || bad send-no-backend "rc=$rc" "$(cat "$FAKE_LOG")"
 
+# ---- __context_ready: does the main conversation's context reach 200k? ----
+# Fixtures are transcripts written line by line: ctx_a <in> <cache_read> <cache_create> [sidechain] [model]
+# is one assistant record, ctx_b a compact boundary, ctx_u a user record. cr <file> runs the function
+# (jq path) and keeps rc and everything it printed.
+CTX="$T/ctx"; mkdir -p "$CTX"
+ctx_a() { printf '{"type":"assistant","isSidechain":%s,"message":{"model":"%s","role":"assistant","usage":{"input_tokens":%s,"cache_read_input_tokens":%s,"cache_creation_input_tokens":%s,"output_tokens":534}}}\n' "${4:-false}" "${5:-claude-fake}" "$1" "$2" "$3"; }
+ctx_b() { printf '{"type":"system","subtype":"compact_boundary","content":"Conversation compacted"}\n'; }
+ctx_u() { printf '{"type":"user","isSidechain":false,"message":{"role":"user","content":"hello"}}\n'; }
+cr() { CR_OUT="$(ic __context_ready "$1" 2>&1)"; CR_RC=$?; }
+# ctx_check <label> <want rc> <file> <what>: the function returns <want rc> and prints nothing
+ctx_check() {
+  cr "$3"
+  [ "$CR_RC" = "$2" ] && [ -z "$CR_OUT" ] && pass "$1" "$4" || bad "$1" "want rc=$2, silent; got rc=$CR_RC" "$CR_OUT"
+}
+ctx_const="$(bash -c '. "$1"; echo "$SMART_COMPACT_MIN_CONTEXT"' _ "$T/common-helpers.sh")"
+[ "$ctx_const" = 200000 ] && pass ctx-const "SMART_COMPACT_MIN_CONTEXT is 200000" || bad ctx-const "constant" "$ctx_const"
+
+{ ctx_u; ctx_a 2 199372 626; } > "$CTX/at"
+ctx_check ctx-200000-ready 0 "$CTX/at" "2 + 199372 + 626 = 200000 -> ready (>=, not >)"
+{ ctx_u; ctx_a 1 199372 626; } > "$CTX/below"
+ctx_check ctx-199999-below 1 "$CTX/below" "1 + 199372 + 626 = 199999 -> below"
+for f in "200000 0 0" "0 200000 0" "0 0 200000"; do
+  # shellcheck disable=SC2086
+  ctx_a $f > "$CTX/one-${f// /-}"
+  ctx_check "ctx-sum-of-three-${f// /-}" 0 "$CTX/one-${f// /-}" "only the field '$f' reaches the threshold -> all three fields are summed"
+done
+{ ctx_a 0 300000 0; ctx_a 0 1000 0; } > "$CTX/last"
+ctx_check ctx-last-wins 1 "$CTX/last" "300000 then 1000 -> the last record decides, not the largest"
+{ ctx_a 0 300000 0; ctx_b; ctx_u; } > "$CTX/after-none"
+ctx_check ctx-after-boundary-none 1 "$CTX/after-none" "300000 before the boundary, only a user record after -> below"
+{ ctx_a 0 300000 0; ctx_b; ctx_u; ctx_a 0 250000 0; } > "$CTX/after-found"
+ctx_check ctx-after-boundary-found 0 "$CTX/after-found" "boundary in the file, 250000 after it -> ready"
+{ ctx_a 0 1000 0; ctx_a 0 900000 0 true; } > "$CTX/side"
+ctx_check ctx-sidechain-ignored 1 "$CTX/side" "a sidechain record of 900000 after the main 1000 -> below"
+{ ctx_a 0 300000 0; ctx_a 0 0 0 false '<synthetic>'; } > "$CTX/syn"
+ctx_check ctx-synthetic-skipped 0 "$CTX/syn" "last record is a <synthetic> all-zero one, the one before has 300000 -> ready"
+{ ctx_a 0 300000 0; ctx_b; ctx_a 0 0 0 false '<synthetic>'; } > "$CTX/syn-after"
+ctx_check ctx-only-synthetic-after-boundary 1 "$CTX/syn-after" "only a <synthetic> record after the boundary -> below, not looking past the boundary"
+mkdir -p "$CTX/adir"
+ctx_check ctx-unreadable-missing 0 "$CTX/does-not-exist" "missing transcript -> ready"
+ctx_check ctx-unreadable-empty-path 0 "" "empty path -> ready"
+ctx_check ctx-unreadable-directory 0 "$CTX/adir" "a directory -> ready"
+cp "$CTX/below" "$CTX/mode000"; chmod 000 "$CTX/mode000"
+if [ "$(id -u)" = 0 ]; then
+  echo "SKIP [ctx-unreadable-mode000] running as root, a mode 000 file is still readable"
+else
+  [ ! -r "$CTX/mode000" ] || bad ctx-unreadable-mode000-setup "file still readable" ""
+  ctx_check ctx-unreadable-mode000 0 "$CTX/mode000" "mode 000 file -> ready"
+fi
+chmod 600 "$CTX/mode000"
+ctx_u > "$CTX/only-user"
+ctx_check ctx-empty-session-below 1 "$CTX/only-user" "readable file with only a user record -> below, not unreadable"
+: > "$CTX/zero-bytes"
+ctx_check ctx-empty-file-below 1 "$CTX/zero-bytes" "readable empty file -> below"
+printf '{"type":"assistant","isSidechain":false,"message":{"model":"claude-fake","role":"assistant","usage":{"input_tokens":300,"cache_read_input_tokens":300,"cache_creation_input_tokens":400,"output_tokens":5,"iterations":[{"input_tokens":999999,"cache_read_input_tokens":999999,"cache_creation_input_tokens":999999}]}}}\n' > "$CTX/nested"
+ctx_check ctx-nested-usage 1 "$CTX/nested" "nested same-named fields are not counted: top-level sum is 1000 -> below"
+
+# No jq on PATH: python3 parses; no jq and no python: ready. Both PATHs carry what the function and the library need.
+CTX_NOJQ="$T/ctx-nojq"; CTX_NOPY="$T/ctx-nopy"; mkdir -p "$CTX_NOJQ" "$CTX_NOPY"
+for b in bash tac python3 dirname cat; do ln -sf "$(command -v "$b")" "$CTX_NOJQ/$b"; done
+for b in bash tac dirname cat; do ln -sf "$(command -v "$b")" "$CTX_NOPY/$b"; done
+for b in tmux screen cswap; do ln -sf "$TESTS_DIR/fakes/$b" "$CTX_NOJQ/$b"; ln -sf "$TESTS_DIR/fakes/$b" "$CTX_NOPY/$b"; done
+iso_guard "$CTX_NOJQ" "$CTX_NOJQ"; iso_guard "$CTX_NOPY" "$CTX_NOPY"
+ctx_nojq() { # <dir> <file>: runs the function with only <dir> on PATH
+  CR_OUT="$(PATH="$1" "$1/bash" -c 'set -u; . "$1"; __context_ready "$2"' _ "$T/common-helpers.sh" "$2" 2>&1)"; CR_RC=$?
+}
+for d in "$CTX_NOJQ" "$CTX_NOPY"; do
+  if PATH="$d" command -v jq >/dev/null 2>&1 || PATH="$d" command -v python >/dev/null 2>&1; then
+    bad ctx-nojq-setup "jq or python still reachable on $d" ""
+  fi
+done
+if ! PATH="$CTX_NOJQ" command -v python3 >/dev/null 2>&1 || PATH="$CTX_NOPY" command -v python3 >/dev/null 2>&1; then
+  bad ctx-nojq-setup "python3 must be on the no-jq PATH and absent from the no-python one" ""
+fi
+bad_nojq=""
+for row in "at:0" "below:1" "syn:0" "last:1" "side:1" "nested:1" "after-none:1" "syn-after:1"; do
+  ctx_nojq "$CTX_NOJQ" "$CTX/${row%%:*}"
+  { [ "$CR_RC" = "${row##*:}" ] && [ -z "$CR_OUT" ]; } || bad_nojq="$bad_nojq ${row%%:*}(rc=$CR_RC want ${row##*:})"
+done
+[ -z "$bad_nojq" ] && pass ctx-nojq-python "no jq: python3 gives the same answers on 8 fixtures (200000, 199999, synthetic, last, sidechain, nested, boundary)" \
+  || bad ctx-nojq-python "differs from the jq path" "$bad_nojq"
+ctx_nojq "$CTX_NOPY" "$CTX/below"
+{ [ "$CR_RC" = 0 ] && [ -z "$CR_OUT" ]; } && pass ctx-nojq-nopython-ready "neither jq nor python: ready, silent" || bad ctx-nojq-nopython-ready "rc=$CR_RC" "$CR_OUT"
+
+# Speed: a ~40 MB transcript whose last record decides is answered from the tail, without reading the rest.
+big="$CTX/big"; : > "$big"
+for _ in $(seq 1 2000); do printf '{"type":"user","isSidechain":false,"message":{"role":"user","content":"%s"}}\n' "$(head -c 20000 /dev/zero | tr '\0' x)"; done >> "$big"
+cat "$CTX/at" >> "$big"
+s=$(date +%s.%N); ctx_check ctx-big-transcript 0 "$big" "40 MB transcript with the decisive record at the end -> ready"; e=$(date +%s.%N)
+awk -v a="$s" -v b="$e" 'BEGIN{exit !(b-a < 3)}' && pass ctx-big-fast "answered in under 3 s ($(awk -v a="$s" -v b="$e" 'BEGIN{printf "%.2f", b-a}') s)" || bad ctx-big-fast "too slow" "$(awk -v a="$s" -v b="$e" 'BEGIN{printf "%.2f", b-a}') s"
+rm -f "$big"
+
 exit $fail

@@ -14,6 +14,9 @@ SMART_COMPACT_HISTORY_PER_ACCOUNT=20
 SMART_COMPACT_SENT_TTL_SEC=120
 SMART_COMPACT_COMPACT_TTL_SEC=900
 SMART_COMPACT_STOPPED_TTL_SEC=900
+# Both flows start a compact only when the context has reached this many tokens
+# (see __context_ready).
+SMART_COMPACT_MIN_CONTEXT=200000
 
 # ---- cswap add and cswap switch (what the gate runs itself, see __gate) ----
 # Tests may override all of these through the environment.
@@ -418,6 +421,62 @@ __project_dir() {
   [ -n "$key" ] || key="$(__translated_path "${2:-}")"
   [ -n "$key" ] || return 0
   printf '%s' "${IC_TMP_BASE:-/tmp/claude-$(id -u)}/$key"
+}
+
+# ---- context size (the threshold both flows check before starting a compact) ----
+
+# __context_ready <transcript_path>: 0 when the main conversation's context has
+# reached SMART_COMPACT_MIN_CONTEXT, 1 when it has not. Prints nothing.
+# The context is the sum of input_tokens, cache_read_input_tokens and
+# cache_creation_input_tokens in the usage of the last main-conversation
+# (not isSidechain) assistant record. Returns 0 as well when it cannot tell:
+# the transcript is missing or unreadable, or neither jq nor python is there.
+# Returns 1 when there is no assistant record after the last compact boundary,
+# and for a readable file with no assistant record at all (a new session).
+# Records whose three fields sum to 0 are skipped: Claude Code writes such
+# <synthetic> records for its own messages ("No response requested.", a usage
+# limit error), and they say nothing about the context. So a boundary followed
+# only by those still counts as no assistant record.
+# The transcript can be tens of MB and this runs on every tool call, so it is
+# read from the end (tac) and stops at the first answer. Text matching only
+# picks the candidate lines; the numbers come from parsing that one line, since
+# usage can hold nested fields with the same names.
+__context_ready() {
+  local tp="${1:-}" line sum py=""
+  [ -n "$tp" ] && [ -f "$tp" ] && [ -r "$tp" ] || return 0
+  command -v tac >/dev/null 2>&1 || return 0
+  if ! command -v jq >/dev/null 2>&1; then
+    if command -v python3 >/dev/null 2>&1; then py=python3
+    elif command -v python >/dev/null 2>&1; then py=python
+    else return 0
+    fi
+  fi
+  while IFS= read -r line; do
+    case "$line" in
+      *'"subtype":"compact_boundary"'*) return 1 ;;
+      *'"type":"assistant"'*)
+        case "$line" in *'"isSidechain":true'*) continue ;; esac
+        # The line goes in on stdin: one record can be longer than an environment variable may be.
+        if [ -z "$py" ]; then
+          sum="$(printf '%s' "$line" | jq -r '(.message.usage // {}) | ((.input_tokens // 0) + (.cache_read_input_tokens // 0) + (.cache_creation_input_tokens // 0))' 2>/dev/null)"
+        else
+          sum="$(printf '%s' "$line" | "$py" -c '
+import json, sys
+try:
+    u = json.load(sys.stdin)["message"]["usage"]
+    print(sum(int(u.get(k) or 0) for k in ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")))
+except Exception:
+    print(0)
+' 2>/dev/null)"
+        fi
+        case "$sum" in ''|*[!0-9]*) continue ;; esac
+        [ "$sum" -gt 0 ] || continue
+        [ "$sum" -ge "$SMART_COMPACT_MIN_CONTEXT" ]
+        return
+        ;;
+    esac
+  done < <(tac "$tp" 2>/dev/null)
+  return 1
 }
 
 # ---- state file, locks and phase timeouts ----

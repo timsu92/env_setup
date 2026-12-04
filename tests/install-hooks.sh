@@ -2,7 +2,7 @@
 # install_hooks.bash must be idempotent: re-registering the same hooks reports
 # "no change" (exit 10) and leaves settings.json alone, even when another
 # script registered hooks on the same events (#16). Run against both merge
-# backends: jq, and python3 on a PATH without jq.
+# backends: jq, and python3 on a PATH without jq. `--remove` is covered too.
 source "$(dirname "${BASH_SOURCE[0]}")/lib/isolation.sh"
 source "$TESTS_DIR/lib/rows.sh"
 trap 'rm -rf "$ISO"' EXIT
@@ -82,6 +82,49 @@ for b in jq python; do
   # Every rewrite reuses the one backup file.
   n="$(find "$CLAUDE_CONFIG_DIR" -name 'settings.json.bak*' | wc -l)"
   [ "$n" = 1 ] && pass "$b" "only settings.json.bak is kept" || bad "$b" "backup files" "$n"
+
+  # --remove deletes every registration of one script and nothing else.
+  rm -rf "${CLAUDE_CONFIG_DIR:?}"/*
+  hwap "$b" >/dev/null; ic "$b" >/dev/null
+  # Foreign entries on both sides of ours, and a duplicate of the removed script.
+  jq '.hooks.Stop = [{"hooks":[{"type":"command","command":"foreign-1"}]}] + .hooks.Stop
+      + [{"hooks":[{"type":"command","command":"/h/ic.sh"}]}, {"hooks":[{"type":"command","command":"foreign-2"}]}]' \
+    "$SETTINGS" > "$ISO/s" && mv "$ISO/s" "$SETTINGS"
+  before="$(cat "$SETTINGS")"
+  rc="$(reg $b --remove /h/ic.sh)"
+  [ "$rc" = 0 ] && pass "$b" "--remove of a registered script changes settings.json" || bad "$b" "--remove" "rc=$rc"
+  [ "$(jq -c '[.hooks[][].hooks[0].command] | index("/h/ic.sh")' "$SETTINGS")" = null ] \
+    && pass "$b" "--remove leaves no registration of the script" || bad "$b" "--remove leftovers" "$(jq -c .hooks "$SETTINGS")"
+  [ "$(commands Stop)" = '["foreign-1","/h/hwap.sh","foreign-2"]' ] \
+    && pass "$b" "--remove keeps other entries and their order" || bad "$b" "--remove order" "$(commands Stop)"
+  [ "$(commands PreToolUse)" = '["/h/hwap.sh"]' ] && [ "$(commands UserPromptSubmit)" = '["/h/hwap.sh"]' ] \
+    && pass "$b" "--remove leaves the other script's other events alone" || bad "$b" "--remove other events" "$(jq -c .hooks "$SETTINGS")"
+  [ "$(cat "$SETTINGS.bak")" = "$before" ] && pass "$b" "--remove backs up the file as it was" || bad "$b" "--remove backup" "stale"
+  [ "$(jq -c '.hooks | has("PostToolUse") or has("PostCompact")' "$SETTINGS")" = false ] \
+    && pass "$b" "--remove drops an event left with no entry" || bad "$b" "--remove empty events" "$(jq -c '.hooks | keys' "$SETTINGS")"
+  [ "$(jq -c '[.hooks[] | length == 0] | any' "$SETTINGS")" = false ] \
+    && pass "$b" "--remove leaves no empty event array" || bad "$b" "--remove empty array" "$(jq -c .hooks "$SETTINGS")"
+  after="$(cat "$SETTINGS")"; mtime="$(stat -c %y "$SETTINGS")"
+  rc="$(reg $b --remove /h/ic.sh)"
+  [ "$rc" = 10 ] && pass "$b" "--remove again is a no-op" || bad "$b" "--remove again" "rc=$rc"
+  [ "$(cat "$SETTINGS")" = "$after" ] && [ "$(stat -c %y "$SETTINGS")" = "$mtime" ] \
+    && pass "$b" "--remove again leaves the file untouched" || bad "$b" "--remove again file" "rewritten"
+
+  # Nothing to remove from: no hooks key, or no file. Never create settings.json.
+  echo '{"theme":"dark"}' > "$SETTINGS"
+  rc="$(reg $b --remove /h/ic.sh)"
+  [ "$rc" = 10 ] && [ "$(cat "$SETTINGS")" = '{"theme":"dark"}' ] \
+    && pass "$b" "--remove without a hooks key is a no-op" || bad "$b" "--remove no hooks key" "rc=$rc $(cat "$SETTINGS")"
+  rm -f "$SETTINGS" "$SETTINGS.bak"
+  rc="$(reg $b --remove /h/ic.sh)"
+  [ "$rc" = 10 ] && [ ! -e "$SETTINGS" ] \
+    && pass "$b" "--remove without settings.json does not create it" || bad "$b" "--remove no file" "rc=$rc exists=$([ -e "$SETTINGS" ] && echo yes || echo no)"
+
+  # --remove takes exactly one script and no events.
+  rc="$(reg $b --remove /h/ic.sh Stop)"
+  [ "$rc" = 2 ] && pass "$b" "--remove with an event is a usage error" || bad "$b" "--remove with event" "rc=$rc"
+  rc="$(reg $b --remove)"
+  [ "$rc" = 2 ] && pass "$b" "--remove without a script is a usage error" || bad "$b" "--remove no script" "rc=$rc"
 done
 
 exit $fail

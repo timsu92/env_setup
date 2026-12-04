@@ -1235,6 +1235,8 @@ for f in "200000 0 0" "0 200000 0" "0 0 200000"; do
 done
 { ctx_a 0 300000 0; ctx_a 0 1000 0; } > "$CTX/last"
 { ctx_a 0 1000 0; ctx_a 0 300000 0; } > "$CTX/multi"
+# badutf8: made here, before the no-jq loop below reads it: a missing file is "cannot tell" = ready, which would pass that row for the wrong reason
+{ ctx_a 0 100 0; printf '{"type":"assistant","isSidechain":false,"message":{"role":"assistant","content":[{"type":"text","text":"\377\376 bytes"}],"usage":{"input_tokens":300000,"cache_read_input_tokens":0,"cache_creation_input_tokens":0}}}\n'; } > "$CTX/badutf8"
 ctx_check ctx-multi-records-ready 0 "$CTX/multi" "1000 then 300000: the newest decides although older answers follow it (jq 1.6 prints every answer) -> ready"
 ctx_check ctx-last-wins 1 "$CTX/last" "300000 then 1000 -> the last record decides, not the largest"
 { ctx_a 0 300000 0; ctx_b; ctx_u; } > "$CTX/after-none"
@@ -1306,6 +1308,7 @@ if ! PATH="$CTX_NOJQ" command -v python3 >/dev/null 2>&1 || PATH="$CTX_NOPY" com
   bad ctx-nojq-setup "python3 must be on the no-jq PATH and absent from the no-python one" ""
 fi
 bad_nojq=""
+[ -s "$CTX/badutf8" ] || bad_nojq=" badutf8(fixture missing)"
 for row in "at:0" "below:1" "syn:0" "last:1" "side:1" "nested:1" "after-none:1" "syn-after:1" "partial:0" "partial-boundary:0" "partial-boundary-last:1" "partial-only:1" "quoted:0" "quoted2:1" "textside:0" "multi:0" "badutf8:0"; do
   ctx_nojq "$CTX_NOJQ" "$CTX/${row%%:*}"
   { [ "$CR_RC" = "${row##*:}" ] && [ -z "$CR_OUT" ]; } || bad_nojq="$bad_nojq ${row%%:*}(rc=$CR_RC want ${row##*:})"
@@ -1380,18 +1383,35 @@ ctx_timed() {
   e=$(date +%s.%N)
   CT_EL="$(awk -v a="$s" -v b="$e" 'BEGIN{printf "%.2f", b-a}')"
 }
+# ctx_row_procs <mark> <comm regex>: "pid:name" of every live (not zombie) process whose name matches the regex and whose
+# environment carries CTX_ROW_MARK=<mark>. A row sets that variable only on its own ctx_timed call, so whatever carries it
+# was started by that call (children inherit the environment, also after they are orphaned). Nothing else on the machine
+# is looked at, and nothing is killed by name.
+ctx_row_procs() {
+  local d pid name state
+  for d in /proc/[0-9]*; do
+    pid="${d#/proc/}"
+    tr '\0' '\n' < "$d/environ" 2>/dev/null | grep -qx "CTX_ROW_MARK=$1" || continue
+    state="$(awk '/^State:/ { print $2 }' "$d/status" 2>/dev/null)"
+    [ "$state" = Z ] && continue
+    name="$(cat "$d/comm" 2>/dev/null)"
+    [[ "$name" =~ ^($2)$ ]] && printf '%s:%s\n' "$pid" "$name"
+  done
+}
 for pp in jq python3; do
   if [ "$pp" = jq ]; then ctx_path="$CTX_FTAC:$PATH"; else ctx_path="$CTX_FTAC_PY"; fi
   for mode in plain err out; do
-    ctx_timed "$ctx_path" "$mode"
+    CTX_ROW_MARK="parser-$pp-$mode" ctx_timed "$ctx_path" "$mode"
     { [ "$CT_RC" = 1 ] && awk -v x="$CT_EL" 'BEGIN{exit !(x < 1.5)}'; } \
       && pass "ctx-returns-at-first-answer-$pp-$mode" "below (rc 1) after $CT_EL s although the input stays open for 3 s" \
       || bad "ctx-returns-at-first-answer-$pp-$mode" "rc 1 within 1.5 s" "rc=$CT_RC after $CT_EL s"
     if [ "$mode" = plain ]; then
       # the parser itself is gone by now too (jq: halt), not waiting for the input that is still open
       sleep 0.3
-      left="$(pgrep -x "$pp" | paste -sd' ')"
-      [ -z "$left" ] && pass "ctx-parser-exits-at-first-answer-$pp" "no $pp process left 0.3 s after the answer" || bad "ctx-parser-exits-at-first-answer-$pp" "no $pp process" "pids: $left"
+      left="$(ctx_row_procs "parser-$pp-$mode" "$pp" | paste -sd' ')"
+      [ -z "$left" ] && pass "ctx-parser-exits-at-first-answer-$pp" "no $pp process left 0.3 s after the answer" || bad "ctx-parser-exits-at-first-answer-$pp" "no $pp process of this call" "pids: $left"
+      # (only a process this row's own call started; a leftover is ended by pid, not by name)
+      for e in $left; do kill "${e%%:*}" 2>/dev/null; done
     fi
   done
 done
@@ -1399,7 +1419,8 @@ done
 # After the answer, tac and grep must be ended: grep notices a closed pipe only when it writes, and here nothing in front of the
 # decisive record is a candidate, so they would read on (to the start of the file) on every tool call. A fake tac prints the
 # decisive record (199999, below) and then goes on producing lines that are no candidate, forever (`yes`). After the call has
-# returned, with rc 1, no yes, grep, jq or python3 may be left a moment later.
+# returned, with rc 1, no yes, grep, jq or python3 of this call may be left a moment later (the row looks at the processes
+# its own call started, see ctx_row_procs, not at every process of that name on the machine).
 CTX_FYES="$T/ctx-fyes"; CTX_FYES_PY="$T/ctx-fyes-py"; mkdir -p "$CTX_FYES" "$CTX_FYES_PY"
 printf '#!/bin/sh\ncat "%s"\nexec yes filler\n' "$CTX/one-record" > "$CTX_FYES/tac"; chmod +x "$CTX_FYES/tac"
 for b in bash tail grep wc head dirname cat python3 yes; do ln -sf "$(command -v "$b")" "$CTX_FYES_PY/$b"; done
@@ -1408,18 +1429,18 @@ for b in tmux screen cswap; do ln -sf "$TESTS_DIR/fakes/$b" "$CTX_FYES_PY/$b"; d
 iso_guard "$CTX_FYES_PY" "$CTX_FYES_PY"
 for pp in jq python3; do
   if [ "$pp" = jq ]; then ctx_path="$CTX_FYES:$PATH"; else ctx_path="$CTX_FYES_PY"; fi
-  ctx_timed "$ctx_path" plain
+  CTX_ROW_MARK="producers-$pp" ctx_timed "$ctx_path" plain
   sleep 0.5
-  left="$(pgrep -x -d' ' "yes|grep|$pp" 2>/dev/null || true)"
+  left="$(ctx_row_procs "producers-$pp" "yes|grep|$pp" | paste -sd' ')"
   { [ "$CT_RC" = 1 ] && awk -v x="$CT_EL" 'BEGIN{exit !(x < 1.5)}' && [ -z "$left" ]; } \
     && pass "ctx-producers-stopped-$pp" "below (rc 1) after $CT_EL s, and no yes, grep or $pp process left 0.5 s later" \
     || bad "ctx-producers-stopped-$pp" "rc 1 within 1.5 s, no yes/grep/$pp left" "rc=$CT_RC after $CT_EL s, left: ${left:-none}"
-  [ -z "$left" ] || { pkill -x yes; pkill -x grep; pkill -x "$pp"; } 2>/dev/null   # (only what the row left behind)
+  for e in $left; do kill "${e%%:*}" 2>/dev/null; done   # (only what this row's call left behind, by pid)
 done
 
 # A line that is not valid text (a tool result with binary data in the decisive record) is a candidate like any other:
 # without grep -a, in a UTF-8 locale, it becomes "Binary file (standard input) matches" and the record is lost.
-{ ctx_a 0 100 0; printf '{"type":"assistant","isSidechain":false,"message":{"role":"assistant","content":[{"type":"text","text":"\377\376 bytes"}],"usage":{"input_tokens":300000,"cache_read_input_tokens":0,"cache_creation_input_tokens":0}}}\n'; } > "$CTX/badutf8"
+# (the fixture $CTX/badutf8 is made next to the other fixtures, above)
 CR_OUT="$(LC_ALL=C.UTF-8 ic __context_ready "$CTX/badutf8" 2>&1)"; CR_RC=$?
 { [ "$CR_RC" = 0 ] && [ -z "$CR_OUT" ]; } && pass ctx-invalid-utf8-line "the decisive record has bytes that are not UTF-8 -> still read -> ready" || bad ctx-invalid-utf8-line "rc=0 silent" "rc=$CR_RC $CR_OUT"
 

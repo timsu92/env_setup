@@ -231,7 +231,11 @@ __on_prompt() {
   if __planned_owns; then seen="$IC_phase"; else seen=standby; fi
   __state_write "$SDIR"
   __unlock
-  if [ "$kind" = other ] && [ "$seen" != standby ]; then
+  # Any other prompt while the flow runs takes it over, except while armed: the
+  # user talking then does not cancel the flow (only a stopped agent that gets
+  # a new prompt gives up), and pending_inject stays, so the next completed task
+  # still injects the pause text a prompt may have made the agent forget.
+  if [ "$kind" = other ] && [ "$seen" != standby ] && [ "$seen" != armed ]; then
     __ic_takeover nonstandby || true
   fi
 }

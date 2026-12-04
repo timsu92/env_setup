@@ -330,14 +330,15 @@ ck "stale-kind-armed-starts" "$EXP_COMPACT" "$(keys)"
 hw_all "stale-kind-armed-state" "phase=queued kind=forced interrupted=1"
 
 # the forced upgrade lands inside the planned flow's UserPromptSubmit window: the planned flow
-# wrote dirty++/seen=armed, unlocked and asks the helper for `current` outside the lock; the forced
-# flow's UserPromptSubmit runs in that gap and upgrades armed to queued kind=forced. The planned
-# takeover then must see the phase is not its own and change nothing.
+# wrote dirty++/seen=stopped, unlocked and asks the helper for `current` outside the lock; the forced
+# flow's UserPromptSubmit runs in that gap and upgrades stopped to queued kind=forced. The planned
+# takeover then must see the phase is not its own and change nothing. (stopped, not armed: an
+# ordinary prompt while armed is not taken over, so armed has no such window.)
 cat > "$T/on-current.sh" <<ONCUR
 printf '%s' "\$(jq -n --arg tp '$TP' '{session_id: "sess1", transcript_path: \$tp, cwd: "/tmp", hook_event_name: "UserPromptSubmit", prompt: "hello"}')" \\
   | bash '$T/hooks/smart-compact-forced.sh'
 ONCUR
-reset; box empty "2 1 0"; seq_set "switch 2"; ic_state phase=armed $UP_FIX
+reset; box empty "2 1 0"; seq_set "switch 2"; ic_state phase=stopped $UP_FIX
 rm -f "$T/on-current.sh.done"
 STUB_ON_CURRENT="$T/on-current.sh" flow planned UserPromptSubmit --arg prompt "hello"
 unset STUB_ON_CURRENT

@@ -168,10 +168,16 @@ st_all "continue-keyed" "phase=standby suppress=0"
 ck "continue-keyed-nothing-out" "rc=0 out=" "rc=$RC out=$(cat "$T/out")"
 set_state phase=armed dirty=0 armed_key=K armed_win=5h armed_resets=123
 send UserPromptSubmit --arg prompt "繼續"
-st_all "continue-typed-while-armed" "phase=standby suppress=1"
+st_all "continue-typed-while-armed" "phase=armed suppress=0"
 
 # ---- other prompt takeover ----
-for ph in armed waiting to-compact compacting continuing stopped; do
+# armed is the exception: the user talking does not cancel the flow, the next completed task
+# injects the pause text again (the forced flow upgrades armed itself when its gate says so)
+set_state phase=armed skip=1 pending_inject=x dirty=2 armed_key=K armed_win=5h armed_resets=123
+send UserPromptSubmit --arg prompt "do something else"
+st_all "prompt-armed-stays" "phase=armed suppress=0 skip=1 pending_inject=x dirty=3 armed_key=K"
+no_stdout "prompt-armed-stays-quiet"
+for ph in waiting to-compact compacting continuing stopped; do
   set_state phase=$ph skip=1 pending_inject=x
   send UserPromptSubmit --arg prompt "do something else"
   st_all "takeover-$ph" "phase=standby suppress=1 skip=0 pending_inject="
@@ -184,19 +190,19 @@ st_all "standby-other" "phase=standby suppress=0 skip=1 dirty=3"
 # ---- takeover fills suppress_* from current + budget, else armed_* ----
 rm -f "$HIST"; mkdir -p "$(dirname "$HIST")"
 printf '1\tL\t1\tKEY1\t10\t1\t10\t1\t0\t10\t-\t0\t0\t0\t0\t0\t0\n' > "$HIST"   # c5=10: budget (97-50)/10=4 on 5h
-set_state phase=armed armed_key=ARMK armed_win=7d armed_resets=777
+set_state phase=stopped armed_key=ARMK armed_win=7d armed_resets=777
 send UserPromptSubmit --arg prompt "x"
 st_all "takeover-budget" "suppress=1 suppress_key=KEY1 suppress_win=5h suppress_resets=$((NOW + 9000))"
 printf '1\tL\t1\tKEY1\t10\t1\t10\t1\t0\t-\t1\t0\t0\t0\t0\t0\t0\n' > "$HIST"   # c7=1: budget (99-20)/1=79 on 7d
-set_state phase=armed armed_key=ARMK armed_win=5h armed_resets=777
+set_state phase=stopped armed_key=ARMK armed_win=5h armed_resets=777
 send UserPromptSubmit --arg prompt "x"
 st_all "takeover-budget-7d" "suppress_key=KEY1 suppress_win=7d suppress_resets=$((NOW + 90000))"
 rm -f "$HIST"
-set_state phase=armed armed_key=ARMK armed_win=7d armed_resets=777
+set_state phase=stopped armed_key=ARMK armed_win=7d armed_resets=777
 send UserPromptSubmit --arg prompt "x"
 st_all "takeover-unknown-budget" "suppress=1 suppress_key=ARMK suppress_win=7d suppress_resets=777"
 printf 'error:cswap_failed\n' > "$T/current"
-set_state phase=armed armed_key=ARMK armed_win=7d armed_resets=777
+set_state phase=stopped armed_key=ARMK armed_win=7d armed_resets=777
 send UserPromptSubmit --arg prompt "x"
 st_all "takeover-helper-error" "suppress_key=ARMK suppress_win=7d suppress_resets=777"
 printf 'usage KEY1 50 %s 20 %s 97 99 120 3\n' $((NOW + 9000)) $((NOW + 90000)) > "$T/current"
@@ -351,7 +357,7 @@ for b in bash dirname basename cat date mktemp mv rm mkdir flock sed awk head id
 done
 ln -sf "$TESTS_DIR/fakes/tmux" "$T/nojq/tmux"; ln -sf "$TESTS_DIR/fakes/screen" "$T/nojq/screen"; ln -sf "$TESTS_DIR/fakes/cswap" "$T/nojq/cswap"
 iso_guard "$T/nojq" "$T/nojq"
-set_state phase=armed dirty=0 armed_key=ARMK armed_win=5h armed_resets=9
+set_state phase=stopped dirty=0 armed_key=ARMK armed_win=5h armed_resets=9
 printf '%s' "{\"session_id\":\"sess1\",\"transcript_path\":\"$TP\",\"cwd\":\"$T/cwd\",\"hook_event_name\":\"UserPromptSubmit\",\"prompt\":\"hi\"}" \
   | PATH="$T/nojq" "$T/nojq/bash" "$T/hooks/smart-compact.sh" >"$T/out" 2>"$T/err"
 st_all "nojq-python" "phase=standby suppress=1 dirty=1"
@@ -647,6 +653,12 @@ ck "ptu-sub-recorded" "2" "$(hlast "$LEDP" 3)"
 read_any
 ck "ptu-sub-delivered" "$PAUSE" "$(ctx)"
 st_all "ptu-sub-delivered-cleared" "phase=armed pending_inject="
+# an ordinary prompt while armed keeps the queued pause text: the next task completion still delivers it
+set_state phase=armed pending_inject=pause
+send UserPromptSubmit --arg prompt "do something else"
+read_any
+ck "prompt-armed-then-task" "$PAUSE" "$(ctx)"
+st_all "prompt-armed-then-task-state" "phase=armed pending_inject="
 seed 6 1; ledger 1 2; set_state phase=armed ledger="$LEDP" cheap_obs="$OBS_A"
 edit_led "$LED" --arg agent_id ag1
 no_stdout "ptu-sub-cancel-quiet"

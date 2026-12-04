@@ -16,9 +16,10 @@
 # The flows run as parallel child processes, because the two old hooks ran in
 # parallel and their timing is part of what they do: the gate of the forced
 # flow can sleep for hours on UserPromptSubmit, and a flow's `exit` must not cut
-# the other flow short. They are two processes for now, because B3 unifies the
-# two state files and then a single process replaces this. Both read the very
-# same stdin (kept in a temp file, deleted on exit).
+# the other flow short. So the two flows stay two processes: each one decides on
+# its own when to stop and what to print, and they only meet in the state file
+# (under its lock). Both read the very same stdin (kept in a temp file, deleted
+# on exit).
 #
 # Library: common-helpers.sh next to this script's directory must be readable,
 # else this prints `smart-compact: common-helpers.sh not found` once on stderr,

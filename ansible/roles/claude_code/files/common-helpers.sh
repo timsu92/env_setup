@@ -438,8 +438,10 @@ __project_dir() {
 # <synthetic> records for its own messages ("No response requested.", a usage
 # limit error), and they say nothing about the context. So a boundary followed
 # only by those still counts as no assistant record.
-# The transcript can be tens of MB and this runs on every tool call, so it is
-# read from the end (tac) and stops at the first answer. grep -F in C picks the
+# The transcript can be tens of MB. It is asked only when the planned flow
+# considers standby -> armed (the budget would arm, in a multiplexer) or the
+# forced flow starts, so not on every tool call. It is read from the end (tac)
+# and stops at the first answer. grep -F in C picks the
 # candidate lines (the two marker strings), and one jq (or python 3) process
 # decides each of them by parsing: a boundary is a top-level system record with
 # subtype compact_boundary, an assistant record a top-level assistant one that
@@ -453,7 +455,7 @@ __project_dir() {
 # a second guard that takes the first answer whatever the parser does. But tac
 # and grep only notice that the pipe is closed when they write their next line,
 # and grep writes only a candidate: after a decisive record with no candidate in
-# front of it they would read on to the start of the file, on every tool call.
+# front of it they would read on to the start of the file, on each call.
 # So the third step ends them: the answer is read from a process substitution
 # (not from $(...), which would wait for the whole pipeline), the substitution
 # first prints its own pid, and __context_stop then ends that process and every

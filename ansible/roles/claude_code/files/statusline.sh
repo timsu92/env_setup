@@ -736,7 +736,6 @@ if [ -n "$__ic_sdir" ] && declare -F __state_read >/dev/null && declare -F __bud
       *) __ic_text+="$__ic_n"; [ "$__ic_n" -le "${SMART_COMPACT_WARN_TASKS:-4}" ] && __ic_warn=1 ;;
     esac
     __ic_phase="$(__phase_display "$__ic_sdir" "$(date +%s)")"
-    [ "$IC_kind" = forced ] && __ic_phase=''   # the forced flow's phase is not shown here
     case "$__ic_phase" in ''|standby) ;; *) __ic_text+=" [$__ic_phase]" ;; esac
     [ "$IC_skip" = 1 ] && __ic_text+=" skip"
     [ "$IC_suppress" = 1 ] && __ic_text+=" suppressed"

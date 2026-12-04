@@ -315,26 +315,38 @@ STOP="$(L SMART_COMPACT_STOP_TEXT)" PAUSE="$(L SMART_COMPACT_PAUSE_TEXT)"
 # neither text has a character JSON would escape, so they go into the expected JSON as they are
 case "$STOP$PAUSE" in *'"'*|*'\'*) bad "real-texts-plain" "no quote or backslash in the texts" "has one" ;; esac
 ctx_json() { printf '{"hookSpecificOutput":{"hookEventName":"PostToolUse","additionalContext":"%s"}}\n' "$1"; }
-hw_state() { mkdir -p "$SDIR"; printf '%s\n' phase=idle phase_at="$NOW" "$@" > "$SDIR/hwap-compact-state"; }
-ic_state() { mkdir -p "$SDIR"; printf '%s\n' phase=standby phase_at="$NOW" dirty=0 skip=0 suppress=0 "$@" > "$SDIR/smart-compact-state"; }
+# One state file for both flows: hw_state is the forced flow's phase in it (kind=forced), ic_state the
+# planned flow's (kind=planned unless the phase is standby). Both write a fresh file; no argument is standby.
+state_file() {
+  local kind="$1" a ph=standby; shift
+  for a in "$@"; do case "$a" in phase=*) ph="${a#phase=}" ;; esac; done
+  mkdir -p "$SDIR"
+  { printf 'phase=%s\n' "$ph"; [ "$ph" = standby ] || printf 'kind=%s\n' "$kind"
+    printf '%s\n' phase_at="$NOW" dirty=0 skip=0 suppress=0 "$@"; } > "$SDIR/smart-compact-state"
+}
+hw_state() { state_file forced "$@"; }
+ic_state() { state_file planned "$@"; }
 reset() { rm -rf "$SDIR" "$IC_TMP_BASE/hwap-hold-until"; mkdir -p "$SDIR"; : > "$FAKE_LOG"; unset STUB_GATE; }
-hw() { sed -n "s/^$1=//p" "$SDIR/hwap-compact-state" 2>/dev/null | tail -n1; }
 ic() { sed -n "s/^$1=//p" "$SDIR/smart-compact-state" 2>/dev/null | tail -n1; }
+hw() { ic "$@"; }
 keys() { grep ' send-keys ' "$FAKE_LOG" 2>/dev/null; }
 evreal() { jq -n --arg ev "$1" --arg tp "$TP" --arg cwd "$T/cwd" '{session_id: "sess1", transcript_path: $tp, cwd: $cwd, hook_event_name: $ev, trigger: "manual", tool_name: "Bash"}'; }
 rsend() { evreal "$1" | "$REALENTRY" >"$T/out" 2>"$T/err"; RC=$?; }
 
-# 1. one PostToolUse where both flows have text: the forced stop request first, the planned pause after it, in one JSON
-reset; hw_state phase=queued stop_pending=1; ic_state phase=armed pending_inject=pause
+# 1. one PostToolUse where the forced flow owns the phase and a pause text is still queued: both flows run, but the planned
+# flow reads the phase as standby, so only the forced stop request goes out, in one JSON, and the stale text is dropped.
+# (Both texts in one event cannot happen with real flows any more: the forced flow's start clears the planned flow's
+# pending_inject, so the two-text merge is pinned with stand-in flows in part 1.)
+reset; hw_state phase=queued stop_pending=1 pending_inject=pause
 rsend PostToolUse
-same_bytes "real-merge-bytes" "$(ctx_json "$STOP\\n\\n$PAUSE")"$'\n'
+same_bytes "real-merge-bytes" "$(ctx_json "$STOP")"$'\n'
 ck "real-merge-one-document" "1" "$(jq -s length "$T/out")"
-ck "real-merge-flows-both-ran" "hw:stop_pending=0 interrupted=1 ic:pending_inject=" "hw:stop_pending=$(hw stop_pending) interrupted=$(hw interrupted) ic:pending_inject=$(ic pending_inject)"
+ck "real-merge-flows-both-ran" "phase=queued kind=forced stop_pending=0 interrupted=1 pending_inject=" "phase=$(ic phase) kind=$(ic kind) stop_pending=$(hw stop_pending) interrupted=$(hw interrupted) pending_inject=$(ic pending_inject)"
 ck "real-merge-rc" "0" "$RC"
 # one side only: that side's text alone
-reset; hw_state phase=queued stop_pending=1; ic_state
+reset; hw_state phase=queued stop_pending=1
 rsend PostToolUse;  same_bytes "real-forced-only-bytes" "$(ctx_json "$STOP")"$'\n'
-reset; hw_state; ic_state phase=armed pending_inject=pause
+reset; ic_state phase=armed pending_inject=pause
 rsend PostToolUse;  same_bytes "real-planned-only-bytes" "$(ctx_json "$PAUSE")"$'\n'
 # no jq on the PATH: python3 builds the same merged JSON
 mkdir -p "$T/nojq"
@@ -343,10 +355,10 @@ for b in bash dirname basename cat date mktemp mv rm mkdir flock sed awk head id
 done
 for c in tmux screen cswap; do ln -sf "$TESTS_DIR/fakes/$c" "$T/nojq/$c"; done
 iso_guard "$T/nojq" "$T/nojq"
-reset; hw_state phase=queued stop_pending=1; ic_state phase=armed pending_inject=pause
+reset; hw_state phase=queued stop_pending=1 pending_inject=pause
 evreal PostToolUse > "$T/ptu.json"
 PATH="$T/nojq" "$T/nojq/bash" "$REALENTRY" < "$T/ptu.json" >"$T/out" 2>"$T/err"; RC=$?
-same_bytes "real-merge-nojq-bytes" "$(ctx_json "$STOP\\n\\n$PAUSE")"$'\n'
+same_bytes "real-merge-nojq-bytes" "$(ctx_json "$STOP")"$'\n'
 ck "real-merge-nojq-rc" "0" "$RC"
 
 # 2. PostCompact waits for an account, then the entry gets TERM: both flows are told and cancel like before
@@ -358,16 +370,17 @@ KILLS+=("$EP")
 for _ in $(seq 50); do [ "$(hw phase)" = waiting ] && break; sleep 0.1; done
 ck "real-pc-term-waiting" "waiting" "$(hw phase)"
 sleep 0.3; kill -TERM "$EP"; wait "$EP"; RC=$?
-ck "real-pc-term-forced" "rc=1 idle keys=" "rc=$RC $(hw phase) keys=$(keys)"
-# both flows waiting at once (the forced one for the account, the planned one in its gate): one TERM reaches both
+ck "real-pc-term-forced" "rc=1 standby keys=" "rc=$RC $(hw phase) keys=$(keys)"
+# a PostCompact of the planned flow's compacting (one phase, one flow's: the forced flow reads it as idle and does
+# nothing): one TERM reaches the entry's flows, the planned flow cancels like before
 reset; export STUB_GATE='printf "wait %s %s" $(( $(date +%s) + 600 )) $(( $(date +%s) + 500 ))'
-hw_state phase=compacting interrupted=1; ic_state phase=compacting armed_key=ARMK armed_win=5h armed_resets=77
+ic_state phase=compacting armed_key=ARMK armed_win=5h armed_resets=77
 "$REALENTRY" < "$T/pc.json" > "$T/out" 2> "$T/err" & EP=$!
 KILLS+=("$EP")
-for _ in $(seq 50); do [ "$(hw phase)/$(ic phase)" = waiting/waiting ] && break; sleep 0.1; done
-ck "real-pc-term-both-waiting" "waiting/waiting" "$(hw phase)/$(ic phase)"
+for _ in $(seq 50); do [ "$(ic phase)/$(ic kind)" = waiting/planned ] && break; sleep 0.1; done
+ck "real-pc-term-planned-waiting" "waiting/planned" "$(ic phase)/$(ic kind)"
 sleep 0.3; kill -TERM "$EP"; wait "$EP"; RC=$?
-ck "real-pc-term-both" "rc=1 hw=idle ic=standby suppress=1 keys=" "rc=$RC hw=$(hw phase) ic=$(ic phase) suppress=$(ic suppress) keys=$(keys)"
+ck "real-pc-term-planned" "rc=1 phase=standby kind= suppress=1 suppress_key=ARMK keys=" "rc=$RC phase=$(ic phase) kind=$(ic kind) suppress=$(ic suppress) suppress_key=$(ic suppress_key) keys=$(keys)"
 
 # 3. the planned flow's own cancel hint: kill the PID it prints on stderr (not the entry's): same as before
 reset

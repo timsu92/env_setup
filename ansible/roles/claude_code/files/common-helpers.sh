@@ -36,10 +36,9 @@ SMART_COMPACT_CONTINUE_TEXT='繼續'
 # ---- the forced switch flow (hooks/smart-compact-forced.sh) ----
 # A stopping phase older than this means the queued /compact never ran.
 SMART_COMPACT_STOPPING_TTL_SEC=120
-# SMART_COMPACT_STOP_TEXT asks for no [[STOP_FOR_COMPACT]] marker on purpose (meeting
-# point 4 with the planned switch flow): a Stop without it keeps that flow's
-# armed as armed, and the forced flow's compact then moves it to standby at
-# PreCompact.
+# SMART_COMPACT_STOP_TEXT asks for no [[STOP_FOR_COMPACT]] marker on purpose: the
+# forced flow's start already turned an armed or stopped planned flow into its
+# own queued phase, and a Stop without the marker leaves that phase alone.
 SMART_COMPACT_STOP_TEXT='帳號用量已到上限，系統已排定在這一輪結束時壓縮對話並切換帳號。這個工具呼叫或這則訊息處理完就立刻停下，不要再呼叫任何工具，也不要開始新的工作，用一句話說明目前做到哪裡就結束這一輪。背景的 subagent 與 shell 可以繼續跑，不用等它們結束。compact 之後系統會叫你繼續。'
 SMART_COMPACT_FORCED_COMPACT_TEXT='這次 compact 是因為帳號用量到上限，工作被中途打斷。摘要請保留正在進行的工作做到哪一步、下一步要做什麼、還在背景執行的 subagent 與 shell，以及每一個還在等使用者回答的問題。compact 之後依摘要接著做。'
 SMART_COMPACT_BLOCK_REASON='帳號用量已到上限，系統先壓縮對話並切換帳號，完成後會自動送出這則 prompt。'
@@ -428,11 +427,12 @@ __project_dir() {
 # statusline) take no lock because every write is a temp file plus mv.
 # `kind` records which flow owns a phase other than standby: planned (this
 # library's flow) or forced (hooks/smart-compact-forced.sh); it is empty in
-# standby. The forced flow still keeps its own file for now and only reads
-# this phase under this same lock to decide whether it may start its own
-# compact (only in standby, armed or stopped) and, from armed or stopped, sets
-# skip=1. Renaming a phase or changing what standby/armed/stopped/skip mean
-# breaks that.
+# standby. The two flows run in parallel on the same event, so every write is
+# read -> change -> write of the whole file under the lock, and a flow keeps
+# the other one's fields (phase, kind, stop_pending, interrupted, pc_pid) as
+# it found them. From armed or stopped the forced flow starts by turning the
+# phase into queued with kind=forced (and suppress=1), see __hw_start. A phase
+# the other flow owns is read as standby: see __planned_owns.
 
 __IC_STATE_KEYS="phase kind phase_at skip suppress suppress_key suppress_win suppress_resets dirty ledger ledger_done last_record_ledger armed_key armed_win armed_resets cheap_obs inputbox_fail pending_inject stop_pending interrupted pc_pid"
 __IC_STATE_NUMERIC=" phase_at skip suppress suppress_resets dirty ledger_done armed_resets inputbox_fail stop_pending interrupted pc_pid "
@@ -459,6 +459,9 @@ __state_read() {
     if [ "$__k" = phase ]; then
       case "$__v" in standby|armed|stopped|to-compact|queued|stopping|compacting|waiting|continuing) ;; *) continue ;; esac
     fi
+    if [ "$__k" = kind ]; then
+      case "$__v" in ''|planned|forced) ;; *) continue ;; esac
+    fi
     printf -v "IC_$__k" '%s' "$__v"
   done < "$1/smart-compact-state" 2>/dev/null
   return 0
@@ -478,8 +481,8 @@ __state_write() {
 }
 
 # __phase_set <new>: only changes the IC_* variables; the caller writes.
-# Standby clears kind; any other phase sets kind=planned when it is empty (the
-# forced flow sets kind=forced itself).
+# Standby clears kind and the forced flow's fields; any other phase sets
+# kind=planned when it is empty (the forced flow sets kind=forced itself).
 # A caller that queues an injection sets IC_pending_inject after this call.
 __phase_set() {
   IC_phase="$1"
@@ -488,6 +491,7 @@ __phase_set() {
   if [ "$1" = standby ]; then
     IC_skip=0
     IC_kind=''
+    IC_stop_pending=0 IC_interrupted=0 IC_pc_pid=0   # nothing the forced flow carried survives standby
   elif [ -z "${IC_kind:-}" ]; then
     IC_kind=planned
   fi
@@ -514,15 +518,26 @@ __unlock() {
   return 0
 }
 
+# __planned_owns: on the IC_* variables the caller just read, true when the
+# planned flow may act on the phase: standby (nobody owns it), or any phase the
+# forced flow does not own. Every place of the planned flow that changes the
+# phase checks it first, and a phase the forced flow owns reads as standby
+# there. Phases both flows use (compacting, waiting) belong to whoever kind
+# names. An empty kind outside standby never happens (__phase_set fills it in)
+# and counts as planned's, so a stray state still gets its timeout.
+__planned_owns() {
+  [ "${IC_phase:-standby}" = standby ] || [ "${IC_kind:-}" != forced ]
+}
+
 # __phase_ttl_check <now>: works on the IC_* variables the caller just read
 # (the caller holds the lock and writes afterwards). A phase that outlived
 # its timeout goes back to standby with suppress=1 for the window it was
 # armed on; armed_* is copied rather than asking the helper because the
 # helper must not run under the lock. Returns 0 when it expired one. A phase
-# the forced flow owns (kind=forced) is never expired here.
+# the forced flow owns is never expired here (it runs its own timeouts).
 __phase_ttl_check() {
   local ttl
-  [ "${IC_kind:-}" = forced ] && return 1   # the forced flow runs its own timeouts
+  __planned_owns || return 1
   case "$IC_phase" in
     to-compact|continuing) ttl="$SMART_COMPACT_SENT_TTL_SEC" ;;
     compacting) ttl="$SMART_COMPACT_COMPACT_TTL_SEC" ;;
@@ -536,14 +551,19 @@ __phase_ttl_check() {
   return 0
 }
 
-# __phase_display <session_dir> <now>: the phase the statusline shows
-# (an expired one reads as standby). Reads only, in a subshell so the
+# __phase_display <session_dir> <now>: the phase the statusline shows: the
+# planned flow's (an expired one reads as standby), standby when the forced
+# flow owns it. One read decides both. Reads only, in a subshell so the
 # caller's IC_* variables stay untouched.
 __phase_display() {
   (
     __state_read "$1"
-    __phase_ttl_check "$2" >/dev/null
-    printf '%s' "$IC_phase"
+    if __planned_owns; then
+      __phase_ttl_check "$2" >/dev/null
+      printf '%s' "$IC_phase"
+    else
+      printf standby
+    fi
   )
 }
 

@@ -2,7 +2,9 @@
 # Tests for the forced flow's (hooks/smart-compact-forced.sh) compact-before-switch flow,
 # run through the entry hooks/smart-compact.sh:
 # starting it from each trigger, the stop request, Stop/PreCompact/PostCompact,
-# timeouts and where it meets ideal-compact's state. Usage: hwap-compact-flow.sh
+# timeouts, and how it shares smart-compact-state with the planned flow (the
+# upgrade from armed or stopped, ownership of phases, the two flows writing the
+# same file). Usage: hwap-compact-flow.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib/isolation.sh"
 source "$TESTS_DIR/lib/rows.sh"
 SRC="$TESTS_DIR/../ansible/roles/claude_code/files"
@@ -50,13 +52,25 @@ NOW=$(date +%s)
 L() { bash -c '. "$1"; n="$2"; printf %s "${!n}"' _ "$T/common-helpers.sh" "$1"; }
 STOP="$(L SMART_COMPACT_STOP_TEXT)" COMPACT="$(L SMART_COMPACT_FORCED_COMPACT_TEXT)" REASON="$(L SMART_COMPACT_BLOCK_REASON)"
 
-# hw_state key=value...: a fresh hwap state (phase_at now), these keys win.
-# ic_state key=value...: the same for ideal-compact's file.
-hw_state() { mkdir -p "$SDIR"; printf '%s\n' phase=idle phase_at="$NOW" "$@" > "$SDIR/hwap-compact-state"; }
-ic_state() { mkdir -p "$SDIR"; printf '%s\n' phase=standby phase_at="$NOW" "$@" > "$SDIR/smart-compact-state"; }
+# One file holds both flows' state. hw_state key=value...: the forced flow's phase in it
+# (kind=forced; phase=idle means standby, nobody's phase). ic_state key=value...: a planned
+# flow's phase (kind=planned when the phase is not standby). Both start from a fresh file
+# (phase_at now), these keys win.
+state_file() {  # <kind-for-a-phase> key=value...
+  local kind="$1" a ph=standby; shift
+  local -a lines=(phase_at="$NOW" dirty=0 skip=0 suppress=0)
+  for a in "$@"; do
+    case "$a" in phase=idle) a=phase=standby ;; phase=*) ph="${a#phase=}" ;; esac
+    lines+=("$a")
+  done
+  mkdir -p "$SDIR"
+  { printf 'phase=%s\n' "$ph"; [ "$ph" = standby ] || printf 'kind=%s\n' "$kind"; printf '%s\n' "${lines[@]}"; } > "$SDIR/smart-compact-state"
+}
+hw_state() { state_file forced "$@"; }
+ic_state() { state_file planned "$@"; }
 reset() { rm -rf "$SDIR"; mkdir -p "$SDIR"; : > "$FAKE_LOG"; : > "$STUB_SEQ"; }
-hw() { sed -n "s/^$1=//p" "$SDIR/hwap-compact-state" 2>/dev/null | tail -n1; }
 ic() { sed -n "s/^$1=//p" "$SDIR/smart-compact-state" 2>/dev/null | tail -n1; }
+hw() { ic "$@"; }
 # send <event> [jq --arg pairs]: runs the hook; RC, stdout in $T/out, stderr in $T/err
 send() {
   local ev="$1"; shift
@@ -132,7 +146,7 @@ reset; box empty "2 1 0"; seq_set "switch 2"
 send UserPromptSubmit --arg prompt $'fix the bug\nin main.c'
 ck "prompt-block-out" "{\"decision\":\"block\",\"reason\":\"$REASON\"}" "$(out)"
 ck "prompt-block-keys" "$EXP_COMPACT" "$(keys)"
-ck "prompt-block-kept" $'fix the bug\nin main.c' "$(cat "$SDIR/hwap-compact-prompt")"
+ck "prompt-block-kept" $'fix the bug\nin main.c' "$(cat "$SDIR/smart-compact-prompt")"
 hw_all "prompt-block-state" "phase=queued interrupted=0"
 [ ! -e "$SDIR/turn_start" ] && pass "prompt-block-no-turn" "no turn_start" || bad "prompt-block-no-turn" "none" "stamped"
 
@@ -151,7 +165,7 @@ fallback() {  # <name>: nothing typed, switched to account 2, no flow
   ck "$1-switched" "cswap switch 2" "$(switched)"
   ck "$1-confirmed" "0" "$(grep -c -e '--exclude' "$FAKE_LOG")"
   local ph; ph="$(hw phase)"
-  ck "$1-state" "idle" "${ph:-idle}"
+  ck "$1-state" "standby kind=" "${ph:-standby} kind=$(hw kind)"
 }
 reset; box draft "16 1 0"; seq_set "switch 2" "switch 2"
 send PreToolUse --arg tool_name Bash
@@ -162,7 +176,10 @@ fallback "no-mux"
 for ph in to-compact compacting waiting continuing; do
   reset; box empty "2 1 0"; seq_set "switch 2" "switch 2"; ic_state phase=$ph
   send PreToolUse --arg tool_name Bash
-  fallback "ic-$ph"
+  # the planned flow's own later phases are not upgraded: the switch is direct, the phase stays its own
+  ck "ic-$ph-direct" "cswap switch 2 phase=$ph kind=planned" "$(switched) phase=$(ic phase) kind=$(ic kind)"
+  ck "ic-$ph-no-keys" "" "$(keys)"
+  ck "ic-$ph-confirmed" "0" "$(grep -c -e '--exclude' "$FAKE_LOG")"
 done
 # nothing to compact (no assistant message since the last compact boundary):
 # /compact would fail without a PostCompact, so the switch is direct
@@ -187,7 +204,7 @@ rm -f "$TP"
 reset; hw_state phase=compacting; seq_set "switch 2" "switch 2"
 box draft "16 1 0"
 send PreToolUse --arg tool_name Bash
-ck "compacting-main-tool" "idle cswap switch 2" "$(hw phase) $(switched)"
+ck "compacting-main-tool" "standby cswap switch 2" "$(hw phase) $(switched)"
 reset; hw_state phase=compacting; seq_set "switch 2"
 send PreToolUse --arg tool_name Bash --arg agent_id a1
 ck "compacting-sub-tool" "compacting " "$(hw phase) $(switched)"
@@ -196,35 +213,217 @@ reset; box empty "2 1 0"; seq_set "error:x"
 send PreToolUse --arg tool_name Bash
 ck "helper-error" "rc=1 keys=" "rc=$RC keys=$(keys)"
 
-# ---- taking ideal-compact over ----
+# flow <planned|forced> <event> [jq --arg pairs]: runs one flow script directly (stdout in
+# $T/out-<flow>, exit code in FRC). Claude Code runs the two flows in parallel through the
+# entry; running them one after the other pins one of the possible schedules.
+flow() {
+  local f="$1" ev="$2"; shift 2
+  jq -n --arg ev "$ev" --arg tp "$TP" "$@" \
+    '{session_id: "sess1", transcript_path: $tp, cwd: "/tmp", hook_event_name: $ev} + ($ARGS.named | del(.ev, .tp))' \
+    | "$BASH" "$T/hooks/smart-compact-$f.sh" >"$T/out-$f" 2>"$T/err-$f"
+  FRC=$?
+}
+# ---- upgrading the planned flow's armed or stopped phase ----
+# From armed or stopped, the same write that starts the flow makes the phase queued
+# kind=forced and suppress=1 for the window it was armed on (armed_* copied); skip is not
+# set. A planned phase that is not armed or stopped is not upgraded.
+UP_FIX="armed_key=KA armed_win=5h armed_resets=111 dirty=3 pending_inject=pause stop_pending=0 interrupted=0 pc_pid=0 suppress_resets=0"
+UP_WANT="phase=queued kind=forced skip=0 suppress=1 suppress_key=KA suppress_win=5h suppress_resets=111 dirty=3 armed_key=KA armed_win=5h armed_resets=111 pending_inject= stop_pending=0"
 for ph in armed stopped; do
-  reset; box empty "2 1 0"; seq_set "switch 2"; ic_state phase=$ph skip=0
+  reset; box empty "2 1 0"; seq_set "switch 2"; ic_state phase=$ph $UP_FIX
   send PreToolUse --arg tool_name Bash
-  ck "ic-$ph-takeover" "queued skip=1 phase=$ph" "$(hw phase) skip=$(ic skip) phase=$(ic phase)"
+  ck "up-$ph-out" "$(ctx PreToolUse)" "$(out)"
+  ck "up-$ph-keys" "$EXP_COMPACT" "$(keys)"
+  ck "up-$ph-no-switch" "" "$(switched)"
+  hw_all "up-$ph-state" "$UP_WANT interrupted=1"
+  reset; box empty "2 1 0"; seq_set "switch 2"; ic_state phase=$ph $UP_FIX
+  send PreToolUse --arg tool_name Bash --arg agent_id a1
+  ck "up-$ph-sub-quiet" "" "$(out)"
+  hw_all "up-$ph-sub-state" "${UP_WANT/stop_pending=0/stop_pending=1} interrupted=0"
+  reset; box empty "2 1 0"; seq_set "switch 2"; ic_state phase=$ph $UP_FIX
+  send UserPromptSubmit --arg prompt $'fix the bug\nin main.c'
+  ck "up-$ph-prompt-block" "{\"decision\":\"block\",\"reason\":\"$REASON\"}" "$(out)"
+  ck "up-$ph-prompt-kept" $'fix the bug\nin main.c' "$(cat "$SDIR/smart-compact-prompt")"
+  # (through the entry the planned flow's UserPromptSubmit runs in parallel and counts the prompt)
+  hw_all "up-$ph-prompt-state" "${UP_WANT/dirty=3/dirty=4} interrupted=0"
 done
-reset; box empty "2 1 0"; seq_set "switch 2"; ic_state phase=standby skip=0
+# standby: nothing to upgrade, a suppress the planned flow already holds stays as it is
+reset; box empty "2 1 0"; seq_set "switch 2"; ic_state phase=standby skip=0 armed_key=KA armed_win=5h armed_resets=111
 send PreToolUse --arg tool_name Bash
-ck "ic-standby-untouched" "queued skip=0" "$(hw phase) skip=$(ic skip)"
-# /compact cannot be typed: no compact is coming, so ideal-compact gets its
-# skip back and the switch is direct
-reset; box empty "2 1 0"; seq_set "switch 2" "switch 2"; ic_state phase=armed skip=0
-FAKE_FAIL_SEND_KEYS=1 send PreToolUse --arg tool_name Bash
-ck "send-fail-skip-restored" "skip=0 phase=armed" "skip=$(ic skip) phase=$(ic phase)"
-# (the failed send-keys is still in the fake's log, so no fallback's -keys row)
-ck "send-fail-switched" "cswap switch 2 idle" "$(switched) $(hw phase)"
-ck "send-fail-quiet" "" "$(out)"
-# ideal-compact moves on between hwap's unlocked check and its locked re-read
-# (the fake tmux's capture-pane runs inside that window): hwap backs off
+hw_all "up-standby-untouched" "phase=queued kind=forced skip=0 suppress=0 suppress_key="
+reset; box empty "2 1 0"; seq_set "switch 2"; ic_state phase=standby suppress=1 suppress_key=K0 suppress_win=7d suppress_resets=9 armed_key=KA armed_win=5h armed_resets=111
+send PreToolUse --arg tool_name Bash
+hw_all "up-standby-keeps-suppress" "phase=queued kind=forced suppress=1 suppress_key=K0 suppress_win=7d suppress_resets=9"
+# /compact cannot be typed: no compact is coming, so everything the upgrade wrote is put back
+# (the phase, its time, suppress*, pending_inject, the planned flow's other fields) and the switch is direct
+UP_ALL="phase kind phase_at skip suppress suppress_key suppress_win suppress_resets dirty armed_key armed_win armed_resets cheap_obs pending_inject stop_pending interrupted pc_pid ledger"
+snap() { local k out=''; for k in $UP_ALL; do out+="$k=$(ic "$k") "; done; printf '%s' "$out"; }
+for ph in armed stopped; do
+  for kind in main sub prompt; do
+    reset; box empty "2 1 0"; seq_set "switch 2" "switch 2"
+    ic_state phase=$ph phase_at=$((NOW - 50)) $UP_FIX cheap_obs="KA 1 2" skip=1 dirty=3 ledger=/x/progress.md
+    before="$(snap)"
+    case "$kind" in
+      main) FAKE_FAIL_SEND_KEYS=1 send PreToolUse --arg tool_name Bash ;;
+      sub) FAKE_FAIL_SEND_KEYS=1 send PreToolUse --arg tool_name Bash --arg agent_id a1 ;;
+      # (the forced flow alone: through the entry the planned flow would count the prompt)
+      prompt) FAKE_FAIL_SEND_KEYS=1 flow forced UserPromptSubmit --arg prompt "fix it" ;;
+    esac
+    ck "up-sendfail-$ph-$kind-restored" "$before" "$(snap)"
+    ck "up-sendfail-$ph-$kind-prompt-gone" "gone" "$([ -e "$SDIR/smart-compact-prompt" ] && echo kept || echo gone)"
+    ck "up-sendfail-$ph-$kind-direct" "cswap switch 2" "$(switched)"
+    ck "up-sendfail-$ph-$kind-quiet" "" "$(out)"
+  done
+done
+# the compact fails and something else (a PreCompact) already moved the phase on: left alone
+reset; box empty "2 1 0"; seq_set "switch 2" "switch 2"; ic_state phase=armed $UP_FIX
+FAKE_FAIL_SEND_KEYS=1 FAKE_ON_CAPTURE="sed -i 's/^phase=armed\$/phase=to-compact/' '$SDIR/smart-compact-state'" \
+  send PreToolUse --arg tool_name Bash
+ck "up-moved-on-skip" "skip=0 phase=to-compact kind=planned suppress=0" "skip=$(ic skip) phase=$(ic phase) kind=$(ic kind) suppress=$(ic suppress)"
+# the planned flow moves on between the forced flow's unlocked check and its locked re-read
+# (the fake tmux's capture-pane runs inside that window): the forced flow backs off
 reset; box empty "2 1 0"; seq_set "switch 2" "switch 2"; ic_state phase=armed skip=0
 FAKE_ON_CAPTURE="sed -i 's/^phase=armed\$/phase=to-compact/' '$SDIR/smart-compact-state'" \
   send PreToolUse --arg tool_name Bash
-ck "ic-moved-on-skip" "skip=0 phase=to-compact" "skip=$(ic skip) phase=$(ic phase)"
-fallback "ic-moved-on"
+ck "ic-moved-on-skip" "skip=0 phase=to-compact kind=planned suppress=0" "skip=$(ic skip) phase=$(ic phase) kind=$(ic kind) suppress=$(ic suppress)"
+ck "ic-moved-on-switched" "cswap switch 2" "$(switched)"
+ck "ic-moved-on-keys" "" "$(keys)"
+
+# ---- the two flows on the same event, run one after the other in either order ----
+# Each order is pinned with flow(): the planned flow takes the armed phase over, the forced flow
+# upgrades it, and either way the result is the same.
+RACE_WANT="phase=queued kind=forced skip=0 suppress=1 suppress_key=KA suppress_win=5h suppress_resets=111 dirty=4 armed_key=KA armed_win=5h armed_resets=111 stop_pending=0 interrupted=0"
+for ph in armed stopped; do
+  for order in "planned forced" "forced planned"; do
+    o="${order// /-}"
+    reset; box empty "2 1 0"; seq_set "switch 2"; ic_state phase=$ph armed_key=KA armed_win=5h armed_resets=111 dirty=3
+    for f in $order; do flow "$f" UserPromptSubmit --arg prompt "do it"; done
+    hw_all "up-race-$ph-$o-state" "$RACE_WANT"
+    ck "up-race-$ph-$o-block" "{\"decision\":\"block\",\"reason\":\"$REASON\"}" "$(cat "$T/out-forced")"
+    ck "up-race-$ph-$o-keys" "$EXP_COMPACT" "$(keys)"
+    ck "up-race-$ph-$o-prompt" "do it" "$(cat "$SDIR/smart-compact-prompt")"
+  done
+done
+
+# ---- a phase of the forced flow, seen by the planned flow ----
+# queued: the planned flow reads standby: no takeover (no helper call), no TTL, no phase change.
+# What it does on these events anyway (dirty, the ledger, ledger_done) is written next to the
+# forced flow's phase, kind and fields, which stay as they were.
+OWN_FIX="stop_pending=1 interrupted=0 pc_pid=0 dirty=2 suppress=1 suppress_key=KA suppress_win=5h suppress_resets=111 armed_key=KA armed_win=5h armed_resets=111"
+OWN_KEYS="phase kind phase_at stop_pending interrupted pc_pid suppress suppress_key suppress_win suppress_resets armed_key armed_win armed_resets pending_inject skip"
+osnap() { local k out=''; for k in $OWN_KEYS; do out+="$k=$(ic "$k") "; done; printf '%s' "$out"; }
+for p in queued stopping; do
+  reset; hw_state phase=$p phase_at=$((NOW - 5)) $OWN_FIX; before="$(osnap)"
+  flow planned UserPromptSubmit --arg prompt "hello"
+  ck "own-prompt-$p-kept" "$before" "$(osnap)"
+  ck "own-prompt-$p-dirty" "3" "$(ic dirty)"
+  ck "own-prompt-$p-no-takeover" "" "$(cat "$FAKE_LOG")"
+done
+# a prompt through the entry: the forced flow delivers the stop request, the planned flow counts it
+reset; hw_state phase=queued phase_at=$((NOW - 5)) $OWN_FIX
+send UserPromptSubmit --arg prompt "hello"
+ck "own-prompt-entry-out" "$(ctx UserPromptSubmit)" "$(out)"
+hw_all "own-prompt-entry-state" "phase=queued kind=forced stop_pending=0 interrupted=1 dirty=3 suppress=1 suppress_key=KA"
+# a task completed (the ledger is named and its done count recorded) while the forced flow owns the phase
+LD="$T/ledger/.superpowers/sdd/ws"; mkdir -p "$LD"
+printf '# SDD ledger\nTask 1: complete\n' > "$LD/progress.md"
+LDP="$(cd "$LD" && pwd -P)/progress.md"
+reset; hw_state phase=stopping phase_at=$((NOW - 5)) $OWN_FIX; before="$(osnap)"
+flow planned PostToolUse --arg tool_name Bash --argjson tool_input "{\"command\":\"cat $LDP\"}"
+ck "own-ptu-recorded" "ledger=$LDP ledger_done=1" "ledger=$(ic ledger) ledger_done=$(ic ledger_done)"
+ck "own-ptu-kept" "$before" "$(osnap)"
+ck "own-ptu-quiet" "" "$(cat "$T/out-planned")"
+# TTL: a forced phase far past the planned flow's timeouts is not expired by the planned flow
+reset; hw_state phase=compacting phase_at=$((NOW - 5000)) $OWN_FIX; before="$(osnap)"
+flow planned Stop
+ck "own-ttl-kept" "$before" "$(osnap)"
+# PreCompact (manual or auto): not a takeover, only dirty
+for trig in manual auto; do
+  reset; hw_state phase=queued phase_at=$((NOW - 5)) $OWN_FIX; before="$(osnap)"
+  flow planned PreCompact --arg trigger $trig
+  ck "own-precompact-$trig" "$before dirty=3 log=" "$(osnap) dirty=$(ic dirty) log=$(cat "$FAKE_LOG")"
+done
+# PostCompact: compacting kind=forced is not the planned flow's: no switch, no waiting, no change
+reset; hw_state phase=compacting phase_at=$((NOW - 5)) $OWN_FIX; before="$(osnap)"
+flow planned PostCompact --arg trigger manual
+ck "own-postcompact" "$before rc=0 log=" "$(osnap) rc=$FRC log=$(cat "$FAKE_LOG")"
+# Notification: the upgrade turned stopped into queued; nothing is sent
+reset; hw_state phase=queued phase_at=$((NOW - 5)) $OWN_FIX; before="$(osnap)"
+box empty "2 1 0"
+flow planned Notification --arg notification_type idle_prompt
+ck "own-notification" "$before keys=" "$(osnap) keys=$(keys)"
+# ... also when the upgrade lands after the planned flow's own checks (the fake tmux's capture-pane runs
+# between them and the lock): its re-read finds queued, nothing is sent, and its inputbox_fail reset is not lost
+reset; box empty "2 1 0"; ic_state phase=stopped phase_at=$((NOW - 5)) inputbox_fail=1 dirty=2
+FAKE_ON_CAPTURE="sed -i 's/^phase=stopped\$/phase=queued/; s/^kind=planned\$/kind=forced/' '$SDIR/smart-compact-state'" \
+  flow planned Notification --arg notification_type idle_prompt
+ck "own-notification-race" "phase=queued kind=forced keys= inputbox_fail=0" "phase=$(ic phase) kind=$(ic kind) keys=$(keys) inputbox_fail=$(ic inputbox_fail)"
+# __ic_wait_abort: a waiting that kind names the forced flow's is not the planned flow's wait
+wa() { bash -c '. "$1/common-helpers.sh"; SDIR="$2"
+  eval "$(sed -n "/^__ic_wait_abort() {/,/^}/p" "$1/hooks/smart-compact-planned.sh")"
+  __ic_wait_abort; echo "rc=$?"' _ "$T" "$SDIR"; }
+reset; ic_state phase=waiting;                    ck "own-wait-planned" "rc=0" "$(wa)"
+reset; hw_state phase=waiting pc_pid=$CLEAN_PID;  ck "own-wait-forced-aborts" "rc=1" "$(wa)"
+reset; ic_state phase=compacting;                 ck "own-wait-not-waiting" "rc=1" "$(wa)"
+
+# ---- the forced flow's writes keep the planned flow's fields, and leave its phases alone ----
+PL_KEYS="dirty skip suppress suppress_key suppress_win suppress_resets ledger ledger_done armed_key armed_win armed_resets cheap_obs inputbox_fail"
+PL_FIX="dirty=5 skip=1 suppress=1 suppress_key=KA suppress_win=5h suppress_resets=111 ledger=/x/progress.md ledger_done=2 armed_key=KA armed_win=5h armed_resets=111 cheap_obs=KA-1-2 inputbox_fail=1"
+plsnap() { local k out=''; for k in $PL_KEYS; do out+="$k=$(ic "$k") "; done; printf '%s' "$out"; }
+reset; hw_state phase=queued $PL_FIX; before="$(plsnap)"
+send Stop
+ck "sh-forced-stop-keeps-planned" "phase=stopping kind=forced $before" "phase=$(ic phase) kind=$(ic kind) $(plsnap)"
+reset; hw_state phase=compacting $PL_FIX; before="$(plsnap)"
+send PreToolUse --arg tool_name Bash
+ck "sh-forced-idle-keeps-planned" "phase=standby kind= $before" "phase=$(ic phase) kind=$(ic kind) $(plsnap)"
+# the forced flow's idle never touches a phase of the planned flow
+for ph in armed stopped to-compact compacting waiting continuing; do
+  reset; ic_state phase=$ph phase_at=$((NOW - 5)) $PL_FIX; before="phase=$(ic phase) kind=$(ic kind) phase_at=$(ic phase_at) $(plsnap)"
+  flow forced SessionStart --arg source startup
+  ck "sh-forced-idle-leaves-$ph" "$before" "phase=$(ic phase) kind=$(ic kind) phase_at=$(ic phase_at) $(plsnap)"
+done
+
+# ---- SessionStart while the forced flow owns the phase: both flows reset, nothing of it stays ----
+SS_WANT="phase=standby kind= stop_pending=0 interrupted=0 pc_pid=0 dirty=2"
+reset; hw_state phase=compacting stop_pending=1 interrupted=1 pc_pid=$CLEAN_PID dirty=2
+send SessionStart --arg source startup
+hw_all "ss-forced-entry" "$SS_WANT"
+for order in "planned forced" "forced planned"; do
+  reset; hw_state phase=compacting stop_pending=1 interrupted=1 pc_pid=$CLEAN_PID dirty=2
+  printf x > "$SDIR/smart-compact-prompt"
+  for f in $order; do flow "$f" SessionStart --arg source startup; done
+  hw_all "ss-forced-${order// /-}" "$SS_WANT"
+  ck "ss-forced-${order// /-}-prompt" "gone" "$([ -e "$SDIR/smart-compact-prompt" ] && echo kept || echo gone)"
+done
+
+# ---- files an older version left behind are not read, written or deleted ----
+# (ideal-compact-state, hwap-compact-state, hwap-compact-prompt in the session directory)
+old_files() {
+  printf '%s\n' phase=to-compact skip=1 > "$SDIR/ideal-compact-state"
+  printf '%s\n' phase=queued stop_pending=1 interrupted=1 > "$SDIR/hwap-compact-state"
+  printf 'old blocked prompt' > "$SDIR/hwap-compact-prompt"
+}
+old_sum() { cksum "$SDIR"/ideal-compact-state "$SDIR"/hwap-compact-state "$SDIR"/hwap-compact-prompt 2>&1; }
+reset; box empty "2 1 0"; seq_set "switch 2"; old_files; sum0="$(old_sum)"
+send PreToolUse --arg tool_name Bash
+ck "old-files-start-out" "$(ctx PreToolUse)" "$(out)"
+ck "old-files-start-keys" "$EXP_COMPACT" "$(keys)"
+hw_all "old-files-start-state" "phase=queued kind=forced interrupted=1"
+ck "old-files-start-untouched" "$sum0" "$(old_sum)"
+reset; old_files; sum0="$(old_sum)"
+send PostToolUse --arg tool_name Bash; o1="$(out)"
+send UserPromptSubmit --arg prompt "hello"
+ck "old-files-no-stop-delivered" "" "$o1$(out)"
+ck "old-files-quiet-untouched" "$sum0" "$(old_sum)"
+reset; box empty "2 1 0"; old_files; hw_state phase=compacting; sum0="$(old_sum)"
+send PostCompact --arg trigger manual
+ck "old-files-postcompact" "keys= state=standby" "keys=$(keys) state=$(hw phase)"
+ck "old-files-postcompact-untouched" "$sum0" "$(old_sum)"
 
 # another hook starts the flow inside the same window: this event passes
 # like one arriving while queued (a user prompt is not blocked, starts a turn
 # and carries a waiting stop request)
-race_hw="printf '%s\\n' phase=queued phase_at=$NOW stop_pending=1 > '$SDIR/hwap-compact-state'"
+race_hw="printf '%s\\n' phase=queued kind=forced phase_at=$NOW stop_pending=1 > '$SDIR/smart-compact-state'"
 reset; box empty "2 1 0"; seq_set "switch 2"
 FAKE_ON_CAPTURE="$race_hw" send UserPromptSubmit --arg prompt "hello"
 ck "race-prompt-out" "$(ctx UserPromptSubmit)" "$(out)"
@@ -250,34 +449,34 @@ for ph in queued stopping; do
 done
 reset; hw_state phase=idle
 send PreCompact --arg trigger manual
-ck "precompact-idle" "idle" "$(hw phase)"
+ck "precompact-idle" "standby" "$(hw phase)"
 reset; hw_state phase=stopping phase_at=$((NOW - 200)) interrupted=1
-printf 'x' > "$SDIR/hwap-compact-prompt"
+printf 'x' > "$SDIR/smart-compact-prompt"
 send PreToolUse --arg tool_name Bash
-hw_all "ttl-stopping" "phase=idle interrupted=0"
-[ ! -e "$SDIR/hwap-compact-prompt" ] && pass "ttl-prompt-gone" "removed" || bad "ttl-prompt-gone" "removed" "kept"
+hw_all "ttl-stopping" "phase=standby kind= interrupted=0"
+[ ! -e "$SDIR/smart-compact-prompt" ] && pass "ttl-prompt-gone" "removed" || bad "ttl-prompt-gone" "removed" "kept"
 reset; hw_state phase=stopping phase_at=$((NOW - 60))
 send PreToolUse --arg tool_name Bash
 ck "ttl-stopping-fresh" "stopping" "$(hw phase)"
 reset; hw_state phase=compacting phase_at=$((NOW - 1000))
 send Stop
-ck "ttl-compacting" "idle" "$(hw phase)"
+ck "ttl-compacting" "standby" "$(hw phase)"
 reset; sleep 0 & dead=$!; wait "$dead"; hw_state phase=waiting pc_pid=$dead
 send Stop
-ck "ttl-waiting-dead" "idle" "$(hw phase)"
+ck "ttl-waiting-dead" "standby" "$(hw phase)"
 reset; hw_state phase=waiting pc_pid=$CLEAN_PID
 send Stop
 ck "ttl-waiting-alive" "waiting" "$(hw phase)"
 for src in startup resume clear compact; do
   reset; hw_state phase=queued stop_pending=1 interrupted=1
   send SessionStart --arg source $src
-  if [ $src = compact ]; then exp=queued; else exp=idle; fi
-  ck "sessionstart-$src" "$exp" "$(hw phase)"
+  if [ $src = compact ]; then exp="queued forced"; else exp="standby "; fi
+  ck "sessionstart-$src" "$exp" "$(hw phase) $(hw kind)"
 done
 # a prompt file left behind with no state file is removed too
-reset; printf 'x' > "$SDIR/hwap-compact-prompt"
+reset; printf 'x' > "$SDIR/smart-compact-prompt"
 send SessionStart --arg source startup
-ck "sessionstart-orphan-prompt" "gone" "$([ -e "$SDIR/hwap-compact-prompt" ] && echo kept || echo gone)"
+ck "sessionstart-orphan-prompt" "gone" "$([ -e "$SDIR/smart-compact-prompt" ] && echo kept || echo gone)"
 
 # queued: a user prompt passes and starts a turn
 reset; hw_state phase=queued; seq_set "switch 2"
@@ -296,36 +495,36 @@ PC_STATE="interrupted=1" pc empty "2 1 0" "switch 2"
 ck "pc-interrupted-switch" "cswap switch 2" "$(switched)"
 ck "pc-interrupted-confirmed" "0" "$(grep -c -e '--exclude' "$FAKE_LOG")"
 ck "pc-interrupted-keys" "$EXP_CONT" "$(keys)"
-ck "pc-interrupted-state" "idle rc=0" "$(hw phase) rc=$RC"
+ck "pc-interrupted-state" "standby rc=0" "$(hw phase) rc=$RC"
 PC_STATE="interrupted=0" pc empty "2 1 0" -
 ck "pc-waiting-agent-nothing" "" "$(keys)"
-ck "pc-waiting-agent-state" "idle" "$(hw phase)"
+ck "pc-waiting-agent-state" "standby" "$(hw phase)"
 PC_STATE="interrupted=1" pc draft "16 1 0" -
 ck "pc-draft-no-continue" "" "$(keys)"
 grep -q '繼續 not sent (input box: draft)' "$T/err" && pass "pc-draft-note" "stderr" || bad "pc-draft-note" "stderr" "$(cat "$T/err")"
 # the blocked prompt, put back in the box by Claude Code: CR only when it is still exactly there
 box restored "11 2 0"; reset; hw_state phase=compacting
-printf '%s' $'fix the bug\nin main.c' > "$SDIR/hwap-compact-prompt"
+printf '%s' $'fix the bug\nin main.c' > "$SDIR/smart-compact-prompt"
 send PostCompact --arg trigger manual
 ck "pc-prompt-restored-cr" "$EXP_CR" "$(keys)"
-ck "pc-prompt-restored-state" "idle gone" "$(hw phase) $([ -e "$SDIR/hwap-compact-prompt" ] && echo kept || echo gone)"
+ck "pc-prompt-restored-state" "standby gone" "$(hw phase) $([ -e "$SDIR/smart-compact-prompt" ] && echo kept || echo gone)"
 box draft "16 1 0"; reset; hw_state phase=compacting
-printf '%s' $'fix the bug\nin main.c' > "$SDIR/hwap-compact-prompt"
+printf '%s' $'fix the bug\nin main.c' > "$SDIR/smart-compact-prompt"
 send PostCompact --arg trigger manual
 ck "pc-prompt-other-draft" "" "$(keys)"
 grep -q 'blocked prompt was not resubmitted (input box: draft)' "$T/err" && pass "pc-prompt-other-note" "stderr" || bad "pc-prompt-other-note" "stderr" "$(cat "$T/err")"
 box empty "2 1 0"; reset; hw_state phase=compacting interrupted=1
-printf '%s' 'fix it' > "$SDIR/hwap-compact-prompt"
+printf '%s' 'fix it' > "$SDIR/smart-compact-prompt"
 send PostCompact --arg trigger manual
 ck "pc-prompt-empty-typed" "tmux -S $SOCK send-keys -l -t %3 fix it"$'\n'"$EXP_CR" "$(keys)"
 box empty "2 1 0"; reset; hw_state phase=compacting
-printf '%s' $'two\nlines' > "$SDIR/hwap-compact-prompt"
+printf '%s' $'two\nlines' > "$SDIR/smart-compact-prompt"
 send PostCompact --arg trigger manual
 ck "pc-prompt-multiline-empty" "" "$(keys)"
 for ph in idle queued stopping waiting; do
   box empty "2 1 0"; reset; hw_state phase=$ph interrupted=1 pc_pid=$CLEAN_PID
   send PostCompact --arg trigger manual
-  ck "pc-in-$ph" "$ph||" "$(hw phase)|$(keys)|$(out)"
+  ck "pc-in-$ph" "${ph/idle/standby}||" "$(hw phase)|$(keys)|$(out)"
 done
 
 # a kill while waiting for an account: back to idle, nothing typed, exit 1
@@ -339,7 +538,7 @@ for _ in $(seq 50); do [ "$(hw phase)" = waiting ] && break; sleep 0.1; done
 pc_pid="$(hw pc_pid)"
 ck "pc-kill-waiting" "waiting alive parent=$PC" "$(hw phase) $(kill -0 "$pc_pid" 2>/dev/null && echo alive || echo dead) parent=$(awk '/^PPid:/ { print $2 }' "/proc/$pc_pid/status" 2>/dev/null)"
 sleep 0.3; kill -TERM "$PC"; wait "$PC"; RC=$?
-ck "pc-kill" "rc=1 idle keys=" "rc=$RC $(hw phase) keys=$(keys)"
+ck "pc-kill" "rc=1 standby keys=" "rc=$RC $(hw phase) keys=$(keys)"
 
 unset TMUX TMUX_PANE FAKE_SCREEN FAKE_CURSOR
 exit $fail

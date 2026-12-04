@@ -546,6 +546,14 @@ out="$(sc "__state_read '$T/g'; echo \"\$IC_phase \$IC_kind \$IC_stop_pending \$
 printf 'phase=stopping\nkind=planned\n' > "$T/g/smart-compact-state"
 out="$(sc "__state_read '$T/g'; echo \"\$IC_phase \$IC_kind\"")"
 [ "$out" = "stopping planned" ] && pass state-kind-planned "kind=planned is read as is" || bad state-kind-planned "got" "$out"
+for bad_kind in Forced forced2 other 'planned forced' ; do
+  printf 'phase=queued\nkind=%s\n' "$bad_kind" > "$T/g/smart-compact-state"
+  out="$(sc "__state_read '$T/g'; echo \"\$IC_phase [\$IC_kind]\"")"
+  [ "$out" = "queued []" ] && pass "state-kind-bogus-$bad_kind" "a kind other than empty/planned/forced -> empty" || bad "state-kind-bogus-$bad_kind" "got" "$out"
+done
+printf 'phase=queued\nkind=forced\nkind=nope\n' > "$T/g/smart-compact-state"
+out="$(sc "__state_read '$T/g'; echo \"\$IC_kind\"")"
+[ "$out" = "forced" ] && pass state-kind-bogus-later-line "a rejected later line leaves the earlier valid kind" || bad state-kind-bogus-later-line "got" "$out"
 printf 'phase=armed\nstop_pending=x\ninterrupted=-1\npc_pid=1a\n' > "$T/g/smart-compact-state"
 out="$(sc "__state_read '$T/g'; echo \"\$IC_stop_pending \$IC_interrupted \$IC_pc_pid\"")"
 [ "$out" = "0 0 0" ] && pass state-forced-numeric "non-numeric stop_pending/interrupted/pc_pid -> 0" || bad state-forced-numeric "got" "$out"
@@ -575,6 +583,23 @@ out="$(sc "IC_phase=queued IC_kind=forced; __phase_set compacting; echo \"\$IC_p
 [ "$out" = "compacting [forced]" ] && pass setphase-kind-kept "a shared phase keeps the owner already recorded" || bad setphase-kind-kept "got" "$out"
 out="$(sc "IC_phase=armed IC_kind=planned; __phase_set to-compact; echo \"\$IC_phase [\$IC_kind]\"")"
 [ "$out" = "to-compact [planned]" ] && pass setphase-kind-planned-kept "planned stays planned across phases" || bad setphase-kind-planned-kept "got" "$out"
+
+# standby also drops what the forced flow carried
+out="$(sc "IC_phase=waiting IC_kind=forced IC_stop_pending=1 IC_interrupted=1 IC_pc_pid=42 IC_dirty=3; __phase_set standby; echo \"\$IC_phase [\$IC_kind] \$IC_stop_pending \$IC_interrupted \$IC_pc_pid \$IC_dirty\"")"
+[ "$out" = "standby [] 0 0 0 3" ] && pass setphase-standby-forced-fields "standby clears stop_pending/interrupted/pc_pid, keeps dirty" || bad setphase-standby-forced-fields "got" "$out"
+out="$(sc "IC_phase=queued IC_kind=forced IC_stop_pending=1 IC_interrupted=1 IC_pc_pid=42; __phase_set stopping; echo \"\$IC_stop_pending \$IC_interrupted \$IC_pc_pid\"")"
+[ "$out" = "1 1 42" ] && pass setphase-other-forced-fields "another phase keeps the forced fields" || bad setphase-other-forced-fields "got" "$out"
+
+# __planned_owns: standby is nobody's, so the planned flow may act; any other phase is the planned flow's unless kind=forced
+# (an empty kind outside standby does not happen in practice and counts as the planned flow's)
+for row in "standby '' 0" "standby planned 0" "standby forced 0" "armed planned 0" "armed '' 0" "stopped planned 0" "to-compact planned 0" "continuing planned 0" \
+           "compacting planned 0" "waiting planned 0" "queued forced 1" "stopping forced 1" "compacting forced 1" "waiting forced 1" "armed forced 1"; do
+  eval "set -- $row"
+  out="$(sc "IC_phase=$1 IC_kind='$2'; __planned_owns; echo \$?")"
+  [ "$out" = "$3" ] && pass "owns-$1-${2:-empty}" "planned_owns rc=$3" || bad "owns-$1-${2:-empty}" "rc=$3" "got $out"
+done
+out="$(sc "unset IC_phase IC_kind; __planned_owns; echo \$?")"
+[ "$out" = "0" ] && pass owns-unset "no IC_* read yet -> standby, planned's" || bad owns-unset "got" "$out"
 
 # __phase_ttl_check: rows are "phase ttl"
 suppress_kw='armed_key=AK
@@ -608,6 +633,14 @@ out="$(sc "IC_phase=armed IC_armed_key=mine IC_dirty=9; p=\$(__phase_display '$d
 printf 'phase=compacting\nphase_at=%s\n' "$(( $(date +%s) - 500 ))" > "$d/smart-compact-state"
 [ "$(sc "__phase_display '$d' \$(date +%s)")" = "compacting" ] && pass display-live "unexpired phase shown as is" || bad display-live "got" "$(sc "__phase_display '$d' \$(date +%s)")"
 [ "$(sc "__phase_display '$T/nodir' \$(date +%s)")" = "standby" ] && pass display-missing "no state file -> standby" || bad display-missing "got" "$(sc "__phase_display '$T/nodir' \$(date +%s)")"
+
+# __phase_display: a phase the forced flow owns shows as standby (one read decides the owner and the phase)
+printf 'phase=queued\nkind=forced\nphase_at=%s\n' "$(date +%s)" > "$d/smart-compact-state"
+[ "$(sc "__phase_display '$d' \$(date +%s)")" = "standby" ] && pass display-forced "queued kind=forced -> standby" || bad display-forced "got" "$(sc "__phase_display '$d' \$(date +%s)")"
+printf 'phase=compacting\nkind=forced\nphase_at=%s\n' "$(( $(date +%s) - 5000 ))" > "$d/smart-compact-state"
+[ "$(sc "__phase_display '$d' \$(date +%s)")" = "standby" ] && pass display-forced-old "an old forced phase also shows standby" || bad display-forced-old "got" "$(sc "__phase_display '$d' \$(date +%s)")"
+printf 'phase=queued\nkind=planned\nphase_at=%s\n' "$(date +%s)" > "$d/smart-compact-state"
+[ "$(sc "__phase_display '$d' \$(date +%s)")" = "queued" ] && pass display-planned "the same phase with kind=planned is shown" || bad display-planned "got" "$(sc "__phase_display '$d' \$(date +%s)")"
 
 # locks
 out="$(sc "__lock '$T/lk/new/x.lock'; r1=\$?; f1=\$__LOCK_FD; __lock '$T/lk/new/y.lock'; f2=\$__LOCK_FD; echo \"\$r1 \$((f1>=10)) \$((f1!=f2)) \$([ -e /proc/self/fd/\$f1 ] && echo open)\"; __unlock; echo \"\$([ -e /proc/self/fd/\$f2 ] && echo open || echo closed) \$([ -e /proc/self/fd/\$f1 ] && echo open || echo closed)\"")"

@@ -4,10 +4,12 @@
 # boundary, /compact through the terminal multiplexer, switch account, send
 # 繼續.
 # The forced switch flow (smart-compact-forced.sh) runs a separate
-# compact-before-switch flow with its own state file; it reads this flow's
-# phase and may set skip.
-# Where the two meet is listed in docs/superpowers/specs/
-# 2026-11-19-hwap-compact-before-switch-design.md (與 ideal-compact 的交會點).
+# compact-before-switch flow on the same state file and lock. Both flows keep
+# their phases there, `kind` says whose a phase is, and a phase of the forced
+# flow reads as standby here (__planned_owns): this flow neither arms, takes
+# over, expires nor moves it, and writes it back as it found it. From armed or
+# stopped the forced flow turns the phase into its own queued; the next write
+# of this flow, which re-reads the file under the lock, sees that.
 # smart-compact.sh runs it on PostToolUse, Stop, Notification, PreCompact,
 # PostCompact, SessionStart and UserPromptSubmit (not PreToolUse), in parallel
 # with the forced flow.
@@ -125,6 +127,9 @@ __ic_takeover() {
   fi
   __cs_lock || return 1
   __state_read "$SDIR"
+  # The forced flow may have taken the phase meanwhile (an armed phase it
+  # upgraded to queued): not ours to take over.
+  __planned_owns || { __cs_unlock; return 1; }
   if [ "$expected" = nonstandby ]; then
     [ "$IC_phase" != standby ] || { __cs_unlock; return 1; }
   else
@@ -199,9 +204,11 @@ __on_prompt() {
     kind=continue
   fi
   # The forced switch flow sends the same 繼續 (and resubmits a prompt it blocked) after its own
-  # compact, by which time this flow is in standby: there both count as an
+  # compact, by which time the phase is standby again: there both count as an
   # ordinary prompt, which only bumps dirty. The forced flow relies on that, so a
   # change that makes a standby prompt do more must check the forced flow too.
+  # While the forced flow owns the phase, dirty and the commands still count,
+  # and the phase, kind and the forced flow's fields are written back as read.
   __lock "$LOCK" || return 0
   __state_read "$SDIR"
   IC_dirty=$(( IC_dirty + 1 ))
@@ -214,14 +221,14 @@ __on_prompt() {
     continue)
       # Our own keyed 繼續 ends the flow. The same word typed in any other
       # phase is an ordinary prompt.
-      if [ "$IC_phase" = continuing ]; then
+      if [ "$IC_phase" = continuing ] && __planned_owns; then
         __phase_set standby
         IC_suppress=0 IC_suppress_key='' IC_suppress_win='' IC_suppress_resets=0
       else
         kind=other
       fi ;;
   esac
-  seen="$IC_phase"
+  if __planned_owns; then seen="$IC_phase"; else seen=standby; fi
   __state_write "$SDIR"
   __unlock
   if [ "$kind" = other ] && [ "$seen" != standby ]; then
@@ -234,19 +241,18 @@ __on_precompact() {
   __lock "$LOCK" || return 0
   __state_read "$SDIR"
   IC_dirty=$(( IC_dirty + 1 ))
-  if [ "$IC_phase" = to-compact ] && [ "$(__field trigger)" = manual ]; then
+  if [ "$IC_phase" = to-compact ] && __planned_owns && [ "$(__field trigger)" = manual ]; then
     # Our own /compact reached the CLI.
     __phase_set compacting
     moved=1
   fi
-  seen="$IC_phase"
+  if __planned_owns; then seen="$IC_phase"; else seen=standby; fi
   __state_write "$SDIR"
   __unlock
-  # Any other compaction while the flow is active is not ours. The forced switch flow's compact
-  # (hooks/smart-compact-forced.sh, started only while this flow is in
-  # standby, armed or stopped) lands here: from armed or stopped it is taken
-  # over like a user's /compact, so this flow's PostCompact does nothing and
-  # the forced flow alone switches and resumes, and it depends on this branch.
+  # Any other compaction while the flow is active is not ours. The forced switch
+  # flow's compact (hooks/smart-compact-forced.sh) lands here as a phase that
+  # flow owns, read as standby, so only the forced flow's PostCompact switches
+  # and resumes.
   if [ "$moved" = 0 ] && [ "$seen" != standby ]; then
     __ic_takeover nonstandby || true
   fi
@@ -406,7 +412,7 @@ __on_post_tool_use() {
   if [ "$IC_phase" = stopped ]; then
     __lock "$LOCK" || return 0
     __state_read "$SDIR"
-    if [ "$IC_phase" = stopped ]; then __phase_set armed; __state_write "$SDIR"; fi
+    if [ "$IC_phase" = stopped ] && __planned_owns; then __phase_set armed; __state_write "$SDIR"; fi
     __unlock
     return 0
   fi
@@ -501,7 +507,7 @@ __on_post_tool_use() {
     backend="$(__mux_backend)"
     __lock "$LOCK" || return 0
     __state_read "$SDIR"
-    if [ "$IC_phase" = standby ] && [ "$seen" = standby ]; then
+    if [ "$IC_phase" = standby ] && [ "$seen" = standby ] && __planned_owns; then
       if [ "$IC_suppress" = 1 ]; then
         if [ -n "$IC_suppress_key" ]; then
           __suppress_holds "$IC_suppress_key" "$IC_suppress_win" "$IC_suppress_resets"
@@ -518,7 +524,7 @@ __on_post_tool_use() {
       fi
       [ "$sub" = 1 ] && [ -n "$kind" ] && IC_pending_inject="$kind"
       __state_write "$SDIR"
-    elif [ "$IC_phase" = armed ] && [ "$seen" = armed ]; then
+    elif [ "$IC_phase" = armed ] && [ "$seen" = armed ] && __planned_owns; then
       if [ -z "$backend" ] || { [ -n "$n" ] && [ "$n" -gt "$SMART_COMPACT_WARN_TASKS" ]; }; then
         __phase_set standby
         kind=cancel
@@ -556,8 +562,9 @@ __trim() {
 # The agent stopped. Its last message ends with the marker and nothing runs
 # in the background (both lists present and empty): armed -> stopped, a
 # repeated one refreshes stopped. Anything else sends stopped back to armed.
-# The forced switch flow's stop request asks for no marker, so a Stop it causes
-# keeps armed as armed until its compact reaches __on_precompact.
+# The forced switch flow's stop request asks for no marker, and it has already
+# turned an armed or stopped phase into its own queued, which this flow leaves
+# alone.
 __on_stop() {
   local last quiet=0 ok=0
   last="$(__field last_assistant_message | awk 'NF { l = $0 } END { print l }')"
@@ -566,10 +573,12 @@ __on_stop() {
   [ -n "$last" ] && [ "$quiet" = 1 ] && ok=1
   __lock "$LOCK" || return 0
   __state_read "$SDIR"
-  case "$IC_phase:$ok" in
-    armed:1|stopped:1) __phase_set stopped; __state_write "$SDIR" ;;
-    stopped:0) __phase_set armed; __state_write "$SDIR" ;;
-  esac
+  if __planned_owns; then
+    case "$IC_phase:$ok" in
+      armed:1|stopped:1) __phase_set stopped; __state_write "$SDIR" ;;
+      stopped:0) __phase_set armed; __state_write "$SDIR" ;;
+    esac
+  fi
   __unlock
 }
 
@@ -585,7 +594,7 @@ __on_notification() {
   local -a bw
   [ "$(__field notification_type)" = idle_prompt ] || return 0
   __state_read "$SDIR"
-  [ "$IC_phase" = stopped ] && [ "$IC_skip" = 0 ] || return 0
+  [ "$IC_phase" = stopped ] && __planned_owns && [ "$IC_skip" = 0 ] || return 0
   backend="$(__mux_backend)"
   if [ -z "$backend" ]; then
     __ic_takeover stopped || true
@@ -618,9 +627,9 @@ __on_notification() {
   # A check that answered empty/placeholder resets inputbox_fail in this write
   # whatever the re-read finds.
   IC_inputbox_fail=0
-  # The forced switch flow sets skip=1 under this lock when it takes this flow over (meeting
-  # point 1), so this re-read is what keeps both from sending keys.
-  if [ "$IC_phase" != stopped ] || [ "$IC_skip" != 0 ]; then
+  # The forced switch flow turns stopped into its own queued under this lock,
+  # so this re-read is what keeps both from sending keys.
+  if [ "$IC_phase" != stopped ] || ! __planned_owns || [ "$IC_skip" != 0 ]; then
     __state_write "$SDIR"
     __unlock
     return 0
@@ -647,7 +656,7 @@ __on_signal() {
   [ -n "${__SLEEP_PID:-}" ] && kill "$__SLEEP_PID" 2>/dev/null
   if __lock "$LOCK"; then
     __state_read "$SDIR"
-    if [ "$IC_phase" = waiting ]; then
+    if [ "$IC_phase" = waiting ] && __planned_owns; then
       __phase_set standby
       IC_suppress=1 IC_suppress_key="$IC_armed_key" IC_suppress_win="$IC_armed_win" IC_suppress_resets="$IC_armed_resets"
       __state_write "$SDIR"
@@ -659,12 +668,13 @@ __on_signal() {
   exit 1
 }
 
-# __ic_wait_abort: non-zero (abort) when the phase is no longer waiting (the
-# user or another hook took over) or the claude process is gone or a zombie.
+# __ic_wait_abort: non-zero (abort) when the phase is no longer this flow's
+# waiting (the user or another hook took over, and the forced flow may have
+# reached its own waiting since) or the claude process is gone or a zombie.
 # Reads without the lock (every write is atomic). Also __gate's abort_fn.
 __ic_wait_abort() {
   __state_read "$SDIR"
-  [ "$IC_phase" = waiting ] || return 1
+  [ "$IC_phase" = waiting ] && __planned_owns || return 1
   __proc_claude_alive
 }
 
@@ -732,13 +742,13 @@ __on_post_compact() {
   local maxw="${IC_MAX_WAIT_SEC:-120}"   # test seam: the longest sleep of one round
   local -a bw
   __state_read "$SDIR"
-  [ "$IC_phase" = compacting ] || return 0
+  [ "$IC_phase" = compacting ] && __planned_owns || return 0
   pchold="$SDIR/checkpoint-hold-until"
   trap __on_signal TERM HUP
   trap 'rm -f "$SDIR/checkpoint-hold-until" 2>/dev/null' EXIT
   __cs_lock || return 0
   __state_read "$SDIR"
-  if [ "$IC_phase" != compacting ]; then __cs_unlock; return 0; fi
+  if [ "$IC_phase" != compacting ] || ! __planned_owns; then __cs_unlock; return 0; fi
   __phase_set waiting
   __state_write "$SDIR"
   __cs_unlock
@@ -817,7 +827,7 @@ __on_post_compact() {
   __cs_lock || return 0
   __state_read "$SDIR"
   IC_inputbox_fail=0
-  if [ "$IC_phase" != waiting ]; then
+  if [ "$IC_phase" != waiting ] || ! __planned_owns; then
     __state_write "$SDIR"
     __cs_unlock
     return 0

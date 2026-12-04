@@ -1239,13 +1239,35 @@ ctx_u > "$CTX/only-user"
 ctx_check ctx-empty-session-below 1 "$CTX/only-user" "readable file with only a user record -> below, not unreadable"
 : > "$CTX/zero-bytes"
 ctx_check ctx-empty-file-below 1 "$CTX/zero-bytes" "readable empty file -> below"
-printf '{"type":"assistant","isSidechain":false,"message":{"model":"claude-fake","role":"assistant","usage":{"input_tokens":300,"cache_read_input_tokens":300,"cache_creation_input_tokens":400,"output_tokens":5,"iterations":[{"input_tokens":999999,"cache_read_input_tokens":999999,"cache_creation_input_tokens":999999}]}}}\n' > "$CTX/nested"
-ctx_check ctx-nested-usage 1 "$CTX/nested" "nested same-named fields are not counted: top-level sum is 1000 -> below"
+printf '{"type":"assistant","isSidechain":false,"message":{"model":"claude-fake","role":"assistant","usage":{"iterations":[{"input_tokens":999999,"cache_read_input_tokens":999999,"cache_creation_input_tokens":999999}],"input_tokens":300,"cache_read_input_tokens":300,"cache_creation_input_tokens":400,"output_tokens":5}}}\n' > "$CTX/nested"
+ctx_check ctx-nested-usage 1 "$CTX/nested" "nested same-named fields (listed BEFORE the top-level ones) are not counted: top-level sum is 1000 -> below"
+# A last line without its newline is Claude Code caught in the middle of an append: it is ignored and the
+# last complete record decides (under plain tac it would be glued to the record before it, which then
+# is lost too).
+{ ctx_a 0 300000 0; printf '{"type":"assistant","isSidechain":false,"message":{"usage":{"input_tokens":1'; } > "$CTX/partial"
+ctx_check ctx-partial-last-line 0 "$CTX/partial" "complete 300000 record, then an unfinished line with no newline -> the 300000 decides -> ready"
+{ ctx_a 0 300000 0; ctx_b; ctx_a 0 250000 0; printf '{"type":"assistant","isSidechain":false,"mess'; } > "$CTX/partial-boundary"
+ctx_check ctx-partial-after-boundary 0 "$CTX/partial-boundary" "boundary, a complete 250000 record, then an unfinished line -> ready"
+{ ctx_a 0 300000 0; ctx_b; printf '{"type":"assistant","isSidechain":false,"mess'; } > "$CTX/partial-boundary-last"
+ctx_check ctx-partial-boundary-last 1 "$CTX/partial-boundary-last" "the last complete line is the boundary, then an unfinished line -> below"
+printf '{"type":"assistant","isSidechain":false,"message":{"usage":{"input_tokens":9' > "$CTX/partial-only"
+ctx_check ctx-partial-only-line 1 "$CTX/partial-only" "a file that is one unfinished line -> no record -> below"
+# Candidates are chosen by text but decided by parsing: a record that merely holds a marker string in a nested
+# object (not at its top level) is neither a boundary nor an assistant record, and a main assistant record that
+# holds "isSidechain":true in a nested object is still a main one.
+printf '{"type":"user","message":{"role":"user","content":"x"},"meta":{"subtype":"compact_boundary"}}\n' > "$CTX/quote.tail"
+{ ctx_a 0 300000 0; cat "$CTX/quote.tail"; } > "$CTX/quoted"
+ctx_check ctx-quoted-boundary 0 "$CTX/quoted" "a user record with a nested compact_boundary is not a boundary: the 300000 before it decides -> ready"
+printf '{"type":"user","message":{"role":"user","content":"x","usage":{"input_tokens":900000}},"meta":{"type":"assistant"}}\n' > "$CTX/quote2.tail"
+{ ctx_a 0 1000 0; cat "$CTX/quote2.tail"; } > "$CTX/quoted2"
+ctx_check ctx-quoted-assistant 1 "$CTX/quoted2" "a user record with a nested assistant marker is skipped (its own usage is not read): the 1000 decides -> below"
+printf '{"type":"assistant","isSidechain":false,"message":{"role":"assistant","usage":{"input_tokens":300000,"cache_read_input_tokens":0,"cache_creation_input_tokens":0}},"meta":{"isSidechain":true}}\n' > "$CTX/textside"
+ctx_check ctx-sidechain-nested-not-flag 0 "$CTX/textside" "a main record with a nested isSidechain:true is still a main record -> ready"
 
 # No jq on PATH: python3 parses; no jq and no python: ready. Both PATHs carry what the function and the library need.
 CTX_NOJQ="$T/ctx-nojq"; CTX_NOPY="$T/ctx-nopy"; mkdir -p "$CTX_NOJQ" "$CTX_NOPY"
-for b in bash tac python3 dirname cat; do ln -sf "$(command -v "$b")" "$CTX_NOJQ/$b"; done
-for b in bash tac dirname cat; do ln -sf "$(command -v "$b")" "$CTX_NOPY/$b"; done
+for b in bash tac tail grep python3 dirname cat; do ln -sf "$(command -v "$b")" "$CTX_NOJQ/$b"; done
+for b in bash tac tail grep dirname cat; do ln -sf "$(command -v "$b")" "$CTX_NOPY/$b"; done
 for b in tmux screen cswap; do ln -sf "$TESTS_DIR/fakes/$b" "$CTX_NOJQ/$b"; ln -sf "$TESTS_DIR/fakes/$b" "$CTX_NOPY/$b"; done
 iso_guard "$CTX_NOJQ" "$CTX_NOJQ"; iso_guard "$CTX_NOPY" "$CTX_NOPY"
 ctx_nojq() { # <dir> <file>: runs the function with only <dir> on PATH
@@ -1260,11 +1282,11 @@ if ! PATH="$CTX_NOJQ" command -v python3 >/dev/null 2>&1 || PATH="$CTX_NOPY" com
   bad ctx-nojq-setup "python3 must be on the no-jq PATH and absent from the no-python one" ""
 fi
 bad_nojq=""
-for row in "at:0" "below:1" "syn:0" "last:1" "side:1" "nested:1" "after-none:1" "syn-after:1"; do
+for row in "at:0" "below:1" "syn:0" "last:1" "side:1" "nested:1" "after-none:1" "syn-after:1" "partial:0" "partial-boundary:0" "partial-boundary-last:1" "partial-only:1" "quoted:0" "quoted2:1" "textside:0"; do
   ctx_nojq "$CTX_NOJQ" "$CTX/${row%%:*}"
   { [ "$CR_RC" = "${row##*:}" ] && [ -z "$CR_OUT" ]; } || bad_nojq="$bad_nojq ${row%%:*}(rc=$CR_RC want ${row##*:})"
 done
-[ -z "$bad_nojq" ] && pass ctx-nojq-python "no jq: python3 gives the same answers on 8 fixtures (200000, 199999, synthetic, last, sidechain, nested, boundary)" \
+[ -z "$bad_nojq" ] && pass ctx-nojq-python "no jq: python3 gives the same answers on 15 fixtures (200000, 199999, synthetic, last, sidechain, nested, boundary, partial last line, quoted markers)" \
   || bad ctx-nojq-python "differs from the jq path" "$bad_nojq"
 ctx_nojq "$CTX_NOPY" "$CTX/below"
 { [ "$CR_RC" = 0 ] && [ -z "$CR_OUT" ]; } && pass ctx-nojq-nopython-ready "neither jq nor python: ready, silent" || bad ctx-nojq-nopython-ready "rc=$CR_RC" "$CR_OUT"

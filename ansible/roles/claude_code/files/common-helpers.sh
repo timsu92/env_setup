@@ -430,7 +430,8 @@ __project_dir() {
 # The context is the sum of input_tokens, cache_read_input_tokens and
 # cache_creation_input_tokens in the usage of the last main-conversation
 # (not isSidechain) assistant record. Returns 0 as well when it cannot tell:
-# the transcript is missing or unreadable, or neither jq nor python is there.
+# the transcript is missing or unreadable, tac, tail or grep is missing, or
+# neither jq nor python is there.
 # Returns 1 when there is no assistant record after the last compact boundary,
 # and for a readable file with no assistant record at all (a new session).
 # Records whose three fields sum to 0 are skipped: Claude Code writes such
@@ -438,45 +439,78 @@ __project_dir() {
 # limit error), and they say nothing about the context. So a boundary followed
 # only by those still counts as no assistant record.
 # The transcript can be tens of MB and this runs on every tool call, so it is
-# read from the end (tac) and stops at the first answer. Text matching only
-# picks the candidate lines; the numbers come from parsing that one line, since
-# usage can hold nested fields with the same names.
+# read from the end (tac) and stops at the first answer. grep -F in C picks the
+# candidate lines (the two marker strings), and one jq (or python3) process
+# decides each of them by parsing: a boundary is a top-level system record with
+# subtype compact_boundary, an assistant record a top-level assistant one that
+# is not isSidechain. Text matching alone is not enough because a marker string
+# can sit in a nested object or in a quoted tool result, and usage can hold
+# nested fields with the same names as the three we sum. Either parser reads
+# the lines as raw text, so a line that is not JSON is skipped, not fatal.
+# A last line without its newline (Claude Code caught in the middle of an
+# append) is left out, see __context_lines_from_end.
 __context_ready() {
-  local tp="${1:-}" line sum py=""
+  local tp="${1:-}" py="" res
   [ -n "$tp" ] && [ -f "$tp" ] && [ -r "$tp" ] || return 0
-  command -v tac >/dev/null 2>&1 || return 0
+  command -v tac >/dev/null 2>&1 && command -v tail >/dev/null 2>&1 && command -v grep >/dev/null 2>&1 || return 0
   if ! command -v jq >/dev/null 2>&1; then
     if command -v python3 >/dev/null 2>&1; then py=python3
     elif command -v python >/dev/null 2>&1; then py=python
     else return 0
     fi
   fi
-  while IFS= read -r line; do
-    case "$line" in
-      *'"subtype":"compact_boundary"'*) return 1 ;;
-      *'"type":"assistant"'*)
-        case "$line" in *'"isSidechain":true'*) continue ;; esac
-        # The line goes in on stdin: one record can be longer than an environment variable may be.
-        if [ -z "$py" ]; then
-          sum="$(printf '%s' "$line" | jq -r '(.message.usage // {}) | ((.input_tokens // 0) + (.cache_read_input_tokens // 0) + (.cache_creation_input_tokens // 0))' 2>/dev/null)"
-        else
-          sum="$(printf '%s' "$line" | "$py" -c '
+  if [ -z "$py" ]; then
+    res="$(__context_lines_from_end "$tp" 2>/dev/null | grep -F -e '"subtype":"compact_boundary"' -e '"type":"assistant"' 2>/dev/null | jq -nrR '
+      def n: if type == "number" then floor else 0 end;
+      first(inputs | (fromjson? // empty) | select(type == "object") | try (
+        if .type == "system" and .subtype == "compact_boundary" then "boundary"
+        elif .type == "assistant" and .isSidechain != true then
+          ((.message.usage // {}) | ((.input_tokens | n) + (.cache_read_input_tokens | n) + (.cache_creation_input_tokens | n))) | select(. > 0)
+        else empty end
+      ) catch empty)' 2>/dev/null)"
+  else
+    res="$(__context_lines_from_end "$tp" 2>/dev/null | grep -F -e '"subtype":"compact_boundary"' -e '"type":"assistant"' 2>/dev/null | "$py" -c '
 import json, sys
-try:
-    u = json.load(sys.stdin)["message"]["usage"]
-    print(sum(int(u.get(k) or 0) for k in ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")))
-except Exception:
-    print(0)
+def n(v):
+    return int(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else 0
+for raw in sys.stdin.buffer:
+    try:
+        d = json.loads(raw)
+    except ValueError:
+        continue
+    if not isinstance(d, dict):
+        continue
+    if d.get("type") == "system" and d.get("subtype") == "compact_boundary":
+        print("boundary")
+        break
+    if d.get("type") == "assistant" and d.get("isSidechain") is not True:
+        try:
+            u = d["message"]["usage"]
+            s = sum(n(u.get(k)) for k in ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"))
+        except Exception:
+            continue
+        if s > 0:
+            print(s)
+            break
 ' 2>/dev/null)"
-        fi
-        case "$sum" in ''|*[!0-9]*) continue ;; esac
-        [ "$sum" -gt 0 ] || continue
-        [ "$sum" -ge "$SMART_COMPACT_MIN_CONTEXT" ]
-        return
-        ;;
-    esac
-  done < <(tac "$tp" 2>/dev/null)
-  return 1
+  fi
+  # "boundary", nothing (no answer in the file) or anything unexpected: below.
+  case "$res" in ''|*[!0-9]*) return 1 ;; esac
+  [ "$res" -ge "$SMART_COMPACT_MIN_CONTEXT" ]
+}
+
+# __context_lines_from_end <file>: the file's complete lines, last first (tac).
+# When the file does not end in a newline, its last line is still being written
+# and tac would glue it to the line before it, so that one is dropped from the
+# front of the first output line instead.
+__context_lines_from_end() {
+  local tp="$1" partial="" first=""
+  [ -z "$(tail -c1 "$tp" 2>/dev/null)" ] || partial="$(tail -n1 "$tp" 2>/dev/null)"
+  if [ -z "$partial" ]; then
+    tac "$tp" 2>/dev/null
+    return
+  fi
+  tac "$tp" 2>/dev/null | { IFS= read -r first; printf '%s\n' "${first#"$partial"}"; cat; }
 }
 
 # ---- state file, locks and phase timeouts ----

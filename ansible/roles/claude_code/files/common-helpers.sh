@@ -456,7 +456,11 @@ __project_dir() {
 # die of SIGPIPE at their next write, would go on to the next candidate or to
 # the end of the file first (on every tool call, with a transcript of many MB).
 # Now the call returns with the first answer and what is left of the pipeline
-# ends by itself (its stderr is closed, nothing is written to the caller).
+# ends by itself. The substitution points its own stderr at /dev/null first
+# (`exec 2>/dev/null` inside it): a redirect put on a group around the pipeline
+# would leave the subshell holding the caller's stderr until the pipeline ends,
+# and a caller that reads the hook's stderr to EOF would wait for it. Its stdout
+# is the pipe read here, so nothing of it reaches the caller either.
 # A last line without its newline (Claude Code caught in the middle of an
 # append) is left out, see __context_scan. Claude Code appends while this
 # runs, so the file's size is taken before and after the scan, and the scan
@@ -474,7 +478,7 @@ __context_ready() {
   while :; do
     size1="$(wc -c < "$tp" 2>/dev/null)"
     res=''
-    IFS= read -r res < <({ __context_scan "$tp" "$py" | head -n1; } 2>/dev/null) || true
+    IFS= read -r res < <(exec 2>/dev/null; __context_scan "$tp" "$py" | head -n1) || true
     size2="$(wc -c < "$tp" 2>/dev/null)"
     [ "$size1" = "$size2" ] && break
     tries=$((tries + 1))

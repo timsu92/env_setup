@@ -21,12 +21,19 @@ mkdir -p "$T/hooks"
 cp "$SRC/common-helpers.sh" "$T/common-helpers.sh"
 cp "$SRC/hooks/high-watermark-auto-pause.sh" "$T/hooks/hwap.sh"
 chmod +x "$T/hooks/hwap.sh"
-# The stub helper answers the gate (no argument) with the first line of $STUB_SEQ,
-# removing it; "ok" once the file is empty. Every call is logged.
+# The stub helper answers a gate call (no argument, or --exclude <list> once an
+# account failed) with the first line of $STUB_SEQ, removing it; "ok" once the
+# file is empty. `accounts` (what __switch_to confirms a switch with) shows account
+# 1 active, and account 2 once `cswap switch 2` is in $FAKE_LOG. Every call is logged.
 cat > "$T/hwap-helper.sh" <<'STUB'
 #!/usr/bin/env bash
 printf 'helper %s\n' "$*" >> "$FAKE_LOG"
-if [ -z "${1:-}" ] && [ -s "$STUB_SEQ" ]; then
+if [ "${1:-}" = accounts ]; then
+  if grep -q '^cswap switch 2' "$FAKE_LOG"; then a1=0 a2=1; else a1=1 a2=0; fi
+  printf '1 k1 %s 1 0 0 0 0 - -\n2 k2 %s 1 0 0 0 0 - -\n' "$a1" "$a2"
+  exit 0
+fi
+if { [ -z "${1:-}" ] || [ "$1" = --exclude ]; } && [ -s "$STUB_SEQ" ]; then
   head -n1 "$STUB_SEQ"; sed -i 1d "$STUB_SEQ"
 else
   printf 'ok'
@@ -135,11 +142,13 @@ ck "handback-out" "$(ctx UserPromptSubmit)" "$(out)"
 hw_all "handback-state" "phase=queued interrupted=1"
 
 # ---- falling back to the direct switch ----
-# The helper keeps naming account 2 until the switch is made, so the gate's
-# second (direct) call sees it again.
+# The first gate call only names account 2 (the flow is refused, nothing is
+# switched), the second (direct) call names it again and switches; `accounts`
+# then shows 2 active, so the switch is confirmed and no --exclude is ever asked.
 fallback() {  # <name>: nothing typed, switched to account 2, no flow
   ck "$1-keys" "" "$(keys)"
   ck "$1-switched" "cswap switch 2" "$(switched)"
+  ck "$1-confirmed" "0" "$(grep -c -e '--exclude' "$FAKE_LOG")"
   local ph; ph="$(hw phase)"
   ck "$1-state" "idle" "${ph:-idle}"
 }
@@ -284,6 +293,7 @@ pc() {  # <screen> <cursor> <seq...|-> then state args via PC_STATE
 }
 PC_STATE="interrupted=1" pc empty "2 1 0" "switch 2"
 ck "pc-interrupted-switch" "cswap switch 2" "$(switched)"
+ck "pc-interrupted-confirmed" "0" "$(grep -c -e '--exclude' "$FAKE_LOG")"
 ck "pc-interrupted-keys" "$EXP_CONT" "$(keys)"
 ck "pc-interrupted-state" "idle rc=0" "$(hw phase) rc=$RC"
 PC_STATE="interrupted=0" pc empty "2 1 0" -

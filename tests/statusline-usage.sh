@@ -114,6 +114,14 @@ for mode in jq python; do
   echo '{"accounts":[{"number":1,"active":false,"usageStatus":"ok","disabled":false,"usage":{"fiveHour":{"pct":1},"sevenDay":{"pct":1}},"usageAgeSeconds":5}]}' > "$T/c-noactive.json"
   render $mode 40 50 idle "$T/c-noactive.json"
   expect_rate $mode "no active account: stdin numbers" "40%/50%"
+  UNMANAGED_HINT='not managed by cswap: run cswap add'
+  case "$TXT" in *"$UNMANAGED_HINT"*) check $mode "no active account: unmanaged hint shown" 1 ;; *) check $mode "no active account: unmanaged hint shown" 0 "hint missing" ;; esac
+  case "$RAW" in *$'\e[1;38;2;224;104;104m⚠ '"$UNMANAGED_HINT"*) check $mode "unmanaged hint is red like the hwap error" 1 ;; *) check $mode "unmanaged hint is red like the hwap error" 0 "colour missing" ;; esac
+  render $mode 40 50 idle "$T/c-fresh.json"
+  case "$TXT" in *"$UNMANAGED_HINT"*) check $mode "active account ok: no unmanaged hint" 0 "hint shown" ;; *) check $mode "active account ok: no unmanaged hint" 1 ;; esac
+  echo '{"accounts":[]}' > "$T/c-empty.json"
+  render $mode 40 50 idle "$T/c-empty.json"
+  case "$TXT" in *"$UNMANAGED_HINT"*) check $mode "empty account list: no unmanaged hint" 0 "hint shown" ;; *) check $mode "empty account list: no unmanaged hint" 1 ;; esac
 
   cswap_json 10 20 30 "$R5_FUT" relogin_required > "$T/c-relogin.json"
   render $mode 40 50 idle "$T/c-relogin.json"

@@ -96,7 +96,10 @@ EOF
   cat > "$T/noactive.json" <<EOF
 {"accounts":[{"number":1,"active":false,"usageStatus":"ok","disabled":false,"usage":{"fiveHour":{"pct":6.0,"resetsAt":"$R5"},"sevenDay":{"pct":7.0,"resetsAt":"$R7"}},"usageAgeSeconds":10}]}
 EOF
-  run_case "no active account" "$T/noactive.json" $mode --with-usage 'ok' "usage none"
+  run_case "no active account" "$T/noactive.json" $mode --with-usage 'unmanaged' "usage none"
+  run_case "no active account, no --with-usage: first line only" "$T/noactive.json" $mode "" 'unmanaged' "<none>"
+  echo '{"accounts":[]}' > "$T/empty.json"
+  run_case "empty account list" "$T/empty.json" $mode --with-usage 'ok' "usage none"
 
   # usageAgeSeconds absent
   cat > "$T/noage.json" <<EOF

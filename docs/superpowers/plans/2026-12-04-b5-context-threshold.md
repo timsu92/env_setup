@@ -271,3 +271,26 @@ Expected: 沒有結果
 git add ansible/roles/claude_code/files/hooks tests/ideal-compact-hook.sh tests/hwap-compact-flow.sh
 git commit -m "feat(claude): smart compact 只在 context 達到 200k 時進入準備階段 (#63)"
 ```
+
+## 執行紀錄
+
+- **判斷函式** (`2d091ea`，`495418b`)：照 plan 加上 `SMART_COMPACT_MIN_CONTEXT` 與 `__context_ready`。做法跟 plan 寫的不同：plan 寫的是逐行讀、每個候選行呼叫一次 jq，實作改成 `tac` 的輸出先交給 `grep` 挑出候選行，再由一個 jq (沒有時 python3) process 判斷 `.type`、`.isSidechain` 與邊界。Ruling: 接受這個改寫 — 介面不變，process 少很多，候選的判斷改用 JSON 解析而不只靠字串比對 — 代價：jq 與 python 兩條路徑的邊角情況可能不一致，所以兩條都有同一組測試列
+- **接到兩個流程** (`3e0f5fb`)：計畫流程在加鎖之前判斷，只用在 standby → `armed`。強制流程在 `__hw_start` 用它取代 `__hw_has_history`，後者已刪掉。B4 交接的循環由 `b4-loop-guard` 釘住
+- **jq 1.6 的 `first()`** (`49c0973`)：最初的寫法在 try 裡用 `first()`，jq 1.6 (Ubuntu 22.04、Debian 12) 不會停在第一個答案，於是印出好幾行，計畫流程永遠不 arm，強制流程永遠直接切帳號。改成 shell 這邊 `head -n1`，parser 不再用 `first()`。Ruling: parser 印出看不懂的東西時算「無法判斷」並回 0 — 與函式本身「無法判斷就算達到門檻」的規則一致 — 代價：parser 的 bug 會被讀成「達到門檻」，也就是 B5 之前的行為。在 ubuntu:22.04 的真 jq 1.6 上驗證過
+- **讀到一半檔案又長了** (`49c0973`)：`tac` 讀的時候 Claude Code 可能正在寫入，最後一行可能沒寫完。改成先記下檔案大小，略過沒寫完的最後一行，讀完大小又變了就重掃一次。Ruling: 重掃期間大小再變一次就接受 — 一直寫入的 writer 頂多讓一行黏到前一行一次，結果最多是由較舊的一筆紀錄決定 — 代價可以忽略
+- **拿到第一個答案就停** (`04b1c40`，`54d2f00`，`ece7842`)：`grep` 改用 `--line-buffered`，jq 拿到答案後 `halt`。`__context_ready` 用 `read < <(…)` 拿第一行，不等整條 pipeline 結束。剩下的 `tac`/`grep` 先後出過兩個問題：
+  - 它們一度握著 hook 的 stderr，Claude Code 因此多等約 3 秒才看到 hook 結束。改成在 process substitution 裡面把 stderr 導到 `/dev/null`
+  - 它們還會繼續往回掃到下一個候選行，或掃到檔案開頭。新增 `__context_stop`，讀到答案後結束這次呼叫自己啟動的 process 樹。Ruling: 接受每次掃描讀一次 `/proc` — 大約 100 個 process 時約 5 ms，1000 個時 45 到 75 ms，只在計畫流程考慮 arm 或強制流程開始時跑，而且在鎖外。沒有 `/proc` 時退回讓剩下的掃描自己結束 — 代價：很忙的機器上這兩個時機的 hook 多花幾十 ms
+  - Ruling: 接受 `__context_stop` 讀 `/proc` 與 `kill` 之間的 PID 重用空檔 — 要在約 60 ms 內剛好重用同一個 PID，而且它還得是這次呼叫的後代 — 代價可以忽略
+- **無效的 UTF-8** (`ece7842`)：`grep -a`，python 用 `errors="replace"` 解碼，避免一行壞掉的位元組讓候選行被當成 binary 吞掉
+- **測試**：
+  - `tests/ideal-compact-hook.sh` 跑一次要約 115 秒，接近 continuing 的 120 秒 TTL，而有些列用檔案一開始的 `NOW` 當 `phase_at`。`dc16d34` 讓 `set_state` 預設用當下時間。Ruling: 其他晚跑而寫死 `phase_at=$NOW` 的列，留到 spec B 收尾跟 #75 一起掃 — 代價：在那之前仍可能偶爾失敗
+  - Ruling: 接受用時間判斷的列 (`ctx-stream-*`、`ctx-returns-at-first-answer-*`、`ctx-producers-stopped-*`，限制 1.5 秒) — 用大小判斷分不出有沒有被 buffer 住 — 代價：負載很重的機器上可能偶爾失敗
+  - Ruling: `head -n1` 不另外用一列單獨釘住 — `read` 只讀一行，parser 也會 halt，它只是多一層保險 — 沒有代價
+  - Ruling: `ctx-producers-stopped-*` 與 `ctx-parser-exits-at-first-answer-python3` 用全域的 `pgrep`/`pkill -x` 找 `yes`/`grep`/`jq`/`python3`，在 container 外跑會誤判並殺掉不相干的 process。另外 no-jq 的 parity 迴圈在 `badutf8` fixture 建立之前就測它，所以那一列空轉通過。兩項都留到 spec B 收尾的測試整理，在 PR 之前修 — 最終 review 只有一次 fix wave，而這兩項只在 Docker 之外跑測試時才會出事，這個專案已經不這樣跑 — 代價：spec B 收尾之前有人在本機跑 `tests/run` 時，不相干的 python3/grep/jq 可能被殺掉
+- **讀不到 transcript 時仍會循環**：照 AC，讀不到算達到門檻，所以這種情況下 B4 交接提到的「每完成一個 task 就 compact 一次」仍會發生。沒有另外處理
+- **沒修的 Minor**：
+  - 測試規格第 2 列的「必須抓到的破綻」寫錯了。那一列防的是多出來的欄位 (例如 `output_tokens`) 被加進去，不是欄位缺少
+  - python parser 只接 `ValueError`。巢狀極深的 JSON 會丟 `RecursionError`，parser 當掉，結果算達到門檻。只是理論上的情況
+  - 計畫流程在 suppress=1 時也會讀 transcript。40 MB 的檔案約 0.03 秒，不改
+  - 掃描的 process 會繼承呼叫端的 stdin。Claude Code 等的是 hook 的 stdout 與 stderr，而且 `__context_stop` 之後這些 process 也不會留下，所以沒有影響

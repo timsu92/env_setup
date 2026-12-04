@@ -237,3 +237,19 @@ Expected：
 git add -A ansible/roles/claude_code tests README.md
 git commit -m "feat(claude): role 部署 smart-compact hook，移除 ideal-compact 與 hwap 的舊註冊與 script (#60)"
 ```
+
+## 執行紀錄
+
+- **兩個流程以子程序平行執行** (`fe468a7`)：Ruling: entry 分派給兩個由舊 script `git mv` 而來的流程檔，需要兩個時平行執行 — 合進同一個程序依序執行的話，舊 script 的 `exit` 會切掉另一個流程，UserPromptSubmit 的順序會改變 hwap 看到的 phase，`__LOCK_FD` 只有一格，兩支 script 也有同名函式 — B3 統一狀態機時要改寫成單一程序，不沿用這個 entry
+- **狀態檔與鎖檔的改名延到 B3**：Ruling: 只改了 hook script 的檔名，`ideal-compact-state`、`hwap-compact-state` 與兩把鎖照舊 — B3 會把它們合成一個，現在改名的話 B3 要再改一次 — B3 要用 smart compact 的名稱建新的狀態檔與鎖。B1 交接要 B2 做的這一項因此改由 B3 接手
+- **測試的 helper 改看流程子程序** (`fe468a7`)：`tests/ideal-compact-hook.sh` 有四列 (`pc-hold-message-once`、`pc-term-in-lock-*`) 的 helper 原本找 hook 的 PID 底下的 `sleep`，現在多了一層。Ruling: `pc_bg` 用 `pgrep -P` 找 planned 流程的 PID (`FPID`)，`in_sleep()` 與 `pc-hold-message-once` 改看它 — 跟〈決策〉的第 2 個例外同一類，斷言的期望值不變 — 這幾列因此不再測「kill entry」，改由 `tests/smart-compact-hook.sh` 的真實流程 TERM 列負責
+- **訊號只轉給還活著的流程** (`79e4086`)：task review 發現已經結束、被 bash 回收的流程 PID 仍會收到轉送的 TERM，PID 被重用時會打到無關的程序。改成只轉給 `/proc/<pid>/status` 顯示仍是 entry 子程序、不是 zombie 的流程。沒有 `/proc` 時改用 `kill -0` (`7d26336`)
+- **在流程啟動前到的訊號** (`79e4086`、`7d26336`)：trap 在讀 stdin 之前就設好。流程啟動前收到 TERM 或 HUP 時，entry 不啟動流程，直接以 143 結束，暫存目錄照樣刪掉
+- **等待流程結束改用 `wait -n -p`** (`7d26336`)：最終 review 實測到原本的輪詢讓每次 hook 呼叫多等最多 0.5 秒，而 PreToolUse 每次都會呼叫 cswap，所以每個 tool call 都會變慢。改成用 `wait -n -p` 同時等兩個流程，流程一結束就回應，並加了兩列計時測試 (一邊花 0.4 秒時 entry 要在 550 ms 內結束)。bash 5.0 以下沒有 `-p`，退回逐一 `wait`
+- **Claude Code 怎麼取消 hook**：查了官方 hooks 文件 (code.claude.com/docs/en/hooks.md)。文件寫 hook 跑在自己的 session、沒有 controlling terminal，timeout 時會取消，但沒寫送哪個訊號；社群回報是對 hook 的 PID 送 SIGTERM。文件也寫明同一事件多支 hook 的 `additionalContext` 都會送到模型 (每段各自限 10000 字元)，這跟 entry 的合併方式一致。Ruling: INT 與 SIGKILL 不處理 — hook 沒有 controlling terminal，Ctrl-C 送不到它，而 SIGTERM 會被 entry 轉給流程；孤兒化的 PostCompact 等待在 claude 結束時也會自己停下 — 如果 Claude Code 其實會送 SIGKILL，被取消的 forced 流程之後可能還會切帳號、送按鍵
+- **最終 fix wave 之後留下的四項**：
+  - Ruling: `wait -n -p` 在訊號與流程結束只差約 1 ms、另一個流程還在跑時，有 1-3% 的機率把那個流程的非零 rc 記成 0，不修 — 流程只在自己沒印 JSON 的路徑 (gate 的 helper 錯誤、PostCompact 被取消) 才 exit 非零，所以 rc 掉了只會少顯示一則 stderr；B3 會改寫成單一程序 — 如果判斷錯了，某一次被取消的執行會回報成功
+  - Ruling: 被轉送的 TERM 用預設動作殺掉流程時，可能印出一行 `wait: N: no such job`，rc 記成 127，不修 — 這跟真正的 143 一樣是非零值，差別只在多一行 stderr
+  - Ruling: bash 5.0 以下的退路每次都會印出 `wait -p` 的用法錯誤，不修 — 支援的目標 (Ubuntu 22.04 起的 bash 5.1、Debian 12 起的 5.2、Alpine 的 5.2) 都不會走到
+  - 計時測試的 550 ms 上限只有約 150 ms 的餘裕，留到 spec B 收尾的 review 一起放寬
+- **部署**：role 刪掉兩支舊 script 之後，已經在跑的 Claude Code session 如果還用啟動時讀到的舊 hook 設定，每個事件都會找不到 script，gate 也會失效，直到 session 重啟。部署後要重開所有 Claude Code session

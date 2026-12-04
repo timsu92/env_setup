@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Tests for `hwap-helper.sh planned`: while the active account still has room, it
-# answers `switch <num>` only when the best fresh candidate scores at least 1.2x
-# the active account, else `stay`. Every case runs on the jq path and on the
+# Tests for `hwap-helper.sh planned`: it answers `switch <num>` only when the best
+# fresh candidate scores at least 1.2x the active account (whether or not the
+# active one is still usable), else `stay`. Every case runs on the jq path and on the
 # python path. Usage: hwap-helper-planned.sh [path-to-helper]
 source "$(dirname "${BASH_SOURCE[0]}")/lib/isolation.sh"
 source "$TESTS_DIR/lib/rows.sh"

@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Shared by hooks/high-watermark-auto-pause.sh and statusline.sh, so the rule
+# Shared by hooks/high-watermark-auto-pause.sh, hooks/ideal-compact.sh,
+# statusline.sh and common-helpers.sh (__switch_to, __gate), so the rule
 # "which cswap-managed account can Claude Code use right now" lives in exactly
 # one place. Pure function: reads `cswap list --json`, never switches anything.
 #
@@ -107,9 +108,9 @@
 #                               tolerance, so callers never keep a copy.
 #   error:<reason>              cswap failed or its output is unusable
 #
-# With the single argument `accounts` (used by the compact flow to pick the next
-# account) nothing of the above is printed. Instead one line per cswap account,
-# sorted by number, each ending in a newline (nothing at all when cswap lists
+# With the single argument `accounts` (used by __switch_to to confirm that a
+# switch took effect, and by the compact flow's budget) nothing of the above is
+# printed. Instead one line per cswap account, sorted by number, each ending in a newline (nothing at all when cswap lists
 # none):
 #   <num> <key> <active 0|1> <usable 0|1> <p5> <r5> <p7> <r7> <mult5> <mult7>
 #                               <key> as above. <usable> is 1 only for an ok,
@@ -133,8 +134,8 @@
 #                                 anything else - -, also a missing/unreadable file
 #   error:<reason>              cswap failed or its output is unusable (one line)
 #
-# With the single argument `planned` (used by the compact flow to decide, while
-# whether to move to a clearly better account)
+# With the single argument `planned` (used by the compact flow, after /compact and
+# while it waits, to decide whether to move to a clearly better account)
 # nothing of the above is printed. Instead exactly one line, ending in a newline:
 #   switch <num>                <num> is the best candidate and its score is at
 #                               least PLANNED_SWITCH_MIN_GAIN x the active account's
@@ -690,7 +691,7 @@ fi
 
 # cswap's config file of each account number (the first one in glob order), as
 # "<num> <path>" lines, and with jq their plan tiers as JSON. They give the plan
-# multipliers the decision and `accounts` modes need (`current` does not).
+# multipliers the decision, `accounts` and `planned` modes need (`current` does not).
 # HWAP_CSWAP_CONFIG_DIR is only a test seam.
 cfg_dir="${HWAP_CSWAP_CONFIG_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/claude-swap/configs}"
 cfg_list=""

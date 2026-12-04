@@ -92,7 +92,9 @@ __hw_write() {
     IC_phase="$HW_phase" IC_kind=forced IC_phase_at="$HW_phase_at"
     IC_stop_pending="$HW_stop_pending" IC_interrupted="$HW_interrupted" IC_pc_pid="${HW_pc_pid:-0}"
   elif [ "$IC_kind" = forced ]; then
-    IC_phase=standby IC_kind='' IC_phase_at="$HW_phase_at"
+    # Standby clears skip like every return to standby (__phase_set): a skip
+    # given while this flow ran does not outlive it.
+    IC_phase=standby IC_kind='' IC_phase_at="$HW_phase_at" IC_skip=0
     IC_stop_pending=0 IC_interrupted=0 IC_pc_pid=0
   else
     return 0
@@ -189,12 +191,12 @@ __hw_has_history() {
 # From armed or stopped the planned flow's phase is upgraded in the same
 # write: queued with kind=forced, and suppress=1 for the window it was armed
 # on (armed_* copied, like a phase timeout), so the planned flow does not
-# re-arm until that window resets. A /compact that cannot be sent puts back
-# what this write changed.
+# re-arm until that window resets, and skip=0 like any takeover. A /compact
+# that cannot be sent puts back what this write changed.
 __hw_start() {
   local kind="$1" backend box tmp
   local -a bw
-  local o_phase o_kind o_at o_sup o_skey o_swin o_sres o_pend o_sp o_int o_pc
+  local o_phase o_kind o_at o_skip o_sup o_skey o_swin o_sres o_pend o_sp o_int o_pc
   [ -n "$SDIR" ] || return 1
   __hw_has_history || return 1
   backend="$(__mux_backend)"
@@ -212,7 +214,7 @@ __hw_start() {
   __state_read "$SDIR"
   if [ "$IC_kind" = forced ]; then __unlock; return 2; fi
   case "$IC_phase" in standby|armed|stopped) ;; *) __unlock; return 1 ;; esac
-  o_phase="$IC_phase" o_kind="$IC_kind" o_at="$IC_phase_at" o_pend="$IC_pending_inject"
+  o_phase="$IC_phase" o_kind="$IC_kind" o_at="$IC_phase_at" o_pend="$IC_pending_inject" o_skip="$IC_skip"
   o_sup="$IC_suppress" o_skey="$IC_suppress_key" o_swin="$IC_suppress_win" o_sres="$IC_suppress_resets"
   o_sp="$IC_stop_pending" o_int="$IC_interrupted" o_pc="$IC_pc_pid"
   IC_kind=forced
@@ -220,6 +222,9 @@ __hw_start() {
   IC_stop_pending=0 IC_interrupted=0 IC_pc_pid=0
   case "$o_phase" in
     armed|stopped)
+      # The upgrade is the takeover of the planned flow (back to standby in the
+      # old design), so skip is cleared like there.
+      IC_skip=0
       IC_suppress=1 IC_suppress_key="$IC_armed_key" IC_suppress_win="$IC_armed_win" IC_suppress_resets="$IC_armed_resets" ;;
   esac
   case "$kind" in
@@ -243,6 +248,7 @@ __hw_start() {
       __state_read "$SDIR"
       if [ "$IC_kind" = forced ] && [ "$IC_phase" = queued ]; then
         IC_phase="$o_phase" IC_kind="$o_kind" IC_phase_at="$o_at" IC_pending_inject="$o_pend"
+        case "$o_phase" in armed|stopped) IC_skip="$o_skip" ;; esac
         IC_suppress="$o_sup" IC_suppress_key="$o_skey" IC_suppress_win="$o_swin" IC_suppress_resets="$o_sres"
         IC_stop_pending="$o_sp" IC_interrupted="$o_int" IC_pc_pid="$o_pc"
         __state_write "$SDIR"

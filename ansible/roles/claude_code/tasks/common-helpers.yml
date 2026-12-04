@@ -1,7 +1,8 @@
 ---
-# Sourced (never executed) by hooks/high-watermark-auto-pause.sh,
-# hooks/ideal-compact.sh and statusline.sh, which all look for it in
-# ~/.claude/, so any one of them can be installed alone and still finds it.
+# Sourced (never executed) by hooks/smart-compact.sh, its two flow scripts
+# (hooks/smart-compact-planned.sh, hooks/smart-compact-forced.sh) and
+# statusline.sh, which all look for it in ~/.claude/, so any one of them can be
+# installed alone and still finds it.
 - name: Create Claude Code home directory
   ansible.builtin.include_tasks:
     file: claude-dir.yml

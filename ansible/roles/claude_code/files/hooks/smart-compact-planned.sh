@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# The planned flow of smart compact, run by smart-compact.sh (the hook Claude
+# The planned switch flow of smart compact, run by smart-compact.sh (the hook Claude
 # Code calls; this script is never registered on its own): pause at a task
 # boundary, /compact through the terminal multiplexer, switch account, send
 # 繼續.
-# The forced flow (smart-compact-forced.sh) runs a separate
+# The forced switch flow (smart-compact-forced.sh) runs a separate
 # compact-before-switch flow with its own state file; it reads this flow's
 # phase and may set skip.
 # Where the two meet is listed in docs/superpowers/specs/
@@ -198,10 +198,10 @@ __on_prompt() {
   elif [ "$prompt" = "$SMART_COMPACT_CONTINUE_TEXT" ]; then
     kind=continue
   fi
-  # hwap sends the same 繼續 (and resubmits a prompt it blocked) after its own
+  # The forced switch flow sends the same 繼續 (and resubmits a prompt it blocked) after its own
   # compact, by which time this flow is in standby: there both count as an
-  # ordinary prompt, which only bumps dirty. hwap relies on that, so a change
-  # that makes a standby prompt do more must check hwap's flow too.
+  # ordinary prompt, which only bumps dirty. the forced flow relies on that, so a change
+  # that makes a standby prompt do more must check the forced flow too.
   __lock "$LOCK" || return 0
   __state_read "$SDIR"
   IC_dirty=$(( IC_dirty + 1 ))
@@ -242,11 +242,11 @@ __on_precompact() {
   seen="$IC_phase"
   __state_write "$SDIR"
   __unlock
-  # Any other compaction while the flow is active is not ours. hwap's compact
+  # Any other compaction while the flow is active is not ours. The forced switch flow's compact
   # (hooks/smart-compact-forced.sh, started only while this flow is in
   # standby, armed or stopped) lands here: from armed or stopped it is taken
   # over like a user's /compact, so this flow's PostCompact does nothing and
-  # hwap alone switches and resumes. hwap depends on this branch.
+  # the forced flow alone switches and resumes, and it depends on this branch.
   if [ "$moved" = 0 ] && [ "$seen" != standby ]; then
     __ic_takeover nonstandby || true
   fi
@@ -556,8 +556,8 @@ __trim() {
 # The agent stopped. Its last message ends with the marker and nothing runs
 # in the background (both lists present and empty): armed -> stopped, a
 # repeated one refreshes stopped. Anything else sends stopped back to armed.
-# hwap's stop request asks for no marker, so a Stop it causes keeps armed as
-# armed until hwap's compact reaches __on_precompact.
+# The forced switch flow's stop request asks for no marker, so a Stop it causes
+# keeps armed as armed until its compact reaches __on_precompact.
 __on_stop() {
   local last quiet=0 ok=0
   last="$(__field last_assistant_message | awk 'NF { l = $0 } END { print l }')"
@@ -618,7 +618,7 @@ __on_notification() {
   # A check that answered empty/placeholder resets inputbox_fail in this write
   # whatever the re-read finds.
   IC_inputbox_fail=0
-  # hwap sets skip=1 under this lock when it takes this flow over (meeting
+  # The forced switch flow sets skip=1 under this lock when it takes this flow over (meeting
   # point 1), so this re-read is what keeps both from sending keys.
   if [ "$IC_phase" != stopped ] || [ "$IC_skip" != 0 ]; then
     __state_write "$SDIR"

@@ -163,6 +163,45 @@ JSON
   [ "$rc" = 2 ] && pass "$b" "--remove with an event is a usage error" || bad "$b" "--remove with event" "rc=$rc"
   rc="$(reg $b --remove)"
   [ "$rc" = 2 ] && pass "$b" "--remove without a script is a usage error" || bad "$b" "--remove no script" "rc=$rc"
+
+  # Upgrade from a machine that has both old hooks: the role's own sequence
+  # (register the two old scripts, --remove both, register smart-compact.sh on
+  # the union of their events) leaves one registration per event, and a second
+  # pass changes nothing. Someone else's hook sits first on every event.
+  rm -rf "${CLAUDE_CONFIG_DIR:?}"/*
+  events="PreToolUse PostToolUse UserPromptSubmit Stop Notification PreCompact PostCompact SessionStart"
+  seed='{"hooks":{}}'
+  for e in $events; do
+    seed="$(printf '%s' "$seed" | jq -c --arg e "$e" '.hooks[$e] = [{"hooks":[{"type":"command","command":("foreign-" + $e)}]}]')"
+  done
+  printf '%s\n' "$seed" > "$SETTINGS"
+  OLD_IC=/h/ideal-compact.sh
+  OLD_HW=/h/high-watermark-auto-pause.sh
+  NEW=/h/smart-compact.sh
+  # What the role runs, in its order. Prints the three exit codes.
+  role_steps() {
+    local r3 r4 r5
+    r3="$(reg $b --remove $OLD_IC)"
+    r4="$(reg $b --remove $OLD_HW)"
+    r5="$(reg $b $NEW PreToolUse:691200 PostToolUse UserPromptSubmit:691200 Stop Notification PreCompact PostCompact:691200 SessionStart)"
+    echo "$r3/$r4/$r5"
+  }
+  # The old role versions, which put both scripts on the machine.
+  r1="$(reg $b $OLD_HW PreToolUse:691200 UserPromptSubmit:691200 Stop PostToolUse PreCompact PostCompact:691200 SessionStart)"
+  r2="$(reg $b $OLD_IC PostToolUse Stop Notification PreCompact PostCompact:691200 SessionStart UserPromptSubmit)"
+  [ "$r1/$r2" = "0/0" ] && pass "$b" "both old scripts register on the seeded file" || bad "$b" "old registrations" "$r1/$r2"
+  rcs="$(role_steps)"
+  [ "$rcs" = "0/0/0" ] && pass "$b" "upgrade steps each change settings.json" || bad "$b" "upgrade rcs" "$rcs"
+  want='[["Notification",[["foreign-Notification",null],["/h/smart-compact.sh",null]]],["PostCompact",[["foreign-PostCompact",null],["/h/smart-compact.sh",691200]]],["PostToolUse",[["foreign-PostToolUse",null],["/h/smart-compact.sh",null]]],["PreCompact",[["foreign-PreCompact",null],["/h/smart-compact.sh",null]]],["PreToolUse",[["foreign-PreToolUse",null],["/h/smart-compact.sh",691200]]],["SessionStart",[["foreign-SessionStart",null],["/h/smart-compact.sh",null]]],["Stop",[["foreign-Stop",null],["/h/smart-compact.sh",null]]],["UserPromptSubmit",[["foreign-UserPromptSubmit",null],["/h/smart-compact.sh",691200]]]]'
+  got="$(jq -c '[.hooks | to_entries | sort_by(.key)[] | [.key, [.value[].hooks[] | [.command, .timeout]]]]' "$SETTINGS")"
+  [ "$got" = "$want" ] && pass "$b" "upgrade leaves foreign hooks first and smart-compact.sh once per event with its timeout" || bad "$b" "upgrade result" "$got"
+  grep -q 'ideal-compact\|high-watermark' "$SETTINGS" \
+    && bad "$b" "upgrade leaves old scripts behind" "$(grep -c 'ideal-compact\|high-watermark' "$SETTINGS") lines" \
+    || pass "$b" "upgrade leaves no registration of either old script"
+  before="$(cat "$SETTINGS")"
+  rcs="$(role_steps)"
+  [ "$rcs" = "10/10/10" ] && pass "$b" "second upgrade pass: every step is a no-op" || bad "$b" "second upgrade pass" "$rcs"
+  [ "$(cat "$SETTINGS")" = "$before" ] && pass "$b" "second upgrade pass leaves the file byte-identical" || bad "$b" "second pass file" "rewritten"
 done
 
 [ "${malformed_result[jq]}" = "${malformed_result[python]}" ] \

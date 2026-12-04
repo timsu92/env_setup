@@ -1,6 +1,6 @@
-# Sourced (never executed) by hooks/high-watermark-auto-pause.sh, the other
-# checkpoint-compact hooks and statusline.sh, all of which look for it in
-# ~/.claude/. No top-level set/trap/exit/stdin read: statusline.sh sources it
+# Sourced (never executed) by hooks/smart-compact.sh and the two flow scripts
+# it runs (hooks/smart-compact-planned.sh, hooks/smart-compact-forced.sh), and
+# by statusline.sh, all of which look for it in ~/.claude/. No top-level set/trap/exit/stdin read: statusline.sh sources it
 # under `set -u`. Everything here is a constant or a function definition.
 
 # ---- constants (the only copy; nothing else defines these) ----
@@ -31,12 +31,13 @@ SMART_COMPACT_PLANNED_COMPACT_TEXT='使用者目前不在場，不知道上次�
 SMART_COMPACT_CANCEL_TEXT='用量已經恢復，不需要停下了。請忽略先前的暫停要求，繼續正常工作，不用寫 [[STOP_FOR_COMPACT]]。'
 SMART_COMPACT_CONTINUE_TEXT='繼續'
 
-# ---- hwap's compact-before-switch flow (hooks/high-watermark-auto-pause.sh) ----
+# ---- the forced switch flow (hooks/smart-compact-forced.sh) ----
 # A stopping phase older than this means the queued /compact never ran.
 SMART_COMPACT_STOPPING_TTL_SEC=120
 # SMART_COMPACT_STOP_TEXT asks for no [[STOP_FOR_COMPACT]] marker on purpose (meeting
-# point 4 with ideal-compact): a Stop without it keeps ideal-compact's armed
-# as armed, and hwap's compact then moves it to standby at PreCompact.
+# point 4 with the planned switch flow): a Stop without it keeps that flow's
+# armed as armed, and the forced flow's compact then moves it to standby at
+# PreCompact.
 SMART_COMPACT_STOP_TEXT='帳號用量已到上限，系統已排定在這一輪結束時壓縮對話並切換帳號。這個工具呼叫或這則訊息處理完就立刻停下，不要再呼叫任何工具，也不要開始新的工作，用一句話說明目前做到哪裡就結束這一輪。背景的 subagent 與 shell 可以繼續跑，不用等它們結束。compact 之後系統會叫你繼續。'
 SMART_COMPACT_FORCED_COMPACT_TEXT='這次 compact 是因為帳號用量到上限，工作被中途打斷。摘要請保留正在進行的工作做到哪一步、下一步要做什麼、還在背景執行的 subagent 與 shell，以及每一個還在等使用者回答的問題。compact 之後依摘要接著做。'
 SMART_COMPACT_BLOCK_REASON='帳號用量已到上限，系統先壓縮對話並切換帳號，完成後會自動送出這則 prompt。'
@@ -263,8 +264,8 @@ __gate() {
   # sleeps over it. The list is a fresh one per call, unless failed_var names a
   # variable that holds one (comma separated): the gate then starts from it and
   # adds its own failures to it, so a caller that waits in several rounds (and
-  # switches elsewhere too, like ideal-compact's PostCompact) shares one list
-  # for the whole wait. hwap passes none.
+  # switches elsewhere too, like the planned switch flow's PostCompact) shares
+  # one list for the whole wait. The forced switch flow passes none.
   # Every sleep, the helper call and the cswap commands run in the background
   # and are waited for, so a SIGTERM trap in the caller fires at once instead
   # of after they finish. Their pid goes in __SLEEP_PID, the same variable the
@@ -422,9 +423,9 @@ __project_dir() {
 # <session dir>/ideal-compact-state holds key=value lines, read into IC_<key>.
 # Writers hold __lock around read -> change -> write; readers (the
 # statusline) take no lock because every write is a temp file plus mv.
-# hwap (hooks/high-watermark-auto-pause.sh) reads this phase under this same
-# lock to decide whether it may start its own compact (only in standby, armed
-# or stopped) and, from armed or stopped, sets skip=1. Renaming a phase or
+# The forced switch flow (hooks/smart-compact-forced.sh) reads this phase under
+# this same lock to decide whether it may start its own compact (only in
+# standby, armed or stopped) and, from armed or stopped, sets skip=1. Renaming a phase or
 # changing what standby/armed/stopped/skip mean breaks that: see the hwap
 # design's 交會點.
 
@@ -769,7 +770,7 @@ __proc_claude_pid() {
 
 # __proc_claude_alive: true while the claude process (__proc_claude_pid) exists
 # and is not a zombie. A hook that waits a long time stops once it is false
-# (ideal-compact's and hwap's PostCompact waits both use it).
+# (the planned and the forced switch flow's PostCompact waits both use it).
 __proc_claude_alive() {
   local __pid __s
   __pid="$(__proc_claude_pid)"
@@ -781,8 +782,8 @@ __proc_claude_alive() {
 
 # __is_handback <prompt>: true for a prompt Claude Code submits itself, a
 # background agent's hand-back or a background shell's completion notice,
-# rather than the user speaking. ideal-compact and hwap share it, so they
-# agree on which prompts are the user's (hwap design's 交會點 5).
+# rather than the user speaking. The planned and the forced switch flow share
+# it, so they agree on which prompts are the user's (hwap design's 交會點 5).
 __is_handback() {
   case "${1:-}" in '<agent-message '*|'<task-notification>'*) return 0 ;; esac
   return 1

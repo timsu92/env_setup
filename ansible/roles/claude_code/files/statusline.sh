@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -u
 
-# Relative to this script (~/.claude/), shared with hooks/high-watermark-auto-pause.sh.
+# Relative to this script (~/.claude/), shared with the smart compact hook scripts (hooks/smart-compact*.sh).
 HWAP_HELPER="$(dirname "${BASH_SOURCE[0]}")/hwap-helper.sh"
 # Path helpers for the turn stamps. Optional: without the library the stamps
 # are skipped and everything else still renders.
@@ -664,7 +664,7 @@ __ic_sdir=""
 if declare -F __session_dir >/dev/null; then
   __ic_sdir="$(__session_dir "$(__field 'transcript_path')" "$(__field 'session_id')")"
 fi
-# The global hold file first, then the one the compact flow keeps per session.
+# The global hold file first, then the one the planned switch flow keeps per session.
 for __hold_file in "${IC_TMP_BASE:-/tmp/claude-$(id -u)}/hwap-hold-until" ${__ic_sdir:+"$__ic_sdir/checkpoint-hold-until"}; do
   [ -z "$__resume_epoch" ] || break
   if [ -r "$__hold_file" ]; then
@@ -708,7 +708,7 @@ __tf="$(__fmt_token_compact "$__t")"
 __emit '2;38;2;211;134;155' "$__uf/$__tf ($__p%)"
 
 # Third line, only while the session's state names a readable ledger (the
-# ideal-compact flow): tasks left in the plan, how many more tasks the account
+# planned switch flow): tasks left in the plan, how many more tasks the account
 # is expected to last, and the flow's phase. Reads the state without a lock
 # and never writes it. The helper's current/accounts modes are asked for only
 # here, so a session without a ledger costs no extra cswap call.

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The forced flow of smart compact (hwap), run by smart-compact.sh (the hook
+# The forced switch flow of smart compact, run by smart-compact.sh (the hook
 # Claude Code calls; this script is never registered on its own): smart-compact.sh
 # runs it on PreToolUse, UserPromptSubmit, PostToolUse, Stop, PreCompact,
 # PostCompact and SessionStart, in parallel with the planned flow.
@@ -10,8 +10,8 @@
 # tmux or screen, the switch waits for a compact instead (compact-before-switch
 # flow): /compact is typed into the input box, the agent is asked to stop, and
 # PostCompact switches and resumes. Without a multiplexer the switch happens
-# at once, as before. The flow and where it meets smart-compact-planned.sh's own flow
-# are described in docs/superpowers/specs/
+# at once, as before. The flow and where it meets the planned switch flow
+# (smart-compact-planned.sh) are described in docs/superpowers/specs/
 # 2026-11-19-hwap-compact-before-switch-design.md.
 # UserPromptSubmit/Stop also stamp turn_start/turn_stop for the
 # statusline's turn-duration display — always AFTER the gate clears, so
@@ -61,7 +61,7 @@ __stamp_turn() {
 }
 
 # ---- state: <session dir>/hwap-compact-state, key=value lines ----
-# Same rules as ideal-compact's file: parsed, never sourced; writers hold
+# Same rules as the planned switch flow's file: parsed, never sourced; writers hold
 # HW_LOCK around read -> change -> write; every write is a temp file plus mv.
 __HW_KEYS="phase phase_at stop_pending interrupted pc_pid"
 
@@ -182,8 +182,8 @@ __hw_back_to_idle() {
 # flow (idle -> queued). 0 when it started here, 2 when another hook started
 # it a moment ago (the caller treats the event as one arriving while queued),
 # 1 when it cannot start and the caller switches directly. Conditions, all of
-# them: a transcript with something to compact, a multiplexer, ideal-compact
-# in standby, armed or stopped (any later phase means its own compact is under
+# them: a transcript with something to compact, a multiplexer, the planned
+# switch flow in standby, armed or stopped (any later phase means its own compact is under
 # way or just done, and its PostCompact chooses the account), an input box
 # with nothing typed.
 __hw_start() {
@@ -231,7 +231,7 @@ __hw_start() {
   __unlock
 
   if ! __mux_send "${bw[@]}" "/compact $SMART_COMPACT_FORCED_COMPACT_TEXT"; then
-    # No compact is coming: give ideal-compact its skip back.
+    # No compact is coming: give the planned switch flow its skip back.
     if [ "$took" = 1 ] && __lock "$ic_lock"; then
       __state_read "$SDIR"
       case "$IC_phase" in armed|stopped) IC_skip="$old_skip"; __state_write "$SDIR" ;; esac
@@ -332,8 +332,8 @@ __on_stop() {
 # Any compaction while queued or stopping counts as ours: a manual one is
 # the /compact this flow typed, an auto one compacts just the same.
 # Meeting point with smart-compact-planned.sh (2): its __on_precompact sees the same
-# event. This flow only starts with ideal-compact in standby, armed or
-# stopped, and there ideal-compact ends up in standby (only dirty, or its
+# event. This flow only starts with the planned switch flow in standby, armed
+# or stopped, and there the planned flow ends up in standby (only dirty, or its
 # takeover), so its PostCompact does nothing and only this flow's PostCompact
 # switches and resumes. Its own compact never runs while this flow is queued
 # or stopping, so this hook ignores that one.
@@ -440,7 +440,7 @@ __on_post_compact() {
   __hw_cs_leave
 
   # Switches to the account the helper names, or waits until one is usable.
-  # A helper error (rc 3) resumes anyway, like ideal-compact's PostCompact.
+  # A helper error (rc 3) resumes anyway, like the planned switch flow's PostCompact.
   __gate __hw_wait_ok; rc=$?
   __SLEEP_PID=
   [ "$rc" = 4 ] && return 0

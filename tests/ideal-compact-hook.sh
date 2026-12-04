@@ -114,7 +114,7 @@ printf 'usage KEY1 50 %s 20 %s 97 99 120 3\n' $((NOW + 9000)) $((NOW + 90000)) >
 # ---- SessionStart ----
 # One line for the user (systemMessage) on the mode the hook runs in: tmux, screen or disabled.
 # This hook's claude stand-in has no multiplexer in its environment, so the plain case is disabled.
-NOTICE_OFF='{"systemMessage":"ideal-compact: disabled (not in tmux or screen)"}'
+NOTICE_OFF='{"systemMessage":"smart-compact: disabled (not in tmux or screen)"}'
 for src in startup resume clear; do
   set_state phase=armed suppress=1 skip=1 ledger=x dirty=1 armed_key=K
   send SessionStart --arg source "$src"
@@ -130,16 +130,16 @@ st_all "ss-compact-unchanged" "phase=armed suppress=1 skip=1 ledger=x dirty=1"
 notice() { ck "$1" "rc=0 out=$2" "rc=$RC out=$(cat "$T/out")"; }
 set_state phase=standby
 TERM_PROGRAM=vscode send SessionStart --arg source startup
-notice "ss-notice-vscode" '{"systemMessage":"ideal-compact: disabled (VS Code terminal)"}'
+notice "ss-notice-vscode" '{"systemMessage":"smart-compact: disabled (VS Code terminal)"}'
 TMUX="$T/sock,1,0" TMUX_PANE=%3 send SessionStart --arg source startup
-notice "ss-notice-tmux" '{"systemMessage":"ideal-compact: tmux mode"}'
+notice "ss-notice-tmux" '{"systemMessage":"smart-compact: tmux mode"}'
 TMUX="$T/sock,1,0" TMUX_PANE=%3 TERM_PROGRAM=tmux send SessionStart --arg source resume
-notice "ss-notice-tmux-term-program" '{"systemMessage":"ideal-compact: tmux mode"}'
+notice "ss-notice-tmux-term-program" '{"systemMessage":"smart-compact: tmux mode"}'
 STY="$$.x" WINDOW=0 send SessionStart --arg source clear
-notice "ss-notice-screen" '{"systemMessage":"ideal-compact: screen mode"}'
+notice "ss-notice-screen" '{"systemMessage":"smart-compact: screen mode"}'
 # a multiplexer's variables that do not belong to this claude count as no backend
 STY="1.x" WINDOW=0 TERM_PROGRAM=vscode send SessionStart --arg source startup
-notice "ss-notice-foreign-screen" '{"systemMessage":"ideal-compact: disabled (VS Code terminal)"}'
+notice "ss-notice-foreign-screen" '{"systemMessage":"smart-compact: disabled (VS Code terminal)"}'
 # compact is not a new session: no line; a headless claude (-p / --print) has no one to read it
 TMUX="$T/sock,1,0" TMUX_PANE=%3 send SessionStart --arg source compact
 no_stdout "ss-notice-compact-quiet"
@@ -222,33 +222,46 @@ ck "takeover-inputbox-fail" "rc=0" "$(tk to-compact 1)"
 st_all "takeover-inputbox-fail-state" "phase=standby suppress=1 inputbox_fail=1"
 
 # ---- commands ----
-for body in '/ideal-compact-skip' '/ideal-compact-skip now' 'text <!-- ideal-compact:skip --> more'; do
+for body in '/smart-compact-skip' '/smart-compact-skip now' 'text <!-- smart-compact:skip --> more'; do
   set_state phase=stopped dirty=0
   send UserPromptSubmit --arg prompt "$body"
   st_all "skip-stopped [$body]" "phase=stopped skip=1 suppress=0 dirty=1"
 done
 set_state phase=standby skip=0
-send UserPromptSubmit --arg prompt "/ideal-compact-skip"
+send UserPromptSubmit --arg prompt "/smart-compact-skip"
 st_all "skip-standby" "phase=standby skip=1"
 set_state phase=armed
-send UserPromptSubmit --arg prompt "/ideal-compact-skip"
+send UserPromptSubmit --arg prompt "/smart-compact-skip"
 st_all "skip-armed" "phase=armed skip=1"
 for ph in armed stopped; do
-  for body in '/ideal-compact-standby' 'x <!-- ideal-compact:standby -->'; do
+  for body in '/smart-compact-standby' 'x <!-- smart-compact:standby -->'; do
     set_state phase=$ph skip=1 suppress=1 suppress_key=K suppress_win=5h suppress_resets=5
     send UserPromptSubmit --arg prompt "$body"
     st_all "standby-cmd-$ph [$body]" "phase=standby skip=0 suppress=0 suppress_key= suppress_win= suppress_resets=0"
   done
 done
 set_state phase=waiting skip=1 suppress=1
-send UserPromptSubmit --arg prompt "/ideal-compact-standby"
+send UserPromptSubmit --arg prompt "/smart-compact-standby"
 st_all "standby-cmd-waiting" "phase=waiting skip=0 suppress=0"
 set_state phase=standby skip=1 suppress=1
-send UserPromptSubmit --arg prompt "/ideal-compact-standby"
+send UserPromptSubmit --arg prompt "/smart-compact-standby"
 st_all "standby-cmd-standby" "phase=standby skip=0 suppress=0"
 set_state phase=armed
-send UserPromptSubmit --arg prompt "/ideal-compact-standby"
+send UserPromptSubmit --arg prompt "/smart-compact-standby"
 no_stdout "standby-cmd-quiet"
+
+# The old command names (before smart compact) are plain prompts now: no skill is
+# deployed for them, so the hook must treat them like any other prompt.
+for ph in standby armed stopped; do
+  for body in '/ideal-compact-skip' '/ideal-compact-standby' 'x <!-- ideal-compact:skip -->'; do
+    set_state phase=$ph skip=1 suppress=0 dirty=2
+    send UserPromptSubmit --arg prompt "do something else"
+    want_state="$(cat "$SDIR/ideal-compact-state")"; want_out="rc=$RC out=$(cat "$T/out")"
+    set_state phase=$ph skip=1 suppress=0 dirty=2
+    send UserPromptSubmit --arg prompt "$body"
+    ck "old-command-$ph [$body]" "$want_state|$want_out" "$(cat "$SDIR/ideal-compact-state")|rc=$RC out=$(cat "$T/out")"
+  done
+done
 
 # ---- background-agent hand-back ----
 set_state phase=armed dirty=3 skip=1
@@ -292,7 +305,7 @@ for ev in SessionStart UserPromptSubmit PreCompact Stop PostToolUse Notification
   set_state phase=to-compact phase_at=$((NOW - 121)) armed_key=ARMK armed_win=5h armed_resets=55
   case "$ev" in
     SessionStart) send "$ev" --arg source compact ;;
-    UserPromptSubmit) send "$ev" --arg prompt "/ideal-compact-skip" ;;
+    UserPromptSubmit) send "$ev" --arg prompt "/smart-compact-skip" ;;
     PreCompact) send "$ev" --arg trigger manual ;;
     *) send "$ev" ;;
   esac
@@ -342,8 +355,8 @@ LED="$R/.superpowers/sdd/ws/progress.md"; LEDP="$RP/.superpowers/sdd/ws/progress
 RHIST="$IC_TMP_BASE/$(printf '%s' "$RP" | sed 's/[^A-Za-z0-9]/-/g')/ideal-compact-history"
 R5=$((NOW + 9000)) R7=$((NOW + 90000))
 printf 'usage KEY1 50 %s 20 %s 97 99 120 3\n' $R5 $R7 > "$T/current"
-PAUSE="$(bash -c '. "$1"; printf %s "$IDEAL_COMPACT_PAUSE_TEXT"' _ "$T/common-helpers.sh")"
-CANCEL="$(bash -c '. "$1"; printf %s "$IDEAL_COMPACT_CANCEL_TEXT"' _ "$T/common-helpers.sh")"
+PAUSE="$(bash -c '. "$1"; printf %s "$SMART_COMPACT_PAUSE_TEXT"' _ "$T/common-helpers.sh")"
+CANCEL="$(bash -c '. "$1"; printf %s "$SMART_COMPACT_CANCEL_TEXT"' _ "$T/common-helpers.sh")"
 # ledger <N...>: the ledger with these tasks complete
 ledger() { { printf '# SDD ledger — plan: docs/plan.md\n'; for n in "$@"; do printf 'Task %s: complete (ok)\n' "$n"; done; } > "$LED"; }
 # seed <c5> [<done>]: history with one other-ledger line of KEY1 carrying c5 (budget
@@ -723,7 +736,7 @@ printf '%s\n❯%s\n%s\n' "$RULE" "$NB" "$RULE" > "$T/screen-empty"
 printf '%s\n❯%sTry "fix lint errors"\n%s\n' "$RULE" "$NB" "$RULE" > "$T/screen-placeholder"
 printf '%s\n❯%sdraft text\n%s\n' "$RULE" "$NB" "$RULE" > "$T/screen-draft"
 : > "$T/screen-none"
-COMPACT="$(bash -c '. "$1"; printf %s "$IDEAL_COMPACT_COMPACT_TEXT"' _ "$T/common-helpers.sh")"
+COMPACT="$(bash -c '. "$1"; printf %s "$SMART_COMPACT_PLANNED_COMPACT_TEXT"' _ "$T/common-helpers.sh")"
 CR=$'\r'
 sent() { grep ' send-keys ' "$FAKE_LOG" 2>/dev/null; }
 # idle <screen> <cursor> [phase state...]: an idle_prompt in `stopped` from the repo
@@ -937,7 +950,7 @@ unset STUB_SIDE
 ck "pc-hold-rc" "0" "$RC"
 ck "pc-hold-sent" "$EXP_CONT" "$(sent)"
 ck "pc-hold-removed" "absent" "$(absent "$PCH")"
-ck "pc-hold-message-once" "1" "$(grep -c "^ideal-compact: waiting for budget; cancel with kill $HPID\$" "$T/err")"
+ck "pc-hold-message-once" "1" "$(grep -c "^smart-compact: waiting for budget; cancel with kill $HPID\$" "$T/err")"
 [ "$(date +%s)" -ge $((R5S + 1)) ] && pass "pc-hold-after-buffer" ok || bad "pc-hold-after-buffer" "sent after reset + buffer" "early"
 
 # SIGTERM during the gate's wait, and during the budget wait -> exit 1 at once, standby+suppress

@@ -23,7 +23,7 @@ LIB="$(dirname "${BASH_SOURCE[0]}")/../common-helpers.sh"
 if [ -r "$LIB" ]; then
   . "$LIB"
 else
-  echo "high-watermark-auto-pause: common-helpers.sh not found" >&2
+  echo "smart-compact: common-helpers.sh not found" >&2
   exit 1
 fi
 
@@ -114,8 +114,8 @@ __hw_expired() {
   local now
   now="$(date +%s)"
   case "$HW_phase" in
-    stopping) [ $(( now - HW_phase_at )) -gt "$HWAP_STOPPING_TTL_SEC" ] ;;
-    compacting) [ $(( now - HW_phase_at )) -gt "$IDEAL_COMPACT_COMPACT_TTL_SEC" ] ;;
+    stopping) [ $(( now - HW_phase_at )) -gt "$SMART_COMPACT_STOPPING_TTL_SEC" ] ;;
+    compacting) [ $(( now - HW_phase_at )) -gt "$SMART_COMPACT_COMPACT_TTL_SEC" ] ;;
     waiting) [ -z "$HW_pc_pid" ] || ! kill -0 "$HW_pc_pid" 2>/dev/null ;;
     *) return 1 ;;
   esac
@@ -138,7 +138,7 @@ __emit_context() {
   printf '{"hookSpecificOutput":{"hookEventName":"%s","additionalContext":"%s"}}\n' "$1" "$(__json_str "$2")"
 }
 __emit_block() {
-  printf '{"decision":"block","reason":"%s"}\n' "$(__json_str "$HWAP_BLOCK_REASON")"
+  printf '{"decision":"block","reason":"%s"}\n' "$(__json_str "$SMART_COMPACT_BLOCK_REASON")"
 }
 
 # __hw_deliver_stop <event>: a subagent started the flow while the main agent
@@ -153,7 +153,7 @@ __hw_deliver_stop() {
   HW_stop_pending=0 HW_interrupted=1
   __hw_write
   __unlock
-  __emit_context "$1" "$HWAP_STOP_TEXT"
+  __emit_context "$1" "$SMART_COMPACT_STOP_TEXT"
 }
 
 # __hw_has_history: true when the transcript has an assistant message after
@@ -216,7 +216,7 @@ __hw_start() {
 
   # Meeting point with ideal-compact.sh (1): re-read its phase under its lock.
   # If it moved past stopped meanwhile, its own compact is on the way: back
-  # off. From armed or stopped, take its flow over the way /ideal-compact-skip
+  # off. From armed or stopped, take its flow over the way /smart-compact-skip
   # does (skip=1, so its idle_prompt sends neither /compact nor 繼續). Its
   # PreCompact then treats this compact as a takeover: standby with suppress.
   if ! __lock "$ic_lock"; then __hw_back_to_idle; return 1; fi
@@ -228,7 +228,7 @@ __hw_start() {
   esac
   __unlock
 
-  if ! __mux_send "${bw[@]}" "/compact $HWAP_COMPACT_TEXT"; then
+  if ! __mux_send "${bw[@]}" "/compact $SMART_COMPACT_FORCED_COMPACT_TEXT"; then
     # No compact is coming: give ideal-compact its skip back.
     if [ "$took" = 1 ] && __lock "$ic_lock"; then
       __state_read "$SDIR"
@@ -239,8 +239,8 @@ __hw_start() {
     return 1
   fi
   case "$kind" in
-    main) __emit_context PreToolUse "$HWAP_STOP_TEXT" ;;
-    handback) __emit_context UserPromptSubmit "$HWAP_STOP_TEXT" ;;
+    main) __emit_context PreToolUse "$SMART_COMPACT_STOP_TEXT" ;;
+    handback) __emit_context UserPromptSubmit "$SMART_COMPACT_STOP_TEXT" ;;
     prompt) __emit_block ;;
   esac
   return 0
@@ -412,13 +412,13 @@ __hw_resume() {
           return 0
         fi ;;
     esac
-    echo "high-watermark-auto-pause: account switched after compact; the blocked prompt was not resubmitted (input box: $box)" >&2
+    echo "smart-compact: account switched after compact; the blocked prompt was not resubmitted (input box: $box)" >&2
     return 0
   fi
   [ "$HW_was_interrupted" = 1 ] || return 0
   case "$box" in
-    empty|placeholder) __mux_send "$@" "$IDEAL_COMPACT_CONTINUE_TEXT" || true ;;
-    *) echo "high-watermark-auto-pause: account switched after compact; 繼續 not sent (input box: $box)" >&2 ;;
+    empty|placeholder) __mux_send "$@" "$SMART_COMPACT_CONTINUE_TEXT" || true ;;
+    *) echo "smart-compact: account switched after compact; 繼續 not sent (input box: $box)" >&2 ;;
   esac
 }
 

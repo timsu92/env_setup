@@ -18,7 +18,7 @@ LIB="$(dirname "${BASH_SOURCE[0]}")/../common-helpers.sh"
 if [ -r "$LIB" ] && . "$LIB"; then
   :
 else
-  echo "ideal-compact: common-helpers.sh not found" >&2
+  echo "smart-compact: common-helpers.sh not found" >&2
   exit 0
 fi
 
@@ -161,7 +161,7 @@ __session_notice() {
       if [ "${TERM_PROGRAM:-}" = vscode ]; then mode='disabled (VS Code terminal)'
       else mode='disabled (not in tmux or screen)'; fi ;;
   esac
-  printf '{"systemMessage":"ideal-compact: %s"}\n' "$mode"
+  printf '{"systemMessage":"smart-compact: %s"}\n' "$mode"
 }
 
 # New session (not the one /compact restarts): nothing of an old flow applies.
@@ -187,11 +187,11 @@ __on_prompt() {
   # is not the user speaking.
   __is_handback "$prompt" && return 0
   read -r first _ <<< "$prompt"
-  if [ "$first" = /ideal-compact-skip ] || [[ "$prompt" == *'<!-- ideal-compact:skip -->'* ]]; then
+  if [ "$first" = /smart-compact-skip ] || [[ "$prompt" == *'<!-- smart-compact:skip -->'* ]]; then
     kind=skip
-  elif [ "$first" = /ideal-compact-standby ] || [[ "$prompt" == *'<!-- ideal-compact:standby -->'* ]]; then
+  elif [ "$first" = /smart-compact-standby ] || [[ "$prompt" == *'<!-- smart-compact:standby -->'* ]]; then
     kind=standby
-  elif [ "$prompt" = "$IDEAL_COMPACT_CONTINUE_TEXT" ]; then
+  elif [ "$prompt" = "$SMART_COMPACT_CONTINUE_TEXT" ]; then
     kind=continue
   fi
   # hwap sends the same 繼續 (and resubmits a prompt it blocked) after its own
@@ -411,8 +411,8 @@ __on_post_tool_use() {
     __lock "$LOCK" || return 0
     __state_read "$SDIR"
     case "$IC_pending_inject:$IC_phase" in
-      pause:armed) pend="$IDEAL_COMPACT_PAUSE_TEXT" ;;
-      cancel:standby) pend="$IDEAL_COMPACT_CANCEL_TEXT" ;;
+      pause:armed) pend="$SMART_COMPACT_PAUSE_TEXT" ;;
+      cancel:standby) pend="$SMART_COMPACT_CANCEL_TEXT" ;;
     esac
     IC_pending_inject=''
     __state_write "$SDIR"
@@ -505,7 +505,7 @@ __on_post_tool_use() {
           __suppress_holds "$IC_armed_key" "$IC_armed_win" "$IC_armed_resets"
         fi || IC_suppress=0 IC_suppress_key='' IC_suppress_win='' IC_suppress_resets=0
       fi
-      if [ "$IC_suppress" = 0 ] && [ -n "$n" ] && [ "$n" -le "$IDEAL_COMPACT_ARM_TASKS" ] && [ -n "$backend" ]; then
+      if [ "$IC_suppress" = 0 ] && [ -n "$n" ] && [ "$n" -le "$SMART_COMPACT_ARM_TASKS" ] && [ -n "$backend" ]; then
         __phase_set armed
         IC_armed_key="$key" IC_armed_win="$bwin"
         if [ "$bwin" = 7d ]; then IC_armed_resets="$r7"; else IC_armed_resets="$r5"; fi
@@ -515,10 +515,10 @@ __on_post_tool_use() {
       [ "$sub" = 1 ] && [ -n "$kind" ] && IC_pending_inject="$kind"
       __state_write "$SDIR"
     elif [ "$IC_phase" = armed ] && [ "$seen" = armed ]; then
-      if [ -z "$backend" ] || { [ -n "$n" ] && [ "$n" -gt "$IDEAL_COMPACT_WARN_TASKS" ]; }; then
+      if [ -z "$backend" ] || { [ -n "$n" ] && [ "$n" -gt "$SMART_COMPACT_WARN_TASKS" ]; }; then
         __phase_set standby
         kind=cancel
-      elif [ -n "$n" ] && [ "$n" -le "$IDEAL_COMPACT_ARM_TASKS" ]; then
+      elif [ -n "$n" ] && [ "$n" -le "$SMART_COMPACT_ARM_TASKS" ]; then
         # Still armed: follow the account and window the budget is now counted on.
         IC_armed_key="$key" IC_armed_win="$bwin"
         if [ "$bwin" = 7d ]; then IC_armed_resets="$r7"; else IC_armed_resets="$r5"; fi
@@ -532,8 +532,8 @@ __on_post_tool_use() {
   fi
   [ "$sub" = 1 ] && return 0
   case "$kind" in
-    pause) text="$IDEAL_COMPACT_PAUSE_TEXT" ;;
-    cancel) text="$IDEAL_COMPACT_CANCEL_TEXT" ;;
+    pause) text="$SMART_COMPACT_PAUSE_TEXT" ;;
+    cancel) text="$SMART_COMPACT_CANCEL_TEXT" ;;
     *) text="$pend" ;;
   esac
   [ -n "$text" ] && __inject "$text"
@@ -557,7 +557,7 @@ __trim() {
 __on_stop() {
   local last quiet=0 ok=0
   last="$(__field last_assistant_message | awk 'NF { l = $0 } END { print l }')"
-  [ "$(__trim "$last")" = "$IDEAL_COMPACT_MARKER" ] || last=''
+  [ "$(__trim "$last")" = "$SMART_COMPACT_MARKER" ] || last=''
   [ "$(__trim "$(__field background_tasks)")" = '[]' ] && [ "$(__trim "$(__field session_crons)")" = '[]' ] && quiet=1
   [ -n "$last" ] && [ "$quiet" = 1 ] && ok=1
   __lock "$LOCK" || return 0
@@ -604,10 +604,10 @@ __on_notification() {
     draft) __ic_takeover stopped || true; return 0 ;;
     *) __ic_takeover stopped 1 || true; return 0 ;;
   esac
-  if [ -n "$n" ] && [ "$n" -gt "$IDEAL_COMPACT_WARN_TASKS" ]; then
-    next=continuing text="$IDEAL_COMPACT_CONTINUE_TEXT"
+  if [ -n "$n" ] && [ "$n" -gt "$SMART_COMPACT_WARN_TASKS" ]; then
+    next=continuing text="$SMART_COMPACT_CONTINUE_TEXT"
   else
-    next=to-compact text="/compact $IDEAL_COMPACT_COMPACT_TEXT"
+    next=to-compact text="/compact $SMART_COMPACT_PLANNED_COMPACT_TEXT"
   fi
   __lock "$LOCK" || return 0
   __state_read "$SDIR"
@@ -719,7 +719,7 @@ __helper_now() {
 # Our /compact finished (compacting -> waiting). Switch to the account the
 # helper's `planned` query names (it, not the budget, picks the account), then
 # wait in rounds until the gate lets the account through and the budget
-# has room (> IDEAL_COMPACT_ARM_TASKS tasks), or nothing can be known (helper
+# has room (> SMART_COMPACT_ARM_TASKS tasks), or nothing can be known (helper
 # error, unknown budget, unknown reset); then send 繼續 (waiting ->
 # continuing). Any round ends the hook without sending once __ic_wait_abort
 # says so. The input box is checked last, right before the lock.
@@ -761,7 +761,7 @@ __on_post_compact() {
       case "$bwin" in 7d) r="$r7" ;; *) r="$r5" ;; esac
       # Room left, an unknown budget, or a reset that is unknown (nothing to
       # wait for) or already passed all let 繼續 go out.
-      if [[ "$n" =~ ^[0-9]+$ ]] && [ "$n" -le "$IDEAL_COMPACT_ARM_TASKS" ] \
+      if [[ "$n" =~ ^[0-9]+$ ]] && [ "$n" -le "$SMART_COMPACT_ARM_TASKS" ] \
          && [[ "$r" =~ ^[0-9]+$ ]] && [ "$r" != 0 ] && [ "$r" -gt "$now" ]; then
         go=0
       fi
@@ -789,7 +789,7 @@ __on_post_compact() {
     tmp="$(mktemp "$pchold.XXXXXX" 2>/dev/null)" \
       && { printf '%s\n' "$hold" > "$tmp" && mv -f "$tmp" "$pchold" || rm -f "$tmp"; } 2>/dev/null
     if [ "$told" = 0 ]; then
-      echo "ideal-compact: waiting for budget; cancel with kill $$" >&2
+      echo "smart-compact: waiting for budget; cancel with kill $$" >&2
       told=1
     fi
     s=$(( hold - now )); [ "$s" -gt "$maxw" ] && s="$maxw"
@@ -823,7 +823,7 @@ __on_post_compact() {
   # The lock is released but signals stay deferred through the send, so the
   # text and its CR go out as a unit; a signal meanwhile is replayed after.
   __unlock
-  __mux_send "${bw[@]}" "$IDEAL_COMPACT_CONTINUE_TEXT" || true
+  __mux_send "${bw[@]}" "$SMART_COMPACT_CONTINUE_TEXT" || true
   __cs_leave
 }
 

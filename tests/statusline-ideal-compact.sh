@@ -91,7 +91,7 @@ new_session; state phase=armed "ledger=$T/ledger/missing.md"
 render
 [ "$(printf '%s\n' "$TXT" | wc -l)" = 2 ] && ok "unreadable ledger: two lines" || bad "unreadable ledger: two lines" "$TXT"
 
-# 4. 2 of 4 done, budget 4 (IDEAL_COMPACT_WARN_TASKS) -> warning colour; phase standby is not shown.
+# 4. 2 of 4 done, budget 4 (SMART_COMPACT_WARN_TASKS) -> warning colour; phase standby is not shown.
 new_session; state phase=standby "ledger=$LEDGER"; hist 7.0
 BACKEND_ENV="TMUX=$T/sock,1,0 TMUX_PANE=%1" render; BACKEND_ENV=''
 line3_is "budget 4: text" '📋 2 left · budget 4'

@@ -52,15 +52,15 @@ run_gate() {
 secs_between() { awk -v v="${1##*secs=}" -v lo="$2" -v hi="$3" 'BEGIN{exit !(v>=lo && v<=hi)}'; }
 
 # ---- sourcing the library ----
-out="$(bash -c 'set -u; . "$1"; declare -F __field >/dev/null && echo has_field; echo "${IDEAL_COMPACT_WARN_TASKS}/${IDEAL_COMPACT_ARM_TASKS}/${IDEAL_COMPACT_MARKER}/${IDEAL_COMPACT_RATE_SAMPLES}/${IDEAL_COMPACT_HISTORY_PER_ACCOUNT}/${IDEAL_COMPACT_SENT_TTL_SEC}/${IDEAL_COMPACT_COMPACT_TTL_SEC}/${IDEAL_COMPACT_STOPPED_TTL_SEC}/${IDEAL_COMPACT_CONTINUE_TEXT}"' _ "$T/common-helpers.sh" 2>&1)"
+out="$(bash -c 'set -u; . "$1"; declare -F __field >/dev/null && echo has_field; echo "${SMART_COMPACT_WARN_TASKS}/${SMART_COMPACT_ARM_TASKS}/${SMART_COMPACT_MARKER}/${SMART_COMPACT_RATE_SAMPLES}/${SMART_COMPACT_HISTORY_PER_ACCOUNT}/${SMART_COMPACT_SENT_TTL_SEC}/${SMART_COMPACT_COMPACT_TTL_SEC}/${SMART_COMPACT_STOPPED_TTL_SEC}/${SMART_COMPACT_CONTINUE_TEXT}"' _ "$T/common-helpers.sh" 2>&1)"
 [ "$out" = '4/2/[[STOP_FOR_COMPACT]]/5/20/120/900/900/繼續' ] && pass source "set -u: no __field, constants defined, no output" || bad source "constants" "$out"
 src_out="$(bash -c 'set -u; . "$1"' _ "$T/common-helpers.sh" 2>&1 </dev/null)"
 [ -z "$src_out" ] && pass source-quiet "sourcing prints nothing" || bad source-quiet "output" "$src_out"
-for v in PAUSE COMPACT CANCEL; do
-  txt="$(bash -c '. "$1"; n=IDEAL_COMPACT_'$v'_TEXT; printf %s "${!n}"' _ "$T/common-helpers.sh")"
+for v in PAUSE PLANNED_COMPACT CANCEL; do
+  txt="$(bash -c '. "$1"; n=SMART_COMPACT_'$v'_TEXT; printf %s "${!n}"' _ "$T/common-helpers.sh")"
   [ -n "$txt" ] && pass "text-$v" "defined ($(printf %s "$txt" | wc -c) bytes)" || bad "text-$v" "empty" ""
 done
-pause="$(bash -c '. "$1"; printf %s "$IDEAL_COMPACT_PAUSE_TEXT"' _ "$T/common-helpers.sh")"
+pause="$(bash -c '. "$1"; printf %s "$SMART_COMPACT_PAUSE_TEXT"' _ "$T/common-helpers.sh")"
 case "$pause" in *'`[[STOP_FOR_COMPACT]]`'*'`/loop`執行中'*) pass text-pause-ticks "backticks kept verbatim" ;; *) bad text-pause-ticks "ticks" "$pause" ;; esac
 [ "$(bash -c '. "$1"; printf %s "$__HWAP_HELPER"' _ "$T/common-helpers.sh")" = "$T/hwap-helper.sh" ] \
   && pass helper-path "default __HWAP_HELPER sits next to the library" || bad helper-path "default" ""
@@ -448,7 +448,7 @@ bash -c '. "$1"; __mux_cr tmux S %1; __mux_cr screen 9.x 0; __mux_cr none; echo 
 PRE='{"hook_event_name":"PreToolUse","session_id":"s1"}'
 seq_set "error:x"
 hout="$("$T/hooks/high-watermark-auto-pause.sh" <<<"$PRE" 2>"$T/herr")"; hrc=$?
-[ "$hrc" = 1 ] && [ -z "$hout" ] && grep -q 'high-watermark-auto-pause: cswap check failed (x); skipping rate-limit gate for this turn' "$T/herr" \
+[ "$hrc" = 1 ] && [ -z "$hout" ] && grep -q 'smart-compact: cswap check failed (x); skipping rate-limit gate for this turn' "$T/herr" \
   && pass hook-error "helper error -> exit 1, same stderr message" || bad hook-error "rc=$hrc" "$(cat "$T/herr")"
 seq_set ok
 hout="$("$T/hooks/high-watermark-auto-pause.sh" <<<"$PRE" 2>"$T/herr")"; hrc=$?
@@ -456,7 +456,7 @@ hout="$("$T/hooks/high-watermark-auto-pause.sh" <<<"$PRE" 2>"$T/herr")"; hrc=$?
 mv "$T/common-helpers.sh" "$T/common-helpers.sh.off"
 hout="$("$T/hooks/high-watermark-auto-pause.sh" <<<"$PRE" 2>"$T/herr")"; hrc=$?
 mv "$T/common-helpers.sh.off" "$T/common-helpers.sh"
-[ "$hrc" = 1 ] && grep -qx 'high-watermark-auto-pause: common-helpers.sh not found' "$T/herr" \
+[ "$hrc" = 1 ] && grep -qx 'smart-compact: common-helpers.sh not found' "$T/herr" \
   && pass hook-no-lib "missing library -> exit 1 + message" || bad hook-no-lib "rc=$hrc" "$(cat "$T/herr")"
 
 # ---- path helpers ----
@@ -1084,8 +1084,8 @@ out="$(ibs '2 4' '')"
 
 # ---- sending ----
 : > "$FAKE_LOG"
-sc '__mux_send tmux /tmp/s %3 "/compact $IDEAL_COMPACT_COMPACT_TEXT"'; rc=$?
-ctext="$(bash -c '. "$1"; printf %s "$IDEAL_COMPACT_COMPACT_TEXT"' _ "$T/common-helpers.sh")"
+sc '__mux_send tmux /tmp/s %3 "/compact $SMART_COMPACT_PLANNED_COMPACT_TEXT"'; rc=$?
+ctext="$(bash -c '. "$1"; printf %s "$SMART_COMPACT_PLANNED_COMPACT_TEXT"' _ "$T/common-helpers.sh")"
 want="$(printf 'tmux -S /tmp/s send-keys -l -t %%3 /compact %s\ntmux -S /tmp/s send-keys -l -t %%3 \r' "$ctext")"
 [ "$rc" = 0 ] && [ "$(cat "$FAKE_LOG")" = "$want" ] && pass send-tmux "text, then CR, as two send-keys -l calls on -S <socket> -t <pane>" || bad send-tmux "rc=$rc log" "$(cat -A "$FAKE_LOG")"
 : > "$FAKE_LOG"

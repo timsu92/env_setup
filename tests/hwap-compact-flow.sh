@@ -47,7 +47,7 @@ TP="$T/projects/-tmp-proj/sess1.jsonl"
 SDIR="$IC_TMP_BASE/-tmp-proj/sess1"
 NOW=$(date +%s)
 L() { bash -c '. "$1"; n="$2"; printf %s "${!n}"' _ "$T/common-helpers.sh" "$1"; }
-STOP="$(L HWAP_STOP_TEXT)" COMPACT="$(L HWAP_COMPACT_TEXT)" REASON="$(L HWAP_BLOCK_REASON)"
+STOP="$(L SMART_COMPACT_STOP_TEXT)" COMPACT="$(L SMART_COMPACT_FORCED_COMPACT_TEXT)" REASON="$(L SMART_COMPACT_BLOCK_REASON)"
 
 # hw_state key=value...: a fresh hwap state (phase_at now), these keys win.
 # ic_state key=value...: the same for ideal-compact's file.

@@ -4,14 +4,14 @@
 # under `set -u`. Everything here is a constant or a function definition.
 
 # ---- constants (the only copy; nothing else defines these) ----
-IDEAL_COMPACT_WARN_TASKS=4
-IDEAL_COMPACT_ARM_TASKS=2
-IDEAL_COMPACT_MARKER='[[STOP_FOR_COMPACT]]'
-IDEAL_COMPACT_RATE_SAMPLES=5
-IDEAL_COMPACT_HISTORY_PER_ACCOUNT=20
-IDEAL_COMPACT_SENT_TTL_SEC=120
-IDEAL_COMPACT_COMPACT_TTL_SEC=900
-IDEAL_COMPACT_STOPPED_TTL_SEC=900
+SMART_COMPACT_WARN_TASKS=4
+SMART_COMPACT_ARM_TASKS=2
+SMART_COMPACT_MARKER='[[STOP_FOR_COMPACT]]'
+SMART_COMPACT_RATE_SAMPLES=5
+SMART_COMPACT_HISTORY_PER_ACCOUNT=20
+SMART_COMPACT_SENT_TTL_SEC=120
+SMART_COMPACT_COMPACT_TTL_SEC=900
+SMART_COMPACT_STOPPED_TTL_SEC=900
 
 # ---- cswap add and cswap switch (what the gate runs itself, see __gate) ----
 # Tests may override all of these through the environment.
@@ -26,20 +26,20 @@ CSWAP_KILL_AFTER_SEC="${CSWAP_KILL_AFTER_SEC:-5}"
 CSWAP_ADD_RETRY_SEC="${CSWAP_ADD_RETRY_SEC:-600}"
 
 # ---- copy texts (single-quoted: they contain backticks and CJK) ----
-IDEAL_COMPACT_PAUSE_TEXT='目前用量接近上限，系統會在這個 task 結束後壓縮對話並切換帳號。請把當前 task 做完，不要開始下一個 task，如果當前 task 已經完成，就直接停下。如果有需要使用者決定或確認的事項，請先記著並等使用者詢問時提問，不要等待回答。完成後，在最後一則訊息的最後一行單獨寫上 `[[STOP_FOR_COMPACT]]`，然後停止，不要再呼叫工具。系統預期停止時沒有任何的 subagent、shell、timer、monitor、`/loop`執行中，因此如果有需要在 compact 後使用的請先讓他跑完，或是先讓系統 compact 後再重新執行。'
-IDEAL_COMPACT_COMPACT_TEXT='使用者目前不在場，不知道上次查看之後發生了什麼事。摘要請保留這幾個 task 過程中發現的事、完成了什麼與結果如何，以及每一個還在等使用者回答的問題，讓使用者回來問的時候答得出來。compact 之後不用先回報，依摘要接著做下一個 task。'
-IDEAL_COMPACT_CANCEL_TEXT='用量已經恢復，不需要停下了。請忽略先前的暫停要求，繼續正常工作，不用寫 [[STOP_FOR_COMPACT]]。'
-IDEAL_COMPACT_CONTINUE_TEXT='繼續'
+SMART_COMPACT_PAUSE_TEXT='目前用量接近上限，系統會在這個 task 結束後壓縮對話並切換帳號。請把當前 task 做完，不要開始下一個 task，如果當前 task 已經完成，就直接停下。如果有需要使用者決定或確認的事項，請先記著並等使用者詢問時提問，不要等待回答。完成後，在最後一則訊息的最後一行單獨寫上 `[[STOP_FOR_COMPACT]]`，然後停止，不要再呼叫工具。系統預期停止時沒有任何的 subagent、shell、timer、monitor、`/loop`執行中，因此如果有需要在 compact 後使用的請先讓他跑完，或是先讓系統 compact 後再重新執行。'
+SMART_COMPACT_PLANNED_COMPACT_TEXT='使用者目前不在場，不知道上次查看之後發生了什麼事。摘要請保留這幾個 task 過程中發現的事、完成了什麼與結果如何，以及每一個還在等使用者回答的問題，讓使用者回來問的時候答得出來。compact 之後不用先回報，依摘要接著做下一個 task。'
+SMART_COMPACT_CANCEL_TEXT='用量已經恢復，不需要停下了。請忽略先前的暫停要求，繼續正常工作，不用寫 [[STOP_FOR_COMPACT]]。'
+SMART_COMPACT_CONTINUE_TEXT='繼續'
 
 # ---- hwap's compact-before-switch flow (hooks/high-watermark-auto-pause.sh) ----
 # A stopping phase older than this means the queued /compact never ran.
-HWAP_STOPPING_TTL_SEC=120
-# HWAP_STOP_TEXT asks for no [[STOP_FOR_COMPACT]] marker on purpose (meeting
+SMART_COMPACT_STOPPING_TTL_SEC=120
+# SMART_COMPACT_STOP_TEXT asks for no [[STOP_FOR_COMPACT]] marker on purpose (meeting
 # point 4 with ideal-compact): a Stop without it keeps ideal-compact's armed
 # as armed, and hwap's compact then moves it to standby at PreCompact.
-HWAP_STOP_TEXT='帳號用量已到上限，系統已排定在這一輪結束時壓縮對話並切換帳號。這個工具呼叫或這則訊息處理完就立刻停下，不要再呼叫任何工具，也不要開始新的工作，用一句話說明目前做到哪裡就結束這一輪。背景的 subagent 與 shell 可以繼續跑，不用等它們結束。compact 之後系統會叫你繼續。'
-HWAP_COMPACT_TEXT='這次 compact 是因為帳號用量到上限，工作被中途打斷。摘要請保留正在進行的工作做到哪一步、下一步要做什麼、還在背景執行的 subagent 與 shell，以及每一個還在等使用者回答的問題。compact 之後依摘要接著做。'
-HWAP_BLOCK_REASON='帳號用量已到上限，系統先壓縮對話並切換帳號，完成後會自動送出這則 prompt。'
+SMART_COMPACT_STOP_TEXT='帳號用量已到上限，系統已排定在這一輪結束時壓縮對話並切換帳號。這個工具呼叫或這則訊息處理完就立刻停下，不要再呼叫任何工具，也不要開始新的工作，用一句話說明目前做到哪裡就結束這一輪。背景的 subagent 與 shell 可以繼續跑，不用等它們結束。compact 之後系統會叫你繼續。'
+SMART_COMPACT_FORCED_COMPACT_TEXT='這次 compact 是因為帳號用量到上限，工作被中途打斷。摘要請保留正在進行的工作做到哪一步、下一步要做什麼、還在背景執行的 subagent 與 shell，以及每一個還在等使用者回答的問題。compact 之後依摘要接著做。'
+SMART_COMPACT_BLOCK_REASON='帳號用量已到上限，系統先壓縮對話並切換帳號，完成後會自動送出這則 prompt。'
 
 # Next to this file (~/.claude/), so a moved ~/.claude keeps working. Callers
 # and tests may override it after sourcing.
@@ -84,7 +84,7 @@ __cswap_add_failed() {
   # <message>: tells the user on stderr and records the time, so no gate
   # retries within CSWAP_ADD_RETRY_SEC.
   local file tmp
-  echo "high-watermark-auto-pause: $1" >&2
+  echo "smart-compact: $1" >&2
   file="$(__cswap_add_failed_file)"
   mkdir -p "${file%/*}" 2>/dev/null || return 0
   tmp="$(mktemp "$file.XXXXXX" 2>/dev/null)" || return 0
@@ -119,7 +119,7 @@ __cswap_add() {
   __run_cswap "$CSWAP_ADD_TIMEOUT_SEC" "$cswap" add || rc=$?
   if [ "$rc" -eq 0 ]; then
     rm -f "$file" 2>/dev/null
-    echo "high-watermark-auto-pause: the current login was not managed by cswap; ran cswap add to bring it under management" >&2
+    echo "smart-compact: the current login was not managed by cswap; ran cswap add to bring it under management" >&2
     return 0
   fi
   if [ "$__CSWAP_TIMED_OUT" -eq 1 ]; then
@@ -285,7 +285,7 @@ __gate() {
     fi
     case "$result" in
       error:*)
-        echo "high-watermark-auto-pause: cswap check failed (${result#error:}); skipping rate-limit gate for this turn" >&2
+        echo "smart-compact: cswap check failed (${result#error:}); skipping rate-limit gate for this turn" >&2
         return 3  # The gate hook maps this to exit 1, not 2: Claude Code treats exit 2 as a "deny" and aborts the turn; we want to continue instead.
         ;;
       wait\ *)
@@ -331,19 +331,19 @@ __gate() {
         if __failed_has "$failed" "$target"; then
           # Excluded, yet named again: the helper ignores --exclude. Stop
           # here instead of spinning.
-          echo "high-watermark-auto-pause: the helper named account $target again after it failed (${failed}); skipping rate-limit gate for this turn" >&2
+          echo "smart-compact: the helper named account $target again after it failed (${failed}); skipping rate-limit gate for this turn" >&2
           __clear_hold_until
           return 3
         fi
         if [ "$target" = "$last_target" ]; then
           # The last switch was confirmed, yet the helper wants this account
           # again: whatever it sees differs from cswap's `accounts`.
-          echo "high-watermark-auto-pause: switching to account $target did not take effect" >&2
+          echo "smart-compact: switching to account $target did not take effect" >&2
           __failed_add "$fv" "$target"
         elif __switch_to "$target"; then
           last_target="$target"
         else
-          echo "high-watermark-auto-pause: switching to account $target failed (cswap switch did not succeed, or the account is not active afterwards)" >&2
+          echo "smart-compact: switching to account $target failed (cswap switch did not succeed, or the account is not active afterwards)" >&2
           __failed_add "$fv" "$target"
         fi
         continue
@@ -509,9 +509,9 @@ __unlock() {
 __phase_ttl_check() {
   local ttl
   case "$IC_phase" in
-    to-compact|continuing) ttl="$IDEAL_COMPACT_SENT_TTL_SEC" ;;
-    compacting) ttl="$IDEAL_COMPACT_COMPACT_TTL_SEC" ;;
-    stopped) ttl="$IDEAL_COMPACT_STOPPED_TTL_SEC" ;;
+    to-compact|continuing) ttl="$SMART_COMPACT_SENT_TTL_SEC" ;;
+    compacting) ttl="$SMART_COMPACT_COMPACT_TTL_SEC" ;;
+    stopped) ttl="$SMART_COMPACT_STOPPED_TTL_SEC" ;;
     *) return 1 ;;
   esac
   [ $(( $1 - IC_phase_at )) -gt "$ttl" ] || return 1
@@ -595,7 +595,7 @@ __history_latest() {
 # __history_record <hist> <ledger> <done> <current_line> <dirty> [<switched>]:
 # appends one line
 #   ts ledger done key p5 r5 p7 r7 dirty c5 c7 b5done b5pct b5r b7done b7pct b7r
-# and keeps only the newest IDEAL_COMPACT_HISTORY_PER_ACCOUNT lines of that
+# and keeps only the newest SMART_COMPACT_HISTORY_PER_ACCOUNT lines of that
 # key. <current_line> is the helper's `current` line. A <dirty> above 0 (the
 # user spoke or a compact ran) or a <switched> of 1 (the session's previous
 # entry was for another ledger) rebases both windows; only <dirty> is stored.
@@ -648,7 +648,7 @@ __history_record() {
   }
   { [ -r "$__hist" ] && cat "$__hist"; printf '%s\n' "$__line"; } > "$__tmp" 2>/dev/null
   # Drop this key's lines beyond the newest <keep> (the file is in append order).
-  if awk -F'\t' -v k="$__key" -v keep="$IDEAL_COMPACT_HISTORY_PER_ACCOUNT" \
+  if awk -F'\t' -v k="$__key" -v keep="$SMART_COMPACT_HISTORY_PER_ACCOUNT" \
        'NR == FNR { if ($4 == k) total++; next } $4 == k && ++seen <= total - keep { next } { print }' \
        "$__tmp" "$__tmp" > "$__tmp2" 2>/dev/null && mv -f "$__tmp2" "$__hist" 2>/dev/null; then
     rm -f "$__tmp"
@@ -667,7 +667,7 @@ __history_record() {
 # Read-only: no lock, no write. <current_line> is the helper's `current`
 # line (tag key p5 r5 p7 r7 thr5 thr7 buf tol), <accounts_text> its
 # `accounts` output (empty or an error: line = no accounts).
-# Per window, avg is the mean of the newest IDEAL_COMPACT_RATE_SAMPLES
+# Per window, avg is the mean of the newest SMART_COMPACT_RATE_SAMPLES
 # positive c of this key. Only when the key has none, positive c of other
 # keys count, each c * source multiplier / current multiplier, both taken
 # from <accounts_text> (`-`/missing = unknown = skipped), newest N across
@@ -682,7 +682,7 @@ __budget_tasks() {
   fi
   [ -r "$__hist" ] || __hist=/dev/null
   IC_ACC="$__acc" awk -F'\t' -v key="$__key" -v p5="$__p5" -v p7="$__p7" -v t5="$__thr5" -v t7="$__thr7" \
-    -v nmax="${IDEAL_COMPACT_RATE_SAMPLES:-5}" '
+    -v nmax="${SMART_COMPACT_RATE_SAMPLES:-5}" '
     function isnum(x) { return x ~ /^[0-9]+([.][0-9]+)?$/ }
     function mean(arr, cnt,    i, from, sum, n) {
       from = cnt - nmax + 1; if (from < 1) from = 1

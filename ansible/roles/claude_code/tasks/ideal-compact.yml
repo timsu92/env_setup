@@ -23,7 +23,7 @@
     group: "{{ setup_user }}"
     mode: "0755"
 
-- name: Create ideal-compact skill directories
+- name: Create smart compact skill directories
   ansible.builtin.file:
     path: "{{ claude_code_skills_dir }}/{{ item }}"
     state: directory
@@ -31,16 +31,26 @@
     group: "{{ setup_user }}"
     mode: "0755"
   loop:
-    - ideal-compact-skip
-    - ideal-compact-standby
+    - smart-compact-skip
+    - smart-compact-standby
 
-- name: Deploy ideal-compact skills
+- name: Deploy smart compact skills
   ansible.builtin.copy:
     src: "skills/{{ item }}/SKILL.md"
     dest: "{{ claude_code_skills_dir }}/{{ item }}/SKILL.md"
     owner: "{{ setup_user }}"
     group: "{{ setup_user }}"
     mode: "0644"
+  loop:
+    - smart-compact-skip
+    - smart-compact-standby
+
+# Both skills were renamed from ideal-compact-*, and a deployed copy would keep
+# the old slash commands alive even though the hook no longer recognises them.
+- name: Remove the old ideal-compact skills
+  ansible.builtin.file:
+    path: "{{ claude_code_skills_dir }}/{{ item }}"
+    state: absent
   loop:
     - ideal-compact-skip
     - ideal-compact-standby

@@ -199,8 +199,8 @@ ck "sig-ended-flow-planned-told" "rc=4 forced ran planned finished planned got s
 ck "sig-ended-flow-only-planned-killed" "-s TERM $(cat "$FAKE/pid-planned")" "$(paste -sd'|' "$T/killlog")"
 ck "sig-ended-flow-pid-untouched" "0" "$(grep -c "$(cat "$FAKE/pid-forced")" "$T/killlog")"
 
-# TERM that comes in while the input is still being read (before any flow exists) is replayed to the flows.
-# The flows may die of the signal before they log anything, so the proof is the entry's own kill calls.
+# TERM that comes in while the input is still being read (before any flow exists): no flow is started, the
+# entry exits 143 and removes its temp dir. The entry's own kill calls prove nothing was signalled either.
 rm -f "$FAKE"/log "$FAKE"/pid-* "$T/fifo" "$T/killlog"; : > "$FAKE/log"; mkfifo "$T/fifo"
 FAKE_PLANNED_SLEEP=30 FAKE_FORCED_SLEEP=30 FAKE_PLANNED_SIGRC=4 FAKE_FORCED_SIGRC=3 BASH_ENV="$T/killenv.sh" "$ENTRY" < "$T/fifo" > "$T/out" 2> "$T/err" & EP=$!
 KILLS+=("$EP")
@@ -210,8 +210,10 @@ ck "sig-early-entry-in-cat" "yes" "$(pgrep -P "$EP" -x cat >/dev/null && echo ye
 kill -TERM "$EP"
 evj PostCompact >&9; exec 9>&-
 wait "$EP"; RC=$?
-ck "sig-early-replayed-to-both" "2 -s TERM" "$(grep -c '^-s TERM [0-9]*$' "$T/killlog") -s TERM"
-case "$RC" in 3|4|143) pass "sig-early-rc" "a flow's rc ($RC)" ;; *) bad "sig-early-rc" "3, 4 or 143" "$RC" ;; esac
+ck "sig-early-rc" "143" "$RC"
+ck "sig-early-no-flow-started" "" "$(ran)"
+ck "sig-early-no-kill" "0" "$(cat "$T/killlog" 2>/dev/null | wc -l)"
+ck "sig-early-no-output" "" "$(cat "$T/out" "$T/err")"
 ck "sig-early-tmp-clean" "" "$(ls -A "$T/tmp")"
 
 # the rc is the flow's own exit status when a signal races with its exit (30 rounds, the flow signals the
@@ -223,6 +225,25 @@ done
 ck "sig-race-rc-is-flows" "$(printf '5 %.0s' $(seq 30))" "$got"
 ck "sig-race-tmp-clean" "" "$(ls -A "$T/tmp")"
 fresh_env
+
+# the entry finishes when the slower flow does, not at the next poll: one flow ends at once, the other
+# runs 0.4 s (both ways round). The entry's own start-up is a few tens of milliseconds.
+timed() {
+  local t0 t1
+  t0=$(date +%s%N); run "$1"; t1=$(date +%s%N); MS=$(( (t1 - t0) / 1000000 ))
+}
+fast() { if [ "$MS" -lt 550 ]; then printf 'fast'; else printf 'slow(%sms)' "$MS"; fi; }
+FAKE_FORCED_SLEEP=0.4 timed "$(evj PostCompact)"
+ck "wait-prompt-forced-slow" "rc=0 forced ran forced ready planned ran  fast" "rc=$RC $(ran) $(fast)"
+fresh_env
+FAKE_PLANNED_SLEEP=0.4 timed "$(evj PostCompact)"
+ck "wait-prompt-planned-slow" "rc=0 forced ran planned ran planned ready  fast" "rc=$RC $(ran) $(fast)"
+fresh_env
+
+# no temp dir: one message on stderr, rc 1, no flow runs
+fresh_env
+printf '%s' "$(evj Stop)" | TMPDIR="$T/no-such-dir" "$ENTRY" > "$T/out" 2> "$T/err"; RC=$?
+ck "no-tmpdir" "rc=1 err=smart-compact: cannot create temp dir" "rc=$RC err=$(head -c 200 "$T/err" | head -n1)"
 
 # library missing: one message, rc 1, no flow runs
 fresh_env
@@ -329,7 +350,6 @@ same_bytes "real-merge-nojq-bytes" "$(ctx_json "$STOP\\n\\n$PAUSE")"$'\n'
 ck "real-merge-nojq-rc" "0" "$RC"
 
 # 2. PostCompact waits for an account, then the entry gets TERM: both flows are told and cancel like before
-export STUB_GATE='printf "wait %s %s" $(( $(date +%s) + 600 )) $(( $(date +%s) + 500 ))'
 reset; export STUB_GATE='printf "wait %s %s" $(( $(date +%s) + 600 )) $(( $(date +%s) + 500 ))'
 hw_state phase=compacting interrupted=1
 evreal PostCompact > "$T/pc.json"

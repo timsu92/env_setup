@@ -105,3 +105,10 @@ Expected: 每個檔案都 `PASS`，包括新的 `hwap-helper-timezone.sh`
 git add ansible/roles/claude_code/files/hwap-helper.sh tests/hwap-helper-timezone.sh
 git commit -m "fix(claude): hwap-helper 的 jq 與 python 用同一套 resetsAt 文法，帶位移的換算成 UTC (#58)"
 ```
+
+## 執行紀錄
+
+- **四份 `ts` 合成兩份** (`702e4d6`)：jq 的放在 `JQ_TS_DEFS`，`JQ_PCT_DEFS` 與 `--with-usage` 的 jq 都接上它。python 的放在 `PY_TS`，接在 `PY_COMMON` 與 `--with-usage` 的 python 前面。regex 用 `\A`/`\z` 與 `fullmatch`，兩邊都不接受結尾的換行
+- **日曆上不存在的時間** (`4a4f33b`)：task review 的 reviewer 與 Codex 都指出符合文法的 `2026-02-31T00:00:00Z`、`T10:00:60Z` 會被 jq 的 `fromdateiso8601` 正規化成別的時間，python 則丟例外。jq 改成把算出來的 epoch 用 `todate` 轉回字串，跟原本的日期時間不同就當成無法解析
+- **1970 的下限與 python 的 round trip** (`9029ee3`)：最終 review 的 fuzz (jq 1.6 與 1.7 共約 3300 次比較) 只剩年份 0001–0999 不一致 (jq 1.7 的 `todate` 不補零)，另外 jq 1.7 的 `fromdateiso8601` 對 epoch -1、-2 本身就失敗，而 Python 3.14 的 `fromisoformat` 接受 `T24:00:00`。Ruling: 兩條路徑都要求日期時間部分 (位移之前) 當成 UTC 讀不早於 `1970-01-01T00:00:00`，python 也做 round trip — 只補 jq 的年份補零不選，因為那樣仍留著 epoch -1、-2 的差異 — 早於 1970 的 `resetsAt` 變成無法解析 (cswap 不會給這種值)。`T24:00:00` 的列在 Docker 的 Python 3.12 上本來就會過，re-review 另外在 `python:3.14-slim` (3.14.10) 確認 helper 的 python 路徑回 `error:cswap_output_unparsable`
+- **`--with-usage` 的數字 `resetsAt`**：判斷、`current`、`accounts`、`planned` 把數字當成 epoch，`--with-usage` 的第二行只讀字串，數字會讓它回 `usage none`。兩條路徑一致，是 A6 之前就有的行為 (稽核第 26 項)，檔頭已寫明

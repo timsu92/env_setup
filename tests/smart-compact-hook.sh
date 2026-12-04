@@ -328,7 +328,7 @@ state_file() {
   for a in "$@"; do case "$a" in phase=*) ph="${a#phase=}" ;; esac; done
   mkdir -p "$SDIR"
   { printf 'phase=%s\n' "$ph"; [ "$ph" = standby ] || printf 'kind=%s\n' "$kind"
-    printf '%s\n' phase_at="$NOW" dirty=0 skip=0 suppress=0 "$@"; } > "$SDIR/smart-compact-state"
+    printf '%s\n' phase_at="$(date +%s)" dirty=0 skip=0 suppress=0 "$@"; } > "$SDIR/smart-compact-state"
 }
 hw_state() { state_file forced "$@"; }
 ic_state() { state_file planned "$@"; }

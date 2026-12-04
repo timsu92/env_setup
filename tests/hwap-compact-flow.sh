@@ -63,7 +63,7 @@ STOP="$(L SMART_COMPACT_STOP_TEXT)" COMPACT="$(L SMART_COMPACT_FORCED_COMPACT_TE
 # (phase_at now), these keys win.
 state_file() {  # <kind-for-a-phase> key=value...
   local kind="$1" a ph=standby; shift
-  local -a lines=(phase_at="$NOW" dirty=0 skip=0 suppress=0)
+  local -a lines=(phase_at="$(date +%s)" dirty=0 skip=0 suppress=0)
   for a in "$@"; do
     case "$a" in phase=idle) a=phase=standby ;; phase=*) ph="${a#phase=}" ;; esac
     lines+=("$a")
@@ -358,12 +358,12 @@ done
 # treating it as another hook's start (rc 2, no gate, no switch); an armed phase with kind=forced
 # is not a forced phase either and is upgraded like any armed phase.
 reset; box empty "2 1 0"; seq_set "switch 2"
-printf '%s\n' phase=standby kind=forced phase_at="$NOW" dirty=0 skip=0 suppress=0 > "$SDIR/smart-compact-state"
+printf '%s\n' phase=standby kind=forced phase_at="$(date +%s)" dirty=0 skip=0 suppress=0 > "$SDIR/smart-compact-state"
 send PreToolUse --arg tool_name Bash
 ck "stale-kind-standby-starts" "$EXP_COMPACT" "$(keys)"
 hw_all "stale-kind-standby-state" "phase=queued kind=forced interrupted=1"
 reset; box empty "2 1 0"; seq_set "switch 2"
-printf '%s\n' phase=armed kind=forced phase_at="$NOW" dirty=0 skip=0 suppress=0 > "$SDIR/smart-compact-state"
+printf '%s\n' phase=armed kind=forced phase_at="$(date +%s)" dirty=0 skip=0 suppress=0 > "$SDIR/smart-compact-state"
 send PreToolUse --arg tool_name Bash
 ck "stale-kind-armed-starts" "$EXP_COMPACT" "$(keys)"
 hw_all "stale-kind-armed-state" "phase=queued kind=forced interrupted=1"
@@ -538,7 +538,7 @@ ck "old-files-postcompact-untouched" "$sum0" "$(old_sum)"
 # another hook starts the flow inside the same window: this event passes
 # like one arriving while queued (a user prompt is not blocked, starts a turn
 # and carries a waiting stop request)
-race_hw="printf '%s\\n' phase=queued kind=forced phase_at=$NOW stop_pending=1 > '$SDIR/smart-compact-state'"
+race_hw="printf '%s\\n' phase=queued kind=forced phase_at=$(date +%s) stop_pending=1 > '$SDIR/smart-compact-state'"
 reset; box empty "2 1 0"; seq_set "switch 2"
 FAKE_ON_CAPTURE="$race_hw" send UserPromptSubmit --arg prompt "hello"
 ck "race-prompt-out" "$(ctx UserPromptSubmit)" "$(out)"

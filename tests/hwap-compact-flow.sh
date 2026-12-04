@@ -186,23 +186,47 @@ for ph in to-compact compacting waiting continuing; do
   ck "ic-$ph-no-keys" "" "$(keys)"
   ck "ic-$ph-confirmed" "0" "$(grep -c -e '--exclude' "$FAKE_LOG")"
 done
-# nothing to compact (no assistant message since the last compact boundary):
-# /compact would fail without a PostCompact, so the switch is direct
+# The flow starts only once the context has reached SMART_COMPACT_MIN_CONTEXT (200000, the sum
+# of the last main-conversation assistant record's three input fields). Below it a /compact
+# saves too little re-reading to be worth the wait, and with no assistant message since the
+# last compact boundary /compact would fail without a PostCompact: the switch is direct.
+# An unreadable transcript counts as reached (the rows above and below have none).
+# tpa <in> <cache_read> <cache_create> [sidechain] [model]: one assistant record
+tpa() { printf '{"type":"assistant","isSidechain":%s,"message":{"model":"%s","role":"assistant","usage":{"input_tokens":%s,"cache_read_input_tokens":%s,"cache_creation_input_tokens":%s,"output_tokens":5}}}\n' "${4:-false}" "${5:-claude-fake}" "$1" "$2" "$3"; }
+tpb() { printf '{"type":"system","subtype":"compact_boundary"}\n{"type":"user","message":{"role":"user","content":"summary"}}\n'; }
 mkdir -p "$(dirname "$TP")"
+# start-below-threshold: 1 + 199372 + 626 = 199999
+{ tpa 1 199372 626; } > "$TP"
+reset; box empty "2 1 0"; seq_set "switch 2" "switch 2"
+send UserPromptSubmit --arg prompt "hello"
+fallback "start-below-threshold"
+ck "start-below-threshold-not-blocked" "" "$(out)"
+# start-at-threshold: 2 + 199372 + 626 = 200000
+{ tpa 2 199372 626; } > "$TP"
+reset; box empty "2 1 0"; seq_set "switch 2"
+send PreToolUse --arg tool_name Bash
+ck "start-at-threshold" "queued" "$(hw phase)"
+# a session with no assistant message at all (the old no-history row)
 printf '%s\n' '{"type":"user","message":{"role":"user","content":"hi"}}' > "$TP"
 reset; box empty "2 1 0"; seq_set "switch 2" "switch 2"
 send UserPromptSubmit --arg prompt "hello"
-fallback "no-history"
-ck "no-history-not-blocked" "" "$(out)"
-printf '%s\n' '{"type":"assistant","message":{"role":"assistant","content":"x"}}' \
-  '{"type":"system","subtype":"compact_boundary"}' '{"type":"user","message":{"role":"user","content":"summary"}}' > "$TP"
+fallback "start-no-assistant"
+# start-after-boundary-none: 300000 before the last compact boundary does not count
+{ tpa 0 300000 0; tpb; } > "$TP"
 reset; box empty "2 1 0"; seq_set "switch 2" "switch 2"
 send PreToolUse --arg tool_name Bash
-fallback "history-before-boundary"
-printf '%s\n' '{"type":"system","subtype":"compact_boundary"}' '{"type":"assistant","message":{"role":"assistant","content":"x"}}' > "$TP"
+fallback "start-after-boundary-none"
+# an assistant record after the boundary that reaches the threshold: the flow starts
+{ tpa 0 100 0; tpb; tpa 0 250000 0; } > "$TP"
 reset; box empty "2 1 0"; seq_set "switch 2"
 send PreToolUse --arg tool_name Bash
-ck "history-after-boundary" "queued" "$(hw phase)"
+ck "start-after-boundary-found" "queued" "$(hw phase)"
+# start-synthetic-last: the account just hit its limit and Claude Code wrote an all-zero <synthetic> error
+# record last: the context is the 300000 before it, so the flow starts
+{ tpa 0 300000 0; tpa 0 0 0 false '<synthetic>'; } > "$TP"
+reset; box empty "2 1 0"; seq_set "switch 2"
+send PreToolUse --arg tool_name Bash
+ck "start-synthetic-last" "queued" "$(hw phase)"
 rm -f "$TP"
 
 # a main-agent tool call while compacting: the compact failed, the gate is back
@@ -284,6 +308,20 @@ for ph in armed stopped; do
     ck "up-sendfail-$ph-$kind-direct" "cswap switch 2" "$(switched)"
     ck "up-sendfail-$ph-$kind-quiet" "" "$(out)"
   done
+done
+# up-below-threshold: the conditions hold but the context is 1000 tokens: the planned flow's phase is not
+# upgraded (every field as it was, like after a failed /compact) and the switch is direct
+for ph in armed stopped; do
+  reset; box empty "2 1 0"; seq_set "switch 2" "switch 2"
+  ic_state phase=$ph phase_at=$((NOW - 50)) $UP_FIX cheap_obs="KA 1 2" skip=1 dirty=3 ledger=/x/progress.md
+  mkdir -p "$(dirname "$TP")"; tpa 0 1000 0 > "$TP"
+  before="$(snap)"
+  send PreToolUse --arg tool_name Bash
+  ck "up-below-threshold-$ph" "$before" "$(snap)"
+  ck "up-below-threshold-$ph-direct" "cswap switch 2" "$(switched)"
+  ck "up-below-threshold-$ph-keys" "" "$(keys)"
+  ck "up-below-threshold-$ph-quiet" "" "$(out)"
+  rm -f "$TP"
 done
 # the compact fails and something else (a PreCompact) already moved the phase on: left alone
 reset; box empty "2 1 0"; seq_set "switch 2" "switch 2"; ic_state phase=armed $UP_FIX

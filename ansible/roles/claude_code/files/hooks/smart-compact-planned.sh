@@ -411,7 +411,7 @@ __inject() {
 
 __on_post_tool_use() {
   local sub=0 pend='' ledger hist='' pdir done latest record=0 completion=0 d0 res sw
-  local seen changed=0 acc budget n bwin backend key r5 r7 text='' kind=''
+  local seen changed=0 acc budget n bwin backend key r5 r7 text='' kind='' ready
   [ -n "$(__field agent_id)" ] && sub=1
   __state_read "$SDIR"
   # The agent called a tool after it stopped: it is working again.
@@ -511,6 +511,15 @@ __on_post_tool_use() {
     key='' r5='' r7=''
     case "$CUR" in error:*|'') ;; *) read -r _ key _ r5 _ r7 _ <<< "$CUR" ;; esac
     backend="$(__mux_backend)"
+    # Arming (standby to armed, below) needs a context that has reached
+    # SMART_COMPACT_MIN_CONTEXT: below it a compact saves too little, and the
+    # task right after a compact would arm again. Asked here, before the lock (no
+    # transcript read while it is held), and only when the budget would arm. An
+    # armed flow is never asked: a context that shrank does not cancel it.
+    ready=1
+    if [ "$seen" = standby ] && [ -n "$n" ] && [ "$n" -le "$SMART_COMPACT_ARM_TASKS" ] && [ -n "$backend" ]; then
+      __context_ready "$TPATH" || ready=0
+    fi
     __lock "$LOCK" || return 0
     __state_read "$SDIR"
     if [ "$IC_phase" = standby ] && [ "$seen" = standby ] && __planned_owns; then
@@ -521,7 +530,7 @@ __on_post_tool_use() {
           __suppress_holds "$IC_armed_key" "$IC_armed_win" "$IC_armed_resets"
         fi || IC_suppress=0 IC_suppress_key='' IC_suppress_win='' IC_suppress_resets=0
       fi
-      if [ "$IC_suppress" = 0 ] && [ -n "$n" ] && [ "$n" -le "$SMART_COMPACT_ARM_TASKS" ] && [ -n "$backend" ]; then
+      if [ "$IC_suppress" = 0 ] && [ -n "$n" ] && [ "$n" -le "$SMART_COMPACT_ARM_TASKS" ] && [ -n "$backend" ] && [ "$ready" = 1 ]; then
         __phase_set armed
         IC_armed_key="$key" IC_armed_win="$bwin"
         if [ "$bwin" = 7d ]; then IC_armed_resets="$r7"; else IC_armed_resets="$r5"; fi

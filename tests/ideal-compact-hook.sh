@@ -446,6 +446,35 @@ st_all "ptu-no-backend" "phase=standby"
 no_stdout "ptu-no-backend-quiet"
 ck "ptu-no-backend-recorded" "2" "$(hlast "$LEDP" 3)"
 
+# Arming also needs the context to have reached SMART_COMPACT_MIN_CONTEXT (200000), read from
+# the transcript: the sum of the last main-conversation assistant record's three input fields.
+# Every other row has no transcript (TP does not exist), which counts as reached.
+# tpa <in> <cache_read> <cache_create>: one assistant record; tp_put <records...>: TP holds them
+tpa() { printf '{"type":"assistant","isSidechain":false,"message":{"model":"claude-fake","role":"assistant","usage":{"input_tokens":%s,"cache_read_input_tokens":%s,"cache_creation_input_tokens":%s,"output_tokens":5}}}' "$1" "$2" "$3"; }
+tp_put() { mkdir -p "$(dirname "$TP")"; printf '%s\n' "$@" > "$TP"; }
+# arm-below-threshold: budget 2 and a completed task, but 199999 tokens -> stays standby, nothing said
+seed 20 1; ledger 1 2
+set_state phase=standby
+tp_put "$(tpa 1 199372 626)"
+ptu Bash '{"command":"task-done docs/plan.md 2 abc -- true"}'
+st_all "arm-below-threshold" "phase=standby suppress=0"
+no_stdout "arm-below-threshold-quiet"
+ck "arm-below-threshold-recorded" "2" "$(hlast "$LEDP" 3)"
+# arm-at-threshold: the same with 200000 -> armed, pause text
+seed 20 1; ledger 1 2
+set_state phase=standby
+tp_put "$(tpa 2 199372 626)"
+ptu Bash '{"command":"task-done docs/plan.md 2 abc -- true"}'
+st_all "arm-at-threshold" "phase=armed armed_key=KEY1"
+ck "arm-at-threshold-text" "$PAUSE" "$(ctx)"
+# arm-after-boundary-none: nothing from the assistant since the last compact boundary -> below
+seed 20 1; ledger 1 2
+set_state phase=standby
+tp_put "$(tpa 0 300000 0)" '{"type":"system","subtype":"compact_boundary"}' '{"type":"user","message":{"role":"user","content":"summary"}}'
+ptu Bash '{"command":"task-done docs/plan.md 2 abc -- true"}'
+st_all "arm-after-boundary-none" "phase=standby"
+rm -f "$TP"
+
 # files an older version left behind (ideal-compact-state, ideal-compact-history) are not read, written or deleted: the same events give the same result as without them
 OLD_ST="$SDIR/ideal-compact-state"; OLD_HIST="$(dirname "$RHIST")/ideal-compact-history"
 seed 20 1; ledger 1 2
@@ -504,6 +533,15 @@ set_state phase=armed ledger="$LEDP" armed_key=KEY1 armed_win=5h armed_resets=$R
 edit_led
 st_all "ptu-rearm" "phase=armed"
 ck "ptu-rearm-text" "$PAUSE" "$(ctx)"
+# armed-stays-below: once armed, a smaller context (1000 tokens) neither cancels nor stops the
+# flow, and the pause text still comes: the threshold is only for arming
+seed 20 1; ledger 1 2
+set_state phase=armed ledger="$LEDP" armed_key=KEY1 armed_win=5h armed_resets=$R5 cheap_obs="$OBS_A"
+tp_put "$(tpa 0 1000 0)"
+edit_led
+st_all "armed-stays-below" "phase=armed"
+ck "armed-stays-below-text" "$PAUSE" "$(ctx)"
+rm -f "$TP"
 
 # standby + suppress
 seed 20 1; ledger 1 2
@@ -1186,6 +1224,25 @@ st_all "pc-unsure-state" "phase=standby suppress=1 inputbox_fail=1"
 FAKE_SCREEN="$T/screen-empty"
 pc_bg inputbox_fail=1; pc_wait 5
 st_all "pc-empty-resets-inputbox-fail" "phase=continuing inputbox_fail=0"
+
+# b4-loop-guard: a planned compact that came back with `stay` and sent 繼續, then the next completed
+# task with the budget still at 2. The context is now 120000 (after the boundary), so the flow stays in
+# standby instead of arming and compacting once per task.
+pchist 20; pc_cur $R5
+printf '1 KEY1 1 1 50 %s 20 %s 1 1\n2 KEY2 0 1 10 %s 20 %s 1 1\n' $R5 $R7 $R5 $R7 > "$T/accounts"
+echo stay > "$T/planned"
+pc_bg; pc_wait 10
+ck "b4-loop-guard-sent" "$EXP_CONT" "$(sent)"
+st_all "b4-loop-guard-continuing" "phase=continuing"
+send UserPromptSubmit --arg prompt "繼續"
+st_all "b4-loop-guard-keyed" "phase=standby"
+: > "$T/accounts"; : > "$T/planned"; pc_cur $R5
+seed 20 1; ledger 1 2
+tp_put "$(tpa 0 300000 0)" '{"type":"system","subtype":"compact_boundary"}' '{"type":"user","message":{"role":"user","content":"summary"}}' "$(tpa 0 120000 0)"
+ptu Bash '{"command":"task-done docs/plan.md 2 abc -- true"}'
+st_all "b4-loop-guard" "phase=standby"
+no_stdout "b4-loop-guard-quiet"
+rm -f "$TP"
 
 # PostCompact outside compacting does nothing
 for ph in standby armed waiting continuing; do

@@ -168,26 +168,20 @@ __hw_deliver_stop() {
   __emit_context "$1" "$SMART_COMPACT_STOP_TEXT"
 }
 
-# __hw_has_history: true when the transcript has an assistant message after
-# its last compact boundary. Without one, /compact answers "Not enough
-# messages to compact": PreCompact fires but PostCompact never does. Such a
-# short context is cheap to carry over, so the switch happens directly. An
-# unreadable transcript counts as having history.
-__hw_has_history() {
-  local tp
-  tp="$(__field transcript_path)"
-  [ -r "$tp" ] || return 0
-  awk '/"subtype":"compact_boundary"/ { n = 0 } /"role":"assistant"/ { n = 1 } END { exit !n }' "$tp" 2>/dev/null
-}
-
 # __hw_start <main|sub|prompt|handback>: starts the compact-before-switch
 # flow (queued). 0 when it started here, 2 when another hook started it a
 # moment ago (the caller treats the event as one arriving while queued), 1
 # when it cannot start and the caller switches directly. Conditions, all of
-# them: a transcript with something to compact, a multiplexer, the phase in
-# standby, armed or stopped and not this flow's (any later phase means the
+# them: a context that has reached SMART_COMPACT_MIN_CONTEXT (__context_ready:
+# below it a compact saves too little re-reading to be worth the wait, and
+# with no assistant message since the last compact boundary /compact answers
+# "Not enough messages to compact", PreCompact fires but PostCompact never
+# does; an unreadable transcript counts as reached), a multiplexer, the phase
+# in standby, armed or stopped and not this flow's (any later phase means the
 # planned flow's own compact is under way or just done, and its PostCompact
-# chooses the account), an input box with nothing typed.
+# chooses the account), an input box with nothing typed. The context check
+# comes first and is not repeated after the planned flow's phase is upgraded,
+# so a context below the threshold leaves that phase as it was.
 # From armed or stopped the planned flow's phase is upgraded in the same
 # write: queued with kind=forced, and suppress=1 for the window it was armed
 # on (armed_* copied, like a phase timeout), so the planned flow does not
@@ -198,7 +192,7 @@ __hw_start() {
   local -a bw
   local o_phase o_kind o_at o_skip o_sup o_skey o_swin o_sres o_pend o_sp o_int o_pc
   [ -n "$SDIR" ] || return 1
-  __hw_has_history || return 1
+  __context_ready "$(__field transcript_path)" || return 1
   backend="$(__mux_backend)"
   [ -n "$backend" ] || return 1
   # This unlocked read only filters early; the decision is the locked re-read below.

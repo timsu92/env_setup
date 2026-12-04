@@ -209,8 +209,22 @@ __switch_to() {
   return 1
 }
 
+# The failed list: account numbers whose switch failed, comma separated, kept in
+# a variable of the caller's. Every helper question after a failure carries
+# --exclude <list>, so a failed account is not the target again.
+# __failed_has <list> <num>: 0 when <num> is on the list.
+__failed_has() {
+  case ",$1," in *",$2,"*) return 0 ;; esac
+  return 1
+}
+# __failed_add <var> <num>: appends <num> to the list held in the variable <var>.
+__failed_add() {
+  local __fa_cur="${!1}"
+  printf -v "$1" '%s' "${__fa_cur:+$__fa_cur,}$2"
+}
+
 __gate() {
-  # Usage: __gate [abort_fn] [defer]. Returns 0 when the active account is
+  # Usage: __gate [abort_fn] [defer] [failed_var]. Returns 0 when the active account is
   # usable, 3 when the helper failed (the caller decides what that means; the
   # message is already printed), 4 when abort_fn returned non-zero (it is
   # called right before sleeping and right before each switch attempt), 5 when defer is 1
@@ -246,15 +260,21 @@ __gate() {
   # (or that the helper names again after a confirmed switch, "did not take
   # effect") goes on a failed list kept for this call, and every later helper
   # question carries --exclude <list>, so the gate neither retries it nor
-  # sleeps over it.
+  # sleeps over it. The list is a fresh one per call, unless failed_var names a
+  # variable that holds one (comma separated): the gate then starts from it and
+  # adds its own failures to it, so a caller that waits in several rounds (and
+  # switches elsewhere too, like ideal-compact's PostCompact) shares one list
+  # for the whole wait. hwap passes none.
   # Every sleep, the helper call and the cswap commands run in the background
   # and are waited for, so a SIGTERM trap in the caller fires at once instead
   # of after they finish. Their pid goes in __SLEEP_PID, the same variable the
   # caller's own sleeps use, so the trap kills whichever one is running.
-  local abort_fn="${1:-}" defer="${2:-}" hold_until=0 reset_at=0 add_tried=0 last_target='' failed=''
+  local abort_fn="${1:-}" defer="${2:-}" fv="${3:-}" hold_until=0 reset_at=0 add_tried=0 last_target='' __gate_failed=''
+  [ -n "$fv" ] || fv=__gate_failed
   __clear_hold_until
   while :; do
-    local result now wait_s target
+    local result now wait_s target failed
+    failed="${!fv}"
     if [ -x "$__HWAP_HELPER" ]; then
       # The accounts that failed to switch are left out of the helper's
       # candidates (--exclude), though their resets still count for a wait.
@@ -308,25 +328,23 @@ __gate() {
         # the caller says stop meanwhile, never start another switch, which
         # would change the account machine-wide after the wait is over.
         if [ -n "$abort_fn" ] && ! "$abort_fn"; then __clear_hold_until; return 4; fi
-        case ",$failed," in
-          *",$target,"*)
-            # Excluded, yet named again: the helper ignores --exclude. Stop
-            # here instead of spinning.
-            echo "high-watermark-auto-pause: the helper named account $target again after it failed (${failed}); skipping rate-limit gate for this turn" >&2
-            __clear_hold_until
-            return 3
-            ;;
-        esac
+        if __failed_has "$failed" "$target"; then
+          # Excluded, yet named again: the helper ignores --exclude. Stop
+          # here instead of spinning.
+          echo "high-watermark-auto-pause: the helper named account $target again after it failed (${failed}); skipping rate-limit gate for this turn" >&2
+          __clear_hold_until
+          return 3
+        fi
         if [ "$target" = "$last_target" ]; then
           # The last switch was confirmed, yet the helper wants this account
           # again: whatever it sees differs from cswap's `accounts`.
           echo "high-watermark-auto-pause: switching to account $target did not take effect" >&2
-          failed="${failed:+$failed,}$target"
+          __failed_add "$fv" "$target"
         elif __switch_to "$target"; then
           last_target="$target"
         else
           echo "high-watermark-auto-pause: switching to account $target failed (cswap switch did not succeed, or the account is not active afterwards)" >&2
-          failed="${failed:+$failed,}$target"
+          __failed_add "$fv" "$target"
         fi
         continue
         ;;

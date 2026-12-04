@@ -675,7 +675,9 @@ __ic_sleep() {
 # (`switch <num>`) through __switch_to, which also confirms through the helper's
 # `accounts` that it is now the active one; 0 when it did. Any other answer
 # (`stay`, `error:*`, empty) is no switch. An account whose switch failed goes on
-# PC_FAILED (comma separated, one list for the whole PostCompact run) and every
+# PC_FAILED (comma separated, one list for the whole PostCompact run, shared with
+# the __gate calls of the same wait: they take it as their failed_var, so an
+# account that failed in either place is not the target of the other) and every
 # later `planned` carries --exclude <list>, so it is not picked again; the next
 # candidate is asked for at once (unless __ic_wait_abort says the wait is over),
 # until one switch works or none is left.
@@ -694,10 +696,10 @@ __pick_switch() {
     read -r verb n <<< "$__HELPER_OUT"
     [ "$verb" = switch ] && [[ "$n" =~ ^[0-9]+$ ]] || return 1
     # The helper names an account it was told to leave out: stop, don't spin.
-    case ",$PC_FAILED," in *",$n,"*) return 1 ;; esac
+    __failed_has "$PC_FAILED" "$n" && return 1
     if __switch_to "$n"; then __SLEEP_PID=; return 0; fi
     __SLEEP_PID=
-    PC_FAILED="${PC_FAILED:+$PC_FAILED,}$n"
+    __failed_add PC_FAILED "$n"
   done
 }
 
@@ -743,7 +745,7 @@ __on_post_compact() {
 
   while :; do
     __ic_wait_abort || return 0
-    __gate __ic_wait_abort; rc=$?
+    __gate __ic_wait_abort '' PC_FAILED; rc=$?
     __SLEEP_PID=
     case "$rc" in 3) break ;; 4) return 0 ;; esac
     # The budget and the helper's `planned` query are asked again every round,

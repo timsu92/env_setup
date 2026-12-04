@@ -1061,6 +1061,37 @@ kill -TERM "$HPID"; pc_wait 2
 unset IC_MAX_WAIT_SEC
 : > "$T/accounts"; : > "$T/planned"; pc_cur $R5
 
+# One PostCompact wait shares one failed list between __pick_switch's `planned` and the
+# gate. (a) `planned` names 2 and `cswap switch 2` fails; the gate's question then carries
+# --exclude 2 (the stub's gate answers `switch 2` only to a question without it), so 2 is
+# not switched to a second time, and 繼續 goes out (the reset is unknown).
+pchist 20 10; pc_cur 0
+printf '1 KEY1 1 1 50 %s 20 %s 1 1\n2 KEY2 0 1 10 %s 20 %s 1 1\n' $R5 $R7 $R5 $R7 > "$T/accounts"
+echo 'switch 2' > "$T/planned"
+export STUB_SWITCH_RC_2=1 STUB_GATE='[ "$1" = --exclude ] || echo "switch 2"'
+pc_bg; pc_wait 10
+unset STUB_SWITCH_RC_2 STUB_GATE
+ck "pc-shared-failed-planned-rc" "0" "$RC"
+ck "pc-shared-failed-planned-switched-once" "cswap switch 2" "$(switched)"
+ck "pc-shared-failed-planned-gate-excludes" "helper --exclude 2" "$(grep -x -e 'helper --exclude 2' "$FAKE_LOG" | head -n1)"
+ck "pc-shared-failed-planned-sent" "$EXP_CONT" "$(sent)"
+: > "$T/accounts"; : > "$T/planned"; pc_cur $R5
+
+# (b) the other way round: the gate's switch to 3 fails (planned names nothing, so the first
+# __pick_switch does not run one), then `planned` carries --exclude 3, and so does every later
+# gate question (no second `cswap switch 3` while the hook waits for the reset).
+pchist 20 10; pc_cur $R5
+printf '1 KEY1 1 1 50 %s 20 %s 1 1\n3 KEY3 0 1 10 %s 20 %s 1 1\n' $R5 $R7 $R5 $R7 > "$T/accounts"
+: > "$T/planned"
+export STUB_SWITCH_RC_3=1 IC_MAX_WAIT_SEC=1 STUB_GATE='[ "$1" = --exclude ] || echo "switch 3"'
+pc_bg; until_ok 5 test -s "$PCH"; sleep 2.5
+ck "pc-shared-failed-gate-switched-once" "cswap switch 3" "$(switched)"
+ck "pc-shared-failed-gate-planned-excludes" "helper planned --exclude 3" "$(grep -x -e 'helper planned --exclude 3' "$FAKE_LOG" | head -n1)"
+ck "pc-shared-failed-gate-waiting" "waiting" "$(st phase)"
+kill -TERM "$HPID"; pc_wait 2
+unset STUB_SWITCH_RC_3 IC_MAX_WAIT_SEC STUB_GATE
+: > "$T/accounts"; : > "$T/planned"; pc_cur $R5
+
 # `cswap switch 2` is slow and then fails; the user takes over (phase standby)
 # while it runs. The next candidate is not asked for or switched to: the hook
 # ends, nothing sent, no `cswap switch 3`.

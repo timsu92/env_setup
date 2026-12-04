@@ -32,6 +32,7 @@ hwap() { reg "$1" /h/hwap.sh PreToolUse:691200 UserPromptSubmit:691200 Stop; }
 ic()   { reg "$1" /h/ic.sh PostToolUse Stop PostCompact:691200 UserPromptSubmit; }
 commands() { jq -c "[.hooks.$1[].hooks[0].command]" "$SETTINGS"; }
 
+declare -A malformed_result
 for b in jq python; do
   rm -rf "${CLAUDE_CONFIG_DIR:?}"/*
 
@@ -87,7 +88,7 @@ for b in jq python; do
   rm -rf "${CLAUDE_CONFIG_DIR:?}"/*
   hwap "$b" >/dev/null; ic "$b" >/dev/null
   # Foreign entries on both sides of ours, and a duplicate of the removed script.
-  jq '.hooks.Stop = [{"hooks":[{"type":"command","command":"foreign-1"}]}] + .hooks.Stop
+  jq '.hooks.Stop = [{"matcher":"M","hooks":[{"type":"command","command":"foreign-1","timeout":7}]}] + .hooks.Stop
       + [{"hooks":[{"type":"command","command":"/h/ic.sh"}]}, {"hooks":[{"type":"command","command":"foreign-2"}]}]' \
     "$SETTINGS" > "$ISO/s" && mv "$ISO/s" "$SETTINGS"
   before="$(cat "$SETTINGS")"
@@ -99,6 +100,11 @@ for b in jq python; do
     && pass "$b" "--remove keeps other entries and their order" || bad "$b" "--remove order" "$(commands Stop)"
   [ "$(commands PreToolUse)" = '["/h/hwap.sh"]' ] && [ "$(commands UserPromptSubmit)" = '["/h/hwap.sh"]' ] \
     && pass "$b" "--remove leaves the other script's other events alone" || bad "$b" "--remove other events" "$(jq -c .hooks "$SETTINGS")"
+  # Whole entries, not just command names: a foreign entry's other fields (matcher,
+  # timeout) must survive, and the result is exactly the file before minus our entries.
+  want="$(printf '%s' "$before" | jq -c '.hooks |= (map_values(map(select(.hooks[0].command != "/h/ic.sh"))) | with_entries(select(.value | length > 0)))')"
+  [ "$(jq -c . "$SETTINGS")" = "$want" ] \
+    && pass "$b" "--remove keeps every other entry whole" || bad "$b" "--remove whole entries" "$(jq -c .hooks "$SETTINGS")"
   [ "$(cat "$SETTINGS.bak")" = "$before" ] && pass "$b" "--remove backs up the file as it was" || bad "$b" "--remove backup" "stale"
   [ "$(jq -c '.hooks | has("PostToolUse") or has("PostCompact")' "$SETTINGS")" = false ] \
     && pass "$b" "--remove drops an event left with no entry" || bad "$b" "--remove empty events" "$(jq -c '.hooks | keys' "$SETTINGS")"
@@ -109,6 +115,38 @@ for b in jq python; do
   [ "$rc" = 10 ] && pass "$b" "--remove again is a no-op" || bad "$b" "--remove again" "rc=$rc"
   [ "$(cat "$SETTINGS")" = "$after" ] && [ "$(stat -c %y "$SETTINGS")" = "$mtime" ] \
     && pass "$b" "--remove again leaves the file untouched" || bad "$b" "--remove again file" "rewritten"
+
+  # An event that was already empty is kept (it is not ours to drop), whether or
+  # not anything else gets removed.
+  echo '{"hooks":{"Empty":[],"Stop":[{"hooks":[{"type":"command","command":"/h/ic.sh"}]}]}}' > "$SETTINGS"
+  rc="$(reg $b --remove /h/ic.sh)"
+  [ "$rc" = 0 ] && [ "$(jq -c . "$SETTINGS")" = '{"hooks":{"Empty":[]}}' ] \
+    && pass "$b" "--remove keeps an event that was already empty" || bad "$b" "--remove pre-empty event" "rc=$rc $(cat "$SETTINGS")"
+  echo '{"hooks":{"Empty":[]}}' > "$SETTINGS"
+  rc="$(reg $b --remove /h/ic.sh)"
+  [ "$rc" = 10 ] && [ "$(jq -c . "$SETTINGS")" = '{"hooks":{"Empty":[]}}' ] \
+    && pass "$b" "--remove with only an empty event is a no-op" || bad "$b" "--remove only empty event" "rc=$rc $(cat "$SETTINGS")"
+
+  # Malformed events are left alone, and the well-formed ones beside them are still
+  # cleaned. Both backends must agree on the result (compared after this loop).
+  cat > "$SETTINGS" <<'JSON'
+{"hooks":{
+  "AsObject":{"hooks":[{"type":"command","command":"/h/ic.sh"}]},
+  "AsNull":null,
+  "AsString":"/h/ic.sh",
+  "Mixed":["str",5,null,{"hooks":"/h/ic.sh"},{"hooks":["/h/ic.sh"]},{"hooks":[null]},{"hooks":[]},{"matcher":"M"}],
+  "Stop":[{"hooks":[{"type":"command","command":"foreign-1","timeout":7}]},{"hooks":[{"type":"command","command":"/h/ic.sh"}]}],
+  "PostToolUse":[{"hooks":[{"type":"command","command":"/h/ic.sh"}]}]
+}}
+JSON
+  before="$(jq -c .hooks "$SETTINGS")"
+  rc="$(reg $b --remove /h/ic.sh)"
+  [ "$rc" = 0 ] && pass "$b" "--remove with malformed events still changes settings.json" || bad "$b" "--remove malformed rc" "rc=$rc"
+  [ "$(jq -c '.hooks | [.AsObject, .AsNull, .AsString, .Mixed]' "$SETTINGS")" = "$(printf '%s' "$before" | jq -c '[.AsObject, .AsNull, .AsString, .Mixed]')" ] \
+    && pass "$b" "--remove leaves malformed events unchanged" || bad "$b" "--remove malformed events" "$(jq -c .hooks "$SETTINGS")"
+  [ "$(jq -c '.hooks | [.Stop, has("PostToolUse")]' "$SETTINGS")" = '[[{"hooks":[{"type":"command","command":"foreign-1","timeout":7}]}],false]' ] \
+    && pass "$b" "--remove still cleans the well-formed events beside them" || bad "$b" "--remove beside malformed" "$(jq -c .hooks "$SETTINGS")"
+  malformed_result[$b]="$(jq -S -c . "$SETTINGS")"
 
   # Nothing to remove from: no hooks key, or no file. Never create settings.json.
   echo '{"theme":"dark"}' > "$SETTINGS"
@@ -126,5 +164,9 @@ for b in jq python; do
   rc="$(reg $b --remove)"
   [ "$rc" = 2 ] && pass "$b" "--remove without a script is a usage error" || bad "$b" "--remove no script" "rc=$rc"
 done
+
+[ "${malformed_result[jq]}" = "${malformed_result[python]}" ] \
+  && pass both "--remove on malformed settings.json gives the same result in both backends" \
+  || bad both "--remove malformed backends differ" "jq=${malformed_result[jq]} python=${malformed_result[python]}"
 
 exit $fail

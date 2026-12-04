@@ -254,7 +254,7 @@ no_stdout "standby-cmd-quiet"
 # deployed for them, so the hook must treat them like any other prompt. phase_at is
 # left out because a takeover stamps it with the current second.
 for ph in standby armed stopped; do
-  for body in '/ideal-compact-skip' '/ideal-compact-standby' 'x <!-- ideal-compact:skip -->'; do
+  for body in '/ideal-compact-skip' '/ideal-compact-standby' 'x <!-- ideal-compact:skip -->' 'x <!-- ideal-compact:standby -->'; do
     set_state phase=$ph skip=1 suppress=0 dirty=2
     send UserPromptSubmit --arg prompt "do something else"
     want_state="$(grep -v '^phase_at=' "$SDIR/ideal-compact-state")"; want_out="rc=$RC out=$(cat "$T/out")"

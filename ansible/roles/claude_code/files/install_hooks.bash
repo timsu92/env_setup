@@ -67,13 +67,21 @@ __merge_with_jq() {
   tmp="$(mktemp)"
   if [ "$REMOVE" = 1 ]; then
     # An event already empty before we touched it is someone else's, so only
-    # events that end up empty because of us are dropped.
+    # events that end up empty because of us are dropped. Like the python
+    # backend, anything malformed is left as it is: an event that is not an
+    # array, and entries that are not objects with a "hooks" array whose first
+    # item is an object.
     jq --arg script "$HOOK_SCRIPT" '
+      def ours:
+        type == "object" and (.hooks | type) == "array"
+        and (.hooks[0] | type) == "object" and .hooks[0].command == $script;
       if (.hooks | type) == "object" then
         .hooks |= with_entries(
-          (.value | length) as $n
-          | .value |= map(select(.hooks[0].command != $script))
-          | select($n == 0 or (.value | length) > 0)
+          if (.value | type) == "array" then
+            (.value | length) as $n
+            | .value |= map(select(ours | not))
+            | select($n == 0 or (.value | length) > 0)
+          else . end
         )
       else . end
     ' "$SETTINGS" > "$tmp"

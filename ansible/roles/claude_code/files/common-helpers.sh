@@ -213,7 +213,7 @@ __gate() {
   # Usage: __gate [abort_fn] [defer]. Returns 0 when the active account is
   # usable, 3 when the helper failed (the caller decides what that means; the
   # message is already printed), 4 when abort_fn returned non-zero (it is
-  # called once per loop iteration, right before sleeping), 5 when defer is 1
+  # called right before sleeping and right before each switch attempt), 5 when defer is 1
   # and the helper named an account to switch to: nothing is switched (hwap
   # compacts first, then its PostCompact asks the helper again).
   # Blocks (never denies) until the active account is usable. Re-asks the
@@ -304,6 +304,10 @@ __gate() {
           __clear_hold_until
           return 5
         fi
+        # A failed or slow `cswap switch` can outlast the wait (up to ~35 s): if
+        # the caller says stop meanwhile, never start another switch, which
+        # would change the account machine-wide after the wait is over.
+        if [ -n "$abort_fn" ] && ! "$abort_fn"; then __clear_hold_until; return 4; fi
         case ",$failed," in
           *",$target,"*)
             # Excluded, yet named again: the helper ignores --exclude. Stop

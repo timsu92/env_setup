@@ -316,6 +316,20 @@ if [ "${r%% *}" = rc=3 ] && [ "$(n_switch)" = 1 ] && secs_between "$r" 0 1 && gr
   pass gate-switch-excluded-again "helper names 3 again after it failed -> one switch only, rc 3 with a message"
 else bad gate-switch-excluded-again "rc/log" "$r | $(cat "$FAKE_LOG") | $(cat "$T/err")"; fi
 
+# the first `cswap switch` is slow and fails, and during it the caller's abort_fn starts
+# saying stop (the user took over, or Claude exited): the helper then names account 4, but
+# nothing more is switched, since a machine-wide switch must not outlive the wait. abort_fn
+# goes false once a `cswap switch` has been logged.
+: > "$FAKE_LOG"
+abort_after_switch() { ! grep -q '^cswap switch' "$FAKE_LOG"; }
+export -f abort_after_switch
+seq_set "switch 3" "switch 4" ok
+r="$(STUB_SWITCH_SLEEP=1 STUB_SWITCH_RC=1 STUB_ACCOUNTS="$(acct 4)" run_gate abort_after_switch)"
+if [ "${r%% *}" = rc=4 ] && [ "$(grep '^cswap switch' "$FAKE_LOG")" = 'cswap switch 3' ] && secs_between "$r" 0.8 3 \
+   && [ ! -e "$IC_TMP_BASE/hwap-hold-until" ]; then
+  pass gate-switch-abort-after-fail "slow failed switch 3, abort_fn then says stop, helper names 4 -> rc 4, no second cswap switch ($r)"
+else bad gate-switch-abort-after-fail "rc/log" "$r | $(cat "$FAKE_LOG") | $(cat "$T/err")"; fi
+
 # a hung cswap switch is cut off by CSWAP_SWITCH_TIMEOUT_SEC and counts as failed
 : > "$FAKE_LOG"
 seq_set "switch 3" ok

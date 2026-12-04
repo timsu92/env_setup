@@ -241,3 +241,26 @@ Expected: 只有 `statusline.sh` 的一行
 git add ansible/roles/claude_code/files/hooks/smart-compact-planned.sh tests/ideal-compact-hook.sh
 git commit -m "feat(claude): 計畫切換 compact 後只要帳號可以用就送繼續，不再等預算回升 (#62)"
 ```
+
+## 執行紀錄
+
+- **`armed` 時的一般 prompt 不再接手** (`6c2d332`)：照 plan 只在接手條件多排除 `armed`。測試的修改如下：
+  - 四列 `takeover-budget*`/`takeover-helper-error` 與 plan 沒列到的 `nojq-python`，原本都用 `armed` 製造接手。Ruling: fixture 改成 `stopped`，期望值不變 — 這幾列要測的是接手時 `suppress_*` 的來源與沒有 jq 時的讀法，不是 `armed` 本身 — 沒有代價
+  - `up-in-takeover-window-*` 也改用 `stopped`，所以仍然釘住 takeover 的擁有權檢查
+  - `prompt-armed-then-tool` 放在 PostToolUse 那一段，因為它用到的 helper 只在那裡定義
+- **compact 後只看 gate** (`1736c3f`)：照 plan 改成 `planned` 查詢一次、gate 一次，然後送「繼續」。預算等待迴圈、`checkpoint-hold-until`、`IC_MAX_WAIT_SEC`/`IC_MIN_WAIT_SEC`、`__helper_now`、`__ic_sleep` 與 stderr 的 `waiting for budget; cancel with kill` 都刪了。測試的修改如下：
+  - `tests/smart-compact-hook.sh` 的 `real-pc-hint-pid-is-child`/`real-pc-hint-kill` 刪掉，屬於類別 (b)。它們從被刪掉的 stderr 訊息解析 PID，解析不到時會執行 `kill -TERM 0`，把整個測試的 process group 殺掉。透過 entry 送 TERM 的路徑仍由 `real-pc-term-planned` 與 `pc-term-*` 覆蓋
+  - `pc-confirm-fail-*` 原本的情境靠預算等待布置，改寫之後仍然釘住「沒被確認的切換會被排除」
+  - plan 列為保留的 `pc-shared-failed-gate-*` 刪掉。gate 之後不再問 `planned`，這個情境已經不存在
+- **最終 review 的 Important：B5 之前會每個 task compact 一次**：`planned` 回 `stay` 而預算 ≤ 2 時，compact 後立刻送出「繼續」(suppress 清掉)，下一個 task 完成時又會 arm，於是每完成一個 task 就 compact 一次。B4 之前預算等待會擋住這個循環，spec 讓 B5 的「context ≥ 200k 才參與」接手這個保護。Ruling: B4 的程式不改，交給 B5 加一列端到端測試，並在 B5 交接寫明讀不到 transcript 時 (視為達到門檻) 仍會循環 — spec B 的 PR 在 B4 到 B6 都完成之後才送，所以這段空窗不會部署出去 — 代價：如果 B5 延後，feat/51 不能單獨釋出
+- **`checkpoint-hold-until` 沒有寫入者了**：Ruling: 不在 hook 裡補 `rm` — statusline 讀這個檔的部分由 B6 拿掉 — 某個 session 的 B3 流程如果在預算等待中被 SIGKILL，留下的檔會讓 statusline 顯示假的暫停，直到時間過了或 B6 上線
+- **註解與測試餘裕** (`0678f33`)：
+  - 更新 B4 之後過時的註解，包括 entry 與 `__gate` 的註解。這兩處只改註解，行為不變
+  - 刪掉 pc 列裡已經沒有作用的 `pchist`/`pc_cur` 設定
+  - `pc-gate-waits-then-sent` 的等待從 2 秒放寬到 4 秒
+- **完整 suite 偶爾失敗**：Task 1 與最終 fix wave 各有一次完整 suite 的 `ideal-compact-hook.sh` 失敗，單獨重跑都通過。收尾時跑了 4 次完整 suite，只印 `FAIL` 的列，抓到一次 `pc-claude-gone-gate-nothing-sent`，就是 #75 寫的 `wait <now+1>`。Ruling: 歸為既有問題 #75，spec B 收尾時一起修，並把 `tests/run` 改成先印 `FAIL` 的列 — B4 唯一一次的 fix wave 已經用掉，而列名之前看不到，是因為 `tests/run` 的 `head -40` 被 fake tmux 的雜訊佔滿 — B5、B6 的完整 suite 在那之前仍可能偶爾失敗
+- **沒修的 Minor**：
+  - `pc-confirm-fail` 沒有檢查 gate 也收到 `--exclude 2`。`pc-shared-failed-planned-gate-excludes` 已經覆蓋同一行程式
+  - 沒有用真實 entry 直接 TERM planned 子程序的列。B4 之後沒有任何地方會告訴使用者那個 PID
+  - C3/C5 新註解每行約 100 字元，周圍約 80 字元
+  - 測試註解「#2 is usable in accounts」寫得不精確

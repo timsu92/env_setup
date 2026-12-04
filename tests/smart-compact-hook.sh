@@ -33,8 +33,12 @@ n="$(basename "$0" .sh)"; n="${n#smart-compact-}"
 u="${n^^}"
 cat > "$FAKE_DIR/stdin-$n"
 printf '%s ran\n' "$n" >> "$FAKE_DIR/log"
+printf '%s' "$$" > "$FAKE_DIR/pid-$n"
 o="FAKE_${u}_OUT" rc="FAKE_${u}_RC" sl="FAKE_${u}_SLEEP" sr="FAKE_${u}_SIGRC"
 printf '%s' "${!o-}"
+# FAKE_<FLOW>_KILLPARENT=<signal>: signal the entry and end at once, so the signal and the exit race
+kp="FAKE_${u}_KILLPARENT"
+if [ -n "${!kp-}" ]; then trap '' TERM HUP; kill -s "${!kp}" "$PPID"; fi
 if [ -n "${!sl-}" ]; then
   # a flow's own signal handler: log it, take a moment to finish, exit with its own code
   trap 'printf "%s got signal\n" "$n" >> "$FAKE_DIR/log"; sleep 0.5; printf "%s finished\n" "$n" >> "$FAKE_DIR/log"; exit "${!sr:-1}"' TERM HUP
@@ -51,11 +55,11 @@ ENTRY="$FAKE/hooks/smart-compact.sh"
 evj() { printf '{"hook_event_name":"%s","session_id":"s1"}' "$1"; }
 # run <stdin text>: the entry once; RC, stdout in $T/out, stderr in $T/err, the fakes' trace in $FAKE/log
 run() {
-  rm -f "$FAKE"/log "$FAKE"/stdin-*; : > "$FAKE/log"
+  rm -f "$FAKE"/log "$FAKE"/stdin-* "$FAKE"/pid-*; : > "$FAKE/log"
   printf '%s' "$1" | "$ENTRY" >"$T/out" 2>"$T/err"; RC=$?
 }
 ran() { sort "$FAKE/log" | tr '\n' ' '; }
-fresh_env() { unset FAKE_PLANNED_OUT FAKE_FORCED_OUT FAKE_PLANNED_RC FAKE_FORCED_RC FAKE_PLANNED_SLEEP FAKE_FORCED_SLEEP FAKE_PLANNED_SIGRC FAKE_FORCED_SIGRC; }
+fresh_env() { unset FAKE_PLANNED_OUT FAKE_FORCED_OUT FAKE_PLANNED_RC FAKE_FORCED_RC FAKE_PLANNED_SLEEP FAKE_FORCED_SLEEP FAKE_PLANNED_SIGRC FAKE_FORCED_SIGRC FAKE_PLANNED_KILLPARENT FAKE_FORCED_KILLPARENT; }
 # same_bytes <name> <expected bytes> : $T/out equals them exactly
 same_bytes() {
   printf '%s' "$2" > "$T/exp"
@@ -180,6 +184,45 @@ KILLS+=("$EP")
 for ((i = 0; i < 100; i++)); do grep -q 'planned ready' "$FAKE/log" && break; sleep 0.1; done
 kill -TERM "$EP"; wait "$EP"; RC=$?
 ck "sig-one-flow-left" "rc=7 forced ran planned finished planned got signal planned ran planned ready " "rc=$RC $(ran)"
+
+# a flow that already ended gets no signal (its PID may be somebody else's by now): the forced flow ends at
+# once, the planned flow sleeps, TERM goes to the entry. A `kill` function sourced through BASH_ENV logs
+# every kill the entry makes, because a flow that has ended cannot show a signal in its own log.
+rm -f "$FAKE"/log "$FAKE"/pid-* "$T/killlog"; : > "$FAKE/log"
+printf 'kill() { printf "%%s\n" "$*" >> "%s"; builtin kill "$@"; }\n' "$T/killlog" > "$T/killenv.sh"
+FAKE_PLANNED_SLEEP=30 FAKE_PLANNED_SIGRC=4 BASH_ENV="$T/killenv.sh" "$ENTRY" < "$T/sig.json" > "$T/out" 2> "$T/err" & EP=$!
+KILLS+=("$EP")
+for ((i = 0; i < 100; i++)); do grep -q 'planned ready' "$FAKE/log" && grep -q 'forced ran' "$FAKE/log" && break; sleep 0.1; done
+sleep 0.5   # bash has reaped the forced flow by now
+kill -TERM "$EP"; wait "$EP"; RC=$?
+ck "sig-ended-flow-planned-told" "rc=4 forced ran planned finished planned got signal planned ran planned ready " "rc=$RC $(ran)"
+ck "sig-ended-flow-only-planned-killed" "-s TERM $(cat "$FAKE/pid-planned")" "$(paste -sd'|' "$T/killlog")"
+ck "sig-ended-flow-pid-untouched" "0" "$(grep -c "$(cat "$FAKE/pid-forced")" "$T/killlog")"
+
+# TERM that comes in while the input is still being read (before any flow exists) is replayed to the flows.
+# The flows may die of the signal before they log anything, so the proof is the entry's own kill calls.
+rm -f "$FAKE"/log "$FAKE"/pid-* "$T/fifo" "$T/killlog"; : > "$FAKE/log"; mkfifo "$T/fifo"
+FAKE_PLANNED_SLEEP=30 FAKE_FORCED_SLEEP=30 FAKE_PLANNED_SIGRC=4 FAKE_FORCED_SIGRC=3 BASH_ENV="$T/killenv.sh" "$ENTRY" < "$T/fifo" > "$T/out" 2> "$T/err" & EP=$!
+KILLS+=("$EP")
+exec 9> "$T/fifo"
+for ((i = 0; i < 100; i++)); do pgrep -P "$EP" -x cat >/dev/null && break; sleep 0.1; done
+ck "sig-early-entry-in-cat" "yes" "$(pgrep -P "$EP" -x cat >/dev/null && echo yes || echo no)"
+kill -TERM "$EP"
+evj PostCompact >&9; exec 9>&-
+wait "$EP"; RC=$?
+ck "sig-early-replayed-to-both" "2 -s TERM" "$(grep -c '^-s TERM [0-9]*$' "$T/killlog") -s TERM"
+case "$RC" in 3|4|143) pass "sig-early-rc" "a flow's rc ($RC)" ;; *) bad "sig-early-rc" "3, 4 or 143" "$RC" ;; esac
+ck "sig-early-tmp-clean" "" "$(ls -A "$T/tmp")"
+
+# the rc is the flow's own exit status when a signal races with its exit (30 rounds, the flow signals the
+# entry and exits 5 at the same time)
+got=""
+for ((i = 0; i < 30; i++)); do
+  FAKE_PLANNED_KILLPARENT=TERM FAKE_PLANNED_RC=5 run "$(evj Notification)"; got+="$RC "
+done
+ck "sig-race-rc-is-flows" "$(printf '5 %.0s' $(seq 30))" "$got"
+ck "sig-race-tmp-clean" "" "$(ls -A "$T/tmp")"
+fresh_env
 
 # library missing: one message, rc 1, no flow runs
 fresh_env

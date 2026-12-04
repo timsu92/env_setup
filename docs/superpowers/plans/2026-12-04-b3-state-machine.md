@@ -223,3 +223,25 @@ Expected: 沒有結果
 git add -A ansible/roles/claude_code/files tests
 git commit -m "feat(claude): smart compact 的兩個流程共用一個狀態機，計畫切換可直接升級成強制切換 (#61)"
 ```
+
+## 執行紀錄
+
+- **保留 B2 的 entry 與兩個平行流程** (`bd8d043`、`438359e`)：Ruling: B3 只統一狀態檔與鎖，不改寫成單一程序 — 使用者 2026-12-04 決定保留，單一程序的改寫風險與 diff 都大，AC 也不要求；如果之後需要，另外當成小變更 — 兩個流程平行讀寫同一個檔，所以每次寫入都在鎖裡重讀、修改、寫回；B2 停放的 rc 競態 (#78) 維持停放。#61 上 B2 交接寫的「B3 要改寫成單一程序」因此不成立
+- **歷史檔一起改名** (`bd8d043`)：Ruling: `ideal-compact-history` 改成 `smart-compact-history` — spec〈一支 hook、一個狀態檔、一把鎖〉已經寫明升級後預算顯示 `?` 直到重新累積 — 升級後第一次計畫切換要等累積足夠的 task
+- **`__planned_owns` 的判斷** (`438359e`)：plan 寫「`kind = planned`」，實作是「phase 為 standby，或 `kind` 不是 forced」。Ruling: 接受 — 可達的狀態下兩者相同，而 `kind` 空白的非 standby phase 仍歸計畫流程，會照常逾時或被接手，不會卡住 — 沒有觀察到代價
+- **送 `/compact` 失敗時只還原升級寫入的欄位** (`438359e`、`f18295f`)：Ruling: 不整檔還原，只把升級改過的欄位放回去，而且只在檔案仍是這次寫入的 `queued` 時才還原 — 整檔還原會蓋掉計畫流程同時寫入的 `dirty++` — 送鍵那幾毫秒內使用者下的 `/smart-compact-standby` 仍可能被還原蓋掉 (可忽略)
+- **`__phase_set standby` 一併清掉強制流程的欄位** (`438359e`)：清掉 `stop_pending`、`interrupted`、`pc_pid`。計畫流程的 SessionStart 先跑時需要這樣，`ss-forced-*` 兩列釘住兩種順序
+- **`skip` 在升級與回到 standby 時清掉** (`ad72cbc`、`f18295f`)：task review (opus 與 Codex) 發現升級時沒有清 `skip`，所以結果取決於哪個流程先拿到鎖。舊版的接手經過 `__phase_set standby`，強制切換結束後 `skip` 一定是 0。Ruling: 從 armed/stopped 升級時設 `skip=0`，送鍵失敗時還原原值，但只在 `skip` 仍是 0 時還原，以免蓋掉同時送出的 `/smart-compact-skip`；強制流程回到 standby 時也清掉 `skip` — 附錄的規則是「phase 變成 standby 時就清掉」，合併之後強制流程回到 standby 也是 phase 變成 standby — 在 standby 時預先下的 `/smart-compact-skip`，如果中間插了一次從 standby 啟動的強制切換，會在強制切換結束時被清掉 (舊版會留到下一輪 idle_prompt)
+- **升級的 `suppress_*` 來源**：Ruling: 照 plan 從 `armed_*` 取 — spec 只要求「像接手一樣 suppress」 — 預算窗口已知、而且 arm 之後帳號或窗口換過時，計畫流程先跑與強制流程先跑會得到不同的 `suppress_key`/`suppress_resets`，下一次 arm 可能早或晚一個窗口解除
+- **從 standby 升級會丟掉 `pending_inject=cancel`**：Ruling: 保留 — CANCEL 的文字跟馬上要送的 STOP 互相矛盾，丟掉才對 — 沒有代價
+- **`standby` 不留 `kind`，強制流程的擁有判斷集中成 `__forced_owns`** (`f18295f`)：最終 review 發現手動改壞的 `standby kind=forced` 會讓 `__hw_start` 每次都當成「另一支 hook 已經啟動」而放行，gate 不等也不切。`__state_read` 在 standby 時清掉 `kind`，`__hw_read` 與 `__hw_start` 共用 `__forced_owns` (`kind=forced` 而且 phase 是 queued/stopping/compacting/waiting)
+- **測試的補強** (`f18295f`)：
+  - 計畫流程 takeover 的擁有權檢查 (`smart-compact-planned.sh` 的 `__planned_owns || { __cs_unlock; return 1; }`) 原本刪掉也不會有任何一列失敗。補了 `takeover-forced-owned-*`，以及用 helper stub 的 `current` hook 讓強制流程插進計畫流程兩次加鎖之間的 `up-in-takeover-window-*`
+  - `tests/fakes/tmux` 加了 `FAKE_ON_SEND`，用來在升級與還原之間插入計畫流程的寫入
+  - B2 留下的 `wait-prompt-*-slow` 改成取 3 次的最小值，上限放寬到 650 ms，0.5 秒輪詢的退化仍會讓它失敗
+  - `real-merge-*` 改名成 `real-forced-stale-inject-*`，因為已經沒有兩段文字合併
+- **不改名的檔案**：`turn_start`、`turn_stop`、`checkpoint-hold-until` 與全機共用的 `hwap-hold-until` 照 plan 不改，因為它們不是 smart compact 的狀態，statusline 與 gate 共用，而 spec〈改名〉規定 gate 不改名
+- **沒有修的 Minor**：
+  - 手動改出來的 `armed kind=forced` 兩個流程都不擁有，只有 `__hw_start` 要切換時才會升級而恢復。沒有寫入者會產生這個狀態
+  - `up-stopped-prompt-state` 在拿掉 takeover 檢查時會失敗，但只透過 entry 的平行流程，結果不固定。固定釘住的是上面兩組專用的列
+- **部署**：新版本不讀舊的狀態檔，但部署當下還在跑的舊 hook 程序 (例如在等帳號的 PostCompact) 會繼續用舊程式碼讀寫舊檔，仍可能切帳號、送「繼續」。spec 說「部署時正在進行的舊流程會中斷，回到待命」，這只對新的 hook 呼叫成立。部署後要重開所有 Claude Code session

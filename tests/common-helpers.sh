@@ -36,6 +36,8 @@ chmod +x "$T/hwap-helper.sh"
 export STUB_SEQ="$T/seq"
 
 seq_set() { printf '%s\n' "$@" > "$STUB_SEQ"; }
+# helper_calls: the helper's gate questions, one per line ("" = no --exclude)
+helper_calls() { grep '^helper ' "$FAKE_LOG" | grep -v '^helper accounts' | sed 's/^helper //'; }
 # acct <num> [active 0|1]: one `accounts` line
 acct() { printf '%s k%s %s 1 0 0 0 0 - -' "$1" "$1" "${2:-1}"; }
 # run_gate [abort_fn] [defer]: runs __gate in a fresh bash, prints "rc=<n> secs=<n>" and keeps stderr in $T/err
@@ -87,11 +89,19 @@ seq_set "wait $((NOW + 300)) $((NOW + 299))"
 r="$(run_gate abort_once)"; case "$r" in rc=4*) secs_between "$r" 0 1.0 && pass gate-abort "abort fn failing -> rc 4 within 1 s" || bad gate-abort "timing" "$r" ;; *) bad gate-abort "rc" "$r" ;; esac
 [ -e "$IC_TMP_BASE/hwap-hold-until" ] && bad gate-abort-hold "hold file left behind" "" || pass gate-abort-hold "hold file removed on abort"
 
-# abort fn that keeps saying yes does not stop a normal wait
-abort_never() { return 0; }
+# abort fn that keeps saying yes does not stop a normal wait. <resume> is 3 s out, so even when a
+# second boundary passes before the gate reads the clock it still sleeps (a 1 s margin would let
+# the gate skip the sleep and the abort_fn call this row is about); the row checks that it
+# really slept: abort_fn consulted, the trailing ok consumed, the helper asked twice.
+abort_never() { echo called >> "$FAKE_LOG.abort"; return 0; }
 export -f abort_never
-NOW=$(date +%s); seq_set "wait $((NOW + 1)) $((NOW))" ok
-r="$(run_gate abort_never)"; case "$r" in rc=0*) pass gate-abort-ok "abort fn returning 0 lets the gate finish" ;; *) bad gate-abort-ok "rc" "$r" ;; esac
+: > "$FAKE_LOG"; rm -f "$FAKE_LOG.abort"
+NOW=$(date +%s); seq_set "wait $((NOW + 3)) $((NOW + 2))" ok
+r="$(run_gate abort_never)"
+if [ "${r%% *}" = rc=0 ] && secs_between "$r" 0.9 4 && [ "$(cat "$FAKE_LOG.abort" 2>/dev/null | wc -l)" = 1 ] \
+   && [ ! -s "$STUB_SEQ" ] && [ "$(helper_calls | wc -l)" = 2 ]; then
+  pass gate-abort-ok "abort fn returning 0 lets the gate finish: consulted once, slept, helper asked twice ($r)"
+else bad gate-abort-ok "rc/timing/abort calls" "$r | abort calls: $(cat "$FAKE_LOG.abort" 2>/dev/null | wc -l) | $(cat "$FAKE_LOG")"; fi
 
 # SIGTERM during a long wait ends a subshell with a TERM trap at once
 NOW=$(date +%s); seq_set "wait $((NOW + 300)) $((NOW + 299))"
@@ -251,8 +261,7 @@ done
 
 # ---- __gate: switch confirmation and the failed list ----
 # `accounts` (what __switch_to reads back) comes from $STUB_ACCOUNTS; $STUB_SWITCH_RC_<n> makes
-# `cswap switch <n>` fail. helper_calls: the helper's gate questions, one per line ("" = no --exclude).
-helper_calls() { grep '^helper ' "$FAKE_LOG" | grep -v '^helper accounts' | sed 's/^helper //'; }
+# `cswap switch <n>` fail.
 n_switch() { grep -c '^cswap switch' "$FAKE_LOG"; }
 
 # switch 3 fails (rc 1), the helper then names 4 (confirmed): both switched once, the
@@ -300,12 +309,28 @@ if [ "${r%% *}" = rc=0 ] && [ "$(n_switch)" = 1 ] && grep -q 'switching to accou
   pass gate-switch-same-target "confirmed switch 3 then switch 3 again -> 'did not take effect', one cswap switch 3, then --exclude 3, no 30 s sleep"
 else bad gate-switch-same-target "log/err/timing" "$r | $(cat "$FAKE_LOG") | $(cat "$T/err")"; fi
 
-# every candidate fails: the helper (told --exclude 3) answers wait, the gate sleeps that out
+# confirmed switch 3, then the helper names a DIFFERENT account 4 (its target changed, e.g. a
+# fresher account appeared): that is a new switch, not "did not take effect", and it is
+# confirmed on its own. The stub's `accounts` shows both as active so each confirmation passes.
 : > "$FAKE_LOG"
-NOW=$(date +%s); seq_set "switch 3" "wait $((NOW + 1)) $NOW" ok
+seq_set "switch 3" "switch 4" ok
+r="$(STUB_ACCOUNTS="$(acct 3)"$'\n'"$(acct 4)" run_gate)"
+if [ "${r%% *}" = rc=0 ] && [ "$(grep '^cswap switch' "$FAKE_LOG")" = $'cswap switch 3\ncswap switch 4' ] \
+   && ! grep -q 'did not take effect' "$T/err" && [ ! -s "$T/err" ] && [ "$(helper_calls | wc -l)" = 3 ] \
+   && ! helper_calls | grep -q -e '--exclude' && secs_between "$r" 0 1; then
+  pass gate-switch-new-target "confirmed switch 3, then switch 4 (a different account) -> both switched once, no 'did not take effect', rc 0 in under 1 s"
+else bad gate-switch-new-target "rc/log/err/timing" "$r | $(cat "$FAKE_LOG") | $(cat "$T/err")"; fi
+
+# every candidate fails: the helper (told --exclude 3) answers wait, the gate sleeps that out.
+# <resume> is 3 s out, so a second boundary passing before the gate reads the clock (the failed
+# switch itself takes time) still leaves a sleep to wait out; the row checks it happened: the
+# trailing ok consumed and the helper asked three times (first, after the failure, after the sleep).
+: > "$FAKE_LOG"
+NOW=$(date +%s); seq_set "switch 3" "wait $((NOW + 3)) $((NOW + 2))" ok
 r="$(STUB_SWITCH_RC=1 STUB_ACCOUNTS="$(acct 1)" run_gate)"
-if [ "${r%% *}" = rc=0 ] && [ "$(n_switch)" = 1 ] && [ "$(helper_calls | sed -n 2p)" = '--exclude 3' ] && secs_between "$r" 0.5 3; then
-  pass gate-switch-all-failed "switch 3 fails, helper answers wait, then ok -> rc 0, no extra switch ($r)"
+if [ "${r%% *}" = rc=0 ] && [ "$(n_switch)" = 1 ] && [ "$(helper_calls | sed -n 2p)" = '--exclude 3' ] && secs_between "$r" 0.9 4.5 \
+   && [ ! -s "$STUB_SEQ" ] && [ "$(helper_calls | wc -l)" = 3 ]; then
+  pass gate-switch-all-failed "switch 3 fails, helper answers wait, then ok -> rc 0 after the sleep, no extra switch ($r)"
 else bad gate-switch-all-failed "log/timing" "$r | $(cat "$FAKE_LOG") | $(cat "$T/err")"; fi
 
 # a helper that keeps naming an excluded account is not obeyed forever

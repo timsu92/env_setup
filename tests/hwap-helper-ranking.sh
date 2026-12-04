@@ -169,4 +169,20 @@ rm -rf "$CFG"; mkcfg 3 null null default_claude_max_20x
 pick "an absent window does not constrain" "switch 3" \
   "$(ac 2 false 0 0),$(acx 3 "{\"sevenDay\":$(w 10 "$R7")}")"
 
+# A per-model weekly window (`scoped`, e.g. "Fable") at 100% is ignored on both paths: the
+# decision is the one without it (spec: out of scope for now, but the helper must not trip
+# over the extra window). usc <p5> <p7>: a usage object carrying one.
+usc() { printf '{"fiveHour":%s,"sevenDay":%s,"scoped":[{"name":"Fable","pct":100,"resetsAt":"%s"}]}' "$(w "$1" "$R5")" "$(w "$2" "$R7")" "$R7"; }
+rm -rf "$CFG"   # no plan tiers: every account is 1x
+# an active account with room left: still ok
+pickall "a scoped window at 100% on a usable active account is ignored: ok" "ok" \
+  "$(acx 1 "$(usc 10 10)" | sed 's/"active":false/"active":true/')"
+# an exhausted active account, the candidate carries the scoped window: still picked
+pick "a scoped window at 100% on a candidate does not keep it from being picked" "switch 3" \
+  "$(ac 2 false 50 50),$(acx 3 "$(usc 0 0)")"
+# ranking ignores it too: 2 and 3 tie at 0%/0%, so the lower number wins (counting the
+# scoped window would make 3 the pick)
+pick "a scoped window at 100% does not change the ranking" "switch 2" \
+  "$(acx 2 "$(usc 0 0)"),$(ac 3 false 0 0)"
+
 exit $fail

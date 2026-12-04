@@ -211,6 +211,7 @@ printf '%s\n' '{"type":"user","message":{"role":"user","content":"hi"}}' > "$TP"
 reset; box empty "2 1 0"; seq_set "switch 2" "switch 2"
 send UserPromptSubmit --arg prompt "hello"
 fallback "start-no-assistant"
+ck "start-no-assistant-not-blocked" "" "$(out)"
 # start-after-boundary-none: 300000 before the last compact boundary does not count
 { tpa 0 300000 0; tpb; } > "$TP"
 reset; box empty "2 1 0"; seq_set "switch 2" "switch 2"

@@ -1212,6 +1212,8 @@ for f in "200000 0 0" "0 200000 0" "0 0 200000"; do
   ctx_check "ctx-sum-of-three-${f// /-}" 0 "$CTX/one-${f// /-}" "only the field '$f' reaches the threshold -> all three fields are summed"
 done
 { ctx_a 0 300000 0; ctx_a 0 1000 0; } > "$CTX/last"
+{ ctx_a 0 1000 0; ctx_a 0 300000 0; } > "$CTX/multi"
+ctx_check ctx-multi-records-ready 0 "$CTX/multi" "1000 then 300000: the newest decides although older answers follow it (jq 1.6 prints every answer) -> ready"
 ctx_check ctx-last-wins 1 "$CTX/last" "300000 then 1000 -> the last record decides, not the largest"
 { ctx_a 0 300000 0; ctx_b; ctx_u; } > "$CTX/after-none"
 ctx_check ctx-after-boundary-none 1 "$CTX/after-none" "300000 before the boundary, only a user record after -> below"
@@ -1266,8 +1268,8 @@ ctx_check ctx-sidechain-nested-not-flag 0 "$CTX/textside" "a main record with a 
 
 # No jq on PATH: python3 parses; no jq and no python: ready. Both PATHs carry what the function and the library need.
 CTX_NOJQ="$T/ctx-nojq"; CTX_NOPY="$T/ctx-nopy"; mkdir -p "$CTX_NOJQ" "$CTX_NOPY"
-for b in bash tac tail grep python3 dirname cat; do ln -sf "$(command -v "$b")" "$CTX_NOJQ/$b"; done
-for b in bash tac tail grep dirname cat; do ln -sf "$(command -v "$b")" "$CTX_NOPY/$b"; done
+for b in bash tac tail grep wc head python3 dirname cat; do ln -sf "$(command -v "$b")" "$CTX_NOJQ/$b"; done
+for b in bash tac tail grep wc head dirname cat; do ln -sf "$(command -v "$b")" "$CTX_NOPY/$b"; done
 for b in tmux screen cswap; do ln -sf "$TESTS_DIR/fakes/$b" "$CTX_NOJQ/$b"; ln -sf "$TESTS_DIR/fakes/$b" "$CTX_NOPY/$b"; done
 iso_guard "$CTX_NOJQ" "$CTX_NOJQ"; iso_guard "$CTX_NOPY" "$CTX_NOPY"
 ctx_nojq() { # <dir> <file>: runs the function with only <dir> on PATH
@@ -1282,14 +1284,67 @@ if ! PATH="$CTX_NOJQ" command -v python3 >/dev/null 2>&1 || PATH="$CTX_NOPY" com
   bad ctx-nojq-setup "python3 must be on the no-jq PATH and absent from the no-python one" ""
 fi
 bad_nojq=""
-for row in "at:0" "below:1" "syn:0" "last:1" "side:1" "nested:1" "after-none:1" "syn-after:1" "partial:0" "partial-boundary:0" "partial-boundary-last:1" "partial-only:1" "quoted:0" "quoted2:1" "textside:0"; do
+for row in "at:0" "below:1" "syn:0" "last:1" "side:1" "nested:1" "after-none:1" "syn-after:1" "partial:0" "partial-boundary:0" "partial-boundary-last:1" "partial-only:1" "quoted:0" "quoted2:1" "textside:0" "multi:0"; do
   ctx_nojq "$CTX_NOJQ" "$CTX/${row%%:*}"
   { [ "$CR_RC" = "${row##*:}" ] && [ -z "$CR_OUT" ]; } || bad_nojq="$bad_nojq ${row%%:*}(rc=$CR_RC want ${row##*:})"
 done
-[ -z "$bad_nojq" ] && pass ctx-nojq-python "no jq: python3 gives the same answers on 15 fixtures (200000, 199999, synthetic, last, sidechain, nested, boundary, partial last line, quoted markers)" \
+[ -z "$bad_nojq" ] && pass ctx-nojq-python "no jq: python3 gives the same answers on 16 fixtures (200000, 199999, synthetic, last, sidechain, nested, boundary, partial last line, quoted markers)" \
   || bad ctx-nojq-python "differs from the jq path" "$bad_nojq"
 ctx_nojq "$CTX_NOPY" "$CTX/below"
 { [ "$CR_RC" = 0 ] && [ -z "$CR_OUT" ]; } && pass ctx-nojq-nopython-ready "neither jq nor python: ready, silent" || bad ctx-nojq-nopython-ready "rc=$CR_RC" "$CR_OUT"
+
+# jq 1.6 (Ubuntu 22.04, Debian 12) does not stop at first() inside try: it prints every answer, newest first.
+# A fake jq on PATH that prints several answers pins the shell-level stop (the first line counts).
+CTX_FJQ="$T/ctx-fakejq"; mkdir -p "$CTX_FJQ"
+fake_jq() { printf '#!/bin/sh\ncat >/dev/null\n%s\n' "$1" > "$CTX_FJQ/jq"; chmod +x "$CTX_FJQ/jq"; }
+ctx_fjq() { CR_OUT="$(PATH="$CTX_FJQ:$PATH" ic __context_ready "$1" 2>&1)"; CR_RC=$?; }
+fake_jq 'printf "%s\n" 300000 1 2'
+ctx_fjq "$CTX/below"
+{ [ "$CR_RC" = 0 ] && [ -z "$CR_OUT" ]; } && pass ctx-jq16-first-answer-ready "a jq that prints 300000, 1, 2: the first line counts -> ready" || bad ctx-jq16-first-answer-ready "rc=$CR_RC" "$CR_OUT"
+fake_jq 'printf "%s\n" 1 300000 boundary'
+ctx_fjq "$CTX/at"
+{ [ "$CR_RC" = 1 ] && [ -z "$CR_OUT" ]; } && pass ctx-jq16-first-answer-below "a jq that prints 1, 300000, boundary: the first line counts -> below" || bad ctx-jq16-first-answer-below "rc=$CR_RC" "$CR_OUT"
+fake_jq 'printf "%s\n" boundary 300000'
+ctx_fjq "$CTX/at"
+{ [ "$CR_RC" = 1 ] && [ -z "$CR_OUT" ]; } && pass ctx-jq16-boundary-first "a jq that prints boundary, 300000 -> below" || bad ctx-jq16-boundary-first "rc=$CR_RC" "$CR_OUT"
+# a parser that fails or prints something that is no answer: cannot tell -> ready
+fake_jq 'echo oops'
+ctx_fjq "$CTX/below"
+{ [ "$CR_RC" = 0 ] && [ -z "$CR_OUT" ]; } && pass ctx-parser-garbage-ready "parser output that is no answer -> cannot tell -> ready" || bad ctx-parser-garbage-ready "rc=$CR_RC" "$CR_OUT"
+fake_jq 'exit 3'
+ctx_fjq "$CTX/below"
+{ [ "$CR_RC" = 0 ] && [ -z "$CR_OUT" ]; } && pass ctx-parser-silent-ready "parser that prints nothing and fails -> cannot tell -> ready" || bad ctx-parser-silent-ready "rc=$CR_RC" "$CR_OUT"
+
+# Python 2 cannot run the parser (sys.stdin.buffer): a `python` that is not version 3, with no jq and no python3, is no parser at all -> ready
+CTX_PY2="$T/ctx-py2"; mkdir -p "$CTX_PY2"
+for b in bash tac tail grep wc head dirname cat; do ln -sf "$(command -v "$b")" "$CTX_PY2/$b"; done
+printf '#!/bin/sh\nexit 1\n' > "$CTX_PY2/python"; chmod +x "$CTX_PY2/python"
+for b in tmux screen cswap; do ln -sf "$TESTS_DIR/fakes/$b" "$CTX_PY2/$b"; done
+iso_guard "$CTX_PY2" "$CTX_PY2"
+ctx_nojq "$CTX_PY2" "$CTX/below"
+{ [ "$CR_RC" = 0 ] && [ -z "$CR_OUT" ]; } && pass ctx-python2-ready "only a python that is not 3: no parser -> ready" || bad ctx-python2-ready "rc=$CR_RC" "$CR_OUT"
+
+# The stages pass lines on as they come: the answer reaches the end of the pipe while the producer is still busy
+# (a block-buffering grep, or a parser that waits for more input, would deliver it only at the end of the input).
+for pp in "" python3; do
+  out="$(bash -c '. "$1"; { cat "$2"; sleep 3; } | __context_filter | __context_parse "$3" | { read -r -t 1.5 x; printf %s "$x"; }' _ "$T/common-helpers.sh" "$CTX/at" "$pp" 2>/dev/null)"
+  [ "$out" = 200000 ] && pass "ctx-stream-${pp:-jq}" "the answer arrives within 1.5 s although the input stays open for 3 s" || bad "ctx-stream-${pp:-jq}" "answer 200000" "got '$out'"
+done
+
+# The file grows between the scan's reads: it ends in a newline when its last byte is looked at, and an unfinished line
+# is appended right after (by a fake tail), so tac would glue it to the 300000 record. The size changed, so the scan is made again.
+CTX_RACE="$T/ctx-race"; mkdir -p "$CTX_RACE"; rm -f "$CTX_RACE/done"
+real_tail="$(command -v tail)"
+cat > "$CTX_RACE/tail" <<RACE
+#!/usr/bin/env bash
+$real_tail "\$@"; rc=\$?
+if [ ! -e "$CTX_RACE/done" ]; then : > "$CTX_RACE/done"; printf '%s' '{"type":"assistant","isSidechain":false,"mess' >> "$CTX_RACE/file"; fi
+exit \$rc
+RACE
+chmod +x "$CTX_RACE/tail"
+ctx_a 0 300000 0 > "$CTX_RACE/file"
+CR_OUT="$(PATH="$CTX_RACE:$PATH" ic __context_ready "$CTX_RACE/file" 2>&1)"; CR_RC=$?
+{ [ "$CR_RC" = 0 ] && [ -z "$CR_OUT" ] && [ -e "$CTX_RACE/done" ]; } && pass ctx-grow-during-scan "an unfinished line appended during the scan: scanned again, the 300000 decides -> ready" || bad ctx-grow-during-scan "rc=$CR_RC done=$([ -e "$CTX_RACE/done" ] && echo yes || echo no)" "$CR_OUT"
 
 # Speed: a ~40 MB transcript whose last record decides is answered from the tail, without reading the rest.
 big="$CTX/big"; : > "$big"

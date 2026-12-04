@@ -430,8 +430,8 @@ __project_dir() {
 # The context is the sum of input_tokens, cache_read_input_tokens and
 # cache_creation_input_tokens in the usage of the last main-conversation
 # (not isSidechain) assistant record. Returns 0 as well when it cannot tell:
-# the transcript is missing or unreadable, tac, tail or grep is missing, or
-# neither jq nor python is there.
+# the transcript is missing or unreadable, tac, tail, wc or grep is missing,
+# neither jq nor python 3 is there, or the parser printed nothing usable.
 # Returns 1 when there is no assistant record after the last compact boundary,
 # and for a readable file with no assistant record at all (a new session).
 # Records whose three fields sum to 0 are skipped: Claude Code writes such
@@ -440,36 +440,91 @@ __project_dir() {
 # only by those still counts as no assistant record.
 # The transcript can be tens of MB and this runs on every tool call, so it is
 # read from the end (tac) and stops at the first answer. grep -F in C picks the
-# candidate lines (the two marker strings), and one jq (or python3) process
+# candidate lines (the two marker strings), and one jq (or python 3) process
 # decides each of them by parsing: a boundary is a top-level system record with
 # subtype compact_boundary, an assistant record a top-level assistant one that
 # is not isSidechain. Text matching alone is not enough because a marker string
 # can sit in a nested object or in a quoted tool result, and usage can hold
 # nested fields with the same names as the three we sum. Either parser reads
 # the lines as raw text, so a line that is not JSON is skipped, not fatal.
+# The stop is made by the shell, not by the parser: every stage passes lines on
+# as they come, and `head -n1` takes the first answer and ends the pipeline
+# (the stages before it die of SIGPIPE at their next write). jq 1.6 (Ubuntu
+# 22.04, Debian 12) does not stop at first() inside try, it would print every
+# answer.
 # A last line without its newline (Claude Code caught in the middle of an
-# append) is left out, see __context_lines_from_end.
+# append) is left out, see __context_scan. Claude Code appends while this
+# runs, so the file's size is taken before and after the scan, and the scan
+# is made once more when it changed.
 __context_ready() {
-  local tp="${1:-}" py="" res
+  local tp="${1:-}" py="" res size1 size2 tries=0 c
   [ -n "$tp" ] && [ -f "$tp" ] && [ -r "$tp" ] || return 0
-  command -v tac >/dev/null 2>&1 && command -v tail >/dev/null 2>&1 && command -v grep >/dev/null 2>&1 || return 0
+  for c in tac tail wc grep head; do command -v "$c" >/dev/null 2>&1 || return 0; done
   if ! command -v jq >/dev/null 2>&1; then
     if command -v python3 >/dev/null 2>&1; then py=python3
-    elif command -v python >/dev/null 2>&1; then py=python
+    elif command -v python >/dev/null 2>&1 && python -c 'import sys; sys.exit(sys.version_info[0] < 3)' 2>/dev/null; then py=python
     else return 0
     fi
   fi
-  if [ -z "$py" ]; then
-    res="$(__context_lines_from_end "$tp" 2>/dev/null | grep -F -e '"subtype":"compact_boundary"' -e '"type":"assistant"' 2>/dev/null | jq -nrR '
+  while :; do
+    size1="$(wc -c < "$tp" 2>/dev/null)"
+    res="$(__context_scan "$tp" "$py" 2>/dev/null | head -n1)"
+    size2="$(wc -c < "$tp" 2>/dev/null)"
+    [ "$size1" = "$size2" ] && break
+    tries=$((tries + 1))
+    [ "$tries" -lt 2 ] || break
+  done
+  # "boundary" and "none" (no answer in the file) are below, a number is
+  # compared, anything else (the parser failed) is "cannot tell".
+  case "$res" in
+    boundary|none) return 1 ;;
+    ''|*[!0-9]*) return 0 ;;
+  esac
+  [ "$res" -ge "$SMART_COMPACT_MIN_CONTEXT" ]
+}
+
+# __context_scan <file> <python or empty for jq>: the candidate lines of the
+# file, newest first, through the parser. Prints one or more answers, the
+# first one counts: a number, "boundary", or "none" when the file holds neither.
+# When the file does not end in a newline, its last line is still being
+# written and tac would glue it to the line before it, so as many bytes as that
+# line has are cut off the front of tac's output.
+__context_scan() {
+  local tp="$1" py="$2" plen=0
+  [ -z "$(tail -c1 "$tp")" ] || plen="$(tail -n1 "$tp" | wc -c)"
+  plen="${plen//[[:space:]]/}"
+  case "$plen" in ''|*[!0-9]*) plen=0 ;; esac
+  {
+    if [ "$plen" -gt 0 ]; then tac "$tp" | tail -c +"$((plen + 1))"; else tac "$tp"; fi
+  } | __context_filter | __context_parse "$py"
+}
+
+# __context_filter: stdin lines that name a boundary or an assistant record,
+# passed on line by line. A grep that cannot do that (BusyBox) is not used:
+# everything goes to the parser, which decides by parsing anyway.
+__context_filter() {
+  if printf 'x\n' | grep --line-buffered -F -e x >/dev/null 2>&1; then
+    grep --line-buffered -F -e '"subtype":"compact_boundary"' -e '"type":"assistant"'
+  else
+    cat
+  fi
+}
+
+# __context_parse <python or empty for jq>: stdin lines to answers, line by
+# line: for each boundary "boundary", for each main assistant record whose
+# usage sums to more than 0 that sum, and "none" at the end of the input.
+__context_parse() {
+  if [ -z "$1" ]; then
+    jq -nrR --unbuffered '
       def n: if type == "number" then floor else 0 end;
-      first(inputs | (fromjson? // empty) | select(type == "object") | try (
+      (inputs | (fromjson? // empty) | select(type == "object") | try (
         if .type == "system" and .subtype == "compact_boundary" then "boundary"
         elif .type == "assistant" and .isSidechain != true then
           ((.message.usage // {}) | ((.input_tokens | n) + (.cache_read_input_tokens | n) + (.cache_creation_input_tokens | n))) | select(. > 0)
         else empty end
-      ) catch empty)' 2>/dev/null)"
+      ) catch empty), "none"'
   else
-    res="$(__context_lines_from_end "$tp" 2>/dev/null | grep -F -e '"subtype":"compact_boundary"' -e '"type":"assistant"' 2>/dev/null | "$py" -c '
+    "$1" -c '
 import json, sys
 def n(v):
     return int(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else 0
@@ -481,7 +536,7 @@ for raw in sys.stdin.buffer:
     if not isinstance(d, dict):
         continue
     if d.get("type") == "system" and d.get("subtype") == "compact_boundary":
-        print("boundary")
+        print("boundary", flush=True)
         break
     if d.get("type") == "assistant" and d.get("isSidechain") is not True:
         try:
@@ -490,27 +545,12 @@ for raw in sys.stdin.buffer:
         except Exception:
             continue
         if s > 0:
-            print(s)
+            print(s, flush=True)
             break
-' 2>/dev/null)"
+else:
+    print("none", flush=True)
+'
   fi
-  # "boundary", nothing (no answer in the file) or anything unexpected: below.
-  case "$res" in ''|*[!0-9]*) return 1 ;; esac
-  [ "$res" -ge "$SMART_COMPACT_MIN_CONTEXT" ]
-}
-
-# __context_lines_from_end <file>: the file's complete lines, last first (tac).
-# When the file does not end in a newline, its last line is still being written
-# and tac would glue it to the line before it, so that one is dropped from the
-# front of the first output line instead.
-__context_lines_from_end() {
-  local tp="$1" partial="" first=""
-  [ -z "$(tail -c1 "$tp" 2>/dev/null)" ] || partial="$(tail -n1 "$tp" 2>/dev/null)"
-  if [ -z "$partial" ]; then
-    tac "$tp" 2>/dev/null
-    return
-  fi
-  tac "$tp" 2>/dev/null | { IFS= read -r first; printf '%s\n' "${first#"$partial"}"; cat; }
 }
 
 # ---- state file, locks and phase timeouts ----

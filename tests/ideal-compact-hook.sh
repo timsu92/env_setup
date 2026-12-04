@@ -83,10 +83,13 @@ HIST="$IC_TMP_BASE/-tmp-proj/smart-compact-history"   # cwd is not in git: trans
 NOW=$(date +%s)
 
 # set_state key=value...: a fresh state file: neutral defaults (phase_at is now, so no
-# phase is overdue), then these keys (a later line wins when the file is read)
+# phase is overdue), then these keys (a later line wins when the file is read).
+# "Now" is taken when the state is written, not from NOW at the start of the file: the file
+# runs for about two minutes, and the 120 s limit of to-compact and continuing counted from
+# NOW would make such a phase overdue before the row looks at it.
 set_state() {
   rm -rf "$SDIR"; mkdir -p "$SDIR"
-  printf '%s\n' phase=standby phase_at="$NOW" dirty=0 skip=0 suppress=0 "$@" > "$SDIR/smart-compact-state"
+  printf '%s\n' phase=standby phase_at="$(date +%s)" dirty=0 skip=0 suppress=0 "$@" > "$SDIR/smart-compact-state"
 }
 # st <key>: value of a state key ('' when absent), the last line wins like in the reader
 st() { sed -n "s/^$1=//p" "$SDIR/smart-compact-state" 2>/dev/null | tail -n1; }
@@ -319,7 +322,7 @@ printf 'usage KEY1 50 %s 20 %s 97 99 120 3\n' $((NOW + 9000)) $((NOW + 90000)) >
 
 # ---- TTL before handling ----
 for ev in SessionStart UserPromptSubmit PreCompact Stop PostToolUse Notification PostCompact; do
-  set_state phase=to-compact phase_at=$((NOW - 121)) armed_key=ARMK armed_win=5h armed_resets=55
+  set_state phase=to-compact phase_at=$(( $(date +%s) - 121 )) armed_key=ARMK armed_win=5h armed_resets=55
   case "$ev" in
     SessionStart) send "$ev" --arg source compact ;;
     UserPromptSubmit) send "$ev" --arg prompt "/smart-compact-skip" ;;
@@ -329,10 +332,10 @@ for ev in SessionStart UserPromptSubmit PreCompact Stop PostToolUse Notification
   st_all "ttl-$ev" "phase=standby suppress=1 suppress_key=ARMK suppress_win=5h suppress_resets=55"
   no_stdout "ttl-$ev-quiet"
 done
-set_state phase=to-compact phase_at=$((NOW - 100)) armed_key=ARMK
+set_state phase=to-compact phase_at=$(( $(date +%s) - 100 )) armed_key=ARMK
 send Stop
 ck "ttl-not-yet" "to-compact" "$(st phase)"
-set_state phase=standby phase_at=$((NOW - 100000))
+set_state phase=standby phase_at=$(( $(date +%s) - 100000 ))
 send Stop
 st_all "ttl-standby-none" "phase=standby suppress=0"
 
@@ -671,7 +674,7 @@ done
 
 # TTL-expired stopped (suppress copied from armed_*), then a completion with budget 2
 seed 20 1; ledger 1 2
-set_state phase=stopped phase_at=$((NOW - 901)) armed_key=KEY1 armed_win=5h armed_resets=$R5
+set_state phase=stopped phase_at=$(( $(date +%s) - 901 )) armed_key=KEY1 armed_win=5h armed_resets=$R5
 edit_led
 st_all "ptu-ttl-stopped-suppressed" "phase=standby suppress=1 suppress_key=KEY1"
 no_stdout "ptu-ttl-stopped-quiet"
@@ -1235,7 +1238,7 @@ pc_bg; pc_wait 10
 ck "b4-loop-guard-sent" "$EXP_CONT" "$(sent)"
 st_all "b4-loop-guard-continuing" "phase=continuing"
 send UserPromptSubmit --arg prompt "繼續"
-st_all "b4-loop-guard-keyed" "phase=standby"
+st_all "b4-loop-guard-keyed" "phase=standby suppress=0"
 : > "$T/accounts"; : > "$T/planned"; pc_cur $R5
 seed 20 1; ledger 1 2
 tp_put "$(tpa 0 300000 0)" '{"type":"system","subtype":"compact_boundary"}' '{"type":"user","message":{"role":"user","content":"summary"}}' "$(tpa 0 120000 0)"
@@ -1245,10 +1248,8 @@ no_stdout "b4-loop-guard-quiet"
 rm -f "$TP"
 
 # PostCompact outside compacting does nothing
-# (phase_at is taken now, not from NOW: this file runs for about two minutes, and continuing's
-# 120 s limit counted from NOW would turn the phase into standby before the row looks at it)
 for ph in standby armed waiting continuing; do
-  set_state phase=$ph phase_at="$(date +%s)"; : > "$FAKE_LOG"
+  set_state phase=$ph; : > "$FAKE_LOG"
   send PostCompact --arg trigger manual
   ck "pc-in-$ph" "$ph|" "$(st phase)|$(cat "$FAKE_LOG")"
   no_stdout "pc-in-$ph-quiet"

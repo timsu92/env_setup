@@ -791,10 +791,12 @@ set_state phase=armed
 send Stop --argjson background_tasks '[]' --argjson session_crons '[]'
 st_all "stop-no-message" "phase=armed"
 # stopped + marker again: still stopped, phase_at refreshed; otherwise back to armed
-set_state phase=stopped phase_at=$((NOW - 100))
+# (the old time comes from the clock now, not from NOW at the start of the file)
+OLD_AT=$(( $(date +%s) - 100 ))
+set_state phase=stopped phase_at=$OLD_AT
 stop "$MARK"
 ck "stop-stopped-marker" "stopped" "$(st phase)"
-[ "$(st phase_at)" -gt $((NOW - 100)) ] && pass "stop-stopped-phase-at" ok || bad "stop-stopped-phase-at" "refreshed" "$(st phase_at)"
+[ "$(st phase_at)" -gt "$OLD_AT" ] && pass "stop-stopped-phase-at" ok || bad "stop-stopped-phase-at" "refreshed" "$(st phase_at)"
 set_state phase=stopped
 stop "carry on"
 st_all "stop-stopped-no-marker" "phase=armed"
@@ -840,7 +842,10 @@ for kind in empty placeholder; do
   st_all "idle-$kind-compact-state" "phase=to-compact inputbox_fail=0 suppress=0"
   no_stdout "idle-$kind-quiet"
 done
-[ "$(st phase_at)" -ge "$NOW" ] && pass "idle-compact-phase-at" ok || bad "idle-compact-phase-at" ">= now" "$(st phase_at)"
+# phase_at is stamped when the compact goes out: start from an old one and expect it newer
+OLD_AT=$(( $(date +%s) - 100 ))
+idle empty "2 1 0" phase_at=$OLD_AT
+[ "$(st phase_at)" -gt "$OLD_AT" ] && pass "idle-compact-phase-at" ok || bad "idle-compact-phase-at" "> $OLD_AT" "$(st phase_at)"
 seed 6
 idle empty "2 1 0" inputbox_fail=1
 ck "idle-continue-sent" "$EXP_CONT" "$(sent)"
@@ -1076,21 +1081,38 @@ ck "pc-term-gate-hold-gone" "absent" "$(absent "$GH")"
 ck "pc-term-gate-nothing-sent" "" "$(sent)"
 
 # the claude process ends during the gate's wait -> ends, nothing sent
-export STUB_GATE='printf "wait %s %s" $(( $(date +%s) + 1 )) $(( $(date +%s) + 1 ))'
+# The gate waits 4 s (not 1: a second boundary or a busy machine must not let the
+# wait run out before the row acts). The hold file holds the gate's deadline, so the
+# row can tell that the hook was in its wait (-in-wait) and that the row acted before
+# the deadline (-acted-in-wait): the gate noticed the change during the wait, it did
+# not just sleep it out and find nothing to do. The hook itself only looks again when
+# its sleep ends, so it exits at about the deadline, not before.
+export STUB_GATE='printf "wait %s %s" $(( $(date +%s) + 4 )) $(( $(date +%s) + 4 ))'
 new_claude; pc_bg; until_ok 5 test -e "$GH"
-kill "$CLAUDE_PID"; pc_wait 5
+GATE_END="$(cat "$GH")"
+kill -0 "$HPID" 2>/dev/null && st_phase="$(st phase)" || st_phase="hook-gone"
+ck "pc-claude-gone-gate-in-wait" "waiting" "$st_phase"
+kill "$CLAUDE_PID"; [ "$(date +%s)" -lt "$GATE_END" ] && acted=in-wait || acted=too-late
+pc_wait 8
 unset STUB_GATE
 ck "pc-claude-gone-gate-rc" "0" "$RC"
+ck "pc-claude-gone-gate-acted-in-wait" "in-wait" "$acted"
 ck "pc-claude-gone-gate-nothing-sent" "" "$(sent)"
 ck "pc-claude-gone-gate-hold-gone" "absent" "$(absent "$GH")"
 export IC_CLAUDE_PID=$CLEAN_PID
 
 # another hook sets standby during the gate's wait -> ends, nothing sent
-export STUB_GATE='printf "wait %s %s" $(( $(date +%s) + 1 )) $(( $(date +%s) + 1 ))'
+# Same 4 s wait and the same two checks as the claude-gone row above.
+export STUB_GATE='printf "wait %s %s" $(( $(date +%s) + 4 )) $(( $(date +%s) + 4 ))'
 pc_bg; until_ok 5 test -e "$GH"
-printf 'phase=standby\n' >> "$SDIR/smart-compact-state"; pc_wait 5
+GATE_END="$(cat "$GH")"
+kill -0 "$HPID" 2>/dev/null && st_phase="$(st phase)" || st_phase="hook-gone"
+ck "pc-standby-gate-in-wait" "waiting" "$st_phase"
+printf 'phase=standby\n' >> "$SDIR/smart-compact-state"; [ "$(date +%s)" -lt "$GATE_END" ] && acted=in-wait || acted=too-late
+pc_wait 8
 unset STUB_GATE
 ck "pc-standby-gate-rc" "0" "$RC"
+ck "pc-standby-gate-acted-in-wait" "in-wait" "$acted"
 ck "pc-standby-gate-nothing-sent" "" "$(sent)"
 ck "pc-standby-gate-phase" "standby" "$(st phase)"
 ck "pc-standby-gate-hold-gone" "absent" "$(absent "$GH")"

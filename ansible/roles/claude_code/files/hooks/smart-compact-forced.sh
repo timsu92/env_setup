@@ -115,19 +115,10 @@ __hw_phase() {
 }
 
 # __hw_expired: on the HW_* the caller just read under the lock. true when
-# the phase outlived its timeout: stopping (the queued /compact never ran),
-# compacting (PostCompact never came) or waiting whose PostCompact process
-# is gone (SIGKILL runs no trap). queued has none: a long tool call or a
-# subagent may keep the turn going for any length of time.
+# the phase outlived its timeout. The rule is __forced_expired's in
+# common-helpers.sh, shared with the statusline.
 __hw_expired() {
-  local now
-  now="$(date +%s)"
-  case "$HW_phase" in
-    stopping) [ $(( now - HW_phase_at )) -gt "$SMART_COMPACT_STOPPING_TTL_SEC" ] ;;
-    compacting) [ $(( now - HW_phase_at )) -gt "$SMART_COMPACT_COMPACT_TTL_SEC" ] ;;
-    waiting) [ -z "$HW_pc_pid" ] || ! kill -0 "$HW_pc_pid" 2>/dev/null ;;
-    *) return 1 ;;
-  esac
+  __forced_expired "$(date +%s)" "$HW_phase" "$HW_phase_at" "$HW_pc_pid"
 }
 
 # __hw_step: every event (but PostToolUse's fast path) first reads the state

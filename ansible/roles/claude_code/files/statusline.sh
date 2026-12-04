@@ -659,23 +659,22 @@ else
     wait\ *) read -r _ __resume_epoch _ <<< "$__hwap" ;;
   esac
 fi
-# This session's directory, shared by the hold file below and the budget line.
+# This session's directory, used by the third line below.
 __ic_sdir=""
 if declare -F __session_dir >/dev/null; then
   __ic_sdir="$(__session_dir "$(__field 'transcript_path')" "$(__field 'session_id')")"
 fi
-# The global hold file first, then the one the planned switch flow keeps per session.
-for __hold_file in "${IC_TMP_BASE:-/tmp/claude-$(id -u)}/hwap-hold-until" ${__ic_sdir:+"$__ic_sdir/checkpoint-hold-until"}; do
-  [ -z "$__resume_epoch" ] || break
-  if [ -r "$__hold_file" ]; then
-    __hold_until=""
-    read -r __hold_until < "$__hold_file" 2>/dev/null
-    case "${__hold_until:-}" in
-      ''|*[!0-9]*) ;;
-      *) [ "$__hold_until" -gt "$(date +%s)" ] && __resume_epoch="$__hold_until" ;;
-    esac
-  fi
-done
+# The global hold file the gate writes. A session's checkpoint-hold-until, left
+# behind by an older version, is neither read nor deleted.
+__hold_file="${IC_TMP_BASE:-/tmp/claude-$(id -u)}/hwap-hold-until"
+if [ -z "$__resume_epoch" ] && [ -r "$__hold_file" ]; then
+  __hold_until=""
+  read -r __hold_until < "$__hold_file" 2>/dev/null
+  case "${__hold_until:-}" in
+    ''|*[!0-9]*) ;;
+    *) [ "$__hold_until" -gt "$(date +%s)" ] && __resume_epoch="$__hold_until" ;;
+  esac
+fi
 if [ -n "$__resume_epoch" ]; then
   __repeat_char ' ' 1
   __now=$(date +%s)
@@ -707,13 +706,19 @@ __uf="$(__fmt_token_compact "$__u")"
 __tf="$(__fmt_token_compact "$__t")"
 __emit '2;38;2;211;134;155' "$__uf/$__tf ($__p%)"
 
-# Third line, only while the session's state names a readable ledger (the
-# planned switch flow): tasks left in the plan, how many more tasks the account
-# is expected to last, and the flow's phase. Reads the state without a lock
-# and never writes it. The helper's current/accounts modes are asked for only
-# here, so a session without a ledger costs no extra cswap call.
+# Third line, while the session's flow is running or its state names a readable
+# ledger. With a ledger: tasks left in the plan, how many more tasks the account
+# is expected to last, and the flow's phase (planned or forced). Without one
+# (no ledger, or an unreadable one): only the phase part, and only when it is not
+# empty. waiting never gets a label: it means waiting for a usable account and
+# the Paused line says so. Reads the state without a lock and never writes it.
+# The helper's current/accounts modes are asked for only with a ledger, so a
+# session without one costs no extra cswap call.
 if [ -n "$__ic_sdir" ] && declare -F __state_read >/dev/null && declare -F __budget_tasks >/dev/null; then
   __state_read "$__ic_sdir"
+  __ic_phase="$(__phase_display "$__ic_sdir" "$(date +%s)")"
+  __ic_label=""
+  case "$__ic_phase" in ''|standby|waiting) ;; *) __ic_label="[$__ic_phase]" ;; esac
   if [ -n "$IC_ledger" ] && [ -r "$IC_ledger" ]; then
     __ic_plan="$(__ledger_plan "$IC_ledger")"
     __ic_total="$(__plan_total "$__ic_plan")"
@@ -735,14 +740,22 @@ if [ -n "$__ic_sdir" ] && declare -F __state_read >/dev/null && declare -F __bud
       ''|*[!0-9]*) __ic_text+="?" ;;
       *) __ic_text+="$__ic_n"; [ "$__ic_n" -le "${SMART_COMPACT_WARN_TASKS:-4}" ] && __ic_warn=1 ;;
     esac
-    __ic_phase="$(__phase_display "$__ic_sdir" "$(date +%s)")"
-    case "$__ic_phase" in ''|standby) ;; *) __ic_text+=" [$__ic_phase]" ;; esac
+    [ -z "$__ic_label" ] || __ic_text+=" $__ic_label"
     [ "$IC_skip" = 1 ] && __ic_text+=" skip"
     [ "$IC_suppress" = 1 ] && __ic_text+=" suppressed"
     if [ "$__ic_warn" = 1 ] && declare -F __mux_backend >/dev/null && [ -z "$(__mux_backend)" ]; then
       __ic_text+=" · no auto-compact: no tmux/screen"
     fi
     [ "$IC_inputbox_fail" = 1 ] && __ic_text+=" · input box check failed"
+  else
+    __ic_warn=0
+    __ic_text="$__ic_label"
+    [ "$IC_skip" != 1 ] || __ic_text+=" skip"
+    [ "$IC_suppress" != 1 ] || __ic_text+=" suppressed"
+    [ "$IC_inputbox_fail" != 1 ] || __ic_text+=" · input box check failed"
+    __ic_text="${__ic_text# }"
+  fi
+  if [ -n "$__ic_text" ]; then
     __reset
     printf '\n'
     __reset

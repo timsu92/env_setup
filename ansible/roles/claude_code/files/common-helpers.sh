@@ -744,18 +744,35 @@ __phase_ttl_check() {
   return 0
 }
 
-# __phase_display <session_dir> <now>: the phase the statusline shows: the
-# planned flow's (an expired one reads as standby), standby when the forced
-# flow owns it. One read decides both. Reads only, in a subshell so the
-# caller's IC_* variables stay untouched.
+# __forced_expired <now> <phase> <phase_at> <pc_pid>: the forced flow's timeout
+# rule, on values the caller passes in (the hook has HW_*, the statusline IC_*).
+# Returns 0 when the phase outlived its timeout: stopping (the queued /compact
+# never ran), compacting (PostCompact never came) or waiting whose PostCompact
+# process is gone (SIGKILL runs no trap; an empty or 0 pc_pid means there is
+# none). queued has no timeout: a long tool call or a subagent may keep the
+# turn going for any length of time. Any other phase returns 1. Prints nothing.
+__forced_expired() {
+  case "$2" in
+    stopping) [ $(( $1 - $3 )) -gt "$SMART_COMPACT_STOPPING_TTL_SEC" ] ;;
+    compacting) [ $(( $1 - $3 )) -gt "$SMART_COMPACT_COMPACT_TTL_SEC" ] ;;
+    waiting) { [ -n "$4" ] && [ "$4" != 0 ]; } || return 0; ! kill -0 "$4" 2>/dev/null ;;
+    *) return 1 ;;
+  esac
+}
+
+# __phase_display <session_dir> <now>: the phase the statusline shows: the one
+# the session's flow is in, or standby when it is expired or there is no state.
+# The planned flow's phase expires by __phase_ttl_check, the forced flow's by
+# __forced_expired. One read decides the owner and the phase. Reads only, in a
+# subshell so the caller's IC_* variables stay untouched.
 __phase_display() {
   (
     __state_read "$1"
-    if __planned_owns; then
+    if __forced_owns; then
+      if __forced_expired "$2" "$IC_phase" "$IC_phase_at" "$IC_pc_pid"; then printf standby; else printf '%s' "$IC_phase"; fi
+    else
       __phase_ttl_check "$2" >/dev/null
       printf '%s' "$IC_phase"
-    else
-      printf standby
     fi
   )
 }

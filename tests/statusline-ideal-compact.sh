@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Tests for statusline.sh's ideal-compact budget line and the session hold file.
+# Tests for statusline.sh's ideal-compact budget line (the third line).
 source "$(dirname "${BASH_SOURCE[0]}")/lib/isolation.sh"
 FILES="$TESTS_DIR/../ansible/roles/claude_code/files"
 BASH_BIN="$(command -v bash)"
@@ -80,16 +80,32 @@ new_session; render
 [ "$(grep -c '^current$\|^accounts$' <<<"$CALLS")" = 0 ] && ok "no state: no current/accounts call" || bad "no state: helper calls" "$CALLS"
 BASE_RAW="$RAW"
 
-# 2. State without a ledger: same as no state.
+# 2. State without a ledger: only the phase part is printed, and only when it is not empty.
 new_session; state phase=armed ledger=
 render
-[ "$(printf '%s\n' "$TXT" | wc -l)" = 2 ] && ok "no ledger: two lines" || bad "no ledger: two lines" "$TXT"
+line3_is "no ledger: phase only" '[armed]'
 [ "$(grep -c '^current$\|^accounts$' <<<"$CALLS")" = 0 ] && ok "no ledger: no current/accounts call" || bad "no ledger: helper calls" "$CALLS"
+line3_lacks "no ledger: no budget text" '📋'
+new_session; state phase=armed
+render; line3_is "no ledger field: phase only" '[armed]'
+new_session; state phase=compacting kind=forced "phase_at=$((NOW-5))"
+render; line3_is "no ledger: forced compacting" '[compacting]'
+new_session; state phase=armed skip=1 suppress=1 inputbox_fail=1
+render; line3_is "no ledger: flags follow the phase" '[armed] skip suppressed · input box check failed'
+for ph in standby waiting; do
+  new_session; state phase=$ph kind=forced "phase_at=$((NOW-5))" "pc_pid=$$"
+  render
+  [ "$(printf '%s\n' "$TXT" | wc -l)" = 2 ] && ok "no ledger: $ph prints nothing" || bad "no ledger: $ph prints nothing" "$TXT"
+  [ "$(grep -c '^current$\|^accounts$' <<<"$CALLS")" = 0 ] && ok "no ledger: $ph, no helper call" || bad "no ledger: $ph, helper calls" "$CALLS"
+done
+new_session; state phase=standby suppress=1
+render; line3_is "no ledger: standby with a flag" 'suppressed'
 
-# 3. A ledger path that is not readable: no line.
+# 3. A ledger path that is not readable counts as no ledger.
 new_session; state phase=armed "ledger=$T/ledger/missing.md"
 render
-[ "$(printf '%s\n' "$TXT" | wc -l)" = 2 ] && ok "unreadable ledger: two lines" || bad "unreadable ledger: two lines" "$TXT"
+line3_is "unreadable ledger: phase only" '[armed]'
+[ "$(grep -c '^current$\|^accounts$' <<<"$CALLS")" = 0 ] && ok "unreadable ledger: no helper call" || bad "unreadable ledger: helper calls" "$CALLS"
 
 # 4. 2 of 4 done, budget 4 (SMART_COMPACT_WARN_TASKS) -> warning colour; phase standby is not shown.
 new_session; state phase=standby "ledger=$LEDGER"; hist 7.0
@@ -137,17 +153,27 @@ line3_is "expired to-compact: no phase" '📋 2 left · budget 9'
 new_session; state phase=to-compact "phase_at=$((NOW-5))" "ledger=$LEDGER"; hist 3.3
 render; line3_is "fresh to-compact is shown" '📋 2 left · budget 9 [to-compact]'
 
-# 9b. B3: the third line shows only a phase the planned flow owns; the forced flow's phase is not shown here.
-for ph in queued stopping compacting waiting; do
+# 9b. The third line shows the forced flow's phase too, except waiting (the Paused line explains that one).
+for ph in queued stopping compacting; do
   new_session; state phase=$ph kind=forced "phase_at=$((NOW-5))" "ledger=$LEDGER"; hist 3.3
-  render; line3_is "forced $ph: no phase" '📋 2 left · budget 9'
+  render; line3_is "forced $ph shown" "📋 2 left · budget 9 [$ph]"
 done
 new_session; state phase=queued kind=planned "phase_at=$((NOW-5))" "ledger=$LEDGER"; hist 3.3
 render; line3_is "planned queued is shown" '📋 2 left · budget 9 [queued]'
+for k in planned forced; do
+  new_session; state phase=waiting kind=$k "phase_at=$((NOW-5))" "pc_pid=$$" "ledger=$LEDGER"; hist 3.3
+  render; line3_is "waiting has no label ($k)" '📋 2 left · budget 9'
+done
 new_session; state phase=compacting kind=forced "phase_at=$((NOW-1000))" "ledger=$LEDGER"; hist 3.3
-render; line3_is "forced compacting past the planned TTL: no phase" '📋 2 left · budget 9'
+render; line3_is "forced compacting expired" '📋 2 left · budget 9'
+new_session; state phase=compacting kind=forced "phase_at=$((NOW-800))" "ledger=$LEDGER"; hist 3.3
+render; line3_is "forced compacting past the planned TTL but not its own" '📋 2 left · budget 9 [compacting]'
+new_session; state phase=stopping kind=forced "phase_at=$((NOW-130))" "ledger=$LEDGER"; hist 3.3
+render; line3_is "forced stopping expired" '📋 2 left · budget 9'
 new_session; state phase=compacting kind=planned "phase_at=$((NOW-1000))" "ledger=$LEDGER"; hist 3.3
 render; line3_is "planned compacting past the TTL: standby" '📋 2 left · budget 9'
+new_session; state phase=armed kind=forced "ledger=$LEDGER"; hist 3.3
+render; line3_is "forced-kind with a planned phase" '📋 2 left · budget 9 [armed]'
 
 # 9c. B3: files an older version left behind are not read.
 new_session; printf '%s\n' phase=armed "ledger=$LEDGER" > "$SDIR/ideal-compact-state"; hist 3.3
@@ -192,17 +218,14 @@ new_session; render nolib
 new_session; render
 [ "$SAME" = "$NOLIB_SAME" ] && ok "no state: same text as without the library" || bad "no state vs no library" "$TXT vs $NOLIB_TXT"
 
-# 14. The session's checkpoint-hold-until is read when the helper does not say wait.
+# 14. The session's checkpoint-hold-until is no longer read (nothing writes it).
 new_session; echo $((NOW+640)) > "$SDIR/checkpoint-hold-until"
 render
-has "$TXT" 'Paused, resuming in 10m' && ok "session hold file: Paused, resuming in 10m" || bad "session hold file" "$TXT"
-new_session; echo $((NOW-5)) > "$SDIR/checkpoint-hold-until"
-render
-has "$TXT" 'Paused' && bad "expired session hold file: no pause" "$TXT" || ok "expired session hold file: no pause"
-# The global hold file is read from the IC_TMP_BASE seam and wins over the session's.
+has "$TXT" 'Paused' && bad "session hold file ignored" "$TXT" || ok "session hold file ignored"
+# The global hold file is still read from the IC_TMP_BASE seam, with the session's file next to it.
 new_session; echo $((NOW+640)) > "$SDIR/checkpoint-hold-until"; echo $((NOW+3700)) > "$IC_TMP_BASE/hwap-hold-until"
 render
-has "$TXT" 'Paused, resuming in 1h' && ok "global hold file via IC_TMP_BASE wins" || bad "global hold file" "$TXT"
+has "$TXT" 'Paused, resuming in 1h' && ok "global hold file via IC_TMP_BASE is read" || bad "global hold file" "$TXT"
 rm -f "$IC_TMP_BASE/hwap-hold-until"
 
 exit $fail

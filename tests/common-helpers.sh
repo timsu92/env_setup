@@ -656,11 +656,28 @@ printf 'phase=compacting\nphase_at=%s\n' "$(( $(date +%s) - 500 ))" > "$d/smart-
 [ "$(sc "__phase_display '$d' \$(date +%s)")" = "compacting" ] && pass display-live "unexpired phase shown as is" || bad display-live "got" "$(sc "__phase_display '$d' \$(date +%s)")"
 [ "$(sc "__phase_display '$T/nodir' \$(date +%s)")" = "standby" ] && pass display-missing "no state file -> standby" || bad display-missing "got" "$(sc "__phase_display '$T/nodir' \$(date +%s)")"
 
-# __phase_display: a phase the forced flow owns shows as standby (one read decides the owner and the phase)
-printf 'phase=queued\nkind=forced\nphase_at=%s\n' "$(date +%s)" > "$d/smart-compact-state"
-[ "$(sc "__phase_display '$d' \$(date +%s)")" = "standby" ] && pass display-forced "queued kind=forced -> standby" || bad display-forced "got" "$(sc "__phase_display '$d' \$(date +%s)")"
-printf 'phase=compacting\nkind=forced\nphase_at=%s\n' "$(( $(date +%s) - 5000 ))" > "$d/smart-compact-state"
-[ "$(sc "__phase_display '$d' \$(date +%s)")" = "standby" ] && pass display-forced-old "an old forced phase also shows standby" || bad display-forced-old "got" "$(sc "__phase_display '$d' \$(date +%s)")"
+# __phase_display: a phase the forced flow owns is shown as it is, unless it expired (then standby)
+NOW_D="$(date +%s)"
+dp() { sc "__phase_display '$d' \$(date +%s)"; }
+live_ok=1; got=''
+for ph in queued stopping compacting waiting; do
+  printf 'phase=%s\nkind=forced\nphase_at=%s\npc_pid=%s\n' "$ph" "$NOW_D" "$$" > "$d/smart-compact-state"
+  r="$(dp)"; got+="$ph=$r "; [ "$r" = "$ph" ] || live_ok=0
+done
+[ "$live_ok" = 1 ] && pass display-forced-live "a forced flow's phase is shown as it is" || bad display-forced-live "got" "$got"
+sleep 0 & dead_pid=$!; wait "$dead_pid"
+printf 'phase=stopping\nkind=forced\nphase_at=%s\n' "$(( NOW_D - 121 ))" > "$d/smart-compact-state"; r1="$(dp)"
+printf 'phase=compacting\nkind=forced\nphase_at=%s\n' "$(( NOW_D - 901 ))" > "$d/smart-compact-state"; r2="$(dp)"
+printf 'phase=waiting\nkind=forced\nphase_at=%s\npc_pid=%s\n' "$NOW_D" "$dead_pid" > "$d/smart-compact-state"; r3="$(dp)"
+[ "$r1 $r2 $r3" = "standby standby standby" ] && pass display-forced-expired "expired stopping/compacting/waiting show standby" || bad display-forced-expired "got" "$r1 $r2 $r3"
+printf 'phase=queued\nkind=forced\nphase_at=%s\n' "$(( NOW_D - 86400 ))" > "$d/smart-compact-state"
+[ "$(dp)" = "queued" ] && pass display-forced-queued-no-ttl "queued never expires" || bad display-forced-queued-no-ttl "got" "$(dp)"
+# __forced_expired <now> <phase> <phase_at> <pc_pid>
+fe() { sc "__forced_expired $*; echo \$?"; }
+got="$(fe 1000 stopping 880 "''")  $(fe 1000 stopping 879 "''")  $(fe 1000 waiting 1000 "''")  $(fe 1000 waiting 1000 0)"
+[ "$got" = "1  0  0  0" ] && pass forced-expired-shared "stopping at 120s is alive, 121s expired; waiting with no pid is expired" || bad forced-expired-shared "got" "$got"
+got="$(fe 2000 compacting 1100 "''")  $(fe 2000 compacting 1099 "''")  $(fe 2000 waiting 2000 $$)  $(fe 2000 queued 0 "''")  $(fe 2000 armed 0 "''")"
+[ "$got" = "1  0  1  1  1" ] && pass forced-expired-others "compacting 900/901, live waiting pid, queued and other phases never expire" || bad forced-expired-others "got" "$got"
 printf 'phase=queued\nkind=planned\nphase_at=%s\n' "$(date +%s)" > "$d/smart-compact-state"
 [ "$(sc "__phase_display '$d' \$(date +%s)")" = "queued" ] && pass display-planned "the same phase with kind=planned is shown" || bad display-planned "got" "$(sc "__phase_display '$d' \$(date +%s)")"
 

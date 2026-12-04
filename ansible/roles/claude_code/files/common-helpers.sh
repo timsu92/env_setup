@@ -447,11 +447,16 @@ __project_dir() {
 # can sit in a nested object or in a quoted tool result, and usage can hold
 # nested fields with the same names as the three we sum. Either parser reads
 # the lines as raw text, so a line that is not JSON is skipped, not fatal.
-# The stop is made by the shell, not by the parser: every stage passes lines on
-# as they come, and `head -n1` takes the first answer and ends the pipeline
-# (the stages before it die of SIGPIPE at their next write). jq 1.6 (Ubuntu
-# 22.04, Debian 12) does not stop at first() inside try, it would print every
-# answer.
+# The stop is made twice. The parser exits by itself right after its answer
+# (jq: `halt`; first() inside try does not stop jq 1.6, Ubuntu 22.04 and Debian
+# 12, which would print every answer), and `head -n1` is a second guard that
+# takes the first answer whatever the parser does. Every stage passes lines on
+# as they come. And the answer is read from a process substitution, not from
+# $(...): $(...) would wait for the whole pipeline, and tac and grep, which only
+# die of SIGPIPE at their next write, would go on to the next candidate or to
+# the end of the file first (on every tool call, with a transcript of many MB).
+# Now the call returns with the first answer and what is left of the pipeline
+# ends by itself (its stderr is closed, nothing is written to the caller).
 # A last line without its newline (Claude Code caught in the middle of an
 # append) is left out, see __context_scan. Claude Code appends while this
 # runs, so the file's size is taken before and after the scan, and the scan
@@ -468,7 +473,8 @@ __context_ready() {
   fi
   while :; do
     size1="$(wc -c < "$tp" 2>/dev/null)"
-    res="$(__context_scan "$tp" "$py" 2>/dev/null | head -n1)"
+    res=''
+    IFS= read -r res < <({ __context_scan "$tp" "$py" | head -n1; } 2>/dev/null) || true
     size2="$(wc -c < "$tp" 2>/dev/null)"
     [ "$size1" = "$size2" ] && break
     tries=$((tries + 1))
@@ -511,18 +517,19 @@ __context_filter() {
 }
 
 # __context_parse <python or empty for jq>: stdin lines to answers, line by
-# line: for each boundary "boundary", for each main assistant record whose
-# usage sums to more than 0 that sum, and "none" at the end of the input.
+# line, and it ends with the first one: "boundary" for a boundary, for a main
+# assistant record whose usage sums to more than 0 that sum, and "none" at the
+# end of the input when there was no answer.
 __context_parse() {
   if [ -z "$1" ]; then
     jq -nrR --unbuffered '
       def n: if type == "number" then floor else 0 end;
-      (inputs | (fromjson? // empty) | select(type == "object") | try (
+      (inputs | (fromjson? // empty) | select(type == "object") | (try (
         if .type == "system" and .subtype == "compact_boundary" then "boundary"
         elif .type == "assistant" and .isSidechain != true then
           ((.message.usage // {}) | ((.input_tokens | n) + (.cache_read_input_tokens | n) + (.cache_creation_input_tokens | n))) | select(. > 0)
         else empty end
-      ) catch empty), "none"'
+      ) catch empty) | (., halt)), "none"'
   else
     "$1" -c '
 import json, sys

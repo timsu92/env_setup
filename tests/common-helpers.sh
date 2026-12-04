@@ -1332,6 +1332,29 @@ for pp in "" python3; do
   [ "$out" = 200000 ] && pass "ctx-stream-${pp:-jq}" "the answer arrives within 1.5 s although the input stays open for 3 s" || bad "ctx-stream-${pp:-jq}" "answer 200000" "got '$out'"
 done
 
+# The call returns with the first answer: it does not wait for the rest of the pipeline, which would go on to the next
+# candidate or to the end of the file (and on every tool call). A fake tac prints the decisive record and then stays open for
+# 3 s with nothing more to say; the whole __context_ready call must be done within 1.5 s (jq path, then python3 path).
+ctx_a 0 300000 0 > "$CTX/one-record"
+CTX_FTAC="$T/ctx-ftac"; CTX_FTAC_PY="$T/ctx-ftac-py"; mkdir -p "$CTX_FTAC" "$CTX_FTAC_PY"
+printf '#!/bin/sh\ncat "%s"\nsleep 3\n' "$CTX/one-record" > "$CTX_FTAC/tac"; chmod +x "$CTX_FTAC/tac"
+for b in bash tail grep wc head dirname cat sleep python3; do ln -sf "$(command -v "$b")" "$CTX_FTAC_PY/$b"; done
+cp "$CTX_FTAC/tac" "$CTX_FTAC_PY/tac"
+for b in tmux screen cswap; do ln -sf "$TESTS_DIR/fakes/$b" "$CTX_FTAC_PY/$b"; done
+iso_guard "$CTX_FTAC_PY" "$CTX_FTAC_PY"
+for pp in jq python3; do
+  if [ "$pp" = jq ]; then ctx_path="$CTX_FTAC:$PATH"; else ctx_path="$CTX_FTAC_PY"; fi
+  s=$(date +%s.%N)
+  PATH="$ctx_path" bash -c 'set -u; . "$1"; __context_ready "$2"' _ "$T/common-helpers.sh" "$CTX/below" >/dev/null 2>&1; rc=$?
+  e=$(date +%s.%N)
+  el="$(awk -v a="$s" -v b="$e" 'BEGIN{printf "%.2f", b-a}')"
+  { [ "$rc" = 0 ] && awk -v x="$el" 'BEGIN{exit !(x < 1.5)}'; } && pass "ctx-returns-at-first-answer-$pp" "ready after $el s although the input stays open for 3 s" || bad "ctx-returns-at-first-answer-$pp" "rc 0 within 1.5 s" "rc=$rc after $el s"
+  # the parser itself is gone by now too (jq: halt), not waiting for the input that is still open
+  sleep 0.3
+  left="$(pgrep -x "$pp" | paste -sd' ')"
+  [ -z "$left" ] && pass "ctx-parser-exits-at-first-answer-$pp" "no $pp process left 0.3 s after the answer" || bad "ctx-parser-exits-at-first-answer-$pp" "no $pp process" "pids: $left"
+done
+
 # The file grows between the scan's reads: it ends in a newline when its last byte is looked at, and an unfinished line
 # is appended right after (by a fake tail), so tac would glue it to the 300000 record. The size changed, so the scan is made again.
 CTX_RACE="$T/ctx-race"; mkdir -p "$CTX_RACE"; rm -f "$CTX_RACE/done"

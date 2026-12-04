@@ -199,3 +199,15 @@ Expected: 每個檔案都 `PASS`
 git add ansible/roles/claude_code/files/hooks/ideal-compact.sh tests/ideal-compact-hook.sh
 git commit -m "fix(claude): ideal-compact 的 PostCompact 確認切換生效並排除失敗的帳號 (#57)"
 ```
+
+## 執行紀錄
+
+- **BusyBox 的 `timeout` 逾時回 143** (`d7671ea`)：Task 1 的 Codex 與 reviewer 都指出 BusyBox 版逾時時的結束碼是 143，不是 124，會被當成 `error:cswap_list_failed`。helper 改成只要是在 `timeout` 底下執行，124、143 與帶 `-k` 時的 137 都算逾時。沒有 `timeout` 時 cswap 自己被 TERM 的 143 仍是 `cswap_list_failed`
+- **helper 的呼叫改到背景** (`3ce23fb`、`9c1707c`)：Task 1 的 reviewer 指出呼叫端用前景的 `$(...)` 跑 helper，`cswap list` 卡住時 SIGTERM 的 trap 最多延後 35 秒。Ruling: 在呼叫端改，Task 2 的 `__gate` 與 Task 3 的 `__pick_switch`、`__helper_now` 都經過新的 `__helper_run` (背景執行、pid 放進 `__SLEEP_PID`、輸出經過立刻 unlink 的暫存檔) — 在 helper 內部背景化不選，因為 helper 沒有 trap，擋住 trap 的是呼叫端 — 若之後有新的呼叫端直接 `$(...)`，SIGTERM 會再被延後。`__ic_takeover` 裡的 `current`、`accounts` 仍是前景呼叫 (A5 之前就是這樣，只在沒有 mux backend 時走到)
+- **共用的 `__run_cswap`** (`3ce23fb`)：`__cswap_add` 的 timeout 寫法抽成 `__run_cswap`，`cswap add` 與 `cswap switch` 共用，143 的判斷也一起套用。`CSWAP_ADD_KILL_AFTER_SEC` 改名為 `CSWAP_KILL_AFTER_SEC`，沒有保留舊名 (它只是 test seam)
+- **暫存檔建不出來時不退回前景** (`e446a03`)：Codex 在 Task 2 指出 `mktemp` 失敗時退回前景執行 helper 會再延後 SIGTERM。改成回 `error:helper_tmp_failed`，gate 照一般的 helper 錯誤處理
+- **gate 的防呆** (`3ce23fb`)：helper 回的 `switch n` 若 n 已經在失敗名單裡 (helper 沒有照 `--exclude` 排除)，gate 印一行說明並回 3，不無限空轉。這是 plan 沒寫的一支，正常的 helper 走不到
+- **PostCompact 失敗後立刻改挑下一個** (`9c1707c`、`167b008`)：`__pick_switch` 切換失敗就把編號加進 `PC_FAILED`，在同一次呼叫裡馬上問 `planned` 的下一個候選，每次重問之前先 `__ic_wait_abort`，使用者接手或 Claude 結束時不再切換 (最終 review 的 Codex P2)。`PC_FAILED` 在整次 PostCompact 內不清空，`PC_LAST_SWITCH` 拿掉
+- **失敗名單在整次等待內不清空的代價** (最終 review)：一次暫時的切換失敗、又沒有別的候選時，session 會等到目前帳號的 reset。Ruling: 照 spec〈呼叫 cswap 的穩健性〉第三點保留「同一次等待裡不再重試」 — 帶重試時間的名單 (例如 600 秒後再試) 會改變 spec 承諾的意思，開 #74 由使用者決定 — 使用者若選帶重試時間的版本，另開 ticket 改 `__gate` 與 `PC_FAILED`
+- **測試的 stub 補上 `accounts` 與 `--exclude`** (`9c1707c`、`9f4d4d6`)：`__switch_to` 要靠 helper 的 `accounts` 確認，`tests/ideal-compact-hook.sh` 與 `tests/hwap-compact-flow.sh` 原本的 stub 不回答它，原本測「切換成功」的列因此走失敗的路徑卻照樣通過。stub 改成 `cswap switch` 之後 `accounts` 反映新的 active，各列加上「FAKE_LOG 沒有 `--exclude`」的檢查
+- **`cswap switch` 結束碼非 0 的測試** (`167b008`)：最終 review 用「只把 timeout 當失敗」的突變版本 `__switch_to` 跑過，原本的測試全過。補上 `gate-switch-nonzero-exit` 與 `pc-switch-nonzero-exit-*` (rc 1 而 `accounts` 顯示目標是 active)，突變版本在兩個檔案都會失敗

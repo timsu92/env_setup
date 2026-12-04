@@ -348,8 +348,9 @@ ck "up-in-takeover-window-prompt" "hello" "$(cat "$SDIR/smart-compact-prompt" 2>
 ck "up-in-takeover-window-keys" "$EXP_COMPACT" "$(keys)"
 
 # ---- the two flows on the same event, run one after the other in either order ----
-# Each order is pinned with flow(): the planned flow takes the armed phase over, the forced flow
-# upgrades it, and either way the result is the same.
+# Each order is pinned with flow(). From armed the planned flow only counts the prompt and the
+# forced flow upgrades armed itself. From stopped the planned flow takes it over first (standby
+# with suppress) and the forced flow upgrades that. The result is the same either way.
 RACE_WANT="phase=queued kind=forced skip=0 suppress=1 suppress_key=KA suppress_win=5h suppress_resets=111 dirty=4 armed_key=KA armed_win=5h armed_resets=111 stop_pending=0 interrupted=0"
 for ph in armed stopped; do
   for order in "planned forced" "forced planned"; do

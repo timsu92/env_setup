@@ -388,19 +388,6 @@ ck "real-pc-term-planned-waiting" "waiting/planned" "$(ic phase)/$(ic kind)"
 sleep 0.3; kill -TERM "$EP"; wait "$EP"; RC=$?
 ck "real-pc-term-planned" "rc=1 phase=standby kind= suppress=1 suppress_key=ARMK keys=" "rc=$RC phase=$(ic phase) kind=$(ic kind) suppress=$(ic suppress) suppress_key=$(ic suppress_key) keys=$(keys)"
 
-# 3. the planned flow's own cancel hint: kill the PID it prints on stderr (not the entry's): same as before
-reset
-ic_state phase=compacting
-mkdir -p "$(dirname "$IC_TMP_BASE/-tmp-proj/smart-compact-history")"
-printf '1\tL\t1\tKEY1\t10\t1\t10\t1\t0\t20\t-\t0\t0\t0\t0\t0\t0\n' > "$IC_TMP_BASE/-tmp-proj/smart-compact-history"
-printf 'usage KEY1 50 %s 20 %s 97 99 120 3\n' "$R5" "$R7" > "$T/current"
-"$REALENTRY" < "$T/pc.json" > "$T/out" 2> "$T/err" & EP=$!
-KILLS+=("$EP")
-for _ in $(seq 50); do grep -q 'cancel with kill [0-9]' "$T/err" && break; sleep 0.1; done
-FLOWPID="$(sed -n 's/^smart-compact: waiting for budget; cancel with kill \([0-9][0-9]*\)$/\1/p' "$T/err" | head -n1)"
-ck "real-pc-hint-pid-is-child" "parent=$EP" "parent=$(awk '/^PPid:/ { print $2 }' "/proc/${FLOWPID:-0}/status" 2>/dev/null)"
-kill -TERM "${FLOWPID:-0}" 2>/dev/null; wait "$EP"; RC=$?
-ck "real-pc-hint-kill" "rc=1 ic=standby suppress=1 keys=" "rc=$RC ic=$(ic phase) suppress=$(ic suppress) keys=$(keys)"
 unset STUB_GATE
 
 exit $fail

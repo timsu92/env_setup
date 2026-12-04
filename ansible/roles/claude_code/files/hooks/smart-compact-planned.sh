@@ -232,9 +232,12 @@ __on_prompt() {
   __state_write "$SDIR"
   __unlock
   # Any other prompt while the flow runs takes it over, except while armed: the
-  # user talking then does not cancel the flow (only a stopped agent that gets
-  # a new prompt gives up), and pending_inject stays, so the next completed task
-  # still injects the pause text a prompt may have made the agent forget.
+  # user talking then does not cancel the flow. armed is the only exception:
+  # every later phase (to-compact, compacting, waiting, continuing, stopped)
+  # still gives up. pending_inject stays: it is a text a subagent call queued,
+  # delivered on the main agent's next PostToolUse. The pause text again on each
+  # completed task, which a prompt may have made the agent forget, comes from the
+  # completion branch.
   if [ "$kind" = other ] && [ "$seen" != standby ] && [ "$seen" != armed ]; then
     __ic_takeover nonstandby || true
   fi
@@ -644,10 +647,10 @@ __on_notification() {
   __mux_send "${bw[@]}" "$text" || true
 }
 
-# ---- PostCompact: switch account, wait for budget, send 繼續 ----
-# Registered with a timeout of days: the hook may wait that long. Every sleep
-# runs in the background and is waited for, so SIGTERM/SIGHUP (the user's
-# `kill <pid>`) act at once.
+# ---- PostCompact: switch account, pass the gate, send 繼續 ----
+# Registered with a timeout of days: the hook may wait that long, in the gate.
+# Every sleep and helper call runs in the background and is waited for
+# (__SLEEP_PID), so SIGTERM/SIGHUP (the user's `kill <pid>`) act at once.
 
 # The trap handler: a signal while waiting hands the session back to the user
 # (standby with suppress). suppress_* comes from armed_* like a phase timeout:
@@ -668,7 +671,6 @@ __on_signal() {
     __unlock
   fi
   __clear_hold_until
-  rm -f "$SDIR/checkpoint-hold-until" 2>/dev/null
   exit 1
 }
 
@@ -682,26 +684,19 @@ __ic_wait_abort() {
   __proc_claude_alive
 }
 
-# __ic_sleep <seconds>: an interruptible sleep (see the section comment).
-__ic_sleep() {
-  sleep "$1" >/dev/null 2>&1 & __SLEEP_PID=$!
-  wait "$__SLEEP_PID"
-  __SLEEP_PID=
-}
-
 # __pick_switch: switches to the account the helper's `planned` query names
 # (`switch <num>`) through __switch_to, which also confirms through the helper's
 # `accounts` that it is now the active one; 0 when it did. Any other answer
 # (`stay`, `error:*`, empty) is no switch. An account whose switch failed goes on
 # PC_FAILED (comma separated, one list for the whole PostCompact run, shared with
-# the __gate calls of the same wait: they take it as their failed_var, so an
+# the __gate call of the same PostCompact: it takes it as its failed_var, so an
 # account that failed in either place is not the target of the other) and every
 # later `planned` carries --exclude <list>, so it is not picked again; the next
 # candidate is asked for at once (unless __ic_wait_abort says the wait is over),
 # until one switch works or none is left.
 # `planned` runs through __helper_run (in the background, its pid in
 # __SLEEP_PID), so the SIGTERM trap is not deferred while a `cswap list` hangs.
-PC_FAILED='' PC_HOLD_KEY=''
+PC_FAILED=''
 __pick_switch() {
   local verb n
   [ -x "$__HWAP_HELPER" ] || return 1
@@ -721,99 +716,31 @@ __pick_switch() {
   done
 }
 
-# __helper_now: CUR and ACC, the helper's `current` and `accounts` (empty on
-# failure). Both go through __helper_run, like __pick_switch's `planned`.
-__helper_now() {
-  CUR='' ACC=''
-  [ -x "$__HWAP_HELPER" ] || return 0
-  __helper_run current 2>/dev/null; CUR="$__HELPER_OUT"
-  __helper_run accounts 2>/dev/null; ACC="$__HELPER_OUT"
-  __SLEEP_PID=
-  case "$CUR" in error:*) CUR='' ;; esac
-  case "$ACC" in error:*) ACC='' ;; esac
-  return 0
-}
-
 # Our /compact finished (compacting -> waiting). Switch to the account the
-# helper's `planned` query names (it, not the budget, picks the account), then
-# wait in rounds until the gate lets the account through and the budget
-# has room (> SMART_COMPACT_ARM_TASKS tasks), or nothing can be known (helper
-# error, unknown budget, unknown reset); then send 繼續 (waiting ->
-# continuing). Any round ends the hook without sending once __ic_wait_abort
-# says so. The input box is checked last, right before the lock.
+# helper's `planned` query names (once; `stay` or an error is no switch), then
+# let the gate decide: it waits until the active account is usable (and switches
+# itself when it knows a better one), returns 0 when it is, or 3 when the helper
+# failed, and both send 繼續 (waiting -> continuing). The budget is not looked at
+# any more. __ic_wait_abort ends the hook without sending (gate rc 4) once the
+# user or another hook took over or claude is gone. The input box is checked
+# last, right before the lock.
 __on_post_compact() {
-  local hist budget n bwin r5 r7 buf r hold now s tmp told=0 rc box backend pchold go key
-  local maxw="${IC_MAX_WAIT_SEC:-120}"   # test seam: the longest sleep of one round
+  local rc box backend
   local -a bw
   __state_read "$SDIR"
   [ "$IC_phase" = compacting ] && __planned_owns || return 0
-  pchold="$SDIR/checkpoint-hold-until"
   trap __on_signal TERM HUP
-  trap 'rm -f "$SDIR/checkpoint-hold-until" 2>/dev/null' EXIT
   __cs_lock || return 0
   __state_read "$SDIR"
   if [ "$IC_phase" != compacting ] || ! __planned_owns; then __cs_unlock; return 0; fi
   __phase_set waiting
   __state_write "$SDIR"
   __cs_unlock
-  # One left behind by a run that was killed (SIGKILL runs no trap).
-  rm -f "$pchold" 2>/dev/null
-  hist="$(__hist_path)"
   __pick_switch || true
-
-  while :; do
-    __ic_wait_abort || return 0
-    __gate __ic_wait_abort '' PC_FAILED; rc=$?
-    __SLEEP_PID=
-    case "$rc" in 3) break ;; 4) return 0 ;; esac
-    # The budget and the helper's `planned` query are asked again every round,
-    # so an account that becomes good enough while waiting is switched to.
-    # go=0: the budget still has no room.
-    now="$(date +%s)" go=1 key='' r=''
-    __helper_now
-    if [ -n "$CUR" ]; then
-      budget="$(__budget_tasks "$hist" "$CUR" "$ACC")"
-      n="${budget%% *}" bwin="${budget#* }"
-      # `current` is: tag key p5 r5 p7 r7 thr5 thr7 buf tol
-      read -r _ key _ r5 _ r7 _ _ buf _ <<< "$CUR"
-      case "$bwin" in 7d) r="$r7" ;; *) r="$r5" ;; esac
-      # Room left, an unknown budget, or a reset that is unknown (nothing to
-      # wait for) or already passed all let 繼續 go out.
-      if [[ "$n" =~ ^[0-9]+$ ]] && [ "$n" -le "$SMART_COMPACT_ARM_TASKS" ] \
-         && [[ "$r" =~ ^[0-9]+$ ]] && [ "$r" != 0 ] && [ "$r" -gt "$now" ]; then
-        go=0
-      fi
-    fi
-    if [ "$go" = 1 ]; then
-      # The buffer after a reset: the helper already reads the reset window
-      # as 0, so the hold an earlier round wrote for this same account (or
-      # for an unknown one, when the helper failed) is waited out first.
-      hold=''
-      { read -r hold < "$pchold"; } 2>/dev/null
-      if [[ "$hold" =~ ^[0-9]+$ ]] && [ "$hold" -gt "$now" ] && { [ -z "$CUR" ] || [ "$key" = "$PC_HOLD_KEY" ]; }; then
-        s=$(( hold - now )); [ "$s" -gt "$maxw" ] && s="$maxw"
-        __ic_sleep "$s"
-        continue
-      fi
-      break
-    fi
-    if __pick_switch; then
-      # The awaited account changed: its hold no longer applies.
-      rm -f "$pchold" 2>/dev/null
-      continue
-    fi
-    case "$buf" in ''|*[!0-9]*) buf=0 ;; esac
-    hold=$(( r + buf )) PC_HOLD_KEY="$key"
-    tmp="$(mktemp "$pchold.XXXXXX" 2>/dev/null)" \
-      && { printf '%s\n' "$hold" > "$tmp" && mv -f "$tmp" "$pchold" || rm -f "$tmp"; } 2>/dev/null
-    if [ "$told" = 0 ]; then
-      echo "smart-compact: waiting for budget; cancel with kill $$" >&2
-      told=1
-    fi
-    s=$(( hold - now )); [ "$s" -gt "$maxw" ] && s="$maxw"
-    [ "$s" -lt "${IC_MIN_WAIT_SEC:-30}" ] && s="${IC_MIN_WAIT_SEC:-30}"
-    __ic_sleep "$s"
-  done
+  __ic_wait_abort || return 0
+  __gate __ic_wait_abort '' PC_FAILED; rc=$?
+  __SLEEP_PID=
+  [ "$rc" = 4 ] && return 0
 
   __ic_wait_abort || return 0
   backend="$(__mux_backend)"

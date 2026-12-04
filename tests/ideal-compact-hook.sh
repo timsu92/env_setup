@@ -653,12 +653,12 @@ ck "ptu-sub-recorded" "2" "$(hlast "$LEDP" 3)"
 read_any
 ck "ptu-sub-delivered" "$PAUSE" "$(ctx)"
 st_all "ptu-sub-delivered-cleared" "phase=armed pending_inject="
-# an ordinary prompt while armed keeps the queued pause text: the next task completion still delivers it
+# an ordinary prompt while armed keeps the queued pause text: the next tool call (a plain Read) still delivers it
 set_state phase=armed pending_inject=pause
 send UserPromptSubmit --arg prompt "do something else"
 read_any
-ck "prompt-armed-then-task" "$PAUSE" "$(ctx)"
-st_all "prompt-armed-then-task-state" "phase=armed pending_inject="
+ck "prompt-armed-then-tool" "$PAUSE" "$(ctx)"
+st_all "prompt-armed-then-tool-state" "phase=armed pending_inject="
 seed 6 1; ledger 1 2; set_state phase=armed ledger="$LEDP" cheap_obs="$OBS_A"
 edit_led "$LED" --arg agent_id ag1
 no_stdout "ptu-sub-cancel-quiet"
@@ -892,8 +892,7 @@ unset RACE_LINE
 unset FAKE_SCREEN FAKE_CURSOR
 
 # ---- PostCompact: switch, wait, continue ----
-# The hook runs in the background (it may wait); pc_wait collects it.
-export IC_MIN_WAIT_SEC=1
+# The hook runs in the background (it may wait for the gate); pc_wait collects it.
 FAKE_SCREEN="$T/screen-empty" FAKE_CURSOR="2 1 0"; export FAKE_SCREEN FAKE_CURSOR
 PCH="$SDIR/checkpoint-hold-until"; GH="$IC_TMP_BASE/hwap-hold-until"
 # pchist <c5 of KEY1> [<c5 of KEY2>]: history of the cwd's project (5h only)
@@ -946,8 +945,7 @@ switched() { grep '^cswap switch' "$FAKE_LOG" 2>/dev/null; }
 excluded() { grep -c -e '--exclude' "$FAKE_LOG" 2>/dev/null; }
 pc_cur() { printf 'usage KEY1 50 %s 20 %s 97 99 %s 3\n' "$1" $R7 "${2:-120}" > "$T/current"; }
 
-# the helper's planned query says `switch 2` -> switch, then 繼續. planned names the
-# account, the budget history only drives the wait (budget 2 here, the new account has room)
+# the helper's planned query says `switch 2` -> switch, then 繼續
 pchist 20 10; pc_cur $R5
 printf 'usage KEY2 10 %s 20 %s 97 99 120 3\n' $R5 $R7 > "$T/current-alt"
 printf '1 KEY1 1 1 50 %s 20 %s 1 1\n2 KEY2 0 1 10 %s 20 %s 1 1\n' $R5 $R7 $R5 $R7 > "$T/accounts"
@@ -964,7 +962,7 @@ no_stdout "pc-switch-quiet"
 
 # The budget history and accounts would make the old budget picker choose #2
 # (budget 2 vs 8, #2 usable), but planned does not say switch -> no switch, 繼續.
-# The reset is unknown (0), so nothing is waited for. `switch` without a number is no switch either.
+# `switch` without a number is no switch either.
 pchist 20 10; pc_cur 0
 for ans in stay error:boom error:cswap_list_failed '' 'switch' 'switch x' 'switch 2x'; do
   printf '%s\n' "$ans" > "$T/planned"
@@ -981,7 +979,7 @@ ck "pc-no-alt-switched" "" "$(switched)"
 ck "pc-no-alt-sent" "$EXP_CONT" "$(sent)"
 st_all "pc-no-alt-state" "phase=continuing"
 
-# the helper fails during the gate -> 繼續 at once (budget 2 would otherwise wait)
+# the helper fails during the gate -> 繼續 at once
 pchist 20; pc_cur $R5
 export STUB_GATE='printf error:boom'
 pc_bg; pc_wait 3
@@ -990,22 +988,44 @@ ck "pc-gate-error-rc" "0" "$RC"
 ck "pc-gate-error-sent" "$EXP_CONT" "$(sent)"
 ck "pc-gate-error-no-hold" "absent" "$(absent "$PCH")"
 
-# budget 2, 5h reset 3 s ahead, buffer 1 s -> hold written, 繼續 after reset + buffer
-pchist 20; R5S=$(( $(date +%s) + 3 )); pc_cur $R5S 1
-export STUB_SIDE="[ \$(date +%s) -ge $R5S ] && printf 'usage KEY1 0 $R5S 20 $R7 97 99 1 3\n' > \"\$STUB_CURRENT\""
-pc_bg; until_ok 5 test -s "$PCH"
-ck "pc-hold-written" "$((R5S + 1))" "$(cat "$PCH" 2>/dev/null)"
-ck "pc-hold-phase" "waiting" "$(st phase)"
-ck "pc-hold-not-yet" "" "$(sent)"
-pc_wait 12
-unset STUB_SIDE
-ck "pc-hold-rc" "0" "$RC"
-ck "pc-hold-sent" "$EXP_CONT" "$(sent)"
-ck "pc-hold-removed" "absent" "$(absent "$PCH")"
-ck "pc-hold-message-once" "1" "$(grep -c "^smart-compact: waiting for budget; cancel with kill $FPID\$" "$T/err")"
-[ "$(date +%s)" -ge $((R5S + 1)) ] && pass "pc-hold-after-buffer" ok || bad "pc-hold-after-buffer" "sent after reset + buffer" "early"
+# budget 2 (pchist 20) and the window's reset still ahead, but the gate lets the account through:
+# 繼續 goes out at once. The budget no longer holds it back, and no hold file is written.
+pchist 20; pc_cur $R5
+echo stay > "$T/planned"
+pc_bg; pc_wait 5
+: > "$T/planned"
+ck "pc-low-budget-sent-rc" "0" "$RC"
+ck "pc-low-budget-sent" "$EXP_CONT" "$(sent)"
+st_all "pc-low-budget-sent-state" "phase=continuing"
+ck "pc-low-budget-sent-no-hold" "absent" "$(absent "$PCH")"
+ck "pc-low-budget-sent-quiet" "" "$(grep 'waiting for budget' "$T/err")"
 
-# SIGTERM during the gate's wait, and during the budget wait -> exit 1 at once, standby+suppress
+# A checkpoint-hold-until an older version left behind (an hour ahead, and written
+# again after the hook started, so no start-up cleanup could remove it) does not delay
+# 繼續. `current` is empty here: the account is then unknown, the case the old wait
+# honoured such a hold for.
+: > "$T/current"
+export STUB_SIDE="echo \$(( \$(date +%s) + 3600 )) > \"$PCH\""
+pc_bg; pc_wait 5
+unset STUB_SIDE
+ck "pc-stale-hold-ignored-rc" "0" "$RC"
+ck "pc-stale-hold-ignored" "$EXP_CONT" "$(sent)"
+rm -f "$PCH"; pc_cur $R5
+
+# the gate says wait (1 s) first, then ok -> 繼續 only after the gate let the account through
+: > "$T/gate-asked"
+export STUB_GATE="if [ -s \"$T/gate-asked\" ]; then :; else echo asked > \"$T/gate-asked\"; printf 'wait %s %s' \$(( \$(date +%s) + 2 )) \$(( \$(date +%s) + 2 )); fi"
+pc_bg; until_ok 5 test -e "$GH"
+ck "pc-gate-waits-then-sent-held" "" "$(sent)"
+ck "pc-gate-waits-then-sent-phase" "waiting" "$(st phase)"
+pc_wait 8
+unset STUB_GATE
+ck "pc-gate-waits-then-sent-rc" "0" "$RC"
+ck "pc-gate-waits-then-sent" "$EXP_CONT" "$(sent)"
+ck "pc-gate-waits-then-sent-asked-twice" "2" "$(grep -c '^helper $' "$FAKE_LOG")"
+ck "pc-gate-waits-then-sent-hold-gone" "absent" "$(absent "$GH")"
+
+# SIGTERM during the gate's wait -> exit 1 at once, standby+suppress
 export STUB_GATE='printf "wait %s %s" $(( $(date +%s) + 100 )) $(( $(date +%s) + 90 ))'
 pchist 20; pc_cur $R5
 pc_bg armed_key=ARMK armed_win=5h armed_resets=77; until_ok 5 in_sleep
@@ -1014,34 +1034,20 @@ kill -TERM "$HPID"; pc_wait 1
 unset STUB_GATE
 ck "pc-term-gate-rc" "1" "$RC"
 st_all "pc-term-gate-state" "phase=standby suppress=1 suppress_key=ARMK suppress_win=5h suppress_resets=77"
-ck "pc-term-gate-holds-gone" "absent absent" "$(absent "$GH") $(absent "$PCH")"
+ck "pc-term-gate-hold-gone" "absent" "$(absent "$GH")"
 ck "pc-term-gate-nothing-sent" "" "$(sent)"
-pc_bg; until_ok 5 in_sleep
-ck "pc-term-budget-hold-written" "present" "$(absent "$PCH")"
-kill -TERM "$HPID"; pc_wait 1
-ck "pc-term-budget-rc" "1" "$RC"
-st_all "pc-term-budget-state" "phase=standby suppress=1"
-ck "pc-term-budget-holds-gone" "absent absent" "$(absent "$GH") $(absent "$PCH")"
-ck "pc-term-budget-nothing-sent" "" "$(sent)"
 
-# the claude process ends during the gate's wait, and during the budget wait -> ends, nothing sent
+# the claude process ends during the gate's wait -> ends, nothing sent
 export STUB_GATE='printf "wait %s %s" $(( $(date +%s) + 1 )) $(( $(date +%s) + 1 ))'
 new_claude; pc_bg; until_ok 5 test -e "$GH"
 kill "$CLAUDE_PID"; pc_wait 5
 unset STUB_GATE
 ck "pc-claude-gone-gate-rc" "0" "$RC"
 ck "pc-claude-gone-gate-nothing-sent" "" "$(sent)"
-ck "pc-claude-gone-gate-no-hold" "absent absent" "$(absent "$PCH") $(absent "$GH")"
-pchist 20; R5S=$(( $(date +%s) + 3 )); pc_cur $R5S 1
-new_claude; pc_bg; until_ok 5 test -s "$PCH"
-ck "pc-claude-gone-budget-waiting" "present" "$(absent "$PCH")"
-kill "$CLAUDE_PID"; pc_wait 8
-ck "pc-claude-gone-budget-rc" "0" "$RC"
-ck "pc-claude-gone-budget-nothing-sent" "" "$(sent)"
-ck "pc-claude-gone-budget-hold-gone" "absent" "$(absent "$PCH")"
+ck "pc-claude-gone-gate-hold-gone" "absent" "$(absent "$GH")"
 export IC_CLAUDE_PID=$CLEAN_PID
 
-# another hook sets standby during the gate's wait, and during the budget wait -> ends, nothing sent
+# another hook sets standby during the gate's wait -> ends, nothing sent
 export STUB_GATE='printf "wait %s %s" $(( $(date +%s) + 1 )) $(( $(date +%s) + 1 ))'
 pc_bg; until_ok 5 test -e "$GH"
 printf 'phase=standby\n' >> "$SDIR/smart-compact-state"; pc_wait 5
@@ -1049,31 +1055,8 @@ unset STUB_GATE
 ck "pc-standby-gate-rc" "0" "$RC"
 ck "pc-standby-gate-nothing-sent" "" "$(sent)"
 ck "pc-standby-gate-phase" "standby" "$(st phase)"
-ck "pc-standby-gate-no-hold" "absent absent" "$(absent "$PCH") $(absent "$GH")"
-pchist 20; R5S=$(( $(date +%s) + 3 )); pc_cur $R5S 1
-pc_bg; until_ok 5 test -s "$PCH"
-ck "pc-standby-budget-waiting" "present" "$(absent "$PCH")"
-printf 'phase=standby\n' >> "$SDIR/smart-compact-state"; pc_wait 8
-ck "pc-standby-budget-rc" "0" "$RC"
-ck "pc-standby-budget-nothing-sent" "" "$(sent)"
-ck "pc-standby-budget-hold-gone" "absent" "$(absent "$PCH")"
+ck "pc-standby-gate-hold-gone" "absent" "$(absent "$GH")"
 pc_cur $R5
-
-# planned changes its mind while the hook waits for a far reset -> switch and 繼續
-# before the hold expires (planned is asked every round)
-pchist 20 10; pc_cur $R5
-printf '1 KEY1 1 1 50 %s 20 %s 1 1\n2 KEY2 0 0 10 %s 20 %s 1 1\n' $R5 $R7 $R5 $R7 > "$T/accounts"
-echo stay > "$T/planned"
-export STUB_SIDE="[ -s \"$PCH\" ] && echo 'switch 2' > \"\$STUB_PLANNED\"; grep -q '^cswap switch 2' \"\$FAKE_LOG\" && cp \"$T/current-alt\" \"\$STUB_CURRENT\"; \"$T/apply-switch\""
-export IC_MAX_WAIT_SEC=1
-pc_bg; pc_wait 10
-unset STUB_SIDE IC_MAX_WAIT_SEC
-ck "pc-alt-mid-wait-rc" "0" "$RC"
-ck "pc-alt-mid-wait-switched" "cswap switch 2" "$(switched)"
-ck "pc-alt-mid-wait-no-exclude" "0" "$(excluded)"
-ck "pc-alt-mid-wait-sent" "$EXP_CONT" "$(sent)"
-ck "pc-alt-mid-wait-hold-gone" "absent" "$(absent "$PCH")"
-: > "$T/accounts"; : > "$T/planned"; pc_cur $R5
 
 # The planned switch did not happen: `cswap switch 2` exits 1. Account 2 goes on
 # the failed list, so the next `planned` carries --exclude 2 and names 3, which
@@ -1109,27 +1092,24 @@ ck "pc-switch-nonzero-exit-sent" "$EXP_CONT" "$(sent)"
 : > "$T/accounts"; : > "$T/planned"; pc_cur $R5
 
 # `cswap switch 2` exits 0 but `accounts` still shows 1 as active (the switch did
-# not take effect) -> 2 is excluded too. The helper has nothing else to name, so
-# the hook waits for the reset, and later rounds do not switch to 2 again.
+# not take effect) -> 2 is excluded too. The next `planned` carries the list and the
+# helper has nothing else to name, so there is no second switch, and 繼續 goes out.
 pchist 20 10; pc_cur $R5
 printf '1 KEY1 1 1 50 %s 20 %s 1 1\n2 KEY2 0 1 10 %s 20 %s 1 1\n' $R5 $R7 $R5 $R7 > "$T/accounts"
 echo 'switch 2' > "$T/planned"
-export IC_MAX_WAIT_SEC=1
-pc_bg; until_ok 5 test -s "$PCH"; sleep 2.5
+pc_bg; pc_wait 10
+ck "pc-confirm-fail-rc" "0" "$RC"
 ck "pc-confirm-fail-switched-once" "cswap switch 2" "$(switched)"
 # every `planned` after the first one carries the list (the first ran before 2 failed)
 ck "pc-confirm-fail-excluded" "1 later-ones-carry-it" "$(grep -c -e 'helper planned$' "$FAKE_LOG") $(
   grep -q -e 'helper planned --exclude 2$' "$FAKE_LOG" && echo later-ones-carry-it)"
-ck "pc-confirm-fail-waiting" "waiting" "$(st phase)"
-ck "pc-confirm-fail-nothing-sent" "" "$(sent)"
-kill -TERM "$HPID"; pc_wait 2
-unset IC_MAX_WAIT_SEC
+ck "pc-confirm-fail-sent" "$EXP_CONT" "$(sent)"
 : > "$T/accounts"; : > "$T/planned"; pc_cur $R5
 
 # One PostCompact wait shares one failed list between __pick_switch's `planned` and the
-# gate. (a) `planned` names 2 and `cswap switch 2` fails; the gate's question then carries
+# gate. `planned` names 2 and `cswap switch 2` fails; the gate's question then carries
 # --exclude 2 (the stub's gate answers `switch 2` only to a question without it), so 2 is
-# not switched to a second time, and 繼續 goes out (the reset is unknown).
+# not switched to a second time, and 繼續 goes out.
 pchist 20 10; pc_cur 0
 printf '1 KEY1 1 1 50 %s 20 %s 1 1\n2 KEY2 0 1 10 %s 20 %s 1 1\n' $R5 $R7 $R5 $R7 > "$T/accounts"
 echo 'switch 2' > "$T/planned"
@@ -1140,21 +1120,6 @@ ck "pc-shared-failed-planned-rc" "0" "$RC"
 ck "pc-shared-failed-planned-switched-once" "cswap switch 2" "$(switched)"
 ck "pc-shared-failed-planned-gate-excludes" "helper --exclude 2" "$(grep -x -e 'helper --exclude 2' "$FAKE_LOG" | head -n1)"
 ck "pc-shared-failed-planned-sent" "$EXP_CONT" "$(sent)"
-: > "$T/accounts"; : > "$T/planned"; pc_cur $R5
-
-# (b) the other way round: the gate's switch to 3 fails (planned names nothing, so the first
-# __pick_switch does not run one), then `planned` carries --exclude 3, and so does every later
-# gate question (no second `cswap switch 3` while the hook waits for the reset).
-pchist 20 10; pc_cur $R5
-printf '1 KEY1 1 1 50 %s 20 %s 1 1\n3 KEY3 0 1 10 %s 20 %s 1 1\n' $R5 $R7 $R5 $R7 > "$T/accounts"
-: > "$T/planned"
-export STUB_SWITCH_RC_3=1 IC_MAX_WAIT_SEC=1 STUB_GATE='[ "$1" = --exclude ] || echo "switch 3"'
-pc_bg; until_ok 5 test -s "$PCH"; sleep 2.5
-ck "pc-shared-failed-gate-switched-once" "cswap switch 3" "$(switched)"
-ck "pc-shared-failed-gate-planned-excludes" "helper planned --exclude 3" "$(grep -x -e 'helper planned --exclude 3' "$FAKE_LOG" | head -n1)"
-ck "pc-shared-failed-gate-waiting" "waiting" "$(st phase)"
-kill -TERM "$HPID"; pc_wait 2
-unset STUB_SWITCH_RC_3 IC_MAX_WAIT_SEC STUB_GATE
 : > "$T/accounts"; : > "$T/planned"; pc_cur $R5
 
 # `cswap switch 2` is slow and then fails; the user takes over (phase standby)
@@ -1183,13 +1148,6 @@ unset STUB_SIDE
 ck "pc-term-planned-rc" "1" "$RC"
 st_all "pc-term-planned-state" "phase=standby suppress=1 suppress_key=ARMK suppress_win=5h suppress_resets=77"
 ck "pc-term-planned-nothing-sent" "" "$(sent)"
-
-# the limiting window's reset is unknown (0) with budget 2 -> 繼續 at once, no hold
-pchist 20; pc_cur 0
-pc_bg; pc_wait 3
-ck "pc-reset-0-sent" "$EXP_CONT" "$(sent)"
-ck "pc-reset-0-no-wait-message" "" "$(grep 'waiting for budget' "$T/err")"
-pc_cur $R5
 
 # SIGTERM while the main path holds the state lock -> no deadlock, exit 1
 pchist 9
@@ -1240,7 +1198,7 @@ for ph in standby armed waiting continuing; do
   ck "pc-in-$ph" "$ph|" "$(st phase)|$(cat "$FAKE_LOG")"
   no_stdout "pc-in-$ph-quiet"
 done
-unset FAKE_SCREEN FAKE_CURSOR IC_MIN_WAIT_SEC
+unset FAKE_SCREEN FAKE_CURSOR
 
 unset TMUX TMUX_PANE
 

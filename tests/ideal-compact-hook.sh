@@ -1245,8 +1245,10 @@ no_stdout "b4-loop-guard-quiet"
 rm -f "$TP"
 
 # PostCompact outside compacting does nothing
+# (phase_at is taken now, not from NOW: this file runs for about two minutes, and continuing's
+# 120 s limit counted from NOW would turn the phase into standby before the row looks at it)
 for ph in standby armed waiting continuing; do
-  set_state phase=$ph; : > "$FAKE_LOG"
+  set_state phase=$ph phase_at="$(date +%s)"; : > "$FAKE_LOG"
   send PostCompact --arg trigger manual
   ck "pc-in-$ph" "$ph|" "$(st phase)|$(cat "$FAKE_LOG")"
   no_stdout "pc-in-$ph-quiet"

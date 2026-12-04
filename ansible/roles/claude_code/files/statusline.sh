@@ -722,6 +722,13 @@ if [ -n "$__ic_sdir" ] && declare -F __state_read >/dev/null && declare -F __bud
   else __ic_phase="$(__phase_display "$__ic_sdir" "$(date +%s)")"; fi
   __ic_label=""
   case "$__ic_phase" in ''|standby|waiting) ;; *) __ic_label="[$__ic_phase]" ;; esac
+  # The flags after the phase, the same with or without a ledger: skip and
+  # suppressed go right after the label, the failed input box check at the end.
+  __ic_flags=""
+  [ "$IC_skip" != 1 ] || __ic_flags+=" skip"
+  [ "$IC_suppress" != 1 ] || __ic_flags+=" suppressed"
+  __ic_boxfail=""
+  [ "$IC_inputbox_fail" != 1 ] || __ic_boxfail=" · input box check failed"
   if [ -n "$IC_ledger" ] && [ -r "$IC_ledger" ]; then
     __ic_plan="$(__ledger_plan "$IC_ledger")"
     __ic_total="$(__plan_total "$__ic_plan")"
@@ -744,20 +751,16 @@ if [ -n "$__ic_sdir" ] && declare -F __state_read >/dev/null && declare -F __bud
       *) __ic_text+="$__ic_n"; [ "$__ic_n" -le "${SMART_COMPACT_WARN_TASKS:-4}" ] && __ic_warn=1 ;;
     esac
     [ -z "$__ic_label" ] || __ic_text+=" $__ic_label"
-    [ "$IC_skip" = 1 ] && __ic_text+=" skip"
-    [ "$IC_suppress" = 1 ] && __ic_text+=" suppressed"
+    __ic_text+="$__ic_flags"
     if [ "$__ic_warn" = 1 ] && declare -F __mux_backend >/dev/null && [ -z "$(__mux_backend)" ]; then
       __ic_text+=" · no auto-compact: no tmux/screen"
     fi
-    [ "$IC_inputbox_fail" = 1 ] && __ic_text+=" · input box check failed"
+    __ic_text+="$__ic_boxfail"
   else
     __ic_warn=0
     __ic_text=""
     if [ "$__ic_phase" != standby ]; then
-      __ic_text="$__ic_label"
-      [ "$IC_skip" != 1 ] || __ic_text+=" skip"
-      [ "$IC_suppress" != 1 ] || __ic_text+=" suppressed"
-      [ "$IC_inputbox_fail" != 1 ] || __ic_text+=" · input box check failed"
+      __ic_text="$__ic_label$__ic_flags$__ic_boxfail"
       __ic_text="${__ic_text# }"
     fi
   fi

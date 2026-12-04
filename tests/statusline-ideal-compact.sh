@@ -203,6 +203,9 @@ render; line3_lacks "budget ?, no backend: no such text" 'no auto-compact'
 # 11. Input box check failed.
 new_session; state phase=armed inputbox_fail=1 "ledger=$LEDGER"; hist 3.3
 render; line3_is "inputbox_fail" '📋 2 left · budget 9 [armed] · input box check failed'
+# all three flags with a ledger: skip and suppressed after the label, the input box check last
+new_session; state phase=armed skip=1 suppress=1 inputbox_fail=1 "ledger=$LEDGER"; hist 3.3
+render; line3_is "all flags, ledger" '📋 2 left · budget 9 [armed] skip suppressed · input box check failed'
 
 # 12. A garbage state file renders and exits 0.
 new_session; printf '\377\000garbage\nphase=bogus\nledger\n=\n' > "$SDIR/smart-compact-state"

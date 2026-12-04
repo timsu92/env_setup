@@ -4,7 +4,7 @@
 # starting it from each trigger, the stop request, Stop/PreCompact/PostCompact,
 # timeouts, and how it shares smart-compact-state with the planned flow (the
 # upgrade from armed or stopped, ownership of phases, the two flows writing the
-# same file). Usage: hwap-compact-flow.sh
+# same file). Usage: smart-compact-forced.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib/isolation.sh"
 source "$TESTS_DIR/lib/rows.sh"
 SRC="$TESTS_DIR/../ansible/roles/claude_code/files"

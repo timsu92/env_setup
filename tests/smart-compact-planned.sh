@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Tests for the planned flow (hooks/smart-compact-planned.sh), run through the
 # entry hooks/smart-compact.sh: SessionStart, UserPromptSubmit, PreCompact,
-# PostToolUse, Stop, Notification, phase timeouts and __ic_takeover. Usage: ideal-compact-hook.sh
+# PostToolUse, Stop, Notification, phase timeouts and __ic_takeover. Usage: smart-compact-planned.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib/isolation.sh"
 source "$TESTS_DIR/lib/rows.sh"
 SRC="$TESTS_DIR/../ansible/roles/claude_code/files"

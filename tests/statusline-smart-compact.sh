@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Tests for statusline.sh's ideal-compact budget line (the third line).
+# Tests for statusline.sh's smart compact budget line (the third line).
 source "$(dirname "${BASH_SOURCE[0]}")/lib/isolation.sh"
 FILES="$TESTS_DIR/../ansible/roles/claude_code/files"
 BASH_BIN="$(command -v bash)"

@@ -288,7 +288,7 @@ ck "nopy-drop-note" "1" "$(grep -cx "$DROP" "$T/err")"
 fresh_env
 
 # ---- part 2: the real flows through the entry ----
-# Same layout as tests/hwap-compact-flow.sh: the real library, entry and flows, a stub hwap-helper, the fake tmux.
+# Same layout as tests/smart-compact-forced.sh: the real library, entry and flows, a stub hwap-helper, the fake tmux.
 REAL="$T/real"
 mkdir -p "$REAL/hooks" "$T/cwd"
 cp "$SRC/common-helpers.sh" "$REAL/common-helpers.sh"

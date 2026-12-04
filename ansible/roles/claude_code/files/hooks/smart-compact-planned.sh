@@ -58,7 +58,7 @@ TPATH="$(__field transcript_path)"
 CWD="$(__field cwd)"
 SDIR="$(__session_dir "$TPATH" "$(__field session_id)")"
 [ -n "$SDIR" ] || exit 0
-LOCK="$SDIR/ideal-compact-state.lock"
+LOCK="$SDIR/smart-compact-state.lock"
 
 # __hist_path: the history file of the project the stored ledger (else the
 # cwd) belongs to; /dev/null when the project directory is unknown. Reads the
@@ -70,7 +70,7 @@ __hist_path() {
   else
     pdir="$(__project_dir "$CWD" "$TPATH")"
   fi
-  if [ -n "$pdir" ]; then printf '%s/ideal-compact-history' "$pdir"; else printf /dev/null; fi
+  if [ -n "$pdir" ]; then printf '%s/smart-compact-history' "$pdir"; else printf /dev/null; fi
 }
 
 # Signal deferral (PostCompact only installs the trap, see __on_signal): every
@@ -441,7 +441,7 @@ __on_post_tool_use() {
   if [ -n "$ledger" ] && [ -r "$ledger" ]; then
     pdir="$(__project_dir "$(dirname "$ledger")" "$TPATH")"
     if [ -n "$pdir" ]; then
-      hist="$pdir/ideal-compact-history"
+      hist="$pdir/smart-compact-history"
       done="$(__ledger_done "$ledger")"
       case "$done" in ''|*[!0-9]*) done=0 ;; esac
       latest="$(__history_latest "$hist" "$ledger" | awk -F'\t' '{ print $3 }')"
@@ -491,7 +491,7 @@ __on_post_tool_use() {
     if [ -z "$hist" ]; then
       pdir="$(__project_dir "$CWD" "$TPATH")"
       hist=/dev/null
-      [ -n "$pdir" ] && hist="$pdir/ideal-compact-history"
+      [ -n "$pdir" ] && hist="$pdir/smart-compact-history"
     fi
     case "$CUR" in error:*|'') budget='unknown -' ;; *) budget="$(__budget_tasks "$hist" "$CUR" "$acc")" ;; esac
     n="${budget%% *}" bwin="${budget#* }"

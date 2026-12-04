@@ -42,7 +42,7 @@ OLD="$T/old"; mkdir -p "$OLD"
 printf 'Task 1: complete\nTask 2: complete\n' > "$OLD/progress.md"   # no plan-path, no header: plan unknown
 
 PROJ="$IC_TMP_BASE/-sl-proj"
-HIST="$PROJ/ideal-compact-history"
+HIST="$PROJ/smart-compact-history"
 # hist <c5>: one history line for key k1 (fields: ts ledger done key p5 r5 p7 r7 dirty c5 c7 b5done b5pct b5r b7done b7pct b7r)
 hist() { mkdir -p "$PROJ"; printf '%s\t%s\t1\tk1\t0\t0\t0\t0\t0\t%s\t-\t-\t-\t-\t-\t-\t-\n' "$NOW" "$LEDGER" "$1" > "$HIST"; }
 
@@ -51,7 +51,7 @@ check() { if [ "$2" = 1 ]; then echo "PASS $1"; else echo "FAIL $1 -> $3"; fail=
 
 SID=''; SDIR=''
 new_session() { n=$((n+1)); SID="icsl-$$-$n"; SDIR="$PROJ/$SID"; mkdir -p "$SDIR"; rm -f "$HIST"; : > "$T/log"; }
-state() { printf '%s\n' "$@" > "$SDIR/ideal-compact-state"; }
+state() { printf '%s\n' "$@" > "$SDIR/smart-compact-state"; }
 # render [deploy|nolib]: sets RAW, TXT, CALLS (helper modes, one per line)
 render() {
   local dir="${1:-deploy}"
@@ -129,13 +129,34 @@ render; line3_is "suppressed" '📋 2 left · budget 9 suppressed'
 
 # 9. An expired to-compact shows no phase, and the state file is not touched.
 new_session; state phase=to-compact "phase_at=$((NOW-1000))" "ledger=$LEDGER"; hist 3.3
-BEFORE="$(cat "$SDIR/ideal-compact-state")"; BEFORE_M="$(stat -c %Y.%y "$SDIR/ideal-compact-state")"
+BEFORE="$(cat "$SDIR/smart-compact-state")"; BEFORE_M="$(stat -c %Y.%y "$SDIR/smart-compact-state")"
 render
 line3_is "expired to-compact: no phase" '📋 2 left · budget 9'
-[ "$(cat "$SDIR/ideal-compact-state")" = "$BEFORE" ] && [ "$(stat -c %Y.%y "$SDIR/ideal-compact-state")" = "$BEFORE_M" ] \
+[ "$(cat "$SDIR/smart-compact-state")" = "$BEFORE" ] && [ "$(stat -c %Y.%y "$SDIR/smart-compact-state")" = "$BEFORE_M" ] \
   && ok "expired to-compact: state file unchanged" || bad "state file unchanged" "changed"
 new_session; state phase=to-compact "phase_at=$((NOW-5))" "ledger=$LEDGER"; hist 3.3
 render; line3_is "fresh to-compact is shown" '📋 2 left · budget 9 [to-compact]'
+
+# 9b. B3: the third line shows only a phase the planned flow owns; the forced flow's phase is not shown here.
+for ph in queued stopping compacting waiting; do
+  new_session; state phase=$ph kind=forced "phase_at=$((NOW-5))" "ledger=$LEDGER"; hist 3.3
+  render; line3_is "forced $ph: no phase" '📋 2 left · budget 9'
+done
+new_session; state phase=queued kind=planned "phase_at=$((NOW-5))" "ledger=$LEDGER"; hist 3.3
+render; line3_is "planned queued is shown" '📋 2 left · budget 9 [queued]'
+new_session; state phase=compacting kind=forced "phase_at=$((NOW-1000))" "ledger=$LEDGER"; hist 3.3
+render; line3_is "forced compacting past the planned TTL: no phase" '📋 2 left · budget 9'
+new_session; state phase=compacting kind=planned "phase_at=$((NOW-1000))" "ledger=$LEDGER"; hist 3.3
+render; line3_is "planned compacting past the TTL: standby" '📋 2 left · budget 9'
+
+# 9c. B3: files an older version left behind are not read.
+new_session; printf '%s\n' phase=armed "ledger=$LEDGER" > "$SDIR/ideal-compact-state"; hist 3.3
+render
+[ "$(printf '%s\n' "$TXT" | wc -l)" = 2 ] && ok "old ideal-compact-state: no budget line" || bad "old ideal-compact-state" "$TXT"
+new_session; state phase=armed "ledger=$LEDGER"
+mkdir -p "$PROJ"; printf '%s\t%s\t1\tk1\t0\t0\t0\t0\t0\t%s\t-\t-\t-\t-\t-\t-\t-\n' "$NOW" "$LEDGER" 3.3 > "$PROJ/ideal-compact-history"
+render; line3_is "old ideal-compact-history: budget unknown" '📋 2 left · budget ? [armed]'
+rm -f "$PROJ/ideal-compact-history"
 
 # 10. No backend: the text appears with budget <= 4 only.
 new_session; state phase=armed "ledger=$LEDGER"; hist 7.0
@@ -155,7 +176,7 @@ new_session; state phase=armed inputbox_fail=1 "ledger=$LEDGER"; hist 3.3
 render; line3_is "inputbox_fail" '📋 2 left · budget 9 [armed] · input box check failed'
 
 # 12. A garbage state file renders and exits 0.
-new_session; printf '\377\000garbage\nphase=bogus\nledger\n=\n' > "$SDIR/ideal-compact-state"
+new_session; printf '\377\000garbage\nphase=bogus\nledger\n=\n' > "$SDIR/smart-compact-state"
 RAW="$(printf '{"session_id":"%s","transcript_path":"%s/%s.jsonl","model":{"display_name":"M"}}' "$SID" "$ISO/projects/-sl-proj" "$SID" |
   env STATUSLINE_COLS=200 CLAUDE_CONFIG_DIR="$T/cfg" IC_CLAUDE_PID="$BARE_PID" STUB_LOG="$T/log" STUB_DECISION=ok STUB_USAGE=none \
       STUB_CURRENT="usage k1 67 0 20 0 97 99 120 3" STUB_ACCOUNTS="" "$BASH_BIN" "$T/deploy/statusline.sh" 2>/dev/null)"; rc=$?

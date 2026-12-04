@@ -79,17 +79,17 @@ chmod +x "$T/apply-switch"
 
 TP="$T/projects/-tmp-proj/sess1.jsonl"   # transcript_path: translated path -tmp-proj
 SDIR="$IC_TMP_BASE/-tmp-proj/sess1"
-HIST="$IC_TMP_BASE/-tmp-proj/ideal-compact-history"   # cwd is not in git: translated path
+HIST="$IC_TMP_BASE/-tmp-proj/smart-compact-history"   # cwd is not in git: translated path
 NOW=$(date +%s)
 
 # set_state key=value...: a fresh state file: neutral defaults (phase_at is now, so no
 # phase is overdue), then these keys (a later line wins when the file is read)
 set_state() {
   rm -rf "$SDIR"; mkdir -p "$SDIR"
-  printf '%s\n' phase=standby phase_at="$NOW" dirty=0 skip=0 suppress=0 "$@" > "$SDIR/ideal-compact-state"
+  printf '%s\n' phase=standby phase_at="$NOW" dirty=0 skip=0 suppress=0 "$@" > "$SDIR/smart-compact-state"
 }
 # st <key>: value of a state key ('' when absent), the last line wins like in the reader
-st() { sed -n "s/^$1=//p" "$SDIR/ideal-compact-state" 2>/dev/null | tail -n1; }
+st() { sed -n "s/^$1=//p" "$SDIR/smart-compact-state" 2>/dev/null | tail -n1; }
 # send <json fields as jq --arg pairs>: runs the hook; sets RC; stdout/stderr in $T/out, $T/err.
 # cwd is $SEND_CWD when set, else $T/cwd.
 send() {
@@ -149,7 +149,7 @@ KILLS+=("$HP" "$(pgrep -P "$HP")")   # the sleep under it too, or it outlives th
 IC_CLAUDE_PID=$HP TMUX="$T/sock,1,0" TMUX_PANE=%3 send SessionStart --arg source startup
 no_stdout "ss-notice-headless-quiet"
 send SessionStart --arg source startup
-[ -e "$SDIR/ideal-compact-state" ] && st_all "ss-clean-standby" "phase=standby dirty=0" || pass "ss-clean-standby" "no state"
+[ -e "$SDIR/smart-compact-state" ] && st_all "ss-clean-standby" "phase=standby dirty=0" || pass "ss-clean-standby" "no state"
 
 # ---- UserPromptSubmit: dirty ----
 for ph in standby armed waiting to-compact compacting continuing stopped; do
@@ -205,7 +205,7 @@ printf 'usage KEY1 50 %s 20 %s 97 99 120 3\n' $((NOW + 9000)) $((NOW + 90000)) >
 tk() {  # tk <expected> [arg]: runs the hook's __ic_takeover on the current state, prints its rc
   bash -c '
     . "$1/common-helpers.sh"; __HWAP_HELPER="$1/hwap-helper.sh"
-    SDIR="$2" TPATH="$3" CWD="$4" LOCK="$2/ideal-compact-state.lock"
+    SDIR="$2" TPATH="$3" CWD="$4" LOCK="$2/smart-compact-state.lock"
     __IC_IN_CS=0 __IC_SIGNALED=0
     eval "$(sed -n "/^__cs_lock() {/,/^}/p; /^__cs_unlock() {/p; /^__cs_leave() {/,/^}/p; /^__hist_path() {/,/^}/p; /^__ic_takeover() {/,/^}/p" "$1/hooks/smart-compact-planned.sh")"
     __ic_takeover "${@:5}"; echo "rc=$?"' _ "$T" "$SDIR" "$TP" "$T/cwd" "$@"
@@ -258,10 +258,10 @@ for ph in standby armed stopped; do
   for body in '/ideal-compact-skip' '/ideal-compact-standby' 'x <!-- ideal-compact:skip -->' 'x <!-- ideal-compact:standby -->'; do
     set_state phase=$ph skip=1 suppress=0 dirty=2
     send UserPromptSubmit --arg prompt "do something else"
-    want_state="$(grep -v '^phase_at=' "$SDIR/ideal-compact-state")"; want_out="rc=$RC out=$(cat "$T/out")"
+    want_state="$(grep -v '^phase_at=' "$SDIR/smart-compact-state")"; want_out="rc=$RC out=$(cat "$T/out")"
     set_state phase=$ph skip=1 suppress=0 dirty=2
     send UserPromptSubmit --arg prompt "$body"
-    ck "old-command-$ph [$body]" "$want_state|$want_out" "$(grep -v '^phase_at=' "$SDIR/ideal-compact-state")|rc=$RC out=$(cat "$T/out")"
+    ck "old-command-$ph [$body]" "$want_state|$want_out" "$(grep -v '^phase_at=' "$SDIR/smart-compact-state")|rc=$RC out=$(cat "$T/out")"
   done
 done
 
@@ -355,7 +355,7 @@ git -C "$R" init -q
 printf '### Task 1: a\n### Task 2: b\n### Task 3: c\n### Task 4: d\n' > "$R/docs/plan.md"
 RP="$(cd "$R" && pwd -P)"
 LED="$R/.superpowers/sdd/ws/progress.md"; LEDP="$RP/.superpowers/sdd/ws/progress.md"
-RHIST="$IC_TMP_BASE/$(printf '%s' "$RP" | sed 's/[^A-Za-z0-9]/-/g')/ideal-compact-history"
+RHIST="$IC_TMP_BASE/$(printf '%s' "$RP" | sed 's/[^A-Za-z0-9]/-/g')/smart-compact-history"
 R5=$((NOW + 9000)) R7=$((NOW + 90000))
 printf 'usage KEY1 50 %s 20 %s 97 99 120 3\n' $R5 $R7 > "$T/current"
 PAUSE="$(bash -c '. "$1"; printf %s "$SMART_COMPACT_PAUSE_TEXT"' _ "$T/common-helpers.sh")"
@@ -391,7 +391,7 @@ export TMUX="$T/sock,1,0" TMUX_PANE=%3
 set_state phase=standby; : > "$FAKE_LOG"
 read_any
 ck "ptu-fast-no-calls" "" "$(cat "$FAKE_LOG")"
-ck "ptu-fast-no-lock" "absent" "$([ -e "$SDIR/ideal-compact-state.lock" ] && echo present || echo absent)"
+ck "ptu-fast-no-lock" "absent" "$([ -e "$SDIR/smart-compact-state.lock" ] && echo present || echo absent)"
 no_stdout "ptu-fast-quiet"
 
 # stopped + any tool call -> armed (also from a subagent)
@@ -430,6 +430,25 @@ TMUX_PANE='' ptu Bash '{"command":"task-done docs/plan.md 2 abc -- true"}'
 st_all "ptu-no-backend" "phase=standby"
 no_stdout "ptu-no-backend-quiet"
 ck "ptu-no-backend-recorded" "2" "$(hlast "$LEDP" 3)"
+
+# files an older version left behind (ideal-compact-state, ideal-compact-history) are not read, written or deleted: the same events give the same result as without them
+OLD_ST="$SDIR/ideal-compact-state"; OLD_HIST="$(dirname "$RHIST")/ideal-compact-history"
+seed 20 1; ledger 1 2
+set_state phase=standby
+printf '%s\n' phase=stopped skip=1 suppress=1 dirty=9 ledger=/old/ledger.md > "$OLD_ST"
+printf '1\t/old/ledger.md\t1\tKEY1\t10\t1\t10\t1\t0\t99\t-\t0\t0\t0\t0\t0\t0\n' > "$OLD_HIST"
+ptu Bash '{"command":"task-done docs/plan.md 2 abc -- true"}'
+st_all "ptu-old-files-arm" "phase=armed armed_key=KEY1 armed_win=5h armed_resets=$R5 suppress=0 skip=0 ledger=$LEDP"
+ck "ptu-old-files-text" "$PAUSE" "$(ctx)"
+ck "ptu-old-files-recorded" "2" "$(hlast "$LEDP" 3)"
+ck "ptu-old-history-untouched" "1" "$(wc -l < "$OLD_HIST" | tr -d ' ')"
+set_state phase=standby dirty=4
+printf '%s\n' phase=stopped skip=1 suppress=1 dirty=9 ledger=/old/ledger.md > "$OLD_ST"
+old_sum="$(cksum < "$OLD_ST") $(cksum < "$OLD_HIST")"
+send UserPromptSubmit --arg prompt "hello"
+st_all "ptu-old-files-dirty" "phase=standby dirty=5 skip=0"
+ck "ptu-old-files-untouched" "$old_sum" "$(cksum < "$OLD_ST") $(cksum < "$OLD_HIST")"
+rm -f "$OLD_ST" "$OLD_HIST"
 
 # armed: a key change re-evaluates on any tool call (the ledger is at its recorded count, so no completion)
 ledger 1 2
@@ -833,7 +852,7 @@ mkdir -p "$T/racebin"
 cat > "$T/racebin/tmux" <<'RACE'
 #!/usr/bin/env bash
 "$TESTS_DIR/fakes/tmux" "$@"; rc=$?
-case " $* " in *" display-message "*) [ -n "${RACE_LINE:-}" ] && printf '%s\n' "$RACE_LINE" >> "$RACE_SDIR/ideal-compact-state" ;; esac
+case " $* " in *" display-message "*) [ -n "${RACE_LINE:-}" ] && printf '%s\n' "$RACE_LINE" >> "$RACE_SDIR/smart-compact-state" ;; esac
 exit $rc
 RACE
 chmod +x "$T/racebin/tmux"
@@ -1004,7 +1023,7 @@ export IC_CLAUDE_PID=$CLEAN_PID
 # another hook sets standby during the gate's wait, and during the budget wait -> ends, nothing sent
 export STUB_GATE='printf "wait %s %s" $(( $(date +%s) + 1 )) $(( $(date +%s) + 1 ))'
 pc_bg; until_ok 5 test -e "$GH"
-printf 'phase=standby\n' >> "$SDIR/ideal-compact-state"; pc_wait 5
+printf 'phase=standby\n' >> "$SDIR/smart-compact-state"; pc_wait 5
 unset STUB_GATE
 ck "pc-standby-gate-rc" "0" "$RC"
 ck "pc-standby-gate-nothing-sent" "" "$(sent)"
@@ -1013,7 +1032,7 @@ ck "pc-standby-gate-no-hold" "absent absent" "$(absent "$PCH") $(absent "$GH")"
 pchist 20; R5S=$(( $(date +%s) + 3 )); pc_cur $R5S 1
 pc_bg; until_ok 5 test -s "$PCH"
 ck "pc-standby-budget-waiting" "present" "$(absent "$PCH")"
-printf 'phase=standby\n' >> "$SDIR/ideal-compact-state"; pc_wait 8
+printf 'phase=standby\n' >> "$SDIR/smart-compact-state"; pc_wait 8
 ck "pc-standby-budget-rc" "0" "$RC"
 ck "pc-standby-budget-nothing-sent" "" "$(sent)"
 ck "pc-standby-budget-hold-gone" "absent" "$(absent "$PCH")"
@@ -1125,7 +1144,7 @@ printf '1 KEY1 1 1 50 %s 20 %s 1 1\n2 KEY2 0 1 10 %s 20 %s 1 1\n3 KEY3 0 1 10 %s
 printf 'switch 2\nswitch 3\n' > "$T/planned"
 export STUB_SWITCH_RC=1 STUB_SWITCH_SLEEP=2
 pc_bg; until_ok 5 grep -q '^cswap switch 2' "$FAKE_LOG"
-printf 'phase=standby\n' >> "$SDIR/ideal-compact-state"; pc_wait 8
+printf 'phase=standby\n' >> "$SDIR/smart-compact-state"; pc_wait 8
 unset STUB_SWITCH_RC STUB_SWITCH_SLEEP
 ck "pc-switch-fail-takeover-rc" "0" "$RC"
 ck "pc-switch-fail-takeover-switched" "cswap switch 2" "$(switched)"

@@ -316,10 +316,10 @@ STOP="$(L SMART_COMPACT_STOP_TEXT)" PAUSE="$(L SMART_COMPACT_PAUSE_TEXT)"
 case "$STOP$PAUSE" in *'"'*|*'\'*) bad "real-texts-plain" "no quote or backslash in the texts" "has one" ;; esac
 ctx_json() { printf '{"hookSpecificOutput":{"hookEventName":"PostToolUse","additionalContext":"%s"}}\n' "$1"; }
 hw_state() { mkdir -p "$SDIR"; printf '%s\n' phase=idle phase_at="$NOW" "$@" > "$SDIR/hwap-compact-state"; }
-ic_state() { mkdir -p "$SDIR"; printf '%s\n' phase=standby phase_at="$NOW" dirty=0 skip=0 suppress=0 "$@" > "$SDIR/ideal-compact-state"; }
+ic_state() { mkdir -p "$SDIR"; printf '%s\n' phase=standby phase_at="$NOW" dirty=0 skip=0 suppress=0 "$@" > "$SDIR/smart-compact-state"; }
 reset() { rm -rf "$SDIR" "$IC_TMP_BASE/hwap-hold-until"; mkdir -p "$SDIR"; : > "$FAKE_LOG"; unset STUB_GATE; }
 hw() { sed -n "s/^$1=//p" "$SDIR/hwap-compact-state" 2>/dev/null | tail -n1; }
-ic() { sed -n "s/^$1=//p" "$SDIR/ideal-compact-state" 2>/dev/null | tail -n1; }
+ic() { sed -n "s/^$1=//p" "$SDIR/smart-compact-state" 2>/dev/null | tail -n1; }
 keys() { grep ' send-keys ' "$FAKE_LOG" 2>/dev/null; }
 evreal() { jq -n --arg ev "$1" --arg tp "$TP" --arg cwd "$T/cwd" '{session_id: "sess1", transcript_path: $tp, cwd: $cwd, hook_event_name: $ev, trigger: "manual", tool_name: "Bash"}'; }
 rsend() { evreal "$1" | "$REALENTRY" >"$T/out" 2>"$T/err"; RC=$?; }
@@ -372,8 +372,8 @@ ck "real-pc-term-both" "rc=1 hw=idle ic=standby suppress=1 keys=" "rc=$RC hw=$(h
 # 3. the planned flow's own cancel hint: kill the PID it prints on stderr (not the entry's): same as before
 reset
 ic_state phase=compacting
-mkdir -p "$(dirname "$IC_TMP_BASE/-tmp-proj/ideal-compact-history")"
-printf '1\tL\t1\tKEY1\t10\t1\t10\t1\t0\t20\t-\t0\t0\t0\t0\t0\t0\n' > "$IC_TMP_BASE/-tmp-proj/ideal-compact-history"
+mkdir -p "$(dirname "$IC_TMP_BASE/-tmp-proj/smart-compact-history")"
+printf '1\tL\t1\tKEY1\t10\t1\t10\t1\t0\t20\t-\t0\t0\t0\t0\t0\t0\n' > "$IC_TMP_BASE/-tmp-proj/smart-compact-history"
 printf 'usage KEY1 50 %s 20 %s 97 99 120 3\n' "$R5" "$R7" > "$T/current"
 "$REALENTRY" < "$T/pc.json" > "$T/out" 2> "$T/err" & EP=$!
 KILLS+=("$EP")

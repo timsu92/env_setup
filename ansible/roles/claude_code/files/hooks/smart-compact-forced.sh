@@ -187,7 +187,7 @@ __hw_back_to_idle() {
 # way or just done, and its PostCompact chooses the account), an input box
 # with nothing typed.
 __hw_start() {
-  local kind="$1" backend box ic_lock="$SDIR/ideal-compact-state.lock" took=0 old_skip
+  local kind="$1" backend box ic_lock="$SDIR/smart-compact-state.lock" took=0 old_skip
   local -a bw
   [ -n "$SDIR" ] || return 1
   __hw_has_history || return 1

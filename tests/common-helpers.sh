@@ -509,9 +509,9 @@ seq_set ok
   && pass stamp-no-transcript "no transcript_path -> nothing written" || bad stamp-no-transcript "wrote" "$(find "$IC_TMP_BASE" -name 'turn_*')"
 
 # ---- state file ----
-KEYS="phase phase_at skip suppress suppress_key suppress_win suppress_resets dirty ledger ledger_done last_record_ledger armed_key armed_win armed_resets cheap_obs inputbox_fail pending_inject"
+KEYS="phase kind phase_at skip suppress suppress_key suppress_win suppress_resets dirty ledger ledger_done last_record_ledger armed_key armed_win armed_resets cheap_obs inputbox_fail pending_inject stop_pending interrupted pc_pid"
 DUMP='for k in '"$KEYS"'; do n=IC_$k; printf "%s=%s\n" "$k" "${!n}"; done'
-DEFAULTS="$(printf '%s\n' phase=standby phase_at=0 skip=0 suppress=0 suppress_key= suppress_win= suppress_resets=0 dirty=0 ledger= ledger_done=0 last_record_ledger= armed_key= armed_win= armed_resets=0 cheap_obs= inputbox_fail=0 pending_inject=)"
+DEFAULTS="$(printf '%s\n' phase=standby kind= phase_at=0 skip=0 suppress=0 suppress_key= suppress_win= suppress_resets=0 dirty=0 ledger= ledger_done=0 last_record_ledger= armed_key= armed_win= armed_resets=0 cheap_obs= inputbox_fail=0 pending_inject= stop_pending=0 interrupted=0 pc_pid=0)"
 # sc '<script>': the script runs in a fresh bash with the library sourced under set -u
 sc() { bash -c 'set -u; . "$1"; shift; eval "$1"' _ "$T/common-helpers.sh" "$1"; }
 
@@ -521,23 +521,42 @@ out="$(sc "IC_phase=armed IC_dirty=7 IC_cheap_obs=old; __state_read '$T/sess/mis
 out="$(sc "__state_read ''; $DUMP" 2>&1)"
 [ "$out" = "$DEFAULTS" ] && pass state-no-dir "empty session dir -> defaults" || bad state-no-dir "got" "$out"
 
-sc "IC_phase=to-compact IC_phase_at=1700000000 IC_skip=1 IC_suppress=1 IC_suppress_key=sk IC_suppress_win=5h IC_suppress_resets=1700000500 IC_dirty=3 IC_ledger=/a/b/ledger.md IC_ledger_done=4 IC_last_record_ledger=/a/c/progress.md IC_armed_key=ak IC_armed_win=7d IC_armed_resets=1700009999 IC_cheap_obs='3 4  5=x' IC_inputbox_fail=2 IC_pending_inject='繼續 now'; __state_write '$SD'"
-[ -f "$SD/ideal-compact-state" ] && [ "$(ls -A "$SD" | wc -l)" = 1 ] && pass state-write "mkdir -p, one file, no temp left behind" || bad state-write "dir" "$(ls -A "$SD" 2>&1)"
-want="$(printf '%s\n' phase=to-compact phase_at=1700000000 skip=1 suppress=1 suppress_key=sk suppress_win=5h suppress_resets=1700000500 dirty=3 ledger=/a/b/ledger.md ledger_done=4 last_record_ledger=/a/c/progress.md armed_key=ak armed_win=7d armed_resets=1700009999 'cheap_obs=3 4  5=x' inputbox_fail=2 'pending_inject=繼續 now')"
+sc "IC_phase=to-compact IC_phase_at=1700000000 IC_skip=1 IC_suppress=1 IC_suppress_key=sk IC_suppress_win=5h IC_suppress_resets=1700000500 IC_dirty=3 IC_ledger=/a/b/ledger.md IC_ledger_done=4 IC_last_record_ledger=/a/c/progress.md IC_armed_key=ak IC_armed_win=7d IC_armed_resets=1700009999 IC_cheap_obs='3 4  5=x' IC_inputbox_fail=2 IC_pending_inject='繼續 now' IC_kind=forced IC_stop_pending=1 IC_interrupted=1 IC_pc_pid=4242; __state_write '$SD'"
+[ -f "$SD/smart-compact-state" ] && [ "$(ls -A "$SD" | wc -l)" = 1 ] && pass state-write "mkdir -p, one file, no temp left behind" || bad state-write "dir" "$(ls -A "$SD" 2>&1)"
+want="$(printf '%s\n' phase=to-compact kind=forced phase_at=1700000000 skip=1 suppress=1 suppress_key=sk suppress_win=5h suppress_resets=1700000500 dirty=3 ledger=/a/b/ledger.md ledger_done=4 last_record_ledger=/a/c/progress.md armed_key=ak armed_win=7d armed_resets=1700009999 'cheap_obs=3 4  5=x' inputbox_fail=2 'pending_inject=繼續 now' stop_pending=1 interrupted=1 pc_pid=4242)"
 [ "$(sc "__state_read '$SD'; $DUMP")" = "$want" ] && pass state-roundtrip "every key survives write -> read (spaces, '=' and CJK in values)" || bad state-roundtrip "got" "$(sc "__state_read '$SD'; $DUMP")"
-[ "$(cat "$SD/ideal-compact-state")" = "$want" ] && pass state-format "plain key=value lines" || bad state-format "file" "$(cat "$SD/ideal-compact-state")"
+[ "$(cat "$SD/smart-compact-state")" = "$want" ] && pass state-format "plain key=value lines" || bad state-format "file" "$(cat "$SD/smart-compact-state")"
 
 mkdir -p "$T/g"
-printf 'phase=bogus\n\nphase_at\n=x\nskip=1\ndirty=abc\nsuppress_key=kk\nunknown=zz\nsuppress_resets=-5\nlinewithout\nledger_done=x1\narmed_win=7d\ncheap_obs=a=b c\narme' > "$T/g/ideal-compact-state"
+printf 'phase=bogus\n\nphase_at\n=x\nskip=1\ndirty=abc\nsuppress_key=kk\nunknown=zz\nsuppress_resets=-5\nlinewithout\nledger_done=x1\narmed_win=7d\ncheap_obs=a=b c\narme' > "$T/g/smart-compact-state"
 out="$(sc "__state_read '$T/g'; $DUMP" 2>&1)"
-want="$(printf '%s\n' phase=standby phase_at=0 skip=1 suppress=0 suppress_key=kk suppress_win= suppress_resets=0 dirty=0 ledger= ledger_done=0 last_record_ledger= armed_key= armed_win=7d armed_resets=0 'cheap_obs=a=b c' inputbox_fail=0 pending_inject=)"
+want="$(printf '%s\n' phase=standby kind= phase_at=0 skip=1 suppress=0 suppress_key=kk suppress_win= suppress_resets=0 dirty=0 ledger= ledger_done=0 last_record_ledger= armed_key= armed_win=7d armed_resets=0 'cheap_obs=a=b c' inputbox_fail=0 pending_inject= stop_pending=0 interrupted=0 pc_pid=0)"
 [ "$out" = "$want" ] && pass state-garbage "bogus phase, '=x', no-'=', non-numbers, unknown key, truncated tail -> defaults, rest kept, no output" || bad state-garbage "got" "$out"
-: > "$T/g/ideal-compact-state"
+: > "$T/g/smart-compact-state"
 [ "$(sc "__state_read '$T/g'; $DUMP" 2>&1)" = "$DEFAULTS" ] && pass state-empty "empty file -> defaults" || bad state-empty "got" "$(sc "__state_read '$T/g'; $DUMP" 2>&1)"
-for ph in standby armed waiting to-compact compacting continuing stopped; do
-  printf 'phase=%s\n' "$ph" > "$T/g/ideal-compact-state"
+for ph in standby armed stopped to-compact queued stopping compacting waiting continuing; do
+  printf 'phase=%s\n' "$ph" > "$T/g/smart-compact-state"
   [ "$(sc "__state_read '$T/g'; echo \$IC_phase")" = "$ph" ] && pass "state-phase-$ph" "read as is" || bad "state-phase-$ph" "got" "$(sc "__state_read '$T/g'; echo \$IC_phase")"
 done
+
+# the forced flow's fields and kind (B3), and the old file name is not read
+printf 'phase=queued\nkind=forced\nstop_pending=1\ninterrupted=1\npc_pid=77\n' > "$T/g/smart-compact-state"
+out="$(sc "__state_read '$T/g'; echo \"\$IC_phase \$IC_kind \$IC_stop_pending \$IC_interrupted \$IC_pc_pid\"")"
+[ "$out" = "queued forced 1 1 77" ] && pass state-forced-fields "kind and the forced flow's three numeric fields are read" || bad state-forced-fields "got" "$out"
+printf 'phase=stopping\nkind=planned\n' > "$T/g/smart-compact-state"
+out="$(sc "__state_read '$T/g'; echo \"\$IC_phase \$IC_kind\"")"
+[ "$out" = "stopping planned" ] && pass state-kind-planned "kind=planned is read as is" || bad state-kind-planned "got" "$out"
+printf 'phase=armed\nstop_pending=x\ninterrupted=-1\npc_pid=1a\n' > "$T/g/smart-compact-state"
+out="$(sc "__state_read '$T/g'; echo \"\$IC_stop_pending \$IC_interrupted \$IC_pc_pid\"")"
+[ "$out" = "0 0 0" ] && pass state-forced-numeric "non-numeric stop_pending/interrupted/pc_pid -> 0" || bad state-forced-numeric "got" "$out"
+rm -f "$T/g/smart-compact-state"
+printf 'phase=armed\nskip=1\ndirty=5\n' > "$T/g/ideal-compact-state"
+printf 'phase=stopped\nstop_pending=1\n' > "$T/g/hwap-compact-state"
+[ "$(sc "__state_read '$T/g'; $DUMP" 2>&1)" = "$DEFAULTS" ] && pass state-old-name "ideal-compact-state and hwap-compact-state are not read" || bad state-old-name "got" "$(sc "__state_read '$T/g'; $DUMP" 2>&1)"
+rm -f "$T/g/ideal-compact-state" "$T/g/hwap-compact-state"
+sc "IC_phase=armed IC_dirty=2; __state_write '$T/g'"
+[ -f "$T/g/smart-compact-state" ] && [ ! -e "$T/g/ideal-compact-state" ] && pass state-write-name "written to smart-compact-state only" || bad state-write-name "files" "$(ls "$T/g")"
+rm -f "$T/g/smart-compact-state"
 
 # __phase_set
 out="$(sc "IC_phase=armed IC_skip=1 IC_pending_inject=x IC_phase_at=5; b=\$(date +%s); __phase_set standby; a=\$(date +%s); echo \"\$IC_phase \$IC_skip [\$IC_pending_inject] \$((IC_phase_at>=b && IC_phase_at<=a))\"")"
@@ -545,13 +564,25 @@ out="$(sc "IC_phase=armed IC_skip=1 IC_pending_inject=x IC_phase_at=5; b=\$(date
 out="$(sc "IC_phase=armed IC_skip=1 IC_pending_inject=x; __phase_set to-compact; echo \"\$IC_phase \$IC_skip [\$IC_pending_inject]\"")"
 [ "$out" = "to-compact 1 []" ] && pass setphase-other "other phase keeps skip, clears pending_inject" || bad setphase-other "got" "$out"
 
+# kind follows the owner rule: standby clears it, a phase set from an empty kind makes it planned
+out="$(sc "IC_phase=standby IC_kind=''; __phase_set armed; echo \"\$IC_phase [\$IC_kind]\"")"
+[ "$out" = "armed [planned]" ] && pass setphase-kind-planned "armed from an empty kind -> kind=planned" || bad setphase-kind-planned "got" "$out"
+out="$(sc "IC_phase=armed IC_kind=planned; __phase_set standby; echo \"\$IC_phase [\$IC_kind]\"")"
+[ "$out" = "standby []" ] && pass setphase-kind-standby "standby clears planned kind" || bad setphase-kind-standby "got" "$out"
+out="$(sc "IC_phase=queued IC_kind=forced; __phase_set standby; echo \"\$IC_phase [\$IC_kind]\"")"
+[ "$out" = "standby []" ] && pass setphase-kind-standby-forced "standby clears forced kind too" || bad setphase-kind-standby-forced "got" "$out"
+out="$(sc "IC_phase=queued IC_kind=forced; __phase_set compacting; echo \"\$IC_phase [\$IC_kind]\"")"
+[ "$out" = "compacting [forced]" ] && pass setphase-kind-kept "a shared phase keeps the owner already recorded" || bad setphase-kind-kept "got" "$out"
+out="$(sc "IC_phase=armed IC_kind=planned; __phase_set to-compact; echo \"\$IC_phase [\$IC_kind]\"")"
+[ "$out" = "to-compact [planned]" ] && pass setphase-kind-planned-kept "planned stays planned across phases" || bad setphase-kind-planned-kept "got" "$out"
+
 # __phase_ttl_check: rows are "phase ttl"
 suppress_kw='armed_key=AK
 armed_win=5h
 armed_resets=1700004000'
 ttl_run() {  # ttl_run <phase> <age> -> "rc phase suppress key/win/resets skip"
   local d="$T/ttl"; rm -rf "$d"; mkdir -p "$d"
-  printf 'phase=%s\nphase_at=1700000000\nskip=1\ndirty=2\n%s\n' "$1" "$suppress_kw" > "$d/ideal-compact-state"
+  printf 'phase=%s\nphase_at=1700000000\nskip=1\ndirty=2\n%s\n' "$1" "$suppress_kw" > "$d/smart-compact-state"
   sc "__state_read '$d'; __phase_ttl_check $((1700000000 + $2)); r=\$?; echo \"\$r \$IC_phase \$IC_suppress \$IC_suppress_key/\$IC_suppress_win/\$IC_suppress_resets \$IC_skip \$IC_dirty\""
 }
 for row in "to-compact 120" "continuing 120" "compacting 900" "stopped 900"; do
@@ -562,16 +593,19 @@ done
 for ph in armed waiting standby; do
   [ "$(ttl_run "$ph" 864000)" = "1 $ph 0 //0 1 2" ] && pass "ttl-$ph-never" "10 days -> unchanged" || bad "ttl-$ph-never" "got" "$(ttl_run "$ph" 864000)"
 done
+ttl_forced="$T/ttlf"; mkdir -p "$ttl_forced"
+printf 'phase=compacting\nkind=forced\nphase_at=1700000000\n' > "$ttl_forced/smart-compact-state"
+[ "$(sc "__state_read '$ttl_forced'; __phase_ttl_check 1700864000; echo \"\$? \$IC_phase \$IC_kind\"")" = "1 compacting forced" ] && pass ttl-forced-owned "a forced-owned phase is not expired by the planned flow's TTL" || bad ttl-forced-owned "got" "$(sc "__state_read '$ttl_forced'; __phase_ttl_check 1700864000; echo \"\$? \$IC_phase \$IC_kind\"")"
 [ "$(ttl_run to-compact 119)" = "1 to-compact 0 //0 1 2" ] && pass ttl-young "well under the TTL -> unchanged" || bad ttl-young "got" "$(ttl_run to-compact 119)"
 
 # __phase_display
 d="$T/disp"; mkdir -p "$d"
-printf 'phase=to-compact\nphase_at=%s\nskip=1\narmed_key=AK\n' "$(( $(date +%s) - 500 ))" > "$d/ideal-compact-state"
-before="$(cksum < "$d/ideal-compact-state")"
+printf 'phase=to-compact\nphase_at=%s\nskip=1\narmed_key=AK\n' "$(( $(date +%s) - 500 ))" > "$d/smart-compact-state"
+before="$(cksum < "$d/smart-compact-state")"
 out="$(sc "IC_phase=armed IC_armed_key=mine IC_dirty=9; p=\$(__phase_display '$d' \$(date +%s)); echo \"\$p \$IC_phase \$IC_armed_key \$IC_dirty\"")"
 [ "$out" = "standby armed mine 9" ] && pass display-expired "expired to-compact shows standby, caller's IC_* untouched" || bad display-expired "got" "$out"
-[ "$before" = "$(cksum < "$d/ideal-compact-state")" ] && pass display-readonly "file byte-identical afterwards" || bad display-readonly "file changed" ""
-printf 'phase=compacting\nphase_at=%s\n' "$(( $(date +%s) - 500 ))" > "$d/ideal-compact-state"
+[ "$before" = "$(cksum < "$d/smart-compact-state")" ] && pass display-readonly "file byte-identical afterwards" || bad display-readonly "file changed" ""
+printf 'phase=compacting\nphase_at=%s\n' "$(( $(date +%s) - 500 ))" > "$d/smart-compact-state"
 [ "$(sc "__phase_display '$d' \$(date +%s)")" = "compacting" ] && pass display-live "unexpired phase shown as is" || bad display-live "got" "$(sc "__phase_display '$d' \$(date +%s)")"
 [ "$(sc "__phase_display '$T/nodir' \$(date +%s)")" = "standby" ] && pass display-missing "no state file -> standby" || bad display-missing "got" "$(sc "__phase_display '$T/nodir' \$(date +%s)")"
 
@@ -596,13 +630,13 @@ out="$(sc "__lock '$T/lk/err.lock'; echo e >&2; __unlock; echo e2 >&2" 2>&1)"
 [ "$out" = "e
 e2" ] && pass lock-stderr "stderr still reaches the caller after __lock" || bad lock-stderr "got" "$out"
 # leading zeros read as decimal numbers
-printf 'dirty=08\nphase_at=0009\nskip=00\n' > "$T/g/ideal-compact-state"
+printf 'dirty=08\nphase_at=0009\nskip=00\n' > "$T/g/smart-compact-state"
 out="$(sc "__state_read '$T/g'; echo \"\$((IC_dirty+1)) \$((IC_phase_at+1)) \$((IC_skip+1))\"" 2>&1)"
 [ "$out" = "9 10 1" ] && pass state-leading-zero "08/0009/00 -> 8/9/0, safe in \$(( ))" || bad state-leading-zero "got" "$out"
 
 # two writers, 50 read-modify-write rounds each under the lock -> dirty ends at 100
 CD="$T/conc"; mkdir -p "$CD"
-rmw='for i in $(seq 50); do __lock "$2/ideal-compact-state.lock"; __state_read "$2"; IC_dirty=$((IC_dirty+1)); __state_write "$2"; __unlock; done'
+rmw='for i in $(seq 50); do __lock "$2/smart-compact-state.lock"; __state_read "$2"; IC_dirty=$((IC_dirty+1)); __state_write "$2"; __unlock; done'
 bash -c '. "$1"; '"$rmw" _ "$T/common-helpers.sh" "$CD" & w1=$!
 bash -c '. "$1"; '"$rmw" _ "$T/common-helpers.sh" "$CD" & w2=$!
 wait "$w1" "$w2"
@@ -652,7 +686,7 @@ out="$(sc "__ledger_plan '$WL'")"
 rm -rf "$RP/.superpowers/sdd/w/docs" "$RP/.superpowers/sdd/w/docs-p.txt"
 
 # ---- history ----
-HD="$T/hist"; H="$HD/ideal-compact-history"
+HD="$T/hist"; H="$HD/smart-compact-history"
 R5=1800000000 R7=1900000000
 # rec <ledger> <done> <p5> <r5> <p7> <r7> [key=k1] [dirty=0] [tag=usage]; prints the function's answer
 rec() { sc "__history_record '$H' '$1' '$2' '${9:-usage} ${7:-k1} $3 $4 $5 $6 97 99 120 3' '${8:-0}'"; }
@@ -755,16 +789,16 @@ out="$(rec $A 9 50 $R5 50 $R7 k1 0 none)"
 [ "$(sc "__history_latest '$H' '$A'" | cut -f3)" = 5 ] && pass skip-latest "skipped record is not the latest" || bad skip-latest "got" ""
 
 # pruning per account
-P=/l/p; H0="$H"; H="$HD/prune/ideal-compact-history"
+P=/l/p; H0="$H"; H="$HD/prune/smart-compact-history"
 for i in $(seq 25); do rec $P $i 10 $R5 10 $R7 >/dev/null; done
 rec /l/q 1 10 $R5 10 $R7 k2 >/dev/null
 n1="$(awk -F'\t' '$4=="k1"' "$H" | wc -l)"; n2="$(awk -F'\t' '$4=="k2"' "$H" | wc -l)"
 [ "$n1" = 20 ] && [ "$n2" = 1 ] && pass prune "25 k1 + 1 k2 -> 20 k1 lines and the k2 line" || bad prune "counts" "k1=$n1 k2=$n2"
 [ "$(awk -F'\t' '$4=="k1"{print $3}' "$H" | head -1)" = 6 ] && [ "$(awk -F'\t' '$4=="k1"{print $3}' "$H" | tail -1)" = 25 ] && pass prune-newest "the newest 20 are kept (done 6..25)" || bad prune-newest "range" "$(awk -F'\t' '$4=="k1"{print $3}' "$H" | tr '\n' ' ')"
-[ -z "$(ls "$HD/prune" | grep -v '^ideal-compact-history')" ] && [ "$(ls "$HD/prune" | wc -l)" = 2 ] && pass prune-clean "history file and lock only, no temp left" || bad prune-clean "dir" "$(ls "$HD/prune")"
+[ -z "$(ls "$HD/prune" | grep -v '^smart-compact-history')" ] && [ "$(ls "$HD/prune" | wc -l)" = 2 ] && pass prune-clean "history file and lock only, no temp left" || bad prune-clean "dir" "$(ls "$HD/prune")"
 
 # two ledgers interleaving
-H="$HD/inter/ideal-compact-history"
+H="$HD/inter/smart-compact-history"
 rec /l/x 1 10 $R5 10 $R7 >/dev/null
 rec /l/y 1 50 $R5 50 $R7 >/dev/null
 rec /l/x 2 12 $R5 12 $R7 >/dev/null
@@ -775,7 +809,7 @@ rec /l/y 3 58 $R5 56 $R7 >/dev/null
 [ "$(sc "__history_latest '$H' /l/x" | cut -f3)" = 2 ] && [ -z "$(sc "__history_latest '$H' /l/z")" ] && pass hist-latest-ledger "latest per ledger; unknown ledger -> empty" || bad hist-latest-ledger "got" ""
 
 # concurrent writers keep every line
-H="$HD/conc/ideal-compact-history"
+H="$HD/conc/smart-compact-history"
 wr='for i in $(seq 20); do __history_record "$2" "$3" "$i" "usage k$4 $i 1800000000 $i 1900000000 97 99 120 3" 0 >/dev/null; done'
 bash -c '. "$1"; '"$wr" _ "$T/common-helpers.sh" "$H" /l/m 1 & w1=$!
 bash -c '. "$1"; '"$wr" _ "$T/common-helpers.sh" "$H" /l/n 2 & w2=$!
@@ -783,7 +817,7 @@ wait "$w1" "$w2"
 [ "$(wc -l < "$H")" = 40 ] && [ "$(awk -F'\t' 'NF==17' "$H" | wc -l)" = 40 ] && pass hist-concurrent "2 writers x 20 records -> 40 whole lines" || bad hist-concurrent "lines" "$(wc -l < "$H")"
 
 # ---- budget ----
-BD="$T/budget"; mkdir -p "$BD"; BH="$BD/ideal-compact-history"
+BD="$T/budget"; mkdir -p "$BD"; BH="$BD/smart-compact-history"
 # hl <key> <c5> <c7>: one history line (17 fields), appended to $BH
 hl() { printf '1\t/l/x\t1\t%s\t0\t0\t0\t0\t0\t%s\t%s\t0\t0\t0\t0\t0\t0\n' "$1" "$2" "$3" >> "$BH"; }
 # bud <current_line> [accounts_text]: __budget_tasks on $BH

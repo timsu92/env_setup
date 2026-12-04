@@ -53,10 +53,10 @@ STOP="$(L SMART_COMPACT_STOP_TEXT)" COMPACT="$(L SMART_COMPACT_FORCED_COMPACT_TE
 # hw_state key=value...: a fresh hwap state (phase_at now), these keys win.
 # ic_state key=value...: the same for ideal-compact's file.
 hw_state() { mkdir -p "$SDIR"; printf '%s\n' phase=idle phase_at="$NOW" "$@" > "$SDIR/hwap-compact-state"; }
-ic_state() { mkdir -p "$SDIR"; printf '%s\n' phase=standby phase_at="$NOW" "$@" > "$SDIR/ideal-compact-state"; }
+ic_state() { mkdir -p "$SDIR"; printf '%s\n' phase=standby phase_at="$NOW" "$@" > "$SDIR/smart-compact-state"; }
 reset() { rm -rf "$SDIR"; mkdir -p "$SDIR"; : > "$FAKE_LOG"; : > "$STUB_SEQ"; }
 hw() { sed -n "s/^$1=//p" "$SDIR/hwap-compact-state" 2>/dev/null | tail -n1; }
-ic() { sed -n "s/^$1=//p" "$SDIR/ideal-compact-state" 2>/dev/null | tail -n1; }
+ic() { sed -n "s/^$1=//p" "$SDIR/smart-compact-state" 2>/dev/null | tail -n1; }
 # send <event> [jq --arg pairs]: runs the hook; RC, stdout in $T/out, stderr in $T/err
 send() {
   local ev="$1"; shift
@@ -216,7 +216,7 @@ ck "send-fail-quiet" "" "$(out)"
 # ideal-compact moves on between hwap's unlocked check and its locked re-read
 # (the fake tmux's capture-pane runs inside that window): hwap backs off
 reset; box empty "2 1 0"; seq_set "switch 2" "switch 2"; ic_state phase=armed skip=0
-FAKE_ON_CAPTURE="sed -i 's/^phase=armed\$/phase=to-compact/' '$SDIR/ideal-compact-state'" \
+FAKE_ON_CAPTURE="sed -i 's/^phase=armed\$/phase=to-compact/' '$SDIR/smart-compact-state'" \
   send PreToolUse --arg tool_name Bash
 ck "ic-moved-on-skip" "skip=0 phase=to-compact" "skip=$(ic skip) phase=$(ic phase)"
 fallback "ic-moved-on"

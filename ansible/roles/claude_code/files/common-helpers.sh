@@ -422,26 +422,29 @@ __project_dir() {
 }
 
 # ---- state file, locks and phase timeouts ----
-# <session dir>/ideal-compact-state holds key=value lines, read into IC_<key>.
-# Writers hold __lock around read -> change -> write; readers (the
+# <session dir>/smart-compact-state holds key=value lines, read into IC_<key>.
+# One file and one lock (smart-compact-state.lock) per session serve both switch
+# flows. Writers hold __lock around read -> change -> write; readers (the
 # statusline) take no lock because every write is a temp file plus mv.
-# The forced switch flow (hooks/smart-compact-forced.sh) reads this phase under
-# this same lock to decide whether it may start its own compact (only in
-# standby, armed or stopped) and, from armed or stopped, sets skip=1. Renaming a phase or
-# changing what standby/armed/stopped/skip mean breaks that: see the hwap
-# design's 交會點.
+# `kind` records which flow owns a phase other than standby: planned (this
+# library's flow) or forced (hooks/smart-compact-forced.sh); it is empty in
+# standby. The forced flow still keeps its own file for now and only reads
+# this phase under this same lock to decide whether it may start its own
+# compact (only in standby, armed or stopped) and, from armed or stopped, sets
+# skip=1. Renaming a phase or changing what standby/armed/stopped/skip mean
+# breaks that.
 
-__IC_STATE_KEYS="phase phase_at skip suppress suppress_key suppress_win suppress_resets dirty ledger ledger_done last_record_ledger armed_key armed_win armed_resets cheap_obs inputbox_fail pending_inject"
-__IC_STATE_NUMERIC=" phase_at skip suppress suppress_resets dirty ledger_done armed_resets inputbox_fail "
+__IC_STATE_KEYS="phase kind phase_at skip suppress suppress_key suppress_win suppress_resets dirty ledger ledger_done last_record_ledger armed_key armed_win armed_resets cheap_obs inputbox_fail pending_inject stop_pending interrupted pc_pid"
+__IC_STATE_NUMERIC=" phase_at skip suppress suppress_resets dirty ledger_done armed_resets inputbox_fail stop_pending interrupted pc_pid "
 
 # Sets every IC_<key> (defaults for anything missing or malformed). Parsed
 # line by line, never sourced: values may hold spaces and are not trusted.
 __state_read() {
   local __k __line __v
-  IC_phase=standby IC_phase_at=0 IC_skip=0 IC_suppress=0 IC_suppress_key='' IC_suppress_win=''
+  IC_phase=standby IC_kind='' IC_phase_at=0 IC_skip=0 IC_suppress=0 IC_suppress_key='' IC_suppress_win=''
   IC_suppress_resets=0 IC_dirty=0 IC_ledger='' IC_ledger_done=0 IC_last_record_ledger='' IC_armed_key='' IC_armed_win='' IC_armed_resets=0
-  IC_cheap_obs='' IC_inputbox_fail=0 IC_pending_inject=''
-  [ -n "${1:-}" ] && [ -r "$1/ideal-compact-state" ] || return 0
+  IC_cheap_obs='' IC_inputbox_fail=0 IC_pending_inject='' IC_stop_pending=0 IC_interrupted=0 IC_pc_pid=0
+  [ -n "${1:-}" ] && [ -r "$1/smart-compact-state" ] || return 0
   while IFS= read -r __line || [ -n "$__line" ]; do
     case "$__line" in *=*) ;; *) continue ;; esac
     __k="${__line%%=*}"
@@ -454,10 +457,10 @@ __state_read() {
         __v=$((10#$__v)) ;;
     esac
     if [ "$__k" = phase ]; then
-      case "$__v" in standby|armed|waiting|to-compact|compacting|continuing|stopped) ;; *) continue ;; esac
+      case "$__v" in standby|armed|stopped|to-compact|queued|stopping|compacting|waiting|continuing) ;; *) continue ;; esac
     fi
     printf -v "IC_$__k" '%s' "$__v"
-  done < "$1/ideal-compact-state" 2>/dev/null
+  done < "$1/smart-compact-state" 2>/dev/null
   return 0
 }
 
@@ -466,21 +469,28 @@ __state_write() {
   local __k __n __v __tmp
   [ -n "${1:-}" ] || return 1
   mkdir -p "$1" 2>/dev/null || return 1
-  __tmp="$(mktemp "$1/ideal-compact-state.XXXXXX" 2>/dev/null)" || return 1
+  __tmp="$(mktemp "$1/smart-compact-state.XXXXXX" 2>/dev/null)" || return 1
   for __k in $__IC_STATE_KEYS; do
     __n="IC_$__k"
     __v="${!__n:-}"
     printf '%s=%s\n' "$__k" "${__v//$'\n'/ }"
-  done > "$__tmp" 2>/dev/null && mv -f "$__tmp" "$1/ideal-compact-state" 2>/dev/null || { rm -f "$__tmp" 2>/dev/null; return 1; }
+  done > "$__tmp" 2>/dev/null && mv -f "$__tmp" "$1/smart-compact-state" 2>/dev/null || { rm -f "$__tmp" 2>/dev/null; return 1; }
 }
 
 # __phase_set <new>: only changes the IC_* variables; the caller writes.
+# Standby clears kind; any other phase sets kind=planned when it is empty (the
+# forced flow sets kind=forced itself).
 # A caller that queues an injection sets IC_pending_inject after this call.
 __phase_set() {
   IC_phase="$1"
   IC_phase_at="$(date +%s)"
   IC_pending_inject=''
-  [ "$1" = standby ] && IC_skip=0
+  if [ "$1" = standby ]; then
+    IC_skip=0
+    IC_kind=''
+  elif [ -z "${IC_kind:-}" ]; then
+    IC_kind=planned
+  fi
   return 0
 }
 
@@ -508,9 +518,11 @@ __unlock() {
 # (the caller holds the lock and writes afterwards). A phase that outlived
 # its timeout goes back to standby with suppress=1 for the window it was
 # armed on; armed_* is copied rather than asking the helper because the
-# helper must not run under the lock. Returns 0 when it expired one.
+# helper must not run under the lock. Returns 0 when it expired one. A phase
+# the forced flow owns (kind=forced) is never expired here.
 __phase_ttl_check() {
   local ttl
+  [ "${IC_kind:-}" = forced ] && return 1   # the forced flow runs its own timeouts
   case "$IC_phase" in
     to-compact|continuing) ttl="$SMART_COMPACT_SENT_TTL_SEC" ;;
     compacting) ttl="$SMART_COMPACT_COMPACT_TTL_SEC" ;;
@@ -617,7 +629,7 @@ __history_record() {
     printf skipped
     return 0
   fi
-  __lock "$(dirname "$__hist")/ideal-compact-history.lock" || return 1
+  __lock "$(dirname "$__hist")/smart-compact-history.lock" || return 1
   __prev="$(__history_latest "$__hist" "$__ledger")"
   __out="$(IC_PREV="$__prev" IC_LEDGER="$__ledger" awk -v ts="$(date +%s)" -v done="$__done" -v key="$__key" \
     -v p5="$__p5" -v r5="$__r5" -v p7="$__p7" -v r7="$__r7" -v dirty="$__dirty" -v switched="$__switched" -v tol="$__tol" '
@@ -785,7 +797,7 @@ __proc_claude_alive() {
 # __is_handback <prompt>: true for a prompt Claude Code submits itself, a
 # background agent's hand-back or a background shell's completion notice,
 # rather than the user speaking. The planned and the forced switch flow share
-# it, so they agree on which prompts are the user's (hwap design's 交會點 5).
+# it, so they agree on which prompts are the user's.
 __is_handback() {
   case "${1:-}" in '<agent-message '*|'<task-notification>'*) return 0 ;; esac
   return 1

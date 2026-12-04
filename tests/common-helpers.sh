@@ -1318,7 +1318,8 @@ ctx_fjq "$CTX/below"
 # Python 2 cannot run the parser (sys.stdin.buffer): a `python` that is not version 3, with no jq and no python3, is no parser at all -> ready
 CTX_PY2="$T/ctx-py2"; mkdir -p "$CTX_PY2"
 for b in bash tac tail grep wc head dirname cat; do ln -sf "$(command -v "$b")" "$CTX_PY2/$b"; done
-printf '#!/bin/sh\nexit 1\n' > "$CTX_PY2/python"; chmod +x "$CTX_PY2/python"
+# (it answers the version question with failure; as a parser it would say "none" = below, so using it would show)
+printf '#!/bin/sh\ncase "$*" in *version_info*) exit 1 ;; esac\ncat >/dev/null; echo none\n' > "$CTX_PY2/python"; chmod +x "$CTX_PY2/python"
 for b in tmux screen cswap; do ln -sf "$TESTS_DIR/fakes/$b" "$CTX_PY2/$b"; done
 iso_guard "$CTX_PY2" "$CTX_PY2"
 ctx_nojq "$CTX_PY2" "$CTX/below"

@@ -536,7 +536,7 @@ for raw in sys.stdin.buffer:
     if not isinstance(d, dict):
         continue
     if d.get("type") == "system" and d.get("subtype") == "compact_boundary":
-        print("boundary", flush=True)
+        print("boundary")
         break
     if d.get("type") == "assistant" and d.get("isSidechain") is not True:
         try:
@@ -545,10 +545,10 @@ for raw in sys.stdin.buffer:
         except Exception:
             continue
         if s > 0:
-            print(s, flush=True)
+            print(s)
             break
 else:
-    print("none", flush=True)
+    print("none")
 '
   fi
 }

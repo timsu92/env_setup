@@ -64,7 +64,7 @@ ck scan-sdk-excluded "|0" "$SCAN_OUT|$SCAN_RC" "sdk-cli and sdk-ts are not liste
 fresh; live; P1=$LP; live; P2=$LP; live; P3=$LP
 rec "$P1" "$(pstart "$P1")" cli busy sidNum
 # the same live session, under names that are not <number>.json
-rec "$P2" "$LS" cli busy sidKey; mv "$SD/$P2.json" "$SD/123.abc.key"
+rec "$P2" "$(pstart "$P2")" cli busy sidKey; mv "$SD/$P2.json" "$SD/123.abc.key"
 rec "$P3" "$LS" cli busy sidNotes; mv "$SD/$P3.json" "$SD/notes.json"
 printf '%s\n' "$(cat "$SD/notes.json")" > "$SD/12x.json"
 printf '%s\n' "$(cat "$SD/notes.json")" > "$SD/$P3.abc.json"
@@ -142,10 +142,10 @@ fresh; live
 rec "$LP" "$LS" cli busy sidA
 parity scan-nojq-alive-cli "no jq: a live cli session is listed the same" full
 fresh; live; P1=$LP; live; P2=$LP
-rec "$P1" "$LS" sdk-cli busy sidS; rec "$P2" "$LS" sdk-ts busy sidT
+rec "$P1" "$(pstart "$P1")" sdk-cli busy sidS; rec "$P2" "$(pstart "$P2")" sdk-ts busy sidT
 parity scan-nojq-sdk "no jq: SDK sessions are left out the same" empty
 fresh; live; P1=$LP; live; P2=$LP
-rec "$P1" "$LS" cli busy sidNum; rec "$P2" "$LS" cli busy sidKey; mv "$SD/$P2.json" "$SD/123.abc.key"
+rec "$P1" "$(pstart "$P1")" cli busy sidNum; rec "$P2" "$(pstart "$P2")" cli busy sidKey; mv "$SD/$P2.json" "$SD/123.abc.key"
 parity scan-nojq-filename "no jq: only <number>.json is read" full
 fresh; live; P1=$LP; live; P2=$LP
 printf '{"pid":' > "$SD/1.json"; printf '[1]' > "$SD/2.json"; rec "$P2" "$LS" cli idle sidOk
@@ -206,6 +206,7 @@ ck need-status-empty "no status " "$(need '' 250000 0 'tmux /s %1' $NOW)" "an em
 ck need-order-mux-first "no no tmux/screen" "$(need busy 100 0 '' $NOW)" "no mux and a small context -> the mux reason comes first"
 ck need-order-status-first "no status starting" "$(need starting 100 0 '' $NOW)" "a bad status and no mux -> the status reason comes first"
 ck need-order-context-before-cache "no context 100 < 200000" "$(need idle 100 0 'tmux /s %1' $NOW)" "small context and cold cache -> the context reason comes first"
+ck need-now-garbage "yes" "$(ic __session_need idle 250000 100 'tmux /s %1' abc 2>&1)" "a now that is no number counts as 0: no error on stderr, and a hot_until of 100 is after it -> yes"
 ck need-hot-garbage "no cache cold" "$(need idle 250000 abc 'tmux /s %1' $NOW)" "a hot_until that is no number is cold"
 
 exit $fail

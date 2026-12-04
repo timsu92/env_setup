@@ -503,6 +503,17 @@ __context_tokens() {
   return 0
 }
 
+# __json_parser: prints which tool parses JSON here, as the first argument of
+# __context_parse, __hot_parse and __session_parse: nothing for jq, else
+# python3, else a `python` that is version 3. Returns 1 when there is none.
+__json_parser() {
+  command -v jq >/dev/null 2>&1 && return 0
+  if command -v python3 >/dev/null 2>&1; then printf python3
+  elif command -v python >/dev/null 2>&1 && python -c 'import sys; sys.exit(sys.version_info[0] < 3)' 2>/dev/null; then printf python
+  else return 1
+  fi
+}
+
 # __scan_run <transcript_path> <scan function> [<last line>]: runs
 # `<scan function> <transcript> <python or empty for jq>` in a process
 # substitution and puts what it printed in __SCAN_OUT, one answer per line:
@@ -516,12 +527,7 @@ __scan_run() {
   local tp="${1:-}" fn="$2" last="${3:-}" py="" size1 size2 tries=0 c fd spid line
   [ -n "$tp" ] && [ -f "$tp" ] && [ -r "$tp" ] || return 1
   for c in tac tail wc grep head; do command -v "$c" >/dev/null 2>&1 || return 1; done
-  if ! command -v jq >/dev/null 2>&1; then
-    if command -v python3 >/dev/null 2>&1; then py=python3
-    elif command -v python >/dev/null 2>&1 && python -c 'import sys; sys.exit(sys.version_info[0] < 3)' 2>/dev/null; then py=python
-    else return 1
-    fi
-  fi
+  py="$(__json_parser)" || return 1
   while :; do
     size1="$(wc -c < "$tp" 2>/dev/null)"
     __SCAN_OUT='' spid=''
@@ -700,7 +706,8 @@ __hot_scan() {
 # for an away_summary, "M <timestamp>" for a main assistant record. A record
 # without a plain timestamp gives nothing. It ends with "END", and right after
 # the first "A" (the record that decides, see __cache_hot_until): the parser
-# exits by itself there, jq with `halt`.
+# exits by itself there, jq with `halt` (jq 1.6 or newer; on 1.5 the scan prints
+# nothing, which reads as cold, the safe side).
 __hot_parse() {
   if [ -z "$1" ]; then
     jq -nrR --unbuffered '
@@ -826,12 +833,7 @@ __sessions_scan() {
   local dir f base n py='' line try pid sid status wf name ns cwd ps ep
   dir="${SMART_COMPACT_SESSIONS_DIR:-${CLAUDE_CONFIG_DIR:-$HOME/.claude}/sessions}"
   [ -d "$dir" ] && [ -r "$dir" ] && [ -x "$dir" ] || return 0
-  if ! command -v jq >/dev/null 2>&1; then
-    if command -v python3 >/dev/null 2>&1; then py=python3
-    elif command -v python >/dev/null 2>&1 && python -c 'import sys; sys.exit(sys.version_info[0] < 3)' 2>/dev/null; then py=python
-    else return 0
-    fi
-  fi
+  py="$(__json_parser)" || return 0
   for f in "$dir"/*.json; do
     base="${f##*/}"
     n="${base%.json}"
@@ -865,6 +867,7 @@ __sessions_scan() {
 #      has to be waited for.
 __session_need() {
   local status="${1:-}" ctx="${2:-}" hot="${3:-}" mux="${4:-}" now="${5:-0}"
+  case "$now" in ''|*[!0-9]*) now=0 ;; esac
   case "$status" in busy|waiting|idle|shell) ;; *) printf 'no status %s\n' "$status"; return 0 ;; esac
   [ -n "$mux" ] || { printf 'no no tmux/screen\n'; return 0; }
   case "$ctx" in

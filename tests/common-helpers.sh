@@ -1540,7 +1540,7 @@ done
 
 # ---- __cache_hot_until: when the prompt cache stops being hot ----
 # (it converts timestamps with date, which the stripped-down PATHs of the rows above do not carry)
-for d in "$CTX_NOJQ" "$CTX_NOPY" "$CTX_FYES_PY"; do ln -sf "$(command -v date)" "$d/date"; done
+for d in "$CTX_NOJQ" "$CTX_NOPY"; do ln -sf "$(command -v date)" "$d/date"; done
 # max(newest api-request with querySource repl_main_thread, newest away_summary) + 1 hour; failing both, the newest main
 # assistant record; failing that 0 (cold). Timestamps are written the way Claude Code writes them.
 iso() { date -u -d "@$1" +%Y-%m-%dT%H:%M:%S.000Z; }
@@ -1604,10 +1604,15 @@ s=$(date +%s.%N); got="$(hot "$hbig")"; e=$(date +%s.%N)
 rm -f "$hbig"
 # the scan stops at the answer: a tac that never ends (yes) leaves nothing of its own behind, and the call is quick
 h_api "$HT" > "$HOT/one-api"
-printf '#!/bin/sh\ncat "%s"\nexec yes filler\n' "$HOT/one-api" > "$CTX_FYES/tac"
-cp "$CTX_FYES/tac" "$CTX_FYES_PY/tac"
+# (its own fake tac dirs: the ones above belong to the rows that use them)
+HOT_FYES="$T/hot-fyes"; HOT_FYES_PY="$T/hot-fyes-py"; mkdir -p "$HOT_FYES" "$HOT_FYES_PY"
+printf '#!/bin/sh\ncat "%s"\nexec yes filler\n' "$HOT/one-api" > "$HOT_FYES/tac"; chmod +x "$HOT_FYES/tac"
+for b in bash tail grep wc head dirname cat python3 yes date; do ln -sf "$(command -v "$b")" "$HOT_FYES_PY/$b"; done
+cp "$HOT_FYES/tac" "$HOT_FYES_PY/tac"
+for b in tmux screen cswap; do ln -sf "$TESTS_DIR/fakes/$b" "$HOT_FYES_PY/$b"; done
+iso_guard "$HOT_FYES_PY" "$HOT_FYES_PY"
 for pp in jq python3; do
-  if [ "$pp" = jq ]; then ye_path="$CTX_FYES:$PATH"; else ye_path="$CTX_FYES_PY"; fi
+  if [ "$pp" = jq ]; then ye_path="$HOT_FYES:$PATH"; else ye_path="$HOT_FYES_PY"; fi
   s=$(date +%s.%N)
   got="$(CTX_ROW_MARK="hot-stop-$pp" PATH="$ye_path" bash -c 'set -u; . "$1"; v="$(__cache_hot_until "$2")"; printf "%s" "$v"' _ "$T/common-helpers.sh" "$CTX/at" 2>/dev/null)"
   e=$(date +%s.%N)

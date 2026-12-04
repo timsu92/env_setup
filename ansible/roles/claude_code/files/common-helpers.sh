@@ -430,8 +430,8 @@ __project_dir() {
 # The context is the sum of input_tokens, cache_read_input_tokens and
 # cache_creation_input_tokens in the usage of the last main-conversation
 # (not isSidechain) assistant record. Returns 0 as well when it cannot tell:
-# the transcript is missing or unreadable, tac, tail, wc or grep is missing,
-# neither jq nor python 3 is there, or the parser printed nothing usable.
+# the transcript is missing or unreadable, tac, tail, wc, grep or head is
+# missing, neither jq nor python 3 is there, or the parser printed nothing usable.
 # Returns 1 when there is no assistant record after the last compact boundary,
 # and for a readable file with no assistant record at all (a new session).
 # Records whose three fields sum to 0 are skipped: Claude Code writes such
@@ -447,26 +447,28 @@ __project_dir() {
 # can sit in a nested object or in a quoted tool result, and usage can hold
 # nested fields with the same names as the three we sum. Either parser reads
 # the lines as raw text, so a line that is not JSON is skipped, not fatal.
-# The stop is made twice. The parser exits by itself right after its answer
-# (jq: `halt`; first() inside try does not stop jq 1.6, Ubuntu 22.04 and Debian
-# 12, which would print every answer), and `head -n1` is a second guard that
-# takes the first answer whatever the parser does. Every stage passes lines on
-# as they come. And the answer is read from a process substitution, not from
-# $(...): $(...) would wait for the whole pipeline, and tac and grep, which only
-# die of SIGPIPE at their next write, would go on to the next candidate or to
-# the end of the file first (on every tool call, with a transcript of many MB).
-# Now the call returns with the first answer and what is left of the pipeline
-# ends by itself. The substitution points its own stderr at /dev/null first
-# (`exec 2>/dev/null` inside it): a redirect put on a group around the pipeline
-# would leave the subshell holding the caller's stderr until the pipeline ends,
-# and a caller that reads the hook's stderr to EOF would wait for it. Its stdout
-# is the pipe read here, so nothing of it reaches the caller either.
+# The scan stops at the first answer, in three steps. The parser exits by itself
+# right after its answer (jq: `halt`; first() inside try does not stop jq 1.6,
+# Ubuntu 22.04 and Debian 12, which would print every answer), and `head -n1` is
+# a second guard that takes the first answer whatever the parser does. But tac
+# and grep only notice that the pipe is closed when they write their next line,
+# and grep writes only a candidate: after a decisive record with no candidate in
+# front of it they would read on to the start of the file, on every tool call.
+# So the third step ends them: the answer is read from a process substitution
+# (not from $(...), which would wait for the whole pipeline), the substitution
+# first prints its own pid, and __context_stop then ends that process and every
+# descendant of it, that is only what this call started.
+# The substitution points its own stderr at /dev/null first (`exec 2>/dev/null`
+# inside it): a redirect put on a group around the pipeline would leave the
+# subshell holding the caller's stderr until the pipeline ends, and a caller
+# that reads the hook's stderr to EOF would wait for it. Its stdout is the pipe
+# read here, so nothing of it reaches the caller either.
 # A last line without its newline (Claude Code caught in the middle of an
 # append) is left out, see __context_scan. Claude Code appends while this
 # runs, so the file's size is taken before and after the scan, and the scan
 # is made once more when it changed.
 __context_ready() {
-  local tp="${1:-}" py="" res size1 size2 tries=0 c
+  local tp="${1:-}" py="" res size1 size2 tries=0 c fd spid
   [ -n "$tp" ] && [ -f "$tp" ] && [ -r "$tp" ] || return 0
   for c in tac tail wc grep head; do command -v "$c" >/dev/null 2>&1 || return 0; done
   if ! command -v jq >/dev/null 2>&1; then
@@ -477,8 +479,12 @@ __context_ready() {
   fi
   while :; do
     size1="$(wc -c < "$tp" 2>/dev/null)"
-    res=''
-    IFS= read -r res < <(exec 2>/dev/null; __context_scan "$tp" "$py" | head -n1) || true
+    res='' spid=''
+    exec {fd}< <(exec 2>/dev/null; printf '%s\n' "$BASHPID"; __context_scan "$tp" "$py" | head -n1)
+    IFS= read -r spid <&"$fd" || true
+    IFS= read -r res <&"$fd" || true
+    exec {fd}<&-
+    __context_stop "$spid"
     size2="$(wc -c < "$tp" 2>/dev/null)"
     [ "$size1" = "$size2" ] && break
     tries=$((tries + 1))
@@ -491,6 +497,34 @@ __context_ready() {
     ''|*[!0-9]*) return 0 ;;
   esac
   [ "$res" -ge "$SMART_COMPACT_MIN_CONTEXT" ]
+}
+
+# __context_stop <pid>: ends <pid> and everything below it (children, their
+# children, ...), when <pid> is a child of this shell. Only /proc is read (builtins,
+# no process is started), and nothing outside that tree is signalled: not the
+# process group, not the hook. Nothing happens when <pid> is already gone.
+__context_stop() {
+  local root="$1" p s grew=1 list=" $1 "
+  local -A par=()
+  case "$root" in ''|*[!0-9]*) return 0 ;; esac
+  kill -0 "$root" 2>/dev/null || return 0
+  for p in /proc/[0-9]*; do
+    p="${p#/proc/}"
+    { read -r s < "/proc/$p/stat"; } 2>/dev/null || continue
+    s="${s##*) }"; s="${s#* }"
+    par[$p]="${s%% *}"
+  done
+  [ "${par[$root]:-}" = "$BASHPID" ] || return 0
+  while [ "$grew" = 1 ]; do
+    grew=0
+    for p in "${!par[@]}"; do
+      case "$list" in *" $p "*) continue ;; esac
+      case "$list" in *" ${par[$p]} "*) list+="$p "; grew=1 ;; esac
+    done
+  done
+  # shellcheck disable=SC2086  # a list of pids
+  kill $list 2>/dev/null
+  return 0
 }
 
 # __context_scan <file> <python or empty for jq>: the candidate lines of the
@@ -510,11 +544,13 @@ __context_scan() {
 }
 
 # __context_filter: stdin lines that name a boundary or an assistant record,
-# passed on line by line. A grep that cannot do that (BusyBox) is not used:
-# everything goes to the parser, which decides by parsing anyway.
+# passed on line by line. -a: a line with bytes that are not valid text (a tool
+# result with binary data) is a line like any other, not "Binary file matches".
+# A grep that cannot do that (BusyBox) is not used: everything goes to the
+# parser, which decides by parsing anyway.
 __context_filter() {
-  if printf 'x\n' | grep --line-buffered -F -e x >/dev/null 2>&1; then
-    grep --line-buffered -F -e '"subtype":"compact_boundary"' -e '"type":"assistant"'
+  if printf 'x\n' | grep -a --line-buffered -F -e x >/dev/null 2>&1; then
+    grep -a --line-buffered -F -e '"subtype":"compact_boundary"' -e '"type":"assistant"'
   else
     cat
   fi
@@ -541,7 +577,7 @@ def n(v):
     return int(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else 0
 for raw in sys.stdin.buffer:
     try:
-        d = json.loads(raw)
+        d = json.loads(raw.decode("utf-8", "replace"))
     except ValueError:
         continue
     if not isinstance(d, dict):

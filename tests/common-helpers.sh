@@ -1284,11 +1284,11 @@ if ! PATH="$CTX_NOJQ" command -v python3 >/dev/null 2>&1 || PATH="$CTX_NOPY" com
   bad ctx-nojq-setup "python3 must be on the no-jq PATH and absent from the no-python one" ""
 fi
 bad_nojq=""
-for row in "at:0" "below:1" "syn:0" "last:1" "side:1" "nested:1" "after-none:1" "syn-after:1" "partial:0" "partial-boundary:0" "partial-boundary-last:1" "partial-only:1" "quoted:0" "quoted2:1" "textside:0" "multi:0"; do
+for row in "at:0" "below:1" "syn:0" "last:1" "side:1" "nested:1" "after-none:1" "syn-after:1" "partial:0" "partial-boundary:0" "partial-boundary-last:1" "partial-only:1" "quoted:0" "quoted2:1" "textside:0" "multi:0" "badutf8:0"; do
   ctx_nojq "$CTX_NOJQ" "$CTX/${row%%:*}"
   { [ "$CR_RC" = "${row##*:}" ] && [ -z "$CR_OUT" ]; } || bad_nojq="$bad_nojq ${row%%:*}(rc=$CR_RC want ${row##*:})"
 done
-[ -z "$bad_nojq" ] && pass ctx-nojq-python "no jq: python3 gives the same answers on 16 fixtures (200000, 199999, synthetic, last, sidechain, nested, boundary, partial last line, quoted markers)" \
+[ -z "$bad_nojq" ] && pass ctx-nojq-python "no jq: python3 gives the same answers on 17 fixtures (200000, 199999, synthetic, last, sidechain, nested, boundary, partial last line, quoted markers)" \
   || bad ctx-nojq-python "differs from the jq path" "$bad_nojq"
 ctx_nojq "$CTX_NOPY" "$CTX/below"
 { [ "$CR_RC" = 0 ] && [ -z "$CR_OUT" ]; } && pass ctx-nojq-nopython-ready "neither jq nor python: ready, silent" || bad ctx-nojq-nopython-ready "rc=$CR_RC" "$CR_OUT"
@@ -1373,6 +1373,33 @@ for pp in jq python3; do
     fi
   done
 done
+
+# After the answer, tac and grep must be ended: grep notices a closed pipe only when it writes, and here nothing in front of the
+# decisive record is a candidate, so they would read on (to the start of the file) on every tool call. A fake tac prints the
+# decisive record (199999, below) and then goes on producing lines that are no candidate, forever (`yes`). After the call has
+# returned, with rc 1, no yes, grep, jq or python3 may be left a moment later.
+CTX_FYES="$T/ctx-fyes"; CTX_FYES_PY="$T/ctx-fyes-py"; mkdir -p "$CTX_FYES" "$CTX_FYES_PY"
+printf '#!/bin/sh\ncat "%s"\nexec yes filler\n' "$CTX/one-record" > "$CTX_FYES/tac"; chmod +x "$CTX_FYES/tac"
+for b in bash tail grep wc head dirname cat python3 yes; do ln -sf "$(command -v "$b")" "$CTX_FYES_PY/$b"; done
+cp "$CTX_FYES/tac" "$CTX_FYES_PY/tac"
+for b in tmux screen cswap; do ln -sf "$TESTS_DIR/fakes/$b" "$CTX_FYES_PY/$b"; done
+iso_guard "$CTX_FYES_PY" "$CTX_FYES_PY"
+for pp in jq python3; do
+  if [ "$pp" = jq ]; then ctx_path="$CTX_FYES:$PATH"; else ctx_path="$CTX_FYES_PY"; fi
+  ctx_timed "$ctx_path" plain
+  sleep 0.5
+  left="$(pgrep -x -d' ' "yes|grep|$pp" 2>/dev/null || true)"
+  { [ "$CT_RC" = 1 ] && awk -v x="$CT_EL" 'BEGIN{exit !(x < 1.5)}' && [ -z "$left" ]; } \
+    && pass "ctx-producers-stopped-$pp" "below (rc 1) after $CT_EL s, and no yes, grep or $pp process left 0.5 s later" \
+    || bad "ctx-producers-stopped-$pp" "rc 1 within 1.5 s, no yes/grep/$pp left" "rc=$CT_RC after $CT_EL s, left: ${left:-none}"
+  [ -z "$left" ] || { pkill -x yes; pkill -x grep; pkill -x "$pp"; } 2>/dev/null   # (only what the row left behind)
+done
+
+# A line that is not valid text (a tool result with binary data in the decisive record) is a candidate like any other:
+# without grep -a, in a UTF-8 locale, it becomes "Binary file (standard input) matches" and the record is lost.
+{ ctx_a 0 100 0; printf '{"type":"assistant","isSidechain":false,"message":{"role":"assistant","content":[{"type":"text","text":"\377\376 bytes"}],"usage":{"input_tokens":300000,"cache_read_input_tokens":0,"cache_creation_input_tokens":0}}}\n'; } > "$CTX/badutf8"
+CR_OUT="$(LC_ALL=C.UTF-8 ic __context_ready "$CTX/badutf8" 2>&1)"; CR_RC=$?
+{ [ "$CR_RC" = 0 ] && [ -z "$CR_OUT" ]; } && pass ctx-invalid-utf8-line "the decisive record has bytes that are not UTF-8 -> still read -> ready" || bad ctx-invalid-utf8-line "rc=0 silent" "rc=$CR_RC $CR_OUT"
 
 # The file grows between the scan's reads: it ends in a newline when its last byte is looked at, and an unfinished line
 # is appended right after (by a fake tail), so tac would glue it to the 300000 record. The size changed, so the scan is made again.

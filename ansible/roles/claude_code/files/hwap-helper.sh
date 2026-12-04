@@ -62,6 +62,14 @@
 #                               cswap failed (any error:*)
 # Without the flag only the first line is printed, exactly as before.
 #
+# A resetsAt is read the same way on the jq and the python path:
+# YYYY-MM-DDTHH:MM:SS, an optional fraction (dropped), then nothing, Z or +-HH:MM.
+# The offset is converted to UTC (the sign covers hours and minutes, so -05:30 is
+# UTC minus 5 hours 30 minutes) and no offset means UTC, never the machine's local
+# time. "" means no reset, like null. Any other string (+0800, a space instead of
+# the T), or a value that is neither a string nor a number, is unparsable: the
+# answer is error:cswap_output_unparsable, and the --with-usage line is "usage none".
+#
 # `cswap list --json` is cut off after CSWAP_LIST_TIMEOUT_SEC (plus a kill-after
 # grace for a cswap that ignores TERM): the answer is then error:cswap_timeout,
 # any other failure is error:cswap_list_failed.
@@ -332,15 +340,27 @@ JQ_KEY_DEFS='
     else "\($a.email | clean)-\(if ($a.organizationUuid // "") == "" then "personal" else ($a.organizationUuid | clean) end)" end;
 '
 
+# jq: the epoch of a resetsAt string, the same grammar as the Python ts() (keep in
+# sync): YYYY-MM-DDTHH:MM:SS, an optional fraction (dropped), then nothing or Z (UTC)
+# or +-HH:MM (the sign covers hours and minutes). Anything else is an error, so the
+# caller's answer becomes error:cswap_output_unparsable. Used by every jq script that
+# reads a resetsAt, including the --with-usage line.
+JQ_TS_DEFS='
+  def ts:
+    (capture("\\A(?<d>[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})(?:\\.[0-9]+)?(?:Z|(?<sg>[+-])(?<oh>[0-9]{2}):(?<om>[0-9]{2}))?\\z") // error("resetsAt is not in the accepted format")) as $m
+    | ($m.d + "Z" | fromdateiso8601)
+      - (if $m.sg == null then 0 else (if $m.sg == "-" then -1 else 1 end) * (($m.oh | tonumber) * 3600 + ($m.om | tonumber) * 60) end);
+'
+
 # jq: key(), the reset epoch of a window, the cswap pct raised by a hint, the
 # "exhausted"/"usable" rule, plan_expired/eligible, rebuilt (the usage of a not ok
 # account) and the plan multipliers and score. Shared by the decision, `current`,
 # `accounts` and `planned`, so each rule exists once. Needs $hints $tol $now $thr5
 # $thr7 $buf; mults and score take the tiers object ($tiers below).
-JQ_PCT_DEFS="$JQ_KEY_DEFS"'
-  def ts: sub("\\.[0-9]+"; "") | sub("\\+00:00$"; "Z") | fromdateiso8601;
-  # A resetsAt is an ISO string from cswap, or an epoch number from rebuilt below.
-  def rst($k): (.usage // {})[$k].resetsAt | if . == null then null elif type == "number" then . else ts end;
+JQ_PCT_DEFS="$JQ_KEY_DEFS$JQ_TS_DEFS"'
+  # A resetsAt is an ISO string from cswap ("" means no reset, like null), or an
+  # epoch number from rebuilt below.
+  def rst($k): (.usage // {})[$k].resetsAt | if . == null or . == "" then null elif type == "number" then . else ts end;
   # The cswap pct, raised to the hint file pct when the account is ok, the hint
   # reset time is the same window (within the tolerance) and the hint is not
   # older than the cswap reading itself. Never lowers.
@@ -366,7 +386,9 @@ JQ_PCT_DEFS="$JQ_KEY_DEFS"'
   # The usage of an account whose usageStatus is not ok, rebuilt from what is left
   # of it (see the header): the account with .usage set to the windows that carry a
   # reset time and .usageStatus "rebuilt" (so pct() applies no hint), or null when
-  # no source has one. Keep in sync with the Python rebuilt().
+  # no source has one. Last good is read only when the hint gave nothing, so an
+  # unparsable resetsAt there is never looked at while a hint is usable. Keep in
+  # sync with the Python rebuilt().
   def rebuilt:
     . as $a
     | $hints[key($a)] as $h
@@ -374,7 +396,8 @@ JQ_PCT_DEFS="$JQ_KEY_DEFS"'
        then [ (["fiveHour", $h[0], $h[1]], ["sevenDay", $h[2], $h[3]]) as [$k, $p, $r]
               | select($r != 0) | {($k): {pct: $p, resetsAt: $r}} ] | add
        else null end) as $fh
-    | (if ($a.lastGoodUsage | type) == "object" and $a.lastGoodUsage != {} and $a.lastGoodAgeSeconds != null
+    | (if $fh != null then null
+       elif ($a.lastGoodUsage | type) == "object" and $a.lastGoodUsage != {} and $a.lastGoodAgeSeconds != null
        then $a.lastGoodUsage as $u
             | ($a | .usage = $u) as $t
             | [ ("fiveHour", "sevenDay") as $k
@@ -413,12 +436,30 @@ JQ_PCT_DEFS="$JQ_KEY_DEFS"'
     | if length == 0 or any(. == null) then null else min end;
 '
 
+# Python: the epoch of a resetsAt string, the same grammar as the jq ts() above
+# (keep in sync). An error here (a string outside the grammar, or a value that
+# isn't a string) makes the script exit non-zero, so the caller's answer becomes
+# error:cswap_output_unparsable. Prepended to the scripts that read a resetsAt,
+# including the --with-usage line.
+read -r -d '' PY_TS <<'PYEOF' || true
+import re
+from datetime import datetime, timezone
+
+_TS_RE = re.compile(r'([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})(?:\.[0-9]+)?(?:Z|([+-])([0-9]{2}):([0-9]{2}))?')
+
+def ts(s):
+    m = _TS_RE.fullmatch(s)
+    if m is None:
+        raise ValueError('resetsAt is not in the accepted format')
+    off = 0 if m.group(2) is None else (-1 if m.group(2) == '-' else 1) * (int(m.group(3)) * 3600 + int(m.group(4)) * 60)
+    return int(datetime.fromisoformat(m.group(1)).replace(tzinfo=timezone.utc).timestamp()) - off
+PYEOF
+
 # Python: the same shared definitions (key, reset epoch, hinted pct, exhausted,
 # usable, plan_expired/eligible, rebuilt, cfgs/tiers/mults/score), prepended to the
 # decision, `current`, `accounts` and `planned` scripts.
 read -r -d '' PY_COMMON <<'PYEOF' || true
 import json, os, re
-from datetime import datetime
 
 tol = int(os.environ['HWAP_TOL'])
 hints = json.loads(os.environ['HWAP_HINTS'])
@@ -451,18 +492,16 @@ def key(a):
         return '-'
     return '%s-%s' % (clean(a['email']), clean(a['organizationUuid']) if a.get('organizationUuid') else 'personal')
 
-def ts(s):
-    return int(datetime.fromisoformat(re.sub(r'\.\d+', '', s).replace('Z', '+00:00')).timestamp())
-
 def win(a, k):
     return (a.get('usage') or {}).get(k) or {}
 
-# A resetsAt is an ISO string from cswap, or an epoch number from rebuilt() below.
+# A resetsAt is an ISO string from cswap ("" means no reset, like None), or an
+# epoch number from rebuilt() below.
 def rst(a, k):
     r = win(a, k).get('resetsAt')
     if type(r) in (int, float):
         return r
-    return ts(r) if r else None
+    return None if r is None or r == '' else ts(r)
 
 # cswap's pct, raised to the hint file's pct when the account is ok, the hint's
 # reset time is the same window's (within the tolerance) and the hint is not
@@ -567,6 +606,7 @@ def score(a):
         vals.append((100 - finp(a, k)) * mm[k])
     return min(vals) if vals else None
 PYEOF
+PY_COMMON="$PY_TS"$'\n'"$PY_COMMON"
 
 # Without jq a Python interpreter is needed, for every mode.
 py=""
@@ -867,8 +907,8 @@ if [ "$with_usage" = 1 ]; then
   if command -v jq >/dev/null 2>&1; then
     usage_line="$(printf '%s' "$json" | jq -r \
       --argjson tol "$RATE_LIMIT_HINT_TOLERANCE_SEC" --argjson sr5 "$stdin_r5" --argjson sr7 "$stdin_r7" '
-      def ts: sub("\\.[0-9]+"; "") | sub("\\+00:00$"; "Z") | fromdateiso8601;
-      def rst($u; $k): ($u[$k] // {}).resetsAt | if . == null then 0 else ts end;
+      '"$JQ_TS_DEFS"'
+      def rst($u; $k): ($u[$k] // {}).resetsAt | if . == null or . == "" then 0 else ts end;
       def line($tag; $u; $age):
         "\($tag) \($age | floor) \($u.fiveHour.pct // 0) \(rst($u; "fiveHour")) \($u.sevenDay.pct // 0) \(rst($u; "sevenDay"))";
       '"$JQ_KEY_DEFS"'
@@ -884,19 +924,15 @@ if [ "$with_usage" = 1 ]; then
         else "usage none" end
     ' 2>/dev/null)" || usage_line="usage none"
   else
-    usage_line="$(HWAP_JSON="$json" HWAP_TOL="$RATE_LIMIT_HINT_TOLERANCE_SEC" HWAP_SR5="$stdin_r5" HWAP_SR7="$stdin_r7" "$py" - <<'PYEOF' 2>/dev/null
+    usage_line="$({ printf '%s\n' "$PY_TS"; cat <<'PYEOF'
 import json, os, re
-from datetime import datetime
-
-def ts(s):
-    return int(datetime.fromisoformat(re.sub(r'\.\d+', '', s).replace('Z', '+00:00')).timestamp())
 
 def line(tag, u, age):
     def win(k):
         return u.get(k) or {}
     def rst(k):
         r = win(k).get('resetsAt')
-        return ts(r) if r else 0
+        return 0 if r is None or r == '' else ts(r)
     return '%s %d %s %d %s %d' % (tag, int(age), win('fiveHour').get('pct') or 0, rst('fiveHour'), win('sevenDay').get('pct') or 0, rst('sevenDay'))
 
 def clean(x):
@@ -924,14 +960,14 @@ elif a.get('usageStatus') == 'ok':
         u = a['usage']
         def r(k):
             x = (u.get(k) or {}).get('resetsAt')
-            return ts(x) if x else 0
+            return 0 if x is None or x == '' else ts(x)
         print('%s %s %d %d' % (line('usage', u, a['usageAgeSeconds']), key(a), flag(sr5, r('fiveHour')), flag(sr7, r('sevenDay'))), end='')
 elif isinstance(a.get('lastGoodUsage'), dict) and a['lastGoodUsage'] and a.get('lastGoodAgeSeconds') is not None:
     print(line('lastgood', a['lastGoodUsage'], a['lastGoodAgeSeconds']), end='')
 else:
     print('usage none', end='')
 PYEOF
-)" || usage_line="usage none"
+    } | HWAP_JSON="$json" HWAP_TOL="$RATE_LIMIT_HINT_TOLERANCE_SEC" HWAP_SR5="$stdin_r5" HWAP_SR7="$stdin_r7" "$py" - 2>/dev/null)" || usage_line="usage none"
   fi
 fi
 emit "$out" "$usage_line"

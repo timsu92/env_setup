@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Shared by hooks/high-watermark-auto-pause.sh, hooks/ideal-compact.sh,
+# Shared by hooks/smart-compact-forced.sh, hooks/smart-compact-planned.sh,
 # statusline.sh and common-helpers.sh (__switch_to, __gate), so the rule
 # "which cswap-managed account can Claude Code use right now" lives in exactly
 # one place. Pure function: reads `cswap list --json`, never switches anything.

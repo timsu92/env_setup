@@ -1,7 +1,7 @@
 ---
-# Shared by statusline.sh and hooks/high-watermark-auto-pause.sh, which both
-# look for it next to themselves (~/.claude/), so either one can be installed
-# alone and still finds it.
+# Shared by statusline.sh and the smart compact hook scripts (hooks/smart-compact*.sh),
+# which all look for it next to themselves (~/.claude/), so any one of them can
+# be installed alone and still finds it.
 - name: Create Claude Code home directory
   ansible.builtin.include_tasks:
     file: claude-dir.yml

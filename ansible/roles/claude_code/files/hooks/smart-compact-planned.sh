@@ -232,12 +232,11 @@ __on_prompt() {
   __state_write "$SDIR"
   __unlock
   # Any other prompt while the flow runs takes it over, except while armed: the
-  # user talking then does not cancel the flow. armed is the only exception:
-  # every later phase (to-compact, compacting, waiting, continuing, stopped)
-  # still gives up. pending_inject stays: it is a text a subagent call queued,
-  # delivered on the main agent's next PostToolUse. The pause text again on each
-  # completed task, which a prompt may have made the agent forget, comes from the
-  # completion branch.
+  # user talking then does not cancel the flow. Every later phase (to-compact,
+  # compacting, waiting, continuing, stopped) still gives up. pending_inject
+  # stays: it is a text a subagent call queued, delivered on the main agent's
+  # next PostToolUse. The pause text, which a prompt may have made the agent
+  # forget, is sent again on each completed task by the completion branch.
   if [ "$kind" = other ] && [ "$seen" != standby ] && [ "$seen" != armed ]; then
     __ic_takeover nonstandby || true
   fi
@@ -650,7 +649,8 @@ __on_notification() {
 # ---- PostCompact: switch account, pass the gate, send 繼續 ----
 # Registered with a timeout of days: the hook may wait that long, in the gate.
 # Every sleep and helper call runs in the background and is waited for
-# (__SLEEP_PID), so SIGTERM/SIGHUP (the user's `kill <pid>`) act at once.
+# (__SLEEP_PID), so a SIGTERM/SIGHUP (Claude Code, the entry, or the user) acts
+# at once.
 
 # The trap handler: a signal while waiting hands the session back to the user
 # (standby with suppress). suppress_* comes from armed_* like a phase timeout:
@@ -718,9 +718,9 @@ __pick_switch() {
 
 # Our /compact finished (compacting -> waiting). Switch to the account the
 # helper's `planned` query names (once; `stay` or an error is no switch), then
-# let the gate decide: it waits until the active account is usable (and switches
-# itself when it knows a better one), returns 0 when it is, or 3 when the helper
-# failed, and both send 繼續 (waiting -> continuing). The budget is not looked at
+# let the gate decide: it waits until the active account is usable (it switches
+# only when the active account is unusable and another one is usable), returns
+# 0 when it is, or 3 when the helper failed, and both send 繼續 (waiting -> continuing). The budget is not looked at
 # any more. __ic_wait_abort ends the hook without sending (gate rc 4) once the
 # user or another hook took over or claude is gone. The input box is checked
 # last, right before the lock.

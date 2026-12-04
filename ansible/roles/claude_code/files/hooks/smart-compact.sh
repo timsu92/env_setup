@@ -49,8 +49,8 @@
 #
 # Signals: TERM and HUP are passed to every flow still running, then this waits
 # for them to end (each flow cancels itself its own way, e.g. PostCompact
-# leaves `waiting`) and merges and exits as above. A flow killed directly, by
-# the PID it prints on stderr, behaves as before. Only flows that are still
+# leaves `waiting`) and merges and exits as above. A flow killed directly, not
+# through this entry, behaves as before. Only flows that are still
 # running get the signal (a flow that ended may have had its PID reused). A
 # signal that comes in before the flows have started ends this with 143
 # without starting any flow (the temp dir is still removed), because a flow

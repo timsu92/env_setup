@@ -910,7 +910,7 @@ pc_bg() {
     '{session_id: "sess1", transcript_path: $tp, cwd: $cwd, hook_event_name: "PostCompact", trigger: "manual"}' > "$T/pc.json"
   "$T/hooks/smart-compact.sh" < "$T/pc.json" > "$T/out" 2> "$T/err" & HPID=$!
   KILLS+=("$HPID")
-  # FPID: the planned flow, a child of the entry ($HPID); it prints its own PID in its messages
+  # FPID: the planned flow, a child of the entry ($HPID), for in_sleep
   FPID=""; for _ in $(seq 50); do FPID="$(pgrep -P "$HPID" -f smart-compact-planned | head -n1)"; [ -n "$FPID" ] && break; sleep 0.1; done
   # An entry that already ended (zombie or gone) had a flow that finished before it was found: not a missing child.
   if [ -z "$FPID" ]; then
@@ -960,10 +960,8 @@ ck "pc-switch-sent" "$EXP_CONT" "$(sent)"
 st_all "pc-switch-state" "phase=continuing suppress=0"
 no_stdout "pc-switch-quiet"
 
-# The budget history and accounts would make the old budget picker choose #2
-# (budget 2 vs 8, #2 usable), but planned does not say switch -> no switch, 繼續.
+# #2 is usable in `accounts`, but planned does not say `switch <n>` -> no switch, 繼續.
 # `switch` without a number is no switch either.
-pchist 20 10; pc_cur 0
 for ans in stay error:boom error:cswap_list_failed '' 'switch' 'switch x' 'switch 2x'; do
   printf '%s\n' "$ans" > "$T/planned"
   pc_bg; pc_wait 10
@@ -972,8 +970,7 @@ for ans in stay error:boom error:cswap_list_failed '' 'switch' 'switch x' 'switc
 done
 : > "$T/planned"; : > "$T/accounts"
 
-# planned answers nothing, budget 5 -> no switch, 繼續
-pchist 9; pc_cur $R5
+# planned answers nothing -> no switch, 繼續
 pc_bg; pc_wait 10
 ck "pc-no-alt-switched" "" "$(switched)"
 ck "pc-no-alt-sent" "$EXP_CONT" "$(sent)"
@@ -1012,13 +1009,13 @@ ck "pc-stale-hold-ignored-rc" "0" "$RC"
 ck "pc-stale-hold-ignored" "$EXP_CONT" "$(sent)"
 rm -f "$PCH"; pc_cur $R5
 
-# the gate says wait (1 s) first, then ok -> 繼續 only after the gate let the account through
+# the gate says wait (4 s) first, then ok -> 繼續 only after the gate let the account through
 : > "$T/gate-asked"
-export STUB_GATE="if [ -s \"$T/gate-asked\" ]; then :; else echo asked > \"$T/gate-asked\"; printf 'wait %s %s' \$(( \$(date +%s) + 2 )) \$(( \$(date +%s) + 2 )); fi"
+export STUB_GATE="if [ -s \"$T/gate-asked\" ]; then :; else echo asked > \"$T/gate-asked\"; printf 'wait %s %s' \$(( \$(date +%s) + 4 )) \$(( \$(date +%s) + 4 )); fi"
 pc_bg; until_ok 5 test -e "$GH"
 ck "pc-gate-waits-then-sent-held" "" "$(sent)"
 ck "pc-gate-waits-then-sent-phase" "waiting" "$(st phase)"
-pc_wait 8
+pc_wait 10
 unset STUB_GATE
 ck "pc-gate-waits-then-sent-rc" "0" "$RC"
 ck "pc-gate-waits-then-sent" "$EXP_CONT" "$(sent)"
@@ -1110,7 +1107,6 @@ ck "pc-confirm-fail-sent" "$EXP_CONT" "$(sent)"
 # gate. `planned` names 2 and `cswap switch 2` fails; the gate's question then carries
 # --exclude 2 (the stub's gate answers `switch 2` only to a question without it), so 2 is
 # not switched to a second time, and 繼續 goes out.
-pchist 20 10; pc_cur 0
 printf '1 KEY1 1 1 50 %s 20 %s 1 1\n2 KEY2 0 1 10 %s 20 %s 1 1\n' $R5 $R7 $R5 $R7 > "$T/accounts"
 echo 'switch 2' > "$T/planned"
 export STUB_SWITCH_RC_2=1 STUB_GATE='[ "$1" = --exclude ] || echo "switch 2"'

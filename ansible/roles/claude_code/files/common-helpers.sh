@@ -264,9 +264,9 @@ __gate() {
   # question carries --exclude <list>, so the gate neither retries it nor
   # sleeps over it. The list is a fresh one per call, unless failed_var names a
   # variable that holds one (comma separated): the gate then starts from it and
-  # adds its own failures to it, so a caller that waits in several rounds (and
-  # switches elsewhere too, like the planned switch flow's PostCompact) shares
-  # one list for the whole wait. The forced switch flow passes none.
+  # adds its own failures to it, so a caller that switches elsewhere too (like
+  # the planned switch flow's PostCompact, which calls the gate once after its
+  # own __pick_switch) shares one list with the gate. The forced switch flow passes none.
   # Every sleep, the helper call and the cswap commands run in the background
   # and are waited for, so a SIGTERM trap in the caller fires at once instead
   # of after they finish. Their pid goes in __SLEEP_PID, the same variable the

@@ -179,3 +179,16 @@ Expected: 全部 PASS (#75、#78 偶爾失敗時重跑一次並寫進 report)
 git add ansible/roles/claude_code/files/common-helpers.sh ansible/roles/claude_code/files/hooks/smart-compact-forced.sh ansible/roles/claude_code/files/statusline.sh tests/common-helpers.sh tests/statusline-ideal-compact.sh
 git commit -m "feat(claude): statusline 在流程進行中都顯示 phase，包括強制切換與沒有 ledger 的 session (#64)"
 ```
+
+## 執行紀錄
+
+- **第三行顯示所有流程的 phase** (`e484bac`)：照 plan 做。`__hw_expired` 的規則搬進 `common-helpers.sh` 成為 `__forced_expired`，強制流程的 hook 改成呼叫它。`__hw_read` 本來就把 `pc_pid=0` 讀成空字串，所以 hook 的行為沒變。`⏸ Paused` 那一段只剩全機的 `hwap-hold-until`，原本迴圈兩個檔的 `for` 改成一個 `if`
+- **兩個流程都不擁有的 phase** (`74b6ecd`)：`kind=forced` 配計畫流程才有的 phase (例如 `to-compact`) 照 Review Focus 5 顯示，但 `__phase_ttl_check` 遇到它會直接返回，所以過期了也一直顯示。Task review 的 Codex 抓到之後，`__phase_display` 在自己的 subshell 裡把它當成計畫流程，套用計畫流程的逾時，仍然不寫檔
+- **沒有 ledger 的 standby** (`74b6ecd`)：第一版在沒有 ledger、phase 是 `standby` 時，殘留的 `skip`/`suppressed`/`· input box check failed` 會單獨印成第三行。Ruling: 沒有可讀的 ledger 而 phase 是 `standby` 時一律不印第三行，旗標也不印 — AC 寫的是「phase 不是 `standby` 時」才一律顯示，而 B6 之前沒有 ledger 的 standby 不印，行為不變優先 — 代價：沒有 ledger 的 session 看不到殘留的 `suppressed`/`skip`
+- **少讀一次狀態檔** (`74b6ecd`)：statusline 自己讀到的 phase 已經是 `standby` 時，不再呼叫 `__phase_display`，結果相同
+- **沒修的 Minor**：
+  - 沒有 ledger、phase 是 `waiting` 而有旗標時，第三行只有旗標。只有 `input box check failed` 時這一行以 `·` 開頭
+  - 測試檔仍叫 `tests/statusline-ideal-compact.sh`，開頭的說明也還是舊名
+  - 兩個流程都不擁有的 `armed` 沒有逾時，會一直顯示到有東西改寫狀態檔。計畫流程自己的 `armed` 也沒有逾時，而正常的寫入不會產生這種組合
+  - `__planned_owns` 的註解寫「強制流程不擁有的 phase 都算」，但程式對兩邊都不擁有的 phase 回 false。這段註解不是這次改的
+  - 強制流程的 `queued` 不會過期，session 在 `queued` 時被殺掉，之後 statusline 會一直顯示 `[queued]`，直到強制流程的 hook 改寫它。這跟 hook 自己的規則一致

@@ -123,6 +123,16 @@ chk "accounts: true is unparsable" "error:cswap_output_unparsable" 0 "$(act true
 for bad in 2026-02-31T00:00:00Z 2026-02-29T00:00:00Z 2026-01-01T10:00:60Z 0000-01-01T00:00:00Z; do
   chk "accounts: $bad is unparsable" "error:cswap_output_unparsable" 0 "$(act "\"$bad\"")" accounts
 done
+# the date-time part (before the offset), read as UTC, must not be earlier than 1970-01-01T00:00:00
+# (jq's todate does not zero-pad years before 1000 and fromdateiso8601 rejects some negative epochs)
+for bad in 0999-01-01T00:00:00Z 1969-12-31T23:59:58Z 1969-12-31T23:59:59Z 1969-12-31T23:59:59-05:30; do
+  chk "accounts: $bad (date-time part before 1970) is unparsable" "error:cswap_output_unparsable" 0 "$(act "\"$bad\"")" accounts
+done
+chk "accounts: 1970-01-01T00:00:00Z (the floor) reads 0" "0" 6 "$(act '"1970-01-01T00:00:00Z"')" accounts
+chk "accounts: 1970-01-01T00:00:00+08:00 (date-time part at the floor, instant before it) reads -28800" "-28800" 6 "$(act '"1970-01-01T00:00:00+08:00"')" accounts
+# Python 3.14+ fromisoformat accepts T24:00:00 (next-day midnight) where jq rejects it. The row passes on
+# python 3.12 (the Docker image) either way: the round trip in ts() is what protects a 3.14 host.
+chk "accounts: 2026-01-01T24:00:00Z is unparsable" "error:cswap_output_unparsable" 0 "$(act '"2026-01-01T24:00:00Z"')" accounts
 chk "with-usage: 2026-02-31T00:00:00Z gives usage none" "usage none" 0 "$(act '"2026-02-31T00:00:00Z"')" --with-usage
 chk "accounts: a real leap day 2028-02-29 is parsed" "$(date -u -d '2028-02-29 00:00:00 UTC' +%s)" 6 "$(act '"2028-02-29T00:00:00Z"')" accounts
 chk "accounts: a real leap day with -05:30 is parsed" "$(date -u -d '2028-02-29 05:30:00 UTC' +%s)" 6 "$(act '"2028-02-29T00:00:00-05:30"')" accounts

@@ -67,8 +67,13 @@
 # The offset is converted to UTC (the sign covers hours and minutes, so -05:30 is
 # UTC minus 5 hours 30 minutes) and no offset means UTC, never the machine's local
 # time. "" means no reset, like null. Any other string (+0800, a space instead of
-# the T), or a value that is neither a string nor a number, is unparsable: the
-# answer is error:cswap_output_unparsable, and the --with-usage line is "usage none".
+# the T), a date-time that does not exist on the calendar (Feb 31, second 60, hour
+# 24), a date-time part (before the offset, read as UTC) earlier than
+# 1970-01-01T00:00:00, or a value that is neither a string nor a number, is
+# unparsable: the answer is error:cswap_output_unparsable. A number is accepted as
+# an epoch by the decision, `current`, `accounts` and `planned`, but the
+# --with-usage line reads only strings: a number there is unparsable, so the line is
+# "usage none".
 #
 # `cswap list --json` is cut off after CSWAP_LIST_TIMEOUT_SEC (plus a kill-after
 # grace for a cswap that ignores TERM): the answer is then error:cswap_timeout,
@@ -343,16 +348,23 @@ JQ_KEY_DEFS='
 # jq: the epoch of a resetsAt string, the same grammar as the Python ts() (keep in
 # sync): YYYY-MM-DDTHH:MM:SS, an optional fraction (dropped), then nothing or Z (UTC)
 # or +-HH:MM (the sign covers hours and minutes). Anything else is an error, so the
-# caller's answer becomes error:cswap_output_unparsable. Used by every jq script that
-# reads a resetsAt, including the --with-usage line.
+# caller's answer becomes error:cswap_output_unparsable: a string outside the grammar,
+# a date-time that does not exist on the calendar (Feb 31, second 60, hour 24), or a
+# date-time part (before the offset, read as UTC) earlier than 1970-01-01T00:00:00.
+# Used by every jq script that reads a resetsAt, including the --with-usage line.
 JQ_TS_DEFS='
   def ts:
     (capture("\\A(?<d>[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})(?:\\.[0-9]+)?(?:Z|(?<sg>[+-])(?<oh>[0-9]{2}):(?<om>[0-9]{2}))?\\z") // error("resetsAt is not in the accepted format")) as $m
     | ($m.d + "Z") as $z
+    # The floor: zero-padded text, so the string comparison is the time comparison.
+    # It also keeps the round trip below on 4-digit years and non-negative epochs
+    # (todate does not zero-pad years before 1000, fromdateiso8601 rejects some
+    # negative epochs).
+    | (if $m.d < "1970-01-01T00:00:00" then error("resetsAt is before 1970") else . end)
     # fromdateiso8601 normalizes a date that does not exist (Feb 31, second 60), where
     # the Python side raises: read the epoch back, a date that moved is unparsable.
     | ($z | fromdateiso8601) as $e
-    | (if ($e | todate) == $z and $e >= -62135596800 then $e else error("resetsAt is not a real time") end)
+    | (if ($e | todate) == $z then $e else error("resetsAt is not a real time") end)
       - (if $m.sg == null then 0 else (if $m.sg == "-" then -1 else 1 end) * (($m.oh | tonumber) * 3600 + ($m.om | tonumber) * 60) end);
 '
 
@@ -441,9 +453,10 @@ JQ_PCT_DEFS="$JQ_KEY_DEFS$JQ_TS_DEFS"'
 '
 
 # Python: the epoch of a resetsAt string, the same grammar as the jq ts() above
-# (keep in sync). An error here (a string outside the grammar, or a value that
-# isn't a string) makes the script exit non-zero, so the caller's answer becomes
-# error:cswap_output_unparsable. Prepended to the scripts that read a resetsAt,
+# (keep in sync). An error here (a string outside the grammar, a date-time that
+# does not exist on the calendar, a date-time part earlier than 1970-01-01T00:00:00,
+# or a value that isn't a string) makes the script exit non-zero, so the caller's
+# answer becomes error:cswap_output_unparsable. Prepended to the scripts that read a resetsAt,
 # including the --with-usage line.
 read -r -d '' PY_TS <<'PYEOF' || true
 import re
@@ -455,8 +468,17 @@ def ts(s):
     m = _TS_RE.fullmatch(s)
     if m is None:
         raise ValueError('resetsAt is not in the accepted format')
+    # The floor, on the date-time part before the offset (zero-padded text, so the
+    # string comparison is the time comparison); same rule as the jq ts().
+    if m.group(1) < '1970-01-01T00:00:00':
+        raise ValueError('resetsAt is before 1970')
+    d = datetime.fromisoformat(m.group(1))
+    # Python 3.14+ reads T24:00:00 as the next midnight: the date-time must read
+    # back as written, like the jq round trip.
+    if d.isoformat() != m.group(1):
+        raise ValueError('resetsAt is not a real time')
     off = 0 if m.group(2) is None else (-1 if m.group(2) == '-' else 1) * (int(m.group(3)) * 3600 + int(m.group(4)) * 60)
-    return int(datetime.fromisoformat(m.group(1)).replace(tzinfo=timezone.utc).timestamp()) - off
+    return int(d.replace(tzinfo=timezone.utc).timestamp()) - off
 PYEOF
 
 # Python: the same shared definitions (key, reset epoch, hinted pct, exhausted,
@@ -929,7 +951,7 @@ if [ "$with_usage" = 1 ]; then
     ' 2>/dev/null)" || usage_line="usage none"
   else
     usage_line="$({ printf '%s\n' "$PY_TS"; cat <<'PYEOF'
-import json, os, re
+import json, os
 
 def line(tag, u, age):
     def win(k):

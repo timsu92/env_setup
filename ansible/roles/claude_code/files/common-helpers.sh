@@ -464,6 +464,10 @@ __state_read() {
     fi
     printf -v "IC_$__k" '%s' "$__v"
   done < "$1/smart-compact-state" 2>/dev/null
+  # A kind belongs to a phase. Standby has none, so a file that still says
+  # standby with a kind (a stray write) must not make either flow think it owns
+  # anything: the kind is dropped here, wherever its line stood in the file.
+  [ "$IC_phase" != standby ] || IC_kind=''
   return 0
 }
 
@@ -527,6 +531,15 @@ __unlock() {
 # and counts as planned's, so a stray state still gets its timeout.
 __planned_owns() {
   [ "${IC_phase:-standby}" = standby ] || [ "${IC_kind:-}" != forced ]
+}
+
+# __forced_owns: on the IC_* variables the caller just read, true when the
+# forced flow owns the phase: kind=forced AND one of the phases it uses. Any
+# other kind=forced (an armed phase, say) is nobody's and is not the forced
+# flow's running state.
+__forced_owns() {
+  [ "${IC_kind:-}" = forced ] || return 1
+  case "${IC_phase:-standby}" in queued|stopping|compacting|waiting) return 0 ;; *) return 1 ;; esac
 }
 
 # __phase_ttl_check <now>: works on the IC_* variables the caller just read

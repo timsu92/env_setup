@@ -221,6 +221,15 @@ st_all "takeover-expected-state" "phase=standby suppress=1 inputbox_fail=0"
 set_state phase=to-compact
 ck "takeover-inputbox-fail" "rc=0" "$(tk to-compact 1)"
 st_all "takeover-inputbox-fail-state" "phase=standby suppress=1 inputbox_fail=1"
+# a phase the forced flow owns is not the planned flow's to take over: the check inside the lock
+# (the forced flow can upgrade armed to queued between the planned flow's read and its lock) returns 1
+# and leaves the file byte for byte as it was, whatever <expected> says
+for exp in nonstandby queued; do
+  set_state phase=queued kind=forced stop_pending=1 interrupted=0 suppress=0 armed_key=ARMK
+  before="$(cksum < "$SDIR/smart-compact-state")"
+  ck "takeover-forced-owned-$exp" "rc=1" "$(tk "$exp")"
+  ck "takeover-forced-owned-$exp-bytes" "$before" "$(cksum < "$SDIR/smart-compact-state")"
+done
 
 # ---- commands ----
 for body in '/smart-compact-skip' '/smart-compact-skip now' 'text <!-- smart-compact:skip --> more'; do

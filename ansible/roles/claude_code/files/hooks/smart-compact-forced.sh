@@ -13,6 +13,7 @@
 # at once, as before. The flow is described in docs/superpowers/specs/
 # 2026-11-19-hwap-compact-before-switch-design.md; it shares the state file and
 # lock with the planned switch flow (smart-compact-planned.sh), see below.
+# (That doc predates the shared state: its meeting-point section no longer applies.)
 # UserPromptSubmit/Stop also stamp turn_start/turn_stop for the
 # statusline's turn-duration display — always AFTER the gate clears, so
 # time spent waiting never counts as part of the turn's duration.
@@ -73,8 +74,7 @@ __hw_read() {
   HW_phase=idle HW_phase_at=0 HW_stop_pending=0 HW_interrupted=0 HW_pc_pid=''
   [ -n "$SDIR" ] && [ -r "$HW_STATE" ] || return 0
   __state_read "$SDIR"
-  [ "$IC_kind" = forced ] || return 0
-  case "$IC_phase" in queued|stopping|compacting|waiting) ;; *) return 0 ;; esac
+  __forced_owns || return 0
   HW_phase="$IC_phase" HW_phase_at="$IC_phase_at" HW_stop_pending="$IC_stop_pending" HW_interrupted="$IC_interrupted"
   [ "$IC_pc_pid" = 0 ] || HW_pc_pid="$IC_pc_pid"
   return 0
@@ -203,7 +203,7 @@ __hw_start() {
   [ -n "$backend" ] || return 1
   # This unlocked read only filters early; the decision is the locked re-read below.
   __state_read "$SDIR"
-  if [ "$IC_kind" != forced ]; then
+  if ! __forced_owns; then
     case "$IC_phase" in standby|armed|stopped) ;; *) return 1 ;; esac
   fi
   read -r -a bw <<< "$backend"
@@ -212,7 +212,7 @@ __hw_start() {
 
   __lock "$HW_LOCK" || return 1
   __state_read "$SDIR"
-  if [ "$IC_kind" = forced ]; then __unlock; return 2; fi
+  if __forced_owns; then __unlock; return 2; fi
   case "$IC_phase" in standby|armed|stopped) ;; *) __unlock; return 1 ;; esac
   o_phase="$IC_phase" o_kind="$IC_kind" o_at="$IC_phase_at" o_pend="$IC_pending_inject" o_skip="$IC_skip"
   o_sup="$IC_suppress" o_skey="$IC_suppress_key" o_swin="$IC_suppress_win" o_sres="$IC_suppress_resets"
@@ -248,7 +248,9 @@ __hw_start() {
       __state_read "$SDIR"
       if [ "$IC_kind" = forced ] && [ "$IC_phase" = queued ]; then
         IC_phase="$o_phase" IC_kind="$o_kind" IC_phase_at="$o_at" IC_pending_inject="$o_pend"
-        case "$o_phase" in armed|stopped) IC_skip="$o_skip" ;; esac
+        # skip=0 is what the upgrade wrote: a skip the planned flow wrote since
+        # (its /smart-compact-skip) is the user's newer word and stays.
+        case "$o_phase" in armed|stopped) [ "$IC_skip" != 0 ] || IC_skip="$o_skip" ;; esac
         IC_suppress="$o_sup" IC_suppress_key="$o_skey" IC_suppress_win="$o_swin" IC_suppress_resets="$o_sres"
         IC_stop_pending="$o_sp" IC_interrupted="$o_int" IC_pc_pid="$o_pc"
         __state_write "$SDIR"

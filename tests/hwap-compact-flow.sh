@@ -31,6 +31,11 @@ chmod +x "$T"/hooks/*.sh
 cat > "$T/hwap-helper.sh" <<'STUB'
 #!/usr/bin/env bash
 printf 'helper %s\n' "$*" >> "$FAKE_LOG"
+# STUB_ON_CURRENT: a script run once, on the first `current` call (the planned flow's takeover
+# asks for it outside the lock), so a test can land another hook's work inside that window.
+if [ "${1:-}" = current ] && [ -n "${STUB_ON_CURRENT:-}" ] && [ ! -e "$STUB_ON_CURRENT.done" ]; then
+  : > "$STUB_ON_CURRENT.done"; bash "$STUB_ON_CURRENT" >/dev/null 2>&1
+fi
 if [ "${1:-}" = accounts ]; then
   if grep -q '^cswap switch 2' "$FAKE_LOG"; then a1=0 a2=1; else a1=1 a2=0; fi
   printf '1 k1 %s 1 0 0 0 0 - -\n2 k2 %s 1 0 0 0 0 - -\n' "$a1" "$a2"
@@ -225,8 +230,8 @@ flow() {
 }
 # ---- upgrading the planned flow's armed or stopped phase ----
 # From armed or stopped, the same write that starts the flow makes the phase queued
-# kind=forced and suppress=1 for the window it was armed on (armed_* copied); skip is not
-# cleared (skip=1 in the fixture, like every takeover). A planned phase that is not armed or
+# kind=forced and suppress=1 for the window it was armed on (armed_* copied); skip is cleared
+# (skip=1 in the fixture, like every takeover). A planned phase that is not armed or
 # stopped is not upgraded.
 UP_FIX="armed_key=KA armed_win=5h armed_resets=111 dirty=3 skip=1 pending_inject=pause stop_pending=0 interrupted=0 pc_pid=0 suppress_resets=0"
 UP_WANT="phase=queued kind=forced skip=0 suppress=1 suppress_key=KA suppress_win=5h suppress_resets=111 dirty=3 armed_key=KA armed_win=5h armed_resets=111 pending_inject= stop_pending=0"
@@ -293,6 +298,53 @@ FAKE_ON_CAPTURE="sed -i 's/^phase=armed\$/phase=to-compact/' '$SDIR/smart-compac
 ck "ic-moved-on-skip" "skip=0 phase=to-compact kind=planned suppress=0" "skip=$(ic skip) phase=$(ic phase) kind=$(ic kind) suppress=$(ic suppress)"
 ck "ic-moved-on-switched" "cswap switch 2" "$(switched)"
 ck "ic-moved-on-keys" "" "$(keys)"
+
+# /compact cannot be typed and the planned flow writes a skip inside that window (its
+# /smart-compact-skip ran after the upgrade and before the restore): the restore must not drop
+# it. skip=0 is what the upgrade wrote, so the restore puts o_skip back only while skip still is 0.
+for ph in armed stopped; do
+  reset; box empty "2 1 0"; seq_set "switch 2" "switch 2"; ic_state phase=$ph $UP_FIX skip=0
+  FAKE_FAIL_SEND_KEYS=1 FAKE_ON_SEND="sed -i 's/^skip=0\$/skip=1/' '$SDIR/smart-compact-state'" \
+    send PreToolUse --arg tool_name Bash
+  ck "up-sendfail-$ph-concurrent-skip-kept" "skip=1 phase=$ph kind=planned" "skip=$(ic skip) phase=$(ic phase) kind=$(ic kind)"
+  ck "up-sendfail-$ph-concurrent-skip-direct" "cswap switch 2" "$(switched)"
+  # the same failure with no write in the window: the old skip comes back
+  reset; box empty "2 1 0"; seq_set "switch 2" "switch 2"; ic_state phase=$ph $UP_FIX skip=1
+  FAKE_FAIL_SEND_KEYS=1 send PreToolUse --arg tool_name Bash
+  ck "up-sendfail-$ph-no-concurrent-skip-restored" "skip=1 phase=$ph kind=planned" "skip=$(ic skip) phase=$(ic phase) kind=$(ic kind)"
+done
+
+# kind=forced is the forced flow's only while a phase of it is there: a standby file that still says
+# kind=forced is nobody's (the reader drops the kind), so the flow starts at the gate instead of
+# treating it as another hook's start (rc 2, no gate, no switch); an armed phase with kind=forced
+# is not a forced phase either and is upgraded like any armed phase.
+reset; box empty "2 1 0"; seq_set "switch 2"
+printf '%s\n' phase=standby kind=forced phase_at="$NOW" dirty=0 skip=0 suppress=0 > "$SDIR/smart-compact-state"
+send PreToolUse --arg tool_name Bash
+ck "stale-kind-standby-starts" "$EXP_COMPACT" "$(keys)"
+hw_all "stale-kind-standby-state" "phase=queued kind=forced interrupted=1"
+reset; box empty "2 1 0"; seq_set "switch 2"
+printf '%s\n' phase=armed kind=forced phase_at="$NOW" dirty=0 skip=0 suppress=0 > "$SDIR/smart-compact-state"
+send PreToolUse --arg tool_name Bash
+ck "stale-kind-armed-starts" "$EXP_COMPACT" "$(keys)"
+hw_all "stale-kind-armed-state" "phase=queued kind=forced interrupted=1"
+
+# the forced upgrade lands inside the planned flow's UserPromptSubmit window: the planned flow
+# wrote dirty++/seen=armed, unlocked and asks the helper for `current` outside the lock; the forced
+# flow's UserPromptSubmit runs in that gap and upgrades armed to queued kind=forced. The planned
+# takeover then must see the phase is not its own and change nothing.
+cat > "$T/on-current.sh" <<ONCUR
+printf '%s' "\$(jq -n --arg tp '$TP' '{session_id: "sess1", transcript_path: \$tp, cwd: "/tmp", hook_event_name: "UserPromptSubmit", prompt: "hello"}')" \\
+  | bash '$T/hooks/smart-compact-forced.sh'
+ONCUR
+reset; box empty "2 1 0"; seq_set "switch 2"; ic_state phase=armed $UP_FIX
+rm -f "$T/on-current.sh.done"
+STUB_ON_CURRENT="$T/on-current.sh" flow planned UserPromptSubmit --arg prompt "hello"
+unset STUB_ON_CURRENT
+ck "up-in-takeover-window-ran" "yes" "$([ -e "$T/on-current.sh.done" ] && echo yes || echo no)"
+hw_all "up-in-takeover-window-state" "phase=queued kind=forced skip=0 suppress=1 suppress_key=KA dirty=4"
+ck "up-in-takeover-window-prompt" "hello" "$(cat "$SDIR/smart-compact-prompt" 2>/dev/null)"
+ck "up-in-takeover-window-keys" "$EXP_COMPACT" "$(keys)"
 
 # ---- the two flows on the same event, run one after the other in either order ----
 # Each order is pinned with flow(): the planned flow takes the armed phase over, the forced flow

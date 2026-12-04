@@ -554,6 +554,18 @@ done
 printf 'phase=queued\nkind=forced\nkind=nope\n' > "$T/g/smart-compact-state"
 out="$(sc "__state_read '$T/g'; echo \"\$IC_kind\"")"
 [ "$out" = "forced" ] && pass state-kind-bogus-later-line "a rejected later line leaves the earlier valid kind" || bad state-kind-bogus-later-line "got" "$out"
+# a kind belongs to a phase: standby has none, so a standby file that says kind=forced (or planned) reads as empty
+for k in forced planned; do
+  printf 'phase=standby\nkind=%s\n' "$k" > "$T/g/smart-compact-state"
+  out="$(sc "__state_read '$T/g'; echo \"\$IC_phase [\$IC_kind]\"")"
+  [ "$out" = "standby []" ] && pass "state-kind-standby-$k" "standby with kind=$k reads as kind empty" || bad "state-kind-standby-$k" "got" "$out"
+done
+printf 'kind=forced\nphase=standby\n' > "$T/g/smart-compact-state"
+out="$(sc "__state_read '$T/g'; echo \"\$IC_phase [\$IC_kind]\"")"
+[ "$out" = "standby []" ] && pass state-kind-standby-order "kind line before the phase line: still empty" || bad state-kind-standby-order "got" "$out"
+printf 'phase=queued\nkind=forced\n' > "$T/g/smart-compact-state"
+out="$(sc "__state_read '$T/g'; echo \"\$IC_phase [\$IC_kind]\"")"
+[ "$out" = "queued [forced]" ] && pass state-kind-nonstandby-kept "a real phase keeps its kind" || bad state-kind-nonstandby-kept "got" "$out"
 printf 'phase=armed\nstop_pending=x\ninterrupted=-1\npc_pid=1a\n' > "$T/g/smart-compact-state"
 out="$(sc "__state_read '$T/g'; echo \"\$IC_stop_pending \$IC_interrupted \$IC_pc_pid\"")"
 [ "$out" = "0 0 0" ] && pass state-forced-numeric "non-numeric stop_pending/interrupted/pc_pid -> 0" || bad state-forced-numeric "got" "$out"
@@ -600,6 +612,16 @@ for row in "standby '' 0" "standby planned 0" "standby forced 0" "armed planned 
 done
 out="$(sc "unset IC_phase IC_kind; __planned_owns; echo \$?")"
 [ "$out" = "0" ] && pass owns-unset "no IC_* read yet -> standby, planned's" || bad owns-unset "got" "$out"
+
+# __forced_owns: kind=forced AND a phase the forced flow uses (queued, stopping, compacting, waiting); nothing else
+for row in "queued forced 0" "stopping forced 0" "compacting forced 0" "waiting forced 0" "standby forced 1" "armed forced 1" "stopped forced 1" \
+           "to-compact forced 1" "continuing forced 1" "queued planned 1" "compacting planned 1" "waiting '' 1" "armed planned 1"; do
+  eval "set -- $row"
+  out="$(sc "IC_phase=$1 IC_kind='$2'; __forced_owns; echo \$?")"
+  [ "$out" = "$3" ] && pass "fowns-$1-${2:-empty}" "forced_owns rc=$3" || bad "fowns-$1-${2:-empty}" "rc=$3" "got $out"
+done
+out="$(sc "unset IC_phase IC_kind; __forced_owns; echo \$?")"
+[ "$out" = "1" ] && pass fowns-unset "no IC_* read yet -> not forced's" || bad fowns-unset "got" "$out"
 
 # __phase_ttl_check: rows are "phase ttl"
 suppress_kw='armed_key=AK

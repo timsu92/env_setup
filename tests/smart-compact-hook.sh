@@ -228,11 +228,17 @@ fresh_env
 
 # the entry finishes when the slower flow does, not at the next poll: one flow ends at once, the other
 # runs 0.4 s (both ways round). The entry's own start-up is a few tens of milliseconds.
+# MS is the minimum over 3 runs: a loaded machine slows a run down, never speeds one up, so the minimum
+# is the one the entry's own wait decides. A poll of 0.5 s makes every run take about 900 ms or more.
 timed() {
-  local t0 t1
-  t0=$(date +%s%N); run "$1"; t1=$(date +%s%N); MS=$(( (t1 - t0) / 1000000 ))
+  local t0 t1 i ms
+  MS=''
+  for i in 1 2 3; do
+    t0=$(date +%s%N); run "$1"; t1=$(date +%s%N); ms=$(( (t1 - t0) / 1000000 ))
+    if [ -z "$MS" ] || [ "$ms" -lt "$MS" ]; then MS=$ms; fi
+  done
 }
-fast() { if [ "$MS" -lt 550 ]; then printf 'fast'; else printf 'slow(%sms)' "$MS"; fi; }
+fast() { if [ "$MS" -lt 650 ]; then printf 'fast'; else printf 'slow(%sms)' "$MS"; fi; }
 FAKE_FORCED_SLEEP=0.4 timed "$(evj PostCompact)"
 ck "wait-prompt-forced-slow" "rc=0 forced ran forced ready planned ran  fast" "rc=$RC $(ran) $(fast)"
 fresh_env
@@ -333,16 +339,16 @@ keys() { grep ' send-keys ' "$FAKE_LOG" 2>/dev/null; }
 evreal() { jq -n --arg ev "$1" --arg tp "$TP" --arg cwd "$T/cwd" '{session_id: "sess1", transcript_path: $tp, cwd: $cwd, hook_event_name: $ev, trigger: "manual", tool_name: "Bash"}'; }
 rsend() { evreal "$1" | "$REALENTRY" >"$T/out" 2>"$T/err"; RC=$?; }
 
-# 1. one PostToolUse where the forced flow owns the phase and a pause text is still queued: both flows run, but the planned
-# flow reads the phase as standby, so only the forced stop request goes out, in one JSON, and the stale text is dropped.
-# (Both texts in one event cannot happen with real flows any more: the forced flow's start clears the planned flow's
-# pending_inject, so the two-text merge is pinned with stand-in flows in part 1.)
+# 1. one PostToolUse where the forced flow owns the phase and a stale pause text is still queued: both flows run, but the
+# planned flow reads the phase as standby, so only the forced stop request goes out, in one JSON, and the stale text is
+# dropped. (No two-text merge happens with real flows any more: the forced flow's start clears the planned flow's
+# pending_inject, so the merge of two texts is pinned with stand-in flows in part 1. This is the stale-inject case.)
 reset; hw_state phase=queued stop_pending=1 pending_inject=pause
 rsend PostToolUse
-same_bytes "real-merge-bytes" "$(ctx_json "$STOP")"$'\n'
-ck "real-merge-one-document" "1" "$(jq -s length "$T/out")"
-ck "real-merge-flows-both-ran" "phase=queued kind=forced stop_pending=0 interrupted=1 pending_inject=" "phase=$(ic phase) kind=$(ic kind) stop_pending=$(hw stop_pending) interrupted=$(hw interrupted) pending_inject=$(ic pending_inject)"
-ck "real-merge-rc" "0" "$RC"
+same_bytes "real-forced-stale-inject-bytes" "$(ctx_json "$STOP")"$'\n'
+ck "real-forced-stale-inject-one-document" "1" "$(jq -s length "$T/out")"
+ck "real-forced-stale-inject-flows-both-ran" "phase=queued kind=forced stop_pending=0 interrupted=1 pending_inject=" "phase=$(ic phase) kind=$(ic kind) stop_pending=$(hw stop_pending) interrupted=$(hw interrupted) pending_inject=$(ic pending_inject)"
+ck "real-forced-stale-inject-rc" "0" "$RC"
 # one side only: that side's text alone
 reset; hw_state phase=queued stop_pending=1
 rsend PostToolUse;  same_bytes "real-forced-only-bytes" "$(ctx_json "$STOP")"$'\n'
@@ -358,8 +364,8 @@ iso_guard "$T/nojq" "$T/nojq"
 reset; hw_state phase=queued stop_pending=1 pending_inject=pause
 evreal PostToolUse > "$T/ptu.json"
 PATH="$T/nojq" "$T/nojq/bash" "$REALENTRY" < "$T/ptu.json" >"$T/out" 2>"$T/err"; RC=$?
-same_bytes "real-merge-nojq-bytes" "$(ctx_json "$STOP")"$'\n'
-ck "real-merge-nojq-rc" "0" "$RC"
+same_bytes "real-forced-stale-inject-nojq-bytes" "$(ctx_json "$STOP")"$'\n'
+ck "real-forced-stale-inject-nojq-rc" "0" "$RC"
 
 # 2. PostCompact waits for an account, then the entry gets TERM: both flows are told and cancel like before
 reset; export STUB_GATE='printf "wait %s %s" $(( $(date +%s) + 600 )) $(( $(date +%s) + 500 ))'

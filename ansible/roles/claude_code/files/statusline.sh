@@ -709,14 +709,17 @@ __emit '2;38;2;211;134;155' "$__uf/$__tf ($__p%)"
 # Third line, while the session's flow is running or its state names a readable
 # ledger. With a ledger: tasks left in the plan, how many more tasks the account
 # is expected to last, and the flow's phase (planned or forced). Without one
-# (no ledger, or an unreadable one): only the phase part, and only when it is not
-# empty. waiting never gets a label: it means waiting for a usable account and
-# the Paused line says so. Reads the state without a lock and never writes it.
+# (no ledger, or an unreadable one): only the phase part (the phase and the flags
+# after it), and nothing at all while the phase is standby. waiting never gets a
+# label: it means waiting for a usable account and the Paused line says so.
+# Reads the state without a lock and never writes it.
 # The helper's current/accounts modes are asked for only with a ledger, so a
 # session without one costs no extra cswap call.
 if [ -n "$__ic_sdir" ] && declare -F __state_read >/dev/null && declare -F __budget_tasks >/dev/null; then
   __state_read "$__ic_sdir"
-  __ic_phase="$(__phase_display "$__ic_sdir" "$(date +%s)")"
+  # A phase that reads standby here stays standby, so skip the second read.
+  if [ "${IC_phase:-standby}" = standby ]; then __ic_phase=standby
+  else __ic_phase="$(__phase_display "$__ic_sdir" "$(date +%s)")"; fi
   __ic_label=""
   case "$__ic_phase" in ''|standby|waiting) ;; *) __ic_label="[$__ic_phase]" ;; esac
   if [ -n "$IC_ledger" ] && [ -r "$IC_ledger" ]; then
@@ -749,11 +752,14 @@ if [ -n "$__ic_sdir" ] && declare -F __state_read >/dev/null && declare -F __bud
     [ "$IC_inputbox_fail" = 1 ] && __ic_text+=" · input box check failed"
   else
     __ic_warn=0
-    __ic_text="$__ic_label"
-    [ "$IC_skip" != 1 ] || __ic_text+=" skip"
-    [ "$IC_suppress" != 1 ] || __ic_text+=" suppressed"
-    [ "$IC_inputbox_fail" != 1 ] || __ic_text+=" · input box check failed"
-    __ic_text="${__ic_text# }"
+    __ic_text=""
+    if [ "$__ic_phase" != standby ]; then
+      __ic_text="$__ic_label"
+      [ "$IC_skip" != 1 ] || __ic_text+=" skip"
+      [ "$IC_suppress" != 1 ] || __ic_text+=" suppressed"
+      [ "$IC_inputbox_fail" != 1 ] || __ic_text+=" · input box check failed"
+      __ic_text="${__ic_text# }"
+    fi
   fi
   if [ -n "$__ic_text" ]; then
     __reset

@@ -98,8 +98,9 @@ for ph in standby waiting; do
   [ "$(printf '%s\n' "$TXT" | wc -l)" = 2 ] && ok "no ledger: $ph prints nothing" || bad "no ledger: $ph prints nothing" "$TXT"
   [ "$(grep -c '^current$\|^accounts$' <<<"$CALLS")" = 0 ] && ok "no ledger: $ph, no helper call" || bad "no ledger: $ph, helper calls" "$CALLS"
 done
-new_session; state phase=standby suppress=1
-render; line3_is "no ledger: standby with a flag" 'suppressed'
+new_session; state phase=standby skip=1 suppress=1 inputbox_fail=1
+render
+[ "$(printf '%s\n' "$TXT" | wc -l)" = 2 ] && ok "no ledger: standby with flags prints nothing" || bad "no ledger: standby with flags prints nothing" "$TXT"
 
 # 3. A ledger path that is not readable counts as no ledger.
 new_session; state phase=armed "ledger=$T/ledger/missing.md"
@@ -174,6 +175,8 @@ new_session; state phase=compacting kind=planned "phase_at=$((NOW-1000))" "ledge
 render; line3_is "planned compacting past the TTL: standby" '📋 2 left · budget 9'
 new_session; state phase=armed kind=forced "ledger=$LEDGER"; hist 3.3
 render; line3_is "forced-kind with a planned phase" '📋 2 left · budget 9 [armed]'
+new_session; state phase=to-compact kind=forced "phase_at=$((NOW-1000))" "ledger=$LEDGER"; hist 3.3
+render; line3_is "forced-kind with an expired planned phase" '📋 2 left · budget 9'
 
 # 9c. B3: files an older version left behind are not read.
 new_session; printf '%s\n' phase=armed "ledger=$LEDGER" > "$SDIR/ideal-compact-state"; hist 3.3

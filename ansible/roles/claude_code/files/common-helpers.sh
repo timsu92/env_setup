@@ -771,6 +771,9 @@ __phase_display() {
     if __forced_owns; then
       if __forced_expired "$2" "$IC_phase" "$IC_phase_at" "$IC_pc_pid"; then printf standby; else printf '%s' "$IC_phase"; fi
     else
+      # kind=forced with a phase only the planned flow uses is nobody's: it is
+      # shown, and expires, by the planned flow's rules.
+      __planned_owns || IC_kind=planned
       __phase_ttl_check "$2" >/dev/null
       printf '%s' "$IC_phase"
     fi

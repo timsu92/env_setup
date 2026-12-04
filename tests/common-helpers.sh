@@ -678,6 +678,11 @@ got="$(fe 1000 stopping 880 "''")  $(fe 1000 stopping 879 "''")  $(fe 1000 waiti
 [ "$got" = "1  0  0  0" ] && pass forced-expired-shared "stopping at 120s is alive, 121s expired; waiting with no pid is expired" || bad forced-expired-shared "got" "$got"
 got="$(fe 2000 compacting 1100 "''")  $(fe 2000 compacting 1099 "''")  $(fe 2000 waiting 2000 $$)  $(fe 2000 queued 0 "''")  $(fe 2000 armed 0 "''")"
 [ "$got" = "1  0  1  1  1" ] && pass forced-expired-others "compacting 900/901, live waiting pid, queued and other phases never expire" || bad forced-expired-others "got" "$got"
+# __phase_display: kind=forced with a phase only the planned flow uses is nobody's, shown by the planned flow's rules (its TTL applies)
+printf 'phase=to-compact\nkind=forced\nphase_at=%s\n' "$(( NOW_D - 1000 ))" > "$d/smart-compact-state"; r1="$(dp)"
+printf 'phase=to-compact\nkind=forced\nphase_at=%s\n' "$NOW_D" > "$d/smart-compact-state"; r2="$(dp)"
+[ "$r1" = standby ] && pass display-orphan-expired "kind=forced + an old to-compact -> standby" || bad display-orphan-expired "got" "$r1"
+[ "$r2" = to-compact ] && pass display-orphan-fresh "kind=forced + a fresh to-compact is shown" || bad display-orphan-fresh "got" "$r2"
 printf 'phase=queued\nkind=planned\nphase_at=%s\n' "$(date +%s)" > "$d/smart-compact-state"
 [ "$(sc "__phase_display '$d' \$(date +%s)")" = "queued" ] && pass display-planned "the same phase with kind=planned is shown" || bad display-planned "got" "$(sc "__phase_display '$d' \$(date +%s)")"
 

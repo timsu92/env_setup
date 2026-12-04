@@ -251,15 +251,16 @@ send UserPromptSubmit --arg prompt "/smart-compact-standby"
 no_stdout "standby-cmd-quiet"
 
 # The old command names (before smart compact) are plain prompts now: no skill is
-# deployed for them, so the hook must treat them like any other prompt.
+# deployed for them, so the hook must treat them like any other prompt. phase_at is
+# left out because a takeover stamps it with the current second.
 for ph in standby armed stopped; do
   for body in '/ideal-compact-skip' '/ideal-compact-standby' 'x <!-- ideal-compact:skip -->'; do
     set_state phase=$ph skip=1 suppress=0 dirty=2
     send UserPromptSubmit --arg prompt "do something else"
-    want_state="$(cat "$SDIR/ideal-compact-state")"; want_out="rc=$RC out=$(cat "$T/out")"
+    want_state="$(grep -v '^phase_at=' "$SDIR/ideal-compact-state")"; want_out="rc=$RC out=$(cat "$T/out")"
     set_state phase=$ph skip=1 suppress=0 dirty=2
     send UserPromptSubmit --arg prompt "$body"
-    ck "old-command-$ph [$body]" "$want_state|$want_out" "$(cat "$SDIR/ideal-compact-state")|rc=$RC out=$(cat "$T/out")"
+    ck "old-command-$ph [$body]" "$want_state|$want_out" "$(grep -v '^phase_at=' "$SDIR/ideal-compact-state")|rc=$RC out=$(cat "$T/out")"
   done
 done
 

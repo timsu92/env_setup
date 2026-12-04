@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Tests for hooks/ideal-compact.sh: SessionStart, UserPromptSubmit, PreCompact,
+# Tests for the planned flow (hooks/smart-compact-planned.sh), run through the
+# entry hooks/smart-compact.sh: SessionStart, UserPromptSubmit, PreCompact,
 # PostToolUse, Stop, Notification, phase timeouts and __ic_takeover. Usage: ideal-compact-hook.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib/isolation.sh"
 source "$TESTS_DIR/lib/rows.sh"
@@ -17,10 +18,10 @@ KILLS=()
 trap 'kill "$CLEAN_PID" "${KILLS[@]}" 2>/dev/null; rm -rf "$T" "$ISO"' EXIT
 export FAKE_LOG="$T/fake.log"
 
-# Layout mirroring ~/.claude: <T>/common-helpers.sh, <T>/hwap-helper.sh (stub), <T>/hooks/ideal-compact.sh
+# Layout mirroring ~/.claude: <T>/common-helpers.sh, <T>/hwap-helper.sh (stub), <T>/hooks/smart-compact.sh (+ the two flows)
 mkdir -p "$T/hooks" "$T/cwd"
 cp "$SRC/common-helpers.sh" "$T/common-helpers.sh"
-cp "$SRC/hooks/ideal-compact.sh" "$T/hooks/ideal-compact.sh"
+cp "$SRC/hooks/smart-compact.sh" "$SRC/hooks/smart-compact-planned.sh" "$SRC/hooks/smart-compact-forced.sh" "$T/hooks/"
 # The stub helper prints the scripted `current` / `accounts` text.
 cat > "$T/hwap-helper.sh" <<'STUB'
 #!/usr/bin/env bash
@@ -57,7 +58,7 @@ case "${1:-}" in
 esac
 exit 0
 STUB
-chmod +x "$T/hwap-helper.sh" "$T/hooks/ideal-compact.sh"
+chmod +x "$T/hwap-helper.sh" "$T"/hooks/*.sh
 export STUB_CURRENT="$T/current" STUB_ACCOUNTS="$T/accounts" STUB_PLANNED="$T/planned"
 # apply-switch: a STUB_SIDE for the stub helper. It makes the last `cswap switch <n>`
 # in $FAKE_LOG take effect (<n> becomes the active account in $STUB_ACCOUNTS), unless
@@ -95,7 +96,7 @@ send() {
   local ev="$1"; shift
   jq -n --arg ev "$ev" --arg tp "$TP" --arg cwd "${SEND_CWD:-$T/cwd}" "$@" \
     '{session_id: "sess1", transcript_path: $tp, cwd: $cwd, hook_event_name: $ev} + ($ARGS.named | del(.ev, .tp, .cwd))' \
-    | "$T/hooks/ideal-compact.sh" >"$T/out" 2>"$T/err"
+    | "$T/hooks/smart-compact.sh" >"$T/out" 2>"$T/err"
   RC=$?
 }
 # ck <name> <expected> <actual>
@@ -206,7 +207,7 @@ tk() {  # tk <expected> [arg]: runs the hook's __ic_takeover on the current stat
     . "$1/common-helpers.sh"; __HWAP_HELPER="$1/hwap-helper.sh"
     SDIR="$2" TPATH="$3" CWD="$4" LOCK="$2/ideal-compact-state.lock"
     __IC_IN_CS=0 __IC_SIGNALED=0
-    eval "$(sed -n "/^__cs_lock() {/,/^}/p; /^__cs_unlock() {/p; /^__cs_leave() {/,/^}/p; /^__hist_path() {/,/^}/p; /^__ic_takeover() {/,/^}/p" "$1/hooks/ideal-compact.sh")"
+    eval "$(sed -n "/^__cs_lock() {/,/^}/p; /^__cs_unlock() {/p; /^__cs_leave() {/,/^}/p; /^__hist_path() {/,/^}/p; /^__ic_takeover() {/,/^}/p" "$1/hooks/smart-compact-planned.sh")"
     __ic_takeover "${@:5}"; echo "rc=$?"' _ "$T" "$SDIR" "$TP" "$T/cwd" "$@"
 }
 set_state phase=armed dirty=2 armed_key=ARMK
@@ -327,11 +328,12 @@ for ev in Stop PostToolUse Notification PostCompact SessionStart UserPromptSubmi
   send "$ev"
   ck "never-exit-2-$ev" "rc=0 out=" "rc=$RC out=$(cat "$T/out")"
 done
-printf '{}' | "$T/hooks/ideal-compact.sh" >"$T/out" 2>"$T/err"; ck "empty-input" "0" "$?"
+printf '{}' | "$T/hooks/smart-compact.sh" >"$T/out" 2>"$T/err"; ck "empty-input" "0" "$?"
 rm -f "$T/common-helpers.sh.bak"; mv "$T/common-helpers.sh" "$T/common-helpers.sh.bak"
-printf '{}' | "$T/hooks/ideal-compact.sh" >"$T/out" 2>"$T/err"; rc=$?
+printf '{}' | "$T/hooks/smart-compact.sh" >"$T/out" 2>"$T/err"; rc=$?
 mv "$T/common-helpers.sh.bak" "$T/common-helpers.sh"
-ck "no-library-exit" "0" "$rc"
+# the entry exits 1 here (the old planned script exited 0): the user sees the message either way and no flow runs
+ck "no-library-exit" "1" "$rc"
 grep -q 'common-helpers.sh not found' "$T/err" && pass "no-library-message" ok || bad "no-library-message" "stderr names the library" "$(cat "$T/err")"
 # no jq: the Python fallback reads the same fields
 mkdir -p "$T/nojq"
@@ -342,7 +344,7 @@ ln -sf "$TESTS_DIR/fakes/tmux" "$T/nojq/tmux"; ln -sf "$TESTS_DIR/fakes/screen" 
 iso_guard "$T/nojq" "$T/nojq"
 set_state phase=armed dirty=0 armed_key=ARMK armed_win=5h armed_resets=9
 printf '%s' "{\"session_id\":\"sess1\",\"transcript_path\":\"$TP\",\"cwd\":\"$T/cwd\",\"hook_event_name\":\"UserPromptSubmit\",\"prompt\":\"hi\"}" \
-  | PATH="$T/nojq" "$T/nojq/bash" "$T/hooks/ideal-compact.sh" >"$T/out" 2>"$T/err"
+  | PATH="$T/nojq" "$T/nojq/bash" "$T/hooks/smart-compact.sh" >"$T/out" 2>"$T/err"
 st_all "nojq-python" "phase=standby suppress=1 dirty=1"
 
 
@@ -637,7 +639,7 @@ st_all "ptu-pending-dropped-cleared" "phase=standby pending_inject="
 # no jq: the account key comes from the Python fallback
 ledger 1 2; seed 9 2; set_state phase=armed ledger="$LEDP" cheap_obs=old
 printf '%s' "{\"session_id\":\"sess1\",\"transcript_path\":\"$TP\",\"cwd\":\"$R\",\"hook_event_name\":\"PostToolUse\",\"tool_name\":\"Read\",\"tool_input\":{\"file_path\":\"/etc/hostname\"}}" \
-  | PATH="$T/nojq" "$T/nojq/bash" "$T/hooks/ideal-compact.sh" >"$T/out" 2>"$T/err"
+  | PATH="$T/nojq" "$T/nojq/bash" "$T/hooks/smart-compact.sh" >"$T/out" 2>"$T/err"
 ck "ptu-nojq-obs" "$OBS_A" "$(st cheap_obs)"
 # an unrecorded completion (current not `usage`) is evaluated once, not on every call
 for cl in "lastgood 0 50 $R5 20 $R7" "error:cswap_failed"; do
@@ -725,7 +727,7 @@ for ph in standby waiting to-compact compacting continuing; do
 done
 set_state phase=armed
 printf '%s' "{\"session_id\":\"sess1\",\"transcript_path\":\"$TP\",\"cwd\":\"$T/cwd\",\"hook_event_name\":\"Stop\",\"last_assistant_message\":\"OK\\n$MARK\",\"background_tasks\":[],\"session_crons\":[]}" \
-  | PATH="$T/nojq" "$T/nojq/bash" "$T/hooks/ideal-compact.sh" >"$T/out" 2>"$T/err"
+  | PATH="$T/nojq" "$T/nojq/bash" "$T/hooks/smart-compact.sh" >"$T/out" 2>"$T/err"
 st_all "stop-nojq" "phase=stopped"
 
 # ---- Notification ----
@@ -867,8 +869,17 @@ pc_bg() {
   set_state phase=compacting "$@"; : > "$FAKE_LOG"; rm -f "$PCH" "$GH"
   jq -n --arg tp "$TP" --arg cwd "$T/cwd" \
     '{session_id: "sess1", transcript_path: $tp, cwd: $cwd, hook_event_name: "PostCompact", trigger: "manual"}' > "$T/pc.json"
-  "$T/hooks/ideal-compact.sh" < "$T/pc.json" > "$T/out" 2> "$T/err" & HPID=$!
+  "$T/hooks/smart-compact.sh" < "$T/pc.json" > "$T/out" 2> "$T/err" & HPID=$!
   KILLS+=("$HPID")
+  # FPID: the planned flow, a child of the entry ($HPID); it prints its own PID in its messages
+  FPID=""; for _ in $(seq 50); do FPID="$(pgrep -P "$HPID" -f smart-compact-planned | head -n1)"; [ -n "$FPID" ] && break; sleep 0.1; done
+  # An entry that already ended (zombie or gone) had a flow that finished before it was found: not a missing child.
+  if [ -z "$FPID" ]; then
+    case "$(awk '/^State:/ { print $2 }' "/proc/$HPID/status" 2>/dev/null)" in
+      ''|Z) FPID=0 ;;
+      *) bad "pc-bg-flow-pid" "the planned flow is a child of the entry" "no child after 5 s" ;;
+    esac
+  fi
 }
 # pc_wait <seconds>: RC = the hook's exit status, or `timeout` (the hook is then killed)
 pc_wait() {
@@ -888,8 +899,8 @@ until_ok() {
   for ((i = 0; i < n; i++)); do "$@" && { sleep 0.2; return 0; }; sleep 0.1; done
   return 1
 }
-# in_sleep: the background hook is inside one of its sleeps
-in_sleep() { pgrep -P "$HPID" -x sleep >/dev/null; }
+# in_sleep: the background planned flow is inside one of its sleeps
+in_sleep() { [ -n "$FPID" ] && pgrep -P "$FPID" -x sleep >/dev/null; }
 switched() { grep '^cswap switch' "$FAKE_LOG" 2>/dev/null; }
 # excluded: how many helper calls of this run carried --exclude
 excluded() { grep -c -e '--exclude' "$FAKE_LOG" 2>/dev/null; }
@@ -951,7 +962,7 @@ unset STUB_SIDE
 ck "pc-hold-rc" "0" "$RC"
 ck "pc-hold-sent" "$EXP_CONT" "$(sent)"
 ck "pc-hold-removed" "absent" "$(absent "$PCH")"
-ck "pc-hold-message-once" "1" "$(grep -c "^smart-compact: waiting for budget; cancel with kill $HPID\$" "$T/err")"
+ck "pc-hold-message-once" "1" "$(grep -c "^smart-compact: waiting for budget; cancel with kill $FPID\$" "$T/err")"
 [ "$(date +%s)" -ge $((R5S + 1)) ] && pass "pc-hold-after-buffer" ok || bad "pc-hold-after-buffer" "sent after reset + buffer" "early"
 
 # SIGTERM during the gate's wait, and during the budget wait -> exit 1 at once, standby+suppress

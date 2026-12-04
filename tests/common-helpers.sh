@@ -8,11 +8,11 @@ T="$(mktemp -d)"
 trap 'rm -rf "$T" "$ISO"' EXIT
 export FAKE_LOG="$T/fake.log"
 
-# Layout mirroring ~/.claude: <T>/common-helpers.sh, <T>/hwap-helper.sh (stub), <T>/hooks/<hook>.sh
+# Layout mirroring ~/.claude: <T>/common-helpers.sh, <T>/hwap-helper.sh (stub), <T>/hooks/smart-compact*.sh
 mkdir -p "$T/hooks"
 cp "$SRC/common-helpers.sh" "$T/common-helpers.sh"
-cp "$SRC/hooks/high-watermark-auto-pause.sh" "$T/hooks/high-watermark-auto-pause.sh"
-chmod +x "$T/hooks/high-watermark-auto-pause.sh"
+cp "$SRC/hooks/smart-compact.sh" "$SRC/hooks/smart-compact-planned.sh" "$SRC/hooks/smart-compact-forced.sh" "$T/hooks/"
+chmod +x "$T"/hooks/*.sh
 # The stub helper logs its arguments ("helper <args>") to $FAKE_LOG. `accounts` prints $STUB_ACCOUNTS (the
 # __switch_to confirmation reads it). Any other call, which is a gate question with or without --exclude,
 # first sleeps $STUB_HELPER_SLEEP seconds (default none), then prints the first line of $STUB_SEQ and removes
@@ -447,14 +447,14 @@ bash -c '. "$1"; __mux_cr tmux S %1; __mux_cr screen 9.x 0; __mux_cr none; echo 
 # ---- the real gate hook, sourcing the library ----
 PRE='{"hook_event_name":"PreToolUse","session_id":"s1"}'
 seq_set "error:x"
-hout="$("$T/hooks/high-watermark-auto-pause.sh" <<<"$PRE" 2>"$T/herr")"; hrc=$?
+hout="$("$T/hooks/smart-compact.sh" <<<"$PRE" 2>"$T/herr")"; hrc=$?
 [ "$hrc" = 1 ] && [ -z "$hout" ] && grep -q 'smart-compact: cswap check failed (x); skipping rate-limit gate for this turn' "$T/herr" \
   && pass hook-error "helper error -> exit 1, same stderr message" || bad hook-error "rc=$hrc" "$(cat "$T/herr")"
 seq_set ok
-hout="$("$T/hooks/high-watermark-auto-pause.sh" <<<"$PRE" 2>"$T/herr")"; hrc=$?
+hout="$("$T/hooks/smart-compact.sh" <<<"$PRE" 2>"$T/herr")"; hrc=$?
 [ "$hrc" = 0 ] && [ -z "$hout" ] && [ ! -s "$T/herr" ] && pass hook-ok "ok -> exit 0, silent" || bad hook-ok "rc=$hrc" "$(cat "$T/herr")"
 mv "$T/common-helpers.sh" "$T/common-helpers.sh.off"
-hout="$("$T/hooks/high-watermark-auto-pause.sh" <<<"$PRE" 2>"$T/herr")"; hrc=$?
+hout="$("$T/hooks/smart-compact.sh" <<<"$PRE" 2>"$T/herr")"; hrc=$?
 mv "$T/common-helpers.sh.off" "$T/common-helpers.sh"
 [ "$hrc" = 1 ] && grep -qx 'smart-compact: common-helpers.sh not found' "$T/herr" \
   && pass hook-no-lib "missing library -> exit 1 + message" || bad hook-no-lib "rc=$hrc" "$(cat "$T/herr")"
@@ -496,15 +496,15 @@ NG="$T/nogit"; mkdir -p "$NG"
 sdir="$IC_TMP_BASE/-proj-a/s9"
 UPS='{"hook_event_name":"UserPromptSubmit","session_id":"s9","transcript_path":"/h/.claude/projects/-proj-a/s9.jsonl","prompt":"hi"}'
 seq_set ok
-"$T/hooks/high-watermark-auto-pause.sh" <<<"$UPS" >/dev/null 2>&1
+"$T/hooks/smart-compact.sh" <<<"$UPS" >/dev/null 2>&1
 [ -f "$sdir/turn_start" ] && [ ! -e "$IC_TMP_BASE/s9" ] \
   && pass stamp-start "turn_start under <base>/<translated>/<sid>/, not <base>/<sid>/" || bad stamp-start "layout" "$(find "$IC_TMP_BASE" -name 'turn_*' 2>&1)"
-"$T/hooks/high-watermark-auto-pause.sh" <<<"${UPS/UserPromptSubmit/Stop}" >/dev/null 2>&1
+"$T/hooks/smart-compact.sh" <<<"${UPS/UserPromptSubmit/Stop}" >/dev/null 2>&1
 [ -f "$sdir/turn_stop" ] && pass stamp-stop "turn_stop beside it" || bad stamp-stop "missing" "$(ls "$sdir")"
 rm -rf "$IC_TMP_BASE/-proj-a" "$IC_TMP_BASE/s8"
 NOTP='{"hook_event_name":"UserPromptSubmit","session_id":"s8","prompt":"hi"}'
 seq_set ok
-"$T/hooks/high-watermark-auto-pause.sh" <<<"$NOTP" >/dev/null 2>&1
+"$T/hooks/smart-compact.sh" <<<"$NOTP" >/dev/null 2>&1
 [ -z "$(find "$IC_TMP_BASE" -name 'turn_*')" ] && [ ! -e "$IC_TMP_BASE/s8" ] \
   && pass stamp-no-transcript "no transcript_path -> nothing written" || bad stamp-no-transcript "wrote" "$(find "$IC_TMP_BASE" -name 'turn_*')"
 

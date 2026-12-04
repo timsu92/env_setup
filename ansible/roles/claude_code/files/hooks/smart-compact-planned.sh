@@ -1,12 +1,16 @@
 #!/usr/bin/env bash
-# Claude Code hook for the checkpoint-compact flow: pause at a task boundary,
-# /compact through the terminal multiplexer, switch account, send 繼續.
-# hwap (high-watermark-auto-pause.sh) runs a separate compact-before-switch
-# flow with its own state file; it reads this flow's phase and may set skip.
+# The planned flow of smart compact, run by smart-compact.sh (the hook Claude
+# Code calls; this script is never registered on its own): pause at a task
+# boundary, /compact through the terminal multiplexer, switch account, send
+# 繼續.
+# The forced flow (smart-compact-forced.sh) runs a separate
+# compact-before-switch flow with its own state file; it reads this flow's
+# phase and may set skip.
 # Where the two meet is listed in docs/superpowers/specs/
 # 2026-11-19-hwap-compact-before-switch-design.md (與 ideal-compact 的交會點).
-# Registered on PostToolUse, Stop, Notification, PreCompact, PostCompact,
-# SessionStart and UserPromptSubmit.
+# smart-compact.sh runs it on PostToolUse, Stop, Notification, PreCompact,
+# PostCompact, SessionStart and UserPromptSubmit (not PreToolUse), in parallel
+# with the forced flow.
 # It never blocks Claude Code: exit 0 on every path (never 2; PostCompact
 # exits 1 when cancelled by SIGTERM/SIGHUP), and nothing on stdout except
 # PostToolUse's additionalContext JSON and SessionStart's one-line systemMessage.
@@ -239,7 +243,7 @@ __on_precompact() {
   __state_write "$SDIR"
   __unlock
   # Any other compaction while the flow is active is not ours. hwap's compact
-  # (hooks/high-watermark-auto-pause.sh, started only while this flow is in
+  # (hooks/smart-compact-forced.sh, started only while this flow is in
   # standby, armed or stopped) lands here: from armed or stopped it is taken
   # over like a user's /compact, so this flow's PostCompact does nothing and
   # hwap alone switches and resumes. hwap depends on this branch.

@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Tests for hooks/high-watermark-auto-pause.sh's compact-before-switch flow:
+# Tests for the forced flow's (hooks/smart-compact-forced.sh) compact-before-switch flow,
+# run through the entry hooks/smart-compact.sh:
 # starting it from each trigger, the stop request, Stop/PreCompact/PostCompact,
 # timeouts and where it meets ideal-compact's state. Usage: hwap-compact-flow.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib/isolation.sh"
@@ -16,11 +17,11 @@ KILLS=()
 trap 'kill "$CLEAN_PID" "${KILLS[@]}" 2>/dev/null; rm -rf "$T" "$ISO"' EXIT
 export FAKE_LOG="$T/fake.log"
 
-# Layout mirroring ~/.claude: <T>/common-helpers.sh, <T>/hwap-helper.sh (stub), <T>/hooks/<hook>.sh
+# Layout mirroring ~/.claude: <T>/common-helpers.sh, <T>/hwap-helper.sh (stub), <T>/hooks/smart-compact*.sh
 mkdir -p "$T/hooks"
 cp "$SRC/common-helpers.sh" "$T/common-helpers.sh"
-cp "$SRC/hooks/high-watermark-auto-pause.sh" "$T/hooks/hwap.sh"
-chmod +x "$T/hooks/hwap.sh"
+cp "$SRC/hooks/smart-compact.sh" "$SRC/hooks/smart-compact-planned.sh" "$SRC/hooks/smart-compact-forced.sh" "$T/hooks/"
+chmod +x "$T"/hooks/*.sh
 # The stub helper answers a gate call (no argument, or --exclude <list> once an
 # account failed) with the first line of $STUB_SEQ, removing it; "ok" once the
 # file is empty. `accounts` (what __switch_to confirms a switch with) shows account
@@ -61,7 +62,7 @@ send() {
   local ev="$1"; shift
   jq -n --arg ev "$ev" --arg tp "$TP" "$@" \
     '{session_id: "sess1", transcript_path: $tp, cwd: "/tmp", hook_event_name: $ev} + ($ARGS.named | del(.ev, .tp))' \
-    | "$T/hooks/hwap.sh" >"$T/out" 2>"$T/err"
+    | "$T/hooks/smart-compact.sh" >"$T/out" 2>"$T/err"
   RC=$?
 }
 ck() { if [ "$2" = "$3" ]; then pass "$1" "$2"; else bad "$1" "$2" "got '$3'"; fi; }
@@ -331,10 +332,12 @@ done
 box empty "2 1 0"; reset; hw_state phase=compacting interrupted=1
 seq_set "wait $((NOW + 600)) $((NOW + 500))"
 jq -n --arg tp "$TP" '{session_id: "sess1", transcript_path: $tp, hook_event_name: "PostCompact", trigger: "manual"}' \
-  | "$T/hooks/hwap.sh" >"$T/out" 2>"$T/err" & PC=$!
+  | "$T/hooks/smart-compact.sh" >"$T/out" 2>"$T/err" & PC=$!
 KILLS+=("$PC")
 for _ in $(seq 50); do [ "$(hw phase)" = waiting ] && break; sleep 0.1; done
-ck "pc-kill-waiting" "waiting $PC" "$(hw phase) $(hw pc_pid)"
+# pc_pid is the forced flow, a live child of the entry ($PC), no longer the entry itself
+pc_pid="$(hw pc_pid)"
+ck "pc-kill-waiting" "waiting alive parent=$PC" "$(hw phase) $(kill -0 "$pc_pid" 2>/dev/null && echo alive || echo dead) parent=$(awk '/^PPid:/ { print $2 }' "/proc/$pc_pid/status" 2>/dev/null)"
 sleep 0.3; kill -TERM "$PC"; wait "$PC"; RC=$?
 ck "pc-kill" "rc=1 idle keys=" "rc=$RC $(hw phase) keys=$(keys)"
 

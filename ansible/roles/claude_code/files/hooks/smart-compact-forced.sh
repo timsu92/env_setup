@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
-# Claude Code hook: registered on PreToolUse, UserPromptSubmit, PostToolUse,
-# Stop, PreCompact, PostCompact and SessionStart.
+# The forced flow of smart compact (hwap), run by smart-compact.sh (the hook
+# Claude Code calls; this script is never registered on its own): smart-compact.sh
+# runs it on PreToolUse, UserPromptSubmit, PostToolUse, Stop, PreCompact,
+# PostCompact and SessionStart, in parallel with the planned flow.
 # PreToolUse/UserPromptSubmit gate (sleep, never deny) until the active
 # cswap-managed account is under the rate-limit threshold. What "usable"
 # means is decided by ../hwap-helper.sh, which statusline.sh shares.
@@ -8,7 +10,7 @@
 # tmux or screen, the switch waits for a compact instead (compact-before-switch
 # flow): /compact is typed into the input box, the agent is asked to stop, and
 # PostCompact switches and resumes. Without a multiplexer the switch happens
-# at once, as before. The flow and where it meets ideal-compact.sh's own flow
+# at once, as before. The flow and where it meets smart-compact-planned.sh's own flow
 # are described in docs/superpowers/specs/
 # 2026-11-19-hwap-compact-before-switch-design.md.
 # UserPromptSubmit/Stop also stamp turn_start/turn_stop for the
@@ -191,7 +193,7 @@ __hw_start() {
   __hw_has_history || return 1
   backend="$(__mux_backend)"
   [ -n "$backend" ] || return 1
-  # Meeting point with ideal-compact.sh (1): its phase decides. This unlocked
+  # Meeting point with smart-compact-planned.sh (1): its phase decides. This unlocked
   # read only filters early; the decision is the locked re-read below.
   __state_read "$SDIR"
   case "$IC_phase" in standby|armed|stopped) ;; *) return 1 ;; esac
@@ -214,7 +216,7 @@ __hw_start() {
   __hw_write
   __unlock
 
-  # Meeting point with ideal-compact.sh (1): re-read its phase under its lock.
+  # Meeting point with smart-compact-planned.sh (1): re-read its phase under its lock.
   # If it moved past stopped meanwhile, its own compact is on the way: back
   # off. From armed or stopped, take its flow over the way /smart-compact-skip
   # does (skip=1, so its idle_prompt sends neither /compact nor 繼續). Its
@@ -298,7 +300,7 @@ __on_prompt() {
       __stamp_turn turn_start
       return 0 ;;
   esac
-  # Meeting point with ideal-compact.sh (5): both flows use __is_handback, so
+  # Meeting point with smart-compact-planned.sh (5): both flows use __is_handback, so
   # they agree on which prompts are the user speaking.
   __is_handback "$(__field prompt)" && kind=handback
   __hw_gate "$kind" UserPromptSubmit
@@ -329,7 +331,7 @@ __on_stop() {
 
 # Any compaction while queued or stopping counts as ours: a manual one is
 # the /compact this flow typed, an auto one compacts just the same.
-# Meeting point with ideal-compact.sh (2): its __on_precompact sees the same
+# Meeting point with smart-compact-planned.sh (2): its __on_precompact sees the same
 # event. This flow only starts with ideal-compact in standby, armed or
 # stopped, and there ideal-compact ends up in standby (only dirty, or its
 # takeover), so its PostCompact does nothing and only this flow's PostCompact
@@ -391,7 +393,7 @@ __hw_wait_ok() {
 # 繼續, only when the main agent was interrupted (a main agent that was only
 # waiting for background work is woken by their hand-back). Nothing is typed
 # over a draft.
-# Meeting point with ideal-compact.sh (3): the 繼續 and the resubmitted prompt
+# Meeting point with smart-compact-planned.sh (3): the 繼續 and the resubmitted prompt
 # reach its UserPromptSubmit while it is in standby, where both are an
 # ordinary prompt that only bumps dirty. It treats 繼續 as its own only in
 # continuing, which it cannot be in after this flow's compact.

@@ -1,0 +1,324 @@
+#!/usr/bin/env bash
+# Tests for hooks/smart-compact.sh, the one entry hook that runs the planned and
+# the forced flow as parallel child processes and merges their output.
+# Usage: smart-compact-hook.sh
+#
+# The first part puts the entry and the library in a temp dir next to two FAKE
+# flow scripts (smart-compact-planned.sh, smart-compact-forced.sh). A fake flow
+# is the entry's external collaborator, like tests/fakes/tmux: it logs that it
+# ran, saves the stdin it got, prints $FAKE_<FLOW>_OUT, exits $FAKE_<FLOW>_RC and
+# can sleep so a row can send a signal. The contract under test is the one the
+# entry has with Claude Code: which flows run for an event, what reaches stdout,
+# the exit code and the signals. The second part runs the real flows.
+source "$(dirname "${BASH_SOURCE[0]}")/lib/isolation.sh"
+source "$TESTS_DIR/lib/rows.sh"
+SRC="$TESTS_DIR/../ansible/roles/claude_code/files"
+T="$(mktemp -d)"
+KILLS=()
+trap 'kill "${KILLS[@]}" 2>/dev/null; pkill -P $$ 2>/dev/null; rm -rf "$T" "$ISO"' EXIT
+# every temp file the entry makes lands here, so a row can check it cleaned up
+mkdir -p "$T/tmp"; export TMPDIR="$T/tmp"
+
+ck() { if [ "$2" = "$3" ]; then pass "$1" "$2"; else bad "$1" "$2" "got '$3'"; fi; }
+
+# ---- part 1: the entry against fake flows ----
+FAKE="$T/fake"
+mkdir -p "$FAKE/hooks"
+cp "$SRC/hooks/smart-compact.sh" "$FAKE/hooks/smart-compact.sh" 2>/dev/null
+cp "$SRC/common-helpers.sh" "$FAKE/common-helpers.sh"
+for f in planned forced; do
+  cat > "$FAKE/hooks/smart-compact-$f.sh" <<'FAKEFLOW'
+#!/usr/bin/env bash
+n="$(basename "$0" .sh)"; n="${n#smart-compact-}"
+u="${n^^}"
+cat > "$FAKE_DIR/stdin-$n"
+printf '%s ran\n' "$n" >> "$FAKE_DIR/log"
+o="FAKE_${u}_OUT" rc="FAKE_${u}_RC" sl="FAKE_${u}_SLEEP" sr="FAKE_${u}_SIGRC"
+printf '%s' "${!o-}"
+if [ -n "${!sl-}" ]; then
+  # a flow's own signal handler: log it, take a moment to finish, exit with its own code
+  trap 'printf "%s got signal\n" "$n" >> "$FAKE_DIR/log"; sleep 0.5; printf "%s finished\n" "$n" >> "$FAKE_DIR/log"; exit "${!sr:-1}"' TERM HUP
+  printf '%s ready\n' "$n" >> "$FAKE_DIR/log"
+  sleep "${!sl}" & wait $!
+fi
+exit "${!rc:-0}"
+FAKEFLOW
+done
+chmod +x "$FAKE"/hooks/*.sh 2>/dev/null
+export FAKE_DIR="$FAKE"
+ENTRY="$FAKE/hooks/smart-compact.sh"
+
+evj() { printf '{"hook_event_name":"%s","session_id":"s1"}' "$1"; }
+# run <stdin text>: the entry once; RC, stdout in $T/out, stderr in $T/err, the fakes' trace in $FAKE/log
+run() {
+  rm -f "$FAKE"/log "$FAKE"/stdin-*; : > "$FAKE/log"
+  printf '%s' "$1" | "$ENTRY" >"$T/out" 2>"$T/err"; RC=$?
+}
+ran() { sort "$FAKE/log" | tr '\n' ' '; }
+fresh_env() { unset FAKE_PLANNED_OUT FAKE_FORCED_OUT FAKE_PLANNED_RC FAKE_FORCED_RC FAKE_PLANNED_SLEEP FAKE_FORCED_SLEEP FAKE_PLANNED_SIGRC FAKE_FORCED_SIGRC; }
+# same_bytes <name> <expected bytes> : $T/out equals them exactly
+same_bytes() {
+  printf '%s' "$2" > "$T/exp"
+  if cmp -s "$T/exp" "$T/out"; then pass "$1" "bytes equal"; else bad "$1" "stdout bytes" "$(od -c "$T/out" | head -5)"; fi
+}
+
+# dispatch: PreToolUse only forced, Notification only planned, everything else both
+fresh_env
+run "$(evj PreToolUse)";   ck "disp-PreToolUse" "forced ran " "$(ran)"
+run "$(evj Notification)"; ck "disp-Notification" "planned ran " "$(ran)"
+for ev in UserPromptSubmit PostToolUse Stop PreCompact PostCompact SessionStart; do
+  run "$(evj "$ev")"; ck "disp-$ev" "forced ran planned ran " "$(ran)"
+done
+run '{}';                  ck "disp-no-event" "forced ran planned ran " "$(ran)"
+run '{"hook_event_name":"SomethingNew"}'; ck "disp-unknown-event" "forced ran planned ran " "$(ran)"
+run 'not json at all';     ck "disp-garbage-input" "forced ran planned ran " "$(ran)"
+run '';                    ck "disp-empty-input" "forced ran planned ran " "$(ran)"
+
+# stdin: both flows read the very same bytes the entry got
+IN='{"hook_event_name":"UserPromptSubmit","prompt":"héllo 繼續 \"q\"\\n","n":[1,2]}'
+run "$IN"
+ck "stdin-planned" "$IN" "$(cat "$FAKE/stdin-planned")"
+ck "stdin-forced" "$IN" "$(cat "$FAKE/stdin-forced")"
+run "$IN"$'\n\n'   # trailing newlines survive too
+ck "stdin-bytes" "$(printf '%s' "$IN"$'\n\n' | od -c)" "$(od -c "$FAKE/stdin-forced")"
+run "$(evj PreToolUse)"
+ck "stdin-forced-only" "$(evj PreToolUse)" "$(cat "$FAKE/stdin-forced")"
+ck "stdin-planned-absent" "absent" "$([ -e "$FAKE/stdin-planned" ] && echo present || echo absent)"
+
+# stdout: the flows' text is what the entry prints
+CTX_F='{"hookSpecificOutput":{"hookEventName":"PostToolUse","additionalContext":"FORCED TEXT 停下"}}'
+CTX_P='{"hookSpecificOutput":{"hookEventName":"PostToolUse","additionalContext":"PLANNED TEXT 暫停"}}'
+MERGED='{"hookSpecificOutput":{"hookEventName":"PostToolUse","additionalContext":"FORCED TEXT 停下\n\nPLANNED TEXT 暫停"}}'
+PTU="$(evj PostToolUse)"
+
+# both print a context JSON: one JSON object, forced text first
+FAKE_FORCED_OUT="$CTX_F"$'\n' FAKE_PLANNED_OUT="$CTX_P"$'\n' run "$PTU"
+same_bytes "merge-both-bytes" "$MERGED"$'\n'
+ck "merge-both-one-line" "1" "$(wc -l < "$T/out" | tr -d ' ')"
+ck "merge-both-valid-json" "FORCED TEXT 停下
+
+PLANNED TEXT 暫停" "$(jq -r '.hookSpecificOutput.additionalContext' "$T/out")"
+ck "merge-both-quiet" "rc=0 err=" "rc=$RC err=$(cat "$T/err")"
+# forced is the base: its other keys stay, and the order of the inputs does not matter for which one is the base
+FAKE_FORCED_OUT='{"hookSpecificOutput":{"hookEventName":"PostToolUse","additionalContext":"F"},"extra":1}'$'\n' \
+  FAKE_PLANNED_OUT='{"hookSpecificOutput":{"hookEventName":"PostToolUse","additionalContext":"P"},"other":2}'$'\n' run "$PTU"
+same_bytes "merge-forced-is-base" '{"hookSpecificOutput":{"hookEventName":"PostToolUse","additionalContext":"F\n\nP"},"extra":1}'$'\n'
+# a text with quotes and a backslash survives the merge
+FAKE_FORCED_OUT='{"hookSpecificOutput":{"hookEventName":"PostToolUse","additionalContext":"a \"q\" \\ b"}}'$'\n' \
+  FAKE_PLANNED_OUT='{"hookSpecificOutput":{"hookEventName":"PostToolUse","additionalContext":"c"}}'$'\n' run "$PTU"
+same_bytes "merge-escapes" '{"hookSpecificOutput":{"hookEventName":"PostToolUse","additionalContext":"a \"q\" \\ b\n\nc"}}'$'\n'
+
+# only one side prints: its bytes untouched (no re-serialising)
+ODD_F='{ "hookSpecificOutput" : { "additionalContext":"x", "hookEventName":"PostToolUse" } }'   # no trailing newline, odd spacing, key order
+FAKE_FORCED_OUT="$ODD_F" run "$PTU";   same_bytes "only-forced-bytes" "$ODD_F"
+ODD_P=$'{"hookSpecificOutput":{"hookEventName":"PostToolUse","additionalContext":"y"}}\n\n'
+FAKE_PLANNED_OUT="$ODD_P" run "$PTU";  same_bytes "only-planned-bytes" "$ODD_P"
+FAKE_FORCED_OUT=$'plain text, not json\n' run "$PTU"; same_bytes "only-forced-nonjson" $'plain text, not json\n'
+ck "only-one-quiet" "" "$(cat "$T/err")"
+# an event with one flow prints that flow's bytes too
+FAKE_FORCED_OUT="$ODD_F" run "$(evj PreToolUse)"; same_bytes "pre-tool-use-bytes" "$ODD_F"
+FAKE_PLANNED_OUT="$ODD_P" run "$(evj Notification)"; same_bytes "notification-bytes" "$ODD_P"
+FAKE_PLANNED_OUT="$ODD_P" FAKE_FORCED_OUT="$ODD_F" run "$(evj PreToolUse)"; same_bytes "pre-tool-use-no-planned" "$ODD_F"
+
+# both print but they cannot be merged: forced only, planned dropped with one note, a block stays whole
+BLOCK='{"decision":"block","reason":"blocked 原因"}'
+DROP='smart-compact: dropped planned output'
+FAKE_FORCED_OUT="$BLOCK"$'\n' FAKE_PLANNED_OUT="$CTX_P"$'\n' run "$(evj UserPromptSubmit)"
+same_bytes "drop-forced-block" "$BLOCK"$'\n'
+ck "drop-forced-block-note" "1" "$(grep -cx "$DROP" "$T/err")"
+FAKE_FORCED_OUT="$CTX_F"$'\n' FAKE_PLANNED_OUT='{"systemMessage":"smart-compact: tmux mode"}'$'\n' run "$PTU"
+same_bytes "drop-no-additionalContext" "$CTX_F"$'\n'
+ck "drop-no-additionalContext-note" "1" "$(grep -cx "$DROP" "$T/err")"
+FAKE_FORCED_OUT="$CTX_F"$'\n' FAKE_PLANNED_OUT="$CTX_P"$'\n'"$CTX_P"$'\n' run "$PTU"
+same_bytes "drop-two-documents" "$CTX_F"$'\n'
+ck "drop-two-documents-note" "1" "$(grep -cx "$DROP" "$T/err")"
+FAKE_FORCED_OUT=$'not json\n' FAKE_PLANNED_OUT="$CTX_P"$'\n' run "$PTU"
+same_bytes "drop-forced-nonjson" $'not json\n'
+FAKE_FORCED_OUT="$CTX_F"$'\n' FAKE_PLANNED_OUT=$'not json\n' run "$PTU"
+same_bytes "drop-planned-nonjson" "$CTX_F"$'\n'
+FAKE_FORCED_OUT='{"hookSpecificOutput":{"additionalContext":5}}'$'\n' FAKE_PLANNED_OUT="$CTX_P"$'\n' run "$PTU"
+same_bytes "drop-context-not-text" '{"hookSpecificOutput":{"additionalContext":5}}'$'\n'
+
+# exit code: forced's when it is not 0, else planned's; one flow = that flow's
+for combo in "0 0 0" "1 0 1" "0 2 2" "1 2 2" "3 0 3" "0 1 1"; do
+  read -r prc frc want <<< "$combo"
+  FAKE_PLANNED_RC=$prc FAKE_FORCED_RC=$frc run "$PTU"
+  ck "rc-planned$prc-forced$frc" "$want" "$RC"
+done
+FAKE_FORCED_RC=1 run "$(evj PreToolUse)";    ck "rc-pretooluse-forced1" "1" "$RC"
+FAKE_PLANNED_RC=1 run "$(evj PreToolUse)";   ck "rc-pretooluse-planned-not-run" "0" "$RC"
+FAKE_PLANNED_RC=1 run "$(evj Notification)"; ck "rc-notification-planned1" "1" "$RC"
+FAKE_FORCED_RC=1 run "$(evj Notification)";  ck "rc-notification-forced-not-run" "0" "$RC"
+# the rc does not hide the output
+FAKE_FORCED_RC=1 FAKE_FORCED_OUT="$CTX_F"$'\n' FAKE_PLANNED_OUT="$CTX_P"$'\n' run "$PTU"
+ck "rc-with-merged-output" "rc=1 $MERGED" "rc=$RC $(cat "$T/out")"
+
+# the temp files are gone afterwards
+ck "tmp-clean" "" "$(ls -A "$T/tmp")"
+
+# signals: TERM and HUP reach both live flows, the entry waits for them, then merges and exits with the rc rule
+sigrow() {
+  local sig="$1" name="$2" want_rc="$3" i
+  rm -f "$FAKE"/log "$FAKE"/stdin-*; : > "$FAKE/log"
+  evj PostCompact > "$T/sig.json"
+  "$ENTRY" < "$T/sig.json" > "$T/out" 2> "$T/err" & EP=$!
+  KILLS+=("$EP")
+  for ((i = 0; i < 100; i++)); do [ "$(grep -c ' ready$' "$FAKE/log")" = 2 ] && break; sleep 0.1; done
+  kill -s "$sig" "$EP"
+  wait "$EP"; RC=$?
+  ck "$name-flows" "forced finished forced got signal forced ran forced ready planned finished planned got signal planned ran planned ready " "$(ran)"
+  ck "$name-rc" "$want_rc" "$RC"
+}
+FAKE_PLANNED_SLEEP=30 FAKE_FORCED_SLEEP=30 FAKE_PLANNED_SIGRC=4 FAKE_FORCED_SIGRC=3 sigrow TERM sig-term 3
+FAKE_PLANNED_SLEEP=30 FAKE_FORCED_SLEEP=30 FAKE_PLANNED_SIGRC=4 FAKE_FORCED_SIGRC=0 sigrow TERM sig-term-planned-rc 4
+FAKE_PLANNED_SLEEP=30 FAKE_FORCED_SLEEP=30 FAKE_PLANNED_SIGRC=1 FAKE_FORCED_SIGRC=1 sigrow HUP sig-hup 1
+ck "sig-tmp-clean" "" "$(ls -A "$T/tmp")"
+# a flow that ends before the signal is not signalled, and the other one still is
+rm -f "$FAKE"/log; : > "$FAKE/log"
+FAKE_PLANNED_SLEEP=30 FAKE_PLANNED_SIGRC=7 FAKE_FORCED_RC=0 "$ENTRY" < "$T/sig.json" > "$T/out" 2> "$T/err" & EP=$!
+KILLS+=("$EP")
+for ((i = 0; i < 100; i++)); do grep -q 'planned ready' "$FAKE/log" && break; sleep 0.1; done
+kill -TERM "$EP"; wait "$EP"; RC=$?
+ck "sig-one-flow-left" "rc=7 forced ran planned finished planned got signal planned ran planned ready " "rc=$RC $(ran)"
+
+# library missing: one message, rc 1, no flow runs
+fresh_env
+mv "$FAKE/common-helpers.sh" "$FAKE/common-helpers.sh.off"
+run "$PTU"
+mv "$FAKE/common-helpers.sh.off" "$FAKE/common-helpers.sh"
+ck "no-lib" "rc=1 ran= out=" "rc=$RC ran=$(ran) out=$(cat "$T/out")"
+ck "no-lib-message-once" "1" "$(grep -c 'common-helpers.sh not found' "$T/err")"
+ck "no-lib-message-text" "smart-compact: common-helpers.sh not found" "$(cat "$T/err")"
+ck "no-lib-tmp-clean" "" "$(ls -A "$T/tmp")"
+
+# no jq: the event and the merge come from python3
+mkdir -p "$T/nojq"
+for b in bash dirname basename cat date mktemp mv rm mkdir sed awk head id python3 tr cp sleep wc; do
+  p="$(command -v "$b")" && ln -sf "$p" "$T/nojq/$b"
+done
+run_nojq() {
+  rm -f "$FAKE"/log "$FAKE"/stdin-*; : > "$FAKE/log"
+  printf '%s' "$1" | PATH="$T/nojq" "$T/nojq/bash" "$ENTRY" >"$T/out" 2>"$T/err"; RC=$?
+}
+run_nojq "$(evj PreToolUse)";   ck "nojq-disp-PreToolUse" "forced ran " "$(ran)"
+run_nojq "$(evj Notification)"; ck "nojq-disp-Notification" "planned ran " "$(ran)"
+run_nojq "$(evj Stop)";         ck "nojq-disp-Stop" "forced ran planned ran " "$(ran)"
+FAKE_FORCED_OUT="$CTX_F"$'\n' FAKE_PLANNED_OUT="$CTX_P"$'\n' run_nojq "$PTU"
+same_bytes "nojq-merge-bytes" "$MERGED"$'\n'
+ck "nojq-merge-quiet" "rc=0 err=" "rc=$RC err=$(cat "$T/err")"
+FAKE_FORCED_OUT="$BLOCK"$'\n' FAKE_PLANNED_OUT="$CTX_P"$'\n' run_nojq "$(evj UserPromptSubmit)"
+same_bytes "nojq-drop" "$BLOCK"$'\n'
+ck "nojq-drop-note" "1" "$(grep -cx "$DROP" "$T/err")"
+# neither jq nor python: the event is unreadable (both flows run) and two outputs cannot be merged
+rm -f "$T/nojq/python3"
+FAKE_FORCED_OUT="$CTX_F"$'\n' FAKE_PLANNED_OUT="$CTX_P"$'\n' run_nojq "$(evj PreToolUse)"
+ck "nopy-event-unreadable" "forced ran planned ran " "$(ran)"
+same_bytes "nopy-drop" "$CTX_F"$'\n'
+ck "nopy-drop-note" "1" "$(grep -cx "$DROP" "$T/err")"
+fresh_env
+
+# ---- part 2: the real flows through the entry ----
+# Same layout as tests/hwap-compact-flow.sh: the real library, entry and flows, a stub hwap-helper, the fake tmux.
+REAL="$T/real"
+mkdir -p "$REAL/hooks" "$T/cwd"
+cp "$SRC/common-helpers.sh" "$REAL/common-helpers.sh"
+cp "$SRC/hooks/smart-compact.sh" "$SRC/hooks/smart-compact-planned.sh" "$SRC/hooks/smart-compact-forced.sh" "$REAL/hooks/"
+chmod +x "$REAL"/hooks/*.sh
+cat > "$REAL/hwap-helper.sh" <<'STUB'
+#!/usr/bin/env bash
+printf 'helper %s\n' "$*" >> "$FAKE_LOG"
+case "${1:-}" in
+  current) cat "$STUB_CURRENT" 2>/dev/null ;;
+  accounts|planned) ;;
+  ''|--exclude) if [ -n "${STUB_GATE:-}" ]; then eval "$STUB_GATE"; else printf ok; fi ;;
+esac
+exit 0
+STUB
+chmod +x "$REAL/hwap-helper.sh"
+export FAKE_LOG="$T/fake.log" STUB_CURRENT="$T/current"
+# IC_CLAUDE_PID: a process with an empty environment, so __mux_backend never reads the multiplexer of the shell that started the test
+env -i sleep 3600 & CLEAN_PID=$!; KILLS+=("$CLEAN_PID")
+export IC_CLAUDE_PID=$CLEAN_PID FAKE_PANE_PID=$$
+export TMUX="$T/sock,1,0" TMUX_PANE=%3
+REALENTRY="$REAL/hooks/smart-compact.sh"
+TP="$T/projects/-tmp-proj/sess1.jsonl"
+SDIR="$IC_TMP_BASE/-tmp-proj/sess1"
+NOW=$(date +%s)
+R5=$((NOW + 9000)) R7=$((NOW + 90000))
+# the texts come from the library, not retyped here
+L() { bash -c '. "$1"; n="$2"; printf %s "${!n}"' _ "$REAL/common-helpers.sh" "$1"; }
+STOP="$(L SMART_COMPACT_STOP_TEXT)" PAUSE="$(L SMART_COMPACT_PAUSE_TEXT)"
+# neither text has a character JSON would escape, so they go into the expected JSON as they are
+case "$STOP$PAUSE" in *'"'*|*'\'*) bad "real-texts-plain" "no quote or backslash in the texts" "has one" ;; esac
+ctx_json() { printf '{"hookSpecificOutput":{"hookEventName":"PostToolUse","additionalContext":"%s"}}\n' "$1"; }
+hw_state() { mkdir -p "$SDIR"; printf '%s\n' phase=idle phase_at="$NOW" "$@" > "$SDIR/hwap-compact-state"; }
+ic_state() { mkdir -p "$SDIR"; printf '%s\n' phase=standby phase_at="$NOW" dirty=0 skip=0 suppress=0 "$@" > "$SDIR/ideal-compact-state"; }
+reset() { rm -rf "$SDIR" "$IC_TMP_BASE/hwap-hold-until"; mkdir -p "$SDIR"; : > "$FAKE_LOG"; unset STUB_GATE; }
+hw() { sed -n "s/^$1=//p" "$SDIR/hwap-compact-state" 2>/dev/null | tail -n1; }
+ic() { sed -n "s/^$1=//p" "$SDIR/ideal-compact-state" 2>/dev/null | tail -n1; }
+keys() { grep ' send-keys ' "$FAKE_LOG" 2>/dev/null; }
+evreal() { jq -n --arg ev "$1" --arg tp "$TP" --arg cwd "$T/cwd" '{session_id: "sess1", transcript_path: $tp, cwd: $cwd, hook_event_name: $ev, trigger: "manual", tool_name: "Bash"}'; }
+rsend() { evreal "$1" | "$REALENTRY" >"$T/out" 2>"$T/err"; RC=$?; }
+
+# 1. one PostToolUse where both flows have text: the forced stop request first, the planned pause after it, in one JSON
+reset; hw_state phase=queued stop_pending=1; ic_state phase=armed pending_inject=pause
+rsend PostToolUse
+same_bytes "real-merge-bytes" "$(ctx_json "$STOP\\n\\n$PAUSE")"$'\n'
+ck "real-merge-one-document" "1" "$(jq -s length "$T/out")"
+ck "real-merge-flows-both-ran" "hw:stop_pending=0 interrupted=1 ic:pending_inject=" "hw:stop_pending=$(hw stop_pending) interrupted=$(hw interrupted) ic:pending_inject=$(ic pending_inject)"
+ck "real-merge-rc" "0" "$RC"
+# one side only: that side's text alone
+reset; hw_state phase=queued stop_pending=1; ic_state
+rsend PostToolUse;  same_bytes "real-forced-only-bytes" "$(ctx_json "$STOP")"$'\n'
+reset; hw_state; ic_state phase=armed pending_inject=pause
+rsend PostToolUse;  same_bytes "real-planned-only-bytes" "$(ctx_json "$PAUSE")"$'\n'
+# no jq on the PATH: python3 builds the same merged JSON
+mkdir -p "$T/nojq"
+for b in bash dirname basename cat date mktemp mv rm mkdir flock sed awk head id python3 tr git cp sleep wc; do
+  p="$(command -v "$b")" && ln -sf "$p" "$T/nojq/$b"
+done
+for c in tmux screen cswap; do ln -sf "$TESTS_DIR/fakes/$c" "$T/nojq/$c"; done
+iso_guard "$T/nojq" "$T/nojq"
+reset; hw_state phase=queued stop_pending=1; ic_state phase=armed pending_inject=pause
+evreal PostToolUse > "$T/ptu.json"
+PATH="$T/nojq" "$T/nojq/bash" "$REALENTRY" < "$T/ptu.json" >"$T/out" 2>"$T/err"; RC=$?
+same_bytes "real-merge-nojq-bytes" "$(ctx_json "$STOP\\n\\n$PAUSE")"$'\n'
+ck "real-merge-nojq-rc" "0" "$RC"
+
+# 2. PostCompact waits for an account, then the entry gets TERM: both flows are told and cancel like before
+export STUB_GATE='printf "wait %s %s" $(( $(date +%s) + 600 )) $(( $(date +%s) + 500 ))'
+reset; export STUB_GATE='printf "wait %s %s" $(( $(date +%s) + 600 )) $(( $(date +%s) + 500 ))'
+hw_state phase=compacting interrupted=1
+evreal PostCompact > "$T/pc.json"
+"$REALENTRY" < "$T/pc.json" > "$T/out" 2> "$T/err" & EP=$!
+KILLS+=("$EP")
+for _ in $(seq 50); do [ "$(hw phase)" = waiting ] && break; sleep 0.1; done
+ck "real-pc-term-waiting" "waiting" "$(hw phase)"
+sleep 0.3; kill -TERM "$EP"; wait "$EP"; RC=$?
+ck "real-pc-term-forced" "rc=1 idle keys=" "rc=$RC $(hw phase) keys=$(keys)"
+# both flows waiting at once (the forced one for the account, the planned one in its gate): one TERM reaches both
+reset; export STUB_GATE='printf "wait %s %s" $(( $(date +%s) + 600 )) $(( $(date +%s) + 500 ))'
+hw_state phase=compacting interrupted=1; ic_state phase=compacting armed_key=ARMK armed_win=5h armed_resets=77
+"$REALENTRY" < "$T/pc.json" > "$T/out" 2> "$T/err" & EP=$!
+KILLS+=("$EP")
+for _ in $(seq 50); do [ "$(hw phase)/$(ic phase)" = waiting/waiting ] && break; sleep 0.1; done
+ck "real-pc-term-both-waiting" "waiting/waiting" "$(hw phase)/$(ic phase)"
+sleep 0.3; kill -TERM "$EP"; wait "$EP"; RC=$?
+ck "real-pc-term-both" "rc=1 hw=idle ic=standby suppress=1 keys=" "rc=$RC hw=$(hw phase) ic=$(ic phase) suppress=$(ic suppress) keys=$(keys)"
+
+# 3. the planned flow's own cancel hint: kill the PID it prints on stderr (not the entry's): same as before
+reset
+ic_state phase=compacting
+mkdir -p "$(dirname "$IC_TMP_BASE/-tmp-proj/ideal-compact-history")"
+printf '1\tL\t1\tKEY1\t10\t1\t10\t1\t0\t20\t-\t0\t0\t0\t0\t0\t0\n' > "$IC_TMP_BASE/-tmp-proj/ideal-compact-history"
+printf 'usage KEY1 50 %s 20 %s 97 99 120 3\n' "$R5" "$R7" > "$T/current"
+"$REALENTRY" < "$T/pc.json" > "$T/out" 2> "$T/err" & EP=$!
+KILLS+=("$EP")
+for _ in $(seq 50); do grep -q 'cancel with kill [0-9]' "$T/err" && break; sleep 0.1; done
+FLOWPID="$(sed -n 's/^smart-compact: waiting for budget; cancel with kill \([0-9][0-9]*\)$/\1/p' "$T/err" | head -n1)"
+ck "real-pc-hint-pid-is-child" "parent=$EP" "parent=$(awk '/^PPid:/ { print $2 }' "/proc/${FLOWPID:-0}/status" 2>/dev/null)"
+kill -TERM "${FLOWPID:-0}" 2>/dev/null; wait "$EP"; RC=$?
+ck "real-pc-hint-kill" "rc=1 ic=standby suppress=1 keys=" "rc=$RC ic=$(ic phase) suppress=$(ic suppress) keys=$(keys)"
+unset STUB_GATE
+
+exit $fail

@@ -1,7 +1,9 @@
-# Sourced (never executed) by hooks/smart-compact.sh and the two flow scripts
-# it runs (hooks/smart-compact-planned.sh, hooks/smart-compact-forced.sh), and
-# by statusline.sh, all of which look for it in ~/.claude/. No top-level set/trap/exit/stdin read: statusline.sh sources it
-# under `set -u`. Everything here is a constant or a function definition.
+# Sourced (never executed) by the two flow scripts (hooks/smart-compact-planned.sh,
+# hooks/smart-compact-forced.sh) and by statusline.sh, all of which look for it
+# in ~/.claude/. hooks/smart-compact.sh, which runs the two flows, only checks
+# that it is readable. No top-level set/trap/exit/stdin read: statusline.sh
+# sources it under `set -u`. Everything here is a constant or a function
+# definition.
 
 # ---- constants (the only copy; nothing else defines these) ----
 SMART_COMPACT_WARN_TASKS=4
@@ -229,8 +231,8 @@ __gate() {
   # usable, 3 when the helper failed (the caller decides what that means; the
   # message is already printed), 4 when abort_fn returned non-zero (it is
   # called right before sleeping and right before each switch attempt), 5 when defer is 1
-  # and the helper named an account to switch to: nothing is switched (hwap
-  # compacts first, then its PostCompact asks the helper again).
+  # and the helper named an account to switch to: nothing is switched (the
+  # forced switch flow compacts first, then its PostCompact asks the helper again).
   # Blocks (never denies) until the active account is usable. Re-asks the
   # helper fresh every iteration (capped at 2 minutes between checks) rather
   # than trusting one static estimate, so a disabled/enabled account, a newly

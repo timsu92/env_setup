@@ -89,8 +89,10 @@
 # ~8 days: safely past the 7-day weekly-limit worst case plus the gate's own
 # resume-time buffer. PreToolUse and UserPromptSubmit are the gate, and
 # PostCompact waits like it (the compact-before-switch flow switches accounts
-# after its /compact). PostToolUse, PreCompact and SessionStart only drive the
-# flows' state.
+# after its /compact). The other five events need no long timeout, because
+# none of them waits: PostToolUse injects the stop or pause text as context,
+# Notification types keys into the session, and Stop, PreCompact and
+# SessionStart only update the flows' state.
 - name: Register smart compact hook in settings.json
   ansible.builtin.script:
     cmd: >-

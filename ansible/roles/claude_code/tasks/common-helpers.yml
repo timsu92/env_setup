@@ -1,6 +1,6 @@
 ---
-# Sourced (never executed) by hooks/smart-compact.sh, its two flow scripts
-# (hooks/smart-compact-planned.sh, hooks/smart-compact-forced.sh) and
+# Checked by hooks/smart-compact.sh, sourced by the two flow scripts it runs
+# (hooks/smart-compact-planned.sh, hooks/smart-compact-forced.sh) and by
 # statusline.sh, which all look for it in ~/.claude/, so any one of them can be
 # installed alone and still finds it.
 - name: Create Claude Code home directory

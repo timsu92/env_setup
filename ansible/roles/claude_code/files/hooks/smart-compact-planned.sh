@@ -200,8 +200,8 @@ __on_prompt() {
   fi
   # The forced switch flow sends the same 繼續 (and resubmits a prompt it blocked) after its own
   # compact, by which time this flow is in standby: there both count as an
-  # ordinary prompt, which only bumps dirty. the forced flow relies on that, so a change
-  # that makes a standby prompt do more must check the forced flow too.
+  # ordinary prompt, which only bumps dirty. The forced flow relies on that, so a
+  # change that makes a standby prompt do more must check the forced flow too.
   __lock "$LOCK" || return 0
   __state_read "$SDIR"
   IC_dirty=$(( IC_dirty + 1 ))

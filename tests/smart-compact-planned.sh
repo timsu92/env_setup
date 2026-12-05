@@ -1064,6 +1064,21 @@ ck "pick-switch-skips-in-round" "" "$(switched)"
 ck "pick-switch-skips-in-round-asked" "0" "$(grep -c '^helper planned' "$FAKE_LOG")"
 ck "pick-switch-skips-in-round-sent" "$EXP_CONT" "$(sent)"
 
+# A round starts while `planned` is being asked (the stub makes the board during that call): __pick_switch
+# looks again under the board's lock right before it switches, finds the board and does not switch.
+pchist 20 10; pc_cur $R5
+printf '1 KEY1 1 1 50 %s 20 %s 1 1\n2 KEY2 0 1 10 %s 20 %s 1 1\n3 KEY3 0 1 10 %s 20 %s 1 1\n' $R5 $R7 $R5 $R7 $R5 $R7 > "$T/accounts"
+echo 'switch 3' > "$T/planned"
+rm -f "$IC_TMP_BASE/smart-compact-round"
+export STUB_SIDE='[ "$1" = planned ] && printf "started %s\n" "$(date +%s)" > "$IC_TMP_BASE/smart-compact-round"; "'"$T"'/apply-switch"'
+pc_bg; pc_wait 10
+unset STUB_SIDE
+rm -f "$IC_TMP_BASE/smart-compact-round"
+: > "$T/accounts"; : > "$T/planned"
+ck "pick-switch-board-meanwhile-rc" "0" "$RC"
+ck "pick-switch-board-meanwhile" "" "$(switched)"
+ck "pick-switch-board-meanwhile-sent" "$EXP_CONT" "$(sent)"
+
 # #2 is usable in `accounts`, but planned does not say `switch <n>` -> no switch, 繼續.
 # `switch` without a number is no switch either.
 for ans in stay error:boom error:cswap_list_failed '' 'switch' 'switch x' 'switch 2x'; do

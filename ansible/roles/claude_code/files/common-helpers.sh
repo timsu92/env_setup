@@ -16,9 +16,11 @@ SMART_COMPACT_COMPACT_TTL_SEC=900
 # How long a session waiting on the round board (see __round_waiting) waits before it asks
 # again whether the list is empty. Tests may override both through the environment.
 SMART_COMPACT_ROUND_POLL_SEC="${SMART_COMPACT_ROUND_POLL_SEC:-15}"
-# A `switching` claim on the round board that old is dead: its owner died. Longer than the
-# longest `cswap switch` (CSWAP_SWITCH_TIMEOUT_SEC plus CSWAP_KILL_AFTER_SEC, 30 + 5).
-SMART_COMPACT_SWITCH_CLAIM_TTL_SEC="${SMART_COMPACT_SWITCH_CLAIM_TTL_SEC:-60}"
+# A `switching` claim on the round board that old is dead: its owner died. The owner refreshes the
+# stamp right before it runs `cswap switch`, so the lease has to outlast what comes after that:
+# `cswap switch` (CSWAP_SWITCH_TIMEOUT_SEC plus CSWAP_KILL_AFTER_SEC, 30 + 5) and the helper's
+# `accounts` confirmation (a `cswap list`, up to 30 + 5 as well), with room to spare.
+SMART_COMPACT_SWITCH_CLAIM_TTL_SEC="${SMART_COMPACT_SWITCH_CLAIM_TTL_SEC:-120}"
 SMART_COMPACT_STOPPED_TTL_SEC=900
 # Both flows start a compact only when the context has reached this many tokens
 # (see __context_ready).
@@ -298,8 +300,10 @@ __gate() {
   # (the board is deleted), a failure goes on the board's failed list and the round stays (every
   # helper question carries this call's failed list plus the board's). When the helper says "ok"
   # and a round is on, the helper's `planned` answer decides: "stay" ends the round, anything
-  # else leaves it (a round this call made itself with no other session on it ends without
-  # asking). Without a board (it could not be made) every step above is skipped and the gate
+  # else leaves it. Every clear is conditional on the board that was looked at
+  # (__round_clear_if): a newer round is left alone. A gate without defer marks its own session
+  # `skipped` on the board (nothing can compact it from here, so nobody waits for it), and
+  # refreshes the claim's stamp right before it switches. Without a board (it could not be made) every step above is skipped and the gate
   # switches directly. The board's lock is only held to read or write the board: the helper, the
   # roll call, cswap and sleep all run outside it, and no state lock is held with it.
   # Every sleep, the helper call and the cswap commands run in the background
@@ -308,8 +312,8 @@ __gate() {
   # caller's own sleeps use, so the trap kills whichever one is running.
   local abort_fn="${1:-}" defer="${2:-}" fv="${3:-}" hold_until=0 reset_at=0 add_tried=0 last_target='' __gate_failed=''
   local RB_exists RB_started RB_failed RB_switching_sid RB_switching_at RB_sessions
-  local me="${SMART_COMPACT_SELF:-}" pending='' have_pending=0 own=0
-  case "$me" in ''|*[[:space:]]*) me="gate-$$" ;; esac
+  local me pending='' have_pending=0
+  me="$(__round_self)"
   [ -n "$fv" ] || fv=__gate_failed
   __clear_hold_until
   while :; do
@@ -318,7 +322,6 @@ __gate() {
     # lock: a stale answer only costs one more helper question). With no board it is the list
     # of this call alone, as it always was.
     __round_read
-    [ "$RB_exists" = 1 ] || own=0
     failed="${!fv}"
     __failed_merge failed "$RB_failed"
     if [ "$have_pending" = 1 ]; then
@@ -375,16 +378,16 @@ __gate() {
         # always did.
         board=0 claimed=0
         now=$(date +%s)
-        if __round_start "$now"; then
-          board=1
-          # (a board that was not there a moment ago is this call's own round)
-          [ "$RB_exists" = 1 ] || own=1
-        fi
+        __round_start "$now" && board=1
         if [ "$defer" = 1 ]; then
           __clear_hold_until
           return 5
         fi
         if [ "$board" = 1 ]; then
+          # This gate cannot start a forced compact for its session (the forced flow, which can,
+          # passes defer), so the round must not wait for it: mark it skipped. A session that
+          # is compacting or compacted keeps that mark.
+          __round_skip "${SMART_COMPACT_SELF:-}" "$now"
           # Sessions this round still waits for (counted outside the board's lock). While there
           # are any, and while another session holds the right to switch, nothing is switched:
           # sleep, then ask the helper afresh. The wait publishes no hold file.
@@ -407,28 +410,20 @@ __gate() {
         fi
         if [ "$claimed" = 1 ]; then
           # Holding the right to switch: confirm, outside the lock, that a switch is still wanted.
-          # Skipped when no other session is on the board (nobody to interleave with, and the
-          # answer is seconds old), which keeps a single session's questions as they were.
-          local others=0 s st e
-          [ -z "$RB_switching_sid" ] || [ "$RB_switching_sid" = "$me" ] || others=1
-          while read -r s st e; do
-            [ -z "$s" ] || [ "$s" = "$me" ] || others=1
-          done <<< "$RB_sessions"
-          local rfailed="${!fv}"
-          __failed_merge rfailed "$RB_failed"
-          [ "$rfailed" = "$failed" ] || others=1
-          if [ "$others" = 1 ]; then
-            failed="$rfailed"
-            __helper_run ${failed:+--exclude "$failed"}
-            case "$__HELPER_OUT" in
-              "switch "*) target="${__HELPER_OUT#switch }" ;;
-              *)
-                # No longer a switch: give the right back and treat the new answer like any other.
-                __round_release "$me"
-                pending="$__HELPER_OUT" have_pending=1
-                continue ;;
-            esac
-          fi
+          # The answer that led here may predate another session's switch (this call may even
+          # have made a new board after that switch ended the old one), so it is always asked
+          # again, with the failed accounts of this call and of the board.
+          failed="${!fv}"
+          __failed_merge failed "$RB_failed"
+          __helper_run ${failed:+--exclude "$failed"}
+          case "$__HELPER_OUT" in
+            "switch "*) target="${__HELPER_OUT#switch }" ;;
+            *)
+              # No longer a switch: give the right back and treat the new answer like any other.
+              __round_release "$me"
+              pending="$__HELPER_OUT" have_pending=1
+              continue ;;
+          esac
         fi
         # A failed or slow `cswap switch` can outlast the wait (up to ~35 s): if
         # the caller says stop meanwhile, never start another switch, which
@@ -445,6 +440,8 @@ __gate() {
           __clear_hold_until
           return 3
         fi
+        # The claim's lease runs from here: the re-ask above can have taken a while.
+        [ "$claimed" = 0 ] || __round_refresh "$me" "$(date +%s)"
         if [ "$target" = "$last_target" ]; then
           # The last switch was confirmed, yet the helper wants this account
           # again: whatever it sees differs from cswap's `accounts`.
@@ -453,8 +450,9 @@ __gate() {
           [ "$board" = 0 ] || __round_release "$me" "$target"
         elif __switch_to "$target"; then
           last_target="$target"
-          # The round is over (this also gives the right to switch back).
-          [ "$board" = 0 ] || __round_clear
+          # The round is over (this also gives the right to switch back), unless a newer round has
+          # replaced the one this call took part in.
+          [ "$board" = 0 ] || __round_clear_if "$RB_started" "$me"
         else
           echo "smart-compact: switching to account $target failed (cswap switch did not succeed, or the account is not active afterwards)" >&2
           __failed_add "$fv" "$target"
@@ -465,26 +463,15 @@ __gate() {
         ;;
       *)
         last_target=''
-        if [ "$result" = ok ] && [ "$RB_exists" = 1 ]; then
+        if [ "$result" = ok ] && [ "$RB_exists" = 1 ] && [ -x "$__HWAP_HELPER" ]; then
           # A round is on and the active account is usable. When the helper's planned query does
           # not want a switch either, nobody is waiting for the round any more: end it, and every
           # session it held back goes on with its own account. `switch <n>` there (a planned
           # switch, which a later round handles) or an error leaves the round as it is. Either
-          # way this gate lets the turn through as it always did.
-          # A round this call made itself, with no other session on it, is over without asking
-          # (this is what a lone session's failed switch leads to, and it asks nothing more
-          # than it did before there was a board).
-          local quiet="$own" qs qst qe
-          [ -z "$RB_switching_sid" ] || [ "$RB_switching_sid" = "$me" ] || quiet=0
-          while read -r qs qst qe; do
-            [ -z "$qs" ] || [ "$qs" = "$me" ] || quiet=0
-          done <<< "$RB_sessions"
-          if [ "$quiet" = 1 ]; then
-            __round_clear
-          elif [ -x "$__HWAP_HELPER" ]; then
-            __helper_run planned ${failed:+--exclude "$failed"} 2>/dev/null
-            case "$__HELPER_OUT" in stay) __round_clear ;; esac
-          fi
+          # way this gate lets the turn through as it always did. The planned question takes a
+          # while, so the clear only applies to the board that was looked at before it.
+          __helper_run planned ${failed:+--exclude "$failed"} 2>/dev/null
+          case "$__HELPER_OUT" in stay) __round_clear_if "$RB_started" "$me" ;; esac
         fi
         ;;
     esac
@@ -1185,8 +1172,9 @@ __unlock() {
 #   started <epoch>                       when this round began
 #   failed <n,n,...>                      accounts whose switch failed this round (omitted when none)
 #   switching <sessionId> <epoch>         the session that holds the right to switch (omitted when none)
-#   session <sessionId> <state> <epoch>   the progress of one session: compacting, compacted, exempt
-#                                         (or sent, which only has to be understood here)
+#   session <sessionId> <state> <epoch>   the progress of one session: compacting, compacted, exempt,
+#                                         skipped (a gate that cannot start a forced compact for it,
+#                                         so nobody waits for it); `sent` only has to be understood here
 # It exists only while a round runs. A line that is not understood is skipped, and a file with
 # no valid `started` line is read as no board at all (but not deleted: whoever writes next
 # rewrites it whole). __round_lock guards it on a lock of its own, with its own fd variable,
@@ -1254,7 +1242,7 @@ __round_read() {
         [ -n "$a" ] && [ "${#b}" -le 15 ] && [ -z "$c" ] || continue
         RB_switching_sid="$a" RB_switching_at=$((10#$b)) ;;
       session)
-        case "$b" in compacting|compacted|exempt|sent) ;; *) continue ;; esac
+        case "$b" in compacting|compacted|exempt|sent|skipped) ;; *) continue ;; esac
         case "$c" in ''|*[!0-9]*) continue ;; esac
         [ -n "$a" ] && [ "${#c}" -le 15 ] || continue
         __round_put "$a" "$b" "$((10#$c))" ;;
@@ -1325,6 +1313,93 @@ __round_clear() {
   __round_unlock
 }
 
+# __round_self: the identity this process has on the board: SMART_COMPACT_SELF, or gate-<pid> when
+# there is none (or it has a space in it, which the board cannot hold). The gate and the roll call
+# (__round_waiting leaves it out) use this one.
+__round_self() {
+  local me="${SMART_COMPACT_SELF:-}"
+  case "$me" in ''|*[[:space:]]*) me="gate-$$" ;; esac
+  printf '%s' "$me"
+}
+
+# __round_skip <sessionId> <now>: under the lock, records that session as `skipped`, unless the
+# board already has it `compacting` or `compacted` (a later mark replaces it as any mark does).
+# Only when the board exists. An empty session id, or one with a space in it, is not written.
+__round_skip() {
+  local sid="${1:-}" s st e cur=''
+  case "$sid" in ''|*[[:space:]]*) return 0 ;; esac
+  __round_lock || return 0
+  __round_read
+  if [ "$RB_exists" = 1 ]; then
+    while read -r s st e; do
+      [ "$s" = "$sid" ] && cur="$st"
+    done <<< "$RB_sessions"
+    case "$cur" in
+      compacting|compacted) ;;
+      *) __round_put "$sid" skipped "${2:-0}"; __round_write || true ;;
+    esac
+  fi
+  __round_unlock
+  return 0
+}
+
+# __round_clear_if <started> <sessionId>: under the lock, deletes the board only when it is still
+# the round the caller looked at (its `started` is <started>) and no session other than
+# <sessionId> holds an unexpired claim. 0 when it is gone afterwards (deleted or not there),
+# 1 when it was kept (or the lock failed). A clear that follows a helper call uses this, because
+# the board may have been replaced by a newer round meanwhile.
+__round_clear_if() {
+  local RB_exists RB_started RB_failed RB_switching_sid RB_switching_at RB_sessions rc=0 now
+  now=$(date +%s)
+  __round_lock || return 1
+  __round_read
+  if [ "$RB_exists" = 1 ]; then
+    if [ "$RB_started" != "$1" ]; then
+      rc=1
+    elif [ -n "$RB_switching_sid" ] && [ "$RB_switching_sid" != "$2" ] \
+        && [ $(( now - RB_switching_at )) -lt "$SMART_COMPACT_SWITCH_CLAIM_TTL_SEC" ]; then
+      rc=1
+    else
+      rm -f "$(__round_file)" 2>/dev/null
+    fi
+  fi
+  __round_unlock
+  return "$rc"
+}
+
+# __round_refresh <sessionId> <now>: under the lock, renews the `switching` stamp, only when that
+# session still holds the claim (a claim that was taken over is not taken back).
+__round_refresh() {
+  local RB_exists RB_started RB_failed RB_switching_sid RB_switching_at RB_sessions
+  __round_lock || return 1
+  __round_read
+  if [ "$RB_exists" = 1 ] && [ "$RB_switching_sid" = "$1" ]; then
+    RB_switching_at="$2"
+    __round_write || true
+  fi
+  __round_unlock
+  return 0
+}
+
+# __round_begin_switch <sessionId> <now>: for a switch that no round asked for (the planned
+# flow's), under the lock: when there is no board, makes one with that session holding the claim
+# (started and switching, nobody else on it) and returns 0; returns 1 when a board exists (the
+# round decides, the caller does not switch), 3 when it could not be made (no lock, no write:
+# the caller switches as it did before there was a board).
+__round_begin_switch() {
+  local RB_exists RB_started RB_failed RB_switching_sid RB_switching_at RB_sessions rc=0
+  __round_lock || return 3
+  __round_read
+  if [ "$RB_exists" = 1 ]; then
+    rc=1
+  else
+    RB_started="$2" RB_switching_sid="$1" RB_switching_at="$2"
+    __round_write || rc=3
+  fi
+  __round_unlock
+  return "$rc"
+}
+
 # __round_exists: 0 when the board exists. It reads without the lock and leaves the caller's RB_*
 # variables as they were.
 __round_exists() {
@@ -1391,17 +1466,18 @@ __round_release() {
 #     roll call lists them at all: the wait ends when the session turns `compacted`, or at the
 #     timeout, which is what keeps it finite
 #   - the sessions the roll call lists (alive, interactive) that need a compact and are not
-#     `compacted` or `exempt` on the board
-# each named once, and never this session (SMART_COMPACT_SELF: its own compact is the forced
+#     `compacted`, `exempt` or `skipped` on the board
+# each named once, and never this session (__round_self: its own compact is the forced
 # flow's business, and its `compacted` may not be written yet when its PostCompact asks).
 # An unreadable sessions directory means an empty roll call, so only the first part is left.
 __round_waiting() {
   local now="${1:-0}" RB_exists RB_started RB_failed RB_switching_sid RB_switching_at RB_sessions
-  local scan pid sid status wf name ns cwd s st e state roll tp ctx hot mux need seen=$'\n'
+  local scan pid sid status wf name ns cwd s st e state roll tp ctx hot mux need seen=$'\n' self
+  self="$(__round_self)"
   case "$now" in ''|*[!0-9]*) now=0 ;; esac
   __round_read
   while read -r s st e; do
-    [ "$st" = compacting ] && [ "$s" != "${SMART_COMPACT_SELF:-}" ] || continue
+    [ "$st" = compacting ] && [ "$s" != "$self" ] || continue
     # (a stamp later than now gives a negative age, which is below the limit: fresh)
     if [ $(( now - e )) -lt "$SMART_COMPACT_COMPACT_TTL_SEC" ]; then
       printf '%s\n' "$s"
@@ -1412,13 +1488,13 @@ __round_waiting() {
   [ -n "$scan" ] || return 0
   while IFS=$'\t' read -r pid sid status wf name ns cwd <&3; do
     [ -n "$sid" ] || continue
-    [ "$sid" != "${SMART_COMPACT_SELF:-}" ] || continue
+    [ "$sid" != "$self" ] || continue
     case "$seen" in *$'\n'"$sid"$'\n'*) continue ;; esac
     state=''
     while read -r s st e; do
       [ "$s" = "$sid" ] && state="$st"
     done <<< "$RB_sessions"
-    case "$state" in compacted|exempt) continue ;; esac
+    case "$state" in compacted|exempt|skipped) continue ;; esac
     roll="$(__session_roll "$pid" "$sid" "$status" "$now" </dev/null 2>/dev/null)"
     IFS=$'\t' read -r tp ctx hot mux need <<< "$roll"
     case "$need" in yes) printf '%s\n' "$sid" ;; esac

@@ -163,8 +163,9 @@ hw_all "handback-state" "phase=queued interrupted=1"
 
 # ---- falling back to the direct switch ----
 # The first gate call only names account 2 (the flow is refused, nothing is
-# switched), the second (direct) call names it again and switches; `accounts`
-# then shows 2 active, so the switch is confirmed and no --exclude is ever asked.
+# switched), the second (direct) call names it again, is asked once more when it holds
+# the right to switch (a third answer), and switches; `accounts` then shows 2 active, so
+# the switch is confirmed and no --exclude is ever asked.
 fallback() {  # <name>: nothing typed, switched to account 2, no flow
   ck "$1-keys" "" "$(keys)"
   ck "$1-switched" "cswap switch 2" "$(switched)"
@@ -172,14 +173,14 @@ fallback() {  # <name>: nothing typed, switched to account 2, no flow
   local ph; ph="$(hw phase)"
   ck "$1-state" "standby kind=" "${ph:-standby} kind=$(hw kind)"
 }
-reset; box draft "16 1 0"; seq_set "switch 2" "switch 2"
+reset; box draft "16 1 0"; seq_set "switch 2" "switch 2" "switch 2"
 send PreToolUse --arg tool_name Bash
 fallback "draft"
-reset; box empty "2 1 0"; seq_set "switch 2" "switch 2"
+reset; box empty "2 1 0"; seq_set "switch 2" "switch 2" "switch 2"
 (unset TMUX TMUX_PANE; send PreToolUse --arg tool_name Bash)
 fallback "no-mux"
 for ph in to-compact compacting waiting continuing; do
-  reset; box empty "2 1 0"; seq_set "switch 2" "switch 2"; ic_state phase=$ph
+  reset; box empty "2 1 0"; seq_set "switch 2" "switch 2" "switch 2"; ic_state phase=$ph
   send PreToolUse --arg tool_name Bash
   # the planned flow's own later phases are not upgraded: the switch is direct, the phase stays its own
   ck "ic-$ph-direct" "cswap switch 2 phase=$ph kind=planned" "$(switched) phase=$(ic phase) kind=$(ic kind)"
@@ -197,7 +198,7 @@ tpb() { printf '{"type":"system","subtype":"compact_boundary"}\n{"type":"user","
 mkdir -p "$(dirname "$TP")"
 # start-below-threshold: 1 + 199372 + 626 = 199999
 { tpa 1 199372 626; } > "$TP"
-reset; box empty "2 1 0"; seq_set "switch 2" "switch 2"
+reset; box empty "2 1 0"; seq_set "switch 2" "switch 2" "switch 2"
 send UserPromptSubmit --arg prompt "hello"
 fallback "start-below-threshold"
 ck "start-below-threshold-not-blocked" "" "$(out)"
@@ -208,13 +209,13 @@ send PreToolUse --arg tool_name Bash
 ck "start-at-threshold" "queued" "$(hw phase)"
 # a session with no assistant message at all (the old no-history row)
 printf '%s\n' '{"type":"user","message":{"role":"user","content":"hi"}}' > "$TP"
-reset; box empty "2 1 0"; seq_set "switch 2" "switch 2"
+reset; box empty "2 1 0"; seq_set "switch 2" "switch 2" "switch 2"
 send UserPromptSubmit --arg prompt "hello"
 fallback "start-no-assistant"
 ck "start-no-assistant-not-blocked" "" "$(out)"
 # start-after-boundary-none: 300000 before the last compact boundary does not count
 { tpa 0 300000 0; tpb; } > "$TP"
-reset; box empty "2 1 0"; seq_set "switch 2" "switch 2"
+reset; box empty "2 1 0"; seq_set "switch 2" "switch 2" "switch 2"
 send PreToolUse --arg tool_name Bash
 fallback "start-after-boundary-none"
 # an assistant record after the boundary that reaches the threshold: the flow starts
@@ -231,7 +232,7 @@ ck "start-synthetic-last" "queued" "$(hw phase)"
 rm -f "$TP"
 
 # a main-agent tool call while compacting: the compact failed, the gate is back
-reset; hw_state phase=compacting; seq_set "switch 2" "switch 2"
+reset; hw_state phase=compacting; seq_set "switch 2" "switch 2" "switch 2"
 box draft "16 1 0"
 send PreToolUse --arg tool_name Bash
 ck "compacting-main-tool" "standby cswap switch 2" "$(hw phase) $(switched)"
@@ -295,7 +296,7 @@ UP_ALL="phase kind phase_at skip suppress suppress_key suppress_win suppress_res
 snap() { local k out=''; for k in $UP_ALL; do out+="$k=$(ic "$k") "; done; printf '%s' "$out"; }
 for ph in armed stopped; do
   for kind in main sub prompt; do
-    reset; box empty "2 1 0"; seq_set "switch 2" "switch 2"
+    reset; box empty "2 1 0"; seq_set "switch 2" "switch 2" "switch 2"
     ic_state phase=$ph phase_at=$((NOW - 50)) $UP_FIX cheap_obs="KA 1 2" skip=1 dirty=3 ledger=/x/progress.md
     before="$(snap)"
     case "$kind" in
@@ -313,7 +314,7 @@ done
 # up-below-threshold: the conditions hold but the context is 1000 tokens: the planned flow's phase is not
 # upgraded (every field as it was, like after a failed /compact) and the switch is direct
 for ph in armed stopped; do
-  reset; box empty "2 1 0"; seq_set "switch 2" "switch 2"
+  reset; box empty "2 1 0"; seq_set "switch 2" "switch 2" "switch 2"
   ic_state phase=$ph phase_at=$((NOW - 50)) $UP_FIX cheap_obs="KA 1 2" skip=1 dirty=3 ledger=/x/progress.md
   mkdir -p "$(dirname "$TP")"; tpa 0 1000 0 > "$TP"
   before="$(snap)"
@@ -331,7 +332,7 @@ FAKE_FAIL_SEND_KEYS=1 FAKE_ON_CAPTURE="sed -i 's/^phase=armed\$/phase=to-compact
 ck "up-moved-on-skip" "skip=1 phase=to-compact kind=planned suppress=0" "skip=$(ic skip) phase=$(ic phase) kind=$(ic kind) suppress=$(ic suppress)"
 # the planned flow moves on between the forced flow's unlocked check and its locked re-read
 # (the fake tmux's capture-pane runs inside that window): the forced flow backs off
-reset; box empty "2 1 0"; seq_set "switch 2" "switch 2"; ic_state phase=armed skip=0
+reset; box empty "2 1 0"; seq_set "switch 2" "switch 2" "switch 2"; ic_state phase=armed skip=0
 FAKE_ON_CAPTURE="sed -i 's/^phase=armed\$/phase=to-compact/' '$SDIR/smart-compact-state'" \
   send PreToolUse --arg tool_name Bash
 ck "ic-moved-on-skip" "skip=0 phase=to-compact kind=planned suppress=0" "skip=$(ic skip) phase=$(ic phase) kind=$(ic kind) suppress=$(ic suppress)"
@@ -342,7 +343,7 @@ ck "ic-moved-on-keys" "" "$(keys)"
 # /smart-compact-skip ran after the upgrade and before the restore): the restore must not drop
 # it. skip=0 is what the upgrade wrote, so the restore puts o_skip back only while skip still is 0.
 for ph in armed stopped; do
-  reset; box empty "2 1 0"; seq_set "switch 2" "switch 2"; ic_state phase=$ph $UP_FIX skip=0
+  reset; box empty "2 1 0"; seq_set "switch 2" "switch 2" "switch 2"; ic_state phase=$ph $UP_FIX skip=0
   FAKE_FAIL_SEND_KEYS=1 FAKE_ON_SEND="sed -i 's/^skip=0\$/skip=1/' '$SDIR/smart-compact-state'" \
     send PreToolUse --arg tool_name Bash
   ck "up-sendfail-$ph-concurrent-skip-kept" "skip=1 phase=$ph kind=planned" "skip=$(ic skip) phase=$(ic phase) kind=$(ic kind)"
@@ -606,7 +607,7 @@ pc() {  # <screen> <cursor> <seq...|-> then state args via PC_STATE
   hw_state phase=compacting $PC_STATE
   send PostCompact --arg trigger manual
 }
-PC_STATE="interrupted=1" pc empty "2 1 0" "switch 2"
+PC_STATE="interrupted=1" pc empty "2 1 0" "switch 2" "switch 2"
 ck "pc-interrupted-switch" "cswap switch 2" "$(switched)"
 ck "pc-interrupted-confirmed" "0" "$(grep -c -e '--exclude' "$FAKE_LOG")"
 ck "pc-interrupted-keys" "$EXP_CONT" "$(keys)"

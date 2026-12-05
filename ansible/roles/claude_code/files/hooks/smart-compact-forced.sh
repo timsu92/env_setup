@@ -377,6 +377,8 @@ __hw_on_signal() {
   if [ "$__HW_IN_CS" = 1 ]; then __HW_SIGNALED=1; return 0; fi
   __HW_IN_CS=1
   [ -n "${__SLEEP_PID:-}" ] && kill "$__SLEEP_PID" 2>/dev/null
+  # (a signal that lands inside a board critical section must not leave its lock behind)
+  __round_unlock
   if __lock "$HW_LOCK"; then
     __hw_read
     [ "$HW_phase" = waiting ] && { __hw_phase idle; __hw_write; }

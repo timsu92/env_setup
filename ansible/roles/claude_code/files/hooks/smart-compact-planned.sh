@@ -682,6 +682,8 @@ __on_signal() {
   # From here on a second signal only sets the flag; this path exits anyway.
   __IC_SIGNALED=0 __IC_IN_CS=1
   [ -n "${__SLEEP_PID:-}" ] && kill "$__SLEEP_PID" 2>/dev/null
+  # (a signal that lands inside a board critical section must not leave its lock behind)
+  __round_unlock
   if __lock "$LOCK"; then
     __state_read "$SDIR"
     if [ "$IC_phase" = waiting ] && __planned_owns; then
@@ -708,8 +710,10 @@ __ic_wait_abort() {
 # __pick_switch: switches to the account the helper's `planned` query names
 # (`switch <num>`) through __switch_to, which also confirms through the helper's
 # `accounts` that it is now the active one; 0 when it did. While a round is on (the
-# round board exists) it does nothing and returns 1: the round decides when the
-# account is switched, and the __gate call that follows takes part in it. Any other answer
+# round board exists, also when it came up while `planned` was being asked) it does
+# nothing and returns 1: the round decides when the account is switched, and the
+# __gate call that follows takes part in it. A switch it makes itself is a round of one
+# (a board with its claim) for as long as `cswap switch` runs. Any other answer
 # (`stay`, `error:*`, empty) is no switch. An account whose switch failed goes on
 # PC_FAILED (comma separated, one list for the whole PostCompact run, shared with
 # the __gate call of the same PostCompact: it takes it as its failed_var, so an
@@ -721,9 +725,11 @@ __ic_wait_abort() {
 # __SLEEP_PID), so the SIGTERM trap is not deferred while a `cswap list` hangs.
 PC_FAILED=''
 __pick_switch() {
-  local verb n
+  local verb n now me brc
   [ -x "$__HWAP_HELPER" ] || return 1
+  # (a round that is already on: no need to ask `planned` at all)
   __round_exists && return 1
+  me="$(__round_self)"
   while :; do
     # A failed switch can take a while (a timeout): the user or Claude's exit
     # may have ended the wait meanwhile, and no other account is switched to then.
@@ -734,8 +740,20 @@ __pick_switch() {
     [ "$verb" = switch ] && [[ "$n" =~ ^[0-9]+$ ]] || return 1
     # The helper names an account it was told to leave out: stop, don't spin.
     __failed_has "$PC_FAILED" "$n" && return 1
-    if __switch_to "$n"; then __SLEEP_PID=; return 0; fi
+    # The `planned` question took a while: a round may have started meanwhile. Under the board's
+    # lock, look again; with none, make one that this session holds the claim of, so a forced
+    # gate that comes now waits for this switch and asks again afterwards. With a round on, the
+    # round decides (the gate that follows takes part in it): no switch here.
+    now=$(date +%s)
+    __round_begin_switch "$me" "$now"; brc=$?
+    [ "$brc" = 1 ] && return 1
+    if __switch_to "$n"; then
+      __SLEEP_PID=
+      [ "$brc" != 0 ] || __round_clear_if "$now" "$me"
+      return 0
+    fi
     __SLEEP_PID=
+    [ "$brc" != 0 ] || __round_clear_if "$now" "$me"
     __failed_add PC_FAILED "$n"
   done
 }

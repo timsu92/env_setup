@@ -1584,12 +1584,24 @@ hot_check hot-nested-marker $((HT + 3600)) "$HOT/nested" "a record with a nested
 hot_check hot-partial-last-line $((HT + 3600)) "$HOT/partial" "an unfinished last line is left out"
 { h_api "$HT"; printf '{"type":"api-request","timestamp":"not a time","querySource":"repl_main_thread"}\n'; } > "$HOT/baddate"
 hot_check hot-bad-timestamp-skipped $((HT + 3600)) "$HOT/baddate" "a timestamp date cannot read counts as no such record"
+# a timestamp that passes the shape check but that date cannot read (month 99) is no record, and the scan goes on to an older one
+h_badapi() { printf '{"type":"api-request","timestamp":"2026-99-99T00:00:00Z","querySource":"repl_main_thread"}\n'; }
+{ h_api "$HT"; h_badapi; } > "$HOT/bad-api"
+hot_check hot-unconvertible-api $((HT + 3600)) "$HOT/bad-api" "the newest api-request has a timestamp date cannot read: the older api-request at T counts -> T+3600"
+{ h_away "$HT"; h_badapi; } > "$HOT/bad-api-away"
+hot_check hot-unconvertible-api-then-away $((HT + 3600)) "$HOT/bad-api-away" "the newest api-request cannot be read, an older away_summary at T -> T+3600"
+{ h_asst "$HT"; h_badapi; } > "$HOT/bad-api-asst"
+hot_check hot-unconvertible-api-then-assistant $((HT + 3600)) "$HOT/bad-api-asst" "the newest api-request cannot be read, only an older assistant record at T -> T+3600"
+{ h_api "$HT"; h_badapi; h_badapi; } > "$HOT/bad-api-twice"
+hot_check hot-unconvertible-api-twice $((HT + 3600)) "$HOT/bad-api-twice" "two api-requests that cannot be read, then a good one -> T+3600"
+{ h_api "$HT"; h_away $((HT + 100)); h_badapi; } > "$HOT/bad-api-newer-away"
+hot_check hot-unconvertible-api-newer-away $((HT + 3700)) "$HOT/bad-api-newer-away" "api at T, away_summary at T+100, newest api cannot be read -> T+3700"
 printf '{"type":"api-request","querySource":"repl_main_thread"}\n' > "$HOT/nots"
 hot_check hot-no-timestamp 0 "$HOT/nots" "an api-request with no timestamp -> 0"
 got="$(bash -c '. "$1"; echo "$SMART_COMPACT_CACHE_TTL_SEC"' _ "$T/common-helpers.sh")"
 [ "$got" = 3600 ] && pass hot-ttl-const "SMART_COMPACT_CACHE_TTL_SEC is 3600" || bad hot-ttl-const "3600" "got '$got'"
 # no jq: python3 reads the same; neither: cold
-for row in "api:$((HT + 3600))" "away-later:$((HT + 3700))" "api-later:$((HT + 3700))" "asst:$((HT + 3600))" "none:0" "qs:$((HT - 700 + 3600))" "side:$((HT + 3600))" "nested:$((HT + 3600))" "partial:$((HT + 3600))" "baddate:$((HT + 3600))"; do
+for row in "api:$((HT + 3600))" "away-later:$((HT + 3700))" "api-later:$((HT + 3700))" "asst:$((HT + 3600))" "none:0" "qs:$((HT - 700 + 3600))" "side:$((HT + 3600))" "nested:$((HT + 3600))" "partial:$((HT + 3600))" "baddate:$((HT + 3600))" "bad-api:$((HT + 3600))" "bad-api-away:$((HT + 3600))" "bad-api-asst:$((HT + 3600))" "bad-api-twice:$((HT + 3600))" "bad-api-newer-away:$((HT + 3700))"; do
   got="$(PATH="$CTX_NOJQ" "$CTX_NOJQ/bash" -c 'set -u; . "$1"; __cache_hot_until "$2"' _ "$T/common-helpers.sh" "$HOT/${row%%:*}" 2>&1)"
   [ "$got" = "${row##*:}" ] && pass "hot-nojq-${row%%:*}" "no jq: python3 gives ${row##*:}" || bad "hot-nojq-${row%%:*}" "${row##*:}" "got '$got'"
 done

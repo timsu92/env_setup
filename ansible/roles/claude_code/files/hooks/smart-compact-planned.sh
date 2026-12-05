@@ -178,10 +178,10 @@ __session_notice() {
 # Every SessionStart, whatever its source (a compact included), records where
 # this session's keys can be sent (state field mux), so that another session,
 # which finds it by this one's sessionId, knows whether this one can be reached
-# and how. The value is not
-# written again when it has not changed. A new session (startup, resume, clear;
-# not the one /compact restarts) also has nothing of an old flow apply:
-# dirty stays, it counts activity that already happened.
+# and how. The value is not written again when it has not changed. A new
+# session (startup, resume, clear; not the one /compact restarts) also has
+# nothing of an old flow apply: dirty stays, it counts activity that already
+# happened.
 __on_session_start() {
   local new=0 changed=0 mux
   case "$(__field source)" in startup|resume|clear) new=1 ;; esac

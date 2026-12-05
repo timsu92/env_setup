@@ -265,10 +265,11 @@ ck status-reason-cache-cold "$(want_row "$P3" c n3 idle 250000 cold screen 'no: 
 
 # no transcript to be found: the context is ? (not 0) and the cache is cold. Without the
 # transcript's path the session's state directory is not known either, so there is no mux
+# and nothing to compact with
 fresh; live
 srow "$LP" "$LS" busy sidU1 /x/a n1 user
 sc status
-ck status-unknown-context "$(want_row "$LP" a n1 busy '?' cold - 'no: no tmux/screen')" "$(row_of "$LP")" "no transcript found: context ?, cache cold, no mux"
+ck status-unknown-context "$(want_row "$LP" a n1 busy '?' cold - 'no: no transcript')" "$(row_of "$LP")" "no transcript found: context ?, cache cold, no mux, and the reason says so"
 # a transcript that cannot be read: the path is known, the context is not. An unknown
 # context counts as reached (as in __context_ready), so a busy session still needs a compact
 if [ "$(id -u)" != 0 ]; then
@@ -294,7 +295,7 @@ srow "$P1" "$(pstart "$P1")" busy sidX1 /x/a n1 user
 srow "$P2" "$LS" busy sidX2 /x/b n2 user; sed -i 's/"entrypoint":"cli"/"entrypoint":"sdk-cli"/' "$SD/$P2.json"
 srow 1 12345 busy sidX3 /x/c n3 user
 sc status
-ck status-only-live-cli "$(want_row "$P1" a n1 busy '?' cold - 'no: no tmux/screen')" "$(printf '%s\n' "$SC_OUT" | tail -n +2)" "an SDK session and a dead pid are not in the list"
+ck status-only-live-cli "$(want_row "$P1" a n1 busy '?' cold - 'no: no transcript')" "$(printf '%s\n' "$SC_OUT" | tail -n +2)" "an SDK session and a pid whose procStart differs (pid 1 here) are not in the list"
 
 # the command line
 USAGE_LINE="Usage: smart-compact"
@@ -310,5 +311,38 @@ SC_HELPERS="$T/no-such-file" sc status
 ck cli-missing-helpers "1||1" "$SC_RC|$SC_OUT|$(grep -c 'smart-compact' "$T/err")" "the library is not there -> an error on stderr, rc 1, no output"
 SC_HELPERS="$T/no-such-file" sc bogus
 ck cli-missing-helpers-first "1" "$SC_RC" "the library is loaded before the subcommand is looked at: rc 1, not 2"
+
+# ---- __session_mux and __session_roll ----
+# another session's mux is read in a subshell: the caller's own IC_* stay as they are (the call writes to a file,
+# not into $(...), which would be a subshell on its own and hide the difference)
+rm -rf "$T/projects" "$IC_TMP_BASE"; mkdir -p "$IC_TMP_BASE"
+transcript sidM1 250000 600; mux_state sidM1 "tmux /s %7"
+transcript sidM2 250000 600
+TP1="$T/projects/-x/sidM1.jsonl"
+ck mux-other-session "tmux /s %7" "$(ic __session_mux "$TP1" sidM1)" "the mux recorded for that session"
+ck mux-none-recorded "" "$(ic __session_mux "$T/projects/-x/sidM2.jsonl" sidM2)" "a session with no state file -> empty"
+ck mux-empty-transcript "" "$(ic __session_mux '' sidM1)" "an empty transcript path -> empty"
+ck mux-empty-session-id "" "$(ic __session_mux "$TP1" '')" "an empty sessionId -> empty"
+OWN="$(bash -c 'set -u; . "$1"; IC_phase=armed; IC_mux="screen mine"; IC_skip=1; IC_ledger=/l
+  __session_mux "$2" sidM1 > "$3"
+  echo "$(cat "$3")|$IC_phase|$IC_mux|$IC_skip|$IC_ledger"' _ "$T/common-helpers.sh" "$TP1" "$T/mux-out")"
+ck mux-keeps-callers-state "tmux /s %7|armed|screen mine|1|/l" "$OWN" "the caller's IC_phase, IC_mux, IC_skip and IC_ledger are unchanged after the call"
+
+# __session_roll <pid> <sessionId> <status> <now>: transcript, context, hot_until, mux, need; tab separated, - for an empty one
+NOW2=$(date +%s)
+roll() { ic __session_roll 1234 "$@"; }
+HOTAT=$((NOW2 + 3000))
+transcript sidK1 300000 600; mux_state sidK1 "tmux /s %1"
+got="$(roll sidK1 busy "$NOW2")"
+IFS=$'\t' read -r r_tp r_ctx r_hot r_mux r_need <<< "$got"
+ck roll-found "$T/projects/-x/sidK1.jsonl|300000|tmux /s %1|yes" "$r_tp|$r_ctx|$r_mux|$r_need" "a session with a transcript and a mux: transcript, context, mux and need"
+[ "$r_hot" -ge $((HOTAT - 5)) ] && [ "$r_hot" -le $((HOTAT + 5)) ] && pass roll-hot-until "hot_until is the api-request's time + 3600 ($r_hot)" || bad roll-hot-until "about $HOTAT" "got '$r_hot'"
+got="$(roll sidK-none busy "$NOW2")"
+ck roll-no-transcript "-	-	0	-	no no transcript" "$got" "no transcript: context and mux unknown (-), hot_until 0, need says no no transcript"
+transcript sidK2 150000 600
+got="$(roll sidK2 busy "$NOW2")"
+IFS=$'\t' read -r r_tp r_ctx r_hot r_mux r_need <<< "$got"
+ck roll-no-mux "150000|-|no no tmux/screen" "$r_ctx|$r_mux|$r_need" "a transcript but no state: mux -, the need keeps __session_need's reason (no mux comes before the context)"
+ck roll-bad-status "no status starting" "$(roll sidK1 starting "$NOW2" | cut -f5)" "the need is __session_need's, with the status given"
 
 exit $fail

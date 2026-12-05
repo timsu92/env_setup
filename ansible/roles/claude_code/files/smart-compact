@@ -38,18 +38,13 @@ fi
 
 # __sc_status: the header and the rows, tab separated.
 __sc_status() {
-  local pid sid status wf name ns cwd tr ctx hot now mux dir need cache shown_name shown_status shown_mux
+  local pid sid status wf name ns cwd _rest tp ctx hot mux need now cache shown_name shown_status shown_mux
   now="$(date +%s)"
   printf 'pid\tproject\tname\tstatus\tcontext\tcache\tmux\tcompact\n'
-  while IFS=$'\t' read -r pid sid status wf name ns cwd; do
+  while IFS=$'\t' read -r pid sid status wf name ns cwd _rest; do
     [ -n "$pid" ] || continue
-    tr="$(__session_transcript "$sid")"
-    ctx="$(__context_tokens "$tr")"
-    hot="$(__cache_hot_until "$tr")"
-    dir="$(__session_dir "$tr" "$sid")"
-    __state_read "$dir"
-    mux="$IC_mux"
-    need="$(__session_need "$status" "$ctx" "$hot" "$mux" "$now")"
+    IFS=$'\t' read -r tp ctx hot mux need <<< "$(__session_roll "$pid" "$sid" "$status" "$now")"
+    [ "$ctx" != - ] || ctx='?'
     if [ "${hot:-0}" -gt "$now" ] 2>/dev/null; then
       cache="hot $(( (hot - now + 59) / 60 ))m"
     else
@@ -59,14 +54,13 @@ __sc_status() {
     [ "$ns" = user ] && [ "$name" != - ] && shown_name="$name"
     shown_status="$status"
     [ "$wf" = - ] || shown_status="$status:$wf"
-    shown_mux=-
-    [ -z "$mux" ] || shown_mux="${mux%% *}"
+    shown_mux="${mux%% *}"
     case "$need" in
-      yes) need=yes ;;
+      yes) ;;
       *) need="no: ${need#no }" ;;
     esac
     printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
-      "$pid" "$(basename -- "$cwd")" "$shown_name" "$shown_status" "${ctx:-?}" "$cache" "$shown_mux" "$need"
+      "$pid" "$(basename -- "$cwd")" "$shown_name" "$shown_status" "$ctx" "$cache" "$shown_mux" "$need"
   done < <(__sessions_scan)
 }
 

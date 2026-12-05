@@ -671,18 +671,21 @@ else:
 # main conversation, not a compact's or a subagent's) and the newest
 # away_summary record. When there is neither, the newest main-conversation
 # (not isSidechain) assistant record stands in for them. A record's time is its
-# timestamp read by GNU date; a timestamp date cannot read means no such record.
+# timestamp read by GNU date; a record whose timestamp date cannot read is no
+# record at all, so the scan goes on to an older one (see __hot_convert).
 # The file is read from the end, like the context scan (same stopping steps, see
-# __context_ready), and stops at the newest api-request: an away_summary
-# written before it is older than it, so only those after it can matter.
+# __context_ready), and stops at the newest api-request that has a time: an
+# away_summary written before it is older than it, so only those after it can
+# matter.
 __cache_hot_until() {
-  local line api='' away='' asst='' e best=0
+  local line api='' away='' asst='' best=0
   __scan_run "${1:-}" __hot_scan END || { printf '0\n'; return 0; }
   while IFS= read -r line; do
+    case "${line#? }" in ''|*[!0-9]*) continue ;; esac
     case "$line" in
-      'A '*) [ -n "$api" ] || { e="$(date -u -d "${line#A }" +%s 2>/dev/null)" && api="$e"; } ;;
-      'S '*) [ -n "$away" ] || { e="$(date -u -d "${line#S }" +%s 2>/dev/null)" && away="$e"; } ;;
-      'M '*) [ -n "$asst" ] || { e="$(date -u -d "${line#M }" +%s 2>/dev/null)" && asst="$e"; } ;;
+      'A '*) [ -n "$api" ] || api="${line#A }" ;;
+      'S '*) [ -n "$away" ] || away="${line#S }" ;;
+      'M '*) [ -n "$asst" ] || asst="${line#M }" ;;
     esac
   done <<< "$__SCAN_OUT"
   if [ -n "$api" ] || [ -n "$away" ]; then
@@ -696,30 +699,30 @@ __cache_hot_until() {
 }
 
 # __hot_scan <file> <python or empty for jq>: the lines of the file that may
-# hold one of the three records, newest first, through the parser.
+# hold one of the three records, newest first, through the parser and then
+# __hot_convert, which ends the stream.
 __hot_scan() {
-  __tail_lines "$1" | __context_filter '"type":"api-request"' '"subtype":"away_summary"' '"type":"assistant"' | __hot_parse "$2"
+  __tail_lines "$1" | __context_filter '"type":"api-request"' '"subtype":"away_summary"' '"type":"assistant"' | __hot_parse "$2" | __hot_convert
 }
 
 # __hot_parse <python or empty for jq>: stdin lines to answers, line by line:
 # "A <timestamp>" for a top-level api-request of the main thread, "S <timestamp>"
 # for an away_summary, "M <timestamp>" for a main assistant record. A record
-# without a plain timestamp gives nothing. It ends with "END", and right after
-# the first "A" (the record that decides, see __cache_hot_until): the parser
-# exits by itself there, jq with `halt` (jq 1.6 or newer; on 1.5 the scan prints
-# nothing, which reads as cold, the safe side).
+# without a plain timestamp gives nothing. It does not stop at the first "A":
+# whether that record counts depends on its timestamp being one date can read,
+# which only __hot_convert (the next stage) can tell.
 __hot_parse() {
   if [ -z "$1" ]; then
     jq -nrR --unbuffered '
       def ts: if (.timestamp | type) == "string" and (.timestamp | test("^[-0-9T:.+Z ]+$")) then .timestamp else empty end;
-      ((inputs | (fromjson? // empty) | select(type == "object") | (try (
+      inputs | (fromjson? // empty) | select(type == "object") | (try (
         if .type == "api-request" and .querySource == "repl_main_thread" then "A " + ts
         elif .type == "system" and .subtype == "away_summary" then "S " + ts
         elif .type == "assistant" and .isSidechain != true then "M " + ts
         else empty end
-      ) catch empty) | (., (select(startswith("A ")) | ("END", halt)))), "END")'
+      ) catch empty)'
   else
-    "$1" -c '
+    "$1" -u -c '
 import json, re, sys
 ok = re.compile(r"[-0-9T:.+Z ]+")
 for raw in sys.stdin.buffer:
@@ -734,14 +737,32 @@ for raw in sys.stdin.buffer:
         continue
     if d.get("type") == "api-request" and d.get("querySource") == "repl_main_thread":
         print("A " + t)
-        break
-    if d.get("type") == "system" and d.get("subtype") == "away_summary":
+    elif d.get("type") == "system" and d.get("subtype") == "away_summary":
         print("S " + t)
     elif d.get("type") == "assistant" and d.get("isSidechain") is not True:
         print("M " + t)
-print("END")
 '
   fi
+}
+
+# __hot_convert: stdin "<A, S or M> <timestamp>" lines to "<A, S or M> <epoch
+# second>" lines, in the same order, with the timestamp read by GNU date. A line
+# whose timestamp date cannot read is dropped (no such record), and so is every
+# S or M after the first of its kind (only the newest counts, no date process
+# for the others). It ends with "END", right after the first "A" (the record
+# that decides, see __cache_hot_until) or at the end of its input: leaving
+# there closes the stream, and __scan_run then ends what is still scanning.
+__hot_convert() {
+  local line kind e got_s=0 got_m=0
+  while IFS= read -r line; do
+    kind="${line%% *}"
+    case "$kind" in S) [ "$got_s" = 0 ] || continue ;; M) [ "$got_m" = 0 ] || continue ;; esac
+    e="$(date -u -d "${line#? }" +%s 2>/dev/null)" || continue
+    case "$e" in ''|*[!0-9]*) continue ;; esac
+    printf '%s %s\n' "$kind" "$e"
+    case "$kind" in A) break ;; S) got_s=1 ;; M) got_m=1 ;; esac
+  done
+  printf 'END\n'
 }
 
 # ---- the roll call: which sessions are alive, and which would need a compact ----
@@ -865,6 +886,9 @@ __sessions_scan() {
 #      (nothing is waiting on a cold cache, so there is nothing to save by a compact)
 #   5. otherwise yes. A waiting session counts too: one stuck at a dialog still
 #      has to be waited for.
+# A caller tests only `yes` against `no *` (case "$need" in yes) ...; no\ *) ...).
+# What follows "no " is text for a person (smart-compact status prints it), not
+# a value to compare, and it can change.
 __session_need() {
   local status="${1:-}" ctx="${2:-}" hot="${3:-}" mux="${4:-}" now="${5:-0}"
   case "$now" in ''|*[!0-9]*) now=0 ;; esac
@@ -882,6 +906,43 @@ __session_need() {
       if [ "$hot" -le "$now" ]; then printf 'no cache cold\n'; return 0; fi ;;
   esac
   printf 'yes\n'
+}
+
+# __session_mux <transcript_path> <sessionId>: prints the send target (the
+# state field mux, as __mux_backend wrote it, e.g. `tmux /tmp/tmux-1000/default
+# %3`) recorded for that session, nothing when there is none or the session's
+# state directory is not known. The state is read in a subshell: __state_read
+# sets every IC_* variable, and a caller (a hook) may be holding its own state
+# in them. Takes no lock, so it only reads.
+__session_mux() {
+  local dir
+  dir="$(__session_dir "${1:-}" "${2:-}")"
+  [ -n "$dir" ] || return 0
+  ( __state_read "$dir"; printf '%s' "$IC_mux" )
+}
+
+# __session_roll <pid> <sessionId> <status> <now>: what the roll call knows of
+# one live session, as one line of tab separated fields:
+#   <transcript> <context> <hot_until> <mux> <need>
+# an empty transcript, context or mux written as "-", hot_until an epoch second
+# (0 for a cold cache), need what __session_need prints. A session whose
+# transcript is not found has no context, no state directory to read the mux
+# from and no cache to speak of, so its need is "no no transcript" (the status
+# is not looked at then). <pid> is not read: it is there so a caller can hand
+# over the fields of a __sessions_scan line as they come. The context is "-" also when
+# the transcript cannot be read, which __session_need counts as reached.
+__session_roll() {
+  local sid="${2:-}" status="${3:-}" now="${4:-0}" tp ctx hot mux need
+  tp="$(__session_transcript "$sid")"
+  if [ -z "$tp" ]; then
+    printf -- '-\t-\t0\t-\tno no transcript\n'
+    return 0
+  fi
+  ctx="$(__context_tokens "$tp")"
+  hot="$(__cache_hot_until "$tp")"
+  mux="$(__session_mux "$tp" "$sid")"
+  need="$(__session_need "$status" "$ctx" "$hot" "$mux" "$now")"
+  printf '%s\t%s\t%s\t%s\t%s\n' "$tp" "${ctx:--}" "$hot" "${mux:--}" "$need"
 }
 
 # ---- state file, locks and phase timeouts ----

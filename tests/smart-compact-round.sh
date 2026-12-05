@@ -44,17 +44,35 @@ sim() {
 fresh() { rm -rf "$SD" "$T/projects" "$IC_TMP_BASE"; mkdir -p "$SD" "$IC_TMP_BASE"; }
 # board <line>...: writes the board file as given
 board() { mkdir -p "$IC_TMP_BASE"; printf '%s\n' "$@" > "$BOARD"; }
+# bd: the board's lines without its gen line (the generation is random, a row compares the rest)
+bd() { grep -v '^gen ' "$BOARD" 2>/dev/null; }
 # waiting <now>: the sorted list __round_waiting prints, space separated, in WAIT; stderr in $T/err
 waiting() { WAIT="$(icx "__round_waiting $1" 2>"$T/err" | sort | tr '\n' ' ')"; WAIT="${WAIT% }"; }
 
 # ---- the board file ----
 fresh
 icx '__round_start 1000'; rc=$?
-ck round-start-creates "0|started 1000" "$rc|$(cat "$BOARD" 2>/dev/null)" "no board: __round_start 1000 makes it, rc 0, in <base>/smart-compact-round"
+ck round-start-creates "0|started 1000" "$rc|$(bd)" "no board: __round_start 1000 makes it, rc 0, in <base>/smart-compact-round"
 icx '__round_mark s1 compacting 1100'
 icx '__round_start 2000'; rc=$?
 ck round-start-creates-once "0|started 1000
-session s1 compacting 1100" "$rc|$(cat "$BOARD")" "a board that is there is not touched by a second __round_start 2000 (started and the progress stay)"
+session s1 compacting 1100" "$rc|$(bd)" "a board that is there is not touched by a second __round_start 2000 (started and the progress stay)"
+
+# every board has a generation of its own: two made in the same second differ, and a mark keeps it
+fresh
+icx '__round_start 1000'; g1="$(sed -n 's/^gen //p' "$BOARD")"
+icx '__round_mark s1 compacted 1100'; g1b="$(sed -n 's/^gen //p' "$BOARD")"
+icx '__round_clear; __round_start 1000'; g2="$(sed -n 's/^gen //p' "$BOARD")"
+if [ -n "$g1" ] && [ -n "$g2" ] && [ "$g1" != "$g2" ] && [ "$g1" = "$g1b" ]; then pass round-gen-unique "a gen line at creation, kept by a mark, different for a new board made in the same second"; else bad round-gen-unique "g1 != g2, g1 kept" "g1='$g1' g1b='$g1b' g2='$g2'"; fi
+got="$(icx '__round_read; printf "%s|%s" "$RB_gen" "$RB_id"')"
+ck round-read-gen "$g2|$g2" "$got" "__round_read gives RB_gen and RB_id (the gen)"
+board "started 1000"
+got="$(icx '__round_read; printf "%s|%s" "$RB_gen" "$RB_id"')"
+ck round-read-no-gen "|1000" "$got" "a board without a gen line (an older one) still reads, its identity is its started"
+rm -f "$BOARD"
+got="$(icx '__round_begin_switch me 1000; echo "$?|$ROUND_BEGUN_ID|$(sed -n "s/^gen //p" "$(__round_file)")"')"
+IFS='|' read -r r1 r2 r3 <<< "$got"
+if [ "$r1" = 0 ] && [ -n "$r2" ] && [ "$r2" = "$r3" ]; then pass round-begin-switch-gen "__round_begin_switch makes a board with a gen and tells the caller which"; else bad round-begin-switch-gen "rc 0, ROUND_BEGUN_ID = the gen line" "$got"; fi
 
 fresh
 icx '__round_mark s1 compacting 1000'; rc=$?
@@ -68,11 +86,11 @@ s1 compacted 1200
 s2 compacting 1300" "$got" "compacting then compacted for s1, compacting for s2: two lines, s1 compacted, none twice"
 ck round-mark-file "started 1000
 session s1 compacted 1200
-session s2 compacting 1300" "$(cat "$BOARD")" "the file holds started and one session line each"
+session s2 compacting 1300" "$(bd)" "the file holds started and one session line each"
 
 fresh
 icx '__round_start 1000; __round_mark "" compacting 1100; __round_mark "a b" compacting 1100'
-ck round-mark-bad-id "started 1000" "$(cat "$BOARD")" "an empty session id and one with a space in it are not written"
+ck round-mark-bad-id "started 1000" "$(bd)" "an empty session id and one with a space in it are not written"
 
 fresh
 icx '__round_start 1000'
@@ -100,7 +118,7 @@ cp "$BOARD" "$T/garbage"
 icx '__round_mark s1 compacting 1000'
 cmp -s "$BOARD" "$T/garbage" && pass round-garbage-mark-nothing "__round_mark leaves it alone" || bad round-garbage-mark-nothing "unchanged" "$(cat "$BOARD")"
 icx '__round_start 5000'
-ck round-garbage-rewritten "started 5000" "$(cat "$BOARD")" "the next __round_start makes a board of it (a file that is no board counts as none)"
+ck round-garbage-rewritten "started 5000" "$(bd)" "the next __round_start makes a board of it (a file that is no board counts as none)"
 printf 'session s1 compacting 1000\n' > "$BOARD"
 got="$(icx '__round_read; printf "%s" "$RB_exists"')"
 ck round-no-started-line "0" "$got" "session lines but no started line: no board"
@@ -262,6 +280,8 @@ esac
 # STUB_REASK_SLEEP delays every gate question of a session after its first
 k="$HCOUNT.${SMART_COMPACT_SELF:-x}"; c="$(cat "$k" 2>/dev/null || echo 0)"; echo $((c + 1)) > "$k"
 [ -z "${STUB_REASK_SLEEP:-}" ] || [ "$c" -lt 1 ] || sleep "$STUB_REASK_SLEEP"
+# ASK_HOOK: a snippet run on a session's second gate question (the one asked once it holds the right to switch)
+[ -z "${ASK_HOOK:-}" ] || [ "$c" != 1 ] || eval "$ASK_HOOK"
 [ -z "${STUB_HELPER_SLEEP:-}" ] || sleep "$STUB_HELPER_SLEEP"
 excl=''; [ "${1:-}" = --exclude ] && excl="${2:-}"
 case "$(cat "$HMODE_FILE" 2>/dev/null)" in
@@ -298,7 +318,7 @@ gfresh() {
   gate_kill
   fresh; : > "$FAKE_LOG"; rm -f "$T"/g-* "$PLANNED_FILE" "$HCOUNT" "$HCOUNT".* "$DONE_DIR"/*
   echo ok > "$HMODE_FILE"; echo stay > "$PLANNED_FILE"
-  export FAILSW=''; unset STUB_SWITCH_RC_2 STUB_SWITCH_SLEEP STUB_HELPER_SLEEP STUB_REASK_SLEEP HDONE PLANNED_HOOK
+  export FAILSW=''; unset STUB_SWITCH_RC_2 STUB_SWITCH_SLEEP STUB_HELPER_SLEEP STUB_REASK_SLEEP HDONE PLANNED_HOOK ASK_HOOK
 }
 # gate <name> <self> [defer] [abort_fn]: __gate in a fresh bash as session <self>; its return code goes to $T/g-<name>.rc
 gate() {
@@ -394,7 +414,7 @@ ck stale-round-after-switch "0|0|absent|1" "$(cat "$T/g-s.rc")|$(switched)|$(has
 # a failed switch is kept on the board for the rest of the round
 gfresh; echo fail2x > "$HMODE_FILE"; export STUB_SWITCH_RC_2=1 FAILSW=2
 gate f sidA
-ck failed-switch-not-retried "3|1|started failed 2" "$(cat "$T/g-f.rc")|$(switched)|$(grep -v '^session' "$BOARD" | tr '\n' ' ' | sed 's/started [0-9]*/started/; s/ *$//')" "cswap switch 2 fails: the round stays with failed 2 on it, and 2 is not tried again"
+ck failed-switch-not-retried "3|1|started failed 2" "$(cat "$T/g-f.rc")|$(switched)|$(bd | grep -v '^session' | tr '\n' ' ' | sed 's/started [0-9]*/started/; s/ *$//')" "cswap switch 2 fails: the round stays with failed 2 on it, and 2 is not tried again"
 ck failed-switch-excluded "helper|helper|helper --exclude 2" "$(grep '^helper ' "$FAKE_LOG" | grep -v 'helper accounts' | sed 's/ *$//' | paste -sd'|')" "the question after the failure carries --exclude 2"
 : > "$FAKE_LOG"; echo fail2 > "$HMODE_FILE"
 gate f2 sidB
@@ -531,6 +551,41 @@ gate_bg n sidA
 sleep 1
 printf 'started 7777\n' > "$BOARD"
 ck switch-clear-keeps-newer-round "0|1|started 7777" "$(wait_rc n 10)|$(switched)|$(cat "$BOARD" 2>/dev/null)" "a newer round replaces the board while the switch runs: the switch's clear leaves it"
+
+# F5 again: the board's identity is its generation, not the second it started in
+fresh
+board "started 1000" "gen aaa"
+icx '__round_clear_if aaa me'; rc=$?
+ck clear-if-same-gen "0|absent" "$rc|$(has_board)" "the same generation: deleted"
+board "started 1000" "gen bbb"
+icx '__round_clear_if aaa me'; rc=$?
+ck clear-if-same-second-new-gen "1|present" "$rc|$(has_board)" "a board made in the same second but with another generation: kept"
+gfresh; board "started $NOW" "gen first"
+export PLANNED_HOOK='printf "started %s\ngen second\n" '"$NOW"' > "$IC_TMP_BASE/smart-compact-round"'
+gate k2 sidA
+ck ok-clear-keeps-same-second-round "0|gen second" "$(cat "$T/g-k2.rc")|$(grep '^gen' "$BOARD")" "the board is replaced within the same second while planned is asked: the gate's clear leaves it"
+
+# F9: the refresh says whether the claim is still ours and written
+fresh
+board "started 1000" "gen g" "switching me 500"
+icx '__round_refresh me 900'; rc=$?
+ck refresh-ours "0|switching me 900" "$rc|$(grep '^switching' "$BOARD")" "the holder's refresh succeeds and renews the stamp"
+board "started 1000" "gen g" "switching other 500"
+icx '__round_refresh me 900'; rc=$?
+ck refresh-not-ours "1|switching other 500" "$rc|$(grep '^switching' "$BOARD")" "a claim another session holds is not refreshed: rc 1, untouched"
+board "started 1000" "gen g"
+icx '__round_refresh me 900'; rc=$?
+ck refresh-no-claim "1" "$rc" "no claim on the board: rc 1"
+rm -f "$BOARD"
+icx '__round_refresh me 900'; rc=$?
+ck refresh-no-board "1|absent" "$rc|$(has_board)" "no board: rc 1, none made"
+# the claim is taken over between the gate's claim and its refresh (the second question is where the
+# hook lands): the gate does not switch on a claim that is no longer its own
+gfresh; echo sw2 > "$HMODE_FILE"
+export ASK_HOOK='printf "started %s\nswitching other %s\n" "$(date +%s)" "$(date +%s)" > "$IC_TMP_BASE/smart-compact-round"'
+gate_bg u sidA
+ck refresh-fails-no-switch "running|0" "$(wait_rc u 1)|$(switched)" "another session took the claim while this gate was asked again: this gate does not switch, it goes back to ask"
+gate_kill
 
 # F6: both flows' signal handlers give the board's lock back before they take the state lock
 for spec in smart-compact-forced.sh:__hw_on_signal smart-compact-planned.sh:__on_signal; do

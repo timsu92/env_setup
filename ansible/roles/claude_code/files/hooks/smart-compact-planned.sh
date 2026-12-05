@@ -749,11 +749,11 @@ __pick_switch() {
     [ "$brc" = 1 ] && return 1
     if __switch_to "$n"; then
       __SLEEP_PID=
-      [ "$brc" != 0 ] || __round_clear_if "$now" "$me"
+      [ "$brc" != 0 ] || __round_clear_if "$ROUND_BEGUN_ID" "$me"
       return 0
     fi
     __SLEEP_PID=
-    [ "$brc" != 0 ] || __round_clear_if "$now" "$me"
+    [ "$brc" != 0 ] || __round_clear_if "$ROUND_BEGUN_ID" "$me"
     __failed_add PC_FAILED "$n"
   done
 }

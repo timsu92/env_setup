@@ -50,6 +50,7 @@ PYEOF
 }
 
 EVENT="$(__field hook_event_name)"
+SMART_COMPACT_SELF="$(__field session_id)"
 SDIR="$(__session_dir "$(__field transcript_path)" "$(__field session_id)")"
 HW_STATE="$SDIR/smart-compact-state"
 HW_LOCK="$SDIR/smart-compact-state.lock"
@@ -341,6 +342,10 @@ __on_stop() {
 # only this flow's PostCompact switches and resumes. The planned flow's own
 # compact never runs while this flow is queued or stopping.
 __on_precompact() {
+  # While a round is on (the board exists), every compact of this session is progress the round
+  # waits for, whoever started it and whether or not this flow is running: the state lock is
+  # not held here, the board's lock never goes together with it.
+  __round_mark "$SMART_COMPACT_SELF" compacting "$(date +%s)"
   __hw_step
   case "$HW_phase" in queued|stopping) ;; *) return 0 ;; esac
   __lock "$HW_LOCK" || return 0
@@ -430,6 +435,7 @@ __hw_resume() {
 __on_post_compact() {
   local rc backend
   local -a bw
+  __round_mark "$SMART_COMPACT_SELF" compacted "$(date +%s)"   # before anything waits (see __on_precompact)
   __hw_step
   [ "$HW_phase" = compacting ] || return 0
   trap __hw_on_signal TERM HUP

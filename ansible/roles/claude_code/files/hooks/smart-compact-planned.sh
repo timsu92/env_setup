@@ -56,6 +56,7 @@ PYEOF
 }
 
 EVENT="$(__field hook_event_name)"
+SMART_COMPACT_SELF="$(__field session_id)"
 TPATH="$(__field transcript_path)"
 CWD="$(__field cwd)"
 SDIR="$(__session_dir "$TPATH" "$(__field session_id)")"

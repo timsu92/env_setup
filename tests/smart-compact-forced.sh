@@ -655,5 +655,31 @@ ck "pc-kill-waiting" "waiting alive parent=$PC" "$(hw phase) $(kill -0 "$pc_pid"
 sleep 0.3; kill -TERM "$PC"; wait "$PC"; RC=$?
 ck "pc-kill" "rc=1 standby keys=" "rc=$RC $(hw phase) keys=$(keys)"
 
+# ---- the round board: PreCompact/PostCompact mark this session's progress ----
+# Whoever sent the compact and whatever the flow is doing (here: standby), as long as the board
+# is there. The hook's output and keys stay as they were.
+BOARD="$IC_TMP_BASE/smart-compact-round"
+rb_mark() { grep -c "^session sess1 $1 [0-9][0-9]*\$" "$BOARD" 2>/dev/null; }
+rb_lines() { grep -c '^session ' "$BOARD" 2>/dev/null; }
+for trig in manual auto; do
+  reset; rm -f "$BOARD"; printf 'started %s\n' "$NOW" > "$BOARD"; hw_state phase=idle
+  send PreCompact --arg trigger $trig
+  ck "precompact-marks-$trig" "compacting 1 line rc=0 out= keys=" "compacting $(rb_mark compacting) line rc=$RC out=$(out) keys=$(keys)" "PreCompact ($trig) with a board and the flow in standby: this session is compacting"
+  send PostCompact --arg trigger $trig
+  ck "postcompact-marks-$trig" "compacted 1 line 1 rc=0 out= keys=" "compacted $(rb_mark compacted) line $(rb_lines) rc=$RC out=$(out) keys=$(keys)" "PostCompact ($trig): the same session line is compacted, there is still one"
+done
+reset; rm -f "$BOARD"; printf 'started %s\n' "$NOW" > "$BOARD"; hw_state phase=queued stop_pending=1
+send PreCompact --arg trigger manual
+ck "precompact-marks-and-flow" "1 compacting" "$(rb_mark compacting) $(hw phase)" "the flow's own queued compact is marked too, and the flow still moves to compacting"
+reset; rm -f "$BOARD"; printf 'started %s\n' "$NOW" > "$BOARD"; hw_state phase=idle
+send PostCompact --arg trigger manual
+ck "postcompact-marks-without-precompact" "1 line 1" "$(rb_mark compacted) line $(rb_lines)" "the board came up after PreCompact: PostCompact alone writes compacted"
+reset; rm -f "$BOARD"; hw_state phase=idle
+for ev in PreCompact PostCompact; do for trig in manual auto; do send $ev --arg trigger $trig; done; done
+ck "no-round-no-file" "absent" "$([ -e "$BOARD" ] && echo present || echo absent)" "no board: a round of PreCompact/PostCompact does not make one"
+reset; rm -f "$BOARD"; hw_state phase=compacting interrupted=1; box empty "2 1 0"
+send PostCompact --arg trigger manual
+ck "no-round-same-as-before" "standby rc=0 board=absent" "$(hw phase) rc=$RC board=$([ -e "$BOARD" ] && echo present || echo absent)" "no board, forced compacting: PostCompact ends as before and makes no board"
+
 unset TMUX TMUX_PANE FAKE_SCREEN FAKE_CURSOR
 exit $fail

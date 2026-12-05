@@ -13,6 +13,12 @@ SMART_COMPACT_RATE_SAMPLES=5
 SMART_COMPACT_HISTORY_PER_ACCOUNT=20
 SMART_COMPACT_SENT_TTL_SEC=120
 SMART_COMPACT_COMPACT_TTL_SEC=900
+# How long a session waiting on the round board (see __round_waiting) waits before it asks
+# again whether the list is empty.
+SMART_COMPACT_ROUND_POLL_SEC=15
+# A `switching` claim on the round board that old is dead: its owner died. Longer than the
+# longest `cswap switch` (CSWAP_SWITCH_TIMEOUT_SEC plus CSWAP_KILL_AFTER_SEC, 30 + 5).
+SMART_COMPACT_SWITCH_CLAIM_TTL_SEC=60
 SMART_COMPACT_STOPPED_TTL_SEC=900
 # Both flows start a compact only when the context has reached this many tokens
 # (see __context_ready).
@@ -1048,6 +1054,186 @@ __unlock() {
   flock -u "$__fd" 2>/dev/null
   exec {__fd}>&-
   __LOCK_FD=''
+  return 0
+}
+
+# ---- the round board: one account switch, coordinated across the sessions of this machine ----
+# <base>/smart-compact-round (base is ${IC_TMP_BASE:-/tmp/claude-<uid>}), one line per fact,
+# fields separated by spaces:
+#   started <epoch>                       when this round began
+#   failed <n,n,...>                      accounts whose switch failed this round (omitted when none)
+#   switching <sessionId> <epoch>         the session that holds the right to switch (omitted when none)
+#   session <sessionId> <state> <epoch>   the progress of one session: compacting, compacted, exempt
+#                                         (or sent, which only has to be understood here)
+# It exists only while a round runs. A line that is not understood is skipped, and a file with
+# no valid `started` line is read as no board at all (but not deleted: whoever writes next
+# rewrites it whole). __round_lock guards it on a lock of its own, with its own fd variable,
+# so it never clashes with __lock. The rules for the lock: hold it only to read or write the
+# board, never while running the helper, the roll call, cswap or sleep, and never together
+# with a session's state lock.
+# SMART_COMPACT_SELF is the sessionId of the hook that is running (set by both flow scripts).
+SMART_COMPACT_SELF="${SMART_COMPACT_SELF:-}"
+
+__round_file() { printf '%s/smart-compact-round' "${IC_TMP_BASE:-/tmp/claude-$(id -u)}"; }
+
+__ROUND_LOCK_FD=''
+__round_lock() {
+  local __fd file
+  file="$(__round_file).lock"
+  mkdir -p "${file%/*}" 2>/dev/null || return 1
+  { exec {__fd}>>"$file"; } 2>/dev/null || return 1
+  if ! flock "$__fd"; then exec {__fd}>&-; return 1; fi
+  __ROUND_LOCK_FD="$__fd"
+}
+
+__round_unlock() {
+  local __fd="${__ROUND_LOCK_FD:-}"
+  [ -n "$__fd" ] || return 0
+  flock -u "$__fd" 2>/dev/null
+  exec {__fd}>&-
+  __ROUND_LOCK_FD=''
+  return 0
+}
+
+# __round_put <sessionId> <state> <epoch>: sets that session's line in RB_sessions, replacing
+# the one it had (a session never has two).
+__round_put() {
+  local out='' s st e
+  while read -r s st e; do
+    [ -n "$s" ] && [ "$s" != "$1" ] && out+="$s $st $e"$'\n'
+  done <<< "$RB_sessions"
+  RB_sessions="${out}$1 $2 $3"
+}
+
+# __round_read: reads the board into RB_exists (0 or 1), RB_started, RB_failed,
+# RB_switching_sid, RB_switching_at and RB_sessions (one `<sessionId> <state> <epoch>` per
+# line). Always returns 0 and prints nothing. The caller may hold the lock or not (without it
+# the result is only good for a decision that can be taken back).
+__round_read() {
+  local file line kw a b c extra have=0
+  RB_exists=0 RB_started=0 RB_failed='' RB_switching_sid='' RB_switching_at=0 RB_sessions=''
+  file="$(__round_file)"
+  [ -f "$file" ] && [ -r "$file" ] || return 0
+  while IFS= read -r line || [ -n "$line" ]; do
+    kw='' a='' b='' c='' extra=''
+    read -r kw a b c extra <<< "$line"
+    [ -z "$extra" ] || continue
+    case "$kw" in
+      started)
+        case "$a" in ''|*[!0-9]*) continue ;; esac
+        [ "${#a}" -le 15 ] && [ -z "$b" ] || continue
+        RB_started=$((10#$a)); have=1 ;;
+      failed)
+        case "$a" in ''|*[!0-9,]*|,*|*,|*,,*) continue ;; esac
+        [ -z "$b" ] || continue
+        RB_failed="$a" ;;
+      switching)
+        case "$b" in ''|*[!0-9]*) continue ;; esac
+        [ -n "$a" ] && [ "${#b}" -le 15 ] && [ -z "$c" ] || continue
+        RB_switching_sid="$a" RB_switching_at=$((10#$b)) ;;
+      session)
+        case "$b" in compacting|compacted|exempt|sent) ;; *) continue ;; esac
+        case "$c" in ''|*[!0-9]*) continue ;; esac
+        [ -n "$a" ] && [ "${#c}" -le 15 ] || continue
+        __round_put "$a" "$b" "$((10#$c))" ;;
+    esac
+  done < "$file" 2>/dev/null
+  if [ "$have" = 1 ]; then
+    RB_exists=1
+  else
+    RB_started=0 RB_failed='' RB_switching_sid='' RB_switching_at=0 RB_sessions=''
+  fi
+  return 0
+}
+
+# __round_write: writes RB_started, RB_failed, RB_switching_* and RB_sessions back (a temp file
+# in the same directory, then mv). The caller holds the lock. 1 when it could not.
+__round_write() {
+  local file tmp s st e
+  file="$(__round_file)"
+  mkdir -p "${file%/*}" 2>/dev/null || return 1
+  tmp="$(mktemp "$file.XXXXXX" 2>/dev/null)" || return 1
+  {
+    printf 'started %s\n' "$RB_started"
+    [ -z "$RB_failed" ] || printf 'failed %s\n' "$RB_failed"
+    [ -z "$RB_switching_sid" ] || printf 'switching %s %s\n' "$RB_switching_sid" "$RB_switching_at"
+    while read -r s st e; do
+      [ -z "$s" ] || printf 'session %s %s %s\n' "$s" "$st" "$e"
+    done <<< "$RB_sessions"
+  } > "$tmp" 2>/dev/null && mv -f "$tmp" "$file" 2>/dev/null || { rm -f "$tmp" 2>/dev/null; return 1; }
+}
+
+# __round_start <now>: under the lock, creates the board when there is none (a board that is
+# there is left as it is). 0 when the board exists afterwards, 1 when it could not be made.
+__round_start() {
+  local rc=0
+  __round_lock || return 1
+  __round_read
+  if [ "$RB_exists" = 0 ]; then
+    RB_started="${1:-0}"
+    __round_write || rc=1
+  fi
+  __round_unlock
+  return "$rc"
+}
+
+# __round_mark <sessionId> <state> <now>: under the lock, records that session's progress, only
+# when the board exists (this never makes one). A session id with a space in it, or an empty
+# one, is not written.
+__round_mark() {
+  local sid="${1:-}"
+  case "$sid" in ''|*[[:space:]]*) return 0 ;; esac
+  __round_lock || return 0
+  __round_read
+  if [ "$RB_exists" = 1 ]; then
+    __round_put "$sid" "$2" "${3:-0}"
+    __round_write || true
+  fi
+  __round_unlock
+  return 0
+}
+
+# __round_clear: under the lock, deletes the board.
+__round_clear() {
+  __round_lock || return 1
+  rm -f "$(__round_file)" 2>/dev/null
+  __round_unlock
+}
+
+# __round_waiting <now>: prints the sessionId of every session this round still waits for, one
+# per line, and nothing when none. It takes no lock (the roll call reads transcripts, which
+# must not happen under it) and does not touch the caller's RB_* variables. A session counts
+# when it is alive and interactive (the roll call lists it), is not this one
+# (SMART_COMPACT_SELF: its own compact is the forced flow's business, and its `compacted` may
+# not be written yet when its PostCompact asks), and either
+#   - the board has it as `compacting` for less than SMART_COMPACT_COMPACT_TTL_SEC, whatever
+#     the roll call says, or
+#   - the roll call says it needs a compact and the board does not have it as `compacted` or
+#     `exempt` (a `compacting` that has timed out is looked at by the roll call like any other).
+# An unreadable sessions directory means an empty roll call, so an empty list.
+__round_waiting() {
+  local now="${1:-0}" RB_exists RB_started RB_failed RB_switching_sid RB_switching_at RB_sessions
+  local scan pid sid status wf name ns cwd s st e state at roll tp ctx hot mux need
+  case "$now" in ''|*[!0-9]*) now=0 ;; esac
+  __round_read
+  scan="$(__sessions_scan 2>/dev/null)"
+  [ -n "$scan" ] || return 0
+  while IFS=$'\t' read -r pid sid status wf name ns cwd <&3; do
+    [ -n "$sid" ] || continue
+    [ "$sid" != "${SMART_COMPACT_SELF:-}" ] || continue
+    state='' at=0
+    while read -r s st e; do
+      [ "$s" = "$sid" ] && { state="$st"; at="$e"; }
+    done <<< "$RB_sessions"
+    case "$state" in compacted|exempt) continue ;; esac
+    if [ "$state" = compacting ] && [ "$now" -ge "$at" ] && [ $(( now - at )) -lt "$SMART_COMPACT_COMPACT_TTL_SEC" ]; then
+      printf '%s\n' "$sid"
+      continue
+    fi
+    roll="$(__session_roll "$pid" "$sid" "$status" "$now" </dev/null 2>/dev/null)"
+    IFS=$'\t' read -r tp ctx hot mux need <<< "$roll"
+    case "$need" in yes) printf '%s\n' "$sid" ;; esac
+  done 3<<< "$scan"
   return 0
 }
 

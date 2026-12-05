@@ -1151,6 +1151,8 @@ __round_read() {
 __round_write() {
   local file tmp s st e
   file="$(__round_file)"
+  # (mv would move the temp file into a directory that is in the way and report success)
+  [ ! -d "$file" ] || return 1
   mkdir -p "${file%/*}" 2>/dev/null || return 1
   tmp="$(mktemp "$file.XXXXXX" 2>/dev/null)" || return 1
   {
@@ -1164,7 +1166,8 @@ __round_write() {
 }
 
 # __round_start <now>: under the lock, creates the board when there is none (a board that is
-# there is left as it is). 0 when the board exists afterwards, 1 when it could not be made.
+# there is left as it is). 0 when a board exists afterwards, 1 when it could not be created
+# (the lock or the write failed).
 __round_start() {
   local rc=0
   __round_lock || return 1
@@ -1202,34 +1205,41 @@ __round_clear() {
 
 # __round_waiting <now>: prints the sessionId of every session this round still waits for, one
 # per line, and nothing when none. It takes no lock (the roll call reads transcripts, which
-# must not happen under it) and does not touch the caller's RB_* variables. A session counts
-# when it is alive and interactive (the roll call lists it), is not this one
-# (SMART_COMPACT_SELF: its own compact is the forced flow's business, and its `compacted` may
-# not be written yet when its PostCompact asks), and either
-#   - the board has it as `compacting` for less than SMART_COMPACT_COMPACT_TTL_SEC, whatever
-#     the roll call says, or
-#   - the roll call says it needs a compact and the board does not have it as `compacted` or
-#     `exempt` (a `compacting` that has timed out is looked at by the roll call like any other).
-# An unreadable sessions directory means an empty roll call, so an empty list.
+# must not happen under it) and does not touch the caller's RB_* variables. The list is the
+# union of
+#   - the sessions the board has as `compacting` for less than SMART_COMPACT_COMPACT_TTL_SEC
+#     (a stamp later than now counts as fresh), whatever the roll call says or whether the
+#     roll call lists them at all: the wait ends when the session turns `compacted`, or at the
+#     timeout, which is what keeps it finite
+#   - the sessions the roll call lists (alive, interactive) that need a compact and are not
+#     `compacted` or `exempt` on the board
+# each named once, and never this session (SMART_COMPACT_SELF: its own compact is the forced
+# flow's business, and its `compacted` may not be written yet when its PostCompact asks).
+# An unreadable sessions directory means an empty roll call, so only the first part is left.
 __round_waiting() {
   local now="${1:-0}" RB_exists RB_started RB_failed RB_switching_sid RB_switching_at RB_sessions
-  local scan pid sid status wf name ns cwd s st e state at roll tp ctx hot mux need
+  local scan pid sid status wf name ns cwd s st e state roll tp ctx hot mux need seen=$'\n'
   case "$now" in ''|*[!0-9]*) now=0 ;; esac
   __round_read
+  while read -r s st e; do
+    [ "$st" = compacting ] && [ "$s" != "${SMART_COMPACT_SELF:-}" ] || continue
+    # (a stamp later than now gives a negative age, which is below the limit: fresh)
+    if [ $(( now - e )) -lt "$SMART_COMPACT_COMPACT_TTL_SEC" ]; then
+      printf '%s\n' "$s"
+      seen+="$s"$'\n'
+    fi
+  done <<< "$RB_sessions"
   scan="$(__sessions_scan 2>/dev/null)"
   [ -n "$scan" ] || return 0
   while IFS=$'\t' read -r pid sid status wf name ns cwd <&3; do
     [ -n "$sid" ] || continue
     [ "$sid" != "${SMART_COMPACT_SELF:-}" ] || continue
-    state='' at=0
+    case "$seen" in *$'\n'"$sid"$'\n'*) continue ;; esac
+    state=''
     while read -r s st e; do
-      [ "$s" = "$sid" ] && { state="$st"; at="$e"; }
+      [ "$s" = "$sid" ] && state="$st"
     done <<< "$RB_sessions"
     case "$state" in compacted|exempt) continue ;; esac
-    if [ "$state" = compacting ] && [ "$now" -ge "$at" ] && [ $(( now - at )) -lt "$SMART_COMPACT_COMPACT_TTL_SEC" ]; then
-      printf '%s\n' "$sid"
-      continue
-    fi
     roll="$(__session_roll "$pid" "$sid" "$status" "$now" </dev/null 2>/dev/null)"
     IFS=$'\t' read -r tp ctx hot mux need <<< "$roll"
     case "$need" in yes) printf '%s\n' "$sid" ;; esac

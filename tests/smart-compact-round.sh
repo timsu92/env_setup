@@ -109,6 +109,9 @@ rm -rf "$BOARD"; mkdir -p "$BOARD"
 got="$(icx '__round_read; echo "$?|$RB_exists"; __round_mark s1 compacting 1; echo "$?"' 2>"$T/err")"
 ck round-board-is-dir "0|0
 0" "$got" "the board path is a directory: reads as no board, marking does nothing and does not fail"
+got="$(icx '__round_start 5; echo "$?"' 2>/dev/null)"
+ck round-board-is-dir-write "1|" "$got|$(ls -A "$BOARD")" "the board path is a directory: __round_start fails (1) and nothing is moved into it"
+ck round-board-is-dir-clean "" "$(ls -A "$IC_TMP_BASE" | grep -v -e '^smart-compact-round$' -e '^smart-compact-round.lock$')" "and no temp file is left next to it"
 rm -rf "$BOARD"
 
 # the lock: a second holder waits, and the lock is its own (not __lock's fd)
@@ -121,14 +124,18 @@ if [ -n "$fa" ] && [ "$fa" != "$fb" ] && [ "$fa" = "$fc" ] && [ "$(printf '%s\n'
 else
   bad round-lock-own-fd "two fds, both released" "$got"
 fi
-( icx '__round_lock; sleep 1; __round_unlock' ) & HP=$!
+# a holder signals through files: ready once it has the lock, and lets go when told to
+rm -f "$T/ready" "$T/release" "$T/got"
+( RDY="$T/ready" REL="$T/release" icx '__round_lock; : > "$RDY"; for _ in $(seq 200); do [ -e "$REL" ] && break; sleep 0.05; done; __round_unlock' ) & HP=$!
 KILLS+=("$HP")
-sleep 0.3
-t0=$(date +%s%N)
-icx '__round_lock; __round_unlock'
-t1=$(date +%s%N)
-wait "$HP"
-[ $(( (t1 - t0) / 1000000 )) -ge 400 ] && pass round-lock-excludes "a second __round_lock waits for the first ($(( (t1 - t0) / 1000000 )) ms)" || bad round-lock-excludes "waits about 700 ms" "$(( (t1 - t0) / 1000000 )) ms"
+for _ in $(seq 100); do [ -e "$T/ready" ] && break; sleep 0.05; done
+( GOT="$T/got" icx '__round_lock; : > "$GOT"; __round_unlock' ) & TP2=$!
+KILLS+=("$TP2")
+sleep 0.5   # a taker that is not blocked would have the lock long before this
+if [ -e "$T/ready" ] && [ ! -e "$T/got" ]; then pass round-lock-blocks "a second __round_lock waits while the first is held"; else bad round-lock-blocks "ready and not got" "ready=$([ -e "$T/ready" ] && echo y || echo n) got=$([ -e "$T/got" ] && echo y || echo n)"; fi
+: > "$T/release"
+wait "$HP" "$TP2"
+[ -e "$T/got" ] && pass round-lock-released "the second taker gets the lock once the first lets go" || bad round-lock-released "got" "second taker never got it"
 
 # ---- __round_waiting ----
 NOW=$(date +%s)
@@ -164,9 +171,29 @@ ck waiting-compacting-expired-needs "sidA" "$WAIT" "compacting but timed out, an
 fresh
 sleep 0.2 & DP=$!; wait "$DP"
 printf '{"pid":%s,"sessionId":"sidD","cwd":"/p","procStart":"12345","entrypoint":"cli","name":"n","nameSource":"user","status":"busy"}\n' "$DP" > "$SD/$DP.json"
-board "started $NOW" "session sidD compacting $((NOW - 10))"
+board "started $NOW" "session sidD compacting $((NOW - 100))"
 waiting "$NOW"
-ck waiting-dead-session "" "$WAIT" "a session that is no longer alive is not waited for, whatever the board says"
+ck waiting-dead-compacting "sidD" "$WAIT" "a session that is gone but was marked compacting 100 s ago is still waited for (until compacted or 900 s)"
+board "started $NOW" "session sidD compacting $((NOW - 901))"
+waiting "$NOW"
+ck waiting-dead-compacting-expired "" "$WAIT" "marked compacting 901 s ago and gone: not waited for"
+fresh   # no session record at all, not even a dead one
+board "started $NOW" "session sidG compacting $((NOW - 100))"
+waiting "$NOW"
+ck waiting-unlisted-compacting "sidG" "$WAIT" "a compacting session the roll call does not list at all is waited for"
+board "started $NOW" "session sidG compacted $((NOW - 100))"
+waiting "$NOW"
+ck waiting-unlisted-compacted "" "$WAIT" "once it is compacted it is not"
+fresh; sim sidA 300000
+board "started $NOW" "session sidA compacting $((NOW - 100))"
+waiting "$NOW"
+ck waiting-dedup "sidA" "$WAIT" "listed by the roll call and compacting on the board: named once"
+board "started $NOW" "session sidA compacting $((NOW + 100))"
+SMART_COMPACT_SESSIONS_DIR="$T/nowhere" waiting "$NOW"
+ck waiting-compacting-future "sidA" "$WAIT" "a compacting stamp later than now (clock skew) counts as fresh"
+board "started $NOW" "session sidB compacting $((NOW - 100))"
+WAIT="$(SMART_COMPACT_SELF=sidB icx "__round_waiting $NOW" 2>/dev/null | sort | tr '\n' ' ')"
+ck waiting-self-compacting-unlisted "sidA " "$WAIT" "self marked compacting is left out (only sidA, needing a compact, remains)"
 
 fresh; sim sidA 300000; sim sidB 300000
 board "started $NOW"
@@ -178,10 +205,10 @@ ck waiting-excludes-self-compacting "sidB " "$WAIT" "self is left out even when 
 
 fresh; sim sidA 300000
 SMART_COMPACT_SESSIONS_DIR="$T/nowhere" waiting "$NOW"
-ck waiting-no-sessions "" "$WAIT" "the sessions directory is not there: an empty list"
+ck waiting-no-sessions "" "$WAIT" "the sessions directory is not there and the board is empty: an empty list"
 board "started $NOW" "session sidA compacting $((NOW - 10))"
 SMART_COMPACT_SESSIONS_DIR="$T/nowhere" waiting "$NOW"
-ck waiting-no-sessions-compacting "" "$WAIT" "no roll call and a compacting on the board: still an empty list (nothing is known to be alive)"
+ck waiting-no-sessions-compacting "sidA" "$WAIT" "no roll call at all, but a fresh compacting on the board: still waited for"
 
 # the caller's own RB_* and state survive the call
 fresh; sim sidA 300000

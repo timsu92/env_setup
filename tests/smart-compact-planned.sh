@@ -1048,6 +1048,22 @@ ck "pc-switch-sent" "$EXP_CONT" "$(sent)"
 st_all "pc-switch-state" "phase=continuing suppress=0"
 no_stdout "pc-switch-quiet"
 
+# A round is on (the board exists): __pick_switch does not switch, whatever `planned` says.
+# The PostCompact goes on to the gate and sends 繼續.
+pchist 20 10; pc_cur $R5
+printf '1 KEY1 1 1 50 %s 20 %s 1 1\n2 KEY2 0 1 10 %s 20 %s 1 1\n3 KEY3 0 1 10 %s 20 %s 1 1\n' $R5 $R7 $R5 $R7 $R5 $R7 > "$T/accounts"
+echo 'switch 3' > "$T/planned"
+printf 'started %s\n' "$(date +%s)" > "$IC_TMP_BASE/smart-compact-round"
+export STUB_SIDE="\"$T/apply-switch\""
+pc_bg; pc_wait 10
+unset STUB_SIDE
+rm -f "$IC_TMP_BASE/smart-compact-round"
+: > "$T/accounts"; : > "$T/planned"
+ck "pick-switch-skips-in-round-rc" "0" "$RC"
+ck "pick-switch-skips-in-round" "" "$(switched)"
+ck "pick-switch-skips-in-round-asked" "0" "$(grep -c '^helper planned' "$FAKE_LOG")"
+ck "pick-switch-skips-in-round-sent" "$EXP_CONT" "$(sent)"
+
 # #2 is usable in `accounts`, but planned does not say `switch <n>` -> no switch, 繼續.
 # `switch` without a number is no switch either.
 for ans in stay error:boom error:cswap_list_failed '' 'switch' 'switch x' 'switch 2x'; do

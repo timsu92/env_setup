@@ -35,7 +35,10 @@ STUB
 chmod +x "$T/hwap-helper.sh"
 export STUB_SEQ="$T/seq"
 
-seq_set() { printf '%s\n' "$@" > "$STUB_SEQ"; }
+# seq_set <answer>...: the helper's next answers, one per call. It also removes the round board: a gate whose
+# switch failed leaves the board with the failed account on it (for the next gate of that round to keep
+# off), and every row here is a round of its own.
+seq_set() { rm -f "$IC_TMP_BASE/smart-compact-round" "$IC_TMP_BASE/smart-compact-round.lock"; printf '%s\n' "$@" > "$STUB_SEQ"; }
 # helper_calls: the helper's gate questions, one per line ("" = no --exclude)
 helper_calls() { grep '^helper ' "$FAKE_LOG" | grep -v '^helper accounts' | sed 's/^helper //'; }
 # acct <num> [active 0|1]: one `accounts` line

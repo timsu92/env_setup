@@ -707,7 +707,9 @@ __ic_wait_abort() {
 
 # __pick_switch: switches to the account the helper's `planned` query names
 # (`switch <num>`) through __switch_to, which also confirms through the helper's
-# `accounts` that it is now the active one; 0 when it did. Any other answer
+# `accounts` that it is now the active one; 0 when it did. While a round is on (the
+# round board exists) it does nothing and returns 1: the round decides when the
+# account is switched, and the __gate call that follows takes part in it. Any other answer
 # (`stay`, `error:*`, empty) is no switch. An account whose switch failed goes on
 # PC_FAILED (comma separated, one list for the whole PostCompact run, shared with
 # the __gate call of the same PostCompact: it takes it as its failed_var, so an
@@ -721,6 +723,7 @@ PC_FAILED=''
 __pick_switch() {
   local verb n
   [ -x "$__HWAP_HELPER" ] || return 1
+  __round_exists && return 1
   while :; do
     # A failed switch can take a while (a timeout): the user or Claude's exit
     # may have ended the wait meanwhile, and no other account is switched to then.

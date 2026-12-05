@@ -11,7 +11,8 @@ SRC="$TESTS_DIR/../ansible/roles/claude_code/files"
 T="$(mktemp -d)"
 # KILLS: every sleep a row starts, killed on exit
 KILLS=()
-trap 'kill "${KILLS[@]}" 2>/dev/null; rm -rf "$T" "$ISO"' EXIT
+# (a gate a row leaves running is a bash -c with the library's path in its command line)
+trap 'kill "${KILLS[@]}" 2>/dev/null; pkill -f -- "$T/common-helpers.sh" 2>/dev/null; rm -rf "$T" "$ISO"' EXIT
 cp "$SRC/common-helpers.sh" "$T/common-helpers.sh"
 # icx '<shell code>': runs the code with the library loaded, under set -u, like the hooks' libraries are
 icx() { bash -c 'set -u; . "$1"; eval "$2"' _ "$T/common-helpers.sh" "$1"; }
@@ -216,4 +217,198 @@ board "started $NOW" "session sidB compacted 5"
 got="$(icx 'RB_exists=7 RB_sessions=mine IC_phase=armed; __round_waiting '"$NOW"' >/dev/null; echo "$RB_exists|$RB_sessions|$IC_phase"')"
 ck waiting-keeps-callers-vars "7|mine|armed" "$got" "__round_waiting leaves the caller's RB_* and IC_* as they were"
 
+# ---- the gate ----
+# __gate with a board: starts a round, pauses while other sessions have to compact, claims the right to
+# switch, and ends the round. A stub helper answers by file (hmode) and by what `cswap switch` was logged
+# (the fake cswap logs every call to FAKE_LOG), and records every call it gets while the board's lock is held.
+export FAKE_LOG="$T/fake.log" SMART_COMPACT_ROUND_POLL_SEC=1 SMART_COMPACT_SWITCH_CLAIM_TTL_SEC=3
+export HMODE_FILE="$T/hmode" PLANNED_FILE="$T/planned" VIOL="$T/viol" HCOUNT="$T/hcount"
+env -i sleep 3600 & CLEAN_PID=$!
+KILLS+=("$CLEAN_PID")
+export IC_CLAUDE_PID=$CLEAN_PID FAKE_PANE_PID=$$
+mkdir -p "$T/hooks"
+cp "$SRC/hooks/smart-compact.sh" "$SRC/hooks/smart-compact-planned.sh" "$SRC/hooks/smart-compact-forced.sh" "$T/hooks/"
+chmod +x "$T"/hooks/*.sh
+# hmode: ok | sw<n> (switch <n> until it is active) | fail2 (switch 2, and 3 once 2 is excluded) |
+# fail2x (switch 2, error:x once 2 is excluded) | once2 (switch 2 the first time, ok after). FAILSW: accounts whose `cswap switch` fails, so they never
+# become active. STUB_HELPER_SLEEP delays a gate question's answer.
+cat > "$T/hwap-helper.sh" <<'STUB'
+#!/usr/bin/env bash
+printf 'helper %s\n' "$*" >> "$FAKE_LOG"
+lock="$IC_TMP_BASE/smart-compact-round.lock"
+if [ -e "$lock" ] && ! ( flock -n 9 ) 9>>"$lock" 2>/dev/null; then printf 'helper %s\n' "$*" >> "$VIOL"; fi
+active=1
+while read -r _ _ n; do
+  case " ${FAILSW:-} " in *" $n "*) ;; *) active="$n" ;; esac
+done < <(grep '^cswap switch ' "$FAKE_LOG" 2>/dev/null)
+case "${1:-}" in
+  accounts)
+    for n in 1 2 3; do a=0; [ "$n" = "$active" ] && a=1; printf '%s k%s %s 1 0 0 0 0 - -\n' "$n" "$n" "$a"; done
+    exit 0 ;;
+  planned) cat "$PLANNED_FILE" 2>/dev/null || echo stay; exit 0 ;;
+esac
+[ -z "${STUB_HELPER_SLEEP:-}" ] || sleep "$STUB_HELPER_SLEEP"
+excl=''; [ "${1:-}" = --exclude ] && excl="${2:-}"
+case "$(cat "$HMODE_FILE" 2>/dev/null)" in
+  sw2) [ "$active" = 2 ] && printf ok || printf 'switch 2' ;;
+  fail2)
+    case ",$excl," in
+      *,2,*) [ "$active" = 3 ] && printf ok || printf 'switch 3' ;;
+      *) [ "$active" = 2 ] && printf ok || printf 'switch 2' ;;
+    esac ;;
+  fail2x)
+    case ",$excl," in *,2,*) printf 'error:x' ;; *) printf 'switch 2' ;; esac ;;
+  once2)
+    c="$(cat "$HCOUNT" 2>/dev/null || echo 0)"; echo $((c + 1)) > "$HCOUNT"
+    [ "$c" = 0 ] && printf 'switch 2' || printf ok ;;
+  *) printf ok ;;
+esac
+STUB
+chmod +x "$T/hwap-helper.sh"
+rm -f "$VIOL"
+# gate_kill: ends every gate still running (one that waits for ever, a row's last act)
+gate_kill() { pkill -f -- "$T/common-helpers.sh" 2>/dev/null; sleep 0.2; }
+gfresh() {
+  gate_kill
+  fresh; : > "$FAKE_LOG"; rm -f "$T"/g-* "$PLANNED_FILE" "$HCOUNT"
+  echo ok > "$HMODE_FILE"; echo stay > "$PLANNED_FILE"
+  export FAILSW=''; unset STUB_SWITCH_RC_2 STUB_SWITCH_SLEEP STUB_HELPER_SLEEP
+}
+# gate <name> <self> [defer] [abort_fn]: __gate in a fresh bash as session <self>; its return code goes to $T/g-<name>.rc
+gate() {
+  rm -f "$T/g-$1.rc"
+  SMART_COMPACT_SELF="$2" bash -c '. "$1"; __HWAP_HELPER="$2"; __gate "${4:-}" "${3:-}"; echo "$?" > "$5"' \
+    _ "$T/common-helpers.sh" "$T/hwap-helper.sh" "${3:-}" "${4:-}" "$T/g-$1.rc" 2>"$T/g-$1.err"
+}
+gate_bg() { gate "$@" 2>/dev/null & GPID=$!; KILLS+=("$GPID"); disown "$GPID"; }
+# wait_rc <name> <seconds>: waits for the gate to finish, prints its return code ('running' when it did not)
+wait_rc() {
+  local i
+  for ((i = 0; i < $2 * 10; i++)); do [ -e "$T/g-$1.rc" ] && break; sleep 0.1; done
+  if [ -e "$T/g-$1.rc" ]; then cat "$T/g-$1.rc"; else echo running; fi
+}
+switched() { grep -c '^cswap switch' "$FAKE_LOG"; }
+has_board() { [ -e "$BOARD" ] && echo present || echo absent; }
+NOW=$(date +%s)
+
+gfresh; echo sw2 > "$HMODE_FILE"
+gate one sidA
+ck gate-single-session-switches "0|1|absent|2" "$(cat "$T/g-one.rc")|$(switched)|$(has_board)|$(grep '^helper ' "$FAKE_LOG" | grep -vc 'helper accounts')" "one session: the round starts and ends, one cswap switch, the helper is asked twice as before (no board, no extra question)"
+
+gfresh; echo sw2 > "$HMODE_FILE"
+gate d sidA 1
+ck gate-defer-starts-round "5|0|present" "$(cat "$T/g-d.rc")|$(switched)|$(has_board)" "defer: the round starts, nothing is switched, the gate returns 5"
+
+gfresh; echo sw2 > "$HMODE_FILE"; sim sidB 300000
+gate_bg w sidA; WP=$GPID
+sleep 2
+ck gate-waits-for-other-paused "running|0|present" "$(wait_rc w 0)|$(switched)|$(has_board)" "sidB needs a compact and has no progress: the gate is still running 2 s later, with no switch, the round is on"
+icx '__round_mark sidB compacted 1'
+ck gate-waits-for-other "0|1|absent" "$(wait_rc w 8)|$(switched)|$(has_board)" "sidB compacted: the gate switches once and ends the round"
+
+# two sessions through the entry: the second is pulled in at its next event
+export TMUX="$T/sock,1,0" TMUX_PANE=%3
+SOCK="$T/sock" CR=$'\r'
+RULE="$(printf '─%.0s' 1 2 3 4 5 6 7 8 9 10)" NB=$'\xc2\xa0'
+printf '%s\n❯%s\n%s\n' "$RULE" "$NB" "$RULE" > "$T/screen-empty"
+export FAKE_SCREEN="$T/screen-empty" FAKE_CURSOR="2 1 0"
+# send <sid> <event> [jq --arg pairs]: runs the hook for a session made by `sim`, stdout/stderr in $T/o-<sid>, $T/e-<sid>
+send() {
+  local sid="$1" ev="$2"; shift 2
+  jq -n --arg ev "$ev" --arg sid "$sid" --arg tp "$T/projects/-x/$sid.jsonl" "$@" \
+    '{session_id: $sid, transcript_path: $tp, cwd: "/tmp", hook_event_name: $ev} + ($ARGS.named | del(.ev, .sid, .tp))' \
+    | "$T/hooks/smart-compact.sh" >"$T/o-$sid" 2>"$T/e-$sid"
+}
+compacts() { grep -c 'send-keys -l -t %3 /compact' "$FAKE_LOG"; }
+conts() { grep -c 'send-keys -l -t %3 繼續' "$FAKE_LOG"; }
+gfresh; echo sw2 > "$HMODE_FILE"; sim sidA 300000; sim sidB 300000
+send sidA PreToolUse --arg tool_name Bash
+ck second-pulled-in-a-starts "1|present|0" "$(compacts)|$(has_board)|$(switched)" "sidA's PreToolUse: its /compact goes out, the round is on, no switch"
+send sidB PreToolUse --arg tool_name Bash
+ck second-pulled-in-b-follows "2|present|0" "$(compacts)|$(has_board)|$(switched)" "sidB's PreToolUse: the board does not block its forced flow, it sends /compact as well"
+send sidA PreCompact --arg trigger manual
+send sidA PostCompact --arg trigger manual > /dev/null & APID=$!
+KILLS+=("$APID")
+sleep 2.5
+ck second-pulled-in-a-waits "present|0|0" "$(has_board)|$(switched)|$(conts)" "sidA compacted but sidB has not: sidA's PostCompact holds, nothing switched, nothing sent"
+send sidB PreCompact --arg trigger manual
+send sidB PostCompact --arg trigger manual
+for _ in $(seq 80); do kill -0 "$APID" 2>/dev/null || break; sleep 0.1; done
+kill -0 "$APID" 2>/dev/null && ad=running || ad=done
+ck second-pulled-in-done "done|absent|1|2" "$ad|$(has_board)|$(switched)|$(conts)" "after sidB's PostCompact both are let through: one switch, the board is gone, both get the follow-up key"
+
+# several sessions find the list empty together: one switch
+gfresh; echo sw2 > "$HMODE_FILE"; export STUB_HELPER_SLEEP=0.5 STUB_SWITCH_SLEEP=1
+board "started $NOW" "session sidA compacted $NOW" "session sidB compacted $NOW"
+gate_bg a sidA; PA=$GPID; gate_bg b sidB; PB=$GPID
+ra="$(wait_rc a 10)"; rb="$(wait_rc b 10)"
+ck one-switch-per-round "0|0|1|absent" "$ra|$rb|$(switched)|$(has_board)" "two gates see an empty list at the same time: one cswap switch in total, both return 0"
+
+# holding the right to switch, with another session on the board: asked once more before switching
+gfresh; echo once2 > "$HMODE_FILE"
+board "started $NOW" "session sidB compacted $NOW"
+gate q sidA
+ck reask-before-switch "0|0|2" "$(cat "$T/g-q.rc")|$(switched)|$(cat "$HCOUNT")" "the first answer was switch 2, the question asked once the right to switch is held says ok: nothing is switched"
+
+# the window reset: the round ends, nobody switches
+gfresh; echo sw2 > "$HMODE_FILE"; sim sidB 300000
+gate_bg r sidA
+sleep 2
+echo ok > "$HMODE_FILE"
+ck window-reset-ends-round "0|0|absent" "$(wait_rc r 8)|$(switched)|$(has_board)" "the helper says ok while the gate is paused (planned says stay): it returns 0, no switch, the board is gone"
+
+gfresh; board "started $NOW"; echo 'switch 3' > "$PLANNED_FILE"
+gate p sidA
+ck planned-switch-keeps-round "0|0|present" "$(cat "$T/g-p.rc")|$(switched)|$(has_board)" "ok but planned says switch 3: the gate lets the turn through and the board stays"
+
+gfresh; board "started $NOW"
+gate s sidA
+ck stale-round-after-switch "0|0|absent|1" "$(cat "$T/g-s.rc")|$(switched)|$(has_board)|$(grep -c '^helper planned' "$FAKE_LOG")" "a board is left over and the helper says ok, planned says stay: the gate clears it"
+
+# a failed switch is kept on the board for the rest of the round
+gfresh; echo fail2x > "$HMODE_FILE"; export STUB_SWITCH_RC_2=1 FAILSW=2
+gate f sidA
+ck failed-switch-not-retried "3|1|started failed 2" "$(cat "$T/g-f.rc")|$(switched)|$(tr '\n' ' ' < "$BOARD" | sed 's/started [0-9]*/started/; s/ *$//')" "cswap switch 2 fails: the round stays with failed 2 on it, and 2 is not tried again"
+ck failed-switch-excluded "helper|helper --exclude 2" "$(grep '^helper ' "$FAKE_LOG" | grep -v 'helper accounts' | sed 's/ *$//' | paste -sd'|')" "the second question of that call carries --exclude 2"
+: > "$FAKE_LOG"; echo fail2 > "$HMODE_FILE"
+gate f2 sidB
+ck failed-switch-next-gate "0|helper --exclude 2|cswap switch 3|absent" "$(cat "$T/g-f2.rc")|$(grep '^helper ' "$FAKE_LOG" | grep -v 'helper accounts' | head -n1 | sed 's/ *$//')|$(grep '^cswap switch' "$FAKE_LOG" | head -n1)|$(has_board)" "another gate, later: its first question carries --exclude 2 from the board, it switches to 3 and ends the round"
+
+# the session that holds the right to switch died
+gfresh; echo sw2 > "$HMODE_FILE"
+board "started $NOW" "switching other $((NOW - 4))"
+gate_bg c sidA
+ck claim-holder-dies "0|1|absent" "$(wait_rc c 10)|$(switched)|$(has_board)" "switching other 4 s ago, the limit being 3: the gate takes over, switches, ends the round"
+gfresh; echo sw2 > "$HMODE_FILE"
+board "started $NOW" "switching other $(date +%s)"
+gate_bg c2 sidA
+ck claim-held-pauses "running|0" "$(wait_rc c2 1)|$(switched)" "switching other just now: the gate does not switch"
+gate_kill
+
+# compacting timed out
+gfresh; echo sw2 > "$HMODE_FILE"; sim sidB 100000
+board "started $NOW" "session sidB compacting $((NOW - 901))"
+gate_bg t sidA
+ck compacting-timeout-releases "0|1|absent" "$(wait_rc t 10)|$(switched)|$(has_board)" "sidB compacting 901 s ago: the gate does not wait for it, it switches and ends the round"
+gfresh; echo sw2 > "$HMODE_FILE"
+board "started $NOW" "session sidB compacting $((NOW - 100))"
+gate_bg t2 sidA
+ck compacting-fresh-pauses "running|0" "$(wait_rc t2 2)|$(switched)" "sidB compacting 100 s ago: the gate waits"
+gate_kill
+
+# PostCompact of a session that needs a compact itself and has no mark of its own yet (the planned flow
+# does not mark; run alone here, one possible schedule of the two parallel flows)
+gfresh; echo sw2 > "$HMODE_FILE"; sim sidA 300000
+mkdir -p "$IC_TMP_BASE/-x/sidA"
+printf 'phase=compacting\nkind=planned\nphase_at=%s\ndirty=0\nskip=0\nsuppress=0\nmux=tmux /s %%1\n' "$(date +%s)" > "$IC_TMP_BASE/-x/sidA/smart-compact-state"
+jq -n --arg tp "$T/projects/-x/sidA.jsonl" '{session_id: "sidA", transcript_path: $tp, cwd: "/tmp", hook_event_name: "PostCompact", trigger: "manual"}' \
+  | "$BASH" "$T/hooks/smart-compact-planned.sh" >"$T/o-plan" 2>"$T/e-plan" & PP=$!
+KILLS+=("$PP")
+for _ in $(seq 80); do kill -0 "$PP" 2>/dev/null || break; sleep 0.1; done
+kill -0 "$PP" 2>/dev/null && pd=running || pd=done
+ck postcompact-does-not-wait-self "done|1|absent|1" "$pd|$(switched)|$(has_board)|$(conts)" "its own roll-call entry needs a compact and it is not marked: it does not wait for itself, it switches and sends the follow-up key"
+
+ck helper-not-under-lock "" "$(cat "$VIOL" 2>/dev/null)" "no helper call arrived while the board's lock was held"
+
+unset FAKE_SCREEN FAKE_CURSOR TMUX TMUX_PANE
 exit $fail

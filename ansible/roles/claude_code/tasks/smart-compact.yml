@@ -30,6 +30,16 @@
     - smart-compact-planned.sh
     - smart-compact-forced.sh
 
+# ~/.local/bin already exists here: this role installs Claude Code into it first (main.yml).
+# The command reads common-helpers.sh from ~/.claude/, which common-helpers.yml deploys.
+- name: Install smart-compact command
+  ansible.builtin.copy:
+    src: smart-compact
+    dest: "{{ setup_user_home }}/.local/bin/smart-compact"
+    owner: "{{ setup_user }}"
+    group: "{{ setup_user }}"
+    mode: "0755"
+
 - name: Create smart compact skill directories
   ansible.builtin.file:
     path: "{{ claude_code_skills_dir }}/{{ item }}"

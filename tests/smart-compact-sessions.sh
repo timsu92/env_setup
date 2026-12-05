@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Tests for the roll call in common-helpers.sh: __sessions_scan (which sessions are alive
-# and interactive), __session_alive, __session_transcript and __session_need. Live sessions
-# are `sleep 300` processes started here, with session records written from their
-# /proc/<pid>/stat. Usage: smart-compact-sessions.sh
+# and interactive), __session_alive, __session_transcript and __session_need, then the
+# `smart-compact status` command built on them. Live sessions are `sleep 300` processes
+# started here, with session records written from their /proc/<pid>/stat.
+# Usage: smart-compact-sessions.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib/isolation.sh"
 source "$TESTS_DIR/lib/rows.sh"
 SRC="$TESTS_DIR/../ansible/roles/claude_code/files"
@@ -208,5 +209,106 @@ ck need-order-status-first "no status starting" "$(need starting 100 0 '' $NOW)"
 ck need-order-context-before-cache "no context 100 < 200000" "$(need idle 100 0 'tmux /s %1' $NOW)" "small context and cold cache -> the context reason comes first"
 ck need-now-garbage "yes" "$(ic __session_need idle 250000 100 'tmux /s %1' abc 2>&1)" "a now that is no number counts as 0: no error on stderr, and a hot_until of 100 is after it -> yes"
 ck need-hot-garbage "no cache cold" "$(need idle 250000 abc 'tmux /s %1' $NOW)" "a hot_until that is no number is cold"
+
+# ---- smart-compact status ----
+SC="$SRC/smart-compact"
+sc() { SC_OUT="$(SMART_COMPACT_HELPERS="${SC_HELPERS:-$T/common-helpers.sh}" bash "$SC" "$@" 2>"$T/err")"; SC_RC=$?; }
+HEADER="pid${TAB}project${TAB}name${TAB}status${TAB}context${TAB}cache${TAB}mux${TAB}compact"
+# srow <pid> <procStart> <status> <sessionId> <cwd> <name> <nameSource> [extra json members, leading comma]
+srow() {
+  printf '{"pid":%s,"sessionId":"%s","cwd":"%s","procStart":"%s","entrypoint":"cli","name":"%s","nameSource":"%s","status":"%s"%s}\n' \
+    "$1" "$4" "$5" "$2" "$6" "$7" "$3" "${8:-}" > "$SD/$1.json"
+}
+# stamp <seconds ago>: a transcript timestamp
+stamp() { date -u -d "$1 seconds ago" +%Y-%m-%dT%H:%M:%S.000Z; }
+# transcript <sessionId> <context> <api-request seconds ago>: the last assistant record has
+# <context> input tokens, the api-request is the newest main-thread request
+transcript() {
+  mkdir -p "$T/projects/-x"
+  printf '{"type":"api-request","timestamp":"%s","querySource":"repl_main_thread"}\n{"type":"assistant","isSidechain":false,"timestamp":"%s","message":{"usage":{"input_tokens":%s}}}\n' \
+    "$(stamp "$3")" "$(stamp "$3")" "$2" > "$T/projects/-x/$1.jsonl"
+}
+# mux_state <sessionId> <mux>: the state file the hook of that session would have written
+mux_state() { mkdir -p "$IC_TMP_BASE/-x/$1"; printf 'mux=%s\n' "$2" > "$IC_TMP_BASE/-x/$1/smart-compact-state"; }
+# row_of <pid>: the line of status output that starts with the pid
+row_of() { printf '%s\n' "$SC_OUT" | awk -F'\t' -v p="$1" '$1 == p'; }
+want_row() { printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s' "$@"; }
+rm -rf "$T/projects" "$IC_TMP_BASE"; mkdir -p "$IC_TMP_BASE"
+
+fresh; live
+srow "$LP" "$LS" busy sidS1 /x/env_setup fix-it user
+transcript sidS1 300000 600; mux_state sidS1 "tmux /s %1"
+sc status
+ck status-header-and-row "$HEADER
+$(want_row "$LP" env_setup fix-it busy 300000 'hot 50m' tmux yes)|0|" "$SC_OUT|$SC_RC|$(cat "$T/err")" "header, then pid project name status context cache mux compact, tab separated"
+
+fresh; live
+srow "$LP" "$LS" busy sidS2 /x/env_setup "fix it" derived
+transcript sidS2 300000 600; mux_state sidS2 "tmux /s %1"
+sc status
+ck status-derived-name-hidden "$(want_row "$LP" env_setup - busy 300000 'hot 50m' tmux yes)" "$(row_of "$LP")" "nameSource derived -> the name column is -"
+
+fresh; live
+srow "$LP" "$LS" waiting sidS3 /x/env_setup fix-it user ',"waitingFor":"permission prompt"'
+transcript sidS3 300000 600; mux_state sidS3 "tmux /s %1"
+sc status
+ck status-waiting-for "$(want_row "$LP" env_setup fix-it 'waiting:permission prompt' 300000 'hot 50m' tmux yes)" "$(row_of "$LP")" "waitingFor follows the status, and a waiting session needs a compact"
+
+fresh; live; P1=$LP; live; P2=$LP; live; P3=$LP
+srow "$P1" "$(pstart "$P1")" busy sidR1 /x/a n1 user; transcript sidR1 250000 600
+srow "$P2" "$(pstart "$P2")" busy sidR2 /x/b n2 user; transcript sidR2 150000 600; mux_state sidR2 "tmux /s %2"
+srow "$P3" "$LS" idle sidR3 /x/c n3 user; transcript sidR3 250000 7200; mux_state sidR3 "screen 1.pts-0.h 2"
+sc status
+ck status-reason-no-mux "$(want_row "$P1" a n1 busy 250000 'hot 50m' - 'no: no tmux/screen')" "$(row_of "$P1")" "no send target -> the reason is written"
+ck status-reason-context "$(want_row "$P2" b n2 busy 150000 'hot 50m' tmux 'no: context 150000 < 200000')" "$(row_of "$P2")" "a small context -> the reason is written"
+ck status-reason-cache-cold "$(want_row "$P3" c n3 idle 250000 cold screen 'no: cache cold')" "$(row_of "$P3")" "idle with a cold cache -> the reason is written, cache says cold"
+
+# no transcript to be found: the context is ? (not 0) and the cache is cold. Without the
+# transcript's path the session's state directory is not known either, so there is no mux
+fresh; live
+srow "$LP" "$LS" busy sidU1 /x/a n1 user
+sc status
+ck status-unknown-context "$(want_row "$LP" a n1 busy '?' cold - 'no: no tmux/screen')" "$(row_of "$LP")" "no transcript found: context ?, cache cold, no mux"
+# a transcript that cannot be read: the path is known, the context is not. An unknown
+# context counts as reached (as in __context_ready), so a busy session still needs a compact
+if [ "$(id -u)" != 0 ]; then
+  fresh; live; P1=$LP; live; P2=$LP
+  srow "$P1" "$(pstart "$P1")" busy sidU2 /x/a n1 user; transcript sidU2 250000 600; mux_state sidU2 "tmux /s %1"; chmod 000 "$T/projects/-x/sidU2.jsonl"
+  srow "$P2" "$LS" idle sidU3 /x/b n2 user; transcript sidU3 250000 600; mux_state sidU3 "tmux /s %2"; chmod 000 "$T/projects/-x/sidU3.jsonl"
+  sc status
+  chmod 600 "$T/projects/-x/sidU2.jsonl" "$T/projects/-x/sidU3.jsonl"
+  ck status-unreadable-transcript-busy "$(want_row "$P1" a n1 busy '?' cold tmux yes)" "$(row_of "$P1")" "unreadable transcript, busy: context ?, cache cold, an unknown context counts as reached -> yes"
+  ck status-unreadable-transcript-idle "$(want_row "$P2" b n2 idle '?' cold tmux 'no: cache cold')" "$(row_of "$P2")" "unreadable transcript, idle: context ?, no: cache cold"
+else
+  echo "SKIP [status-unreadable-transcript-busy] running as root"
+fi
+
+# nothing to list
+fresh
+sc status
+ck status-no-sessions-empty-dir "$HEADER|0|" "$SC_OUT|$SC_RC|$(cat "$T/err")" "an empty sessions directory -> only the header, rc 0, no error"
+SC_OUT="$(SMART_COMPACT_SESSIONS_DIR="$T/nowhere" SMART_COMPACT_HELPERS="$T/common-helpers.sh" bash "$SC" status 2>"$T/err")"; SC_RC=$?
+ck status-no-sessions-missing-dir "$HEADER|0|" "$SC_OUT|$SC_RC|$(cat "$T/err")" "a sessions directory that is not there -> only the header, rc 0, no error"
+fresh; live; P1=$LP; live; P2=$LP
+srow "$P1" "$(pstart "$P1")" busy sidX1 /x/a n1 user
+srow "$P2" "$LS" busy sidX2 /x/b n2 user; sed -i 's/"entrypoint":"cli"/"entrypoint":"sdk-cli"/' "$SD/$P2.json"
+srow 1 12345 busy sidX3 /x/c n3 user
+sc status
+ck status-only-live-cli "$(want_row "$P1" a n1 busy '?' cold - 'no: no tmux/screen')" "$(printf '%s\n' "$SC_OUT" | tail -n +2)" "an SDK session and a dead pid are not in the list"
+
+# the command line
+USAGE_LINE="Usage: smart-compact"
+sc
+ck cli-usage-no-args "0|1|" "$SC_RC|$(printf '%s\n' "$SC_OUT" | grep -c "^$USAGE_LINE")|$(cat "$T/err")" "no arguments -> the usage on stdout, rc 0"
+sc --help
+ck cli-usage-help "0|1|" "$SC_RC|$(printf '%s\n' "$SC_OUT" | grep -c "^$USAGE_LINE")|$(cat "$T/err")" "--help -> the usage on stdout, rc 0"
+sc -h
+ck cli-usage-h "0|1|" "$SC_RC|$(printf '%s\n' "$SC_OUT" | grep -c "^$USAGE_LINE")|$(cat "$T/err")" "-h -> the usage on stdout, rc 0"
+sc bogus
+ck cli-usage-bogus "2||1" "$SC_RC|$SC_OUT|$(grep -c "^$USAGE_LINE" "$T/err")" "an unknown subcommand -> the usage on stderr, nothing on stdout, rc 2"
+SC_HELPERS="$T/no-such-file" sc status
+ck cli-missing-helpers "1||1" "$SC_RC|$SC_OUT|$(grep -c 'smart-compact' "$T/err")" "the library is not there -> an error on stderr, rc 1, no output"
+SC_HELPERS="$T/no-such-file" sc bogus
+ck cli-missing-helpers-first "1" "$SC_RC" "the library is loaded before the subcommand is looked at: rc 1, not 2"
 
 exit $fail

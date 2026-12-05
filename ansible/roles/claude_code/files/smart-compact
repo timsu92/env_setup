@@ -1,0 +1,88 @@
+#!/usr/bin/env bash
+# smart-compact: what smart compact knows about the Claude Code sessions on this
+# machine. Read only: it sends no key to a session and changes no state file.
+#
+#   smart-compact status    one line per live interactive (cli) session
+#
+# status prints a header, then for each session, tab separated:
+#   pid project name status context cache mux compact
+#   project  the basename of the session's directory
+#   name     the session's name, only when the user gave it (else -)
+#   status   busy, waiting, idle or shell; waiting:<what> when it says what for
+#   context  the context size in tokens, ? when it cannot be told
+#   cache    hot <minutes left>m, or cold
+#   mux      tmux, screen or - (where keys can be sent to the session)
+#   compact  yes, or no: <why not>
+# On a terminal with `column` the columns are aligned, otherwise the tabs stay.
+#
+# The library is ${SMART_COMPACT_HELPERS:-${CLAUDE_CONFIG_DIR:-$HOME/.claude}/common-helpers.sh}.
+# The session records and transcripts are looked up where the library looks
+# (SMART_COMPACT_SESSIONS_DIR, SMART_COMPACT_PROJECTS_DIR).
+
+__sc_usage() {
+  cat <<'USAGE'
+Usage: smart-compact status
+  status   list the Claude Code sessions on this machine: project, name,
+           status, context size, cache heat, send target, and whether the
+           session needs a compact before an account switch (else why not)
+USAGE
+}
+
+__sc_helpers="${SMART_COMPACT_HELPERS:-${CLAUDE_CONFIG_DIR:-$HOME/.claude}/common-helpers.sh}"
+if [ ! -r "$__sc_helpers" ]; then
+  echo "smart-compact: cannot read $__sc_helpers" >&2
+  exit 1
+fi
+# shellcheck source=/dev/null
+. "$__sc_helpers" || exit 1
+
+# __sc_status: the header and the rows, tab separated.
+__sc_status() {
+  local pid sid status wf name ns cwd tr ctx hot now mux dir need cache shown_name shown_status shown_mux
+  now="$(date +%s)"
+  printf 'pid\tproject\tname\tstatus\tcontext\tcache\tmux\tcompact\n'
+  while IFS=$'\t' read -r pid sid status wf name ns cwd; do
+    [ -n "$pid" ] || continue
+    tr="$(__session_transcript "$sid")"
+    ctx="$(__context_tokens "$tr")"
+    hot="$(__cache_hot_until "$tr")"
+    dir="$(__session_dir "$tr" "$sid")"
+    __state_read "$dir"
+    mux="$IC_mux"
+    need="$(__session_need "$status" "$ctx" "$hot" "$mux" "$now")"
+    if [ "${hot:-0}" -gt "$now" ] 2>/dev/null; then
+      cache="hot $(( (hot - now + 59) / 60 ))m"
+    else
+      cache=cold
+    fi
+    shown_name=-
+    [ "$ns" = user ] && [ "$name" != - ] && shown_name="$name"
+    shown_status="$status"
+    [ "$wf" = - ] || shown_status="$status:$wf"
+    shown_mux=-
+    [ -z "$mux" ] || shown_mux="${mux%% *}"
+    case "$need" in
+      yes) need=yes ;;
+      *) need="no: ${need#no }" ;;
+    esac
+    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+      "$pid" "$(basename -- "$cwd")" "$shown_name" "$shown_status" "${ctx:-?}" "$cache" "$shown_mux" "$need"
+  done < <(__sessions_scan)
+}
+
+case "${1:-}" in
+  status)
+    if [ -t 1 ] && command -v column >/dev/null 2>&1; then
+      __sc_status | column -t -s $'\t'
+    else
+      __sc_status
+    fi
+    ;;
+  ''|-h|--help)
+    __sc_usage
+    ;;
+  *)
+    __sc_usage >&2
+    exit 2
+    ;;
+esac

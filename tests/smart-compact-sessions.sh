@@ -416,6 +416,12 @@ sc exempt alpha
 ck exempt-cli-ambiguous "2||smart-compact: alpha is ambiguous:|  alpha (one) pid $P1
   alpha (two) pid $P2|started 1000
 session sidA sent 1100" "$SC_RC|$SC_OUT|$(head -n1 "$T/err")|$(tail -n +2 "$T/err" | sort)|$(rb)" "two sessions of the project alpha: rc 2, the same listing as unhold, and the board is as it was"
+rm -rf "$IC_TMP_BASE"; mkdir -p "$IC_TMP_BASE"
+sc exempt nope
+ck exempt-cli-no-round-unknown "1||smart-compact: no round is on|absent" "$SC_RC|$SC_OUT|$(cat "$T/err")|$([ -e "$SBOARD" ] && echo present || echo absent)" "no board and a session that matches nothing: the answer is still rc 1, 'no round is on' (the round is looked at before the session)"
+sc exempt alpha
+ck exempt-cli-no-round-ambiguous "1||smart-compact: no round is on|absent" "$SC_RC|$SC_OUT|$(cat "$T/err")|$([ -e "$SBOARD" ] && echo present || echo absent)" "no board and two sessions of the project alpha: rc 1, the one line, no candidates listed"
+round_board "started 1000" "session sidA sent 1100"
 sc exempt nope
 ck exempt-cli-none "2||smart-compact: no session matches nope" "$SC_RC|$SC_OUT|$(cat "$T/err")" "no session matches: rc 2, one line on stderr"
 sc exempt

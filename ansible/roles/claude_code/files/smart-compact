@@ -26,7 +26,7 @@
 # the session, its claude pid or its session id. unhold and exempt exit 2 when that matches no session or more
 # than one (the candidates are listed). unhold exits 1 when the session is not held, i.e. its phase is not waiting
 # or the pid it records is gone or is not a smart-compact hook. exempt exits 1 when no round is on (there is no
-# board), and otherwise marks the session exempt whatever the board had for it, and prints
+# board; that is looked at before <session> is, so it is 1 whatever <session> is), and otherwise marks the session exempt whatever the board had for it, and prints
 # `exempted <project> (<name>) from this round`.
 #
 # The library is ${SMART_COMPACT_HELPERS:-${CLAUDE_CONFIG_DIR:-$HOME/.claude}/common-helpers.sh}.
@@ -135,11 +135,12 @@ __sc_unhold() {
 # __sc_exempt <session>: the board's `exempt` mark for that session, whatever it had there.
 __sc_exempt() {
   local query="$1" pid sid project name
-  __sc_resolve_one "$query" || return 2
+  # the round first: with none there is nothing to exempt from, whatever <session> is
   if ! __round_exists; then
     echo "smart-compact: no round is on" >&2
     return 1
   fi
+  __sc_resolve_one "$query" || return 2
   __round_mark "$sid" exempt "$(date +%s)"
   printf 'exempted %s (%s) from this round\n' "$project" "$name"
 }

@@ -1,8 +1,11 @@
 #!/usr/bin/env bash
 # smart-compact: what smart compact knows about the Claude Code sessions on this
-# machine. Read only: it sends no key to a session and changes no state file.
+# machine. It sends no key to a session and changes no state file. `status` only
+# reads; `unhold` sends a SIGTERM to a hook.
 #
-#   smart-compact status    one line per live interactive (cli) session
+#   smart-compact status           one line per live interactive (cli) session
+#   smart-compact unhold <session> let go of a session whose compact is held back
+#                                  until the round of account switches is over
 #
 # status prints a header, then for each session, tab separated:
 #   pid project name status context cache mux compact
@@ -15,6 +18,11 @@
 #   compact  yes, or no: <why not>
 # On a terminal with `column` the columns are aligned, otherwise the tabs stay.
 #
+# <session> is the project (the basename of the session's directory) or the name the user
+# gave the session. unhold exits 2 when that matches no session or more than one (the
+# candidates are listed), and 1 when the session is not held, i.e. its phase is not waiting
+# or the pid it records is gone or is not a smart-compact hook.
+#
 # The library is ${SMART_COMPACT_HELPERS:-${CLAUDE_CONFIG_DIR:-$HOME/.claude}/common-helpers.sh}.
 # The session records and transcripts are looked up where the library looks
 # (SMART_COMPACT_SESSIONS_DIR, SMART_COMPACT_PROJECTS_DIR).
@@ -22,9 +30,14 @@
 __sc_usage() {
   cat <<'USAGE'
 Usage: smart-compact status
+       smart-compact unhold <session>
   status   list the Claude Code sessions on this machine: project, name,
            status, context size, cache heat, send target, and whether the
            session needs a compact before an account switch (else why not)
+  unhold   let go of a session whose compact is held back until the round of
+           account switches is over: <session> is its project or the name you
+           gave it. The held hook stops and the session is back to normal,
+           and nothing is typed into it
 USAGE
 }
 
@@ -64,7 +77,52 @@ __sc_status() {
   done < <(__sessions_scan)
 }
 
+# __sc_unhold <session>: SIGTERM to the PostCompact hook that holds that session's compact.
+# Only a session that is waiting, whose recorded pid is alive and is a smart-compact script
+# (a pid that has been given to another program since is left alone), counts as held.
+__sc_unhold() {
+  local query="$1" found n pid sid project name phase pc cmd
+  found="$(__session_resolve "$query")"
+  n=0
+  [ -z "$found" ] || n="$(printf '%s\n' "$found" | wc -l)"
+  if [ "$n" -eq 0 ]; then
+    echo "smart-compact: no session matches $query" >&2
+    return 2
+  fi
+  if [ "$n" -gt 1 ]; then
+    echo "smart-compact: $query is ambiguous:" >&2
+    while IFS=$'\t' read -r pid sid project name; do
+      printf '  %s (%s) pid %s\n' "$project" "$name" "$pid" >&2
+    done <<< "$found"
+    return 2
+  fi
+  IFS=$'\t' read -r pid sid project name <<< "$found"
+  phase="$(__session_field "$sid" phase)"
+  pc="$(__session_field "$sid" pc_pid)"
+  if [ "$phase" = waiting ] && [ "${pc:-0}" -gt 0 ] 2>/dev/null; then
+    # (a pid that is gone has no /proc entry, so this read also says it is not alive)
+    cmd="$({ tr '\0' ' ' < "/proc/$pc/cmdline"; } 2>/dev/null)"
+    case "$cmd" in
+      *smart-compact*)
+        if kill -TERM "$pc" 2>/dev/null; then
+          printf 'unheld %s (%s): sent SIGTERM to %s\n' "$project" "$name" "$pc"
+          return 0
+        fi ;;
+    esac
+  fi
+  echo "$project: not held" >&2
+  return 1
+}
+
 case "${1:-}" in
+  unhold)
+    if [ $# -ne 2 ] || [ -z "$2" ]; then
+      __sc_usage >&2
+      exit 2
+    fi
+    __sc_unhold "$2"
+    exit $?
+    ;;
   status)
     if [ -t 1 ] && command -v column >/dev/null 2>&1; then
       __sc_status | column -t -s $'\t'

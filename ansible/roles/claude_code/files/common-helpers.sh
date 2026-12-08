@@ -1130,6 +1130,40 @@ __session_mux() {
   ( __state_read "$dir"; printf '%s' "$IC_mux" )
 }
 
+# __session_field <sessionId> <key>: prints the value of one state key (IC_<key>, e.g. phase
+# or pc_pid) of that session, as __state_read reads it (its default when the file has none),
+# nothing when the session's state directory is not known. Read in a subshell like
+# __session_mux, so a caller's own IC_* stay as they are. Takes no lock, so it only reads.
+__session_field() {
+  local tp dir n
+  case "${2:-}" in ''|*[!A-Za-z0-9_]*) return 0 ;; esac
+  tp="$(__session_transcript "${1:-}")"
+  [ -n "$tp" ] || return 0
+  dir="$(__session_dir "$tp" "$1")"
+  [ -n "$dir" ] || return 0
+  n="IC_$2"
+  ( __state_read "$dir"; printf '%s' "${!n:-}" )
+}
+
+# __session_resolve <query>: the live interactive sessions (__sessions_scan) that <query> names,
+# one line each, tab separated: <pid> <sessionId> <project> <name>. A session matches when its
+# name, given by the user (nameSource user), is exactly <query>, or when the basename of its
+# directory (the project) is. <name> is "-" when the user gave none. No line when nothing
+# matches (or <query> is empty); the caller decides what none, one and several lines mean.
+__session_resolve() {
+  local q="${1:-}" pid sid status wf name ns cwd project
+  [ -n "$q" ] || return 0
+  while IFS=$'\t' read -r pid sid status wf name ns cwd; do
+    [ -n "$pid" ] || continue
+    project="$(basename -- "$cwd")"
+    [ "$ns" = user ] || name=-
+    if [ "$project" = "$q" ] || { [ "$name" != - ] && [ "$name" = "$q" ]; }; then
+      printf '%s\t%s\t%s\t%s\n' "$pid" "$sid" "$project" "$name"
+    fi
+  done < <(__sessions_scan)
+  return 0
+}
+
 # __session_roll <pid> <sessionId> <status> <now>: what the roll call knows of
 # one live session, as one line of tab separated fields:
 #   <transcript> <context> <hot_until> <mux> <need>

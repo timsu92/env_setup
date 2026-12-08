@@ -1053,6 +1053,41 @@ ck hold-own-planned-claude-gone "running|waiting 0|0|" "$w1 $HRCS|$(conts)|$(cat
 hooks_kill
 unset PLANNED_HOOK
 
+# ---- smart-compact unhold lets go of a hook that holds ----
+# uh <query>: `smart-compact unhold <query>` against the sessions of these rows; rc in UR, stdout in UO, stderr in UE
+uh() { UO="$(SMART_COMPACT_HELPERS="$T/common-helpers.sh" bash "$SRC/smart-compact" unhold "$1" 2>"$T/u-err")"; UR=$?; UE="$(cat "$T/u-err")"; }
+# project <sid> <name>: the session's directory is /home/u/<name> (sim gives every session the same one)
+project() { sed -i "s#/home/u/proj#/home/u/$2#" "$(grep -l "\"sessionId\":\"$1\"" "$SD"/*.json)"; }
+
+# a foreign compact (the user's /compact) is held, the round is not over: unhold ends the hook, sends no key, and the
+# round goes on
+gfresh; echo 'switch 2' > "$PLANNED_FILE"; sim sidA 300000; project sidA alpha; sim sidB 300000; project sidB beta
+NOW=$(date +%s); board "started $NOW"
+send sidA PreCompact --arg trigger manual
+send sidA PostCompact --arg trigger manual & APID=$!
+KILLS+=("$APID")
+sleep 2
+w1="$(hook_done "$APID" 0)|$(hs sidA phase)"
+PC="$(hs sidA pc_pid)"
+uh alpha
+hook_rcs 3 "$APID"
+ck unhold-releases "running|waiting|0|unheld alpha (n): sent SIGTERM to $PC||1|standby|0|0|0|present|" "$w1|$UR|$UO|$UE|$HRCS|$(hs sidA phase)|$(hs sidA held)|$(hs sidA pc_pid)|$(keys)|$(has_board)|$(cat "$T/e-sidA")" "the hook holds sidA's foreign compact: unhold alpha exits 0 and says so, the hook ends within 3 s (rc 1, as on any SIGTERM), sidA is back in standby (held 0, pc_pid 0), no key, the board is still there"
+hooks_kill
+
+# the planned flow's own compact is held: unhold ends that hook too, and no 繼續 goes out
+gfresh; echo stay > "$PLANNED_FILE"; sim sidA 300000; project sidA alpha
+NOW=$(date +%s); board "started $NOW" "checked $NOW"
+pstate sidA compacting
+send sidA PostCompact --arg trigger manual & APID=$!
+KILLS+=("$APID")
+sleep 3
+w1="$(hook_done "$APID" 0)|$(hs sidA phase)"
+PC="$(hs sidA pc_pid)"
+uh alpha
+hook_rcs 3 "$APID"
+ck unhold-planned-own "running|waiting|0|unheld alpha (n): sent SIGTERM to $PC||1|standby|0|0|present|" "$w1|$UR|$UO|$UE|$HRCS|$(hs sidA phase)|$(hs sidA pc_pid)|$(conts)|$(has_board)|$(cat "$T/e-sidA")" "the planned flow's own compact is held: unhold alpha exits 0, the hook ends within 3 s, sidA is back in standby (pc_pid 0), no 繼續, the board stays"
+hooks_kill
+
 ck helper-not-under-lock "" "$(cat "$VIOL" 2>/dev/null)" "no helper call arrived while the board's lock was held"
 
 unset FAKE_SCREEN FAKE_CURSOR TMUX TMUX_PANE

@@ -312,6 +312,107 @@ ck cli-missing-helpers "1||1" "$SC_RC|$SC_OUT|$(grep -c 'smart-compact' "$T/err"
 SC_HELPERS="$T/no-such-file" sc bogus
 ck cli-missing-helpers-first "1" "$SC_RC" "the library is loaded before the subcommand is looked at: rc 1, not 2"
 
+# ---- __session_resolve, __session_field and smart-compact unhold ----
+# wstate <sessionId> <key=value>...: that session's state file, as its hook would have written it
+wstate() { local sid="$1"; shift; mkdir -p "$IC_TMP_BASE/-x/$sid"; printf '%s\n' "$@" > "$IC_TMP_BASE/-x/$sid/smart-compact-state"; }
+# holder: a process whose command line says it is a smart-compact script, HP is its pid
+holder() {
+  bash -c 'exec -a smart-compact-fake sleep 300' & HP=$!
+  KILLS+=("$HP")
+  local i
+  for ((i = 0; i < 30; i++)); do tr '\0' ' ' < "/proc/$HP/cmdline" 2>/dev/null | grep -q smart-compact-fake && break; sleep 0.1; done
+}
+resolve() { ic __session_resolve "$1"; }
+rm -rf "$T/projects" "$IC_TMP_BASE"; mkdir -p "$IC_TMP_BASE"
+
+fresh; live; P1=$LP; live; P2=$LP
+srow "$P1" "$(pstart "$P1")" busy sidA /x/alpha one user
+srow "$P2" "$(pstart "$P2")" busy sidB /x/beta two user
+ck resolve-by-project "$P2${TAB}sidB${TAB}beta${TAB}two" "$(resolve beta)" "the query is a project (the basename of the cwd): one line, pid, sessionId, project, name"
+ck resolve-by-project-not-a-prefix "" "$(resolve bet)" "a part of a project name does not match"
+
+fresh; live; P1=$LP; live; P2=$LP; live; P3=$LP
+srow "$P1" "$(pstart "$P1")" busy sidA /x/alpha work user
+srow "$P2" "$(pstart "$P2")" busy sidB /x/beta work derived
+srow "$P3" "$(pstart "$P3")" busy sidC /x/gamma other user
+ck resolve-by-user-name "$P1${TAB}sidA${TAB}alpha${TAB}work" "$(resolve work)" "the query is a name the user gave: that session only, a session whose name is derived is not matched by it"
+ck resolve-derived-name-shown-as-dash "$P2${TAB}sidB${TAB}beta${TAB}-" "$(resolve beta)" "a session whose name the user did not give shows - for the name"
+
+fresh; live; P1=$LP; live; P2=$LP
+srow "$P1" "$(pstart "$P1")" busy sidA /x/work one user
+srow "$P2" "$(pstart "$P2")" busy sidB /x/beta work user
+ck resolve-project-and-name-both "2" "$(resolve work | wc -l)" "one session's project and another's name are both <query>: two lines"
+ck resolve-empty-query "" "$(resolve '')" "an empty query matches nothing"
+
+# __session_field: one key of another session's state, read in a subshell
+rm -rf "$T/projects" "$IC_TMP_BASE"; mkdir -p "$IC_TMP_BASE"
+transcript sidF1 250000 600; wstate sidF1 phase=waiting pc_pid=4242 kind=forced
+transcript sidF2 250000 600
+ck field-reads-key "waiting|4242" "$(ic __session_field sidF1 phase)|$(ic __session_field sidF1 pc_pid)" "phase and pc_pid of that session's state file"
+ck field-default "standby|0" "$(ic __session_field sidF2 phase)|$(ic __session_field sidF2 pc_pid)" "a transcript but no state file: the defaults (standby, 0)"
+ck field-no-transcript "" "$(ic __session_field sidNone phase)" "a session with no transcript: nothing"
+ck field-empty-args "|" "$(ic __session_field '' phase)|$(ic __session_field sidF1 '')" "an empty sessionId or key: nothing"
+OWN="$(bash -c 'set -u; . "$1"; IC_phase=armed; IC_pc_pid=7; IC_ledger=/l
+  __session_field sidF1 phase > "$2"
+  echo "$(cat "$2")|$IC_phase|$IC_pc_pid|$IC_ledger"' _ "$T/common-helpers.sh" "$T/field-out")"
+ck field-keeps-callers-state "waiting|armed|7|/l" "$OWN" "the caller's own IC_phase, IC_pc_pid and IC_ledger are unchanged after the call"
+
+# the command line
+fresh; live; P1=$LP; live; P2=$LP
+srow "$P1" "$(pstart "$P1")" busy sidA /x/alpha one user
+srow "$P2" "$(pstart "$P2")" busy sidB /x/alpha two user
+transcript sidA 250000 600; transcript sidB 250000 600
+holder; H1=$HP; holder; H2=$HP
+wstate sidA phase=waiting kind=forced held=1 pc_pid=$H1; wstate sidB phase=waiting kind=forced held=1 pc_pid=$H2
+sc unhold alpha
+ck resolve-ambiguous-cli "2||smart-compact: alpha is ambiguous:
+  alpha (one) pid $P1
+  alpha (two) pid $P2" "$SC_RC|$SC_OUT|$(cat "$T/err")" "two sessions of the project alpha: rc 2, the first line of stderr says so, then one line for each"
+ck resolve-ambiguous-no-signal "yes yes" "$(kill -0 "$H1" 2>/dev/null && echo yes) $(kill -0 "$H2" 2>/dev/null && echo yes)" "no signal was sent to either hook"
+sc unhold nope
+ck resolve-none-cli "2||smart-compact: no session matches nope" "$SC_RC|$SC_OUT|$(cat "$T/err")" "no session matches: rc 2, one line on stderr"
+sc unhold
+ck unhold-no-argument "2||1" "$SC_RC|$SC_OUT|$(grep -c "^$USAGE_LINE" "$T/err")" "no session given: the usage on stderr, rc 2"
+sc unhold alpha beta
+ck unhold-two-arguments "2||1" "$SC_RC|$SC_OUT|$(grep -c "^$USAGE_LINE" "$T/err")" "two arguments: the usage on stderr, rc 2"
+sc --help
+ck usage-lists-unhold "1" "$(printf '%s\n' "$SC_OUT" | grep -c 'unhold <session>')" "--help names unhold <session>"
+
+# unhold sends SIGTERM to the pid the state records, when that is a smart-compact process that waits
+fresh; live; P1=$LP
+srow "$P1" "$(pstart "$P1")" busy sidA /x/alpha one user; transcript sidA 250000 600
+holder; wstate sidA phase=waiting kind=forced held=1 pc_pid=$HP
+sc unhold alpha
+wait "$HP" 2>/dev/null; hrc=$?
+ck unhold-signals "0|unheld alpha (one): sent SIGTERM to $HP||143" "$SC_RC|$SC_OUT|$(cat "$T/err")|$hrc" "a waiting session, its pid a smart-compact process: rc 0, the message, the process ended by SIGTERM (143)"
+sc unhold one
+ck unhold-by-name "1|alpha: not held" "$SC_RC|$(cat "$T/err")" "the user's name finds the session too (and the pid is gone by now: not held)"
+
+fresh; live; P1=$LP
+srow "$P1" "$(pstart "$P1")" busy sidA /x/alpha one user; transcript sidA 250000 600
+holder; wstate sidA phase=compacting kind=forced pc_pid=$HP
+sc unhold alpha
+ck unhold-not-held "1||alpha: not held|yes" "$SC_RC|$SC_OUT|$(cat "$T/err")|$(kill -0 "$HP" 2>/dev/null && echo yes)" "phase is not waiting (even with a live smart-compact pid): rc 1, alpha: not held on stderr, no signal"
+wstate sidA phase=waiting kind=forced pc_pid=0
+sc unhold alpha
+ck unhold-no-pid "1||alpha: not held" "$SC_RC|$SC_OUT|$(cat "$T/err")" "waiting but pc_pid is 0: not held"
+rm -f "$IC_TMP_BASE/-x/sidA/smart-compact-state"
+sc unhold alpha
+ck unhold-no-state "1||alpha: not held" "$SC_RC|$SC_OUT|$(cat "$T/err")" "no state file at all: not held"
+
+fresh; live; P1=$LP
+srow "$P1" "$(pstart "$P1")" busy sidA /x/alpha one user; transcript sidA 250000 600
+sleep 0.2 & DP=$!; wait "$DP"
+wstate sidA phase=waiting kind=planned pc_pid=$DP
+sc unhold alpha
+ck unhold-dead-pid "1||alpha: not held" "$SC_RC|$SC_OUT|$(cat "$T/err")" "waiting, but the pid it records has ended (a planned hold that was cut off with claude): not held, nothing is signalled"
+
+fresh; live; P1=$LP; live; P2=$LP
+srow "$P1" "$(pstart "$P1")" busy sidA /x/alpha one user; transcript sidA 250000 600
+wstate sidA phase=waiting kind=forced held=1 pc_pid=$P2
+sc unhold alpha
+ck unhold-reused-pid "1||alpha: not held|yes" "$SC_RC|$SC_OUT|$(cat "$T/err")|$(kill -0 "$P2" 2>/dev/null && echo yes)" "waiting, the pid is alive but is a sleep (the pid was reused): rc 1, and that program is still alive"
+
 # ---- __session_mux and __session_roll ----
 # another session's mux is read in a subshell: the caller's own IC_* stay as they are (the call writes to a file,
 # not into $(...), which would be a subshell on its own and hide the difference)

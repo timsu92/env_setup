@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # smart-compact: what smart compact knows about the Claude Code sessions on this
-# machine. It sends no key to a session and changes no state file. `status` only
-# reads; `unhold` sends a SIGTERM to a hook.
+# machine. It sends no key to a session and changes no state file itself. `status` only
+# reads; `unhold` sends a SIGTERM to the hook that holds a session's compact, and that hook
+# returns its session to standby.
 #
 #   smart-compact status           one line per live interactive (cli) session
 #   smart-compact unhold <session> let go of a session whose compact is held back
@@ -18,8 +19,8 @@
 #   compact  yes, or no: <why not>
 # On a terminal with `column` the columns are aligned, otherwise the tabs stay.
 #
-# <session> is the project (the basename of the session's directory) or the name the user
-# gave the session. unhold exits 2 when that matches no session or more than one (the
+# <session> is the project (the basename of the session's directory), the name the user gave
+# the session, its claude pid or its session id. unhold exits 2 when that matches no session or more than one (the
 # candidates are listed), and 1 when the session is not held, i.e. its phase is not waiting
 # or the pid it records is gone or is not a smart-compact hook.
 #
@@ -35,9 +36,9 @@ Usage: smart-compact status
            status, context size, cache heat, send target, and whether the
            session needs a compact before an account switch (else why not)
   unhold   let go of a session whose compact is held back until the round of
-           account switches is over: <session> is its project or the name you
-           gave it. The held hook stops and the session is back to normal,
-           and nothing is typed into it
+           account switches is over: <session> is its project, the name you
+           gave it, its pid or its session id. The held hook stops and the
+           session is back to normal, and nothing is typed into it
 USAGE
 }
 

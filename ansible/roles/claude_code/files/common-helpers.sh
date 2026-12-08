@@ -1148,8 +1148,11 @@ __session_field() {
 # __session_resolve <query>: the live interactive sessions (__sessions_scan) that <query> names,
 # one line each, tab separated: <pid> <sessionId> <project> <name>. A session matches when its
 # name, given by the user (nameSource user), is exactly <query>, or when the basename of its
-# directory (the project) is. <name> is "-" when the user gave none. No line when nothing
-# matches (or <query> is empty); the caller decides what none, one and several lines mean.
+# directory (the project) is, or when its claude pid or its sessionId is (the pid is what the
+# listing of an ambiguous query shows, so it is the way to be more specific when two sessions
+# have no name of their own, and a held session cannot be renamed). <name> is "-" when the user
+# gave none. No line when nothing matches (or <query> is empty); the caller decides what none,
+# one and several lines mean.
 __session_resolve() {
   local q="${1:-}" pid sid status wf name ns cwd project
   [ -n "$q" ] || return 0
@@ -1157,7 +1160,7 @@ __session_resolve() {
     [ -n "$pid" ] || continue
     project="$(basename -- "$cwd")"
     [ "$ns" = user ] || name=-
-    if [ "$project" = "$q" ] || { [ "$name" != - ] && [ "$name" = "$q" ]; }; then
+    if [ "$project" = "$q" ] || [ "$pid" = "$q" ] || [ "$sid" = "$q" ] || { [ "$name" != - ] && [ "$name" = "$q" ]; }; then
       printf '%s\t%s\t%s\t%s\n' "$pid" "$sid" "$project" "$name"
     fi
   done < <(__sessions_scan)
@@ -1750,7 +1753,9 @@ __round_hold() {
       __SLEEP_PID=
       [ "$rc" != 4 ] || return 4
       if __round_exists; then
-        __gate "$abort_fn" '' "$fv"; rc=$?
+        # (stderr off: while the hook holds, "skipping rate-limit gate for this turn" after a helper
+        # error would be every ASK_SEC and is not true of a hold, which goes on)
+        __gate "$abort_fn" '' "$fv" 2>/dev/null; rc=$?
         __SLEEP_PID=
         [ "$rc" != 4 ] || return 4
       fi

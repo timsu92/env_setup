@@ -342,6 +342,15 @@ fresh; live; P1=$LP; live; P2=$LP
 srow "$P1" "$(pstart "$P1")" busy sidA /x/work one user
 srow "$P2" "$(pstart "$P2")" busy sidB /x/beta work user
 ck resolve-project-and-name-both "2" "$(resolve work | wc -l)" "one session's project and another's name are both <query>: two lines"
+# two unnamed sessions of one project cannot be told apart by it: the pid (what the ambiguity listing shows) and the
+# sessionId each pick exactly one
+fresh; live; P1=$LP; live; P2=$LP
+srow "$P1" "$(pstart "$P1")" busy sidA /x/alpha - derived
+srow "$P2" "$(pstart "$P2")" busy sidB /x/alpha - derived
+ck resolve-by-pid "$P2${TAB}sidB${TAB}alpha${TAB}-" "$(resolve "$P2")" "two sessions in alpha: the query is the pid of one of them: that one only"
+ck resolve-by-sid "$P1${TAB}sidA${TAB}alpha${TAB}-" "$(resolve sidA)" "the same two: the query is a sessionId: that session only"
+ck resolve-pid-is-exact "|" "$(resolve "${P2}0")|$(resolve sid)" "a pid with a digit added, a part of a sessionId: no line (the whole string has to be equal)"
+
 ck resolve-empty-query "" "$(resolve '')" "an empty query matches nothing"
 
 # __session_field: one key of another session's state, read in a subshell
@@ -365,10 +374,12 @@ transcript sidA 250000 600; transcript sidB 250000 600
 holder; H1=$HP; holder; H2=$HP
 wstate sidA phase=waiting kind=forced held=1 pc_pid=$H1; wstate sidB phase=waiting kind=forced held=1 pc_pid=$H2
 sc unhold alpha
-ck resolve-ambiguous-cli "2||smart-compact: alpha is ambiguous:
-  alpha (one) pid $P1
-  alpha (two) pid $P2" "$SC_RC|$SC_OUT|$(cat "$T/err")" "two sessions of the project alpha: rc 2, the first line of stderr says so, then one line for each"
+ck resolve-ambiguous-cli "2||smart-compact: alpha is ambiguous:|  alpha (one) pid $P1
+  alpha (two) pid $P2" "$SC_RC|$SC_OUT|$(head -n1 "$T/err")|$(tail -n +2 "$T/err" | sort)" "two sessions of the project alpha: rc 2, the first line of stderr says so, then one line for each (in any order)"
 ck resolve-ambiguous-no-signal "yes yes" "$(kill -0 "$H1" 2>/dev/null && echo yes) $(kill -0 "$H2" 2>/dev/null && echo yes)" "no signal was sent to either hook"
+sc unhold "$P1"
+ck unhold-by-pid-after-ambiguity "0|unheld alpha (one): sent SIGTERM to $H1||yes" "$SC_RC|$SC_OUT|$(cat "$T/err")|$(kill -0 "$H2" 2>/dev/null && echo yes)" "unhold alpha was ambiguous: the pid it listed names the held session, whose hook gets the SIGTERM, and the other one is left alone"
+wait "$H1" 2>/dev/null
 sc unhold nope
 ck resolve-none-cli "2||smart-compact: no session matches nope" "$SC_RC|$SC_OUT|$(cat "$T/err")" "no session matches: rc 2, one line on stderr"
 sc unhold

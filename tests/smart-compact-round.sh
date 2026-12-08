@@ -297,6 +297,7 @@ case "$(cat "$HMODE_FILE" 2>/dev/null)" in
   once2)
     c="$(cat "$HCOUNT" 2>/dev/null || echo 0)"; echo $((c + 1)) > "$HCOUNT"
     [ "$c" = 0 ] && printf 'switch 2' || printf ok ;;
+  err) printf 'error:x' ;;
   *) printf ok ;;
 esac
 STUB
@@ -1086,6 +1087,20 @@ PC="$(hs sidA pc_pid)"
 uh alpha
 hook_rcs 3 "$APID"
 ck unhold-planned-own "running|waiting|0|unheld alpha (n): sent SIGTERM to $PC||1|standby|0|0|present|" "$w1|$UR|$UO|$UE|$HRCS|$(hs sidA phase)|$(hs sidA pc_pid)|$(conts)|$(has_board)|$(cat "$T/e-sidA")" "the planned flow's own compact is held: unhold alpha exits 0, the hook ends within 3 s, sidA is back in standby (pc_pid 0), no 繼續, the board stays"
+hooks_kill
+
+# the helper fails while a hook holds: the default gate inside the hold says nothing (its "skipping rate-limit gate for
+# this turn" is about a turn, and the hold goes on), and nothing is typed
+gfresh; echo err > "$HMODE_FILE"; echo stay > "$PLANNED_FILE"; sim sidA 300000; sim sidB 300000
+NOW=$(date +%s); board "started $NOW" "checked $NOW"
+send sidA PreCompact --arg trigger manual
+send sidA PostCompact --arg trigger manual & APID=$!
+KILLS+=("$APID")
+sleep 3
+w1="$(hook_done "$APID" 0)|$(hs sidA phase)|$(cat "$T/e-sidA")"
+rm -f "$BOARD"
+hook_rcs 6 "$APID"
+ck hold-helper-error-quiet "running|waiting| 0|0|" "$w1 $HRCS|$(keys)|$(cat "$T/e-sidA")" "the helper answers error:x to the hold's questions: 3 s later the hook still holds with nothing on stderr; the board is deleted, it ends, no key, nothing on stderr"
 hooks_kill
 
 ck helper-not-under-lock "" "$(cat "$VIOL" 2>/dev/null)" "no helper call arrived while the board's lock was held"

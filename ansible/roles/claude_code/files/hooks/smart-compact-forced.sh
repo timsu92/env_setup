@@ -458,15 +458,15 @@ HW_HOLD_FAILED=''
 # smart-compact-planned.sh), and any other phase is left alone too. A planned flow that was armed,
 # stopped or continuing when the foreign compact started is not in such a phase by now: its
 # PreCompact took the compact over (__ic_takeover: standby, suppress=1), so that compact is held
-# like any other, and the held return to standby keeps the suppress the takeover set. Only standby,
-# with no flow running, is held: the phase
-# becomes waiting with kind=forced, held=1 and pc_pid this process, so there is a pid for
-# `smart-compact unhold`, a SIGTERM handler (__hw_on_signal) and a waiting for the statusline to
-# show. held tells this waiting from the forced flow's own. Then __round_hold waits for the round
-# (and takes part in it, see there). Whatever ends the hold (the round is over, claude is gone, a
-# signal), the session goes back to standby and NOTHING is sent: the compact was not this flow's
-# to follow up, and the user's own next word is what continues the session. No board: nothing at
-# all happens, the hook is what it always was (nothing is read or written).
+# like any other, and the held return to standby keeps the suppress the takeover set. Only
+# standby, with no flow running, is held: the phase becomes waiting with kind=forced, held=1 and
+# pc_pid this process, so there is a pid for `smart-compact unhold`, a SIGTERM handler
+# (__hw_on_signal) and a waiting for the statusline to show. held tells this waiting from the
+# forced flow's own. Then __round_hold waits for the round (and takes part in it, see there).
+# Whatever ends the hold (the round is over, claude is gone, a signal), the session goes back to
+# standby and NOTHING is sent: the compact was not this flow's to follow up, and the user's own
+# next word is what continues the session. No board: nothing at all happens, the hook is what it
+# always was (nothing is read or written).
 __hw_hold_foreign() {
   __round_exists || return 0
   [ -n "$SDIR" ] || return 0

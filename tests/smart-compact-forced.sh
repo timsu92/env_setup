@@ -671,7 +671,13 @@ rb_lines() { grep -c '^session ' "$BOARD" 2>/dev/null; }
 # send_held <event> [jq args]: `send` in the background, given a second to start holding (RC is the hook's)
 send_held() { ( send "$@"; exit "$RC" ) & HP=$!; KILLS+=("$HP"); sleep 1; }
 # let_go: the round ends (the board is deleted), the held hook ends, RC is its code
-let_go() { rm -f "$BOARD"; wait "$HP"; RC=$?; }
+# (bounded: a hook that does not end fails the row, with RC running, instead of hanging the suite)
+let_go() {
+  local i
+  rm -f "$BOARD"
+  for ((i = 0; i < 100; i++)); do kill -0 "$HP" 2>/dev/null || break; sleep 0.1; done
+  if kill -0 "$HP" 2>/dev/null; then kill "$HP" 2>/dev/null; RC=running; else wait "$HP"; RC=$?; fi
+}
 for trig in manual auto; do
   reset; rm -f "$BOARD"; printf 'started %s\n' "$NOW" > "$BOARD"; hw_state phase=idle
   send PreCompact --arg trigger $trig

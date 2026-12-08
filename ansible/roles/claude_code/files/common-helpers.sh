@@ -329,7 +329,9 @@ __gate() {
   # helper still says "switch" and the refresh went through: success ends the round (the board is
   # deleted), a failure goes on the board's failed list and the round stays (every helper question
   # carries this call's failed list plus the board's). When the helper says "ok" and a round is
-  # on, the helper's `planned` answer decides: "stay" ends the round, anything else leaves it.
+  # on, the helper's `planned` answer decides: "stay" ends the round, anything else leaves it. That
+  # question is asked at most once per SMART_COMPACT_ROUND_ASK_SEC by all the gates of the machine
+  # together (the board's `checked` line, __round_check_due); the others let the turn through.
   # Every clear is conditional on the board that was looked at (__round_clear_if): a newer round
   # is left alone. A gate without defer marks its own session `skipped` on the board (nothing can
   # compact it from here, so nobody waits for it; a session the board has as `compacting` keeps
@@ -341,7 +343,7 @@ __gate() {
   # of after they finish. Their pid goes in __SLEEP_PID, the same variable the
   # caller's own sleeps use, so the trap kills whichever one is running.
   local abort_fn="${1:-}" defer="${2:-}" fv="${3:-}" mode="${4:-}" pl=0 hold_until=0 reset_at=0 add_tried=0 last_target='' __gate_failed=''
-  local RB_exists RB_started RB_failed RB_switching_sid RB_switching_at RB_sessions RB_gen RB_id
+  local RB_exists RB_started RB_failed RB_switching_sid RB_switching_at RB_sessions RB_gen RB_id RB_checked
   local me pending='' have_pending=0 cached='' cached_id='' ask_at=0 scan_id
   me="$(__round_token)"
   [ "$mode" != planned ] || pl=1
@@ -538,9 +540,14 @@ __gate() {
           # session it held back goes on with its own account. `switch <n>` there (a planned
           # switch, which a later round handles) or an error leaves the round as it is. Either
           # way this gate lets the turn through as it always did. The planned question takes a
-          # while, so the clear only applies to the board that was looked at before it.
-          __helper_run planned ${failed:+--exclude "$failed"} 2>/dev/null
-          case "$__HELPER_OUT" in stay) __round_clear_if "$RB_id" "$me" ;; esac
+          # while, so the clear only applies to the board that was looked at before it. It is
+          # asked at most once per SMART_COMPACT_ROUND_ASK_SEC for the whole machine
+          # (__round_check_due), as a round that is waiting for sessions that use their tools all
+          # the while would otherwise ask it on every one of their hook events.
+          if __round_check_due "$(date +%s)"; then
+            __gate_ask 1 "$failed"
+            case "$__HELPER_OUT" in stay) __round_clear_if "$RB_id" "$me" ;; esac
+          fi
         fi
         ;;
     esac
@@ -1244,6 +1251,9 @@ __unlock() {
 #                                         `started` stands for it (RB_id)
 #   failed <n,n,...>                      accounts whose switch failed this round (omitted when none)
 #   switching <sessionId> <epoch>         the session that holds the right to switch (omitted when none)
+#   checked <epoch>                       when a gate last asked the helper's `planned` query because the
+#                                         active account was usable (see __round_check_due; omitted when
+#                                         never: an older board has none, read as 0)
 #   session <sessionId> <state> <epoch>   the progress of one session: compacting, compacted, exempt,
 #                                         skipped (a gate that cannot start a forced compact for it,
 #                                         so nobody waits for it); `sent` only has to be understood here
@@ -1288,12 +1298,12 @@ __round_put() {
 }
 
 # __round_read: reads the board into RB_exists (0 or 1), RB_started, RB_failed,
-# RB_switching_sid, RB_switching_at and RB_sessions (one `<sessionId> <state> <epoch>` per
-# line). Always returns 0 and prints nothing. The caller may hold the lock or not (without it
+# RB_switching_sid, RB_switching_at, RB_checked (0 when the board has no such line) and RB_sessions
+# (one `<sessionId> <state> <epoch>` per line). Always returns 0 and prints nothing. The caller may hold the lock or not (without it
 # the result is only good for a decision that can be taken back).
 __round_read() {
   local file line kw a b c extra have=0
-  RB_exists=0 RB_started=0 RB_failed='' RB_switching_sid='' RB_switching_at=0 RB_sessions='' RB_gen='' RB_id=''
+  RB_exists=0 RB_started=0 RB_failed='' RB_switching_sid='' RB_switching_at=0 RB_sessions='' RB_gen='' RB_id='' RB_checked=0
   file="$(__round_file)"
   [ -f "$file" ] && [ -r "$file" ] || return 0
   while IFS= read -r line || [ -n "$line" ]; do
@@ -1317,6 +1327,10 @@ __round_read() {
         case "$b" in ''|*[!0-9]*) continue ;; esac
         [ -n "$a" ] && [ "${#b}" -le 15 ] && [ -z "$c" ] || continue
         RB_switching_sid="$a" RB_switching_at=$((10#$b)) ;;
+      checked)
+        case "$a" in ''|*[!0-9]*) continue ;; esac
+        [ "${#a}" -le 15 ] && [ -z "$b" ] || continue
+        RB_checked=$((10#$a)) ;;
       session)
         case "$b" in compacting|compacted|exempt|sent|skipped) ;; *) continue ;; esac
         case "$c" in ''|*[!0-9]*) continue ;; esac
@@ -1328,12 +1342,12 @@ __round_read() {
     RB_exists=1
     RB_id="${RB_gen:-$RB_started}"
   else
-    RB_started=0 RB_failed='' RB_switching_sid='' RB_switching_at=0 RB_sessions='' RB_gen='' RB_id=''
+    RB_started=0 RB_failed='' RB_switching_sid='' RB_switching_at=0 RB_sessions='' RB_gen='' RB_id='' RB_checked=0
   fi
   return 0
 }
 
-# __round_write: writes RB_started, RB_failed, RB_switching_* and RB_sessions back (a temp file
+# __round_write: writes RB_started, RB_failed, RB_switching_*, RB_checked and RB_sessions back (a temp file
 # in the same directory, then mv). The caller holds the lock. 1 when it could not.
 __round_write() {
   local file tmp s st e
@@ -1347,6 +1361,7 @@ __round_write() {
     [ -z "$RB_gen" ] || printf 'gen %s\n' "$RB_gen"
     [ -z "$RB_failed" ] || printf 'failed %s\n' "$RB_failed"
     [ -z "$RB_switching_sid" ] || printf 'switching %s %s\n' "$RB_switching_sid" "$RB_switching_at"
+    [ "$RB_checked" = 0 ] || printf 'checked %s\n' "$RB_checked"
     while read -r s st e; do
       [ -z "$s" ] || printf 'session %s %s %s\n' "$s" "$st" "$e"
     done <<< "$RB_sessions"
@@ -1442,7 +1457,7 @@ __round_skip() {
 # 1 when it was kept (or the lock failed). A clear that follows a helper call uses this, because
 # the board may have been replaced by a newer round meanwhile.
 __round_clear_if() {
-  local RB_exists RB_started RB_failed RB_switching_sid RB_switching_at RB_sessions RB_gen RB_id rc=0 now
+  local RB_exists RB_started RB_failed RB_switching_sid RB_switching_at RB_sessions RB_gen RB_id RB_checked rc=0 now
   now=$(date +%s)
   __round_lock || return 1
   __round_read
@@ -1467,7 +1482,7 @@ __round_clear_if() {
 # board, no claim, another holder, a session compacting, the lock or the write failed): the
 # caller must not switch then. This is the last locked check before `cswap switch`.
 __round_refresh() {
-  local RB_exists RB_started RB_failed RB_switching_sid RB_switching_at RB_sessions RB_gen RB_id
+  local RB_exists RB_started RB_failed RB_switching_sid RB_switching_at RB_sessions RB_gen RB_id RB_checked
   local rc=1 s st e
   __round_lock || return 1
   __round_read
@@ -1489,9 +1504,32 @@ __round_refresh() {
 # __round_exists: 0 when the board exists. It reads without the lock and leaves the caller's RB_*
 # variables as they were.
 __round_exists() {
-  local RB_exists RB_started RB_failed RB_switching_sid RB_switching_at RB_sessions RB_gen RB_id
+  local RB_exists RB_started RB_failed RB_switching_sid RB_switching_at RB_sessions RB_gen RB_id RB_checked
   __round_read
   [ "$RB_exists" = 1 ]
+}
+
+# __round_check_due <now>: whether the calling gate should ask the helper's `planned` query now
+# (the active account is usable and a round is on: is the round still needed?). The question runs a
+# `cswap list` and every hook event of every session with a board on asks it, so the whole machine
+# asks it at most once per SMART_COMPACT_ROUND_ASK_SEC: the time of the last question is the
+# board's `checked` line (RB_checked), because a gate is one process per hook event and cannot
+# remember anything itself. Under the lock it reads the board and, when the board exists and the
+# last question is at least that old (a stamp later than <now> counts as recent), writes
+# `checked <now>` and returns 0: this call asks, outside the lock. It returns 1 when it need not
+# ask: no board, a question asked recently, or the lock or the write failed (nothing is asked then,
+# and the next call tries again). It leaves the caller's RB_* variables as they were.
+__round_check_due() {
+  local RB_exists RB_started RB_failed RB_switching_sid RB_switching_at RB_sessions RB_gen RB_id RB_checked
+  local rc=1
+  __round_lock || return 1
+  __round_read
+  if [ "$RB_exists" = 1 ] && [ $(( ${1:-0} - RB_checked )) -ge "$SMART_COMPACT_ROUND_ASK_SEC" ]; then
+    RB_checked="${1:-0}"
+    if __round_write; then rc=0; fi
+  fi
+  __round_unlock
+  return "$rc"
 }
 
 # __round_claim <token> <now> [<id>]: under the lock, takes the right to switch accounts for that
@@ -1533,7 +1571,7 @@ __round_claim() {
 # when that session holds it) and, when <account> is given, adds it to the board's failed list.
 # The board stays. Nothing happens when there is no board.
 __round_release() {
-  local RB_exists RB_started RB_failed RB_switching_sid RB_switching_at RB_sessions RB_gen RB_id
+  local RB_exists RB_started RB_failed RB_switching_sid RB_switching_at RB_sessions RB_gen RB_id RB_checked
   __round_lock || return 1
   __round_read
   if [ "$RB_exists" = 1 ]; then
@@ -1559,7 +1597,7 @@ __round_release() {
 # flow's business, and its `compacted` may not be written yet when its PostCompact asks).
 # An unreadable sessions directory means an empty roll call, so only the first part is left.
 __round_waiting() {
-  local now="${1:-0}" RB_exists RB_started RB_failed RB_switching_sid RB_switching_at RB_sessions RB_gen RB_id
+  local now="${1:-0}" RB_exists RB_started RB_failed RB_switching_sid RB_switching_at RB_sessions RB_gen RB_id RB_checked
   local scan pid sid status wf name ns cwd s st e state roll tp ctx hot mux need seen=$'\n' self
   self="$(__round_self)"
   case "$now" in ''|*[!0-9]*) now=0 ;; esac

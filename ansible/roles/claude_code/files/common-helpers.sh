@@ -521,7 +521,9 @@ __gate() {
           # The planned switch is one account: done, whatever the query says now.
           [ "$pl" = 0 ] || return 0
         else
-          echo "smart-compact: switching to account $target failed (cswap switch did not succeed, or the account is not active afterwards)" >&2
+          # (planned mode is silent, as the planned flow always was; its other messages above are
+          # not reachable in it: it returns before them)
+          [ "$pl" = 1 ] || echo "smart-compact: switching to account $target failed (cswap switch did not succeed, or the account is not active afterwards)" >&2
           __failed_add "$fv" "$target"
           # The failure stays on the board for the rest of the round.
           [ "$board" = 0 ] || __round_release "$me" "$target"

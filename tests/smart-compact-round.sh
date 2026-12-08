@@ -718,7 +718,7 @@ printf 'switch 2\n' > "$PLANNED_FILE"
 PLANNED_HOOK='case "$*" in *--exclude*2*) echo "switch 3" > "$PLANNED_FILE" ;; esac'
 export PLANNED_HOOK
 gate fl sidA "" "" planned
-ck gate-planned-failed-next "0|cswap switch 2 cswap switch 3|absent" "$(cat "$T/g-fl.rc")|$(grep '^cswap switch' "$FAKE_LOG" | paste -sd' ')|$(has_board)" "cswap switch 2 fails: it goes on the failed list, the next planned question excludes it and names 3, which is switched to"
+ck gate-planned-failed-next "0|cswap switch 2 cswap switch 3|absent|0" "$(cat "$T/g-fl.rc")|$(grep '^cswap switch' "$FAKE_LOG" | paste -sd' ')|$(has_board)|$(grep -c 'switching to account' "$T/g-fl.err")" "cswap switch 2 fails: it goes on the failed list, the next planned question excludes it and names 3, which is switched to; no failure message on stderr"
 unset PLANNED_HOOK
 
 # the gate in planned mode with a failed list of its own named again by the helper: no switch, no message

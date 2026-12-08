@@ -35,6 +35,12 @@
 # board; that is looked at before <session> is, so it is 1 whatever <session> is), and otherwise marks the session exempt whatever the board had for it, and prints
 # `exempted <project> (<name>) from this round`.
 #
+# `__complete <exempt|unhold>` is for the zsh completion and is not in the usage: one line per session the
+# subcommand could take, `<token>` TAB `<project> (<name>)`. The token is the first of the name the user gave, the
+# project and the pid that names that session and no other (the same lookup as <session>), so the token can be
+# handed back as <session>. For exempt the sessions the round on still waits for (round waiting, sent or
+# compacting; none without a round), for unhold the held ones. Anything else prints nothing, and it exits 0.
+#
 # The library is ${SMART_COMPACT_HELPERS:-${CLAUDE_CONFIG_DIR:-$HOME/.claude}/common-helpers.sh}.
 # The session records and transcripts are looked up where the library looks
 # (SMART_COMPACT_SESSIONS_DIR, SMART_COMPACT_PROJECTS_DIR).
@@ -205,7 +211,51 @@ __sc_exempt() {
   printf 'exempted %s (%s) from this round\n' "$project" "$name"
 }
 
+# __sc_complete <exempt|unhold>: the candidates for <session> (see the header).
+__sc_complete() {
+  local sub="${1:-}" pid sid status wf name ns cwd _rest project shown value token cand held_pid
+  local RB_exists RB_started RB_failed RB_switching_sid RB_switching_at RB_sessions RB_gen RB_id RB_checked sc_waiting
+  case "$sub" in
+    exempt)
+      __sc_round_load "$(date +%s)"
+      [ "$RB_exists" = 1 ] || return 0
+      ;;
+    unhold) ;;
+    *) return 0 ;;
+  esac
+  while IFS=$'\t' read -r pid sid status wf name ns cwd _rest; do
+    [ -n "$pid" ] || continue
+    if [ "$sub" = exempt ]; then
+      value="$(__sc_round_value "$sid")"
+      case "${value%,held}" in
+        waiting|sent|compacting) ;;
+        *) continue ;;
+      esac
+    else
+      __sc_is_held "$sid" || continue
+    fi
+    project="$(basename -- "$cwd")"
+    shown=-
+    [ "$ns" = user ] && [ "$name" != - ] && shown="$name"
+    # the first of the three that is no other session's too: a session's pid is always its own
+    token="$pid"
+    for cand in "$shown" "$project"; do
+      [ "$cand" != - ] || continue
+      if [ "$(__session_resolve "$cand" | cut -f2)" = "$sid" ]; then
+        token="$cand"
+        break
+      fi
+    done
+    printf '%s\t%s (%s)\n' "$token" "$project" "$shown"
+  done < <(__sessions_scan)
+  return 0
+}
+
 case "${1:-}" in
+  __complete)
+    __sc_complete "${2:-}"
+    exit $?
+    ;;
   exempt)
     if [ $# -ne 2 ] || [ -z "$2" ]; then
       __sc_usage >&2

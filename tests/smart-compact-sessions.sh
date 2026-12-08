@@ -542,6 +542,57 @@ sc status
 ck status-round-name-with-space "9|fix the bug|sent" "$(row_of "$PB" | awk -F'\t' '{print NF "|" $3 "|" $9}')" "a name with spaces: nine tab separated fields, the name in the third, the round value in the last"
 rm -rf "$IC_TMP_BASE"; mkdir -p "$IC_TMP_BASE"
 
+# ---- smart-compact __complete: the candidates the zsh completion offers ----
+# One line per session, <token> TAB <project> (<name>). The token is the first of the user's name, the project and
+# the pid that makes __session_resolve name that session and no other, so `smart-compact exempt <token>` works.
+rstart; rsess sidB /x/beta - derived; PB=$LP; rsess sidC /x/gamma; PC=$LP
+round_board "started $RSTART" "session sidC compacted $RNOW"
+sc __complete exempt
+ck complete-exempt "0|beta${TAB}beta (-)|" "$SC_RC|$SC_OUT|$(cat "$T/err")" "a board, sidB (beta) is waited for and sidC (gamma) is compacted: only beta is offered, by its project, described as project (name)"
+rstart; rsess sidB /x/beta; rsess sidC /x/gamma; rsess sidD /x/delta; rsess sidE /x/eps; rsess sidF /x/phi
+round_board "started $RSTART" "session sidB sent $RNOW" "session sidC compacting $RNOW" "session sidD exempt $RNOW" "session sidE skipped $RNOW" "session sidF compacted $RNOW"
+sc __complete exempt
+ck complete-exempt-marks "beta gamma" "$(printf '%s\n' "$SC_OUT" | cut -f1 | sort | tr '\n' ' ' | sed 's/ $//')" "sent and compacting are still waited for (offered); exempt, skipped and compacted are not"
+rstart; rsess sidB /x/beta; rsess sidC /x/gamma
+sc __complete exempt
+ck complete-exempt-no-board "0||" "$SC_RC|$SC_OUT|$(cat "$T/err")" "no board: nothing is printed, rc 0, nothing on stderr"
+
+rstart; rsess sidA /x/alpha; rsess sidB /x/beta; PB=$LP
+holder; wstate sidB phase=waiting kind=forced held=1 pc_pid=$HP
+sc __complete unhold
+ck complete-unhold "0|beta${TAB}beta (-)|" "$SC_RC|$SC_OUT|$(cat "$T/err")" "sidB is held (a live smart-compact pid, phase waiting), sidA is not: only beta is offered (no board is needed)"
+kill "$HP" 2>/dev/null; wait "$HP" 2>/dev/null
+
+# the user's name comes before the project
+rstart; rsess sidB /x/beta work user
+holder; wstate sidB phase=waiting kind=forced held=1 pc_pid=$HP
+sc __complete unhold
+ck complete-user-name-first "work${TAB}beta (work)" "$SC_OUT" "a held session the user named work: the token is the name, the description names the project and the name"
+kill "$HP" 2>/dev/null; wait "$HP" 2>/dev/null
+
+# two sessions of one project: the project is no token, the pid is, and it resolves back
+rstart; rsess sidA /x/alpha; PA=$LP; rsess sidB /x/alpha; PB=$LP
+round_board "started $RSTART"
+sc __complete exempt
+ck complete-same-project-pid "$(printf '%s\n' "$PA" "$PB" | sort | sed "s/\$/${TAB}alpha (-)/")" "$(printf '%s\n' "$SC_OUT" | sort)" "two alpha sessions are waited for: both tokens are the pids (alpha names two sessions)"
+n=0
+for tok in "$PA" "$PB"; do
+  n=$((n + 1))
+  sc exempt "$tok"
+  ck "complete-token-resolves-$n" "0|exempted alpha (-) from this round" "$SC_RC|$SC_OUT" "the token $tok is accepted by smart-compact exempt (rc 0)"
+done
+# one of two sessions of a project has a name of its own: that name is its token, the other one has only its pid
+rstart; rsess sidA /x/alpha one user; PA=$LP; rsess sidB /x/alpha; PB=$LP
+round_board "started $RSTART"
+sc __complete exempt
+ck complete-name-then-pid "$(printf '%s\n' "one${TAB}alpha (one)" "$PB${TAB}alpha (-)" | sort)" "$(printf '%s\n' "$SC_OUT" | sort)" "the named session's token is its name, the other's is its pid"
+
+sc __complete foo
+ck complete-unknown "0||" "$SC_RC|$SC_OUT|$(cat "$T/err")" "an argument that is not exempt or unhold: nothing printed, rc 0"
+sc __complete
+ck complete-no-argument "0||" "$SC_RC|$SC_OUT|$(cat "$T/err")" "no argument: nothing printed, rc 0"
+rm -rf "$IC_TMP_BASE"; mkdir -p "$IC_TMP_BASE"
+
 # ---- __session_mux and __session_roll ----
 # another session's mux is read in a subshell: the caller's own IC_* stay as they are (the call writes to a file,
 # not into $(...), which would be a subshell on its own and hide the difference)

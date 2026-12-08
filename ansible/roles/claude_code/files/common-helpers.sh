@@ -1167,13 +1167,18 @@ __session_roll() {
 # it found them. From armed or stopped the forced flow starts by turning the
 # phase into queued with kind=forced (and suppress=1), see __hw_start. A phase
 # the other flow owns is read as standby: see __planned_owns.
+# `pc_pid` is the pid of the PostCompact hook that waits in `waiting` (either flow), 0 for none: the
+# forced flow's timeout reads it (a dead pid means the wait is over) and `smart-compact unhold`
+# signals it. `held` is 1 when that waiting is a hold of a compact that belongs to neither flow
+# (the user's `/compact`, Claude Code's auto-compact, another session's) while a round is on, so a
+# reader can tell it from the forced flow's own `waiting`; it is only ever 1 with kind=forced.
 # `mux` is not part of either flow: it is where this session's keys can be sent
 # (the output of __mux_backend, empty when there is none), written by the
 # planned flow on every SessionStart, so that another session can find it from
 # this one's sessionId (see __session_dir).
 
-__IC_STATE_KEYS="phase kind phase_at skip suppress suppress_key suppress_win suppress_resets dirty ledger ledger_done last_record_ledger armed_key armed_win armed_resets cheap_obs inputbox_fail pending_inject stop_pending interrupted pc_pid mux"
-__IC_STATE_NUMERIC=" phase_at skip suppress suppress_resets dirty ledger_done armed_resets inputbox_fail stop_pending interrupted pc_pid "
+__IC_STATE_KEYS="phase kind phase_at skip suppress suppress_key suppress_win suppress_resets dirty ledger ledger_done last_record_ledger armed_key armed_win armed_resets cheap_obs inputbox_fail pending_inject stop_pending interrupted pc_pid held mux"
+__IC_STATE_NUMERIC=" phase_at skip suppress suppress_resets dirty ledger_done armed_resets inputbox_fail stop_pending interrupted pc_pid held "
 
 # Sets every IC_<key> (defaults for anything missing or malformed). Parsed
 # line by line, never sourced: values may hold spaces and are not trusted.
@@ -1181,7 +1186,7 @@ __state_read() {
   local __k __line __v
   IC_phase=standby IC_kind='' IC_phase_at=0 IC_skip=0 IC_suppress=0 IC_suppress_key='' IC_suppress_win=''
   IC_suppress_resets=0 IC_dirty=0 IC_ledger='' IC_ledger_done=0 IC_last_record_ledger='' IC_armed_key='' IC_armed_win='' IC_armed_resets=0
-  IC_cheap_obs='' IC_inputbox_fail=0 IC_pending_inject='' IC_stop_pending=0 IC_interrupted=0 IC_pc_pid=0 IC_mux=''
+  IC_cheap_obs='' IC_inputbox_fail=0 IC_pending_inject='' IC_stop_pending=0 IC_interrupted=0 IC_pc_pid=0 IC_held=0 IC_mux=''
   [ -n "${1:-}" ] && [ -r "$1/smart-compact-state" ] || return 0
   while IFS= read -r __line || [ -n "$__line" ]; do
     case "$__line" in *=*) ;; *) continue ;; esac
@@ -1226,6 +1231,8 @@ __state_write() {
 # Standby clears kind and the forced flow's fields; any other phase sets
 # kind=planned when it is empty (the forced flow sets kind=forced itself).
 # A caller that queues an injection sets IC_pending_inject after this call.
+# Only standby clears pc_pid and held; a caller that leaves `waiting` for another phase clears them
+# itself, and one that enters `waiting` with its own pid writes IC_pc_pid=$$ after this call.
 __phase_set() {
   IC_phase="$1"
   IC_phase_at="$(date +%s)"
@@ -1233,7 +1240,7 @@ __phase_set() {
   if [ "$1" = standby ]; then
     IC_skip=0
     IC_kind=''
-    IC_stop_pending=0 IC_interrupted=0 IC_pc_pid=0   # nothing the forced flow carried survives standby
+    IC_stop_pending=0 IC_interrupted=0 IC_pc_pid=0 IC_held=0   # nothing the forced flow carried survives standby
   elif [ -z "${IC_kind:-}" ]; then
     IC_kind=planned
   fi
@@ -1674,6 +1681,53 @@ __round_waiting() {
     case "$need" in yes) printf '%s\n' "$sid" ;; esac
   done 3<<< "$scan"
   return 0
+}
+
+# __round_hold <abort_fn> <failed_var>: blocks until the round is over, for a PostCompact that must
+# not send its follow-up key (or let a compact that is nobody's go on as if nothing happened) while
+# the round is on: a compact of this session does not end the round for the others, and a key typed
+# now would start work on the account the round is about to switch away from. Returns 0 when the
+# board is gone (the round is over, which includes a board that was never there: nothing is asked
+# then) and 4 when abort_fn says stop. abort_fn is called right before each sleep (and the gates
+# below call it themselves, as they do for any caller), so a hook that is told to stop (claude gone,
+# another hook took the phase) leaves within one poll; <failed_var> names the caller's failed list,
+# as for __gate.
+# The holder takes part in the round instead of only waiting for it, because the sessions the round
+# waited for may all have left while it was held (a planned round can outlive every waiter): then
+# nobody else would switch. So the first look, and every SMART_COMPACT_ROUND_ASK_SEC after, it
+#   1. runs __gate in planned mode (a `switch <num>` from the planned query makes it join the round,
+#      wait for the sessions that still have to compact, claim the right to switch and switch; any
+#      other answer returns 1 at once),
+#   2. when the board is still there, runs the default __gate (it joins a forced round when the
+#      active account is used up; with a usable account it asks the planned query at most once per
+#      SMART_COMPACT_ROUND_ASK_SEC for the whole machine and ends the round on `stay`). A helper
+#      error (3) is no reason to stop: the hold goes on.
+# Every look at the board is a read without the lock, and nothing here holds a lock while it waits:
+# the gates keep the rules of the board's lock, and the sleep (SMART_COMPACT_ROUND_POLL_SEC, in the
+# background with its pid in __SLEEP_PID, like the gates') runs outside of any. The state lock is
+# the caller's business and is not held here.
+__round_hold() {
+  local abort_fn="${1:-}" fv="${2:-}" ask_at=0 now rc
+  while :; do
+    __round_exists || return 0
+    now=$(date +%s)
+    if [ "$now" -lt "$ask_at" ] || [ $(( now - ask_at )) -ge "$SMART_COMPACT_ROUND_ASK_SEC" ]; then
+      __gate "$abort_fn" '' "$fv" planned; rc=$?
+      __SLEEP_PID=
+      [ "$rc" != 4 ] || return 4
+      if __round_exists; then
+        __gate "$abort_fn" '' "$fv"; rc=$?
+        __SLEEP_PID=
+        [ "$rc" != 4 ] || return 4
+      fi
+      ask_at=$(date +%s)
+      __round_exists || return 0
+    fi
+    if [ -n "$abort_fn" ] && ! "$abort_fn"; then return 4; fi
+    sleep "$SMART_COMPACT_ROUND_POLL_SEC" >/dev/null 2>&1 & __SLEEP_PID=$!
+    wait "$__SLEEP_PID"
+    __SLEEP_PID=
+  done
 }
 
 # __planned_owns: on the IC_* variables the caller just read, true when the

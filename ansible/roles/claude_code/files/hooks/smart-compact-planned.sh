@@ -739,10 +739,14 @@ __pick_switch() {
 # ends the wait and the hook (the session leaves the round). Then the gate
 # decides: it waits until the active account is usable (it switches
 # only when the active account is unusable and another one is usable), returns
-# 0 when it is, or 3 when the helper failed, and both send 繼續 (waiting -> continuing). The budget is not looked at
-# any more. __ic_wait_abort ends the hook without sending (gate rc 4) once the
+# 0 when it is, or 3 when the helper failed. While a round is still on after that, the hook holds
+# (__round_hold) with pc_pid its own pid in `waiting`, so that `smart-compact unhold` can end it; once the
+# round is over both send 繼續 (waiting -> continuing). The budget is not looked at
+# any more. __ic_wait_abort ends the hook without sending (gate or hold rc 4) once the
 # user or another hook took over or claude is gone. The input box is checked
-# last, right before the lock.
+# last, right before the lock. Only this flow's own compact (compacting) is handled here: any other
+# compact while a round is on (the user's, Claude Code's own, another session's) is held by the forced
+# flow's PostCompact (__hw_hold_foreign), and this one does nothing for it.
 __on_post_compact() {
   local rc box backend
   local -a bw
@@ -753,11 +757,19 @@ __on_post_compact() {
   __state_read "$SDIR"
   if [ "$IC_phase" != compacting ] || ! __planned_owns; then __cs_unlock; return 0; fi
   __phase_set waiting
+  IC_pc_pid=$$   # the pid `smart-compact unhold` signals (cleared when this waiting ends: standby, or continuing below)
   __state_write "$SDIR"
   __cs_unlock
   __pick_switch || true
   __ic_wait_abort || return 0
   __gate __ic_wait_abort '' PC_FAILED; rc=$?
+  __SLEEP_PID=
+  [ "$rc" = 4 ] && return 0
+  # A round that is still on holds the follow-up key: it goes out once the round is over (the gates
+  # above only end it when the planned query says stay, and then only once per ROUND_ASK_SEC for the
+  # whole machine). The hold takes part in the round too (see __round_hold), because the sessions it
+  # waited for may all have left. A stop (the user typed, claude gone) ends the hook without a key.
+  __round_hold __ic_wait_abort PC_FAILED; rc=$?
   __SLEEP_PID=
   [ "$rc" = 4 ] && return 0
 
@@ -783,6 +795,7 @@ __on_post_compact() {
     return 0
   fi
   __phase_set continuing
+  IC_pc_pid=0   # no longer waiting: nothing for `smart-compact unhold` to signal
   __state_write "$SDIR"
   # The lock is released but signals stay deferred through the send, so the
   # text and its CR go out as a unit; a signal meanwhile is replayed after.

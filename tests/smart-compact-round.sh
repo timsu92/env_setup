@@ -907,6 +907,145 @@ echo 'switch 2' > "$PLANNED_FILE"
 icx '__round_mark sidC compacted 1'
 ck gate-planned-error-while-waiting-switches "0|1" "$(wait_rc er 8)|$(switched)" "sidC compacted and the helper says switch 2 again: one cswap switch, rc 0"
 
+# ---- a round on holds every compact of a session in its PostCompact until the round is over ----
+# A compact the user typed, one Claude Code started by itself or one another session sent is not a compact of either
+# flow. While the board exists the forced flow's PostCompact holds it (phase waiting, kind forced, held 1, pc_pid its
+# own pid) and sends nothing when the round ends; the two flows' own compacts wait for the round too, before the
+# follow-up key. The planned query says `switch 2` in these rows, which is what keeps a round alive: sidB is busy
+# and has to compact first, and a hook that holds joins the round through the planned query like any other gate.
+# hs <sid> <key>: one key of that session's state file (the last line that has it)
+hs() { sed -n "s/^$2=//p" "$IC_TMP_BASE/-x/$1/smart-compact-state" | tail -n1; }
+# pcok <pid> <flow>: ok when the pid is alive and is that flow's script (what unhold will check)
+pcok() {
+  if [ -n "$1" ] && [ "$1" != 0 ] && kill -0 "$1" 2>/dev/null && tr '\0' ' ' < "/proc/$1/cmdline" 2>/dev/null | grep -q "smart-compact-$2.sh"; then echo ok; else echo "bad($1)"; fi
+}
+# hold_case <name> <trigger> <release> <board line>...: sidA gets the PostCompact of a compact that is none of its flows'
+# while the round is on and sidB has not compacted; <release> is how the round ends: mark (sidB compacts, planned
+# says stay, which ends the round through the gate) or delete (the board is deleted, planned says stay)
+hold_case() {
+  local name="$1" trig="$2" rel="$3"; shift 3
+  gfresh; echo 'switch 2' > "$PLANNED_FILE"; sim sidA 300000; sim sidB 300000
+  NOW=$(date +%s)
+  board "started $NOW" "$@"
+  send sidA PreCompact --arg trigger "$trig"
+  send sidA PostCompact --arg trigger "$trig" & APID=$!
+  KILLS+=("$APID")
+  sleep 2
+  ck "$name" "running|waiting|forced|1|ok|0|present" "$(hook_done "$APID" 0)|$(hs sidA phase)|$(hs sidA kind)|$(hs sidA held)|$(pcok "$(hs sidA pc_pid)" forced)|$(keys)|$(has_board)" "$trig compact, the round is on and sidB has not compacted: 2 s later the hook is still running, sidA is waiting (kind forced, held 1, pc_pid the forced flow's script), no key, the board stays"
+  echo stay > "$PLANNED_FILE"
+  case "$rel" in
+    mark) icx '__round_mark sidB compacted 1' ;;
+    delete) rm -f "$BOARD" ;;
+  esac
+  hook_rcs 6 "$APID"
+  ck "$name-released" "0|standby||0|0|0|" "$HRCS|$(hs sidA phase)|$(hs sidA kind)|$(hs sidA held)|$(hs sidA pc_pid)|$(keys)|$(cat "$T/e-sidA")" "the round ends ($rel): the hook ends within 6 s, rc 0, sidA is back in standby (held 0, pc_pid 0), no key at all, nothing on stderr"
+  hooks_kill
+}
+hold_case hold-manual manual mark
+hold_case hold-auto auto delete
+# the compact was sent for sidA by another session: the board has it as sent, PreCompact marks it compacting
+hold_case hold-sent manual delete "session sidA sent $NOW"
+
+# no board: the PostCompact of a foreign compact ends at once, the state is as it was, nobody is asked
+gfresh; sim sidA 300000; sim sidB 300000
+cp "$IC_TMP_BASE/-x/sidA/smart-compact-state" "$T/state-before"
+send sidA PostCompact --arg trigger manual & APID=$!
+KILLS+=("$APID")
+hook_rcs 3 "$APID"
+cmp -s "$T/state-before" "$IC_TMP_BASE/-x/sidA/smart-compact-state" && same=same || same=changed
+ck hold-no-board "0|same|0|0|" "$HRCS|$same|$(grep -c '^helper ' "$FAKE_LOG")|$(keys)|$(cat "$T/e-sidA")" "no board: the PostCompact of a foreign compact ends at once, the state file is the same, no helper call, no key"
+# (the board is gone before the hold starts: __round_hold returns at the first look, without a helper call)
+got="$(icx '__round_hold "" F; echo "$?"')"
+ck hold-no-board-direct "0|0" "$got|$(grep -c '^helper ' "$FAKE_LOG")" "__round_hold with no board returns 0 at once and asks nobody"
+
+# the round ends between PostCompact reading the board and the hold's first look: the planned question the hold
+# asks first deletes it, so the hook must end at once and not sleep a poll (15 s here) first
+gfresh; echo 'switch 2' > "$PLANNED_FILE"; sim sidA 300000; sim sidB 300000
+export PLANNED_HOOK='rm -f "$IC_TMP_BASE/smart-compact-round"; echo stay > "$PLANNED_FILE"'
+NOW=$(date +%s); board "started $NOW"
+SMART_COMPACT_ROUND_POLL_SEC=15 send sidA PostCompact --arg trigger manual & APID=$!
+KILLS+=("$APID")
+hook_rcs 1 "$APID"
+ck hold-round-ends-at-start "0|standby|0|" "$HRCS|$(hs sidA phase)|$(keys)|$(cat "$T/e-sidA")" "the board is deleted while the hold asks its first question: the hook ends within 1 s (a poll is 15 s), back in standby, no key"
+hooks_kill
+
+# the hook is the last one on the round (every waiter left): the planned question that says switch 2 makes it switch
+gfresh; echo 'switch 2' > "$PLANNED_FILE"; sim sidA 300000
+export PLANNED_HOOK='grep -q "^cswap switch" "$FAKE_LOG" && echo stay > "$PLANNED_FILE"'
+NOW=$(date +%s); board "started $NOW" "session sidA compacting $NOW"
+send sidA PostCompact --arg trigger manual & APID=$!
+KILLS+=("$APID")
+hook_rcs 8 "$APID"
+ck hold-last-participant-switches "0|1|absent|0|standby|" "$HRCS|$(switched)|$(has_board)|$(keys)|$(hs sidA phase)|$(cat "$T/e-sidA")" "only sidA is left on the round and planned says switch 2: the held hook switches once, the board is gone, no key, back in standby"
+hooks_kill
+
+# claude ends while the hook holds: the hook ends, standby, no key
+gfresh; echo 'switch 2' > "$PLANNED_FILE"; sim sidA 300000; sim sidB 300000
+sleep 300 & CP=$!; KILLS+=("$CP")
+NOW=$(date +%s); board "started $NOW"
+IC_CLAUDE_PID=$CP send sidA PostCompact --arg trigger manual & APID=$!
+KILLS+=("$APID")
+sleep 2
+w1="$(hook_done "$APID" 0)|$(hs sidA phase)"
+kill "$CP"; wait "$CP" 2>/dev/null
+hook_rcs 6 "$APID"
+ck hold-claude-gone "running|waiting 0|standby|0|0|" "$w1 $HRCS|$(hs sidA phase)|$(hs sidA held)|$(keys)|$(cat "$T/e-sidA")" "claude's process ends while the hook holds: the hook ends within 6 s, standby, held 0, no key"
+hooks_kill
+
+# the planned flow is armed (the foreign compact is its PreCompact's business, __ic_takeover): the forced flow holds nothing
+gfresh; echo 'switch 2' > "$PLANNED_FILE"; sim sidA 300000; sim sidB 300000
+NOW=$(date +%s); board "started $NOW"
+pstate sidA armed
+send sidA PostCompact --arg trigger manual & APID=$!
+KILLS+=("$APID")
+hook_rcs 3 "$APID"
+ck hold-armed-not-taken "0|armed||0|" "$HRCS|$(hs sidA phase)|$(hs sidA held)|$(keys)|$(cat "$T/e-sidA")" "sidA's planned flow is armed and a foreign compact's PostCompact comes while the round is on: the hook ends at once, the phase is still armed, held 0, no key"
+hooks_kill
+
+# the forced flow's own compact: the gate lets it through (the account is usable) but another session's planned round
+# is still on: the follow-up key waits for that round to end
+gfresh; echo 'switch 2' > "$PLANNED_FILE"; sim sidA 300000; sim sidB 300000
+NOW=$(date +%s); board "started $NOW"
+pstate sidA compacting kind=forced interrupted=1
+send sidA PostCompact --arg trigger manual & APID=$!
+KILLS+=("$APID")
+sleep 3
+ck hold-own-forced "running|waiting|forced|0|ok|0" "$(hook_done "$APID" 0)|$(hs sidA phase)|$(hs sidA kind)|$(hs sidA held)|$(pcok "$(hs sidA pc_pid)" forced)|$(conts)" "the forced flow's own compact, the gate returns but the round is still on: 3 s later the hook waits (waiting, pc_pid its own, held 0) and no 繼續 went out"
+echo stay > "$PLANNED_FILE"; rm -f "$BOARD"
+hook_rcs 6 "$APID"
+ck hold-own-forced-released "0|1|standby|" "$HRCS|$(conts)|$(hs sidA phase)|$(cat "$T/e-sidA")" "the round ends: the hook ends within 6 s and sends 繼續 once, back in standby"
+hooks_kill
+
+# the planned flow's own compact: planned says stay and the account is usable, yet the board stays (it was asked
+# less than ROUND_ASK_SEC ago): the follow-up key waits for the board to go, and pc_pid is the planned flow's pid
+gfresh; echo stay > "$PLANNED_FILE"; sim sidA 300000
+NOW=$(date +%s); board "started $NOW" "checked $NOW"
+pstate sidA compacting
+send sidA PostCompact --arg trigger manual & APID=$!
+KILLS+=("$APID")
+sleep 3
+ck hold-own-planned "running|waiting|planned|ok|0" "$(hook_done "$APID" 0)|$(hs sidA phase)|$(hs sidA kind)|$(pcok "$(hs sidA pc_pid)" planned)|$(conts)" "the planned flow's own compact, planned says stay, the board stays: 3 s later the hook waits (waiting, pc_pid the planned flow's own) and no 繼續 went out"
+rm -f "$BOARD"
+hook_rcs 6 "$APID"
+ck hold-own-planned-released "0|1|continuing|0|" "$HRCS|$(conts)|$(hs sidA phase)|$(hs sidA pc_pid)|$(cat "$T/e-sidA")" "the board is deleted: the hook ends within 6 s and sends 繼續 once (continuing, pc_pid back to 0)"
+hooks_kill
+
+# claude ends while the planned flow's own compact holds (here the gates have nothing left to wait for, so the
+# hold's own look at abort_fn is what ends it): the hook ends without a key
+gfresh; echo stay > "$PLANNED_FILE"; sim sidA 300000
+sleep 300 & CP=$!; KILLS+=("$CP")
+NOW=$(date +%s); board "started $NOW" "checked $NOW"
+pstate sidA compacting
+IC_CLAUDE_PID=$CP send sidA PostCompact --arg trigger manual & APID=$!
+KILLS+=("$APID")
+sleep 3
+w1="$(hook_done "$APID" 0)|$(hs sidA phase)"
+kill "$CP"; wait "$CP" 2>/dev/null
+hook_rcs 6 "$APID"
+ck hold-own-planned-claude-gone "running|waiting 0|0|" "$w1 $HRCS|$(conts)|$(cat "$T/e-sidA")" "claude's process ends while the planned flow's hook holds: it ends within 6 s without sending 繼續"
+hooks_kill
+unset PLANNED_HOOK
+
 ck helper-not-under-lock "" "$(cat "$VIOL" 2>/dev/null)" "no helper call arrived while the board's lock was held"
 
 unset FAKE_SCREEN FAKE_CURSOR TMUX TMUX_PANE

@@ -72,12 +72,13 @@ __stamp_turn() {
 
 # __hw_read: HW_* from the file (idle when it is missing or not this flow's).
 __hw_read() {
-  HW_phase=idle HW_phase_at=0 HW_stop_pending=0 HW_interrupted=0 HW_pc_pid=''
+  HW_phase=idle HW_phase_at=0 HW_stop_pending=0 HW_interrupted=0 HW_pc_pid='' HW_held=0
   [ -n "$SDIR" ] && [ -r "$HW_STATE" ] || return 0
   __state_read "$SDIR"
   __forced_owns || return 0
   HW_phase="$IC_phase" HW_phase_at="$IC_phase_at" HW_stop_pending="$IC_stop_pending" HW_interrupted="$IC_interrupted"
   [ "$IC_pc_pid" = 0 ] || HW_pc_pid="$IC_pc_pid"
+  HW_held="$IC_held"
   return 0
 }
 
@@ -91,12 +92,12 @@ __hw_write() {
   __state_read "$SDIR"
   if [ "$HW_phase" != idle ]; then
     IC_phase="$HW_phase" IC_kind=forced IC_phase_at="$HW_phase_at"
-    IC_stop_pending="$HW_stop_pending" IC_interrupted="$HW_interrupted" IC_pc_pid="${HW_pc_pid:-0}"
+    IC_stop_pending="$HW_stop_pending" IC_interrupted="$HW_interrupted" IC_pc_pid="${HW_pc_pid:-0}" IC_held="$HW_held"
   elif [ "$IC_kind" = forced ]; then
     # Standby clears skip like every return to standby (__phase_set): a skip
     # given while this flow ran does not outlive it.
     IC_phase=standby IC_kind='' IC_phase_at="$HW_phase_at" IC_skip=0
-    IC_stop_pending=0 IC_interrupted=0 IC_pc_pid=0
+    IC_stop_pending=0 IC_interrupted=0 IC_pc_pid=0 IC_held=0
   else
     return 0
   fi
@@ -105,9 +106,12 @@ __hw_write() {
 
 # __hw_phase <new>: changes the HW_* variables only (the caller writes).
 # Back to idle forgets everything the flow carried, the blocked prompt too.
+# held (a waiting that holds a compact of neither flow, see __hw_hold_foreign) belongs to
+# one `waiting`, so any other phase clears it; the caller that holds sets it after this call.
 __hw_phase() {
   HW_phase="$1"
   HW_phase_at="$(date +%s)"
+  [ "$1" = waiting ] || HW_held=0
   if [ "$1" = idle ]; then
     HW_stop_pending=0 HW_interrupted=0 HW_pc_pid=''
     rm -f "$HW_PROMPT" 2>/dev/null
@@ -126,7 +130,7 @@ __hw_expired() {
 # and lets an expired phase go back to idle. Leaves the state in HW_*. Only a
 # phase of this flow can expire, so the lock is taken only for one.
 __hw_step() {
-  HW_phase=idle HW_stop_pending=0 HW_interrupted=0
+  HW_phase=idle HW_stop_pending=0 HW_interrupted=0 HW_held=0
   [ -n "$SDIR" ] && [ -e "$HW_STATE" ] || return 0
   __hw_read
   [ "$HW_phase" != idle ] || return 0
@@ -439,12 +443,59 @@ __hw_resume() {
   esac
 }
 
+# The failed list of the holds below (__round_hold's failed_var), one for the whole PostCompact run.
+HW_HOLD_FAILED=''
+
+# __hw_hold_foreign: a PostCompact that is not this flow's own compact (HW_phase is not
+# compacting). While a round is on, every compact of every session is part of it, whoever started
+# it, and nothing may be typed into the session until the round is over:
+#   - a compact the user typed (/compact),
+#   - one Claude Code started by itself (auto-compact),
+#   - one another session sent for this session (the board has it as sent),
+# all three arrive here the same way. The planned flow's own compact looks the same from the
+# HW_* (a phase this flow does not own reads as idle), so the raw state is read under the lock:
+# the planned flow's compacting and waiting are its own business (its PostCompact holds them, see
+# smart-compact-planned.sh), and so is any other phase it keeps (armed: its PreCompact has taken
+# the foreign compact over, __ic_takeover). Only standby, with no flow running, is held: the phase
+# becomes waiting with kind=forced, held=1 and pc_pid this process, so there is a pid for
+# `smart-compact unhold`, a SIGTERM handler (__hw_on_signal) and a waiting for the statusline to
+# show. held tells this waiting from the forced flow's own. Then __round_hold waits for the round
+# (and takes part in it, see there). Whatever ends the hold (the round is over, claude is gone, a
+# signal), the session goes back to standby and NOTHING is sent: the compact was not this flow's
+# to follow up, and the user's own next word is what continues the session. No board: nothing at
+# all happens, the hook is what it always was (nothing is read or written).
+__hw_hold_foreign() {
+  __round_exists || return 0
+  [ -n "$SDIR" ] || return 0
+  trap __hw_on_signal TERM HUP
+  __hw_cs_lock || return 0
+  __state_read "$SDIR"
+  if [ "$IC_phase" != standby ]; then __unlock; __hw_cs_leave; return 0; fi
+  __hw_read
+  __hw_phase waiting
+  HW_pc_pid=$$ HW_held=1
+  __hw_write
+  __unlock
+  __hw_cs_leave
+  # (the state lock is not held while waiting, and the board's lock is only held inside the gates)
+  __round_hold __hw_wait_ok HW_HOLD_FAILED || true
+  __SLEEP_PID=
+  __hw_cs_lock || return 0
+  __hw_read
+  if [ "$HW_phase" = waiting ]; then __hw_phase idle; __hw_write; fi
+  __unlock
+  __hw_cs_leave
+}
+
+# PostCompact. A compact of this flow (compacting): waits for the round and for a usable account,
+# then resumes (below). Any other compact: __hw_hold_foreign. The planned flow's PostCompact sees
+# the same event and does its own part (see there): the phase says whose compact it is.
 __on_post_compact() {
   local rc backend
   local -a bw
   __round_mark "$SMART_COMPACT_SELF" compacted "$(date +%s)"   # before anything waits (see __on_precompact)
   __hw_step
-  [ "$HW_phase" = compacting ] || return 0
+  if [ "$HW_phase" != compacting ]; then __hw_hold_foreign; return 0; fi
   trap __hw_on_signal TERM HUP
   __hw_cs_lock || return 0
   __hw_read
@@ -458,6 +509,11 @@ __on_post_compact() {
   # Switches to the account the helper names, or waits until one is usable.
   # A helper error (rc 3) resumes anyway, like the planned switch flow's PostCompact.
   __gate __hw_wait_ok; rc=$?
+  __SLEEP_PID=
+  [ "$rc" = 4 ] && return 0
+  # A round that is still on (another session's planned switch, or one this gate did not end) holds
+  # the follow-up key too: it goes out once the round is over, not before.
+  __round_hold __hw_wait_ok HW_HOLD_FAILED; rc=$?
   __SLEEP_PID=
   [ "$rc" = 4 ] && return 0
   __hw_wait_ok || return 0

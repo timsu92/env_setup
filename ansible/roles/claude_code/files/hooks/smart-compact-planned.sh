@@ -210,6 +210,8 @@ __on_prompt() {
   read -r first _ <<< "$prompt"
   if [ "$first" = /smart-compact-skip ] || [[ "$prompt" == *'<!-- smart-compact:skip -->'* ]]; then
     kind=skip
+  elif [ "$first" = /smart-compact-exempt ] || [[ "$prompt" == *'<!-- smart-compact:exempt -->'* ]]; then
+    kind=exempt
   elif [ "$first" = /smart-compact-standby ] || [[ "$prompt" == *'<!-- smart-compact:standby -->'* ]]; then
     kind=standby
   elif [ "$prompt" = "$SMART_COMPACT_CONTINUE_TEXT" ]; then
@@ -227,6 +229,9 @@ __on_prompt() {
   case "$kind" in
     skip)
       IC_skip=1 ;;
+    exempt)
+      # not the user speaking, and not about this flow: only the round's board hears of it (below)
+      ;;
     standby)
       case "$IC_phase" in armed|stopped) __phase_set standby ;; esac
       IC_skip=0 IC_suppress=0 IC_suppress_key='' IC_suppress_win='' IC_suppress_resets=0 ;;
@@ -243,6 +248,9 @@ __on_prompt() {
   if __planned_owns; then seen="$IC_phase"; else seen=standby; fi
   __state_write "$SDIR"
   __unlock
+  # /smart-compact-exempt: this session is not waited for in the round that is on. Marked after the state lock
+  # is let go (the board's lock is never held with it), and nothing when there is no board.
+  [ "$kind" != exempt ] || __round_mark "$SMART_COMPACT_SELF" exempt "$(date +%s)"
   # Any other prompt while the flow runs takes it over, except while armed: the
   # user talking then does not cancel the flow. Every later phase (to-compact,
   # compacting, waiting, continuing, stopped) still gives up. pending_inject

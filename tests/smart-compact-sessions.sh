@@ -389,6 +389,43 @@ ck unhold-two-arguments "2||1" "$SC_RC|$SC_OUT|$(grep -c "^$USAGE_LINE" "$T/err"
 sc --help
 ck usage-lists-unhold "1" "$(printf '%s\n' "$SC_OUT" | grep -c 'unhold <session>')" "--help names unhold <session>"
 
+# ---- smart-compact exempt ----
+SBOARD="$IC_TMP_BASE/smart-compact-round"
+# round_board <line>...: the board file, as the round writes it
+round_board() { mkdir -p "$IC_TMP_BASE"; printf '%s\n' "$@" > "$SBOARD"; }
+rb() { grep -v '^gen ' "$SBOARD" 2>/dev/null; }
+fresh; live; P1=$LP; live; P2=$LP
+srow "$P1" "$(pstart "$P1")" busy sidA /x/alpha - derived
+srow "$P2" "$(pstart "$P2")" busy sidB /x/beta - derived
+rm -rf "$IC_TMP_BASE"; round_board "started 1000" "session sidA sent 1100"
+sc exempt beta
+ck exempt-cli-marks "0|exempted beta (-) from this round||started 1000
+session sidA sent 1100
+session sidB exempt" "$SC_RC|$SC_OUT|$(cat "$T/err")|$(rb | sed 's/^\(session sidB exempt\) [0-9]*$/\1/')" "a round is on: exempt beta says so on stdout, rc 0, and beta's session is exempt on the board (the other lines stay)"
+round_board "started 1000" "session sidB compacting 1100"
+sc exempt beta
+ck exempt-cli-over-compacting "0|session sidB exempt" "$SC_RC|$(rb | grep '^session sidB' | cut -d' ' -f1-3)" "sidB is compacting on the board: exempt makes it exempt (the user said not to wait for it)"
+rm -rf "$IC_TMP_BASE"; mkdir -p "$IC_TMP_BASE"
+sc exempt beta
+ck exempt-cli-no-round "1||smart-compact: no round is on|absent" "$SC_RC|$SC_OUT|$(cat "$T/err")|$([ -e "$SBOARD" ] && echo present || echo absent)" "no board: rc 1, nothing on stdout, 'no round is on' on stderr, and no board is made"
+fresh; live; P1=$LP; live; P2=$LP
+srow "$P1" "$(pstart "$P1")" busy sidA /x/alpha one user
+srow "$P2" "$(pstart "$P2")" busy sidB /x/alpha two user
+round_board "started 1000" "session sidA sent 1100"
+sc exempt alpha
+ck exempt-cli-ambiguous "2||smart-compact: alpha is ambiguous:|  alpha (one) pid $P1
+  alpha (two) pid $P2|started 1000
+session sidA sent 1100" "$SC_RC|$SC_OUT|$(head -n1 "$T/err")|$(tail -n +2 "$T/err" | sort)|$(rb)" "two sessions of the project alpha: rc 2, the same listing as unhold, and the board is as it was"
+sc exempt nope
+ck exempt-cli-none "2||smart-compact: no session matches nope" "$SC_RC|$SC_OUT|$(cat "$T/err")" "no session matches: rc 2, one line on stderr"
+sc exempt
+ck exempt-no-argument "2||1" "$SC_RC|$SC_OUT|$(grep -c "^$USAGE_LINE" "$T/err")" "no session given: the usage on stderr, rc 2"
+sc exempt alpha beta
+ck exempt-two-arguments "2||1" "$SC_RC|$SC_OUT|$(grep -c "^$USAGE_LINE" "$T/err")" "two arguments: the usage on stderr, rc 2"
+sc --help
+ck usage-lists-exempt "1" "$(printf '%s\n' "$SC_OUT" | grep -c 'smart-compact exempt <session>')" "--help names smart-compact exempt <session>"
+rm -rf "$IC_TMP_BASE"
+
 # unhold sends SIGTERM to the pid the state records, when that is a smart-compact process that waits
 fresh; live; P1=$LP
 srow "$P1" "$(pstart "$P1")" busy sidA /x/alpha one user; transcript sidA 250000 600

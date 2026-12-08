@@ -2,11 +2,14 @@
 # smart-compact: what smart compact knows about the Claude Code sessions on this
 # machine. It sends no key to a session and changes no state file itself. `status` only
 # reads; `unhold` sends a SIGTERM to the hook that holds a session's compact, and that hook
-# returns its session to standby.
+# returns its session to standby; `exempt` is the one that writes, and only the round's board
+# (the board's `exempt` mark, which the round's wait never waits for).
 #
 #   smart-compact status           one line per live interactive (cli) session
 #   smart-compact unhold <session> let go of a session whose compact is held back
 #                                  until the round of account switches is over
+#   smart-compact exempt <session> stop the round of account switches that is on from
+#                                  waiting for that session
 #
 # status prints a header, then for each session, tab separated:
 #   pid project name status context cache mux compact
@@ -20,9 +23,11 @@
 # On a terminal with `column` the columns are aligned, otherwise the tabs stay.
 #
 # <session> is the project (the basename of the session's directory), the name the user gave
-# the session, its claude pid or its session id. unhold exits 2 when that matches no session or more than one (the
-# candidates are listed), and 1 when the session is not held, i.e. its phase is not waiting
-# or the pid it records is gone or is not a smart-compact hook.
+# the session, its claude pid or its session id. unhold and exempt exit 2 when that matches no session or more
+# than one (the candidates are listed). unhold exits 1 when the session is not held, i.e. its phase is not waiting
+# or the pid it records is gone or is not a smart-compact hook. exempt exits 1 when no round is on (there is no
+# board), and otherwise marks the session exempt whatever the board had for it, and prints
+# `exempted <project> (<name>) from this round`.
 #
 # The library is ${SMART_COMPACT_HELPERS:-${CLAUDE_CONFIG_DIR:-$HOME/.claude}/common-helpers.sh}.
 # The session records and transcripts are looked up where the library looks
@@ -32,6 +37,7 @@ __sc_usage() {
   cat <<'USAGE'
 Usage: smart-compact status
        smart-compact unhold <session>
+       smart-compact exempt <session>
   status   list the Claude Code sessions on this machine: project, name,
            status, context size, cache heat, send target, and whether the
            session needs a compact before an account switch (else why not)
@@ -39,6 +45,10 @@ Usage: smart-compact status
            account switches is over: <session> is its project, the name you
            gave it, its pid or its session id. The held hook stops and the
            session is back to normal, and nothing is typed into it
+  exempt   stop the round of account switches that is on from waiting for
+           <session> (same names as unhold): it is marked exempt on the
+           round's board, and nothing else about the session changes.
+           Fails when no round is on
 USAGE
 }
 
@@ -78,11 +88,10 @@ __sc_status() {
   done < <(__sessions_scan)
 }
 
-# __sc_unhold <session>: SIGTERM to the PostCompact hook that holds that session's compact.
-# Only a session that is waiting, whose recorded pid is alive and is a smart-compact script
-# (a pid that has been given to another program since is left alone), counts as held.
-__sc_unhold() {
-  local query="$1" found n pid sid project name phase pc cmd
+# __sc_resolve_one <query>: the one session <query> names, in pid, sid, project and name. 0 when there is
+# one; 2 when there are none or several (the message, with the candidates, goes to stderr).
+__sc_resolve_one() {
+  local query="$1" found n
   found="$(__session_resolve "$query")"
   n=0
   [ -z "$found" ] || n="$(printf '%s\n' "$found" | wc -l)"
@@ -98,6 +107,14 @@ __sc_unhold() {
     return 2
   fi
   IFS=$'\t' read -r pid sid project name <<< "$found"
+}
+
+# __sc_unhold <session>: SIGTERM to the PostCompact hook that holds that session's compact.
+# Only a session that is waiting, whose recorded pid is alive and is a smart-compact script
+# (a pid that has been given to another program since is left alone), counts as held.
+__sc_unhold() {
+  local query="$1" pid sid project name phase pc cmd
+  __sc_resolve_one "$query" || return 2
   phase="$(__session_field "$sid" phase)"
   pc="$(__session_field "$sid" pc_pid)"
   if [ "$phase" = waiting ] && [ "${pc:-0}" -gt 0 ] 2>/dev/null; then
@@ -115,7 +132,27 @@ __sc_unhold() {
   return 1
 }
 
+# __sc_exempt <session>: the board's `exempt` mark for that session, whatever it had there.
+__sc_exempt() {
+  local query="$1" pid sid project name
+  __sc_resolve_one "$query" || return 2
+  if ! __round_exists; then
+    echo "smart-compact: no round is on" >&2
+    return 1
+  fi
+  __round_mark "$sid" exempt "$(date +%s)"
+  printf 'exempted %s (%s) from this round\n' "$project" "$name"
+}
+
 case "${1:-}" in
+  exempt)
+    if [ $# -ne 2 ] || [ -z "$2" ]; then
+      __sc_usage >&2
+      exit 2
+    fi
+    __sc_exempt "$2"
+    exit $?
+    ;;
   unhold)
     if [ $# -ne 2 ] || [ -z "$2" ]; then
       __sc_usage >&2

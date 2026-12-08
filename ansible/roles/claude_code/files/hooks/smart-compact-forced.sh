@@ -393,6 +393,7 @@ __hw_on_signal() {
     [ "$HW_phase" = waiting ] && { __hw_phase idle; __hw_write; }
     __unlock
   fi
+  __round_list_drop
   __clear_hold_until
   exit 1
 }

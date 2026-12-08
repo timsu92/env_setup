@@ -1078,9 +1078,11 @@ export STUB_SIDE='[ "$1" = planned ] && [ ! -e "$IC_TMP_BASE/smart-compact-round
 pc_bg; until_ok 5 in_sleep
 sleep 1.5
 ck "pick-switch-joins-round-waits" "|present|waiting" "$(switched)|$(absent "$IC_TMP_BASE/smart-compact-round")|$(st phase)"
+ck "pick-switch-joins-round-list-written" "present" "$(absent "$IC_TMP_BASE/smart-compact-round-list.sess1")" "the waiting gate wrote this session's list file for the statusline"
 printf 'phase=standby\n' >> "$SDIR/smart-compact-state"
 pc_wait 8
 unset STUB_SIDE SMART_COMPACT_ROUND_POLL_SEC
+ck "list-dropped-on-abort-planned" "absent" "$(absent "$IC_TMP_BASE/smart-compact-round-list.sess1")" "the user took the session back (standby): the gate aborts, and the list file is gone while the board stays"
 BOARD_MARK="$(grep -c '^session sess1 ' "$IC_TMP_BASE/smart-compact-round" 2>/dev/null)|$(grep -c '^session other ' "$IC_TMP_BASE/smart-compact-round" 2>/dev/null)"
 rm -f "$IC_TMP_BASE/smart-compact-round"
 : > "$T/accounts"; : > "$T/planned"
@@ -1088,6 +1090,23 @@ ck "pick-switch-joins-round-abort-rc" "0" "$RC"
 ck "pick-switch-joins-round-abort-switched" "" "$(switched)"
 ck "pick-switch-joins-round-abort-sent" "" "$(sent)"
 ck "pick-switch-joins-round-abort-left" "0|1" "$BOARD_MARK"
+
+# the same wait, ended by a kill (what `smart-compact unhold` sends): the list file goes with the hook
+pchist 20 10; pc_cur $R5
+printf '1 KEY1 1 1 50 %s 20 %s 1 1\n2 KEY2 0 1 10 %s 20 %s 1 1\n3 KEY3 0 1 10 %s 20 %s 1 1\n' $R5 $R7 $R5 $R7 $R5 $R7 > "$T/accounts"
+echo 'switch 3' > "$T/planned"
+rm -f "$IC_TMP_BASE/smart-compact-round" "$IC_TMP_BASE"/smart-compact-round-list.*
+export SMART_COMPACT_ROUND_POLL_SEC=1
+export STUB_SIDE='[ "$1" = planned ] && [ ! -e "$IC_TMP_BASE/smart-compact-round" ] && printf "started %s\nsession other compacting %s\n" "$(date +%s)" "$(date +%s)" > "$IC_TMP_BASE/smart-compact-round"; "'"$T"'/apply-switch"'
+pc_bg; until_ok 5 in_sleep
+sleep 1.5
+TERM_BEFORE="$(absent "$IC_TMP_BASE/smart-compact-round-list.sess1")"
+kill -TERM "$HPID"; pc_wait 3
+unset STUB_SIDE SMART_COMPACT_ROUND_POLL_SEC
+TERM_AFTER="$(absent "$IC_TMP_BASE/smart-compact-round-list.sess1")|$(absent "$IC_TMP_BASE/smart-compact-round")"
+rm -f "$IC_TMP_BASE/smart-compact-round" "$IC_TMP_BASE"/smart-compact-round-list.*
+: > "$T/accounts"; : > "$T/planned"
+ck "list-dropped-on-signal-planned" "present|1|absent|present" "$TERM_BEFORE|$RC|$TERM_AFTER" "a planned hook waiting in a round gets TERM: it exits 1, its list file is gone, the board stays"
 
 # #2 is usable in `accounts`, but planned does not say `switch <n>` -> no switch, 繼續.
 # `switch` without a number is no switch either.

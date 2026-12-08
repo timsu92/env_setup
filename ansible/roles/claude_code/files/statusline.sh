@@ -665,7 +665,7 @@ if declare -F __session_dir >/dev/null; then
   __ic_sdir="$(__session_dir "$(__field 'transcript_path')" "$(__field 'session_id')")"
 fi
 # This session's flow phase, read here because the Paused text and the third line both
-# go by it. A phase that reads standby here stays standby, so skip the second read.
+# go by it. A phase that reads standby needs no __phase_display (standby never expires).
 # Reads the state without a lock and never writes it.
 __ic_phase=standby
 if [ -n "$__ic_sdir" ] && declare -F __state_read >/dev/null && declare -F __phase_display >/dev/null; then
@@ -678,16 +678,15 @@ fi
 # only. The list file is written by this session's waiting gate (see __round_list_write in
 # common-helpers.sh), which does not always delete it when it leaves, so it counts only when
 # it names the board's round and was written within 2 polls + 5 seconds: the gate rewrites it
-# on every poll. The ids the writer refuses (empty, `/`, white space) have no file to look for.
+# on every poll. A session id that has no list file (__round_list_file) has nothing to look for.
 __rd_n=0; __rd_text=""; __rd_failed=""
 __round_info() {
   declare -F __round_read >/dev/null && declare -F __round_list_file >/dev/null || return 0
   __round_read
   [ "${RB_exists:-0}" = 1 ] || return 0
   __rd_failed="$RB_failed"
-  case "$__sid" in ''|*/*|*[[:space:]]*) return 0 ;; esac
   local file poll hdr="" line epoch id extra now n=0 list="" lsid proj name st wf
-  file="$(__round_list_file "$__sid")"
+  file="$(__round_list_file "$__sid")" || return 0
   [ -r "$file" ] || return 0
   poll="$(__norm_int "${SMART_COMPACT_ROUND_POLL_SEC:-15}")"
   now="$(date +%s)"

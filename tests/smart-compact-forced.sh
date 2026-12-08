@@ -655,8 +655,11 @@ for _ in $(seq 50); do [ "$(hw phase)" = waiting ] && break; sleep 0.1; done
 # pc_pid is the forced flow, a live child of the entry ($PC), no longer the entry itself
 pc_pid="$(hw pc_pid)"
 ck "pc-kill-waiting" "waiting alive parent=$PC" "$(hw phase) $(kill -0 "$pc_pid" 2>/dev/null && echo alive || echo dead) parent=$(awk '/^PPid:/ { print $2 }' "/proc/$pc_pid/status" 2>/dev/null)"
+# (a list file of this session's, as a waiting gate leaves it: it goes with the wait)
+mkdir -p "$IC_TMP_BASE"; printf '%s g1\nsidZ\tp\t-\tbusy\t-\n' "$(date +%s)" > "$IC_TMP_BASE/smart-compact-round-list.sess1"
 sleep 0.3; kill -TERM "$PC"; wait "$PC"; RC=$?
 ck "pc-kill" "rc=1 standby keys=" "rc=$RC $(hw phase) keys=$(keys)"
+ck "list-dropped-on-signal-forced" "absent" "$([ -e "$IC_TMP_BASE/smart-compact-round-list.sess1" ] && echo present || echo absent)" "a TERM while the forced flow waits for an account: the session's list file is gone"
 
 # ---- the round board: PreCompact/PostCompact mark this session's progress ----
 # Whoever sent the compact and whatever the flow is doing (here: standby), as long as the board

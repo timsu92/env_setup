@@ -490,6 +490,7 @@ __gate() {
               [ -z "$waiting" ] || __round_nudge "$now"
               if [ -n "$abort_fn" ] && ! "$abort_fn"; then
                 [ "$pl" = 0 ] || __round_leave "${SMART_COMPACT_SELF:-}" "$scan_id"
+                __round_list_drop
                 return 4
               fi
               sleep "$SMART_COMPACT_ROUND_POLL_SEC" >/dev/null 2>&1 & __SLEEP_PID=$!
@@ -524,6 +525,7 @@ __gate() {
         if [ -n "$abort_fn" ] && ! "$abort_fn"; then
           [ "$claimed" = 0 ] || __round_release "$me"
           [ "$pl" = 0 ] || [ "$board" = 0 ] || __round_leave "${SMART_COMPACT_SELF:-}" "$RB_id"
+          __round_list_drop
           __clear_hold_until; return 4
         fi
         if __failed_has "$failed" "$target"; then
@@ -595,7 +597,7 @@ __gate() {
     fi
     # The 2 minute cap does not apply while the reset is unknown (see above).
     if [ "$wait_s" -gt 120 ] && ! { [[ "$result" == wait\ * ]] && [ "$reset_at" -eq 0 ]; }; then wait_s=120; fi
-    if [ -n "$abort_fn" ] && ! "$abort_fn"; then __clear_hold_until; return 4; fi
+    if [ -n "$abort_fn" ] && ! "$abort_fn"; then __round_list_drop; __clear_hold_until; return 4; fi
     sleep "$wait_s" >/dev/null 2>&1 & __SLEEP_PID=$!
     wait "$__SLEEP_PID"
   done
@@ -1490,19 +1492,34 @@ __round_mark() {
 # waits for, and judges by the id and the age whether the gate is still waiting (a gate has many
 # exits and not all of them clear the file). Each file is its session's own, written without the
 # board's lock: a temp file and a `mv`.
-__round_list_file() { printf '%s/smart-compact-round-list.%s' "${IC_TMP_BASE:-/tmp/claude-$(id -u)}" "$1"; }
+# __round_list_file <sessionId>: the path of that session's list file. A session id that cannot be the
+# end of a file name (empty, or with a `/` or white space in it) has none: nothing is printed, and 1
+# is returned. The writer, the dropper and the statusline all go by this one rule.
+__round_list_file() {
+  case "${1:-}" in ''|*/*|*[[:space:]]*) return 1 ;; esac
+  printf '%s/smart-compact-round-list.%s' "${IC_TMP_BASE:-/tmp/claude-$(id -u)}" "$1"
+}
 
 # __round_list_clear: deletes every list file (the round they belong to is over). Called wherever
 # the board is deleted.
 __round_list_clear() { rm -f "${IC_TMP_BASE:-/tmp/claude-$(id -u)}"/smart-compact-round-list.* 2>/dev/null; return 0; }
 
+# __round_list_drop: deletes this session's own list file (SMART_COMPACT_SELF), when it can have one.
+# Called wherever this session leaves the wait the file describes: a gate that returns 4 (abort_fn
+# said stop), and the signal handlers of the flows (the user took the session back). It never fails.
+__round_list_drop() {
+  local file
+  file="$(__round_list_file "${SMART_COMPACT_SELF:-}")" || return 0
+  rm -f "$file" 2>/dev/null
+  return 0
+}
+
 # __round_list_write <id> <now> <detail>: writes this session's list file (SMART_COMPACT_SELF) for
-# the round <id>, or deletes it when <detail> is empty. Nothing is written when the session id
-# is empty or has a `/` or white space in it (it would not be one file name). It never fails.
+# the round <id>, or deletes it when <detail> is empty. Nothing is written when the session has no
+# list file (__round_list_file). It never fails.
 __round_list_write() {
-  local me="${SMART_COMPACT_SELF:-}" file
-  case "$me" in ''|*/*|*[[:space:]]*) return 0 ;; esac
-  file="$(__round_list_file "$me")"
+  local file
+  file="$(__round_list_file "${SMART_COMPACT_SELF:-}")" || return 0
   if [ -z "${3:-}" ]; then rm -f "$file" 2>/dev/null; return 0; fi
   mkdir -p "${file%/*}" 2>/dev/null || return 0
   { printf '%s %s\n%s\n' "${2:-0}" "${1:-}" "$3" > "$file.tmp.$$" && mv -f "$file.tmp.$$" "$file"; } 2>/dev/null \

@@ -701,6 +701,7 @@ __on_signal() {
     fi
     __unlock
   fi
+  __round_list_drop
   __clear_hold_until
   exit 1
 }

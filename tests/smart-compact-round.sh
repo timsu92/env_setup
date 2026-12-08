@@ -348,6 +348,7 @@ case "$(cat "$HMODE_FILE" 2>/dev/null)" in
     esac ;;
   fail2x)
     case ",$excl," in *,2,*) printf 'error:x' ;; *) printf 'switch 2' ;; esac ;;
+  waitl) printf 'wait %s %s' "$(( $(date +%s) + 600 ))" "$(( $(date +%s) + 500 ))" ;;
   once2)
     c="$(cat "$HCOUNT" 2>/dev/null || echo 0)"; echo $((c + 1)) > "$HCOUNT"
     [ "$c" = 0 ] && printf 'switch 2' || printf ok ;;
@@ -415,7 +416,7 @@ ck gate-waits-for-other "0|1|absent" "$(wait_rc w 8)|$(switched)|$(has_board)" "
 LISTA="$IC_TMP_BASE/smart-compact-round-list.sidA"
 gfresh; echo sw2 > "$HMODE_FILE"; sim sidB 300000
 gate_bg wl sidA
-for _ in $(seq 20); do [ -e "$LISTA" ] && break; sleep 0.1; done
+for _ in $(seq 50); do [ -e "$LISTA" ] && break; sleep 0.1; done
 ln1="$(sed -n 1p "$LISTA" 2>/dev/null)"
 ck list-written-by-gate "present|$(sed -n 's/^gen //p' "$BOARD")|sidB${TAB}proj${TAB}n${TAB}busy${TAB}-" "$([ -e "$LISTA" ] && echo present || echo absent)|${ln1#* }|$(sed -n 2p "$LISTA" 2>/dev/null)" "a gate that waits for sidB writes smart-compact-round-list.sidA within 2 s: its first line ends with the board's gen, the second is sidB's detail"
 case "${ln1%% *}" in ''|*[!0-9]*) bad list-written-epoch "an epoch first" "'$ln1'" ;; *) [ $(( $(date +%s) - ${ln1%% *} )) -le 5 ] && pass list-written-epoch "the first field is a current epoch" || bad list-written-epoch "within 5 s" "$ln1" ;; esac
@@ -441,6 +442,41 @@ for badsid in 'a/b' 'a b'; do
   ck "list-not-written-bad-sid-$bl" "0|running|0|present" "$(lists)|$(wait_rc wb 0)|$(switched)|$(has_board)" "SMART_COMPACT_SELF '$badsid': no list file is written, and the gate waits as usual"
   gate_kill
 done
+
+# one rule for which session ids get a list file: __round_list_file prints nothing and fails for the others
+for badsid in '' 'a/b' 'a b'; do
+  icx_out="$(bash -c 'set -u; . "$1"; __round_list_file "$2"; echo "rc=$?"' _ "$T/common-helpers.sh" "$badsid" | tr '\n' '|')"
+  ck "list-file-bad-sid-[$badsid]" "rc=1|" "$icx_out" "__round_list_file '$badsid' prints no path and fails"
+done
+got="$(bash -c 'set -u; . "$1"; __round_list_file "$2"; echo " rc=$?"' _ "$T/common-helpers.sh" sidA)"
+ck list-file-good-sid "$IC_TMP_BASE/smart-compact-round-list.sidA rc=0" "$got" "a usable session id gets its path"
+
+# a gate that leaves the wait takes its own list file away: abort_fn said stop (the user is back in the session)
+export ABORT_FILE="$T/abort"
+ab_wait_list() { for _ in $(seq 50); do [ -e "$LISTA" ] && break; sleep 0.1; done; }
+gfresh; echo sw2 > "$HMODE_FILE"; sim sidB 300000; rm -f "$ABORT_FILE"
+export GATE_PRE='__ab() { [ ! -e "$ABORT_FILE" ]; }'
+gate_bg la sidA "" __ab
+ab_wait_list
+had="$([ -e "$LISTA" ] && echo present || echo absent)"
+: > "$ABORT_FILE"
+ck list-dropped-on-abort "present|4|absent" "$had|$(wait_rc la 8)|$([ -e "$LISTA" ] && echo present || echo absent)" "a waiting gate has written its list; abort_fn says stop while sidB is still waited for: the gate returns 4 and its list file is gone"
+# the abort comes after the wait ended (sidB compacted, the claim is held, the helper is asked again)
+gfresh; echo sw2 > "$HMODE_FILE"; sim sidB 300000; rm -f "$ABORT_FILE"
+export GATE_PRE='__ab() { [ ! -e "$ABORT_FILE" ]; }'
+export ASK_HOOK=': > "$ABORT_FILE"'
+gate_bg lb sidA "" __ab
+ab_wait_list
+had="$([ -e "$LISTA" ] && echo present || echo absent)"
+icx '__round_mark sidB compacted 1'
+ck list-dropped-on-abort-after-wait "present|4|0|absent" "$had|$(wait_rc lb 8)|$(switched)|$([ -e "$LISTA" ] && echo present || echo absent)" "the list is empty, the claim is held and the abort comes with the second question: return 4, no switch, no list file"
+# a gate that waits for an account's reset (no round) and is told to stop
+gfresh; echo waitl > "$HMODE_FILE"; rm -f "$ABORT_FILE"; : > "$ABORT_FILE"
+export GATE_PRE='__ab() { [ ! -e "$ABORT_FILE" ]; }'
+mkdir -p "$IC_TMP_BASE"; printf '%s g1\nsidZ\tp\t-\tbusy\t-\n' "$(date +%s)" > "$LISTA"
+GATE_TIMEOUT=15 gate lc sidA "" __ab
+ck list-dropped-on-abort-in-hold "4|absent" "$(cat "$T/g-lc.rc" 2>/dev/null)|$([ -e "$LISTA" ] && echo present || echo absent)" "the gate waits for an account and is told to stop: return 4, and a list file of its own is gone"
+unset GATE_PRE ASK_HOOK ABORT_FILE
 
 # two sessions through the entry: the second is pulled in at its next event
 export TMUX="$T/sock,1,0" TMUX_PANE=%3

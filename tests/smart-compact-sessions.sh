@@ -467,6 +467,81 @@ wstate sidA phase=waiting kind=forced held=1 pc_pid=$P2
 sc unhold alpha
 ck unhold-reused-pid "1||alpha: not held|yes" "$SC_RC|$SC_OUT|$(cat "$T/err")|$(kill -0 "$P2" 2>/dev/null && echo yes)" "waiting, the pid is alive but is a sleep (the pid was reused): rc 1, and that program is still alive"
 
+# ---- smart-compact status: the round ----
+# With a board, status says where the round is: a line before the header and a last column `round`. Without one,
+# it prints what it always did.
+HEADER_R="$HEADER${TAB}round"
+want_rowr() { want_row "${@:1:8}"; printf '\t%s' "$9"; }
+RSTART=1700000000
+RTIME="$(date -d "@$RSTART" +%H:%M)"
+RNOW="$(date +%s)"
+# rsess <sessionId> <cwd> [name] [nameSource] [context]: a live session that needs a compact (busy, a hot
+# cache, a mux, 300000 tokens unless said otherwise), its pid in LP
+rsess() {
+  live
+  srow "$LP" "$LS" busy "$1" "$2" "${3:--}" "${4:-derived}"
+  transcript "$1" "${5:-300000}" 600; mux_state "$1" "tmux /s %1"
+}
+rstart() { rm -rf "$T/projects" "$IC_TMP_BASE"; mkdir -p "$IC_TMP_BASE"; fresh; }
+
+rstart; rsess sidN1 /x/alpha one user; PN=$LP
+sc status
+ck status-no-board-unchanged "$HEADER
+$(want_row "$PN" alpha one busy 300000 'hot 50m' tmux yes)|0|" "$SC_OUT|$SC_RC|$(cat "$T/err")" "no board: no summary line, no round column, the rows as they were"
+
+rstart; rsess sidB /x/beta two user; PB=$LP; rsess sidC /x/gamma; PC=$LP
+round_board "started $RSTART" "session sidC exempt $RNOW"
+sc status
+ck status-round-summary "round since $RTIME (1 waiting)
+$HEADER_R|0|" "$(printf '%s\n' "$SC_OUT" | head -n2)|$SC_RC|$(cat "$T/err")" "a board, sidB to wait for and sidC exempt: the first line says since when and how many are waited for, then the header, whose last column is round"
+round_board "started $RSTART" "failed 2,3" "session sidC exempt $RNOW"
+sc status
+ck status-round-failed "round since $RTIME (1 waiting), switch failed: 2,3" "$(printf '%s\n' "$SC_OUT" | head -n1)" "the board has failed accounts: the first line carries them after the count"
+
+rstart; rsess sidB /x/beta two user; PB=$LP; rsess sidC /x/gamma; PC=$LP
+rsess sidD /x/delta; PD=$LP; rsess sidE /x/eps - derived 100000; PE=$LP
+round_board "started $RSTART" "session sidB compacting $RNOW" "session sidC exempt $RNOW"
+sc status
+ck status-round-column "compacting|exempt|waiting|-" "$(row_of "$PB" | cut -f9)|$(row_of "$PC" | cut -f9)|$(row_of "$PD" | cut -f9)|$(row_of "$PE" | cut -f9)" "the board's mark when it has one; waiting for one with none that the round waits for; - for one that does not take part (sidE's context is too small)"
+ck status-round-column-row "$(want_rowr "$PD" delta - busy 300000 'hot 50m' tmux yes waiting)|round since $RTIME (2 waiting)" "$(row_of "$PD")|$(printf '%s\n' "$SC_OUT" | head -n1)" "the row is the status row with the round value last, and the two the round waits for (sidB compacting, sidD) are counted"
+round_board "started $RSTART" "session sidB sent $RNOW"
+sc status
+ck status-round-marks "sent|waiting" "$(row_of "$PB" | cut -f9)|$(row_of "$PD" | cut -f9)" "sent is shown as it is on the board"
+
+# held: its phase is waiting and its pc_pid is a live smart-compact process
+rstart; rsess sidB /x/beta two user; PB=$LP
+round_board "started $RSTART" "session sidB compacted $RNOW"
+holder; wstate sidB phase=waiting kind=forced held=1 pc_pid=$HP
+sc status
+ck status-round-held "compacted,held" "$(row_of "$PB" | cut -f9)" "sidB is held until the round is over (its hook is alive): ,held after the board's mark"
+wstate sidB phase=standby kind=forced pc_pid=$HP
+sc status
+ck status-round-not-held-phase "compacted" "$(row_of "$PB" | cut -f9)" "a smart-compact pid but the phase is not waiting: no ,held"
+sleep 0.2 & DP=$!; wait "$DP"
+wstate sidB phase=waiting kind=planned pc_pid=$DP
+sc status
+ck status-round-not-held-dead "compacted" "$(row_of "$PB" | cut -f9)" "waiting, but the pid it records has ended: no ,held"
+round_board "started $RSTART"
+wstate sidB phase=waiting kind=forced held=1 pc_pid=$HP "mux=tmux /s %1"   # (the state file holds the mux, and no mux is no need)
+sc status
+ck status-round-held-waiting "waiting,held" "$(row_of "$PB" | cut -f9)" "held on top of waiting (no mark on the board)"
+kill "$HP" 2>/dev/null; wait "$HP" 2>/dev/null
+
+# a session on the board that is not alive is not a row, and nothing is said about it
+rstart; rsess sidB /x/beta two user; PB=$LP
+round_board "started $RSTART" "session sidGone exempt $RNOW" "session sidB exempt $RNOW"
+sc status
+ck status-round-dead-session "round since $RTIME (0 waiting)
+$HEADER_R
+$(want_rowr "$PB" beta two busy 300000 'hot 50m' tmux yes exempt)|0|" "$SC_OUT|$SC_RC|$(cat "$T/err")" "the board knows sidGone, no session of it is alive: the table has the one live row only, rc 0, no error"
+
+# a name with a space stays one field
+rstart; rsess sidB /x/beta 'fix the bug' user; PB=$LP
+round_board "started $RSTART" "session sidB sent $RNOW"
+sc status
+ck status-round-name-with-space "9|fix the bug|sent" "$(row_of "$PB" | awk -F'\t' '{print NF "|" $3 "|" $9}')" "a name with spaces: nine tab separated fields, the name in the third, the round value in the last"
+rm -rf "$IC_TMP_BASE"; mkdir -p "$IC_TMP_BASE"
+
 # ---- __session_mux and __session_roll ----
 # another session's mux is read in a subshell: the caller's own IC_* stay as they are (the call writes to a file,
 # not into $(...), which would be a subshell on its own and hide the difference)

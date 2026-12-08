@@ -20,7 +20,13 @@
 #   cache    hot <minutes left>m, or cold
 #   mux      tmux, screen or - (where keys can be sent to the session)
 #   compact  yes, or no: <why not>
-# On a terminal with `column` the columns are aligned, otherwise the tabs stay.
+# While a round of account switches is on (there is a board), a line comes before the header:
+#   round since <HH:MM> (<n> waiting)[, switch failed: <accounts>]
+# and each row has a last column, round: the board's mark for the session (compacting, compacted,
+# exempt, sent, skipped), else waiting when the round waits for it, else -; `,held` follows when its
+# compact is held back (what unhold lets go of). Without a board there is no line and no column.
+# On a terminal with `column` the columns are aligned (the round line is not part of the table),
+# otherwise the tabs stay.
 #
 # <session> is the project (the basename of the session's directory), the name the user gave
 # the session, its claude pid or its session id. unhold and exempt exit 2 when that matches no session or more
@@ -60,11 +66,55 @@ fi
 # shellcheck source=/dev/null
 . "$__sc_helpers" || exit 1
 
-# __sc_status: the header and the rows, tab separated.
-__sc_status() {
+# __sc_is_held <sessionId>: 0 when that session's compact is held back, and the pid of the hook that holds
+# it is in held_pid (the caller declares it local). Only a session that is waiting, whose recorded pid is alive
+# and is a smart-compact script (a pid that has been given to another program since is left alone), counts as held.
+__sc_is_held() {
+  local phase pc cmd
+  held_pid=''
+  phase="$(__session_field "$1" phase)"
+  pc="$(__session_field "$1" pc_pid)"
+  [ "$phase" = waiting ] && [ "${pc:-0}" -gt 0 ] 2>/dev/null || return 1
+  # (a pid that is gone has no /proc entry, so this read also says it is not alive)
+  cmd="$({ tr '\0' ' ' < "/proc/$pc/cmdline"; } 2>/dev/null)"
+  case "$cmd" in
+    *smart-compact*) held_pid="$pc"; return 0 ;;
+  esac
+  return 1
+}
+
+# __sc_round_load <now>: reads the board into RB_* and the sessions the round waits for into sc_waiting (one
+# sessionId per line), for __sc_round_value. The caller declares them local, RB_* the way __round_exists does.
+__sc_round_load() {
+  __round_read
+  sc_waiting=''
+  [ "$RB_exists" = 1 ] || return 0
+  sc_waiting="$(__round_waiting "$1" </dev/null 2>/dev/null)"
+}
+
+# __sc_round_value <sessionId>: what the round says about that session, after __sc_round_load: the board's mark
+# for it (compacting, compacted, exempt, sent, skipped), else waiting when the round waits for it, else -; and
+# ,held after it when its compact is held back (__sc_is_held).
+__sc_round_value() {
+  local s st e value=- held_pid
+  while read -r s st e; do
+    [ "$s" = "$1" ] && value="$st"
+  done <<< "$RB_sessions"
+  if [ "$value" = - ]; then
+    case $'\n'"$sc_waiting"$'\n' in *$'\n'"$1"$'\n'*) value=waiting ;; esac
+  fi
+  if __sc_is_held "$1"; then value="$value,held"; fi
+  printf '%s' "$value"
+}
+
+# __sc_status_rows: the header and the rows, tab separated; a last column `round` when the board is on
+# (__sc_status has loaded it).
+__sc_status_rows() {
   local pid sid status wf name ns cwd _rest tp ctx hot mux need now cache shown_name shown_status shown_mux
   now="$(date +%s)"
-  printf 'pid\tproject\tname\tstatus\tcontext\tcache\tmux\tcompact\n'
+  printf 'pid\tproject\tname\tstatus\tcontext\tcache\tmux\tcompact'
+  if [ "$RB_exists" = 1 ]; then printf '\tround'; fi
+  printf '\n'
   while IFS=$'\t' read -r pid sid status wf name ns cwd _rest; do
     [ -n "$pid" ] || continue
     IFS=$'\t' read -r tp ctx hot mux need <<< "$(__session_roll "$pid" "$sid" "$status" "$now")"
@@ -83,9 +133,30 @@ __sc_status() {
       yes) ;;
       *) need="no: ${need#no }" ;;
     esac
-    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s' \
       "$pid" "$(basename -- "$cwd")" "$shown_name" "$shown_status" "$ctx" "$cache" "$shown_mux" "$need"
+    if [ "$RB_exists" = 1 ]; then printf '\t%s' "$(__sc_round_value "$sid")"; fi
+    printf '\n'
   done < <(__sessions_scan)
+}
+
+# __sc_status [column]: with a round on, a line before the table (since when, how many the round waits for,
+# and the accounts that would not switch), then the table; `column` aligns the table (not that line).
+__sc_status() {
+  local RB_exists RB_started RB_failed RB_switching_sid RB_switching_at RB_sessions RB_gen RB_id RB_checked
+  local sc_waiting n=0 line
+  __sc_round_load "$(date +%s)"
+  if [ "$RB_exists" = 1 ]; then
+    [ -z "$sc_waiting" ] || n="$(printf '%s\n' "$sc_waiting" | wc -l)"
+    line="round since $(date -d "@$RB_started" +%H:%M) ($n waiting)"
+    [ -z "$RB_failed" ] || line+=", switch failed: $RB_failed"
+    printf '%s\n' "$line"
+  fi
+  if [ "${1:-}" = column ]; then
+    __sc_status_rows | column -t -s $'\t'
+  else
+    __sc_status_rows
+  fi
 }
 
 # __sc_resolve_one <query>: the one session <query> names, in pid, sid, project and name. 0 when there is
@@ -109,24 +180,13 @@ __sc_resolve_one() {
   IFS=$'\t' read -r pid sid project name <<< "$found"
 }
 
-# __sc_unhold <session>: SIGTERM to the PostCompact hook that holds that session's compact.
-# Only a session that is waiting, whose recorded pid is alive and is a smart-compact script
-# (a pid that has been given to another program since is left alone), counts as held.
+# __sc_unhold <session>: SIGTERM to the PostCompact hook that holds that session's compact (__sc_is_held).
 __sc_unhold() {
-  local query="$1" pid sid project name phase pc cmd
+  local query="$1" pid sid project name held_pid
   __sc_resolve_one "$query" || return 2
-  phase="$(__session_field "$sid" phase)"
-  pc="$(__session_field "$sid" pc_pid)"
-  if [ "$phase" = waiting ] && [ "${pc:-0}" -gt 0 ] 2>/dev/null; then
-    # (a pid that is gone has no /proc entry, so this read also says it is not alive)
-    cmd="$({ tr '\0' ' ' < "/proc/$pc/cmdline"; } 2>/dev/null)"
-    case "$cmd" in
-      *smart-compact*)
-        if kill -TERM "$pc" 2>/dev/null; then
-          printf 'unheld %s (%s): sent SIGTERM to %s\n' "$project" "$name" "$pc"
-          return 0
-        fi ;;
-    esac
+  if __sc_is_held "$sid" && kill -TERM "$held_pid" 2>/dev/null; then
+    printf 'unheld %s (%s): sent SIGTERM to %s\n' "$project" "$name" "$held_pid"
+    return 0
   fi
   echo "$project: not held" >&2
   return 1
@@ -164,7 +224,7 @@ case "${1:-}" in
     ;;
   status)
     if [ -t 1 ] && command -v column >/dev/null 2>&1; then
-      __sc_status | column -t -s $'\t'
+      __sc_status column
     else
       __sc_status
     fi

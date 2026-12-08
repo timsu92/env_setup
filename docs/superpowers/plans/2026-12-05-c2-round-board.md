@@ -301,3 +301,48 @@ Expected: 全部 PASS，既有的 gate 列不改預期
 git add ansible/roles/claude_code/files/common-helpers.sh ansible/roles/claude_code/files/hooks/smart-compact-planned.sh tests/smart-compact-round.sh tests/smart-compact-planned.sh
 git commit -m "feat(claude): 還有 session 要 compact 時 gate 不切帳號，一輪只切一次 (#66)"
 ```
+
+## 執行紀錄
+
+commit 範圍：9022aef..dcb9f80。做出來的東西與上面〈決策〉不同的地方，以做出來的為準：
+
+- **登記板多了兩種內容**：
+  - `gen <pid>-<亂數>-<EPOCHREALTIME>`：每一輪自己的世代值。刪除登記板一律用 `__round_clear_if <gen> <持有者>`，只刪自己看到的那一輪，避免舊的答案刪掉別人剛建立的一輪 (`started` 只有秒的精度，不夠分辨)
+  - `session <sid> skipped <epoch>`：gate 沒帶 `defer` 時 (這個 session 現在無法進入強制 compact，例如輸入框有草稿)，把自己標成 `skipped`，已經是 `compacting`/`compacted` 時不改。`__round_waiting` 不等 `skipped`。強制流程發現自己的 compact 失敗時 (`compacting` 期間主 agent 又用了 tool) 也標成 `skipped`，不讓 `compacting` 擋住其他 session 900 秒
+- **切換權的持有者是 gate 行程，不是 session**：`switching` 記的是 `<sid>:<pid>` (`__round_token`)，同一個 session 的兩個 gate (例如 subagent 的 PreToolUse 與 PostCompact) 不會都拿到切換權。比對「自己在不在名單上」、`skipped`、`compacting` 時仍然用 session 的部分
+- **gate 的步驟 4、5 改成**：
+  1. 算名單之前記下登記板的 `gen`，`__round_claim` 只在登記板還是同一個 `gen`、沒有別的行程拿著還沒逾時的切換權、也沒有別的 session 在 900 秒內標成 `compacting` 時才給切換權
+  2. 拿到切換權之後**一律**重問 helper (〈決策〉原本只在登記板上有別人時才重問，兩位 reviewer 都重現出這樣會切兩次)
+  3. 切換前 `__round_refresh` 在鎖底下續期，續期失敗 (切換權被接手，或有別的 session 新標了 `compacting`) 就放開切換權、回到迴圈，不切
+  4. 切換成功後 `__round_clear_if` 刪掉登記板，不管這段時間有沒有別人新標 `compacting`
+- **等待中的 gate 不每次都問 helper**：名單不空時 `__round_waiting` 每 `SMART_COMPACT_ROUND_POLL_SEC` (15) 秒算一次，但 helper 最多每 `SMART_COMPACT_ROUND_ASK_SEC` (120) 秒問一次，登記板消失或換了 `gen` 時立刻重問
+- **租約**：`SMART_COMPACT_SWITCH_CLAIM_TTL_SEC` 是 120 秒 (〈決策〉寫的是沒有定值)，三個常數都讀 `${VAR:-預設值}`
+- **`ok` 時一律問 `planned`**：登記板存在而 gate 問到 `ok` 時，不論登記板上有沒有別人都問 `planned`，`stay` 才刪
+- **計畫流程的 `__pick_switch`**：登記板存在時不切 (同〈決策〉)。登記板不存在時用 `__round_begin_switch` 在鎖底下同時建立登記板並拿到切換權再切，切完 `__round_clear_if`，避免查完登記板到真的切換之間有別人開始一輪
+- **單一 session 切換失敗的帳號留在登記板上**：gate 這次呼叫結束後 `failed` 仍在，下一次呼叫繼續排除它，直到登記板在 `ok` 加 `planned` 說 `stay` 時被清掉
+
+### 裁決
+
+- Ruling: 登記板上 `compacting` 的 session 不論點名結果都要等，直到 `compacted` 或 900 秒 — spec 第 87 行寫「不論上面的條件」，900 秒的上限讓死掉的 session 不會永遠擋住 — 代價：compact 到一半死掉的 session 讓這一輪最多慢 900 秒
+- Ruling: `__round_start` 拿不到鎖或寫不進去時回 1，gate 當成沒有登記板，照 C2 之前的方式切換 — 建不起來的登記板不能讓 gate 空轉 — 代價：`/tmp` 壞掉時不做多 session 的等待
+- Ruling: 三個常數讀 `${VAR:-預設值}`，讓測試可以縮短 — 與 `IC_TMP_BASE` 相同的接縫 — 代價：使用者環境裡 export 了同名變數會改變它們
+- Ruling: `__round_claim` 在別的 session 剛標了 `compacting` 時也拒絕 — 關掉算完名單到拿切換權之間的窗口，只用登記板的資料 — 代價：沒有觀察到
+- Ruling (取代「登記板上只有自己時不重問」的裁決): 拿到切換權之後一律重問 helper，`ok` 時一律問 `planned` — 兩位 reviewer 都發現跳過會切兩次 — 代價：每次切換多一次 helper 呼叫
+- Ruling: gate 沒帶 `defer` 時把自己標成 `skipped`，`__round_waiting` 不等 `skipped` — 這種 session 現在無法 compact，對應 spec〈Out of Scope〉第 145 行的「輸入框有草稿就不參與」，等它會讓兩個這樣的 session 互等到 reset — 代價：那一刻輸入框有草稿的 session 這一輪不被等。`__hw_start` 暫時失敗 (鎖或寫入) 與計畫流程的 `to-compact` 也會標成 `skipped`，這時別的 session 可能在它的 PreCompact 之前切換，它的 compact 就跑在新帳號上，窗口很短
+- Ruling: 單一 session 切換失敗的帳號留在登記板上 — AC 8：這一輪不再試，登記板不清 — 代價：之後的呼叫一直排除它，直到登記板在 `ok` 加 `planned` 說 `stay` 時清掉
+- Ruling: 只剩一個候選帳號而且它切換失敗時，所有 session 暫停到目前帳號的窗口 reset，不替 `failed` 加逾時 — spec 第 117 行「這一輪不再試」、第 138 行「窗口 reset 時一輪結束」，加逾時會改變「這一輪不再試」的意思 — 代價：唯一的候選帳號確認失敗時，所有 session 停到 reset，手動解法是刪掉登記板檔案
+- Ruling: 計畫流程在 `cswap switch` 期間被 SIGTERM 時，切換權留到 120 秒的租約結束 — 有上限，而從 trap 放開會跟被打斷的切換競爭 — 代價：這種情況下其他 session 的 gate 最多多停 120 秒
+- Ruling: 切換成功後刪登記板時，不管這段時間有沒有別人新標 `compacting` — 帳號已經切了，沒有東西要等 — 代價：無
+- Ruling: 最後一次鎖底下的檢查到 `cswap switch` 之間的窗口保留 — 要關掉得讓 PreCompact 在切換權有效時擋住，那是 C4 的範圍 — 代價：在那幾秒內開始的 compact 會跨過切換
+- Ruling: 因為登記板換了 `gen` 而被拒絕的 claim 不 sleep 直接回到迴圈 — 下一圈在新登記板上重算名單，不是拿到切換權就是 sleep，只有登記板一直被換時才會空轉 — 代價：別的 session 連續換登記板時短暫佔 CPU
+- Ruling: 等待中的 gate 最晚 120 秒才發現窗口 reset (`SMART_COMPACT_ROUND_ASK_SEC`)，與 C2 之前的間隔相同 — 代價：帳號恢復可用之後最多多停 2 分鐘
+- Ruling: 不修「沒拿到切換權的退化路徑會用最多 120 秒前的答案切換」 — 那只發生在 `/tmp` 的 flock、mkdir 或寫入失敗時，行為本來就跟 C2 之前一樣不經過登記板 — 代價：`/tmp` 壞掉時可能用 2 分鐘前的 helper 答案切換
+- Ruling: 部署後，還睡在舊版 gate 裡的行程不看登記板就切換，寫進 PR 的部署說明 (與「重開所有 session」並列) — 一次性的過渡
+
+### 沒有修的 Minor
+
+- `round-lock-blocks` 那一列在排程很慢時可能誤判通過 (不會誤判失敗)，鎖的行為另有其他列驗證 (`tests/smart-compact-round.sh`)
+- `__round_start`/`__round_mark`/`__round_skip`/`__round_claim` 沒有把 `RB_*` 宣告成 local，gate 每一圈都重讀，沒有影響
+- `__round_write` 在 `mktemp` 與 `mv` 之間被 SIGTERM 會留下暫存檔
+- `signal-handler-unlocks-board-*` 這幾列檢查原始碼的行順序，沒有實際送訊號
+- `__round_clear` 只有測試用到

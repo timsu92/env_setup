@@ -455,8 +455,11 @@ HW_HOLD_FAILED=''
 # all three arrive here the same way. The planned flow's own compact looks the same from the
 # HW_* (a phase this flow does not own reads as idle), so the raw state is read under the lock:
 # the planned flow's compacting and waiting are its own business (its PostCompact holds them, see
-# smart-compact-planned.sh), and so is any other phase it keeps (armed: its PreCompact has taken
-# the foreign compact over, __ic_takeover). Only standby, with no flow running, is held: the phase
+# smart-compact-planned.sh), and any other phase is left alone too. A planned flow that was armed,
+# stopped or continuing when the foreign compact started is not in such a phase by now: its
+# PreCompact took the compact over (__ic_takeover: standby, suppress=1), so that compact is held
+# like any other, and the held return to standby keeps the suppress the takeover set. Only standby,
+# with no flow running, is held: the phase
 # becomes waiting with kind=forced, held=1 and pc_pid this process, so there is a pid for
 # `smart-compact unhold`, a SIGTERM handler (__hw_on_signal) and a waiting for the statusline to
 # show. held tells this waiting from the forced flow's own. Then __round_hold waits for the round

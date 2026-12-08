@@ -992,14 +992,21 @@ hook_rcs 6 "$APID"
 ck hold-claude-gone "running|waiting 0|standby|0|0|" "$w1 $HRCS|$(hs sidA phase)|$(hs sidA held)|$(keys)|$(cat "$T/e-sidA")" "claude's process ends while the hook holds: the hook ends within 6 s, standby, held 0, no key"
 hooks_kill
 
-# the planned flow is armed (the foreign compact is its PreCompact's business, __ic_takeover): the forced flow holds nothing
+# the planned flow is armed when a foreign compact (the user's /compact) starts: its PreCompact takes the compact over
+# (__ic_takeover: standby, suppress=1), so the PostCompact finds standby and holds like any other. The hold's return to
+# standby must keep the suppress the takeover recorded (the user stepped in for this window), and sends no key.
 gfresh; echo 'switch 2' > "$PLANNED_FILE"; sim sidA 300000; sim sidB 300000
 NOW=$(date +%s); board "started $NOW"
 pstate sidA armed
+send sidA PreCompact --arg trigger manual
+t1="$(hs sidA phase)|$(hs sidA suppress)"
 send sidA PostCompact --arg trigger manual & APID=$!
 KILLS+=("$APID")
-hook_rcs 3 "$APID"
-ck hold-armed-not-taken "0|armed||0|" "$HRCS|$(hs sidA phase)|$(hs sidA held)|$(keys)|$(cat "$T/e-sidA")" "sidA's planned flow is armed and a foreign compact's PostCompact comes while the round is on: the hook ends at once, the phase is still armed, held 0, no key"
+sleep 2
+ck hold-armed-takeover "standby|1 running|waiting|forced|1|0" "$t1 $(hook_done "$APID" 0)|$(hs sidA phase)|$(hs sidA kind)|$(hs sidA held)|$(keys)" "sidA's planned flow is armed, the user's /compact: PreCompact takes it over (standby, suppress 1), PostCompact holds (waiting, kind forced, held 1), no key"
+echo stay > "$PLANNED_FILE"; rm -f "$BOARD"
+hook_rcs 6 "$APID"
+ck hold-armed-takeover-released "0|standby||0|1|0|" "$HRCS|$(hs sidA phase)|$(hs sidA kind)|$(hs sidA held)|$(hs sidA suppress)|$(keys)|$(cat "$T/e-sidA")" "the round ends: the hook ends, back in standby with held 0 and suppress still 1, no key, nothing on stderr"
 hooks_kill
 
 # the forced flow's own compact: the gate lets it through (the account is usable) but another session's planned round

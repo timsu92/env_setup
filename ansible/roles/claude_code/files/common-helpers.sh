@@ -353,7 +353,8 @@ __gate() {
   # of after they finish. Their pid goes in __SLEEP_PID, the same variable the
   # caller's own sleeps use, so the trap kills whichever one is running.
   local abort_fn="${1:-}" defer="${2:-}" fv="${3:-}" mode="${4:-}" pl=0 hold_until=0 reset_at=0 add_tried=0 last_target='' __gate_failed=''
-  local RB_exists RB_started RB_failed RB_switching_sid RB_switching_at RB_sessions RB_gen RB_id RB_checked
+  # shellcheck disable=SC2086  # the board fields, split on purpose (__RB_VARS)
+  local $__RB_VARS
   local me pending='' have_pending=0 cached='' cached_id='' ask_at=0 scan_id stale
   me="$(__round_token)"
   [ "$mode" != planned ] || pl=1
@@ -1375,6 +1376,22 @@ __round_put() {
   RB_sessions="${out}$1 $2 $3"
 }
 
+# __RB_VARS: the names of the board's fields (what __round_read sets). A function that must leave the caller's
+# board variables alone declares them `local $__RB_VARS` (unquoted on purpose: the list is split into words), so a
+# new field is added here and in __round_read, and nowhere else.
+__RB_VARS="RB_exists RB_started RB_failed RB_switching_sid RB_switching_at RB_sessions RB_gen RB_id RB_checked"
+
+# __round_mark_of <sessionId>: `<state> <epoch>` of that session's line in RB_sessions (the board as the
+# caller read it), or nothing when it has none. Always returns 0.
+__round_mark_of() {
+  local s st e out=''
+  while read -r s st e; do
+    [ "$s" = "$1" ] && out="$st $e"
+  done <<< "$RB_sessions"
+  [ -z "$out" ] || printf '%s' "$out"
+  return 0
+}
+
 # __round_read: reads the board into RB_exists (0 or 1), RB_started, RB_failed,
 # RB_switching_sid, RB_switching_at, RB_checked (0 when the board has no such line) and RB_sessions
 # (one `<sessionId> <state> <epoch>` per line). Always returns 0 and prints nothing. The caller may
@@ -1557,15 +1574,13 @@ __round_token() { printf '%s:%s' "$(__round_self)" "$$"; }
 # board already has it `compacting` or `compacted` (a later mark replaces it as any mark does).
 # Only when the board exists. An empty session id, or one with a space in it, is not written.
 __round_skip() {
-  local sid="${1:-}" s st e cur=''
+  local sid="${1:-}" cur=''
   case "$sid" in ''|*[[:space:]]*) return 0 ;; esac
   __round_lock || return 0
   __round_read
   if [ "$RB_exists" = 1 ]; then
-    while read -r s st e; do
-      [ "$s" = "$sid" ] && cur="$st"
-    done <<< "$RB_sessions"
-    case "$cur" in
+    cur="$(__round_mark_of "$sid")"
+    case "${cur%% *}" in
       compacting|compacted) ;;
       *) __round_put "$sid" skipped "${2:-0}"; __round_write || true ;;
     esac
@@ -1581,7 +1596,8 @@ __round_skip() {
 # 1 when it was kept (or the lock failed). A clear that follows a helper call uses this, because
 # the board may have been replaced by a newer round meanwhile.
 __round_clear_if() {
-  local RB_exists RB_started RB_failed RB_switching_sid RB_switching_at RB_sessions RB_gen RB_id RB_checked rc=0 now
+  # shellcheck disable=SC2086  # the board fields, split on purpose (__RB_VARS)
+  local $__RB_VARS rc=0 now
   now=$(date +%s)
   __round_lock || return 1
   __round_read
@@ -1607,7 +1623,8 @@ __round_clear_if() {
 # (a claim of any holder; the caller has given its own back). A line of that session on another
 # board is taken off too. Always 0; it prints nothing. Nothing happens when there is no board.
 __round_leave() {
-  local RB_exists RB_started RB_failed RB_switching_sid RB_switching_at RB_sessions RB_gen RB_id RB_checked
+  # shellcheck disable=SC2086  # the board fields, split on purpose (__RB_VARS)
+  local $__RB_VARS
   local sid="${1:-}" s st e keep='' now
   now=$(date +%s)
   __round_lock || return 0
@@ -1636,7 +1653,8 @@ __round_leave() {
 # board, no claim, another holder, a session compacting, the lock or the write failed): the
 # caller must not switch then. This is the last locked check before `cswap switch`.
 __round_refresh() {
-  local RB_exists RB_started RB_failed RB_switching_sid RB_switching_at RB_sessions RB_gen RB_id RB_checked
+  # shellcheck disable=SC2086  # the board fields, split on purpose (__RB_VARS)
+  local $__RB_VARS
   local rc=1 s st e
   __round_lock || return 1
   __round_read
@@ -1658,7 +1676,8 @@ __round_refresh() {
 # __round_exists: 0 when the board exists. It reads without the lock and leaves the caller's RB_*
 # variables as they were.
 __round_exists() {
-  local RB_exists RB_started RB_failed RB_switching_sid RB_switching_at RB_sessions RB_gen RB_id RB_checked
+  # shellcheck disable=SC2086  # the board fields, split on purpose (__RB_VARS)
+  local $__RB_VARS
   __round_read
   [ "$RB_exists" = 1 ]
 }
@@ -1675,7 +1694,8 @@ __round_exists() {
 # ask: no board, a question asked recently, or the lock or the write failed (nothing is asked then,
 # and the next call tries again). It leaves the caller's RB_* variables as they were.
 __round_check_due() {
-  local RB_exists RB_started RB_failed RB_switching_sid RB_switching_at RB_sessions RB_gen RB_id RB_checked
+  # shellcheck disable=SC2086  # the board fields, split on purpose (__RB_VARS)
+  local $__RB_VARS
   local rc=1
   __round_lock || return 1
   __round_read
@@ -1727,7 +1747,8 @@ __round_claim() {
 # when that session holds it) and, when <account> is given, adds it to the board's failed list.
 # The board stays. Nothing happens when there is no board.
 __round_release() {
-  local RB_exists RB_started RB_failed RB_switching_sid RB_switching_at RB_sessions RB_gen RB_id RB_checked
+  # shellcheck disable=SC2086  # the board fields, split on purpose (__RB_VARS)
+  local $__RB_VARS
   __round_lock || return 1
   __round_read
   if [ "$RB_exists" = 1 ]; then
@@ -1759,7 +1780,8 @@ __round_release() {
 # The gate takes its count and its list file (__round_list_write) from this one run, so the two
 # cannot disagree.
 __round_waiting_detail() {
-  local now="${1:-0}" RB_exists RB_started RB_failed RB_switching_sid RB_switching_at RB_sessions RB_gen RB_id RB_checked
+  # shellcheck disable=SC2086  # the board fields, split on purpose (__RB_VARS)
+  local now="${1:-0}" $__RB_VARS
   local scan pid sid status wf name ns cwd s st e state roll tp ctx hot mux need seen=$'\n' self project rstatus rwf rname
   self="$(__round_self)"
   case "$now" in ''|*[!0-9]*) now=0 ;; esac
@@ -1787,11 +1809,8 @@ __round_waiting_detail() {
     [ -n "$sid" ] || continue
     [ "$sid" != "$self" ] || continue
     case "$seen" in *$'\n'"$sid"$'\n'*) continue ;; esac
-    state=''
-    while read -r s st e; do
-      [ "$s" = "$sid" ] && state="$st"
-    done <<< "$RB_sessions"
-    case "$state" in compacted|exempt|skipped) continue ;; esac
+    state="$(__round_mark_of "$sid")"
+    case "${state%% *}" in compacted|exempt|skipped) continue ;; esac
     roll="$(__session_roll "$pid" "$sid" "$status" "$now" </dev/null 2>/dev/null)"
     IFS=$'\t' read -r tp ctx hot mux need <<< "$roll"
     case "$need" in
@@ -1827,15 +1846,14 @@ __round_waiting() {
 # (the roll call stops counting it by then: its compact never finished) (a stamp later than now counts
 # as fresh for both). compacted, exempt and skipped are the session's own business or nobody's. 1 otherwise.
 __round_nudge_open() {
-  local s st e
-  while read -r s st e; do
-    [ "$s" = "$1" ] || continue
-    case "$st" in
-      sent) [ $(( $2 - e )) -ge "$SMART_COMPACT_SENT_TTL_SEC" ] || return 1 ;;
-      compacting) [ $(( $2 - e )) -ge "$SMART_COMPACT_COMPACT_TTL_SEC" ] || return 1 ;;
-      *) return 1 ;;
-    esac
-  done <<< "$RB_sessions"
+  local st e
+  read -r st e <<< "$(__round_mark_of "$1")"
+  case "$st" in
+    '') ;;
+    sent) [ $(( $2 - e )) -ge "$SMART_COMPACT_SENT_TTL_SEC" ] || return 1 ;;
+    compacting) [ $(( $2 - e )) -ge "$SMART_COMPACT_COMPACT_TTL_SEC" ] || return 1 ;;
+    *) return 1 ;;
+  esac
   return 0
 }
 
@@ -1886,7 +1904,8 @@ __round_nudge_open() {
 # would do. Always returns 0; takes no lock when there is no board or nobody is picked, and
 # prints nothing.
 __round_nudge() {
-  local now="${1:-0}" RB_exists RB_started RB_failed RB_switching_sid RB_switching_at RB_sessions RB_gen RB_id RB_checked
+  # shellcheck disable=SC2086  # the board fields, split on purpose (__RB_VARS)
+  local now="${1:-0}" $__RB_VARS
   local self scan pid sid status wf name ns cwd roll tp ctx hot mux need ph dir box i want got act ok
   local -a pick_sid=() pick_mux=() mw=()
   want="$(printf '%s' "/compact $SMART_COMPACT_NUDGE_COMPACT_TEXT" | LC_ALL=C tr -d ' \t\r\n')"

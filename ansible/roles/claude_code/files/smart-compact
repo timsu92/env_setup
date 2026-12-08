@@ -128,13 +128,12 @@ __sc_round_load() {
 # older than SMART_COMPACT_COMPACT_TTL_SEC is no mark (the round does not wait for such a session). A skipped
 # session whose input box (<mux> is "<backend> <words>", - for none) holds a draft reads `skipped: input draft`.
 __sc_round_value() {
-  local s st e value=- held_pid mw=() box
-  while read -r s st e; do
-    if [ "$s" = "$1" ]; then
-      value="$st"
-      if [ "$st" = compacting ] && [ $(( ${2:-0} - ${e:-0} )) -ge "$SMART_COMPACT_COMPACT_TTL_SEC" ] 2>/dev/null; then value=-; fi
-    fi
-  done <<< "$RB_sessions"
+  local st e value=- held_pid mw=() box
+  read -r st e <<< "$(__round_mark_of "$1")"
+  if [ -n "$st" ]; then
+    value="$st"
+    if [ "$st" = compacting ] && [ $(( ${2:-0} - ${e:-0} )) -ge "$SMART_COMPACT_COMPACT_TTL_SEC" ] 2>/dev/null; then value=-; fi
+  fi
   if [ "$value" = - ]; then
     case $'\n'"$sc_waiting"$'\n' in *$'\n'"$1"$'\n'*) value=waiting ;; esac
   fi
@@ -189,7 +188,8 @@ __sc_status_rows() {
 # __sc_status [column]: with a round on, a line before the table (since when, how many the round waits for,
 # and the accounts that would not switch), then the table; `column` aligns the table (not that line).
 __sc_status() {
-  local RB_exists RB_started RB_failed RB_switching_sid RB_switching_at RB_sessions RB_gen RB_id RB_checked
+  # shellcheck disable=SC2086  # the board fields, split on purpose (__RB_VARS)
+  local $__RB_VARS
   local sc_waiting n=0 line
   __sc_round_load "$(date +%s)"
   if [ "$RB_exists" = 1 ]; then
@@ -252,8 +252,9 @@ __sc_unhold() {
 # session that has already compacted: the round does not wait for it, so the mark stays. Held, it is said (exit 1)
 # that unhold is what lets it go; not held, that the round does not wait for it (exit 0).
 __sc_exempt() {
-  local query="$1" pid sid project name held_pid s st e mark=''
-  local RB_exists RB_started RB_failed RB_switching_sid RB_switching_at RB_sessions RB_gen RB_id RB_checked
+  local query="$1" pid sid project name held_pid mark=''
+  # shellcheck disable=SC2086  # the board fields, split on purpose (__RB_VARS)
+  local $__RB_VARS
   # the round first: with none there is nothing to exempt from, whatever <session> is
   if ! __round_exists; then
     echo "smart-compact: no round is on" >&2
@@ -265,10 +266,8 @@ __sc_exempt() {
     return 1
   fi
   __round_read
-  while read -r s st e; do
-    [ "$s" = "$sid" ] && mark="$st"
-  done <<< "$RB_sessions"
-  if [ "$mark" = compacted ]; then
+  mark="$(__round_mark_of "$sid")"
+  if [ "${mark%% *}" = compacted ]; then
     printf '%s (%s) has already compacted; the round does not wait for it\n' "$project" "$name"
     return 0
   fi
@@ -282,7 +281,8 @@ __sc_exempt() {
 # session alone.
 __sc_complete() {
   local sub="${1:-}" pid sid status wf name ns cwd _rest project shown token cand i j n found scan
-  local RB_exists RB_started RB_failed RB_switching_sid RB_switching_at RB_sessions RB_gen RB_id RB_checked sc_waiting held_pid
+  # shellcheck disable=SC2086  # the board fields, split on purpose (__RB_VARS)
+  local $__RB_VARS sc_waiting held_pid
   local -a c_pid=() c_sid=() c_proj=() c_name=()
   case "$sub" in
     exempt)

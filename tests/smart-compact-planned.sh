@@ -1068,7 +1068,7 @@ ck "pick-switch-joins-round-sent" "$EXP_CONT" "$(sent)"
 # A round starts while `planned` is being asked (the stub makes the board during that call) and another
 # session is compacting on it: __pick_switch joins the round, so it waits for that session and switches
 # nothing until the wait is over. The user takes over meanwhile (standby): the hook ends, nothing is
-# switched or sent, and the board stays with this session as compacted.
+# switched or sent. The board stays for the other session, without this one's line (it is working again).
 pchist 20 10; pc_cur $R5
 printf '1 KEY1 1 1 50 %s 20 %s 1 1\n2 KEY2 0 1 10 %s 20 %s 1 1\n3 KEY3 0 1 10 %s 20 %s 1 1\n' $R5 $R7 $R5 $R7 $R5 $R7 > "$T/accounts"
 echo 'switch 3' > "$T/planned"
@@ -1081,13 +1081,13 @@ ck "pick-switch-joins-round-waits" "|present|waiting" "$(switched)|$(absent "$IC
 printf 'phase=standby\n' >> "$SDIR/smart-compact-state"
 pc_wait 8
 unset STUB_SIDE SMART_COMPACT_ROUND_POLL_SEC
-BOARD_MARK="$(grep -c '^session sess1 compacted ' "$IC_TMP_BASE/smart-compact-round" 2>/dev/null)"
+BOARD_MARK="$(grep -c '^session sess1 ' "$IC_TMP_BASE/smart-compact-round" 2>/dev/null)|$(grep -c '^session other ' "$IC_TMP_BASE/smart-compact-round" 2>/dev/null)"
 rm -f "$IC_TMP_BASE/smart-compact-round"
 : > "$T/accounts"; : > "$T/planned"
 ck "pick-switch-joins-round-abort-rc" "0" "$RC"
 ck "pick-switch-joins-round-abort-switched" "" "$(switched)"
 ck "pick-switch-joins-round-abort-sent" "" "$(sent)"
-ck "pick-switch-joins-round-abort-marked" "1" "$BOARD_MARK"
+ck "pick-switch-joins-round-abort-left" "0|1" "$BOARD_MARK"
 
 # #2 is usable in `accounts`, but planned does not say `switch <n>` -> no switch, 繼續.
 # `switch` without a number is no switch either.
@@ -1277,7 +1277,7 @@ ck "pc-shared-failed-planned-board-cleared" "absent" "$(absent "$IC_TMP_BASE/sma
 # `cswap switch 2` is slow and then fails; the user takes over (phase standby)
 # while it runs. The failure goes on the round's board and the next candidate is
 # asked for, but the gate's abort check (before every switch) ends the hook:
-# nothing sent, no `cswap switch 3`. The board stays (this session as compacted).
+# nothing sent, no `cswap switch 3`.
 pchist 20 10; pc_cur $R5
 printf '1 KEY1 1 1 50 %s 20 %s 1 1\n2 KEY2 0 1 10 %s 20 %s 1 1\n3 KEY3 0 1 10 %s 20 %s 1 1\n' $R5 $R7 $R5 $R7 $R5 $R7 > "$T/accounts"
 printf 'switch 2\nswitch 3\n' > "$T/planned"

@@ -713,8 +713,8 @@ __ic_wait_abort() {
 # __switch_to, which also confirms through the helper's `accounts` that <num> is now the active
 # account; 0 when it did (the round is over then). That is __gate's planned mode, which holds
 # everything about rounds (see there). Any other answer (`stay`, `error:*`, empty) is no switch
-# and no round, and so is __ic_wait_abort ending the wait (the board then stays, with this
-# session as `compacted`): 1. An account whose switch failed goes on PC_FAILED (comma separated,
+# and no round, and so is __ic_wait_abort ending the wait (this session then leaves the round,
+# which is deleted when nobody else is on it): 1. An account whose switch failed goes on PC_FAILED (comma separated,
 # one list for the whole PostCompact run, shared with the __gate call of the same PostCompact: it
 # takes it as its failed_var, so an account that failed in either place is not the target of the
 # other) and every later `planned` carries --exclude <list>, so it is not picked again; the next
@@ -730,9 +730,14 @@ __pick_switch() {
   [ "$rc" = 0 ]
 }
 
-# Our /compact finished (compacting -> waiting). Switch to the account the
-# helper's `planned` query names (once; `stay` or an error is no switch), then
-# let the gate decide: it waits until the active account is usable (it switches
+# Our /compact finished (compacting -> waiting). When the helper's `planned`
+# query names an account (`switch <n>`; `stay` or an error is no switch), this
+# session joins the round (__pick_switch, __gate's planned mode: the round is
+# made when there is none), waits there for every other session that still has
+# to compact, which can take a long time, and switches once (or, when another
+# session's switch ended the round first, not at all); the user typing meanwhile
+# ends the wait and the hook (the session leaves the round). Then the gate
+# decides: it waits until the active account is usable (it switches
 # only when the active account is unusable and another one is usable), returns
 # 0 when it is, or 3 when the helper failed, and both send 繼續 (waiting -> continuing). The budget is not looked at
 # any more. __ic_wait_abort ends the hook without sending (gate rc 4) once the

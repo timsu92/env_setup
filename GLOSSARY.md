@@ -37,3 +37,7 @@ _Avoid_: 屏障名單、等待名單
 **豁免**:
 使用者指定某個 session 在這一輪不必等它 compact。
 _Avoid_: leave、drop、跳過
+
+**擋住**:
+一輪進行中 compact 完的 session 不能接著做事，要等到這一輪結束 (切完帳號，或不再需要切)。不論那次 compact 是誰發起的都一樣，因為在舊帳號繼續做事的 session 很快又要因為切帳號而全價重讀。使用者可以用 unhold 提早放開它，放開後它在舊帳號繼續，這一輪也不再等它。
+_Avoid_: held、hold、凍住

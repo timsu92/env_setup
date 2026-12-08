@@ -37,7 +37,7 @@
 #
 # `__complete <exempt|unhold>` is for the zsh completion and is not in the usage: one line per session the
 # subcommand could take, `<token>` TAB `<project> (<name>)`. The token is the first of the name the user gave, the
-# project and the pid that names that session and no other (the same lookup as <session>), so the token can be
+# project, the pid and the session id that names that session and no other (the same lookup as <session>), so the token can be
 # handed back as <session>. For exempt the sessions the round on still waits for (round waiting, sent or
 # compacting; none without a round), for unhold the held ones. Anything else prints nothing, and it exits 0.
 #
@@ -237,15 +237,17 @@ __sc_complete() {
     project="$(basename -- "$cwd")"
     shown=-
     [ "$ns" = user ] && [ "$name" != - ] && shown="$name"
-    # the first of the three that is no other session's too: a session's pid is always its own
-    token="$pid"
-    for cand in "$shown" "$project"; do
+    # the first of the four that names this session and no other (another session's project or name can
+    # equal this one's pid, so even the pid is looked up); none does: the candidate is left out
+    token=
+    for cand in "$shown" "$project" "$pid" "$sid"; do
       [ "$cand" != - ] || continue
       if [ "$(__session_resolve "$cand" | cut -f2)" = "$sid" ]; then
         token="$cand"
         break
       fi
     done
+    [ -n "$token" ] || continue
     printf '%s\t%s (%s)\n' "$token" "$project" "$shown"
   done < <(__sessions_scan)
   return 0

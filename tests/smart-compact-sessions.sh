@@ -587,6 +587,15 @@ round_board "started $RSTART"
 sc __complete exempt
 ck complete-name-then-pid "$(printf '%s\n' "one${TAB}alpha (one)" "$PB${TAB}alpha (-)" | sort)" "$(printf '%s\n' "$SC_OUT" | sort)" "the named session's token is its name, the other's is its pid"
 
+# another session's project equals the pid of one of two same-project sessions: that pid names two sessions, so the
+# token of the one it belongs to is its sessionId, and it still resolves back
+rstart; rsess sidA /x/alpha; PA=$LP; rsess sidB /x/alpha; PB=$LP; rsess sidC "/x/$PA"
+round_board "started $RSTART"
+sc __complete exempt
+ck complete-pid-collides "$(printf '%s\n' sidA "$PB" | sort)" "$(printf '%s\n' "$SC_OUT" | awk -F'\t' '$2 == "alpha (-)" {print $1}' | sort)" "the pid of sidA is also the project of sidC: sidA's token is its sessionId, sidB's is its pid"
+sc exempt sidA
+ck complete-pid-collides-resolves "0|exempted alpha (-) from this round" "$SC_RC|$SC_OUT" "the sessionId token is accepted by smart-compact exempt (rc 0)"
+
 sc __complete foo
 ck complete-unknown "0||" "$SC_RC|$SC_OUT|$(cat "$T/err")" "an argument that is not exempt or unhold: nothing printed, rc 0"
 sc __complete

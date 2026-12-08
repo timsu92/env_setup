@@ -233,6 +233,58 @@ board "started $NOW" "session sidB compacted 5"
 got="$(icx 'RB_exists=7 RB_sessions=mine IC_phase=armed; __round_waiting '"$NOW"' >/dev/null; echo "$RB_exists|$RB_sessions|$IC_phase"')"
 ck waiting-keeps-callers-vars "7|mine|armed" "$got" "__round_waiting leaves the caller's RB_* and IC_* as they were"
 
+# ---- __round_waiting_detail: the list with what the statusline shows for each ----
+# <sid> TAB <project> TAB <name> TAB <status> TAB <waitingFor>, for the same sessions, in the same order, as __round_waiting
+TAB=$'\t'
+# patch <sed expression>: edits the record the last sim wrote
+patch() { sed -i "$1" "$SD/$LP.json"; }
+fresh; sim sidB 300000; patch 's/"nameSource":"user"/"nameSource":"auto"/'
+sim sidC 300000 waiting; patch 's#"cwd":"/home/u/proj"#"cwd":"/home/u/other","waitingFor":"permission prompt"#'
+sim sidD 300000; patch 's/"name":"n"/"name":"work"/'
+board "started $NOW"
+got="$(icx "__round_waiting_detail $NOW" 2>"$T/err" | sort)"
+waiting "$NOW"
+ck detail-matches-waiting "$WAIT" "$(printf '%s\n' "$got" | cut -f1 | tr '\n' ' ' | sed 's/ $//')" "the first column of the detail, sorted, is what __round_waiting prints"
+ck detail-waiting-is-the-three "sidB sidC sidD" "$WAIT" "and that is the three sessions"
+ck detail-fields "sidB${TAB}proj${TAB}-${TAB}busy${TAB}-
+sidC${TAB}other${TAB}n${TAB}waiting${TAB}permission prompt
+sidD${TAB}proj${TAB}work${TAB}busy${TAB}-" "$got" "project is the cwd's last part; the name only when nameSource is user (sidB's is auto: -); waitingFor as recorded"
+[ ! -s "$T/err" ] && pass detail-quiet "nothing on stderr" || bad detail-quiet "stderr empty" "$(cat "$T/err")"
+
+fresh
+sleep 0.2 & DP=$!; wait "$DP"
+printf '{"pid":%s,"sessionId":"sidX","cwd":"/p","procStart":"12345","entrypoint":"cli","name":"n","nameSource":"user","status":"busy"}\n' "$DP" > "$SD/$DP.json"
+board "started $NOW" "session sidX compacting $((NOW - 10))" "session sidY compacting $((NOW - 10))"
+got="$(icx "__round_waiting_detail $NOW" 2>/dev/null | sort)"
+ck detail-dead-compacting "sidX${TAB}-${TAB}-${TAB}compacting${TAB}-
+sidY${TAB}-${TAB}-${TAB}compacting${TAB}-" "$got" "a session that is gone (or not listed) and marked compacting is in the detail with no project or name and status compacting"
+board "started $NOW" "session sidX compacting $((NOW - 901))"
+ck detail-dead-compacting-expired "" "$(icx "__round_waiting_detail $NOW" 2>/dev/null)" "compacting for 901 s and gone: not in the detail"
+
+fresh; sim sidA 300000
+board "started $NOW" "session sidA compacting $((NOW - 10))"
+ck detail-live-compacting "sidA${TAB}proj${TAB}n${TAB}busy${TAB}-" "$(icx "__round_waiting_detail $NOW" 2>/dev/null)" "listed by the roll call and compacting on the board: one line, with the roll call's fields"
+board "started $NOW"
+ck detail-excludes-self "" "$(SMART_COMPACT_SELF=sidA icx "__round_waiting_detail $NOW" 2>/dev/null)" "never this session"
+
+# the list file is deleted with the board
+LISTF="$IC_TMP_BASE/smart-compact-round-list"
+lists() { local n=0 f; for f in "$LISTF".*; do [ -e "$f" ] && n=$((n + 1)); done; echo "$n"; }
+mklists() { mkdir -p "$IC_TMP_BASE"; printf '1 g1\nsidZ\tp\t-\tbusy\t-\n' > "$LISTF.sidA"; printf '1 g1\nsidZ\tp\t-\tbusy\t-\n' > "$LISTF.sidB"; }
+fresh; board "started $NOW" "gen g1" "session sidZ compacting $NOW"; mklists
+icx '__round_clear'
+ck list-removed-with-board-clear "absent|0" "$([ -e "$BOARD" ] && echo present || echo absent)|$(lists)" "__round_clear deletes the board and every list file (sidA's and sidB's)"
+fresh; board "started $NOW" "gen g1" "session sidZ compacting $NOW"; mklists
+icx '__round_clear_if g2 sidA'
+ck list-kept-clear-if-other-round "present|2" "$([ -e "$BOARD" ] && echo present || echo absent)|$(lists)" "__round_clear_if for another round's id keeps the board, and the list files"
+icx '__round_clear_if g1 sidA'
+ck list-removed-with-board-clear-if "absent|0" "$([ -e "$BOARD" ] && echo present || echo absent)|$(lists)" "__round_clear_if for this round's id deletes the board and the list files"
+fresh; board "started $NOW" "gen g1" "session sidA compacting $NOW" "session sidZ compacting $NOW"; mklists
+icx '__round_leave sidA g1'
+ck list-kept-leave-board-stays "present|2" "$([ -e "$BOARD" ] && echo present || echo absent)|$(lists)" "__round_leave that leaves another session's line keeps the board, and the list files"
+icx '__round_leave sidZ g1'
+ck list-removed-with-board-leave "absent|0" "$([ -e "$BOARD" ] && echo present || echo absent)|$(lists)" "__round_leave that deletes the whole board deletes the list files"
+
 # ---- the gate ----
 # __gate with a board: starts a round, pauses while other sessions have to compact, claims the right to
 # switch, and ends the round. A stub helper answers by file (hmode) and by what `cswap switch` was logged
@@ -358,6 +410,37 @@ sleep 2
 ck gate-waits-for-other-paused "running|0|present" "$(wait_rc w 0)|$(switched)|$(has_board)" "sidB needs a compact and has no progress: the gate is still running 2 s later, with no switch, the round is on"
 icx '__round_mark sidB compacted 1'
 ck gate-waits-for-other "0|1|absent" "$(wait_rc w 8)|$(switched)|$(has_board)" "sidB compacted: the gate switches once and ends the round"
+
+# the waiting gate writes its list for the statusline: <epoch> <gen>, then the detail of every session it waits for
+LISTA="$IC_TMP_BASE/smart-compact-round-list.sidA"
+gfresh; echo sw2 > "$HMODE_FILE"; sim sidB 300000
+gate_bg wl sidA
+for _ in $(seq 20); do [ -e "$LISTA" ] && break; sleep 0.1; done
+ln1="$(sed -n 1p "$LISTA" 2>/dev/null)"
+ck list-written-by-gate "present|$(sed -n 's/^gen //p' "$BOARD")|sidB${TAB}proj${TAB}n${TAB}busy${TAB}-" "$([ -e "$LISTA" ] && echo present || echo absent)|${ln1#* }|$(sed -n 2p "$LISTA" 2>/dev/null)" "a gate that waits for sidB writes smart-compact-round-list.sidA within 2 s: its first line ends with the board's gen, the second is sidB's detail"
+case "${ln1%% *}" in ''|*[!0-9]*) bad list-written-epoch "an epoch first" "'$ln1'" ;; *) [ $(( $(date +%s) - ${ln1%% *} )) -le 5 ] && pass list-written-epoch "the first field is a current epoch" || bad list-written-epoch "within 5 s" "$ln1" ;; esac
+[ "$(sed -n '$=' "$LISTA")" = 2 ] && pass list-written-lines "two lines: the stamp and one session" || bad list-written-lines "2 lines" "$(sed -n '$=' "$LISTA")"
+icx '__round_mark sidB compacted 1'
+ck list-removed-when-empty "0|1|absent|0" "$(wait_rc wl 8)|$(switched)|$(has_board)|$(lists)" "sidB compacted: the gate switches, the board is deleted, and the list file is gone"
+
+# an empty list while another session holds the right to switch: the gate deletes its own file
+gfresh; echo sw2 > "$HMODE_FILE"; NOW=$(date +%s)
+board "started $NOW" "gen g9" "switching sidZ:1 $NOW"
+mkdir -p "$IC_TMP_BASE"; printf '1 g9\nsidZ\tp\t-\tbusy\t-\n' > "$LISTA"
+gate_bg we sidA
+for _ in $(seq 20); do [ -e "$LISTA" ] || break; sleep 0.1; done
+ck list-removed-when-list-empty "absent|running|0" "$([ -e "$LISTA" ] && echo present || echo absent)|$(wait_rc we 0)|$(switched)" "nothing to wait for but another session holds the right to switch: the gate removes its list file and keeps waiting"
+gate_kill
+
+# a session id that cannot be a file name's end gets no list file
+for badsid in 'a/b' 'a b'; do
+  case "$badsid" in */*) bl=slash ;; *) bl=space ;; esac
+  gfresh; echo sw2 > "$HMODE_FILE"; sim sidB 300000
+  gate_bg wb "$badsid"
+  sleep 2
+  ck "list-not-written-bad-sid-$bl" "0|running|0|present" "$(lists)|$(wait_rc wb 0)|$(switched)|$(has_board)" "SMART_COMPACT_SELF '$badsid': no list file is written, and the gate waits as usual"
+  gate_kill
+done
 
 # two sessions through the entry: the second is pulled in at its next event
 export TMUX="$T/sock,1,0" TMUX_PANE=%3
@@ -633,7 +716,7 @@ gate_kill
 
 # F3: a claim belongs to the board the waiting list was counted for
 gfresh; echo sw2 > "$HMODE_FILE"
-export GATE_PRE='__round_waiting() { printf "started %s\ngen g%s\n" "$(date +%s)" "$RANDOM$RANDOM" > "$(__round_file)"; }'
+export GATE_PRE='__round_waiting_detail() { printf "started %s\ngen g%s\n" "$(date +%s)" "$RANDOM$RANDOM" > "$(__round_file)"; }'
 gate_bg y sidA
 ck claim-refuses-replaced-board "running|0" "$(wait_rc y 1)|$(switched)" "the board is replaced by a new round after the waiting list was counted: no claim, no switch"
 gate_kill

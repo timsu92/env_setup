@@ -363,7 +363,7 @@ __gate() {
   [ -n "$fv" ] || fv=__gate_failed
   __clear_hold_until
   while :; do
-    local result now wait_s target failed board claimed waiting crc
+    local result now wait_s target failed board claimed waiting crc detail line
     # What failed is this call's list plus the round's, when a round is on (read without the
     # lock: a stale answer only costs one more helper question). With no board it is the list
     # of this call alone, as it always was.
@@ -469,7 +469,10 @@ __gate() {
           # are any, and while another session holds the right to switch, nothing is switched:
           # sleep, then ask the helper afresh. The wait publishes no hold file.
           scan_id="$RB_id"
-          waiting="$(__round_waiting "$now")"
+          detail="$(__round_waiting_detail "$now")"
+          waiting=''
+          while IFS= read -r line; do waiting+="${line%%$'\t'*}"$'\n'; done <<< "$detail"
+          waiting="${waiting%$'\n'}"
           crc=2
           if [ -z "$waiting" ]; then __round_claim "$me" "$now" "$scan_id"; crc=$?; fi
           case "$crc" in
@@ -480,6 +483,8 @@ __gate() {
             2)
               cached="$result" cached_id="$scan_id"
               __clear_hold_until
+              # (the list for the statusline: written every lap, and removed when it is empty)
+              __round_list_write "$scan_id" "$(date +%s)" "$detail"
               # (only with a list: when the list is empty another session holds the right to switch, and
               # nobody has to be sent anything)
               [ -z "$waiting" ] || __round_nudge "$now"
@@ -1479,10 +1484,37 @@ __round_mark() {
   return 0
 }
 
-# __round_clear: under the lock, deletes the board.
+# The waiting gates' list files, one per session: <base>/smart-compact-round-list.<sessionId>. The
+# first line is `<epoch> <the board's id>` (RB_id), then one line of __round_waiting_detail for each
+# session that gate waits for. The statusline reads its own session's file to say what the round
+# waits for, and judges by the id and the age whether the gate is still waiting (a gate has many
+# exits and not all of them clear the file). Each file is its session's own, written without the
+# board's lock: a temp file and a `mv`.
+__round_list_file() { printf '%s/smart-compact-round-list.%s' "${IC_TMP_BASE:-/tmp/claude-$(id -u)}" "$1"; }
+
+# __round_list_clear: deletes every list file (the round they belong to is over). Called wherever
+# the board is deleted.
+__round_list_clear() { rm -f "${IC_TMP_BASE:-/tmp/claude-$(id -u)}"/smart-compact-round-list.* 2>/dev/null; return 0; }
+
+# __round_list_write <id> <now> <detail>: writes this session's list file (SMART_COMPACT_SELF) for
+# the round <id>, or deletes it when <detail> is empty. Nothing is written when the session id
+# is empty or has a `/` or white space in it (it would not be one file name). It never fails.
+__round_list_write() {
+  local me="${SMART_COMPACT_SELF:-}" file
+  case "$me" in ''|*/*|*[[:space:]]*) return 0 ;; esac
+  file="$(__round_list_file "$me")"
+  if [ -z "${3:-}" ]; then rm -f "$file" 2>/dev/null; return 0; fi
+  mkdir -p "${file%/*}" 2>/dev/null || return 0
+  { printf '%s %s\n%s\n' "${2:-0}" "${1:-}" "$3" > "$file.tmp.$$" && mv -f "$file.tmp.$$" "$file"; } 2>/dev/null \
+    || rm -f "$file.tmp.$$" 2>/dev/null
+  return 0
+}
+
+# __round_clear: under the lock, deletes the board (and the list files).
 __round_clear() {
   __round_lock || return 1
   rm -f "$(__round_file)" 2>/dev/null
+  __round_list_clear
   __round_unlock
 }
 
@@ -1540,6 +1572,7 @@ __round_clear_if() {
       rc=1
     else
       rm -f "$(__round_file)" 2>/dev/null
+      __round_list_clear
     fi
   fi
   __round_unlock
@@ -1566,6 +1599,7 @@ __round_leave() {
     if [ "$RB_id" = "${2:-}" ] && [ -z "$RB_sessions" ] \
         && { [ -z "$RB_switching_sid" ] || [ $(( now - RB_switching_at )) -ge "$SMART_COMPACT_SWITCH_CLAIM_TTL_SEC" ]; }; then
       rm -f "$(__round_file)" 2>/dev/null
+      __round_list_clear
     else
       __round_write || true
     fi
@@ -1684,10 +1718,14 @@ __round_release() {
   return 0
 }
 
-# __round_waiting <now>: prints the sessionId of every session this round still waits for, one
-# per line, and nothing when none. It takes no lock (the roll call reads transcripts, which
-# must not happen under it) and does not touch the caller's RB_* variables. The list is the
-# union of
+# __round_waiting_detail <now>: one line for every session this round still waits for, and nothing
+# when none: <sessionId> TAB <project> TAB <name> TAB <status> TAB <waitingFor>. The project is the last
+# part of the session's directory, the name is there only when its nameSource is `user` (a name
+# Claude Code made up is no use to a person), status and waitingFor are the session record's;
+# an empty field is `-`. A session the board has as `compacting` that the roll call does not list
+# (it has died) has no record: `<sessionId> TAB - TAB - TAB compacting TAB -`. It takes no lock (the
+# roll call reads transcripts, which must not happen under it) and does not touch the caller's RB_*
+# variables. The list is the union of
 #   - the sessions the board has as `compacting` for less than SMART_COMPACT_COMPACT_TTL_SEC
 #     (a stamp later than now counts as fresh), whatever the roll call says or whether the
 #     roll call lists them at all: the wait ends when the session turns `compacted`, or at the
@@ -1697,21 +1735,32 @@ __round_release() {
 # each named once, and never this session (__round_self: its own compact is the forced
 # flow's business, and its `compacted` may not be written yet when its PostCompact asks).
 # An unreadable sessions directory means an empty roll call, so only the first part is left.
-__round_waiting() {
+# The gate takes its count and its list file (__round_list_write) from this one run, so the two
+# cannot disagree.
+__round_waiting_detail() {
   local now="${1:-0}" RB_exists RB_started RB_failed RB_switching_sid RB_switching_at RB_sessions RB_gen RB_id RB_checked
-  local scan pid sid status wf name ns cwd s st e state roll tp ctx hot mux need seen=$'\n' self
+  local scan pid sid status wf name ns cwd s st e state roll tp ctx hot mux need seen=$'\n' self project rstatus rwf rname
   self="$(__round_self)"
   case "$now" in ''|*[!0-9]*) now=0 ;; esac
   __round_read
+  scan="$(__sessions_scan 2>/dev/null)"
   while read -r s st e; do
     [ "$st" = compacting ] && [ "$s" != "$self" ] || continue
     # (a stamp later than now gives a negative age, which is below the limit: fresh)
     if [ $(( now - e )) -lt "$SMART_COMPACT_COMPACT_TTL_SEC" ]; then
-      printf '%s\n' "$s"
+      rstatus=compacting rwf=- rname=- project=-
+      if [ -n "$scan" ]; then
+        while IFS=$'\t' read -r pid sid status wf name ns cwd <&3; do
+          [ "$sid" = "$s" ] || continue
+          rstatus="$status" rwf="$wf" rname="$name" project="$(__round_project "$cwd")"
+          [ "$ns" = user ] || rname=-
+          break
+        done 3<<< "$scan"
+      fi
+      printf '%s\t%s\t%s\t%s\t%s\n' "$s" "$project" "$rname" "$rstatus" "$rwf"
       seen+="$s"$'\n'
     fi
   done <<< "$RB_sessions"
-  scan="$(__sessions_scan 2>/dev/null)"
   [ -n "$scan" ] || return 0
   while IFS=$'\t' read -r pid sid status wf name ns cwd <&3; do
     [ -n "$sid" ] || continue
@@ -1724,8 +1773,30 @@ __round_waiting() {
     case "$state" in compacted|exempt|skipped) continue ;; esac
     roll="$(__session_roll "$pid" "$sid" "$status" "$now" </dev/null 2>/dev/null)"
     IFS=$'\t' read -r tp ctx hot mux need <<< "$roll"
-    case "$need" in yes) printf '%s\n' "$sid" ;; esac
+    case "$need" in
+      yes)
+        [ "$ns" = user ] || name=-
+        printf '%s\t%s\t%s\t%s\t%s\n' "$sid" "$(__round_project "$cwd")" "$name" "$status" "$wf" ;;
+    esac
   done 3<<< "$scan"
+  return 0
+}
+
+# __round_project <cwd>: the last part of a session's directory, or `-` when it has none.
+__round_project() {
+  local cwd="${1:--}"
+  [ "$cwd" != - ] || { printf -- '-'; return 0; }
+  cwd="$(basename -- "$cwd" 2>/dev/null)"
+  printf '%s' "${cwd:--}"
+}
+
+# __round_waiting <now>: prints the sessionId of every session this round still waits for, one
+# per line, and nothing when none: the first column of __round_waiting_detail, which has the rules.
+__round_waiting() {
+  local line
+  while IFS= read -r line; do
+    printf '%s\n' "${line%%$'\t'*}"
+  done < <(__round_waiting_detail "$@")
   return 0
 }
 

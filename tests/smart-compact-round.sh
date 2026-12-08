@@ -1129,6 +1129,9 @@ in_waiting() { waiting "$1"; case " $WAIT " in *" sidB "*) echo yes ;; *) echo n
 bstate() { local f="$IC_TMP_BASE/-x/$1/smart-compact-state"; shift; printf '%s\n' "$@" >> "$f"; }
 # bsb: sidB's line on the board
 bsb() { bd | grep '^session sidB '; }
+# crs: the CR-only send-keys that went to %5; keys5: every send-keys that went to %5
+crs() { grep -c "send-keys -l -t %5 $CR\$" "$FAKE_LOG"; }
+keys5() { grep -c 'send-keys -l -t %5' "$FAKE_LOG"; }
 
 ck nudge-text "這次 compact 是因為這台機器要切換帳號，趁這個 session 的 cache 還熱先壓縮，不是使用者要求的。摘要請保留目前做到哪裡、完成了什麼，以及每一個還在等使用者回答的問題。compact 之後不要開始新的工作，等使用者的下一個指令。" "$NTXT" "the text __round_nudge types is the one the ticket gives"
 
@@ -1161,18 +1164,21 @@ ck nudge-small-context "0|started $NOW" "$(sent %5)|$(bd)" "sidB's context is 10
 nfresh; board "started $NOW"
 printf '%s\n❯%shello\n%s\n' "$RULE" "$NB" "$RULE" > "$FAKE_SCREEN_DIR/%5"; echo "8 1 0" > "$FAKE_SCREEN_DIR/%5.cursor"
 nudge "$NOW"
-ck nudge-draft "0|started $NOW|yes" "$(sent %5)|$(bd)|$(in_waiting "$NOW")" "sidB's input box holds a draft: nothing is sent, and it is still waited for"
+ck nudge-draft "0|session sidB skipped $NOW|no" "$(keys5)|$(bsb)|$(in_waiting "$NOW")" "sidB's input box holds a draft: no key goes to %5, sidB is marked skipped now and the round does not wait for it"
+# the board says compacting by the time the lock is taken: the draft does not turn it into skipped
+nfresh; board "started $NOW"
+printf '%s\n❯%shello\n%s\n' "$RULE" "$NB" "$RULE" > "$FAKE_SCREEN_DIR/%5"; echo "8 1 0" > "$FAKE_SCREEN_DIR/%5.cursor"
+FAKE_ON_CAPTURE="printf 'started %s\nsession sidB compacting %s\n' $NOW $((NOW - 10)) > '$BOARD'" nudge "$NOW"
+ck nudge-draft-compacting-kept "0|session sidB compacting $((NOW - 10))" "$(keys5)|$(bsb)" "sidB turns compacting on the board after its draft was seen and before the lock is taken: the compacting mark stays, nothing is sent"
 # a nudge whose text went in but whose CR did not (__mux_send types the two in two calls): on tmux the box then
 # holds exactly the nudge, and only the CR is sent; any other draft is left alone
 half_sent() { printf '%s\n❯%s%s\n%s\n' "$RULE" "$NB" "$1" "$RULE" > "$FAKE_SCREEN_DIR/%5"; echo "8 1 0" > "$FAKE_SCREEN_DIR/%5.cursor"; }
-crs() { grep -c "send-keys -l -t %5 $CR\$" "$FAKE_LOG"; }
-keys5() { grep -c 'send-keys -l -t %5' "$FAKE_LOG"; }
 nfresh; board "started $NOW"; half_sent "/compact $NTXT"
 nudge "$NOW"
 ck nudge-half-sent-resubmitted "0|1|1|session sidB sent $NOW" "$(sent %5)|$(crs)|$(keys5)|$(bsb)" "sidB's box holds exactly the nudge (its CR was lost): one CR and nothing else goes to %5, no second /compact text, and sent is on the board"
 nfresh; board "started $NOW"; half_sent "/compact $NTXT but with something else after it"
 nudge "$NOW"
-ck nudge-other-draft-untouched "0|started $NOW|yes" "$(keys5)|$(bd)|$(in_waiting "$NOW")" "a different draft in sidB's box (it only starts like the nudge): no key goes to %5, no sent, still waited for"
+ck nudge-other-draft-untouched "0|session sidB skipped $NOW|no" "$(keys5)|$(bsb)|$(in_waiting "$NOW")" "a different draft in sidB's box (it only starts like the nudge): no key goes to %5, it is a draft like any other (skipped, not waited for), no sent"
 nfresh; board "started $NOW" "session sidB sent $((NOW - 30))"; half_sent "/compact $NTXT"
 nudge "$NOW"
 ck nudge-half-sent-fresh "0|session sidB sent $((NOW - 30))" "$(keys5)|$(bsb)" "the half-sent nudge is there but sent is 30 s old: no CR yet"
@@ -1187,7 +1193,7 @@ ck nudge-placeholder "1" "$(sent %5)" "a suggested placeholder in the box is not
 nfresh; board "started $NOW"
 echo "no input box on this screen" > "$FAKE_SCREEN_DIR/%5"
 nudge "$NOW"
-ck nudge-unsure "0|started $NOW" "$(sent %5)|$(bd)" "no input box to be seen (unsure): nothing is sent"
+ck nudge-unsure-kept "0|started $NOW|yes" "$(keys5)|$(bd)|$(in_waiting "$NOW")" "no input box to be seen (unsure): no key, no mark, and sidB is still waited for (the next lap looks again)"
 
 nfresh; board "started $NOW" "session sidB sent $((NOW - 30))"
 nudge "$NOW"
@@ -1208,17 +1214,33 @@ for st in compacting compacted exempt skipped; do
   ck "nudge-board-$st" "0|session sidB $st $((NOW - 10))" "$(sent %5)|$(bsb)" "the board has sidB as $st: nothing is sent and the line is kept"
 done
 
-# the session's own compact is already lined up or going: a second /compact would compact twice
+# the session's own compact is already lined up or going: a second /compact would compact twice. The phase is
+# the one the statusline shows (an expired one reads as standby), and a stopped one that has not expired is about to
+# type its own /compact from idle_prompt
 for ph in queued to-compact stopping compacting waiting continuing; do
-  nfresh; board "started $NOW"; bstate sidB "phase=$ph" "kind=forced" "phase_at=$NOW"
+  nfresh; board "started $NOW"; bstate sidB "phase=$ph" "kind=forced" "phase_at=$NOW" "pc_pid=$$"
   nudge "$NOW"
   ck "nudge-phase-$ph" "0|started $NOW" "$(sent %5)|$(bd)" "sidB's own phase is $ph: nothing is sent"
 done
-for ph in armed stopped standby; do
+for ph in armed standby; do
   nfresh; board "started $NOW"; bstate sidB "phase=$ph" "kind=planned" "phase_at=$NOW"
   nudge "$NOW"
   ck "nudge-phase-$ph" "1|session sidB sent $NOW" "$(sent %5)|$(bsb)" "sidB's own phase is $ph: sent (the planned flow's PreCompact takes over)"
 done
+nfresh; board "started $NOW"; bstate sidB "phase=stopped" "kind=planned" "phase_at=$NOW"
+nudge "$NOW"
+ck nudge-phase-stopped-young "0|started $NOW" "$(sent %5)|$(bd)" "sidB is stopped and young: its own idle_prompt is about to type /compact and 繼續, so nothing is sent"
+nfresh; board "started $NOW"; bstate sidB "phase=stopped" "kind=planned" "phase_at=$((NOW - 901))"
+nudge "$NOW"
+ck nudge-phase-stopped-old "1|session sidB sent $NOW" "$(sent %5)|$(bsb)" "sidB has been stopped for 901 s (the limit is 900): it reads as standby, sent"
+nfresh; board "started $NOW"; bstate sidB "phase=stopping" "kind=forced" "phase_at=$((NOW - 121))"
+nudge "$NOW"
+ck nudge-phase-stopping-expired "1|session sidB sent $NOW" "$(sent %5)|$(bsb)" "sidB has been stopping for 121 s (the limit is 120) and an idle session runs no hook to expire it: it reads as standby, sent"
+
+# a session id with a space in it cannot be put on the board: it gets no key
+nfresh busy; board "started $NOW"; sim "sid B" 300000 idle %5
+nudge "$NOW"
+ck nudge-sid-space "0|0|started $NOW" "$NRC|$(keys5)|$(bd)" "a session whose id has a space in it (and is otherwise a candidate): no key, no board line"
 
 nfresh; board "started $NOW"
 nudge "$NOW"
@@ -1235,16 +1257,16 @@ ck nudge-board-gone "0|0|absent" "$NRC|$(sent %5)|$([ -e "$BOARD" ] && echo pres
 
 nfresh; board "started $NOW"
 FAKE_FAIL_SEND_KEYS=1 nudge "$NOW"
-ck nudge-send-fails "0|started $NOW|yes" "$NRC|$(bd)|$(in_waiting "$NOW")" "tmux fails to send: sent is not recorded (the next lap tries again), rc is still 0"
+ck nudge-send-fails "0|1|started $NOW|yes" "$NRC|$(keys5)|$(bd)|$(in_waiting "$NOW")" "tmux fails to send: the send was tried once, sent is not recorded (the next lap tries again), rc is still 0"
 
-# two waiters pick sidB together: the one that takes the lock second sees the first one's sent
+# two waiters (both sidA, so both pick only sidB) pick it together: the one that takes the lock second sees the first one's sent
 nfresh; board "started $NOW"
 export FAKE_ON_CAPTURE='sleep 0.5'
 SMART_COMPACT_SELF=sidA icx "__round_nudge $NOW" 2>/dev/null & n1=$!
-SMART_COMPACT_SELF=sidC icx "__round_nudge $NOW" 2>/dev/null & n2=$!
+SMART_COMPACT_SELF=sidA icx "__round_nudge $NOW" 2>/dev/null & n2=$!
 wait "$n1" "$n2"
 unset FAKE_ON_CAPTURE
-ck nudge-two-waiters-one-send "1|session sidB sent $NOW" "$(sent %5)|$(bsb)" "two waiters (sidA and sidC) pick sidB at the same time: it gets one /compact, not two"
+ck nudge-two-waiters-one-send "1|session sidB sent $NOW" "$(sent %5)|$(bsb)" "two waiters (both sidA) pick sidB at the same time, both looking at its box before either sends: it gets one /compact, not two"
 
 # through the gate
 nfresh; echo sw2 > "$HMODE_FILE"
@@ -1252,7 +1274,7 @@ gate_bg n1 sidA
 sleep 2
 w1="$(sent %5)|$(bd | grep -c '^session sidB sent ')"
 sleep 1
-ck nudge-from-gate "1|1|1|0|running" "$w1|$(sent %5)|$(switched)|$(wait_rc n1 0)" "a gate that waits for sidB (idle, hot) types one /compact into it within 2 s and puts sent on the board; two more laps later it is still one, and the gate still waits"
+ck nudge-from-gate "1|1|1|0|running" "$w1|$(sent %5)|$(switched)|$(wait_rc n1 0)" "a gate that waits for sidB (idle, hot) types one /compact into it within 2 s and puts sent on the board; one more lap (1 s) later it is still one, and the gate still waits"
 gate_kill
 
 nfresh; echo sw2 > "$HMODE_FILE"; echo 'switch 2' > "$PLANNED_FILE"
@@ -1260,7 +1282,7 @@ gate_bg n2 sidA "" "" planned
 sleep 2
 w1="$(sent %5)|$(bd | grep -c '^session sidB sent ')"
 sleep 1
-ck nudge-from-planned-gate "1|1|1|0|running" "$w1|$(sent %5)|$(switched)|$(wait_rc n2 0)" "the same through a gate in planned mode"
+ck nudge-from-planned-gate "1|1|1|0|running" "$w1|$(sent %5)|$(switched)|$(wait_rc n2 0)" "the same through a gate in planned mode: one /compact within 2 s, still one a lap later"
 gate_kill
 
 # nobody is waited for, another session just holds the right to switch: nothing is nudged

@@ -178,3 +178,41 @@ Expected: 全部 PASS
 git add ansible/roles/claude_code/files/common-helpers.sh ansible/roles/claude_code/files/smart-compact tests/smart-compact-sessions.sh tests/smart-compact-round.sh
 git commit -m "feat(claude): smart-compact unhold 放開被擋住的 session (#68)"
 ```
+
+## 執行紀錄
+
+commit 範圍：84a2bb9..8c77697。做出來的東西與上面〈決策〉不同或多出來的地方，以做出來的為準：
+
+- **計畫流程在 `armed`、`stopped`、`continuing` 時的外來 compact 也被擋住**：〈決策〉的「phase 是其他值 (計畫流程的 `armed` 之類) 時不擋」與〈Review Focus〉第 5 點不成立。PreCompact 一定比 PostCompact 先到，計畫流程的 PreCompact 用 `__ic_takeover` 把 phase 退回 `standby` 並設 suppress=1，所以到 PostCompact 時 phase 已經是 `standby`，強制流程照 `standby` 擋住。放開時保留 suppress=1 (測試列 hold-armed-takeover、hold-armed-takeover-released)
+- **`<session>` 也收 claude 的 pid 與 sessionId** (〈決策〉沒有寫，最終 review 發現)：同一個目錄開了兩個沒取名的 session 時，`unhold <專案>` 一定有歧義，而被擋住的 session 介面凍結、沒辦法改名。歧義時列出的候選本來就帶 pid，現在照著打就能指定。`__session_resolve` 多比對 pid 與 sessionId (完全相同)，輸出格式不變，C6 的 `exempt` 一併沿用
+- **擋住期間預設 gate 的 stderr 導到 /dev/null**：helper 出錯時預設 gate 會印「skipping rate-limit gate for this turn」，在擋住期間這句話是錯的 (hook 還在擋)
+- **計畫流程清 `pc_pid` 由它自己在離開 `waiting` (進 `continuing`) 時做**：`__phase_set` 對非 standby 的 phase 保留 `pc_pid` 是既有測試釘住的行為
+- **`unhold` 不另外用 `kill -0` 檢查 pid 活著**：讀 `/proc/<pid>/cmdline` 失敗就代表 pid 不在，一次讀同時擋掉死掉與被重用的 pid
+- **既有的強制流程測試列改成背景跑 hook**：登記板存在時外來的 PostCompact 會擋住，postcompact-marks-* 三列改成在擋住期間檢查登記板、再刪掉登記板放行，預期字串不變。`reset()` 也清掉登記板
+
+### 裁決
+
+- Ruling: 被擋住的 hook 也替這一輪做決定 (每 120 秒問 planned 與預設 gate)，而不是只等 — 等待者可能全都離開，名單清空後要有人切換 — 代價：每個被擋住的 session 每 120 秒多兩次 helper 呼叫，擋住的第一輪緊接在自己的 `__pick_switch`/`__gate` 之後
+- Ruling: 外來的 compact 用強制流程的 `waiting` 加 `held=1` 表示 — pid、SIGTERM 處理、statusline 的 `waiting` 都已經有 — 代價：kind=forced 的 `waiting` 多了一種意思，C7 要用 `held` 分辨
+- Ruling: 計畫流程在 `armed`/`stopped`/`continuing` 時的外來 compact 擋住 — spec 說登記板存在時所有 compact 都擋住，PreCompact 的接管已經把 phase 退回 `standby` — 代價：plan 的〈決策〉與〈Review Focus〉第 5 點寫錯，靠這份紀錄更正
+- Ruling: `<session>` 也收 claude 的 pid 或 sessionId — spec 說有歧義時「要求更明確」，而歧義清單上的 pid 就是那個更明確的形式 — 代價：多一種寫法，C6 的 `exempt` 一併繼承
+- Ruling: headless (`claude -p`、SDK) 的 session 在一輪進行中 compact 也擋住，`unhold` 找不到它 — spec 說所有 compact 都擋住，第 10 個 user story 也讓它們的 gate 在一輪中暫停，不擋會改變 spec 的意思 — 代價：這種工作在一輪結束 (名單清空或窗口 reset) 前只能 kill
+- Ruling: `__round_hold` 等的是「沒有登記板」，不是「自己開始時那一個登記板」 — 15 秒的空檔內緊接著開新的一輪的機會低 — 代價：被擋住的 session 可能一路被擋過緊接著的下一輪
+- Ruling: `unhold` 可能打斷正在切換的 hook，兩個 signal handler 不歸還切換權 — 使用者 kill 強制流程 PostCompact 本來就有這個風險，窗口只有幾秒 — 代價：被打斷的切換要等切換權逾時 (120 秒) 後由別人重試
+
+### 沒有修的 Minor
+
+- 一個 helper 呼叫跨過這一輪結束時，過時的 `switch <n>` 可能讓被擋住的 hook 開新的一輪 (同一輪內 `stay` 會清掉)
+- `__hw_hold_foreign` 在檢查 standby 之前就設 trap，那個窗口內的 SIGTERM 讓 hook 回 1 而不是 0
+- hold 測試列的 `session sidA sent $NOW` 用到前一列的 NOW (PreCompact 會覆寫，不影響)
+- hold 測試列用固定的 `sleep 2`/`sleep 3` 才檢查「還在跑」(沿用檔案既有做法)
+- 被擋住的 hook 退回 standby 時清掉 skip；計畫流程擋住期間 claude 結束時留下 `waiting` 與死掉的 `pc_pid` (unhold 會判成 not held，SessionStart 會重設)
+- `__sc_unhold` 用兩次 `__session_field` 讀 phase 與 `pc_pid`，不是同一次讀 (最差是誤判 not held)
+- cmdline 比對 `*smart-compact*` 範圍較寬 (照〈決策〉)
+- 使用者把 session 取名為 `-` 時無法用名稱解析 (`-` 是沒有名稱的記號，可以改用 pid)
+- `smart-compact` 檔頭註解有一行約 120 欄；`let_go` 逾時時只 kill 外層 subshell (只在該列已經失敗時有影響)
+- `unhold` 也會對沒有登記板、在 `__gate` 等帳號的強制流程 hook 送 SIGTERM (使用者明確下的指令，hook 不送鍵)
+
+### 誤報
+
+- Task 1 Codex「缺少 unhold 指令」：plan 把 unhold 排在 Task 2

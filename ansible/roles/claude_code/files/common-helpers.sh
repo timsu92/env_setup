@@ -58,6 +58,10 @@ SMART_COMPACT_STOPPING_TTL_SEC=120
 # own queued phase, and a Stop without the marker leaves that phase alone.
 SMART_COMPACT_STOP_TEXT='帳號用量已到上限，系統已排定在這一輪結束時壓縮對話並切換帳號。這個工具呼叫或這則訊息處理完就立刻停下，不要再呼叫任何工具，也不要開始新的工作，用一句話說明目前做到哪裡就結束這一輪。背景的 subagent 與 shell 可以繼續跑，不用等它們結束。compact 之後系統會叫你繼續。'
 SMART_COMPACT_FORCED_COMPACT_TEXT='這次 compact 是因為帳號用量到上限，工作被中途打斷。摘要請保留正在進行的工作做到哪一步、下一步要做什麼、還在背景執行的 subagent 與 shell，以及每一個還在等使用者回答的問題。compact 之後依摘要接著做。'
+# What __round_nudge types after /compact into an idle session. Not the planned flow's text: that one
+# says the user is away and to carry on with the next task, while the user may well be at this idle
+# session, and when this compact ends nothing is typed into it (a held PostCompact sends no key).
+SMART_COMPACT_NUDGE_COMPACT_TEXT='這次 compact 是因為這台機器要切換帳號，趁這個 session 的 cache 還熱先壓縮，不是使用者要求的。摘要請保留目前做到哪裡、完成了什麼，以及每一個還在等使用者回答的問題。compact 之後不要開始新的工作，等使用者的下一個指令。'
 SMART_COMPACT_BLOCK_REASON='帳號用量已到上限，系統先壓縮對話並切換帳號，完成後會自動送出這則 prompt。'
 
 # Next to this file (~/.claude/), so a moved ~/.claude keeps working. Callers
@@ -324,6 +328,8 @@ __gate() {
   # afresh, except that while the list stays non-empty the last "switch" answer is kept and the
   # helper is asked again only every SMART_COMPACT_ROUND_ASK_SEC (the roll call runs every poll),
   # or at once when the board's failed list has taken in the account that answer names.
+  # While the list is not empty every lap also calls __round_nudge, which types /compact into the
+  # idle sessions whose cache is still hot, so that they have compacted by the time the list is empty.
   # With the list empty the gate takes the right to switch (__round_claim, under the board's
   # lock, for the board generation the list was counted from; the board gone or replaced means ask
   # again). The holder is a token of the session and this process (__round_token), so two gates of
@@ -474,6 +480,9 @@ __gate() {
             2)
               cached="$result" cached_id="$scan_id"
               __clear_hold_until
+              # (only with a list: when the list is empty another session holds the right to switch, and
+              # nobody has to be sent anything)
+              [ -z "$waiting" ] || __round_nudge "$now"
               if [ -n "$abort_fn" ] && ! "$abort_fn"; then
                 [ "$pl" = 0 ] || __round_leave "${SMART_COMPACT_SELF:-}" "$scan_id"
                 return 4
@@ -1717,6 +1726,93 @@ __round_waiting() {
     IFS=$'\t' read -r tp ctx hot mux need <<< "$roll"
     case "$need" in yes) printf '%s\n' "$sid" ;; esac
   done 3<<< "$scan"
+  return 0
+}
+
+# __round_nudge_open <sessionId> <now>: 0 when the board (in the caller's RB_sessions) has nothing
+# that rules out typing /compact into that session: no line for it, or a `sent` that has gone
+# unanswered for SMART_COMPACT_SENT_TTL_SEC (a stamp later than now counts as fresh). compacting,
+# compacted, exempt and skipped are the session's own business or nobody's. 1 otherwise.
+__round_nudge_open() {
+  local s st e
+  while read -r s st e; do
+    [ "$s" = "$1" ] || continue
+    case "$st" in
+      sent) [ $(( $2 - e )) -ge "$SMART_COMPACT_SENT_TTL_SEC" ] || return 1 ;;
+      *) return 1 ;;
+    esac
+  done <<< "$RB_sessions"
+  return 0
+}
+
+# __round_nudge <now>: for the gate that waits for the round, types `/compact <text>`
+# (SMART_COMPACT_NUDGE_COMPACT_TEXT) into every session that has to compact before the switch but
+# will not do it by itself, so that the wait does not depend on the user coming back to it. A
+# session is picked when
+#   - it is not this session (__round_self), and its status is idle or shell (a busy one is
+#     handled by its own gate, a waiting one is at a dialog and gets no key)
+#   - the roll call says it needs a compact (hot cache, big enough context, a send target: the
+#     target is the one in that session's own state, __session_roll's mux)
+#   - the board has nothing against it (__round_nudge_open: not compacting, compacted, exempt or
+#     skipped, and no `sent` younger than SMART_COMPACT_SENT_TTL_SEC)
+#   - its own phase is standby, armed or stopped. Any other phase means a compact of its own is
+#     lined up (to-compact, queued, stopping), going (compacting) or waited for (waiting,
+#     continuing), and a second /compact would compact twice. An armed one is fine: the planned
+#     flow's PreCompact takes the nudge over
+#   - its input box is empty or shows a placeholder (a draft, or a screen that cannot be read,
+#     is left alone)
+# Everything above is decided outside the board's lock, because the roll call reads transcripts
+# and __mux_inputbox_state sleeps and retries (the lock may not be held for either). So a draft
+# typed after the look is the price: /compact then follows the draft, as the planned flow's key
+# can. Under the lock the board is read again and each pick is looked at once more
+# (__round_nudge_open): two waiters that picked the same session together send only once, because
+# the second sees the first one's `sent`; a board that has gone (the round is over) gets no key.
+# The key is typed under the lock (it does not sleep), and `session <sid> sent <now>` is put on the
+# board only when the send went through, so a failed one is tried again on the next lap. A session
+# that never turns `compacting` is sent to again after SMART_COMPACT_SENT_TTL_SEC, and `sent`
+# stays on the roll call's list meanwhile (__round_waiting does not look at it). The status is
+# not read again before the key: a session that has just started working gets its /compact after
+# its turn, which is what its own compact would do. Always returns 0; takes no lock when there is
+# no board, and prints nothing.
+__round_nudge() {
+  local now="${1:-0}" RB_exists RB_started RB_failed RB_switching_sid RB_switching_at RB_sessions RB_gen RB_id RB_checked
+  local self scan pid sid status wf name ns cwd roll tp ctx hot mux need ph box i changed=0
+  local -a pick_sid=() pick_mux=() mw=()
+  case "$now" in ''|*[!0-9]*) now=0 ;; esac
+  __round_read
+  [ "$RB_exists" = 1 ] || return 0
+  self="$(__round_self)"
+  scan="$(__sessions_scan 2>/dev/null)"
+  [ -n "$scan" ] || return 0
+  while IFS=$'\t' read -r pid sid status wf name ns cwd <&3; do
+    [ -n "$sid" ] && [ "$sid" != "$self" ] || continue
+    case "$status" in idle|shell) ;; *) continue ;; esac
+    __round_nudge_open "$sid" "$now" || continue
+    roll="$(__session_roll "$pid" "$sid" "$status" "$now" </dev/null 2>/dev/null)"
+    IFS=$'\t' read -r tp ctx hot mux need <<< "$roll"
+    [ "$need" = yes ] || continue
+    ph="$(__session_field "$sid" phase </dev/null 2>/dev/null)"
+    case "$ph" in standby|armed|stopped) ;; *) continue ;; esac
+    read -ra mw <<< "$mux"
+    box="$(__mux_inputbox_state "${mw[@]}" </dev/null 2>/dev/null)"
+    case "$box" in empty|placeholder) ;; *) continue ;; esac
+    pick_sid+=("$sid") pick_mux+=("$mux")
+  done 3<<< "$scan"
+  [ "${#pick_sid[@]}" -gt 0 ] || return 0
+  __round_lock || return 0
+  __round_read
+  if [ "$RB_exists" = 1 ]; then
+    for i in "${!pick_sid[@]}"; do
+      __round_nudge_open "${pick_sid[i]}" "$now" || continue
+      read -ra mw <<< "${pick_mux[i]}"
+      if __mux_send "${mw[@]}" "/compact $SMART_COMPACT_NUDGE_COMPACT_TEXT" </dev/null >/dev/null 2>&1; then
+        __round_put "${pick_sid[i]}" sent "$now"
+        changed=1
+      fi
+    done
+    [ "$changed" = 0 ] || __round_write || true
+  fi
+  __round_unlock
   return 0
 }
 

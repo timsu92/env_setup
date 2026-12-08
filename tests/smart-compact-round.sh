@@ -2,7 +2,8 @@
 # Tests for the round board in common-helpers.sh: the file and its lock (__round_file,
 # __round_lock, __round_read, __round_write), starting a round and marking a session's
 # progress (__round_start, __round_mark, __round_clear), and which sessions the round still
-# waits for (__round_waiting). Live sessions are `sleep 300` processes started here, written
+# waits for (__round_waiting), and the /compact a waiting gate types into idle sessions with a hot
+# cache (__round_nudge). Live sessions are `sleep 300` processes started here, written
 # up the way tests/smart-compact-sessions.sh does (its helpers are repeated here on purpose, so
 # neither file depends on the other). Usage: smart-compact-round.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib/isolation.sh"
@@ -30,16 +31,17 @@ live() {
   LS="$(pstart "$LP")"
 }
 stamp() { date -u -d "$1 seconds ago" +%Y-%m-%dT%H:%M:%S.000Z; }
-# sim <sessionId> <context> [status]: a live session with a transcript of that context and a
-# mux in its state file, so the roll call says it needs a compact when the context is big enough
+# sim <sessionId> <context> [status] [pane]: a live session with a transcript of that context and a
+# mux in its state file (pane %1 unless one is given), so the roll call says it needs a compact when
+# the context is big enough. SIM_AGE: how many seconds ago its last request was (default 60)
 sim() {
   live
   printf '{"pid":%s,"sessionId":"%s","cwd":"/home/u/proj","procStart":"%s","entrypoint":"cli","name":"n","nameSource":"user","status":"%s"}\n' \
     "$LP" "$1" "$LS" "${3:-busy}" > "$SD/$LP.json"
   mkdir -p "$T/projects/-x" "$IC_TMP_BASE/-x/$1"
   printf '{"type":"api-request","timestamp":"%s","querySource":"repl_main_thread"}\n{"type":"assistant","isSidechain":false,"timestamp":"%s","message":{"usage":{"input_tokens":%s}}}\n' \
-    "$(stamp 60)" "$(stamp 60)" "$2" > "$T/projects/-x/$1.jsonl"
-  printf 'mux=tmux /s %%1\n' > "$IC_TMP_BASE/-x/$1/smart-compact-state"
+    "$(stamp "${SIM_AGE:-60}")" "$(stamp "${SIM_AGE:-60}")" "$2" > "$T/projects/-x/$1.jsonl"
+  printf 'mux=tmux /s %s\n' "${4:-%1}" > "$IC_TMP_BASE/-x/$1/smart-compact-state"
 }
 fresh() { rm -rf "$SD" "$T/projects" "$IC_TMP_BASE"; mkdir -p "$SD" "$IC_TMP_BASE"; }
 # board <line>...: writes the board file as given
@@ -1102,6 +1104,160 @@ rm -f "$BOARD"
 hook_rcs 6 "$APID"
 ck hold-helper-error-quiet "running|waiting| 0|0|" "$w1 $HRCS|$(keys)|$(cat "$T/e-sidA")" "the helper answers error:x to the hold's questions: 3 s later the hook still holds with nothing on stderr; the board is deleted, it ends, no key, nothing on stderr"
 hooks_kill
+
+# ---- a waiting session types /compact into the idle sessions whose cache is still hot ----
+# __round_nudge <now> (what the gate's waiting branch calls): for every session that is idle or at a
+# shell, needs a compact (hot cache, big context, a send target) and has no progress of its own on the
+# board, types `/compact <text>` and records `session <sid> sent <now>`. sidA is the caller (self),
+# sidB the session that is nudged: pane %5, whose screen the fake tmux takes from $FAKE_SCREEN_DIR.
+export FAKE_SCREEN_DIR="$T/screens"
+NTXT="$(icx 'printf %s "$SMART_COMPACT_NUDGE_COMPACT_TEXT"')"
+# nfresh [status] [context]: sidA (self, idle, hot, big) and sidB (given status, default idle) with an empty input box in %5
+nfresh() {
+  gfresh; rm -rf "${FAKE_SCREEN_DIR:?}"; mkdir -p "$FAKE_SCREEN_DIR"
+  cp "$T/screen-empty" "$FAKE_SCREEN_DIR/%5"; echo "2 1 0" > "$FAKE_SCREEN_DIR/%5.cursor"
+  sim sidA 300000 idle; sim sidB "${2:-300000}" "${1:-idle}" %5
+  NOW=$(date +%s)
+}
+# nudge <now>: __round_nudge as sidA, its rc in NRC
+nudge() { SMART_COMPACT_SELF=sidA icx "__round_nudge $1" 2>"$T/err"; NRC=$?; }
+# sent <pane>: how many /compact <text> went to that pane
+sent() { grep -cxF "tmux -S /s send-keys -l -t $1 /compact $NTXT" "$FAKE_LOG"; }
+# in_waiting <now>: whether __round_waiting lists sidB
+in_waiting() { waiting "$1"; case " $WAIT " in *" sidB "*) echo yes ;; *) echo no ;; esac; }
+# bstate <sid> <key=value>...: adds those keys to the session's state file
+bstate() { local f="$IC_TMP_BASE/-x/$1/smart-compact-state"; shift; printf '%s\n' "$@" >> "$f"; }
+# bsb: sidB's line on the board
+bsb() { bd | grep '^session sidB '; }
+
+ck nudge-text "這次 compact 是因為這台機器要切換帳號，趁這個 session 的 cache 還熱先壓縮，不是使用者要求的。摘要請保留目前做到哪裡、完成了什麼，以及每一個還在等使用者回答的問題。compact 之後不要開始新的工作，等使用者的下一個指令。" "$NTXT" "the text __round_nudge types is the one the ticket gives"
+
+nfresh; board "started $NOW"
+nudge "$NOW"
+ck nudge-hot-idle "0|1|0|started $NOW
+session sidB sent $NOW" "$NRC|$(sent %5)|$(grep -c 'send-keys -l -t %1' "$FAKE_LOG")|$(bd)" "sidB idle and hot: one /compact <text> goes to its pane %5 (none to self's %1) and the board has sidB sent now"
+ck nudge-cr "1" "$(grep -c "send-keys -l -t %5 $CR\$" "$FAKE_LOG")" "the text is followed by a CR"
+
+nfresh shell; board "started $NOW"
+nudge "$NOW"
+ck nudge-shell "1|session sidB sent $NOW" "$(sent %5)|$(bsb)" "sidB at a shell gets it too"
+
+nfresh; SIM_AGE=7200 sim sidB 300000 idle %5; board "started $NOW"
+nudge "$NOW"
+ck nudge-cold "0|started $NOW|no" "$(sent %5)|$(bd)|$(in_waiting "$NOW")" "sidB's cache went cold 2 h ago: nothing is sent, the board is as it was, and sidB is not waited for"
+
+nfresh waiting; board "started $NOW"
+nudge "$NOW"
+ck nudge-waiting-status "0|started $NOW|yes" "$(sent %5)|$(bd)|$(in_waiting "$NOW")" "sidB sits at a dialog (status waiting): no key goes in, and it is still waited for"
+
+nfresh busy; board "started $NOW"
+nudge "$NOW"
+ck nudge-busy "0|started $NOW" "$(sent %5)|$(bd)" "sidB is busy: nothing is sent (its own gate deals with it)"
+
+nfresh idle 100000; board "started $NOW"
+nudge "$NOW"
+ck nudge-small-context "0|started $NOW" "$(sent %5)|$(bd)" "sidB's context is 100000, below the minimum: nothing is sent"
+
+nfresh; board "started $NOW"
+printf '%s\n❯%shello\n%s\n' "$RULE" "$NB" "$RULE" > "$FAKE_SCREEN_DIR/%5"; echo "8 1 0" > "$FAKE_SCREEN_DIR/%5.cursor"
+nudge "$NOW"
+ck nudge-draft "0|started $NOW|yes" "$(sent %5)|$(bd)|$(in_waiting "$NOW")" "sidB's input box holds a draft: nothing is sent, and it is still waited for"
+nfresh; board "started $NOW"
+printf '%s\n❯%sTry something\n%s\n' "$RULE" "$NB" "$RULE" > "$FAKE_SCREEN_DIR/%5"
+nudge "$NOW"
+ck nudge-placeholder "1" "$(sent %5)" "a suggested placeholder in the box is not a draft: it is sent"
+nfresh; board "started $NOW"
+echo "no input box on this screen" > "$FAKE_SCREEN_DIR/%5"
+nudge "$NOW"
+ck nudge-unsure "0|started $NOW" "$(sent %5)|$(bd)" "no input box to be seen (unsure): nothing is sent"
+
+nfresh; board "started $NOW" "session sidB sent $((NOW - 30))"
+nudge "$NOW"
+ck nudge-sent-fresh "0|session sidB sent $((NOW - 30))|yes" "$(sent %5)|$(bsb)|$(in_waiting "$NOW")" "sent 30 s ago: not sent again, the stamp stays, and sidB is still waited for"
+nfresh; board "started $NOW" "session sidB sent $((NOW - 119))"
+nudge "$NOW"
+ck nudge-sent-edge-fresh "0" "$(sent %5)" "sent 119 s ago (the limit is 120): not sent again"
+nfresh; board "started $NOW" "session sidB sent $((NOW - 130))"
+nudge "$NOW"
+ck nudge-sent-expired "1|session sidB sent $NOW" "$(sent %5)|$(bsb)" "sent 130 s ago and still not compacting: sent once more, the stamp is now"
+nfresh; board "started $NOW" "session sidB sent $((NOW - 120))"
+nudge "$NOW"
+ck nudge-sent-edge-expired "1" "$(sent %5)" "sent exactly 120 s ago: sent again"
+
+for st in compacting compacted exempt skipped; do
+  nfresh; board "started $NOW" "session sidB $st $((NOW - 10))"
+  nudge "$NOW"
+  ck "nudge-board-$st" "0|session sidB $st $((NOW - 10))" "$(sent %5)|$(bsb)" "the board has sidB as $st: nothing is sent and the line is kept"
+done
+
+# the session's own compact is already lined up or going: a second /compact would compact twice
+for ph in queued to-compact stopping compacting waiting continuing; do
+  nfresh; board "started $NOW"; bstate sidB "phase=$ph" "kind=forced" "phase_at=$NOW"
+  nudge "$NOW"
+  ck "nudge-phase-$ph" "0|started $NOW" "$(sent %5)|$(bd)" "sidB's own phase is $ph: nothing is sent"
+done
+for ph in armed stopped standby; do
+  nfresh; board "started $NOW"; bstate sidB "phase=$ph" "kind=planned" "phase_at=$NOW"
+  nudge "$NOW"
+  ck "nudge-phase-$ph" "1|session sidB sent $NOW" "$(sent %5)|$(bsb)" "sidB's own phase is $ph: sent (the planned flow's PreCompact takes over)"
+done
+
+nfresh; board "started $NOW"
+nudge "$NOW"
+ck nudge-self "0" "$(grep -c 'send-keys -l -t %1' "$FAKE_LOG")" "sidA, the caller, is idle and hot as well: nothing goes to its pane %1"
+
+nfresh; rm -f "$BOARD"
+nudge "$NOW"
+ck nudge-no-board "0|0|absent|absent|0" "$NRC|$(sent %5)|$([ -e "$BOARD" ] && echo present || echo absent)|$([ -e "$BOARD.lock" ] && echo present || echo absent)|$(grep -c capture-pane "$FAKE_LOG")" "no board: nothing is sent, no board and no lock file made, the panes are not even looked at"
+
+# the round ends between the pick and the send
+nfresh; board "started $NOW"
+FAKE_ON_CAPTURE="rm -f '$BOARD'" nudge "$NOW"
+ck nudge-board-gone "0|0|absent" "$NRC|$(sent %5)|$([ -e "$BOARD" ] && echo present || echo absent)" "the board is deleted after sidB is picked and before the lock is taken: nothing is sent, no board is made"
+
+nfresh; board "started $NOW"
+FAKE_FAIL_SEND_KEYS=1 nudge "$NOW"
+ck nudge-send-fails "0|started $NOW|yes" "$NRC|$(bd)|$(in_waiting "$NOW")" "tmux fails to send: sent is not recorded (the next lap tries again), rc is still 0"
+
+# two waiters pick sidB together: the one that takes the lock second sees the first one's sent
+nfresh; board "started $NOW"
+export FAKE_ON_CAPTURE='sleep 0.5'
+SMART_COMPACT_SELF=sidA icx "__round_nudge $NOW" 2>/dev/null & n1=$!
+SMART_COMPACT_SELF=sidC icx "__round_nudge $NOW" 2>/dev/null & n2=$!
+wait "$n1" "$n2"
+unset FAKE_ON_CAPTURE
+ck nudge-two-waiters-one-send "1|session sidB sent $NOW" "$(sent %5)|$(bsb)" "two waiters (sidA and sidC) pick sidB at the same time: it gets one /compact, not two"
+
+# through the gate
+nfresh; echo sw2 > "$HMODE_FILE"
+gate_bg n1 sidA
+sleep 2
+w1="$(sent %5)|$(bd | grep -c '^session sidB sent ')"
+sleep 1
+ck nudge-from-gate "1|1|1|0|running" "$w1|$(sent %5)|$(switched)|$(wait_rc n1 0)" "a gate that waits for sidB (idle, hot) types one /compact into it within 2 s and puts sent on the board; two more laps later it is still one, and the gate still waits"
+gate_kill
+
+nfresh; echo sw2 > "$HMODE_FILE"; echo 'switch 2' > "$PLANNED_FILE"
+gate_bg n2 sidA "" "" planned
+sleep 2
+w1="$(sent %5)|$(bd | grep -c '^session sidB sent ')"
+sleep 1
+ck nudge-from-planned-gate "1|1|1|0|running" "$w1|$(sent %5)|$(switched)|$(wait_rc n2 0)" "the same through a gate in planned mode"
+gate_kill
+
+# nobody is waited for, another session just holds the right to switch: nothing is nudged
+nfresh; echo sw2 > "$HMODE_FILE"
+board "started $NOW" "switching sidZ $((NOW + 100))" "session sidB compacted $NOW"
+GATE_PRE='__round_nudge() { echo NUDGE-CALLED >> "$FAKE_LOG"; }' gate_bg n3 sidA
+sleep 2.5
+ck nudge-not-when-list-empty "running|0|0" "$(wait_rc n3 0)|$(grep -c NUDGE-CALLED "$FAKE_LOG")|$(grep -c capture-pane "$FAKE_LOG")" "the list is empty and another session holds the right to switch: the gate waits and __round_nudge is not called"
+gate_kill
+nfresh; echo sw2 > "$HMODE_FILE"
+GATE_PRE='__round_nudge() { echo NUDGE-CALLED >> "$FAKE_LOG"; }' gate_bg n4 sidA
+sleep 1.5
+ck nudge-called-when-list-not-empty "1" "$([ "$(grep -c NUDGE-CALLED "$FAKE_LOG")" -ge 1 ] && echo 1 || echo 0)" "the control: with sidB on the list the gate calls __round_nudge"
+gate_kill
+unset FAKE_SCREEN_DIR
 
 ck helper-not-under-lock "" "$(cat "$VIOL" 2>/dev/null)" "no helper call arrived while the board's lock was held"
 

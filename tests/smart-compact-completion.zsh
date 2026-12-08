@@ -79,6 +79,9 @@ check "completion-sessions-unhold: the second argument of unhold asks __complete
 out="$(STUB_LINES='a:b\tproj (-)' shell_run "$stale" "$ISO/bin" "$(call_completion 3 "smart-compact exempt ''")")"
 check "completion-colon-escaped: a colon in a token is escaped for _describe" 'a\:b:proj (-)' "$out"
 
+out="$(STUB_LINES='a\\b:c\tproj (-)' shell_run "$stale" "$ISO/bin" "$(call_completion 3 "smart-compact exempt ''")")"
+check "completion-backslash-escaped: a backslash in a token is doubled before the colon is escaped" 'a\\b\:c:proj (-)' "$out"
+
 out="$(STUB_LINES='' shell_run "$stale" "$ISO/bin" "$(call_completion 3 "smart-compact exempt ''")")"
 check "completion-sessions-none: no candidates, no error" "" "$out"
 

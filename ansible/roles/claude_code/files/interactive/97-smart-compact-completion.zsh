@@ -6,7 +6,7 @@
 if (( $+commands[smart-compact] && $+functions[compdef] )); then
   _smart-compact() {
     local -a candidates
-    local line
+    local line token
     if (( CURRENT == 2 )); then
       candidates=(
         'status:list the Claude Code sessions'
@@ -16,8 +16,12 @@ if (( $+commands[smart-compact] && $+functions[compdef] )); then
       _describe -t commands 'smart-compact command' candidates
     elif (( CURRENT == 3 )) && [[ "$words[2]" == (exempt|unhold) ]]; then
       # a line is <token> TAB <description>; _describe splits on the first unescaped colon
+      # (a backslash is doubled first, so that the one before an escaped colon is not read as part of it)
       for line in ${(f)"$(command smart-compact __complete "$words[2]" 2>/dev/null)"}; do
-        candidates+=("${${line%%$'\t'*}//:/\\:}:${line#*$'\t'}")
+        token="${line%%$'\t'*}"
+        token="${token//\\/\\\\}"
+        token="${token//:/\\:}"
+        candidates+=("$token:${line#*$'\t'}")
       done
       _describe -t sessions 'session' candidates
     fi

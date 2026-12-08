@@ -402,9 +402,21 @@ sc exempt beta
 ck exempt-cli-marks "0|exempted beta (-) from this round||started 1000
 session sidA sent 1100
 session sidB exempt" "$SC_RC|$SC_OUT|$(cat "$T/err")|$(rb | sed 's/^\(session sidB exempt\) [0-9]*$/\1/')" "a round is on: exempt beta says so on stdout, rc 0, and beta's session is exempt on the board (the other lines stay)"
-round_board "started 1000" "session sidB compacting 1100"
+round_board "started 1000" "session sidB compacting $(date +%s)"
+ck exempt-cli-over-compacting-before "sidB" "$(SMART_COMPACT_SELF=other ic __round_waiting "$(date +%s)")" "sidB is compacting on the board a moment ago: the round (seen as another session) waits for it"
 sc exempt beta
-ck exempt-cli-over-compacting "0|session sidB exempt" "$SC_RC|$(rb | grep '^session sidB' | cut -d' ' -f1-3)" "sidB is compacting on the board: exempt makes it exempt (the user said not to wait for it)"
+ck exempt-cli-over-compacting "0|session sidB exempt|" "$SC_RC|$(rb | grep '^session sidB' | cut -d' ' -f1-3)|$(SMART_COMPACT_SELF=other ic __round_waiting "$(date +%s)")" "sidB is compacting on the board: exempt makes it exempt (the user said not to wait for it), and the round no longer waits for it"
+# a session that has compacted is not waited for: exempt leaves its mark alone; held, the user is pointed to unhold
+fresh; live; P1=$LP
+srow "$P1" "$(pstart "$P1")" busy sidA /x/alpha one user; transcript sidA 250000 600
+round_board "started 1000" "session sidA compacted 1100"
+sc exempt alpha
+ck exempt-cli-compacted "0|alpha (one) has already compacted; the round does not wait for it||started 1000
+session sidA compacted 1100" "$SC_RC|$SC_OUT|$(cat "$T/err")|$(rb)" "sidA is compacted and not held: rc 0, said on stdout, and the mark stays compacted"
+holder; wstate sidA phase=waiting kind=forced held=1 pc_pid=$HP
+sc exempt alpha
+ck exempt-cli-held "1||smart-compact: alpha (one) has already compacted and is held until the round ends; smart-compact unhold alpha lets it go|session sidA compacted 1100" "$SC_RC|$SC_OUT|$(cat "$T/err")|$(rb | grep '^session sidA')" "sidA is compacted and held: rc 1, the way out on stderr (with the query the user gave), and the mark stays compacted"
+kill "$HP" 2>/dev/null; wait "$HP" 2>/dev/null
 rm -rf "$IC_TMP_BASE"; mkdir -p "$IC_TMP_BASE"
 sc exempt beta
 ck exempt-cli-no-round "1||smart-compact: no round is on|absent" "$SC_RC|$SC_OUT|$(cat "$T/err")|$([ -e "$SBOARD" ] && echo present || echo absent)" "no board: rc 1, nothing on stdout, 'no round is on' on stderr, and no board is made"
@@ -473,7 +485,7 @@ ck unhold-reused-pid "1||alpha: not held|yes" "$SC_RC|$SC_OUT|$(cat "$T/err")|$(
 HEADER_R="$HEADER${TAB}round"
 want_rowr() { want_row "${@:1:8}"; printf '\t%s' "$9"; }
 RSTART=1700000000
-RTIME="$(date -d "@$RSTART" +%H:%M)"
+RTIME="$(date -d "@$RSTART" "+%m-%d %H:%M")"   # (RSTART is not today: month-day and time)
 RNOW="$(date +%s)"
 # rsess <sessionId> <cwd> [name] [nameSource] [context]: a live session that needs a compact (busy, a hot
 # cache, a mux, 300000 tokens unless said otherwise), its pid in LP
@@ -492,21 +504,21 @@ $(want_row "$PN" alpha one busy 300000 'hot 50m' tmux yes)|0|" "$SC_OUT|$SC_RC|$
 rstart; rsess sidB /x/beta two user; PB=$LP; rsess sidC /x/gamma; PC=$LP
 round_board "started $RSTART" "session sidC exempt $RNOW"
 sc status
-ck status-round-summary "round since $RTIME (1 waiting)
+ck status-round-summary "round of account switches since $RTIME: waiting for 1 session
 $HEADER_R|0|" "$(printf '%s\n' "$SC_OUT" | head -n2)|$SC_RC|$(cat "$T/err")" "a board, sidB to wait for and sidC exempt: the first line says since when and how many are waited for, then the header, whose last column is round"
 round_board "started $RSTART" "failed 2,3" "session sidC exempt $RNOW"
 sc status
-ck status-round-failed "round since $RTIME (1 waiting), switch failed: 2,3" "$(printf '%s\n' "$SC_OUT" | head -n1)" "the board has failed accounts: the first line carries them after the count"
+ck status-round-failed "round of account switches since $RTIME: waiting for 1 session; switch failed for accounts 2,3" "$(printf '%s\n' "$SC_OUT" | head -n1)" "the board has failed accounts: the first line carries them after the count"
 
 rstart; rsess sidB /x/beta two user; PB=$LP; rsess sidC /x/gamma; PC=$LP
 rsess sidD /x/delta; PD=$LP; rsess sidE /x/eps - derived 100000; PE=$LP
 round_board "started $RSTART" "session sidB compacting $RNOW" "session sidC exempt $RNOW"
 sc status
-ck status-round-column "compacting|exempt|waiting|-" "$(row_of "$PB" | cut -f9)|$(row_of "$PC" | cut -f9)|$(row_of "$PD" | cut -f9)|$(row_of "$PE" | cut -f9)" "the board's mark when it has one; waiting for one with none that the round waits for; - for one that does not take part (sidE's context is too small)"
-ck status-round-column-row "$(want_rowr "$PD" delta - busy 300000 'hot 50m' tmux yes waiting)|round since $RTIME (2 waiting)" "$(row_of "$PD")|$(printf '%s\n' "$SC_OUT" | head -n1)" "the row is the status row with the round value last, and the two the round waits for (sidB compacting, sidD) are counted"
+ck status-round-column "compacting|exempt|to compact|-" "$(row_of "$PB" | cut -f9)|$(row_of "$PC" | cut -f9)|$(row_of "$PD" | cut -f9)|$(row_of "$PE" | cut -f9)" "the board's mark when it has one; waiting for one with none that the round waits for; - for one that does not take part (sidE's context is too small)"
+ck status-round-column-row "$(want_rowr "$PD" delta - busy 300000 'hot 50m' tmux yes 'to compact')|round of account switches since $RTIME: waiting for 2 sessions" "$(row_of "$PD")|$(printf '%s\n' "$SC_OUT" | head -n1)" "the row is the status row with the round value last, and the two the round waits for (sidB compacting, sidD) are counted"
 round_board "started $RSTART" "session sidB sent $RNOW"
 sc status
-ck status-round-marks "sent|waiting" "$(row_of "$PB" | cut -f9)|$(row_of "$PD" | cut -f9)" "sent is shown as it is on the board"
+ck status-round-marks "/compact sent|to compact" "$(row_of "$PB" | cut -f9)|$(row_of "$PD" | cut -f9)" "sent is shown as it is on the board"
 
 # held: its phase is waiting and its pc_pid is a live smart-compact process
 rstart; rsess sidB /x/beta two user; PB=$LP
@@ -524,14 +536,14 @@ ck status-round-not-held-dead "compacted" "$(row_of "$PB" | cut -f9)" "waiting, 
 round_board "started $RSTART"
 wstate sidB phase=waiting kind=forced held=1 pc_pid=$HP "mux=tmux /s %1"   # (the state file holds the mux, and no mux is no need)
 sc status
-ck status-round-held-waiting "waiting,held" "$(row_of "$PB" | cut -f9)" "held on top of waiting (no mark on the board)"
+ck status-round-held-waiting "to compact,held" "$(row_of "$PB" | cut -f9)" "held on top of waiting (no mark on the board)"
 kill "$HP" 2>/dev/null; wait "$HP" 2>/dev/null
 
 # a session on the board that is not alive is not a row, and nothing is said about it
 rstart; rsess sidB /x/beta two user; PB=$LP
 round_board "started $RSTART" "session sidGone exempt $RNOW" "session sidB exempt $RNOW"
 sc status
-ck status-round-dead-session "round since $RTIME (0 waiting)
+ck status-round-dead-session "round of account switches since $RTIME: waiting for 0 sessions
 $HEADER_R
 $(want_rowr "$PB" beta two busy 300000 'hot 50m' tmux yes exempt)|0|" "$SC_OUT|$SC_RC|$(cat "$T/err")" "the board knows sidGone, no session of it is alive: the table has the one live row only, rc 0, no error"
 
@@ -539,7 +551,36 @@ $(want_rowr "$PB" beta two busy 300000 'hot 50m' tmux yes exempt)|0|" "$SC_OUT|$
 rstart; rsess sidB /x/beta 'fix the bug' user; PB=$LP
 round_board "started $RSTART" "session sidB sent $RNOW"
 sc status
-ck status-round-name-with-space "9|fix the bug|sent" "$(row_of "$PB" | awk -F'\t' '{print NF "|" $3 "|" $9}')" "a name with spaces: nine tab separated fields, the name in the third, the round value in the last"
+ck status-round-name-with-space "9|fix the bug|/compact sent" "$(row_of "$PB" | awk -F'\t' '{print NF "|" $3 "|" $9}')" "a name with spaces: nine tab separated fields, the name in the third, the round value in the last"
+
+# a round that started today shows the time only, one that started on an earlier day shows the date too
+rstart; rsess sidB /x/beta two user
+round_board "started $RNOW"
+sc status
+ck status-round-today "round of account switches since $(date -d "@$RNOW" +%H:%M): waiting for 1 session" "$(printf '%s\n' "$SC_OUT" | head -n1)" "started today: HH:MM only"
+YEST="$(date -d 'yesterday 12:00' +%s)"
+round_board "started $YEST"
+sc status
+ck status-round-date "round of account switches since $(date -d "@$YEST" '+%m-%d %H:%M'): waiting for 1 session" "$(printf '%s\n' "$SC_OUT" | head -n1)" "started yesterday: MM-DD HH:MM"
+
+# a compacting mark past the TTL on a session that needs no compact is not what the round waits for
+rstart; rsess sidE /x/eps - derived 100000; PE=$LP
+round_board "started $RSTART" "session sidE compacting $((RNOW - 2000))"
+sc status
+ck status-round-stale-compacting "-" "$(row_of "$PE" | cut -f9)" "a compacting mark older than SMART_COMPACT_COMPACT_TTL_SEC, and the round does not wait for the session: -"
+
+# a skipped session shows why when the box still holds a draft (the board has only the mark)
+export FAKE_SCREEN_DIR="$T/screens"; rm -rf "$FAKE_SCREEN_DIR"; mkdir -p "$FAKE_SCREEN_DIR"
+RULE="$(printf '─%.0s' 1 2 3 4 5 6 7 8 9 10)" NB=$'\xc2\xa0'
+rstart; rsess sidB /x/beta two user; PB=$LP
+round_board "started $RSTART" "session sidB skipped $RNOW"
+printf '%s\n❯%shello\n%s\n' "$RULE" "$NB" "$RULE" > "$FAKE_SCREEN_DIR/%1"; echo "8 1 0" > "$FAKE_SCREEN_DIR/%1.cursor"
+sc status
+ck status-round-skipped-draft "skipped: input draft" "$(row_of "$PB" | cut -f9)" "skipped, and the pane's input box holds a draft: the reason is given"
+printf '%s\n❯%s\n%s\n' "$RULE" "$NB" "$RULE" > "$FAKE_SCREEN_DIR/%1"; echo "2 1 0" > "$FAKE_SCREEN_DIR/%1.cursor"
+sc status
+ck status-round-skipped-plain "skipped" "$(row_of "$PB" | cut -f9)" "skipped, and the box is empty (the draft is gone): skipped alone"
+unset FAKE_SCREEN_DIR
 rm -rf "$IC_TMP_BASE"; mkdir -p "$IC_TMP_BASE"
 
 # ---- smart-compact __complete: the candidates the zsh completion offers ----
@@ -595,6 +636,13 @@ sc __complete exempt
 ck complete-pid-collides "$(printf '%s\n' sidA "$PB" | sort)" "$(printf '%s\n' "$SC_OUT" | awk -F'\t' '$2 == "alpha (-)" {print $1}' | sort)" "the pid of sidA is also the project of sidC: sidA's token is its sessionId, sidB's is its pid"
 sc exempt sidA
 ck complete-pid-collides-resolves "0|exempted alpha (-) from this round" "$SC_RC|$SC_OUT" "the sessionId token is accepted by smart-compact exempt (rc 0)"
+
+# the sessions offered are the ones the round waits for: a compacting mark past the TTL on a session that needs no
+# compact is on the board but not waited for
+rstart; rsess sidB /x/beta; rsess sidE /x/eps - derived 100000
+round_board "started $RSTART" "session sidE compacting $((RNOW - 2000))"
+sc __complete exempt
+ck complete-exempt-stale-compacting "beta" "$(printf '%s\n' "$SC_OUT" | cut -f1)" "sidB is waited for (offered), sidE's stale compacting mark is not a wait (not offered)"
 
 sc __complete foo
 ck complete-unknown "0||" "$SC_RC|$SC_OUT|$(cat "$T/err")" "an argument that is not exempt or unhold: nothing printed, rc 0"

@@ -171,3 +171,36 @@ Expected: 全部 PASS
 git add ansible/roles/claude_code/files/statusline.sh tests/statusline-smart-compact.sh
 git commit -m "feat(claude): statusline 顯示在等哪些 session 與切換失敗的帳號 (#71)"
 ```
+
+## 執行紀錄
+
+commit 範圍：2026f7d..f0bd882。做出來的東西與上面〈決策〉不同或多出來的地方，以做出來的為準：
+
+- **離開等待時刪掉自己的名單檔**：〈決策〉的「不在每個離開等待的路徑清檔」只對一部分出口成立。`__round_list_drop` 在 `__gate` 三個 abort 的 `return 4` (等待中 abort、問完第二次之後 abort、hold-until 時 abort) 與兩個 signal handler (`__on_signal`、`__hw_on_signal`，`smart-compact unhold` 走這條) 刪掉自己的名單檔。原因是這幾條出口之後 phase 會變成 standby 或 idle，而「phase 不是 `waiting`、名單檔新鮮」正是 statusline 顯示 `⏸  Paused: waiting for N sessions to compact` 的條件，使用者剛拿回來的 session 會顯示假的暫停最多 35 秒。切換、名單清空與 helper 錯誤這幾個出口照舊，前兩個會刪檔 (刪登記板時一起刪、名單空時刪)，helper 錯誤仍靠 35 秒的過期
+- **sid 的檢查集中在 `__round_list_file`**：sid 是空的、含 `/` 或空白時它不印東西並回傳 1，寫檔、刪檔與 statusline 都靠它判斷，不再各寫一份
+- **名稱與 waitingFor 裡的控制字元在 statusline 拿掉**：〈決策〉沒寫，Task 1 的 review 指出這兩欄來自 `/rename` 與 Claude Code，可能帶 `\r` 或 ANSI escape，所以 Task 2 印出前先拿掉
+- **`claim-refuses-replaced-board` 的 GATE_PRE 覆寫改成蓋 `__round_waiting_detail`**：`__gate` 改呼叫明細之後，原本蓋 `__round_waiting` 的覆寫打不到
+
+### 裁決
+
+- Ruling: 名單檔在 abort 與 signal 的出口刪掉，其他出口仍靠 35 秒過期 — 這幾條出口之後 phase 不是 `waiting`，舊名單會被當成「被登記板暫停」而顯示假的 Paused，而 unhold 正是使用者拿回 session 的方式 — 代價：之後新增的 abort 出口要記得呼叫 `__round_list_drop`，漏了也只是回到最多 35 秒的舊行為
+- Ruling: 名單清空、帳號用完而且這一輪有帳號切換失敗時，第三行單獨顯示 `[switch failed: n,n]` — spec〈statusline〉「不加標籤」那一條指的是「在等哪些 session」的標籤，「顯示失敗的帳號編號」那一條在這個情況仍然適用 — 代價：照字面讀的人會覺得第三行多了一個短標籤，拿掉只要改 statusline 一個分支
+- Ruling: 最終 reviewer 放著不判斷的其餘六條都不處理 (gate 拿到 `wait` 之後 Paused 蓋住 resuming 最多 35 秒屬上面的過期窗；`__round_hold` 自己的迴圈不寫名單屬 C4 的設計；名單檔權限與登記板相同；hook 擋住時 statusline 是否重繪是 Claude Code 的行為；bidi 字元只影響外觀；長名字不截斷是〈決策〉的選擇) — 都是已有的設計或這張 ticket 以外的行為 — 代價：其中一條實際困擾使用者時要另開 ticket
+
+### 沒有修的 Minor
+
+- 新鮮度的窗 `2 × POLL + 5` 對要問 helper 的那一圈 (`cswap list` 最多 35 秒) 只剩 20 秒餘裕，標籤可能短暫消失
+- `docs/smart-compact.md` 仍寫 `waiting` 不會有標籤，spec C 收尾補多 session 的故事時一起改
+- `__round_list_write` 沒有目錄防護，暫存檔名固定是 `.tmp.$$`
+- `__round_project` 對每個要等的 session 叫一次 `basename`
+- 名單檔的時間在未來 (時鐘倒退) 時永遠不會過期
+- 只有空白的明細行會被算成一個 session (gate 不會寫出這種行)
+- 每次 refresh 多幾個 fork (`__round_file`、`__round_list_file`、`date`)
+- 測試沒有涵蓋：未來的時間、有登記板時第一行格式錯誤、只有第一行、沒有 helper library 時的新分支、armed 加 hold 檔、不合法的 POLL
+- 非 UTF-8 locale 下 C1 控制字元不會被拿掉
+- 非 `waiting` 的 session 同時有名單檔與 hwap 的帳號等待時，Paused 的名單蓋掉 `resuming in`
+- 計畫流程的 gate 因為強制流程接手而 abort 時，會刪掉同一個 session 強制流程的 gate 剛寫的名單檔，強制流程下一圈 (最多一個 poll) 再寫回來
+
+### 誤報
+
+無

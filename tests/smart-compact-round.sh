@@ -415,9 +415,12 @@ ck gate-waits-for-other "0|1|absent" "$(wait_rc w 8)|$(switched)|$(has_board)" "
 # the waiting gate writes its list for the statusline: <epoch> <gen>, then the detail of every session it waits for
 LISTA="$IC_TMP_BASE/smart-compact-round-list.sidA"
 gfresh; echo sw2 > "$HMODE_FILE"; sim sidB 300000
+old_umask="$(umask)"; umask 022
 gate_bg wl sidA
 for _ in $(seq 50); do [ -e "$LISTA" ] && break; sleep 0.1; done
+umask "$old_umask"
 ln1="$(sed -n 1p "$LISTA" 2>/dev/null)"
+ck list-mode-600 "600" "$(stat -c %a "$LISTA" 2>/dev/null)" "the list file holds session ids, project names and dialog reasons: under umask 022 a gate lap still leaves it 0600, like every other state file"
 ck list-written-by-gate "present|$(sed -n 's/^gen //p' "$BOARD")|sidB${TAB}proj${TAB}n${TAB}busy${TAB}-" "$([ -e "$LISTA" ] && echo present || echo absent)|${ln1#* }|$(sed -n 2p "$LISTA" 2>/dev/null)" "a gate that waits for sidB writes smart-compact-round-list.sidA within 2 s: its first line ends with the board's gen, the second is sidB's detail"
 case "${ln1%% *}" in ''|*[!0-9]*) bad list-written-epoch "an epoch first" "'$ln1'" ;; *) [ $(( $(date +%s) - ${ln1%% *} )) -le 5 ] && pass list-written-epoch "the first field is a current epoch" || bad list-written-epoch "within 5 s" "$ln1" ;; esac
 [ "$(sed -n '$=' "$LISTA")" = 2 ] && pass list-written-lines "two lines: the stamp and one session" || bad list-written-lines "2 lines" "$(sed -n '$=' "$LISTA")"
@@ -450,6 +453,11 @@ for badsid in '' 'a/b' 'a b'; do
 done
 got="$(bash -c 'set -u; . "$1"; __round_list_file "$2"; echo " rc=$?"' _ "$T/common-helpers.sh" sidA)"
 ck list-file-good-sid "$IC_TMP_BASE/smart-compact-round-list.sidA rc=0" "$got" "a usable session id gets its path"
+# the list path being a directory is left alone (mv would move the temp file into it)
+rm -rf "$IC_TMP_BASE"; mkdir -p "$LISTA"
+icx_out="$(SMART_COMPACT_SELF=sidA icx '__round_list_write g1 1 "sidB	p	-	busy	-"; echo "rc=$?"' 2>&1)"
+ck list-write-dir-in-the-way "rc=0|0" "$icx_out|$(ls "$LISTA" | wc -l)" "the list file's path is a directory: __round_list_write returns 0 and puts nothing in it"
+rm -rf "$LISTA"
 
 # a gate that leaves the wait takes its own list file away: abort_fn said stop (the user is back in the session)
 export ABORT_FILE="$T/abort"
@@ -1332,6 +1340,18 @@ for st in compacting compacted exempt skipped; do
   nudge "$NOW"
   ck "nudge-board-$st" "0|session sidB $st $((NOW - 10))" "$(sent %5)|$(bsb)" "the board has sidB as $st: nothing is sent and the line is kept"
 done
+
+# a compacting mark older than SMART_COMPACT_COMPACT_TTL_SEC has failed (the roll call stops waiting for it by the
+# mark alone): an idle hot session with one is typed into again, one with a fresh mark is not
+nfresh; board "started $NOW" "session sidB compacting $((NOW - 901))"
+nudge "$NOW"
+ck nudge-compacting-expired "1|session sidB sent $NOW" "$(sent %5)|$(bsb)" "compacting 901 s ago and the session is idle and hot (standby): its compact never finished, so /compact is typed again and the board has sent now"
+nfresh; board "started $NOW" "session sidB compacting $((NOW - 899))"
+nudge "$NOW"
+ck nudge-compacting-edge-fresh "0|session sidB compacting $((NOW - 899))" "$(sent %5)|$(bsb)" "compacting 899 s ago (the limit is 900): nothing is sent, the mark stays"
+nfresh; board "started $NOW" "session sidB compacting $((NOW - 900))"
+nudge "$NOW"
+ck nudge-compacting-edge-expired "1" "$(sent %5)" "compacting exactly 900 s ago: sent again"
 
 # the session's own compact is already lined up or going: a second /compact would compact twice. The phase is
 # the one the statusline shows (an expired one reads as standby), and a stopped one that has not expired is about to

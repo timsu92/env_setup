@@ -1518,12 +1518,16 @@ __round_list_drop() {
 # the round <id>, or deletes it when <detail> is empty. Nothing is written when the session has no
 # list file (__round_list_file). It never fails.
 __round_list_write() {
-  local file
+  local file tmp
   file="$(__round_list_file "${SMART_COMPACT_SELF:-}")" || return 0
   if [ -z "${3:-}" ]; then rm -f "$file" 2>/dev/null; return 0; fi
+  # (mv would move the temp file into a directory that is in the way and report success)
+  [ ! -d "$file" ] || return 0
   mkdir -p "${file%/*}" 2>/dev/null || return 0
-  { printf '%s %s\n%s\n' "${2:-0}" "${1:-}" "$3" > "$file.tmp.$$" && mv -f "$file.tmp.$$" "$file"; } 2>/dev/null \
-    || rm -f "$file.tmp.$$" 2>/dev/null
+  # (mktemp makes it 0600, like the board: the file holds session ids, names and dialog reasons)
+  tmp="$(mktemp "$file.XXXXXX" 2>/dev/null)" || return 0
+  { printf '%s %s\n%s\n' "${2:-0}" "${1:-}" "$3" > "$tmp" && mv -f "$tmp" "$file"; } 2>/dev/null \
+    || rm -f "$tmp" 2>/dev/null
   return 0
 }
 
@@ -1819,14 +1823,16 @@ __round_waiting() {
 
 # __round_nudge_open <sessionId> <now>: 0 when the board (in the caller's RB_sessions) has nothing
 # that rules out typing /compact into that session: no line for it, or a `sent` that has gone
-# unanswered for SMART_COMPACT_SENT_TTL_SEC (a stamp later than now counts as fresh). compacting,
-# compacted, exempt and skipped are the session's own business or nobody's. 1 otherwise.
+# unanswered for SMART_COMPACT_SENT_TTL_SEC, or a `compacting` older than SMART_COMPACT_COMPACT_TTL_SEC
+# (the roll call stops counting it by then: its compact never finished) (a stamp later than now counts
+# as fresh for both). compacted, exempt and skipped are the session's own business or nobody's. 1 otherwise.
 __round_nudge_open() {
   local s st e
   while read -r s st e; do
     [ "$s" = "$1" ] || continue
     case "$st" in
       sent) [ $(( $2 - e )) -ge "$SMART_COMPACT_SENT_TTL_SEC" ] || return 1 ;;
+      compacting) [ $(( $2 - e )) -ge "$SMART_COMPACT_COMPACT_TTL_SEC" ] || return 1 ;;
       *) return 1 ;;
     esac
   done <<< "$RB_sessions"
@@ -1842,8 +1848,9 @@ __round_nudge_open() {
 #     one is at a dialog and gets no key)
 #   - the roll call says it needs a compact (hot cache, big enough context, a send target: the
 #     target is the one in that session's own state, __session_roll's mux)
-#   - the board has nothing against it (__round_nudge_open: not compacting, compacted, exempt
-#     or skipped, and no `sent` younger than SMART_COMPACT_SENT_TTL_SEC)
+#   - the board has nothing against it (__round_nudge_open: not compacted, exempt or skipped, no
+#     `compacting` younger than SMART_COMPACT_COMPACT_TTL_SEC and no `sent` younger than
+#     SMART_COMPACT_SENT_TTL_SEC)
 #   - its phase as the statusline shows it (__phase_display: a phase that has outlived its
 #     timeout reads as standby, which an idle session never expires itself, because it runs no
 #     hook) is standby or armed. Any other phase means a compact of its own is lined up

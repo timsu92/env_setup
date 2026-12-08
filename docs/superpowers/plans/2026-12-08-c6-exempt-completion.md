@@ -224,3 +224,52 @@ Expected: 測試全部 PASS；`ansible-lint` 的結果與 base 相同；role 第
 git add ansible/roles/claude_code/files/interactive/97-smart-compact-completion.zsh ansible/roles/claude_code/files/smart-compact ansible/roles/claude_code/tasks/smart-compact.yml tests/smart-compact-sessions.sh tests/smart-compact-completion.zsh
 git commit -m "feat(claude): smart-compact 的 zsh completion，role 部署 exempt skill 與 completion (#70)"
 ```
+
+## 執行紀錄
+
+commit 範圍：f36cee2..bd1d590。做出來的東西與上面〈決策〉不同或多出來的地方，以做出來的為準：
+
+- **`smart-compact exempt` 先看有沒有進行中的一輪，再解析 session**：沒有一輪時不論參數是什麼都印 `smart-compact: no round is on`，exit 1
+- **`exempt` 不改已經 compact 完的 session**：〈決策〉的「不論它在登記板上原本是什麼都改成 `exempt`」不成立。被擋住的 session 印 `smart-compact: <project> (<name>) has already compacted and is held until the round ends; smart-compact unhold <query> lets it go` 到 stderr，exit 1。沒被擋住、記錄是 `compacted` 的印 `<project> (<name>) has already compacted; the round does not wait for it`，exit 0。兩者都不改登記板
+- **status 的用語**：〈決策〉的格式改成下面這樣，`--help` 與檔頭註解也加上說明：
+  - 摘要行是 `round of account switches since <時間>: waiting for <n> session(s)`，有切換失敗的帳號時接 `; switch failed for account(s) <n,n>`。單複數照數量，時間不是今天時是 `MM-DD HH:MM`
+  - `round` 欄：`waiting` 改成 `to compact` (避免與 status 欄卡在對話框的 `waiting` 撞名)，`sent` 改成 `/compact sent`。超過逾時的 `compacting` 當成沒有記錄，點名仍要等它就是 `to compact`，否則 `-`
+  - `skipped` 的原因在印的時候推算：那個 session 的輸入框現在是草稿就印 `skipped: input draft`。登記板的格式不變
+- **completion 的 token**：依序試使用者取的名稱、專案名稱、pid、sessionId，每一個都要解析回剛好這一個 session 才用，四個都不行就不列 (〈決策〉原本沒有驗證 pid，也沒有 sessionId)。候選只掃一次 session 紀錄，在記憶體裡比對
+- **`exempt` 的補全候選是 `__round_waiting` 的名單**，不是看登記板上的記錄 (〈決策〉寫的是 round 欄為 `waiting`、`sent`、`compacting` 的)，過期的 `compacting` 不再出現
+- **completion 跳脫 `\` 與 `:`**
+- **README 的 `claude_code` 一列**補上 `/smart-compact-exempt`、`smart-compact exempt`/`unhold`、status 的這一輪資訊與 zsh completion
+
+### 裁決
+
+- Ruling: C6 也實作 spec〈使用者指令〉的 status 列出登記板 — 沒有任何 ticket 的 AC 涵蓋它，而使用者指令都在 C6 — 代價：C6 多一個 task，若使用者想放在別處，它是獨立的一個 commit
+- Ruling: 豁免不讓計畫流程退回 standby — 它只代表「這一輪別等我」，與 skip、suppress 一樣不是在跟 agent 說話 — 代價：在 `stopped` 下了豁免的 session 仍會照計畫流程自己 compact
+- Ruling: 登記板放進現有的表格多一欄，不另外印一張表 — 同一個 session 的資料在同一行 — 代價：有登記板時表格比較寬
+- Ruling: `exempt` 先確認有一輪再解析 — 沒有一輪就沒有東西可豁免 — 代價：沒有一輪時打錯的名稱不會被指出
+- Ruling: completion 的 token 依序驗證名稱、專案、pid、sessionId — 補出來的字都要解析得回去 — 代價：少數候選顯示成很長的 UUID
+- Ruling: `exempt` 不改被擋住或已經 compact 完的 session — 豁免只對這一輪還在等的 session 有用，被擋住的要用 `unhold` — 代價：多一段要維護的訊息
+- Ruling: status 用白話 (`to compact`、`/compact sent`、摘要寫出「帳號切換」) — 讓使用者從終端機決定要 exempt 還是 unhold (story 20) — 代價：C7 與測試要用同一套用語
+- Ruling: `skipped` 的原因在印的時候從 pane 推算，登記板格式不變 — 原因不在登記板上，加進去會改到 C2 到 C5 共用的格式 — 代價：使用者已經清掉的草稿只顯示 `skipped`
+- Ruling: 超過逾時的 `compacting` 當成沒有記錄 — 點名仍要等它時 `to compact` 比 `-` 準確 — 代價：無
+- Ruling: `exempt` 判斷已經 compact 完時讀登記板不拿鎖 — 讀到印出之間只有幾毫秒，而且這一輪 compact 完的 session 在下一輪開始時仍被擋住 — 代價：剛好在那幾毫秒內換了一輪時，要再下一次 exempt
+- Ruling: completion 掃兩次 session 紀錄 (`__round_waiting` 的點名與 token 的一次) — 共用點名的那一次要改 C2 的 `__round_waiting` 介面 — 代價：每次按 TAB 多掃一次
+- Ruling: skill 的回覆不知道有沒有進行中的一輪 — hook 要多一個 `additionalContext` 的輸出管道才能告訴它 — 代價：回覆要加一句「沒有進行中的一輪時沒有影響」
+
+### 沒有修的 Minor
+
+- CLI 的 `exempt` 在檢查與記錄之間登記板消失時仍印成功 (這一輪已經結束，「不會被等」仍然成立)
+- 狀態鎖失敗時 skill 的豁免記錄會遺失
+- 沒有測試列涵蓋強制流程與 skill 同時發生 (強制流程的 gate 可能擋住豁免的 prompt，登記板最後是 `compacted` 或 `exempt`，都不會被等)
+- `exempt-skill-ends-wait` 依賴時序 (沿用 `gate_bg` 的做法)
+- status 點名兩次 (`__round_waiting` 與表格)，兩者之間可能短暫不一致
+- 沒有測試列涵蓋「名單人數比表格列數多」(已經不在的 session 的 `compacting`) 與只有切換失敗帳號的登記板
+- tty 下套 `column` 的路徑沒有測試
+- `__sc_round_load`/`__sc_round_value` 依賴呼叫端宣告的 `RB_*` 與 `sc_waiting`
+- zsh 的測試 stub 了 `_describe`，沒有跑真正的 compsys
+- 沒有測試列涵蓋沒有 `compdef` 的分支，以及 `__complete` 遇到有空白的使用者名稱
+- 沒有測試列涵蓋四種 token 都有歧義而不列的情況
+- status 對每個 `skipped` 的 screen session 檢查輸入框，最多各等 1 秒
+
+### 誤報
+
+無

@@ -675,31 +675,18 @@ fi
 # What the round board says about this session, in __rd_n (how many sessions its gate waits
 # for, 0 for none), __rd_text (the list of them) and __rd_failed (the accounts the round
 # failed to switch to). Reads the board without a lock and this session's own list file, both
-# only. The list file is written by this session's waiting gate (see __round_list_write in
-# common-helpers.sh), which does not always delete it when it leaves, so it counts only when
-# it names the board's round and was written within 2 polls + 5 seconds: the gate rewrites it
-# on every poll. A session id that has no list file (__round_list_file) has nothing to look for.
+# only. The file (written by this session's waiting gate) is read and judged by __round_list_read in
+# common-helpers.sh: it counts only for the board's round and while it is fresh. Without that library
+# there is no round text.
 __rd_n=0; __rd_text=""; __rd_failed=""
 __round_info() {
-  declare -F __round_read >/dev/null && declare -F __round_list_file >/dev/null || return 0
+  declare -F __round_read >/dev/null && declare -F __round_list_read >/dev/null || return 0
   __round_read
   [ "${RB_exists:-0}" = 1 ] || return 0
   __rd_failed="$RB_failed"
-  local file poll hdr="" line epoch id extra now n=0 list="" lsid proj name st wf
-  file="$(__round_list_file "$__sid")" || return 0
-  [ -r "$file" ] || return 0
-  poll="$(__norm_int "${SMART_COMPACT_ROUND_POLL_SEC:-15}")"
-  now="$(date +%s)"
-  while IFS= read -r line || [ -n "$line" ]; do
-    if [ -z "$hdr" ]; then
-      hdr=1
-      read -r epoch id extra <<< "$line"
-      case "$epoch" in ''|*[!0-9]*) return 0 ;; esac
-      [ "${#epoch}" -le 15 ] && [ -z "$extra" ] && [ "$id" = "${RB_id:-}" ] || return 0
-      [ $(( now - 10#$epoch )) -le $(( 2 * poll + 5 )) ] || return 0
-      continue
-    fi
-    [ -n "$line" ] || continue
+  local details line n=0 list="" lsid proj name st wf
+  details="$(__round_list_read "$__sid" "${RB_id:-}" "$(date +%s)")" || return 0
+  while IFS= read -r line; do
     IFS=$'\t' read -r lsid proj name st wf <<< "$line"
     # No control character reaches the terminal: a name or a reason may carry a CR or an ESC.
     lsid="${lsid//[[:cntrl:]]/}"; proj="${proj//[[:cntrl:]]/}"; name="${name//[[:cntrl:]]/}"; wf="${wf//[[:cntrl:]]/}"
@@ -710,7 +697,7 @@ __round_info() {
     list+="$proj"
     if [ -n "$name" ] && [ "$name" != - ]; then list+=" ($name)"; fi
     if [ "$st" = waiting ] && [ -n "$wf" ] && [ "$wf" != - ]; then list+=": $wf"; fi
-  done < "$file" 2>/dev/null
+  done <<< "$details"
   [ "$n" -gt 0 ] || return 0
   [ "$n" -le 3 ] || list+=", +$((n - 3)) more"
   __rd_n="$n"

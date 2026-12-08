@@ -179,7 +179,7 @@ __sc_status_rows() {
       *) need="no: ${need#no }" ;;
     esac
     printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s' \
-      "$pid" "$(basename -- "$cwd")" "$shown_name" "$shown_status" "$ctx" "$cache" "$shown_mux" "$need"
+      "$pid" "$(__session_project "$cwd")" "$shown_name" "$shown_status" "$ctx" "$cache" "$shown_mux" "$need"
     if [ "$RB_exists" = 1 ]; then printf '\t%s' "$(__sc_round_value "$sid" "$now" "$mux")"; fi
     printf '\n'
   done < <(__sessions_scan)
@@ -283,7 +283,7 @@ __sc_complete() {
   local sub="${1:-}" pid sid status wf name ns cwd _rest project shown token cand i j n found scan
   # shellcheck disable=SC2086  # the board fields, split on purpose (__RB_VARS)
   local $__RB_VARS sc_waiting held_pid
-  local -a c_pid=() c_sid=() c_proj=() c_name=()
+  local -a c_pid=() c_sid=() c_proj=() c_name=() c_rawname=() c_ns=() c_cwd=()
   case "$sub" in
     exempt)
       __sc_round_load "$(date +%s)"
@@ -296,9 +296,8 @@ __sc_complete() {
   [ -n "$scan" ] || return 0
   while IFS=$'\t' read -r pid sid status wf name ns cwd _rest; do
     [ -n "$pid" ] || continue
-    project="${cwd%/}"
-    project="${project##*/}"
-    [ -n "$project" ] || project=/
+    project="$(__session_project "$cwd")"
+    c_rawname+=("$name") c_ns+=("$ns") c_cwd+=("$cwd")
     [ "$ns" = user ] || name=-
     c_pid+=("$pid") c_sid+=("$sid") c_proj+=("$project") c_name+=("$name")
   done <<< "$scan"
@@ -318,8 +317,7 @@ __sc_complete() {
       [ "$cand" != - ] || continue
       n=0 found=
       for j in "${!c_sid[@]}"; do
-        if [ "${c_proj[j]}" = "$cand" ] || [ "${c_pid[j]}" = "$cand" ] || [ "${c_sid[j]}" = "$cand" ] \
-            || { [ "${c_name[j]}" != - ] && [ "${c_name[j]}" = "$cand" ]; }; then
+        if __session_matches "$cand" "${c_pid[j]}" "${c_sid[j]}" "${c_rawname[j]}" "${c_ns[j]}" "${c_cwd[j]}"; then
           n=$((n + 1)) found="${c_sid[j]}"
         fi
       done

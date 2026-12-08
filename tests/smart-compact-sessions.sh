@@ -323,6 +323,10 @@ holder() {
   for ((i = 0; i < 30; i++)); do tr '\0' ' ' < "/proc/$HP/cmdline" 2>/dev/null | grep -q smart-compact-fake && break; sleep 0.1; done
 }
 resolve() { ic __session_resolve "$1"; }
+# the project of a directory, whatever shape it comes in: the last part, no trailing slash, `/` is `/`, nothing is `-`
+for pc in '/x/alpha:alpha' '/x/alpha/:alpha' '/x/alpha//:alpha' 'rel:rel' '/:/' '//:/' '-:-' ':-'; do
+  ck "session-project-[${pc%%:*}]" "${pc#*:}" "$(ic __session_project "${pc%%:*}")" "__session_project '${pc%%:*}' is '${pc#*:}'"
+done
 rm -rf "$T/projects" "$IC_TMP_BASE"; mkdir -p "$IC_TMP_BASE"
 
 fresh; live; P1=$LP; live; P2=$LP

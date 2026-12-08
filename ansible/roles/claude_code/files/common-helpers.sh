@@ -1162,6 +1162,26 @@ __session_field() {
   ( __state_read "$dir"; printf '%s' "${!n:-}" )
 }
 
+# __session_project <cwd>: the last part of a session's directory (what the user calls its project), or `-`
+# when there is none (an empty cwd, or the `-` __sessions_scan puts for one). Trailing slashes do not count and
+# `/` is `/`. It forks nothing.
+__session_project() {
+  local c="${1:--}"
+  while [ "${#c}" -gt 1 ] && [ "${c%/}" != "$c" ]; do c="${c%/}"; done
+  case "$c" in /) printf '/' ;; *) printf '%s' "${c##*/}" ;; esac
+}
+
+# __session_matches <query> <pid> <sessionId> <name> <nameSource> <cwd>: 0 when <query> names that session (the
+# fields of a __sessions_scan line): its name when the user gave it (nameSource user), its project
+# (__session_project), its claude pid or its sessionId equals <query> exactly. The one rule of
+# __session_resolve and of the completion's token count.
+__session_matches() {
+  local q="$1" name="$4"
+  [ "$5" = user ] || name=-
+  [ "$(__session_project "$6")" = "$q" ] || [ "$2" = "$q" ] || [ "$3" = "$q" ] \
+    || { [ "$name" != - ] && [ "$name" = "$q" ]; }
+}
+
 # __session_resolve <query>: the live interactive sessions (__sessions_scan) that <query> names,
 # one line each, tab separated: <pid> <sessionId> <project> <name>. A session matches when its
 # name, given by the user (nameSource user), is exactly <query>, or when the basename of its
@@ -1171,14 +1191,13 @@ __session_field() {
 # gave none. No line when nothing matches (or <query> is empty); the caller decides what none,
 # one and several lines mean.
 __session_resolve() {
-  local q="${1:-}" pid sid status wf name ns cwd project
+  local q="${1:-}" pid sid status wf name ns cwd
   [ -n "$q" ] || return 0
   while IFS=$'\t' read -r pid sid status wf name ns cwd; do
     [ -n "$pid" ] || continue
-    project="$(basename -- "$cwd")"
-    [ "$ns" = user ] || name=-
-    if [ "$project" = "$q" ] || [ "$pid" = "$q" ] || [ "$sid" = "$q" ] || { [ "$name" != - ] && [ "$name" = "$q" ]; }; then
-      printf '%s\t%s\t%s\t%s\n' "$pid" "$sid" "$project" "$name"
+    if __session_matches "$q" "$pid" "$sid" "$name" "$ns" "$cwd"; then
+      [ "$ns" = user ] || name=-
+      printf '%s\t%s\t%s\t%s\n' "$pid" "$sid" "$(__session_project "$cwd")" "$name"
     fi
   done < <(__sessions_scan)
   return 0
@@ -1548,6 +1567,33 @@ __round_list_write() {
   return 0
 }
 
+# __round_list_read <sessionId> <id> <now>: the detail lines (as __round_waiting_detail wrote them, one per
+# line) of that session's list file, printed only when the file is that of the round <id> (its first line is
+# `<epoch> <id>`, a well-formed one) and was written at most 2 * SMART_COMPACT_ROUND_POLL_SEC + 5 seconds before
+# <now> (the gate rewrites it on every poll, and a gate that has left may have left its file behind). 0 when it
+# printed at least one line; 1 otherwise (no list file for that id, no file, another round, too old, nothing
+# in it). A POLL that is not a plain integer counts as its integer part, 0 when it has none. It takes no lock.
+__round_list_read() {
+  local file poll hdr='' line epoch id extra out=''
+  file="$(__round_list_file "${1:-}")" || return 1
+  [ -r "$file" ] || return 1
+  poll="${SMART_COMPACT_ROUND_POLL_SEC%%.*}"
+  case "$poll" in ''|*[!0-9]*) poll=0 ;; esac
+  while IFS= read -r line || [ -n "$line" ]; do
+    if [ -z "$hdr" ]; then
+      hdr=1
+      read -r epoch id extra <<< "$line"
+      case "$epoch" in ''|*[!0-9]*) return 1 ;; esac
+      [ "${#epoch}" -le 15 ] && [ -z "$extra" ] && [ "$id" = "${2:-}" ] || return 1
+      [ $(( ${3:-0} - 10#$epoch )) -le $(( 2 * 10#$poll + 5 )) ] || return 1
+      continue
+    fi
+    [ -z "$line" ] || out+="$line"$'\n'
+  done < "$file" 2>/dev/null
+  [ -n "$out" ] || return 1
+  printf '%s' "$out"
+}
+
 # __round_clear: under the lock, deletes the board (and the list files).
 __round_clear() {
   __round_lock || return 1
@@ -1795,7 +1841,7 @@ __round_waiting_detail() {
       if [ -n "$scan" ]; then
         while IFS=$'\t' read -r pid sid status wf name ns cwd <&3; do
           [ "$sid" = "$s" ] || continue
-          rstatus="$status" rwf="$wf" rname="$name" project="$(__round_project "$cwd")"
+          rstatus="$status" rwf="$wf" rname="$name" project="$(__session_project "$cwd")"
           [ "$ns" = user ] || rname=-
           break
         done 3<<< "$scan"
@@ -1816,18 +1862,10 @@ __round_waiting_detail() {
     case "$need" in
       yes)
         [ "$ns" = user ] || name=-
-        printf '%s\t%s\t%s\t%s\t%s\n' "$sid" "$(__round_project "$cwd")" "$name" "$status" "$wf" ;;
+        printf '%s\t%s\t%s\t%s\t%s\n' "$sid" "$(__session_project "$cwd")" "$name" "$status" "$wf" ;;
     esac
   done 3<<< "$scan"
   return 0
-}
-
-# __round_project <cwd>: the last part of a session's directory, or `-` when it has none.
-__round_project() {
-  local cwd="${1:--}"
-  [ "$cwd" != - ] || { printf -- '-'; return 0; }
-  cwd="$(basename -- "$cwd" 2>/dev/null)"
-  printf '%s' "${cwd:--}"
 }
 
 # __round_waiting <now>: prints the sessionId of every session this round still waits for, one

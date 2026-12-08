@@ -249,8 +249,19 @@ __failed_merge() {
   done
 }
 
+# __gate_ask <planned> [<failed list>]: asks the helper for __gate: the gate's own question
+# (`planned` is 0), or the `planned` query (1; its stderr is dropped, as the planned flow always
+# did), with --exclude <list> when the list is not empty. The answer is in __HELPER_OUT.
+__gate_ask() {
+  if [ "$1" = 1 ]; then
+    __helper_run planned ${2:+--exclude "$2"} 2>/dev/null
+  else
+    __helper_run ${2:+--exclude "$2"}
+  fi
+}
+
 __gate() {
-  # Usage: __gate [abort_fn] [defer] [failed_var]. Returns 0 when the active account is
+  # Usage: __gate [abort_fn] [defer] [failed_var] [mode]. Returns 0 when the active account is
   # usable, 3 when the helper failed (the caller decides what that means; the
   # message is already printed), 4 when abort_fn returned non-zero (it is
   # called right before sleeping and right before each switch attempt), 5 when defer is 1
@@ -291,6 +302,16 @@ __gate() {
   # adds its own failures to it, so a caller that switches elsewhere too (like
   # the planned switch flow's PostCompact, which calls the gate once after its
   # own __pick_switch) shares one list with the gate. The forced switch flow passes none.
+  # mode is empty (the gate described here) or `planned`, the planned switch flow's way of taking
+  # part in a round, which shares everything below and differs in these points only: every helper
+  # question is the `planned` query (the one asked once the right to switch is held too); only
+  # `switch <num>` is acted on and any other answer (stay, ok, wait, unmanaged, an error, nothing)
+  # returns 1 without a word on stderr, as does a target that is on the failed list; the session
+  # has just compacted, so it is marked `compacted` on the board (instead of `skipped`); and a
+  # confirmed switch returns 0 at once, because the planned switch is one account (the query may
+  # still say `switch` after it). A switch that fails is handled as below: the account goes on the
+  # failed lists and the next candidate is asked for. abort_fn returns 4 as always, the round
+  # staying with this session as `compacted`. The gate prints nothing on stderr in this mode.
   # The round board (see "the round board" below) makes the switch one decision for every
   # session of the machine. A "switch <num>" answer first starts a round (the board, when there
   # is none), and with defer that is all: the return is 5. Otherwise, while __round_waiting
@@ -319,10 +340,14 @@ __gate() {
   # and are waited for, so a SIGTERM trap in the caller fires at once instead
   # of after they finish. Their pid goes in __SLEEP_PID, the same variable the
   # caller's own sleeps use, so the trap kills whichever one is running.
-  local abort_fn="${1:-}" defer="${2:-}" fv="${3:-}" hold_until=0 reset_at=0 add_tried=0 last_target='' __gate_failed=''
+  local abort_fn="${1:-}" defer="${2:-}" fv="${3:-}" mode="${4:-}" pl=0 hold_until=0 reset_at=0 add_tried=0 last_target='' __gate_failed=''
   local RB_exists RB_started RB_failed RB_switching_sid RB_switching_at RB_sessions RB_gen RB_id
   local me pending='' have_pending=0 cached='' cached_id='' ask_at=0 scan_id
   me="$(__round_token)"
+  [ "$mode" != planned ] || pl=1
+  # what a `switch` answer looks like (the gate takes any text after "switch " for the account)
+  local switch_re='^switch '
+  [ "$pl" = 0 ] || switch_re='^switch [0-9]+$'
   [ -n "$fv" ] || fv=__gate_failed
   __clear_hold_until
   while :; do
@@ -346,11 +371,18 @@ __gate() {
       # The accounts that failed to switch are left out of the helper's
       # candidates (--exclude), though their resets still count for a wait.
       cached=''
-      __helper_run ${failed:+--exclude "$failed"}
+      __gate_ask "$pl" "$failed"
       result="$__HELPER_OUT"
       ask_at=$(date +%s)
     else
       result="error:hwap_helper_not_found ($__HWAP_HELPER)"
+    fi
+    if [ "$pl" = 1 ]; then
+      # Planned mode acts on a well-formed `switch <num>` and nothing else (no message, no wait,
+      # no round of its own for another answer); the helper naming an account that failed is no
+      # switch either.
+      [[ "$result" =~ $switch_re ]] || return 1
+      ! __failed_has "$failed" "${result#switch }" || return 1
     fi
     case "$result" in
       error:*)
@@ -403,8 +435,14 @@ __gate() {
         if [ "$board" = 1 ]; then
           # This gate cannot start a forced compact for its session (the forced flow, which can,
           # passes defer), so the round must not wait for it: mark it skipped. A session that
-          # is compacting or compacted keeps that mark.
-          __round_skip "${SMART_COMPACT_SELF:-}" "$now"
+          # is compacting or compacted keeps that mark. In planned mode the session has just
+          # compacted, though the board may have been made after the forced flow's PostCompact
+          # looked: it is marked so.
+          if [ "$pl" = 1 ]; then
+            __round_mark "${SMART_COMPACT_SELF:-}" compacted "$now"
+          else
+            __round_skip "${SMART_COMPACT_SELF:-}" "$now"
+          fi
           # Sessions this round still waits for (counted outside the board's lock). While there
           # are any, and while another session holds the right to switch, nothing is switched:
           # sleep, then ask the helper afresh. The wait publishes no hold file.
@@ -434,15 +472,18 @@ __gate() {
           # again, with the failed accounts of this call and of the board.
           failed="${!fv}"
           __failed_merge failed "$RB_failed"
-          __helper_run ${failed:+--exclude "$failed"}
-          case "$__HELPER_OUT" in
-            "switch "*) target="${__HELPER_OUT#switch }" ;;
-            *)
-              # No longer a switch: give the right back and treat the new answer like any other.
-              __round_release "$me"
-              pending="$__HELPER_OUT" have_pending=1
-              continue ;;
-          esac
+          __gate_ask "$pl" "$failed"
+          # (planned mode takes only a well-formed `switch <num>` for an account that has not
+          # failed; the answer it does not take goes through the check at the top of the loop)
+          if [[ "$__HELPER_OUT" =~ $switch_re ]] \
+              && { [ "$pl" = 0 ] || ! __failed_has "$failed" "${__HELPER_OUT#switch }"; }; then
+            target="${__HELPER_OUT#switch }"
+          else
+            # No longer a switch: give the right back and treat the new answer like any other.
+            __round_release "$me"
+            pending="$__HELPER_OUT" have_pending=1
+            continue
+          fi
         fi
         # A failed or slow `cswap switch` can outlast the wait (up to ~35 s): if
         # the caller says stop meanwhile, never start another switch, which
@@ -477,6 +518,8 @@ __gate() {
           # The round is over (this also gives the right to switch back), unless a newer round has
           # replaced the one this call took part in.
           [ "$board" = 0 ] || __round_clear_if "$RB_id" "$me"
+          # The planned switch is one account: done, whatever the query says now.
+          [ "$pl" = 0 ] || return 0
         else
           echo "smart-compact: switching to account $target failed (cswap switch did not succeed, or the account is not active afterwards)" >&2
           __failed_add "$fv" "$target"
@@ -1436,28 +1479,6 @@ __round_refresh() {
       RB_switching_at="$2"
       __round_write || rc=1
     fi
-  fi
-  __round_unlock
-  return "$rc"
-}
-
-# __round_begin_switch <sessionId> <now>: for a switch that no round asked for (the planned
-# flow's), under the lock: when there is no board, makes one with that session holding the claim
-# (started and switching, nobody else on it) and returns 0; returns 1 when a board exists (the
-# round decides, the caller does not switch), 3 when it could not be made (no lock, no write:
-# the caller switches as it did before there was a board). The board's generation is left in
-# ROUND_BEGUN_ID, for the caller's __round_clear_if.
-__round_begin_switch() {
-  local RB_exists RB_started RB_failed RB_switching_sid RB_switching_at RB_sessions RB_gen RB_id rc=0
-  __round_lock || return 3
-  __round_read
-  if [ "$RB_exists" = 1 ]; then
-    rc=1
-  else
-    RB_started="$2" RB_switching_sid="$1" RB_switching_at="$2"
-    __round_newgen
-    ROUND_BEGUN_ID="$RB_gen"
-    __round_write || rc=3
   fi
   __round_unlock
   return "$rc"

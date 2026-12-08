@@ -69,10 +69,6 @@ ck round-read-gen "$g2|$g2" "$got" "__round_read gives RB_gen and RB_id (the gen
 board "started 1000"
 got="$(icx '__round_read; printf "%s|%s" "$RB_gen" "$RB_id"')"
 ck round-read-no-gen "|1000" "$got" "a board without a gen line (an older one) still reads, its identity is its started"
-rm -f "$BOARD"
-got="$(icx '__round_begin_switch me 1000; echo "$?|$ROUND_BEGUN_ID|$(sed -n "s/^gen //p" "$(__round_file)")"')"
-IFS='|' read -r r1 r2 r3 <<< "$got"
-if [ "$r1" = 0 ] && [ -n "$r2" ] && [ "$r2" = "$r3" ]; then pass round-begin-switch-gen "__round_begin_switch makes a board with a gen and tells the caller which"; else bad round-begin-switch-gen "rc 0, ROUND_BEGUN_ID = the gen line" "$got"; fi
 
 fresh
 icx '__round_mark s1 compacting 1000'; rc=$?
@@ -321,11 +317,13 @@ gfresh() {
   export FAILSW=''; unset STUB_SWITCH_RC_2 STUB_SWITCH_SLEEP STUB_HELPER_SLEEP STUB_REASK_SLEEP HDONE PLANNED_HOOK ASK_HOOK GATE_PRE
 }
 # GATE_PRE: a snippet the gate's bash runs right after it sources the library (a row overrides a function with it)
-# gate <name> <self> [defer] [abort_fn]: __gate in a fresh bash as session <self>; its return code goes to $T/g-<name>.rc
+# GATE_TIMEOUT: seconds after which a gate that is run in the foreground is killed (a loop then shows as a failed row, not a hang)
+# gate <name> <self> [defer] [abort_fn] [mode]: __gate in a fresh bash as session <self> (mode: planned or empty; the
+# failed list is the gate's own); its return code goes to $T/g-<name>.rc
 gate() {
   rm -f "$T/g-$1.rc"
-  SMART_COMPACT_SELF="$2" bash -c '. "$1"; eval "${GATE_PRE:-:}"; __HWAP_HELPER="$2"; __gate "${4:-}" "${3:-}"; echo "$?" > "$5"' \
-    _ "$T/common-helpers.sh" "$T/hwap-helper.sh" "${3:-}" "${4:-}" "$T/g-$1.rc" 2>"$T/g-$1.err"
+  SMART_COMPACT_SELF="$2" ${GATE_TIMEOUT:+timeout "$GATE_TIMEOUT"} bash -c '. "$1"; eval "${GATE_PRE:-:}"; __HWAP_HELPER="$2"; __gate "${4:-}" "${3:-}" "" "${6:-}"; echo "$?" > "$5"' \
+    _ "$T/common-helpers.sh" "$T/hwap-helper.sh" "${3:-}" "${4:-}" "$T/g-$1.rc" "${5:-}" 2>"$T/g-$1.err"
 }
 gate_bg() { gate "$@" 2>/dev/null & GPID=$!; KILLS+=("$GPID"); disown "$GPID"; }
 # wait_rc <name> <seconds>: waits for the gate to finish, prints its return code ('running' when it did not)
@@ -673,6 +671,60 @@ done
 # F7: the gate and the roll call use one identity
 got="$(SMART_COMPACT_SELF='a b' bash -c '. "$1"; [ "$(__round_self)" = "gate-$$" ] && echo same; SMART_COMPACT_SELF=sidZ; __round_self' _ "$T/common-helpers.sh" | tr '\n' ' ')"
 ck round-self-identity "same sidZ" "$got" "no usable session id (empty or with a space): gate-<pid>; else the session id"
+
+# ---- the gate's planned mode (the planned switch flow takes part in a round) ----
+# __gate with mode planned asks the helper's `planned` query, marks its session compacted (it has just
+# compacted), switches at most once and returns 0 (switched), 1 (no switch) or 4 (abort_fn said stop).
+hnp() { grep '^helper ' "$FAKE_LOG" | grep -v 'helper accounts'; }
+gfresh; echo 'switch 2' > "$PLANNED_FILE"
+gate one sidA "" "" planned
+ck gate-planned-single-switches "0|1|absent||0" "$(cat "$T/g-one.rc")|$(switched)|$(has_board)|$(cat "$T/g-one.err")|$(hnp | grep -vc '^helper planned')" "alone: planned says switch 2, one cswap switch, the board is gone, nothing on stderr, every question was a planned one"
+
+gfresh; echo 'switch 2' > "$PLANNED_FILE"; sim sidB 300000
+gate_bg pm sidA "" "" planned
+sleep 1
+ck gate-planned-marks-compacted "1|0|running" "$(bd | grep -c '^session sidA compacted ')|$(switched)|$(wait_rc pm 0)" "sidB has to compact: the board has sidA as compacted, nothing is switched, the gate is still running"
+icx '__round_mark sidB compacted 1'
+ck gate-planned-waits-then-switches "0|1|absent" "$(wait_rc pm 8)|$(switched)|$(has_board)" "sidB compacted: the planned gate switches once and ends the round"
+
+gfresh; echo stay > "$PLANNED_FILE"
+gate st sidA "" "" planned
+ck gate-planned-stay-no-board "1|0|absent|1" "$(cat "$T/g-st.rc")|$(switched)|$(has_board)|$(hnp | grep -c '^helper planned')" "planned says stay: no switch, return 1, no round was started"
+for ans in error:boom '' ok unmanaged 'wait 10 10' 'switch' 'switch x'; do
+  gfresh; printf '%s\n' "$ans" > "$PLANNED_FILE"
+  GATE_TIMEOUT=15 gate pa sidA "" "" planned
+  ck "gate-planned-answer-[$ans]" "1|0|absent|" "$(cat "$T/g-pa.rc")|$(switched)|$(has_board)|$(cat "$T/g-pa.err")" "planned answers [$ans]: no switch, return 1, no round, nothing on stderr"
+done
+
+gfresh; echo 'switch 2' > "$PLANNED_FILE"; sim sidB 300000
+gate_bg gone sidA "" "" planned
+sleep 1.5
+# another process switches and ends the round, and the helper no longer wants a switch
+cswap switch 2 > /dev/null; rm -f "$BOARD"; echo stay > "$PLANNED_FILE"
+ck gate-planned-board-gone-reasks "1|1" "$(wait_rc gone 8)|$(switched)" "the board is gone while the gate waits: it asks planned again, hears stay and does not switch (one cswap switch in all)"
+
+gfresh; echo 'switch 2' > "$PLANNED_FILE"; sim sidB 300000
+export ABORT_FILE="$T/abort"; rm -f "$ABORT_FILE"
+export GATE_PRE='__ab() { [ ! -e "$ABORT_FILE" ]; }'
+gate_bg ab sidA "" __ab planned
+sleep 1.5
+: > "$ABORT_FILE"
+ck gate-planned-abort "4|0|present|1" "$(wait_rc ab 8)|$(switched)|$(has_board)|$(bd | grep -c '^session sidA compacted ')" "abort_fn says stop while waiting: return 4, no switch, the board stays with sidA as compacted"
+unset GATE_PRE ABORT_FILE
+
+# a failed planned switch goes on the board and the next candidate is tried, once
+gfresh; echo fail2 > "$HMODE_FILE"; export STUB_SWITCH_RC_2=1 FAILSW=2
+printf 'switch 2\n' > "$PLANNED_FILE"
+PLANNED_HOOK='case "$*" in *--exclude*2*) echo "switch 3" > "$PLANNED_FILE" ;; esac'
+export PLANNED_HOOK
+gate fl sidA "" "" planned
+ck gate-planned-failed-next "0|cswap switch 2 cswap switch 3|absent" "$(cat "$T/g-fl.rc")|$(grep '^cswap switch' "$FAKE_LOG" | paste -sd' ')|$(has_board)" "cswap switch 2 fails: it goes on the failed list, the next planned question excludes it and names 3, which is switched to"
+unset PLANNED_HOOK
+
+# the gate in planned mode with a failed list of its own named again by the helper: no switch, no message
+gfresh; echo 'switch 2' > "$PLANNED_FILE"
+timeout 15 bash -c '. "$1"; __HWAP_HELPER="$2"; F=2; __gate "" "" F planned; echo "$?"' _ "$T/common-helpers.sh" "$T/hwap-helper.sh" > "$T/g-ex.rc" 2> "$T/g-ex.err"
+ck gate-planned-named-again "1|0||absent" "$(cat "$T/g-ex.rc")|$(switched)|$(cat "$T/g-ex.err")|$(has_board)" "the helper names an account that is on the caller's failed list: return 1, no switch, nothing on stderr"
 
 ck helper-not-under-lock "" "$(cat "$VIOL" 2>/dev/null)" "no helper call arrived while the board's lock was held"
 

@@ -707,55 +707,27 @@ __ic_wait_abort() {
   __proc_claude_alive
 }
 
-# __pick_switch: switches to the account the helper's `planned` query names
-# (`switch <num>`) through __switch_to, which also confirms through the helper's
-# `accounts` that it is now the active one; 0 when it did. While a round is on (the
-# round board exists, also when it came up while `planned` was being asked) it does
-# nothing and returns 1: the round decides when the account is switched, and the
-# __gate call that follows takes part in it. A switch it makes itself is a round of one
-# (a board with its claim) for as long as `cswap switch` runs. Any other answer
-# (`stay`, `error:*`, empty) is no switch. An account whose switch failed goes on
-# PC_FAILED (comma separated, one list for the whole PostCompact run, shared with
-# the __gate call of the same PostCompact: it takes it as its failed_var, so an
-# account that failed in either place is not the target of the other) and every
-# later `planned` carries --exclude <list>, so it is not picked again; the next
-# candidate is asked for at once (unless __ic_wait_abort says the wait is over),
-# until one switch works or none is left.
-# `planned` runs through __helper_run (in the background, its pid in
-# __SLEEP_PID), so the SIGTERM trap is not deferred while a `cswap list` hangs.
+# __pick_switch: takes part in the round for the switch the helper's `planned` query names
+# (`switch <num>`): the session has just compacted, so it joins the round (the board is made when
+# there is none), waits while other sessions still have to compact, and switches through
+# __switch_to, which also confirms through the helper's `accounts` that <num> is now the active
+# account; 0 when it did (the round is over then). That is __gate's planned mode, which holds
+# everything about rounds (see there). Any other answer (`stay`, `error:*`, empty) is no switch
+# and no round, and so is __ic_wait_abort ending the wait (the board then stays, with this
+# session as `compacted`): 1. An account whose switch failed goes on PC_FAILED (comma separated,
+# one list for the whole PostCompact run, shared with the __gate call of the same PostCompact: it
+# takes it as its failed_var, so an account that failed in either place is not the target of the
+# other) and every later `planned` carries --exclude <list>, so it is not picked again; the next
+# candidate is asked for at once, until one switch works or none is left.
+# `planned` runs through __helper_run (in the background, its pid in __SLEEP_PID), so the SIGTERM
+# trap is not deferred while a `cswap list` hangs.
 PC_FAILED=''
 __pick_switch() {
-  local verb n now me brc
+  local rc
   [ -x "$__HWAP_HELPER" ] || return 1
-  # (a round that is already on: no need to ask `planned` at all)
-  __round_exists && return 1
-  me="$(__round_token)"
-  while :; do
-    # A failed switch can take a while (a timeout): the user or Claude's exit
-    # may have ended the wait meanwhile, and no other account is switched to then.
-    __ic_wait_abort || return 1
-    __helper_run planned ${PC_FAILED:+--exclude "$PC_FAILED"} 2>/dev/null
-    __SLEEP_PID=
-    read -r verb n <<< "$__HELPER_OUT"
-    [ "$verb" = switch ] && [[ "$n" =~ ^[0-9]+$ ]] || return 1
-    # The helper names an account it was told to leave out: stop, don't spin.
-    __failed_has "$PC_FAILED" "$n" && return 1
-    # The `planned` question took a while: a round may have started meanwhile. Under the board's
-    # lock, look again; with none, make one that this session holds the claim of, so a forced
-    # gate that comes now waits for this switch and asks again afterwards. With a round on, the
-    # round decides (the gate that follows takes part in it): no switch here.
-    now=$(date +%s)
-    __round_begin_switch "$me" "$now"; brc=$?
-    [ "$brc" = 1 ] && return 1
-    if __switch_to "$n"; then
-      __SLEEP_PID=
-      [ "$brc" != 0 ] || __round_clear_if "$ROUND_BEGUN_ID" "$me"
-      return 0
-    fi
-    __SLEEP_PID=
-    [ "$brc" != 0 ] || __round_clear_if "$ROUND_BEGUN_ID" "$me"
-    __failed_add PC_FAILED "$n"
-  done
+  __gate __ic_wait_abort '' PC_FAILED planned; rc=$?
+  __SLEEP_PID=
+  [ "$rc" = 0 ]
 }
 
 # Our /compact finished (compacting -> waiting). Switch to the account the

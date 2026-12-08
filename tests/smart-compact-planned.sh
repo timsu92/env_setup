@@ -1048,8 +1048,8 @@ ck "pc-switch-sent" "$EXP_CONT" "$(sent)"
 st_all "pc-switch-state" "phase=continuing suppress=0"
 no_stdout "pc-switch-quiet"
 
-# A round is on (the board exists): __pick_switch does not switch, whatever `planned` says.
-# The PostCompact goes on to the gate and sends 繼續.
+# A round is on (the board exists) and nobody has to compact: __pick_switch joins it. The
+# switch is made once and the board is gone afterwards (the switch ended the round).
 pchist 20 10; pc_cur $R5
 printf '1 KEY1 1 1 50 %s 20 %s 1 1\n2 KEY2 0 1 10 %s 20 %s 1 1\n3 KEY3 0 1 10 %s 20 %s 1 1\n' $R5 $R7 $R5 $R7 $R5 $R7 > "$T/accounts"
 echo 'switch 3' > "$T/planned"
@@ -1057,27 +1057,37 @@ printf 'started %s\n' "$(date +%s)" > "$IC_TMP_BASE/smart-compact-round"
 export STUB_SIDE="\"$T/apply-switch\""
 pc_bg; pc_wait 10
 unset STUB_SIDE
+BOARD_AFTER="$(absent "$IC_TMP_BASE/smart-compact-round")"
 rm -f "$IC_TMP_BASE/smart-compact-round"
 : > "$T/accounts"; : > "$T/planned"
-ck "pick-switch-skips-in-round-rc" "0" "$RC"
-ck "pick-switch-skips-in-round" "" "$(switched)"
-ck "pick-switch-skips-in-round-asked" "0" "$(grep -c '^helper planned' "$FAKE_LOG")"
-ck "pick-switch-skips-in-round-sent" "$EXP_CONT" "$(sent)"
+ck "pick-switch-joins-round-rc" "0" "$RC"
+ck "pick-switch-joins-round" "cswap switch 3" "$(switched)"
+ck "pick-switch-joins-round-board-gone" "absent" "$BOARD_AFTER"
+ck "pick-switch-joins-round-sent" "$EXP_CONT" "$(sent)"
 
-# A round starts while `planned` is being asked (the stub makes the board during that call): __pick_switch
-# looks again under the board's lock right before it switches, finds the board and does not switch.
+# A round starts while `planned` is being asked (the stub makes the board during that call) and another
+# session is compacting on it: __pick_switch joins the round, so it waits for that session and switches
+# nothing until the wait is over. The user takes over meanwhile (standby): the hook ends, nothing is
+# switched or sent, and the board stays with this session as compacted.
 pchist 20 10; pc_cur $R5
 printf '1 KEY1 1 1 50 %s 20 %s 1 1\n2 KEY2 0 1 10 %s 20 %s 1 1\n3 KEY3 0 1 10 %s 20 %s 1 1\n' $R5 $R7 $R5 $R7 $R5 $R7 > "$T/accounts"
 echo 'switch 3' > "$T/planned"
 rm -f "$IC_TMP_BASE/smart-compact-round"
-export STUB_SIDE='[ "$1" = planned ] && printf "started %s\n" "$(date +%s)" > "$IC_TMP_BASE/smart-compact-round"; "'"$T"'/apply-switch"'
-pc_bg; pc_wait 10
-unset STUB_SIDE
+export SMART_COMPACT_ROUND_POLL_SEC=1
+export STUB_SIDE='[ "$1" = planned ] && [ ! -e "$IC_TMP_BASE/smart-compact-round" ] && printf "started %s\nsession other compacting %s\n" "$(date +%s)" "$(date +%s)" > "$IC_TMP_BASE/smart-compact-round"; "'"$T"'/apply-switch"'
+pc_bg; until_ok 5 in_sleep
+sleep 1.5
+ck "pick-switch-joins-round-waits" "|present|waiting" "$(switched)|$(absent "$IC_TMP_BASE/smart-compact-round")|$(st phase)"
+printf 'phase=standby\n' >> "$SDIR/smart-compact-state"
+pc_wait 8
+unset STUB_SIDE SMART_COMPACT_ROUND_POLL_SEC
+BOARD_MARK="$(grep -c '^session sess1 compacted ' "$IC_TMP_BASE/smart-compact-round" 2>/dev/null)"
 rm -f "$IC_TMP_BASE/smart-compact-round"
 : > "$T/accounts"; : > "$T/planned"
-ck "pick-switch-board-meanwhile-rc" "0" "$RC"
-ck "pick-switch-board-meanwhile" "" "$(switched)"
-ck "pick-switch-board-meanwhile-sent" "$EXP_CONT" "$(sent)"
+ck "pick-switch-joins-round-abort-rc" "0" "$RC"
+ck "pick-switch-joins-round-abort-switched" "" "$(switched)"
+ck "pick-switch-joins-round-abort-sent" "" "$(sent)"
+ck "pick-switch-joins-round-abort-marked" "1" "$BOARD_MARK"
 
 # #2 is usable in `accounts`, but planned does not say `switch <n>` -> no switch, 繼續.
 # `switch` without a number is no switch either.
@@ -1203,7 +1213,8 @@ pc_bg; pc_wait 10
 unset STUB_SIDE STUB_SWITCH_RC_2
 ck "pc-switch-fail-rc" "0" "$RC"
 ck "pc-switch-fail-switched" "cswap switch 2|cswap switch 3" "$(switched | paste -sd'|')"
-ck "pc-switch-fail-excluded" "helper planned --exclude 2" "$(grep -e 'helper planned --exclude' "$FAKE_LOG")"
+# (the round's re-ask once the right to switch is held carries the list too: the same line twice is fine)
+ck "pc-switch-fail-excluded" "helper planned --exclude 2" "$(grep -e 'helper planned --exclude' "$FAKE_LOG" | sort -u)"
 ck "pc-switch-fail-sent" "$EXP_CONT" "$(sent)"
 st_all "pc-switch-fail-state" "phase=continuing"
 
@@ -1220,7 +1231,7 @@ pc_bg; pc_wait 10
 unset STUB_SIDE STUB_SWITCH_RC_2 APPLY_IGNORE_RC
 ck "pc-switch-nonzero-exit-rc" "0" "$RC"
 ck "pc-switch-nonzero-exit-switched" "cswap switch 2|cswap switch 3" "$(switched | paste -sd'|')"
-ck "pc-switch-nonzero-exit-excluded" "helper planned --exclude 2" "$(grep -e 'helper planned --exclude' "$FAKE_LOG")"
+ck "pc-switch-nonzero-exit-excluded" "helper planned --exclude 2" "$(grep -e 'helper planned --exclude' "$FAKE_LOG" | sort -u)"
 ck "pc-switch-nonzero-exit-sent" "$EXP_CONT" "$(sent)"
 : > "$T/accounts"; : > "$T/planned"; pc_cur $R5
 
@@ -1233,10 +1244,13 @@ echo 'switch 2' > "$T/planned"
 pc_bg; pc_wait 10
 ck "pc-confirm-fail-rc" "0" "$RC"
 ck "pc-confirm-fail-switched-once" "cswap switch 2" "$(switched)"
-# every `planned` after the first one carries the list (the first ran before 2 failed)
-ck "pc-confirm-fail-excluded" "1 later-ones-carry-it" "$(grep -c -e 'helper planned$' "$FAKE_LOG") $(
+# every `planned` after the switch carries the list (the two before ran before 2 failed: the question and the
+# re-ask once the round's right to switch is held)
+ck "pc-confirm-fail-excluded" "2 later-ones-carry-it" "$(grep -c -e 'helper planned$' "$FAKE_LOG") $(
   grep -q -e 'helper planned --exclude 2$' "$FAKE_LOG" && echo later-ones-carry-it)"
 ck "pc-confirm-fail-sent" "$EXP_CONT" "$(sent)"
+# the failure stays on the round's board (failed 2) for later gates; the next rows start without it
+rm -f "$IC_TMP_BASE/smart-compact-round"
 : > "$T/accounts"; : > "$T/planned"; pc_cur $R5
 
 # One PostCompact wait shares one failed list between __pick_switch's `planned` and the
@@ -1252,6 +1266,7 @@ ck "pc-shared-failed-planned-rc" "0" "$RC"
 ck "pc-shared-failed-planned-switched-once" "cswap switch 2" "$(switched)"
 ck "pc-shared-failed-planned-gate-excludes" "helper --exclude 2" "$(grep -x -e 'helper --exclude 2' "$FAKE_LOG" | head -n1)"
 ck "pc-shared-failed-planned-sent" "$EXP_CONT" "$(sent)"
+rm -f "$IC_TMP_BASE/smart-compact-round"
 : > "$T/accounts"; : > "$T/planned"; pc_cur $R5
 
 # `cswap switch 2` is slow and then fails; the user takes over (phase standby)

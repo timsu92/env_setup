@@ -136,3 +136,41 @@ Expected: 全部 PASS
 git add ansible/roles/claude_code/files/common-helpers.sh tests/fakes/tmux tests/smart-compact-round.sh
 git commit -m "feat(claude): 一輪進行中替 cache 還熱的閒置 session 送 /compact (#69)"
 ```
+
+## 執行紀錄
+
+commit 範圍：364d784..0e01d0e。做出來的東西與上面〈決策〉不同或多出來的地方，以做出來的為準：
+
+- **輸入框有草稿的 session 記成 `skipped`，這一輪不等它**：〈決策〉與測試列 `nudge-draft` 寫的「不送，仍在名單上」不成立。spec 的 Out of Scope 寫明現行規則是「輸入框有草稿就不參與」，而一直等它會讓這一輪卡到它的 cache 冷掉 (最多 1 小時)。`skipped` 在鎖底下照送鍵的規則重新確認後才寫，`compacting`、`compacted`、`exempt` 不會被蓋掉，之後它自己 compact 時 PreCompact 仍會改成 `compacting`。看不出輸入框的 (`unsure`，例如 copy mode) 不記，每一圈再試
+- **看的是 session 實際的 phase**：〈決策〉的「phase 是 `standby`、`armed`、`stopped` 才送」改成用 `__phase_display` 讀 (逾時的 phase 算 `standby`，同 statusline)，只送 `standby` 與 `armed`。還沒逾時的 `stopped` 不送，因為它大約 60 秒內會自己送 `/compact`，compact 完還會送「繼續」，被別人搶先的話會用錯的摘要指示，也少了「繼續」。卡在逾時 phase 的閒置 session 原本永遠不會被送，現在逾時之後會送
+- **半送出的 nudge 補送 CR**：`/compact` 的文字送到了、CR 沒送到時，tmux 上比對輸入框的文字與 nudge 文字相同 (去掉空白，同 `__hw_resume`)，只補送 CR。screen 看不到輸入框的文字，照草稿處理 (不參與)
+- **一個一個處理**：每個候選各自「鎖外檢查輸入框 → 拿鎖、重讀登記板、送鍵或記 `skipped`、寫入、放鎖」，不是先檢查完所有輸入框再一起送，讓檢查到送鍵之間只隔一次輸入框檢查
+- **sessionId 含空白的不送**：這種 sessionId 寫不進登記板，送了也記不下 `sent`，會每一圈重送
+- **測試列名稱與〈Review Focus〉不同**：`nudge-own-compact-queued` 拆成 `nudge-phase-queued`、`nudge-phase-to-compact`，`nudge-compacting` 是 `nudge-board-compacting`，`nudge-armed` 是 `nudge-phase-armed`，`nudge-phase-stopped` 改成 `nudge-phase-stopped-young` (不送) 與 `nudge-phase-stopped-old` (送)
+- **`nudge-not-when-list-empty` 用 `GATE_PRE` 換掉 `__round_nudge`**：名單空的時候真正的 nudge 本來就挑不到人 (候選都在名單上)，外部看不出差別，只能觀察它有沒有被呼叫。旁邊有一列對照組確認名單不空時會呼叫
+- **fake tmux 分得出 pane**：`FAKE_SCREEN_DIR/<pane>` 與 `<pane>.cursor`，沒有時照舊用 `FAKE_SCREEN`/`FAKE_CURSOR`
+
+### 裁決
+
+- Ruling: 輸入框在鎖外檢查，鎖底下只重讀登記板就送 — `__mux_inputbox_state` 會 sleep，違反鎖的規則，兩個等待者重複送靠鎖底下重讀 `sent` 擋住 — 代價：檢查到送鍵之間使用者剛好開始打字時，`/compact` 會接在草稿後面
+- Ruling: 鎖外讀到的 status 在送之前不重讀 — 重讀要解析 session 紀錄，接近點名 — 代價：剛好開始工作的 session 收到的 `/compact` 排在它這一輪之後執行
+- Ruling: 用新的 compact 指示 (`SMART_COMPACT_NUDGE_COMPACT_TEXT`)，不用計畫流程的 — 閒置 session 的使用者可能在旁邊，而且這個 compact 結束時不送任何鍵 — 代價：多一段要維護的文字
+- Ruling: tmux 上認出自己半送出的 nudge，只補送 CR — 強制流程的 `__hw_resume` 已經用同樣的比對 — 代價：screen 上半送出的 nudge 照草稿處理，這一輪不等那個 session
+- Ruling: 依 `__phase_display` 決定，只送 `standby` 與 `armed` — 還沒逾時的 `stopped` 即將自己 compact 並送「繼續」 — 代價：`idle_prompt` 一直沒來的 `stopped` session 要等 900 秒逾時才會被送
+- Ruling: 輸入框有草稿就記 `skipped`，`unsure` 每一圈再試 — spec 的 Out of Scope 寫明「輸入框有草稿就不參與」，plan 的測試列寫反了 — 代價：使用者之後清掉草稿，這一輪也不會等它
+- Ruling: 強制切換開始的一輪，第一次送鍵等到第一個 `crc=2` 的等待 (通常是發起者自己的 PostCompact) — 在 defer 的分支送鍵會讓每個帳號用完的 session 在 PreToolUse 都多一次點名，直到它進入 queued — 代價：發起者這一輪的工作加上它的 compact 那幾分鐘內 cache 冷掉的 session 錯過便宜的 compact
+- Ruling: 送文字與送 CR 之間收到 SIGTERM 不另外處理 — tmux 下一圈會補送 CR，screen 照草稿處理 — 代價：screen 上那個 session 這一輪不被等
+- Ruling: 在機器鎖底下送鍵不加逾時 — 同一個 pane 的鎖外 capture 會先卡住 — 代價：持有鎖時 tmux/screen client 卡住，全機都讀寫不了登記板
+
+### 沒有修的 Minor
+
+- 每一圈點名做兩次 (`__round_waiting` 與 `__round_nudge`)，候選的 pane 也各 capture 一次
+- 送鍵成功後 `__round_write` 失敗會失去 `sent`，15 秒後重送
+- 沒有測試列涵蓋換行成好幾行的 nudge (依 `__mux_box_scan` 只加空白地接起來，同 `__hw_resume`)
+- 第二輪才逐個送，phase 在第一輪讀，期間變成 `stopped` 的 session 仍可能被送 (與「看過之後才打的草稿」同類)
+- `__round_nudge` 裡新的 `if`/`__mux_send` 有三行程式碼約 106 到 114 欄
+- `planned-round-joins-existing-done` 在一次 round 檔的執行中失敗過一次，重跑通過 (它的 session 都是 busy，與 nudge 無關)
+
+### 誤報
+
+無

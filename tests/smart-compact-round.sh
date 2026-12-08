@@ -1162,6 +1162,24 @@ nfresh; board "started $NOW"
 printf '%s\n❯%shello\n%s\n' "$RULE" "$NB" "$RULE" > "$FAKE_SCREEN_DIR/%5"; echo "8 1 0" > "$FAKE_SCREEN_DIR/%5.cursor"
 nudge "$NOW"
 ck nudge-draft "0|started $NOW|yes" "$(sent %5)|$(bd)|$(in_waiting "$NOW")" "sidB's input box holds a draft: nothing is sent, and it is still waited for"
+# a nudge whose text went in but whose CR did not (__mux_send types the two in two calls): on tmux the box then
+# holds exactly the nudge, and only the CR is sent; any other draft is left alone
+half_sent() { printf '%s\n❯%s%s\n%s\n' "$RULE" "$NB" "$1" "$RULE" > "$FAKE_SCREEN_DIR/%5"; echo "8 1 0" > "$FAKE_SCREEN_DIR/%5.cursor"; }
+crs() { grep -c "send-keys -l -t %5 $CR\$" "$FAKE_LOG"; }
+keys5() { grep -c 'send-keys -l -t %5' "$FAKE_LOG"; }
+nfresh; board "started $NOW"; half_sent "/compact $NTXT"
+nudge "$NOW"
+ck nudge-half-sent-resubmitted "0|1|1|session sidB sent $NOW" "$(sent %5)|$(crs)|$(keys5)|$(bsb)" "sidB's box holds exactly the nudge (its CR was lost): one CR and nothing else goes to %5, no second /compact text, and sent is on the board"
+nfresh; board "started $NOW"; half_sent "/compact $NTXT but with something else after it"
+nudge "$NOW"
+ck nudge-other-draft-untouched "0|started $NOW|yes" "$(keys5)|$(bd)|$(in_waiting "$NOW")" "a different draft in sidB's box (it only starts like the nudge): no key goes to %5, no sent, still waited for"
+nfresh; board "started $NOW" "session sidB sent $((NOW - 30))"; half_sent "/compact $NTXT"
+nudge "$NOW"
+ck nudge-half-sent-fresh "0|session sidB sent $((NOW - 30))" "$(keys5)|$(bsb)" "the half-sent nudge is there but sent is 30 s old: no CR yet"
+nfresh; board "started $NOW"; half_sent "/compact $NTXT"
+FAKE_FAIL_SEND_KEYS=1 nudge "$NOW"
+ck nudge-half-sent-cr-fails "0|started $NOW" "$(sent %5)|$(bd)" "the CR fails as well: sent is not recorded, the next lap tries again"
+
 nfresh; board "started $NOW"
 printf '%s\n❯%sTry something\n%s\n' "$RULE" "$NB" "$RULE" > "$FAKE_SCREEN_DIR/%5"
 nudge "$NOW"

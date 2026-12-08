@@ -1760,7 +1760,12 @@ __round_nudge_open() {
 #     continuing), and a second /compact would compact twice. An armed one is fine: the planned
 #     flow's PreCompact takes the nudge over
 #   - its input box is empty or shows a placeholder (a draft, or a screen that cannot be read,
-#     is left alone)
+#     is left alone), with one exception: on tmux, a box that holds exactly this nudge
+#     (__mux_box_text, every space, tab, CR and LF removed on both sides, as __hw_resume
+#     compares) is our own half-sent one (__mux_send types the text and the CR as two calls, and
+#     the CR can be rejected), so it gets only a CR (__mux_cr) instead of the text again. On
+#     screen the box text cannot be compared, so a half-sent nudge there stays a draft and is
+#     left alone until the cache cools and the session leaves the list
 # Everything above is decided outside the board's lock, because the roll call reads transcripts
 # and __mux_inputbox_state sleeps and retries (the lock may not be held for either). So a draft
 # typed after the look is the price: /compact then follows the draft, as the planned flow's key
@@ -1768,7 +1773,7 @@ __round_nudge_open() {
 # (__round_nudge_open): two waiters that picked the same session together send only once, because
 # the second sees the first one's `sent`; a board that has gone (the round is over) gets no key.
 # The key is typed under the lock (it does not sleep), and `session <sid> sent <now>` is put on the
-# board only when the send went through, so a failed one is tried again on the next lap. A session
+# board only when the send (or the CR) went through, so a failed one is tried again on the next lap. A session
 # that never turns `compacting` is sent to again after SMART_COMPACT_SENT_TTL_SEC, and `sent`
 # stays on the roll call's list meanwhile (__round_waiting does not look at it). The status is
 # not read again before the key: a session that has just started working gets its /compact after
@@ -1776,8 +1781,9 @@ __round_nudge_open() {
 # no board, and prints nothing.
 __round_nudge() {
   local now="${1:-0}" RB_exists RB_started RB_failed RB_switching_sid RB_switching_at RB_sessions RB_gen RB_id RB_checked
-  local self scan pid sid status wf name ns cwd roll tp ctx hot mux need ph box i changed=0
-  local -a pick_sid=() pick_mux=() mw=()
+  local self scan pid sid status wf name ns cwd roll tp ctx hot mux need ph box i changed=0 want got cr ok
+  local -a pick_sid=() pick_mux=() pick_cr=() mw=()
+  want="$(printf '%s' "/compact $SMART_COMPACT_NUDGE_COMPACT_TEXT" | LC_ALL=C tr -d ' \t\r\n')"
   case "$now" in ''|*[!0-9]*) now=0 ;; esac
   __round_read
   [ "$RB_exists" = 1 ] || return 0
@@ -1795,8 +1801,16 @@ __round_nudge() {
     case "$ph" in standby|armed|stopped) ;; *) continue ;; esac
     read -ra mw <<< "$mux"
     box="$(__mux_inputbox_state "${mw[@]}" </dev/null 2>/dev/null)"
-    case "$box" in empty|placeholder) ;; *) continue ;; esac
-    pick_sid+=("$sid") pick_mux+=("$mux")
+    cr=0
+    case "$box" in
+      empty|placeholder) ;;
+      draft)
+        [ "${mw[0]}" = tmux ] && got="$(__mux_box_text "${mw[1]}" "${mw[2]}" </dev/null 2>/dev/null)" \
+          && [ "$got" = "$want" ] || continue
+        cr=1 ;;
+      *) continue ;;
+    esac
+    pick_sid+=("$sid") pick_mux+=("$mux") pick_cr+=("$cr")
   done 3<<< "$scan"
   [ "${#pick_sid[@]}" -gt 0 ] || return 0
   __round_lock || return 0
@@ -1805,7 +1819,12 @@ __round_nudge() {
     for i in "${!pick_sid[@]}"; do
       __round_nudge_open "${pick_sid[i]}" "$now" || continue
       read -ra mw <<< "${pick_mux[i]}"
-      if __mux_send "${mw[@]}" "/compact $SMART_COMPACT_NUDGE_COMPACT_TEXT" </dev/null >/dev/null 2>&1; then
+      if [ "${pick_cr[i]}" = 1 ]; then
+        __mux_cr "${mw[@]}" </dev/null >/dev/null 2>&1 && ok=1 || ok=0
+      else
+        __mux_send "${mw[@]}" "/compact $SMART_COMPACT_NUDGE_COMPACT_TEXT" </dev/null >/dev/null 2>&1 && ok=1 || ok=0
+      fi
+      if [ "$ok" = 1 ]; then
         __round_put "${pick_sid[i]}" sent "$now"
         changed=1
       fi

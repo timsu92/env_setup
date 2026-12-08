@@ -97,7 +97,7 @@ hook 不能執行 slash command，所以 smart compact 用 tmux 的 `send-keys` 
     - `skipped`：它這一輪不參與，不等它。gate 沒辦法替自己的 session 開始強制 compact 時把自己標成這個 (故事 10)，替別人送 `/compact` 時發現輸入框有草稿也標成這個 (故事 11)。已經是 `compacting`、`compacted` 的不會被改成 `skipped`
 - **機器鎖**：`smart-compact-round.lock` 上的 `flock`，只在讀寫登記板的那一下拿著，process 死掉時 kernel 自動釋放。helper、點名、`cswap`、sleep 都在鎖外，也從不跟 session 的狀態鎖同時拿
 - **切換權**：名單空了的 gate 在鎖底下寫 `switching`。只有在登記板還是它點名時那個 `gen`、沒有別人拿著不到 120 秒的切換權、也沒有別的 session 在 900 秒內標成 `compacting` 時才拿得到。同一個 session 的兩個 gate 行程 (例如 subagent 的 `PreToolUse` 與 `PostCompact`) 是兩個持有者
-- **名單檔**：`/tmp/claude-<uid>/smart-compact-round-list.<sessionId>`，在等名單的 gate 每一圈 (15 秒) 寫一次自己 session 的檔。第一行是 `<epoch> <登記板的 gen>`，之後每一行是一個還要等的 session (`sessionId`、專案、名稱、`status`、`waitingFor`)。只給 statusline 讀，`gen` 對不上或超過 35 秒 (兩圈加 5 秒) 沒更新就不算
+- **名單檔**：`/tmp/claude-<uid>/smart-compact-round-list.<sessionId>`，在等名單的 gate 每一圈 (15 秒) 寫一次自己 session 的檔。第一行是 `<epoch> <登記板的 gen>`，之後每一行是一個還要等的 session (`sessionId`、專案、名稱、`status`、`waitingFor`)。只給 statusline 讀，`gen` 對不上或超過 35 秒 (兩圈加 5 秒) 沒更新就不算，這個判斷集中在 `__round_list_read`。名單檔跟登記板一樣用 `mktemp` 建立，權限是 0600，因為裡面有 sessionId、名稱與對話框的原因
 - **`held`**：狀態檔的新欄位。一輪進行中，一個不屬於任何流程的 compact (使用者的 `/compact`、auto-compact、別的 session 送的) 結束時，強制流程把 phase 設成 `waiting`、`kind=forced`、`held=1`，`pc_pid` 是擋住它的 `PostCompact` hook (故事 14)。計畫流程自己的 `waiting` 現在也記 `pc_pid`，讓 `smart-compact unhold` 找得到要送訊號的程序
 
 ### 使用者用 `smart-compact` 指令與 `/smart-compact-exempt` 介入一輪
@@ -431,7 +431,7 @@ compact 後的 context 本來就還有約 83k 到 133k，context 不到 200000 �
    - 不是自己，`sessionId` 沒有空白 (登記板寫不下)
    - `status` 是 `idle` 或 `shell`。`busy` 的由它自己的 gate 處理，`waiting` 的卡在對話框 (故事 12)
    - 點名說它需要 compact，也就是 cache 還熱、context 夠大、有 `mux`。cache 已經冷掉 (超過 1 小時沒有請求) 的不在名單上，也不送，因為它切帳號後本來就要全價重讀，這時 compact 只會多花舊帳號的用量
-   - 登記板上沒有它，或它是 `sent` 而已經超過 120 秒 (`SMART_COMPACT_SENT_TTL_SEC`)
+   - 登記板上沒有它，或它是 `sent` 而已經超過 120 秒 (`SMART_COMPACT_SENT_TTL_SEC`)，或它是 `compacting` 而已經超過 900 秒 (`SMART_COMPACT_COMPACT_TTL_SEC`，它的 compact 沒有完成)
    - 它的 phase 照 statusline 的讀法 (`__phase_display`，逾時的算 `standby`) 是 `standby` 或 `armed`。其他 phase 代表它自己的 compact 已經排好、進行中或剛結束，再送一次會 compact 兩次，或搶走它的摘要指示與「繼續」。還沒逾時的 `stopped` 也不送，因為它大約 60 秒內會在 `idle_prompt` 自己送 `/compact`，而 `idle_prompt` 一直沒來的話，要等 900 秒逾時才會被送
 3. **一個一個看輸入框再送**：每個候選先在鎖外檢查輸入框，再拿機器鎖重讀登記板，確認還沒人送，然後：
    - `empty` 或 `placeholder`：打入 `/compact ` 加 `SMART_COMPACT_NUDGE_COMPACT_TEXT`，送成功才記 `session D sent`。這段摘要指示說明這次 compact 是因為機器要切帳號、不是使用者要求的，並要求 compact 之後不要開始新工作，等使用者的下一個指令
@@ -442,6 +442,8 @@ compact 後的 context 本來就還有約 83k 到 133k，context 不到 200000 �
 5. **這一輪結束，D 回到 `standby`，什麼都不送**：D 的 agent 照 compact 的指示停著，等使用者回來
 
 **送了之後一直沒開始 compact**：`sent` 期間 D 仍在名單上。120 秒內沒變成 `compacting` 就視為鍵遺失，下一圈的 gate 重新看輸入框再送一次 (tmux 上看到自己的文字只補 Enter)。
+
+**開始了卻一直沒 compact 完**：D 停在 `compacting` 超過 900 秒時，點名不再一律等它，只看它還需不需要 compact。D 還閒著、cache 還熱、context 還大的話，它仍在名單上，而 `__round_nudge` 也把超過 900 秒的 `compacting` 當成跟逾時的 `sent` 一樣，下一圈重新看輸入框再送一次 (測試列 `nudge-compacting-expired`)。
 
 **有草稿的 session 之後自己 compact**：`skipped` 只代表這一輪不等它。它之後自己 compact 時，`PreCompact` 會把 `skipped` 改成 `compacting`，這一輪又會等它 compact 完。
 
@@ -534,7 +536,7 @@ C5 的 plan 寫「有草稿的不送，仍在名單上」，執行時改成記 `
 這一輪的等待本身沒有逾時 (故事 9)，但每一個「讓別人等」的紀錄都有上限：
 
 - **`sent` 120 秒**：見故事 11，鍵遺失時重送
-- **`compacting` 900 秒** (`SMART_COMPACT_COMPACT_TTL_SEC`)：`compacting` 的 session 不論點名結果都要等，因為它可能正在 compact，而 Claude Code 這時回報的 `status` 不可靠。900 秒內別人也拿不到切換權。超過 900 秒就只看點名，死掉的不再等 (測試列 `compacting-timeout-releases`)，活著而仍然需要 compact 的照樣在名單上，但 `__round_nudge` 看到登記板上的 `compacting` 不會再替它送鍵，這時要用豁免。compact 到一半死掉的 session 讓這一輪最多慢 900 秒 (C2 的裁決)，它已經沒有 session 紀錄，所以等待者的清單上它顯示成 sessionId 的前 8 個字
+- **`compacting` 900 秒** (`SMART_COMPACT_COMPACT_TTL_SEC`)：`compacting` 的 session 不論點名結果都要等，因為它可能正在 compact，而 Claude Code 這時回報的 `status` 不可靠。900 秒內別人也拿不到切換權。超過 900 秒就只看點名，死掉的不再等 (測試列 `compacting-timeout-releases`)，活著而仍然需要 compact 的照樣在名單上。閒置的會再被送一次 `/compact` (故事 11)，正在工作的就等它自己 compact，或由使用者豁免。compact 到一半死掉的 session 讓這一輪最多慢 900 秒 (C2 的裁決)，它已經沒有 session 紀錄，所以等待者的清單上它顯示成 sessionId 的前 8 個字
 - **強制流程發現 compact 失敗**：`compacting` 時主 agent 又呼叫 tool，代表不會有 `PostCompact` (故事 7)。強制流程回到 `standby`，同時把自己記成 `skipped`，不讓 `compacting` 擋住其他 session 900 秒
 - **切換權 120 秒** (`SMART_COMPACT_SWITCH_CLAIM_TTL_SEC`)：拿著切換權的 gate 死掉 (例如 session 被 kill)，它的 `switching` 過了 120 秒沒續期，下一個名單為空的 gate 就接手切換 (測試列 `claim-holder-dies`)。計畫切換在 `cswap switch` 期間被 SIGTERM 時，切換權也留到租約結束，其他 session 最多多停 120 秒 (C2 的裁決)
 - **結束一輪的 session 沒清掉登記板就死了**：切完帳號、刪登記板之前死掉，登記板留著，下一個得到 `ok` 的 gate 問 `planned`，`stay` 就由它刪掉。還沒切就死掉，切換權過期後由別人接手，或不再需要切換時同樣被清掉
@@ -617,7 +619,7 @@ pid   project  name  status                     context  cache    mux     compac
 | `SMART_COMPACT_RATE_SAMPLES` | 5 | 預算取最近幾筆每個 task 的消耗平均 | `common-helpers.sh` |
 | `SMART_COMPACT_HISTORY_PER_ACCOUNT` | 20 | 歷史檔每個帳號保留幾行 | `common-helpers.sh` |
 | `SMART_COMPACT_SENT_TTL_SEC` | 120 | `to-compact`、`continuing` 的逾時，也是登記板上的 `sent` 多久沒變成 `compacting` 就重送 | `common-helpers.sh` |
-| `SMART_COMPACT_COMPACT_TTL_SEC` | 900 | 兩種流程 `compacting` 的逾時，也是登記板上的 `compacting` 一律要等、擋住切換權的上限 | `common-helpers.sh` |
+| `SMART_COMPACT_COMPACT_TTL_SEC` | 900 | 兩種流程 `compacting` 的逾時，也是登記板上的 `compacting` 一律要等、擋住切換權的上限，超過之後閒置的 session 可以再被送 `/compact` | `common-helpers.sh` |
 | `SMART_COMPACT_STOPPED_TTL_SEC` | 900 | `stopped` 的逾時 | `common-helpers.sh` |
 | `SMART_COMPACT_STOPPING_TTL_SEC` | 120 | `stopping` 的逾時 | `common-helpers.sh` |
 | `SMART_COMPACT_ROUND_POLL_SEC` | 15 | 在等名單的 gate 與被擋住的 hook 多久看一次登記板與點名。statusline 的名單檔超過它的 2 倍加 5 秒沒更新就不算 | `common-helpers.sh` |

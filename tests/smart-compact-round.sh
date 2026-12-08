@@ -318,12 +318,13 @@ gfresh() {
   gate_kill
   fresh; : > "$FAKE_LOG"; rm -f "$T"/g-* "$PLANNED_FILE" "$HCOUNT" "$HCOUNT".* "$DONE_DIR"/*
   echo ok > "$HMODE_FILE"; echo stay > "$PLANNED_FILE"
-  export FAILSW=''; unset STUB_SWITCH_RC_2 STUB_SWITCH_SLEEP STUB_HELPER_SLEEP STUB_REASK_SLEEP HDONE PLANNED_HOOK ASK_HOOK
+  export FAILSW=''; unset STUB_SWITCH_RC_2 STUB_SWITCH_SLEEP STUB_HELPER_SLEEP STUB_REASK_SLEEP HDONE PLANNED_HOOK ASK_HOOK GATE_PRE
 }
+# GATE_PRE: a snippet the gate's bash runs right after it sources the library (a row overrides a function with it)
 # gate <name> <self> [defer] [abort_fn]: __gate in a fresh bash as session <self>; its return code goes to $T/g-<name>.rc
 gate() {
   rm -f "$T/g-$1.rc"
-  SMART_COMPACT_SELF="$2" bash -c '. "$1"; __HWAP_HELPER="$2"; __gate "${4:-}" "${3:-}"; echo "$?" > "$5"' \
+  SMART_COMPACT_SELF="$2" bash -c '. "$1"; eval "${GATE_PRE:-:}"; __HWAP_HELPER="$2"; __gate "${4:-}" "${3:-}"; echo "$?" > "$5"' \
     _ "$T/common-helpers.sh" "$T/hwap-helper.sh" "${3:-}" "${4:-}" "$T/g-$1.rc" 2>"$T/g-$1.err"
 }
 gate_bg() { gate "$@" 2>/dev/null & GPID=$!; KILLS+=("$GPID"); disown "$GPID"; }
@@ -398,7 +399,7 @@ ck reask-before-switch "0|0|2" "$(cat "$T/g-q.rc")|$(switched)|$(cat "$HCOUNT")"
 
 # the window reset: the round ends, nobody switches
 gfresh; echo sw2 > "$HMODE_FILE"; sim sidB 300000
-gate_bg r sidA
+SMART_COMPACT_ROUND_ASK_SEC=2 gate_bg r sidA
 sleep 2
 echo ok > "$HMODE_FILE"
 ck window-reset-ends-round "0|0|absent" "$(wait_rc r 8)|$(switched)|$(has_board)" "the helper says ok while the gate is paused (planned says stay): it returns 0, no switch, the board is gone"
@@ -518,7 +519,7 @@ gfresh; echo sw2 > "$HMODE_FILE"; export STUB_REASK_SLEEP=2 STUB_SWITCH_SLEEP=3
 T0=$(date +%s)
 gate_bg h sidA
 sleep 3
-stamp="$(sed -n 's/^switching sidA //p' "$BOARD")"
+stamp="$(sed -n 's/^switching sidA:[0-9]* //p' "$BOARD")"
 if [ -n "$stamp" ] && [ $((stamp - T0)) -ge 2 ]; then pass claim-refreshed-before-switch "the claim's stamp is from the start of the switch ($((stamp - T0)) s after the gate started)"; else bad claim-refreshed-before-switch "stamp at least 2 s after the start" "stamp '$stamp', start $T0"; fi
 wait_rc h 10 >/dev/null
 ck claim-ttl-default "120" "$(env -u SMART_COMPACT_SWITCH_CLAIM_TTL_SEC bash -c '. "$1"; echo $SMART_COMPACT_SWITCH_CLAIM_TTL_SEC' _ "$T/common-helpers.sh")" "the default lease is 120 s"
@@ -585,6 +586,79 @@ gfresh; echo sw2 > "$HMODE_FILE"
 export ASK_HOOK='printf "started %s\nswitching other %s\n" "$(date +%s)" "$(date +%s)" > "$IC_TMP_BASE/smart-compact-round"'
 gate_bg u sidA
 ck refresh-fails-no-switch "running|0" "$(wait_rc u 1)|$(switched)" "another session took the claim while this gate was asked again: this gate does not switch, it goes back to ask"
+gate_kill
+
+# ---- final review wave ----
+# F1: two gate processes of one session: the claim belongs to the process, not to the session id
+gfresh; echo sw2 > "$HMODE_FILE"; export STUB_HELPER_SLEEP=0.5 STUB_SWITCH_SLEEP=1
+gate_bg a1 sidA; gate_bg a2 sidA
+ra="$(wait_rc a1 10)"; rb="$(wait_rc a2 10)"
+ck same-session-gates-one-switch "0|0|1|absent" "$ra|$rb|$(switched)|$(has_board)" "two gates of the same session at once: one cswap switch (the claim holder is the gate process, not the session)"
+fresh
+board "started 1000" "gen g" "switching sidA:111 $NOW"
+icx 'SMART_COMPACT_SELF=sidA; __round_claim sidA:222 '"$NOW"' g'; rc=$?
+ck claim-same-session-other-process "2" "$rc" "a claim held by another process of the same session is not taken"
+board "started 1000" "gen g" "switching sidA:111 $NOW"
+icx '__round_refresh sidA:222 '"$NOW"; rc=$?
+ck refresh-same-session-other-process "1" "$rc" "nor refreshed"
+board "started 1000" "gen g" "switching sidA:111 $(date +%s)"
+icx '__round_clear_if g sidA:222'
+ck clear-if-same-session-other-process "present" "$(has_board)" "nor does its clear delete the board"
+got="$(icx 'SMART_COMPACT_SELF=sidA; [ "$(__round_token)" = "sidA:$$" ] && echo ok')"
+ck round-token "ok" "$got" "the claim token is the session id and the process id"
+
+# F2: the last locked check before switching refuses a compacting session that came after the claim
+fresh
+board "started 1000" "gen g" "switching s1:5 $NOW" "session sidX compacting $NOW"
+icx '__round_refresh s1:5 '"$NOW"; rc=$?
+ck refresh-refuses-compacting "1" "$rc" "another session compacting (fresh): the refresh fails"
+board "started 1000" "gen g" "switching s1:5 $NOW" "session sidX compacting $((NOW - 901))"
+icx '__round_refresh s1:5 '"$NOW"; rc=$?
+ck refresh-ignores-old-compacting "0" "$rc" "one that started compacting more than 900 s ago does not count"
+board "started 1000" "gen g" "switching s1:5 $NOW" "session s1 compacting $NOW"
+icx '__round_refresh s1:5 '"$NOW"; rc=$?
+ck refresh-ignores-own-compacting "0" "$rc" "nor does the claim holder's own session"
+gfresh; echo sw2 > "$HMODE_FILE"
+export ASK_HOOK='printf "session sidX compacting %s\n" "$(date +%s)" >> "$IC_TMP_BASE/smart-compact-round"'
+gate_bg v sidA
+ck refresh-compacting-no-switch "running|0" "$(wait_rc v 1)|$(switched)" "a session starts compacting while the gate is asked again: no switch, the gate goes back to waiting"
+gate_kill
+
+# F3: a claim belongs to the board the waiting list was counted for
+gfresh; echo sw2 > "$HMODE_FILE"
+export GATE_PRE='__round_waiting() { printf "started %s\ngen g%s\n" "$(date +%s)" "$RANDOM$RANDOM" > "$(__round_file)"; }'
+gate_bg y sidA
+ck claim-refuses-replaced-board "running|0" "$(wait_rc y 1)|$(switched)" "the board is replaced by a new round after the waiting list was counted: no claim, no switch"
+gate_kill
+unset GATE_PRE
+fresh
+board "started 1000" "gen new"
+icx '__round_claim s1:5 '"$NOW"' old'; rc=$?
+ck claim-wrong-gen "1|" "$rc|$(grep '^switching' "$BOARD")" "__round_claim given another generation: 1, nothing written"
+icx '__round_claim s1:5 '"$NOW"' new'; rc=$?
+ck claim-right-gen "0" "$rc" "the same generation: taken"
+
+# F4: a failed compact (a main-agent tool call while compacting) puts the session on the board as skipped
+gfresh; sim sidA 300000; echo 'switch 3' > "$PLANNED_FILE"
+board "started $NOW" "session sidA compacting $NOW"
+mkdir -p "$IC_TMP_BASE/-x/sidA"
+printf 'phase=compacting\nkind=forced\nphase_at=%s\ndirty=0\nskip=0\nsuppress=0\nmux=tmux /s %%1\ninterrupted=1\nstop_pending=0\npc_pid=0\n' "$(date +%s)" > "$IC_TMP_BASE/-x/sidA/smart-compact-state"
+send sidA PreToolUse --arg tool_name Bash
+ck failed-compact-marks-skipped "session sidA skipped" "$(grep '^session sidA' "$BOARD" | cut -d' ' -f1-3)" "the forced flow sees a main-agent tool call while compacting: the compacting mark does not stay for 900 s"
+
+# F5: a gate does not turn a compacting session into skipped
+gfresh; echo sw2 > "$HMODE_FILE"; sim sidC 300000
+board "started $NOW" "session sidB compacting $NOW"
+gate_bg m sidB
+sleep 1.5
+ck skip-keeps-compacting "session sidB compacting" "$(grep '^session sidB' "$BOARD" | cut -d' ' -f1-3)" "a gate of a session the board has as compacting leaves that mark"
+gate_kill
+
+# F6: a paused gate asks the helper no more often than every SMART_COMPACT_ROUND_ASK_SEC (120 s)
+gfresh; echo sw2 > "$HMODE_FILE"; sim sidB 300000
+gate_bg p sidA
+sleep 4
+ck paused-gate-asks-rarely "1" "$(grep '^helper ' "$FAKE_LOG" | grep -vc -e 'helper accounts' -e 'helper planned')" "paused for 4 s (four polls): the helper was asked once"
 gate_kill
 
 # F6: both flows' signal handlers give the board's lock back before they take the state lock

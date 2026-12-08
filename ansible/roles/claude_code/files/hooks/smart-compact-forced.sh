@@ -281,14 +281,19 @@ __hw_gate() {
 # ---- events ----
 
 __on_pre_tool_use() {
+  local hw_failed=0
   __hw_step
   # The main agent runs no tool while a compaction is in progress: one that
   # does means the compact failed (no PostCompact will come). Back to idle,
   # so the gate below applies again.
   if [ "$HW_phase" = compacting ] && [ -z "$(__field agent_id)" ] && __lock "$HW_LOCK"; then
     __hw_read
-    [ "$HW_phase" = compacting ] && { __hw_phase idle; __hw_write; }
+    [ "$HW_phase" = compacting ] && { __hw_phase idle; __hw_write; hw_failed=1; }
     __unlock
+    # No PostCompact is coming, so the round must not keep waiting for this session's
+    # `compacting` mark (it would for 900 s): skipped, as a gate that cannot compact it says.
+    # (After the state lock is released: the board's lock never goes together with it.)
+    [ "${hw_failed:-0}" != 1 ] || __round_mark "$SMART_COMPACT_SELF" skipped "$(date +%s)"
   fi
   case "$HW_phase" in
     # The compact is queued: let everything through, no gate, no second /compact.

@@ -729,7 +729,7 @@ __pick_switch() {
   [ -x "$__HWAP_HELPER" ] || return 1
   # (a round that is already on: no need to ask `planned` at all)
   __round_exists && return 1
-  me="$(__round_self)"
+  me="$(__round_token)"
   while :; do
     # A failed switch can take a while (a timeout): the user or Claude's exit
     # may have ended the wait meanwhile, and no other account is switched to then.

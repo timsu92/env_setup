@@ -16,6 +16,9 @@ SMART_COMPACT_COMPACT_TTL_SEC=900
 # How long a session waiting on the round board (see __round_waiting) waits before it asks
 # again whether the list is empty. Tests may override both through the environment.
 SMART_COMPACT_ROUND_POLL_SEC="${SMART_COMPACT_ROUND_POLL_SEC:-15}"
+# While the list stays non-empty the waiting gate keeps its last "switch" answer and asks the helper
+# (a `cswap list`) again only this often: the cadence of the gate's waits before there were rounds.
+SMART_COMPACT_ROUND_ASK_SEC="${SMART_COMPACT_ROUND_ASK_SEC:-120}"
 # A `switching` claim on the round board that old is dead: its owner died. The owner refreshes the
 # stamp right before it runs `cswap switch`, so the lease has to outlast what comes after that:
 # `cswap switch` (CSWAP_SWITCH_TIMEOUT_SEC plus CSWAP_KILL_AFTER_SEC, 30 + 5) and the helper's
@@ -294,16 +297,22 @@ __gate() {
   # names a session (it has to compact first) or another session holds the right to switch (a
   # `switching` line younger than SMART_COMPACT_SWITCH_CLAIM_TTL_SEC), nothing is switched: the
   # gate sleeps SMART_COMPACT_ROUND_POLL_SEC (abort_fn first, no hold file) and asks the helper
-  # afresh. With the list empty the gate takes the right to switch (__round_claim, under the
-  # board's lock; the board gone means ask again), asks the helper once more when another
-  # session is on the board, and switches only if it still says "switch": success ends the round
-  # (the board is deleted), a failure goes on the board's failed list and the round stays (every
-  # helper question carries this call's failed list plus the board's). When the helper says "ok"
-  # and a round is on, the helper's `planned` answer decides: "stay" ends the round, anything
-  # else leaves it. Every clear is conditional on the board that was looked at
-  # (__round_clear_if): a newer round is left alone. A gate without defer marks its own session
-  # `skipped` on the board (nothing can compact it from here, so nobody waits for it), and
-  # refreshes the claim's stamp right before it switches. Without a board (it could not be made) every step above is skipped and the gate
+  # afresh, except that while the list stays non-empty the last "switch" answer is kept and the
+  # helper is asked again only every SMART_COMPACT_ROUND_ASK_SEC (the roll call runs every poll).
+  # With the list empty the gate takes the right to switch (__round_claim, under the board's
+  # lock, for the board generation the list was counted from; the board gone or replaced means ask
+  # again). The holder is a token of the session and this process (__round_token), so two gates of
+  # one session do not share a claim. The gate always asks the helper once more, then refreshes
+  # the claim right before it switches (__round_refresh, which also fails when another session
+  # has started compacting meanwhile; the claim is then given back), and switches only if the
+  # helper still says "switch" and the refresh went through: success ends the round (the board is
+  # deleted), a failure goes on the board's failed list and the round stays (every helper question
+  # carries this call's failed list plus the board's). When the helper says "ok" and a round is
+  # on, the helper's `planned` answer decides: "stay" ends the round, anything else leaves it.
+  # Every clear is conditional on the board that was looked at (__round_clear_if): a newer round
+  # is left alone. A gate without defer marks its own session `skipped` on the board (nothing can
+  # compact it from here, so nobody waits for it; a session the board has as `compacting` keeps
+  # that mark). Without a board (it could not be made) every step above is skipped and the gate
   # switches directly. The board's lock is only held to read or write the board: the helper, the
   # roll call, cswap and sleep all run outside it, and no state lock is held with it.
   # Every sleep, the helper call and the cswap commands run in the background
@@ -312,8 +321,8 @@ __gate() {
   # caller's own sleeps use, so the trap kills whichever one is running.
   local abort_fn="${1:-}" defer="${2:-}" fv="${3:-}" hold_until=0 reset_at=0 add_tried=0 last_target='' __gate_failed=''
   local RB_exists RB_started RB_failed RB_switching_sid RB_switching_at RB_sessions RB_gen RB_id
-  local me pending='' have_pending=0
-  me="$(__round_self)"
+  local me pending='' have_pending=0 cached='' cached_id='' ask_at=0 scan_id
+  me="$(__round_token)"
   [ -n "$fv" ] || fv=__gate_failed
   __clear_hold_until
   while :; do
@@ -327,11 +336,19 @@ __gate() {
     if [ "$have_pending" = 1 ]; then
       # The helper's answer from the question asked once the right to switch was taken.
       result="$pending" pending='' have_pending=0
+    elif [ -n "$cached" ] && [ "$RB_id" = "$cached_id" ] \
+        && [ $(( $(date +%s) - ask_at )) -lt "$SMART_COMPACT_ROUND_ASK_SEC" ]; then
+      # Waiting for the round: the helper was asked less than ROUND_ASK_SEC ago and the board is
+      # still the one the wait began on, so its "switch" answer stands (a claim asks again before
+      # anything is switched). A board that is gone or replaced is news: ask.
+      result="$cached" cached=''
     elif [ -x "$__HWAP_HELPER" ]; then
       # The accounts that failed to switch are left out of the helper's
       # candidates (--exclude), though their resets still count for a wait.
+      cached=''
       __helper_run ${failed:+--exclude "$failed"}
       result="$__HELPER_OUT"
+      ask_at=$(date +%s)
     else
       result="error:hwap_helper_not_found ($__HWAP_HELPER)"
     fi
@@ -391,15 +408,17 @@ __gate() {
           # Sessions this round still waits for (counted outside the board's lock). While there
           # are any, and while another session holds the right to switch, nothing is switched:
           # sleep, then ask the helper afresh. The wait publishes no hold file.
+          scan_id="$RB_id"
           waiting="$(__round_waiting "$now")"
           crc=2
-          if [ -z "$waiting" ]; then __round_claim "$me" "$now"; crc=$?; fi
+          if [ -z "$waiting" ]; then __round_claim "$me" "$now" "$scan_id"; crc=$?; fi
           case "$crc" in
             0) claimed=1 ;;
             1)
               # The board is gone: whoever ended the round may have switched. Ask again.
               continue ;;
             2)
+              cached="$result" cached_id="$scan_id"
               __clear_hold_until
               if [ -n "$abort_fn" ] && ! "$abort_fn"; then return 4; fi
               sleep "$SMART_COMPACT_ROUND_POLL_SEC" >/dev/null 2>&1 & __SLEEP_PID=$!
@@ -443,7 +462,10 @@ __gate() {
         # The claim's lease runs from here: the re-ask above can have taken a while. A refresh that
         # does not go through means the claim is no longer this call's (the board is gone or
         # another session took the claim over): nothing is switched, ask again.
-        if [ "$claimed" = 1 ] && ! __round_refresh "$me" "$(date +%s)"; then continue; fi
+        if [ "$claimed" = 1 ] && ! __round_refresh "$me" "$(date +%s)"; then
+          __round_release "$me"
+          continue
+        fi
         if [ "$target" = "$last_target" ]; then
           # The last switch was confirmed, yet the helper wants this account
           # again: whatever it sees differs from cswap's `accounts`.
@@ -1342,6 +1364,11 @@ __round_self() {
   printf '%s' "$me"
 }
 
+# __round_token: who holds a claim on the board: the session id and this process (`<sid>:<pid>`).
+# Two gate processes of one session are two holders. The session part is what everything else
+# (__round_waiting, the skip and compacting marks) goes by.
+__round_token() { printf '%s:%s' "$(__round_self)" "$$"; }
+
 # __round_skip <sessionId> <now>: under the lock, records that session as `skipped`, unless the
 # board already has it `compacting` or `compacted` (a later mark replaces it as any mark does).
 # Only when the board exists. An empty session id, or one with a space in it, is not written.
@@ -1388,18 +1415,27 @@ __round_clear_if() {
   return "$rc"
 }
 
-# __round_refresh <sessionId> <now>: under the lock, renews the `switching` stamp, only when that
-# session still holds the claim (a claim that was taken over is not taken back). 0 when the claim
-# is the session's and the stamp is written, 1 otherwise (no board, no claim, another holder, the
-# lock or the write failed): the caller must not switch then.
+# __round_refresh <token> <now>: under the lock, renews the `switching` stamp, only when that
+# holder still has the claim (a claim that was taken over is not taken back). 0 when the claim is
+# the holder's, the stamp is written and no other session is `compacting` (for less than
+# SMART_COMPACT_COMPACT_TTL_SEC: one that started after the claim was taken), 1 otherwise (no
+# board, no claim, another holder, a session compacting, the lock or the write failed): the
+# caller must not switch then. This is the last locked check before `cswap switch`.
 __round_refresh() {
   local RB_exists RB_started RB_failed RB_switching_sid RB_switching_at RB_sessions RB_gen RB_id
-  local rc=1
+  local rc=1 s st e
   __round_lock || return 1
   __round_read
   if [ "$RB_exists" = 1 ] && [ "$RB_switching_sid" = "$1" ]; then
-    RB_switching_at="$2"
-    __round_write && rc=0
+    rc=0
+    while read -r s st e; do
+      [ "$st" = compacting ] && [ -n "$s" ] && [ "$s" != "${1%:*}" ] || continue
+      [ $(( $2 - e )) -lt "$SMART_COMPACT_COMPACT_TTL_SEC" ] && rc=1
+    done <<< "$RB_sessions"
+    if [ "$rc" = 0 ]; then
+      RB_switching_at="$2"
+      __round_write || rc=1
+    fi
   fi
   __round_unlock
   return "$rc"
@@ -1435,10 +1471,12 @@ __round_exists() {
   [ "$RB_exists" = 1 ]
 }
 
-# __round_claim <sessionId> <now>: under the lock, takes the right to switch accounts for that
-# session: writes `switching <sessionId> <now>`. It is not taken, and nothing is written, when
-#   - the board is gone: returns 1
-#   - another session holds it for less than SMART_COMPACT_SWITCH_CLAIM_TTL_SEC, or another session
+# __round_claim <token> <now> [<id>]: under the lock, takes the right to switch accounts for that
+# holder (__round_token): writes `switching <token> <now>`. It is not taken, and nothing is
+# written, when
+#   - the board is gone, or <id> is given and the board is not that generation (the caller
+#     counted the sessions to wait for on another board): returns 1
+#   - another holder has it for less than SMART_COMPACT_SWITCH_CLAIM_TTL_SEC, or another session
 #     is `compacting` on the board for less than SMART_COMPACT_COMPACT_TTL_SEC (it started after
 #     the caller counted the sessions to wait for): returns 2
 #   - the lock or the write failed: returns 3
@@ -1449,14 +1487,14 @@ __round_claim() {
   local me="$1" now="$2" rc=0 s st e
   __round_lock || return 3
   __round_read
-  if [ "$RB_exists" = 0 ]; then
+  if [ "$RB_exists" = 0 ] || { [ -n "${3:-}" ] && [ "$RB_id" != "$3" ]; }; then
     rc=1
   elif [ -n "$RB_switching_sid" ] && [ "$RB_switching_sid" != "$me" ] \
       && [ $(( now - RB_switching_at )) -lt "$SMART_COMPACT_SWITCH_CLAIM_TTL_SEC" ]; then
     rc=2
   else
     while read -r s st e; do
-      [ "$st" = compacting ] && [ -n "$s" ] && [ "$s" != "$me" ] || continue
+      [ "$st" = compacting ] && [ -n "$s" ] && [ "$s" != "${me%:*}" ] || continue
       [ $(( now - e )) -lt "$SMART_COMPACT_COMPACT_TTL_SEC" ] && rc=2
     done <<< "$RB_sessions"
     if [ "$rc" = 0 ]; then

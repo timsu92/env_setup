@@ -166,3 +166,36 @@ Expected: 全部 PASS
 git add ansible/roles/claude_code/files/common-helpers.sh tests/smart-compact-round.sh
 git commit -m "feat(claude): 計畫切換的一輪涵蓋多個 session，帳號可用時全機每 2 分鐘最多問一次 planned (#67)"
 ```
+
+## 執行紀錄
+
+commit 範圍：a168108..4bbce79。做出來的東西與上面〈決策〉不同或多出來的地方，以做出來的為準：
+
+- **planned 模式問 helper 走 `__gate_ask`**：預設模式與 planned 模式共用，預設模式 `ok` 分支問 `planned` 也改用它
+- **`__pick_switch` 不再在第一次問 `planned` 前呼叫 `__ic_wait_abort`**：gate 在每次 sleep 前與切換前都會問 abort_fn，`__on_post_compact` 在 `__pick_switch` 之後也會再問
+- **等待中的計畫流程被打斷時離開這一輪** (〈決策〉沒有寫，最終 review 發現被打斷的等待者會留下沒人能結束的一輪)：新的 `__round_leave <sid> <id>` 在機器鎖底下刪掉自己那一行，登記板上沒有其他 session、也沒有有效的切換權時，連登記板一起刪 (只刪自己看到的那一輪)。因此〈Review Focus〉第 2 點「登記板留著 (自己是 `compacted`)，下一個 PostCompact 或 gate 處理」不成立，現在是自己離開，只剩自己時一輪結束
+- **planned 模式已經在等時，helper 回 `error:*` 不放棄**：保留上一次的 `switch` 答案繼續等，下一次仍在 `ROUND_ASK_SEC` 後重問。第一次的答案與其他非 `switch` 的答案照〈決策〉第 4 點回 1
+- **快取的 `switch <n>` 若 `<n>` 已被別人記進登記板的 `failed`，丟掉快取並立刻帶 `--exclude` 重問**，不直接放棄 (兩種模式都是)
+- **`checked` 在未來 (時鐘倒退) 時算成該問了**，改寫成現在再問
+
+### 裁決
+
+- Ruling: 計畫切換的一輪由 `__gate` 的 planned 模式實作 — 等名單、拿切換權、重問、續期、清除這一串 C2 修了三輪才正確，複製一份會各自漂移 — 代價：`__gate` 多一個分支，差異靠註解與測試守住
+- Ruling: `ok` 時問 `planned` 的節流記在登記板上 — gate 每個 hook 事件都是新行程，行程內的記錄留不住 — 代價：帳號恢復可用之後，登記板最多晚 120 秒才清，機器上沒有 hook 事件時一直留到下一個事件
+- Ruling: `planned-armed-no-round` 從 `stopped` 開始，不從真的 standby → armed 走 — `armed`/`stopped` 的程式路徑沒有任何登記板呼叫，Stop 的路徑有 mutant 守住，真的 armed 需要計畫流程測試的 ledger 與預算設定，登記板的測試沒有 — 代價：armed 路徑若加了登記板呼叫，只有 review 抓得到
+- Ruling: 拿到切換權後的確認重問遇到 `error:*` 仍然回 1 (放開切換權) — 那是切換前最後一次確認，F3 只處理等待中的錯誤 — 代價：如果發生在唯一的計畫等待者身上，這一輪留到節流的 `planned` 檢查聽到 `stay`，或別的 session 切換時才結束
+- Ruling: `__round_leave` 在登記板沒人時連 `failed` 一起刪 — 沒有人會再用那份名單 — 代價：下一輪可能再試一次那個失敗過的帳號
+- Ruling: 等待後聽到 `stay`、或確認重問不是 `switch` 而回 1 時，不呼叫 `__round_leave` — `stay` 代表這個 session 做完了，它的 `compacted` 是真的 — 代價：之後的一輪在這個標記比該輪舊之前，可能不等這個 session
+- Ruling: `__round_leave` 刪自己那一行時不比對登記板的 id — 要出事得在等待者的 abort 檢查與 leave 之間 (中間沒有 helper 呼叫或 sleep)，舊的一輪結束、新的一輪開始、而且同一個 session 開始新的 compact — 代價：在那個窗口內一輪可能在這個 session compact 時切換，與 C2 接受的「最後一次檢查到 `cswap switch` 之間」相同
+
+### 沒有修的 Minor
+
+- 重複的測試設定 (`joins-existing` 與 `pc_start`)
+- 預設模式的 helper 若不理會 `--exclude`，等待時每 15 秒 (而不是 120 秒) 被問一次，不會空轉
+- `smart-compact-planned.sh:717` 有一行註解約 112 欄
+- 強制流程的 `__round_start` 到它第一次標記之間有微秒級的 race，該 session 自己的 PostCompact gate 會開新的一輪，所以會自己恢復
+- 預設模式的 `gate-failed-by-other-reasks` 有沒有 F1 的修正都會通過 (拿切換權後的確認重問已經會換掉目標)，只用來防回歸
+
+### 誤報
+
+- Task 1 Codex「缺少全機節流」：plan 把節流排在 Task 2

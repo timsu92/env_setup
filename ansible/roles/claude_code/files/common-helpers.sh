@@ -1,17 +1,22 @@
-# Sourced (never executed) by hooks/high-watermark-auto-pause.sh, the other
-# checkpoint-compact hooks and statusline.sh, all of which look for it in
-# ~/.claude/. No top-level set/trap/exit/stdin read: statusline.sh sources it
-# under `set -u`. Everything here is a constant or a function definition.
+# Sourced (never executed) by the two flow scripts (hooks/smart-compact-planned.sh,
+# hooks/smart-compact-forced.sh) and by statusline.sh, all of which look for it
+# in ~/.claude/. hooks/smart-compact.sh, which runs the two flows, only checks
+# that it is readable. No top-level set/trap/exit/stdin read: statusline.sh
+# sources it under `set -u`. Everything here is a constant or a function
+# definition.
 
 # ---- constants (the only copy; nothing else defines these) ----
-IDEAL_COMPACT_WARN_TASKS=4
-IDEAL_COMPACT_ARM_TASKS=2
-IDEAL_COMPACT_MARKER='[[STOP_FOR_COMPACT]]'
-IDEAL_COMPACT_RATE_SAMPLES=5
-IDEAL_COMPACT_HISTORY_PER_ACCOUNT=20
-IDEAL_COMPACT_SENT_TTL_SEC=120
-IDEAL_COMPACT_COMPACT_TTL_SEC=900
-IDEAL_COMPACT_STOPPED_TTL_SEC=900
+SMART_COMPACT_WARN_TASKS=4
+SMART_COMPACT_ARM_TASKS=2
+SMART_COMPACT_MARKER='[[STOP_FOR_COMPACT]]'
+SMART_COMPACT_RATE_SAMPLES=5
+SMART_COMPACT_HISTORY_PER_ACCOUNT=20
+SMART_COMPACT_SENT_TTL_SEC=120
+SMART_COMPACT_COMPACT_TTL_SEC=900
+SMART_COMPACT_STOPPED_TTL_SEC=900
+# Both flows start a compact only when the context has reached this many tokens
+# (see __context_ready).
+SMART_COMPACT_MIN_CONTEXT=200000
 
 # ---- cswap add and cswap switch (what the gate runs itself, see __gate) ----
 # Tests may override all of these through the environment.
@@ -26,20 +31,20 @@ CSWAP_KILL_AFTER_SEC="${CSWAP_KILL_AFTER_SEC:-5}"
 CSWAP_ADD_RETRY_SEC="${CSWAP_ADD_RETRY_SEC:-600}"
 
 # ---- copy texts (single-quoted: they contain backticks and CJK) ----
-IDEAL_COMPACT_PAUSE_TEXT='目前用量接近上限，系統會在這個 task 結束後壓縮對話並切換帳號。請把當前 task 做完，不要開始下一個 task，如果當前 task 已經完成，就直接停下。如果有需要使用者決定或確認的事項，請先記著並等使用者詢問時提問，不要等待回答。完成後，在最後一則訊息的最後一行單獨寫上 `[[STOP_FOR_COMPACT]]`，然後停止，不要再呼叫工具。系統預期停止時沒有任何的 subagent、shell、timer、monitor、`/loop`執行中，因此如果有需要在 compact 後使用的請先讓他跑完，或是先讓系統 compact 後再重新執行。'
-IDEAL_COMPACT_COMPACT_TEXT='使用者目前不在場，不知道上次查看之後發生了什麼事。摘要請保留這幾個 task 過程中發現的事、完成了什麼與結果如何，以及每一個還在等使用者回答的問題，讓使用者回來問的時候答得出來。compact 之後不用先回報，依摘要接著做下一個 task。'
-IDEAL_COMPACT_CANCEL_TEXT='用量已經恢復，不需要停下了。請忽略先前的暫停要求，繼續正常工作，不用寫 [[STOP_FOR_COMPACT]]。'
-IDEAL_COMPACT_CONTINUE_TEXT='繼續'
+SMART_COMPACT_PAUSE_TEXT='目前用量接近上限，系統會在這個 task 結束後壓縮對話並切換帳號。請把當前 task 做完，不要開始下一個 task，如果當前 task 已經完成，就直接停下。如果有需要使用者決定或確認的事項，請先記著並等使用者詢問時提問，不要等待回答。完成後，在最後一則訊息的最後一行單獨寫上 `[[STOP_FOR_COMPACT]]`，然後停止，不要再呼叫工具。系統預期停止時沒有任何的 subagent、shell、timer、monitor、`/loop`執行中，因此如果有需要在 compact 後使用的請先讓他跑完，或是先讓系統 compact 後再重新執行。'
+SMART_COMPACT_PLANNED_COMPACT_TEXT='使用者目前不在場，不知道上次查看之後發生了什麼事。摘要請保留這幾個 task 過程中發現的事、完成了什麼與結果如何，以及每一個還在等使用者回答的問題，讓使用者回來問的時候答得出來。compact 之後不用先回報，依摘要接著做下一個 task。'
+SMART_COMPACT_CANCEL_TEXT='用量已經恢復，不需要停下了。請忽略先前的暫停要求，繼續正常工作，不用寫 [[STOP_FOR_COMPACT]]。'
+SMART_COMPACT_CONTINUE_TEXT='繼續'
 
-# ---- hwap's compact-before-switch flow (hooks/high-watermark-auto-pause.sh) ----
+# ---- the forced switch flow (hooks/smart-compact-forced.sh) ----
 # A stopping phase older than this means the queued /compact never ran.
-HWAP_STOPPING_TTL_SEC=120
-# HWAP_STOP_TEXT asks for no [[STOP_FOR_COMPACT]] marker on purpose (meeting
-# point 4 with ideal-compact): a Stop without it keeps ideal-compact's armed
-# as armed, and hwap's compact then moves it to standby at PreCompact.
-HWAP_STOP_TEXT='帳號用量已到上限，系統已排定在這一輪結束時壓縮對話並切換帳號。這個工具呼叫或這則訊息處理完就立刻停下，不要再呼叫任何工具，也不要開始新的工作，用一句話說明目前做到哪裡就結束這一輪。背景的 subagent 與 shell 可以繼續跑，不用等它們結束。compact 之後系統會叫你繼續。'
-HWAP_COMPACT_TEXT='這次 compact 是因為帳號用量到上限，工作被中途打斷。摘要請保留正在進行的工作做到哪一步、下一步要做什麼、還在背景執行的 subagent 與 shell，以及每一個還在等使用者回答的問題。compact 之後依摘要接著做。'
-HWAP_BLOCK_REASON='帳號用量已到上限，系統先壓縮對話並切換帳號，完成後會自動送出這則 prompt。'
+SMART_COMPACT_STOPPING_TTL_SEC=120
+# SMART_COMPACT_STOP_TEXT asks for no [[STOP_FOR_COMPACT]] marker on purpose: the
+# forced flow's start already turned an armed or stopped planned flow into its
+# own queued phase, and a Stop without the marker leaves that phase alone.
+SMART_COMPACT_STOP_TEXT='帳號用量已到上限，系統已排定在這一輪結束時壓縮對話並切換帳號。這個工具呼叫或這則訊息處理完就立刻停下，不要再呼叫任何工具，也不要開始新的工作，用一句話說明目前做到哪裡就結束這一輪。背景的 subagent 與 shell 可以繼續跑，不用等它們結束。compact 之後系統會叫你繼續。'
+SMART_COMPACT_FORCED_COMPACT_TEXT='這次 compact 是因為帳號用量到上限，工作被中途打斷。摘要請保留正在進行的工作做到哪一步、下一步要做什麼、還在背景執行的 subagent 與 shell，以及每一個還在等使用者回答的問題。compact 之後依摘要接著做。'
+SMART_COMPACT_BLOCK_REASON='帳號用量已到上限，系統先壓縮對話並切換帳號，完成後會自動送出這則 prompt。'
 
 # Next to this file (~/.claude/), so a moved ~/.claude keeps working. Callers
 # and tests may override it after sourcing.
@@ -84,7 +89,7 @@ __cswap_add_failed() {
   # <message>: tells the user on stderr and records the time, so no gate
   # retries within CSWAP_ADD_RETRY_SEC.
   local file tmp
-  echo "high-watermark-auto-pause: $1" >&2
+  echo "smart-compact: $1" >&2
   file="$(__cswap_add_failed_file)"
   mkdir -p "${file%/*}" 2>/dev/null || return 0
   tmp="$(mktemp "$file.XXXXXX" 2>/dev/null)" || return 0
@@ -119,7 +124,7 @@ __cswap_add() {
   __run_cswap "$CSWAP_ADD_TIMEOUT_SEC" "$cswap" add || rc=$?
   if [ "$rc" -eq 0 ]; then
     rm -f "$file" 2>/dev/null
-    echo "high-watermark-auto-pause: the current login was not managed by cswap; ran cswap add to bring it under management" >&2
+    echo "smart-compact: the current login was not managed by cswap; ran cswap add to bring it under management" >&2
     return 0
   fi
   if [ "$__CSWAP_TIMED_OUT" -eq 1 ]; then
@@ -228,8 +233,8 @@ __gate() {
   # usable, 3 when the helper failed (the caller decides what that means; the
   # message is already printed), 4 when abort_fn returned non-zero (it is
   # called right before sleeping and right before each switch attempt), 5 when defer is 1
-  # and the helper named an account to switch to: nothing is switched (hwap
-  # compacts first, then its PostCompact asks the helper again).
+  # and the helper named an account to switch to: nothing is switched (the
+  # forced switch flow compacts first, then its PostCompact asks the helper again).
   # Blocks (never denies) until the active account is usable. Re-asks the
   # helper fresh every iteration (capped at 2 minutes between checks) rather
   # than trusting one static estimate, so a disabled/enabled account, a newly
@@ -262,9 +267,9 @@ __gate() {
   # question carries --exclude <list>, so the gate neither retries it nor
   # sleeps over it. The list is a fresh one per call, unless failed_var names a
   # variable that holds one (comma separated): the gate then starts from it and
-  # adds its own failures to it, so a caller that waits in several rounds (and
-  # switches elsewhere too, like ideal-compact's PostCompact) shares one list
-  # for the whole wait. hwap passes none.
+  # adds its own failures to it, so a caller that switches elsewhere too (like
+  # the planned switch flow's PostCompact, which calls the gate once after its
+  # own __pick_switch) shares one list with the gate. The forced switch flow passes none.
   # Every sleep, the helper call and the cswap commands run in the background
   # and are waited for, so a SIGTERM trap in the caller fires at once instead
   # of after they finish. Their pid goes in __SLEEP_PID, the same variable the
@@ -285,7 +290,7 @@ __gate() {
     fi
     case "$result" in
       error:*)
-        echo "high-watermark-auto-pause: cswap check failed (${result#error:}); skipping rate-limit gate for this turn" >&2
+        echo "smart-compact: cswap check failed (${result#error:}); skipping rate-limit gate for this turn" >&2
         return 3  # The gate hook maps this to exit 1, not 2: Claude Code treats exit 2 as a "deny" and aborts the turn; we want to continue instead.
         ;;
       wait\ *)
@@ -331,19 +336,19 @@ __gate() {
         if __failed_has "$failed" "$target"; then
           # Excluded, yet named again: the helper ignores --exclude. Stop
           # here instead of spinning.
-          echo "high-watermark-auto-pause: the helper named account $target again after it failed (${failed}); skipping rate-limit gate for this turn" >&2
+          echo "smart-compact: the helper named account $target again after it failed (${failed}); skipping rate-limit gate for this turn" >&2
           __clear_hold_until
           return 3
         fi
         if [ "$target" = "$last_target" ]; then
           # The last switch was confirmed, yet the helper wants this account
           # again: whatever it sees differs from cswap's `accounts`.
-          echo "high-watermark-auto-pause: switching to account $target did not take effect" >&2
+          echo "smart-compact: switching to account $target did not take effect" >&2
           __failed_add "$fv" "$target"
         elif __switch_to "$target"; then
           last_target="$target"
         else
-          echo "high-watermark-auto-pause: switching to account $target failed (cswap switch did not succeed, or the account is not active afterwards)" >&2
+          echo "smart-compact: switching to account $target failed (cswap switch did not succeed, or the account is not active afterwards)" >&2
           __failed_add "$fv" "$target"
         fi
         continue
@@ -418,27 +423,210 @@ __project_dir() {
   printf '%s' "${IC_TMP_BASE:-/tmp/claude-$(id -u)}/$key"
 }
 
-# ---- state file, locks and phase timeouts ----
-# <session dir>/ideal-compact-state holds key=value lines, read into IC_<key>.
-# Writers hold __lock around read -> change -> write; readers (the
-# statusline) take no lock because every write is a temp file plus mv.
-# hwap (hooks/high-watermark-auto-pause.sh) reads this phase under this same
-# lock to decide whether it may start its own compact (only in standby, armed
-# or stopped) and, from armed or stopped, sets skip=1. Renaming a phase or
-# changing what standby/armed/stopped/skip mean breaks that: see the hwap
-# design's 交會點.
+# ---- context size (the threshold both flows check before starting a compact) ----
 
-__IC_STATE_KEYS="phase phase_at skip suppress suppress_key suppress_win suppress_resets dirty ledger ledger_done last_record_ledger armed_key armed_win armed_resets cheap_obs inputbox_fail pending_inject"
-__IC_STATE_NUMERIC=" phase_at skip suppress suppress_resets dirty ledger_done armed_resets inputbox_fail "
+# __context_ready <transcript_path>: 0 when the main conversation's context has
+# reached SMART_COMPACT_MIN_CONTEXT, 1 when it has not. Prints nothing.
+# The context is the sum of input_tokens, cache_read_input_tokens and
+# cache_creation_input_tokens in the usage of the last main-conversation
+# (not isSidechain) assistant record. Returns 0 as well when it cannot tell:
+# the transcript is missing or unreadable, tac, tail, wc, grep or head is
+# missing, neither jq nor python 3 is there, or the parser printed nothing usable.
+# Returns 1 when there is no assistant record after the last compact boundary,
+# and for a readable file with no assistant record at all (a new session).
+# Records whose three fields sum to 0 are skipped: Claude Code writes such
+# <synthetic> records for its own messages ("No response requested.", a usage
+# limit error), and they say nothing about the context. So a boundary followed
+# only by those still counts as no assistant record.
+# The transcript can be tens of MB. It is asked only when the planned flow
+# considers standby -> armed (the budget would arm, in a multiplexer) or the
+# forced flow starts, so not on every tool call. It is read from the end (tac)
+# and stops at the first answer. grep -F in C picks the
+# candidate lines (the two marker strings), and one jq (or python 3) process
+# decides each of them by parsing: a boundary is a top-level system record with
+# subtype compact_boundary, an assistant record a top-level assistant one that
+# is not isSidechain. Text matching alone is not enough because a marker string
+# can sit in a nested object or in a quoted tool result, and usage can hold
+# nested fields with the same names as the three we sum. Either parser reads
+# the lines as raw text, so a line that is not JSON is skipped, not fatal.
+# The scan stops at the first answer, in three steps. The parser exits by itself
+# right after its answer (jq: `halt`; first() inside try does not stop jq 1.6,
+# Ubuntu 22.04 and Debian 12, which would print every answer), and `head -n1` is
+# a second guard that takes the first answer whatever the parser does. But tac
+# and grep only notice that the pipe is closed when they write their next line,
+# and grep writes only a candidate: after a decisive record with no candidate in
+# front of it they would read on to the start of the file, on each call.
+# So the third step ends them: the answer is read from a process substitution
+# (not from $(...), which would wait for the whole pipeline), the substitution
+# first prints its own pid, and __context_stop then ends that process and every
+# descendant of it, that is only what this call started.
+# The substitution points its own stderr at /dev/null first (`exec 2>/dev/null`
+# inside it): a redirect put on a group around the pipeline would leave the
+# subshell holding the caller's stderr until the pipeline ends, and a caller
+# that reads the hook's stderr to EOF would wait for it. Its stdout is the pipe
+# read here, so nothing of it reaches the caller either.
+# A last line without its newline (Claude Code caught in the middle of an
+# append) is left out, see __context_scan. Claude Code appends while this
+# runs, so the file's size is taken before and after the scan, and the scan
+# is made once more when it changed.
+__context_ready() {
+  local tp="${1:-}" py="" res size1 size2 tries=0 c fd spid
+  [ -n "$tp" ] && [ -f "$tp" ] && [ -r "$tp" ] || return 0
+  for c in tac tail wc grep head; do command -v "$c" >/dev/null 2>&1 || return 0; done
+  if ! command -v jq >/dev/null 2>&1; then
+    if command -v python3 >/dev/null 2>&1; then py=python3
+    elif command -v python >/dev/null 2>&1 && python -c 'import sys; sys.exit(sys.version_info[0] < 3)' 2>/dev/null; then py=python
+    else return 0
+    fi
+  fi
+  while :; do
+    size1="$(wc -c < "$tp" 2>/dev/null)"
+    res='' spid=''
+    exec {fd}< <(exec 2>/dev/null; printf '%s\n' "$BASHPID"; __context_scan "$tp" "$py" | head -n1)
+    IFS= read -r spid <&"$fd" || true
+    IFS= read -r res <&"$fd" || true
+    exec {fd}<&-
+    __context_stop "$spid"
+    size2="$(wc -c < "$tp" 2>/dev/null)"
+    [ "$size1" = "$size2" ] && break
+    tries=$((tries + 1))
+    [ "$tries" -lt 2 ] || break
+  done
+  # "boundary" and "none" (no answer in the file) are below, a number is
+  # compared, anything else (the parser failed) is "cannot tell".
+  case "$res" in
+    boundary|none) return 1 ;;
+    ''|*[!0-9]*) return 0 ;;
+  esac
+  [ "$res" -ge "$SMART_COMPACT_MIN_CONTEXT" ]
+}
+
+# __context_stop <pid>: ends <pid> and everything below it (children, their
+# children, ...), when <pid> is a child of this shell. Only /proc is read (builtins,
+# no process is started), and nothing outside that tree is signalled: not the
+# process group, not the hook. Nothing happens when <pid> is already gone.
+__context_stop() {
+  local root="$1" p s grew=1 list=" $1 "
+  local -A par=()
+  case "$root" in ''|*[!0-9]*) return 0 ;; esac
+  kill -0 "$root" 2>/dev/null || return 0
+  for p in /proc/[0-9]*; do
+    p="${p#/proc/}"
+    { read -r s < "/proc/$p/stat"; } 2>/dev/null || continue
+    s="${s##*) }"; s="${s#* }"
+    par[$p]="${s%% *}"
+  done
+  [ "${par[$root]:-}" = "$BASHPID" ] || return 0
+  while [ "$grew" = 1 ]; do
+    grew=0
+    for p in "${!par[@]}"; do
+      case "$list" in *" $p "*) continue ;; esac
+      case "$list" in *" ${par[$p]} "*) list+="$p "; grew=1 ;; esac
+    done
+  done
+  # shellcheck disable=SC2086  # a list of pids
+  kill $list 2>/dev/null
+  return 0
+}
+
+# __context_scan <file> <python or empty for jq>: the candidate lines of the
+# file, newest first, through the parser. Prints one or more answers, the
+# first one counts: a number, "boundary", or "none" when the file holds neither.
+# When the file does not end in a newline, its last line is still being
+# written and tac would glue it to the line before it, so as many bytes as that
+# line has are cut off the front of tac's output.
+__context_scan() {
+  local tp="$1" py="$2" plen=0
+  [ -z "$(tail -c1 "$tp")" ] || plen="$(tail -n1 "$tp" | wc -c)"
+  plen="${plen//[[:space:]]/}"
+  case "$plen" in ''|*[!0-9]*) plen=0 ;; esac
+  {
+    if [ "$plen" -gt 0 ]; then tac "$tp" | tail -c +"$((plen + 1))"; else tac "$tp"; fi
+  } | __context_filter | __context_parse "$py"
+}
+
+# __context_filter: stdin lines that name a boundary or an assistant record,
+# passed on line by line. -a: a line with bytes that are not valid text (a tool
+# result with binary data) is a line like any other, not "Binary file matches".
+# A grep that cannot do that (BusyBox) is not used: everything goes to the
+# parser, which decides by parsing anyway.
+__context_filter() {
+  if printf 'x\n' | grep -a --line-buffered -F -e x >/dev/null 2>&1; then
+    grep -a --line-buffered -F -e '"subtype":"compact_boundary"' -e '"type":"assistant"'
+  else
+    cat
+  fi
+}
+
+# __context_parse <python or empty for jq>: stdin lines to answers, line by
+# line, and it ends with the first one: "boundary" for a boundary, for a main
+# assistant record whose usage sums to more than 0 that sum, and "none" at the
+# end of the input when there was no answer.
+__context_parse() {
+  if [ -z "$1" ]; then
+    jq -nrR --unbuffered '
+      def n: if type == "number" then floor else 0 end;
+      (inputs | (fromjson? // empty) | select(type == "object") | (try (
+        if .type == "system" and .subtype == "compact_boundary" then "boundary"
+        elif .type == "assistant" and .isSidechain != true then
+          ((.message.usage // {}) | ((.input_tokens | n) + (.cache_read_input_tokens | n) + (.cache_creation_input_tokens | n))) | select(. > 0)
+        else empty end
+      ) catch empty) | (., halt)), "none"'
+  else
+    "$1" -c '
+import json, sys
+def n(v):
+    return int(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else 0
+for raw in sys.stdin.buffer:
+    try:
+        d = json.loads(raw.decode("utf-8", "replace"))
+    except ValueError:
+        continue
+    if not isinstance(d, dict):
+        continue
+    if d.get("type") == "system" and d.get("subtype") == "compact_boundary":
+        print("boundary")
+        break
+    if d.get("type") == "assistant" and d.get("isSidechain") is not True:
+        try:
+            u = d["message"]["usage"]
+            s = sum(n(u.get(k)) for k in ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"))
+        except Exception:
+            continue
+        if s > 0:
+            print(s)
+            break
+else:
+    print("none")
+'
+  fi
+}
+
+# ---- state file, locks and phase timeouts ----
+# <session dir>/smart-compact-state holds key=value lines, read into IC_<key>.
+# One file and one lock (smart-compact-state.lock) per session serve both switch
+# flows. Writers hold __lock around read -> change -> write; readers (the
+# statusline) take no lock because every write is a temp file plus mv.
+# `kind` records which flow owns a phase other than standby: planned (this
+# library's flow) or forced (hooks/smart-compact-forced.sh); it is empty in
+# standby. The two flows run in parallel on the same event, so every write is
+# read -> change -> write of the whole file under the lock, and a flow keeps
+# the other one's fields (phase, kind, stop_pending, interrupted, pc_pid) as
+# it found them. From armed or stopped the forced flow starts by turning the
+# phase into queued with kind=forced (and suppress=1), see __hw_start. A phase
+# the other flow owns is read as standby: see __planned_owns.
+
+__IC_STATE_KEYS="phase kind phase_at skip suppress suppress_key suppress_win suppress_resets dirty ledger ledger_done last_record_ledger armed_key armed_win armed_resets cheap_obs inputbox_fail pending_inject stop_pending interrupted pc_pid"
+__IC_STATE_NUMERIC=" phase_at skip suppress suppress_resets dirty ledger_done armed_resets inputbox_fail stop_pending interrupted pc_pid "
 
 # Sets every IC_<key> (defaults for anything missing or malformed). Parsed
 # line by line, never sourced: values may hold spaces and are not trusted.
 __state_read() {
   local __k __line __v
-  IC_phase=standby IC_phase_at=0 IC_skip=0 IC_suppress=0 IC_suppress_key='' IC_suppress_win=''
+  IC_phase=standby IC_kind='' IC_phase_at=0 IC_skip=0 IC_suppress=0 IC_suppress_key='' IC_suppress_win=''
   IC_suppress_resets=0 IC_dirty=0 IC_ledger='' IC_ledger_done=0 IC_last_record_ledger='' IC_armed_key='' IC_armed_win='' IC_armed_resets=0
-  IC_cheap_obs='' IC_inputbox_fail=0 IC_pending_inject=''
-  [ -n "${1:-}" ] && [ -r "$1/ideal-compact-state" ] || return 0
+  IC_cheap_obs='' IC_inputbox_fail=0 IC_pending_inject='' IC_stop_pending=0 IC_interrupted=0 IC_pc_pid=0
+  [ -n "${1:-}" ] && [ -r "$1/smart-compact-state" ] || return 0
   while IFS= read -r __line || [ -n "$__line" ]; do
     case "$__line" in *=*) ;; *) continue ;; esac
     __k="${__line%%=*}"
@@ -451,10 +639,17 @@ __state_read() {
         __v=$((10#$__v)) ;;
     esac
     if [ "$__k" = phase ]; then
-      case "$__v" in standby|armed|waiting|to-compact|compacting|continuing|stopped) ;; *) continue ;; esac
+      case "$__v" in standby|armed|stopped|to-compact|queued|stopping|compacting|waiting|continuing) ;; *) continue ;; esac
+    fi
+    if [ "$__k" = kind ]; then
+      case "$__v" in ''|planned|forced) ;; *) continue ;; esac
     fi
     printf -v "IC_$__k" '%s' "$__v"
-  done < "$1/ideal-compact-state" 2>/dev/null
+  done < "$1/smart-compact-state" 2>/dev/null
+  # A kind belongs to a phase. Standby has none, so a file that still says
+  # standby with a kind (a stray write) must not make either flow think it owns
+  # anything: the kind is dropped here, wherever its line stood in the file.
+  [ "$IC_phase" != standby ] || IC_kind=''
   return 0
 }
 
@@ -463,21 +658,29 @@ __state_write() {
   local __k __n __v __tmp
   [ -n "${1:-}" ] || return 1
   mkdir -p "$1" 2>/dev/null || return 1
-  __tmp="$(mktemp "$1/ideal-compact-state.XXXXXX" 2>/dev/null)" || return 1
+  __tmp="$(mktemp "$1/smart-compact-state.XXXXXX" 2>/dev/null)" || return 1
   for __k in $__IC_STATE_KEYS; do
     __n="IC_$__k"
     __v="${!__n:-}"
     printf '%s=%s\n' "$__k" "${__v//$'\n'/ }"
-  done > "$__tmp" 2>/dev/null && mv -f "$__tmp" "$1/ideal-compact-state" 2>/dev/null || { rm -f "$__tmp" 2>/dev/null; return 1; }
+  done > "$__tmp" 2>/dev/null && mv -f "$__tmp" "$1/smart-compact-state" 2>/dev/null || { rm -f "$__tmp" 2>/dev/null; return 1; }
 }
 
 # __phase_set <new>: only changes the IC_* variables; the caller writes.
+# Standby clears kind and the forced flow's fields; any other phase sets
+# kind=planned when it is empty (the forced flow sets kind=forced itself).
 # A caller that queues an injection sets IC_pending_inject after this call.
 __phase_set() {
   IC_phase="$1"
   IC_phase_at="$(date +%s)"
   IC_pending_inject=''
-  [ "$1" = standby ] && IC_skip=0
+  if [ "$1" = standby ]; then
+    IC_skip=0
+    IC_kind=''
+    IC_stop_pending=0 IC_interrupted=0 IC_pc_pid=0   # nothing the forced flow carried survives standby
+  elif [ -z "${IC_kind:-}" ]; then
+    IC_kind=planned
+  fi
   return 0
 }
 
@@ -501,17 +704,39 @@ __unlock() {
   return 0
 }
 
+# __planned_owns: on the IC_* variables the caller just read, true when the
+# planned flow may act on the phase: standby (nobody owns it), or any phase the
+# forced flow does not own. Every place of the planned flow that changes the
+# phase checks it first, and a phase the forced flow owns reads as standby
+# there. Phases both flows use (compacting, waiting) belong to whoever kind
+# names. An empty kind outside standby never happens (__phase_set fills it in)
+# and counts as planned's, so a stray state still gets its timeout.
+__planned_owns() {
+  [ "${IC_phase:-standby}" = standby ] || [ "${IC_kind:-}" != forced ]
+}
+
+# __forced_owns: on the IC_* variables the caller just read, true when the
+# forced flow owns the phase: kind=forced AND one of the phases it uses. Any
+# other kind=forced (an armed phase, say) is nobody's and is not the forced
+# flow's running state.
+__forced_owns() {
+  [ "${IC_kind:-}" = forced ] || return 1
+  case "${IC_phase:-standby}" in queued|stopping|compacting|waiting) return 0 ;; *) return 1 ;; esac
+}
+
 # __phase_ttl_check <now>: works on the IC_* variables the caller just read
 # (the caller holds the lock and writes afterwards). A phase that outlived
 # its timeout goes back to standby with suppress=1 for the window it was
 # armed on; armed_* is copied rather than asking the helper because the
-# helper must not run under the lock. Returns 0 when it expired one.
+# helper must not run under the lock. Returns 0 when it expired one. A phase
+# the forced flow owns is never expired here (it runs its own timeouts).
 __phase_ttl_check() {
   local ttl
+  __planned_owns || return 1
   case "$IC_phase" in
-    to-compact|continuing) ttl="$IDEAL_COMPACT_SENT_TTL_SEC" ;;
-    compacting) ttl="$IDEAL_COMPACT_COMPACT_TTL_SEC" ;;
-    stopped) ttl="$IDEAL_COMPACT_STOPPED_TTL_SEC" ;;
+    to-compact|continuing) ttl="$SMART_COMPACT_SENT_TTL_SEC" ;;
+    compacting) ttl="$SMART_COMPACT_COMPACT_TTL_SEC" ;;
+    stopped) ttl="$SMART_COMPACT_STOPPED_TTL_SEC" ;;
     *) return 1 ;;
   esac
   [ $(( $1 - IC_phase_at )) -gt "$ttl" ] || return 1
@@ -521,14 +746,39 @@ __phase_ttl_check() {
   return 0
 }
 
-# __phase_display <session_dir> <now>: the phase the statusline shows
-# (an expired one reads as standby). Reads only, in a subshell so the
-# caller's IC_* variables stay untouched.
+# __forced_expired <now> <phase> <phase_at> <pc_pid>: the forced flow's timeout
+# rule, on values the caller passes in (the hook has HW_*, the statusline IC_*).
+# Returns 0 when the phase outlived its timeout: stopping (the queued /compact
+# never ran), compacting (PostCompact never came) or waiting whose PostCompact
+# process is gone (SIGKILL runs no trap; an empty or 0 pc_pid means there is
+# none). queued has no timeout: a long tool call or a subagent may keep the
+# turn going for any length of time. Any other phase returns 1. Prints nothing.
+__forced_expired() {
+  case "$2" in
+    stopping) [ $(( $1 - $3 )) -gt "$SMART_COMPACT_STOPPING_TTL_SEC" ] ;;
+    compacting) [ $(( $1 - $3 )) -gt "$SMART_COMPACT_COMPACT_TTL_SEC" ] ;;
+    waiting) { [ -n "$4" ] && [ "$4" != 0 ]; } || return 0; ! kill -0 "$4" 2>/dev/null ;;
+    *) return 1 ;;
+  esac
+}
+
+# __phase_display <session_dir> <now>: the phase the statusline shows: the one
+# the session's flow is in, or standby when it is expired or there is no state.
+# The planned flow's phase expires by __phase_ttl_check, the forced flow's by
+# __forced_expired. One read decides the owner and the phase. Reads only, in a
+# subshell so the caller's IC_* variables stay untouched.
 __phase_display() {
   (
     __state_read "$1"
-    __phase_ttl_check "$2" >/dev/null
-    printf '%s' "$IC_phase"
+    if __forced_owns; then
+      if __forced_expired "$2" "$IC_phase" "$IC_phase_at" "$IC_pc_pid"; then printf standby; else printf '%s' "$IC_phase"; fi
+    else
+      # kind=forced with a phase only the planned flow uses is nobody's: it is
+      # shown, and expires, by the planned flow's rules.
+      __planned_owns || IC_kind=planned
+      __phase_ttl_check "$2" >/dev/null
+      printf '%s' "$IC_phase"
+    fi
   )
 }
 
@@ -595,7 +845,7 @@ __history_latest() {
 # __history_record <hist> <ledger> <done> <current_line> <dirty> [<switched>]:
 # appends one line
 #   ts ledger done key p5 r5 p7 r7 dirty c5 c7 b5done b5pct b5r b7done b7pct b7r
-# and keeps only the newest IDEAL_COMPACT_HISTORY_PER_ACCOUNT lines of that
+# and keeps only the newest SMART_COMPACT_HISTORY_PER_ACCOUNT lines of that
 # key. <current_line> is the helper's `current` line. A <dirty> above 0 (the
 # user spoke or a compact ran) or a <switched> of 1 (the session's previous
 # entry was for another ledger) rebases both windows; only <dirty> is stored.
@@ -614,7 +864,7 @@ __history_record() {
     printf skipped
     return 0
   fi
-  __lock "$(dirname "$__hist")/ideal-compact-history.lock" || return 1
+  __lock "$(dirname "$__hist")/smart-compact-history.lock" || return 1
   __prev="$(__history_latest "$__hist" "$__ledger")"
   __out="$(IC_PREV="$__prev" IC_LEDGER="$__ledger" awk -v ts="$(date +%s)" -v done="$__done" -v key="$__key" \
     -v p5="$__p5" -v r5="$__r5" -v p7="$__p7" -v r7="$__r7" -v dirty="$__dirty" -v switched="$__switched" -v tol="$__tol" '
@@ -648,7 +898,7 @@ __history_record() {
   }
   { [ -r "$__hist" ] && cat "$__hist"; printf '%s\n' "$__line"; } > "$__tmp" 2>/dev/null
   # Drop this key's lines beyond the newest <keep> (the file is in append order).
-  if awk -F'\t' -v k="$__key" -v keep="$IDEAL_COMPACT_HISTORY_PER_ACCOUNT" \
+  if awk -F'\t' -v k="$__key" -v keep="$SMART_COMPACT_HISTORY_PER_ACCOUNT" \
        'NR == FNR { if ($4 == k) total++; next } $4 == k && ++seen <= total - keep { next } { print }' \
        "$__tmp" "$__tmp" > "$__tmp2" 2>/dev/null && mv -f "$__tmp2" "$__hist" 2>/dev/null; then
     rm -f "$__tmp"
@@ -667,7 +917,7 @@ __history_record() {
 # Read-only: no lock, no write. <current_line> is the helper's `current`
 # line (tag key p5 r5 p7 r7 thr5 thr7 buf tol), <accounts_text> its
 # `accounts` output (empty or an error: line = no accounts).
-# Per window, avg is the mean of the newest IDEAL_COMPACT_RATE_SAMPLES
+# Per window, avg is the mean of the newest SMART_COMPACT_RATE_SAMPLES
 # positive c of this key. Only when the key has none, positive c of other
 # keys count, each c * source multiplier / current multiplier, both taken
 # from <accounts_text> (`-`/missing = unknown = skipped), newest N across
@@ -682,7 +932,7 @@ __budget_tasks() {
   fi
   [ -r "$__hist" ] || __hist=/dev/null
   IC_ACC="$__acc" awk -F'\t' -v key="$__key" -v p5="$__p5" -v p7="$__p7" -v t5="$__thr5" -v t7="$__thr7" \
-    -v nmax="${IDEAL_COMPACT_RATE_SAMPLES:-5}" '
+    -v nmax="${SMART_COMPACT_RATE_SAMPLES:-5}" '
     function isnum(x) { return x ~ /^[0-9]+([.][0-9]+)?$/ }
     function mean(arr, cnt,    i, from, sum, n) {
       from = cnt - nmax + 1; if (from < 1) from = 1
@@ -769,7 +1019,7 @@ __proc_claude_pid() {
 
 # __proc_claude_alive: true while the claude process (__proc_claude_pid) exists
 # and is not a zombie. A hook that waits a long time stops once it is false
-# (ideal-compact's and hwap's PostCompact waits both use it).
+# (the planned and the forced switch flow's PostCompact waits both use it).
 __proc_claude_alive() {
   local __pid __s
   __pid="$(__proc_claude_pid)"
@@ -781,8 +1031,8 @@ __proc_claude_alive() {
 
 # __is_handback <prompt>: true for a prompt Claude Code submits itself, a
 # background agent's hand-back or a background shell's completion notice,
-# rather than the user speaking. ideal-compact and hwap share it, so they
-# agree on which prompts are the user's (hwap design's 交會點 5).
+# rather than the user speaking. The planned and the forced switch flow share
+# it, so they agree on which prompts are the user's.
 __is_handback() {
   case "${1:-}" in '<agent-message '*|'<task-notification>'*) return 0 ;; esac
   return 1

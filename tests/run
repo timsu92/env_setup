@@ -18,7 +18,11 @@ for t in "$TESTS_DIR"/*.sh "$TESTS_DIR"/*.zsh; do
     echo "PASS ${t##*/} ($(grep -c '^PASS' "$log") rows)"
   else
     echo "FAIL ${t##*/}"
-    grep -v '^PASS' "$log" | head -40 | sed 's/^/    /'
+    # The FAIL lines (row names) first: noise from the fakes (tmux send-keys ...)
+    # can fill the truncated context below and push them out of it.
+    grep '^FAIL' "$log" | head -40 | sed 's/^/    /'
+    echo "  --- other output (first 40 lines) ---"
+    grep -v -e '^PASS' -e '^FAIL' "$log" | head -40 | sed 's/^/    /'
     failed=1
   fi
   rm -f "$log"

@@ -671,34 +671,54 @@ __ic_sleep() {
   __SLEEP_PID=
 }
 
-# __pick_switch <hist> <current> <accounts>: switches to the account
-# __budget_pick_account names; 0 when it did. The number switched to last
-# (PC_LAST_SWITCH) is not tried again until the next wait, so a switch that
-# did not take effect cannot spin.
-PC_LAST_SWITCH='' PC_HOLD_KEY=''
+# __pick_switch: switches to the account the helper's `planned` query names
+# (`switch <num>`) through __switch_to, which also confirms through the helper's
+# `accounts` that it is now the active one; 0 when it did. Any other answer
+# (`stay`, `error:*`, empty) is no switch. An account whose switch failed goes on
+# PC_FAILED (comma separated, one list for the whole PostCompact run, shared with
+# the __gate calls of the same wait: they take it as their failed_var, so an
+# account that failed in either place is not the target of the other) and every
+# later `planned` carries --exclude <list>, so it is not picked again; the next
+# candidate is asked for at once (unless __ic_wait_abort says the wait is over),
+# until one switch works or none is left.
+# `planned` runs through __helper_run (in the background, its pid in
+# __SLEEP_PID), so the SIGTERM trap is not deferred while a `cswap list` hangs.
+PC_FAILED='' PC_HOLD_KEY=''
 __pick_switch() {
-  local n cswap
-  case "$2" in error:*|'') return 1 ;; esac
-  n="$(__budget_pick_account "$1" "$2" "$3")"
-  [ -n "$n" ] && [ "$n" != "$PC_LAST_SWITCH" ] || return 1
-  cswap="$(__cswap_bin)" || return 1
-  "$cswap" switch "$n" >/dev/null 2>&1
-  PC_LAST_SWITCH="$n"
-  return 0
+  local verb n
+  [ -x "$__HWAP_HELPER" ] || return 1
+  while :; do
+    # A failed switch can take a while (a timeout): the user or Claude's exit
+    # may have ended the wait meanwhile, and no other account is switched to then.
+    __ic_wait_abort || return 1
+    __helper_run planned ${PC_FAILED:+--exclude "$PC_FAILED"} 2>/dev/null
+    __SLEEP_PID=
+    read -r verb n <<< "$__HELPER_OUT"
+    [ "$verb" = switch ] && [[ "$n" =~ ^[0-9]+$ ]] || return 1
+    # The helper names an account it was told to leave out: stop, don't spin.
+    __failed_has "$PC_FAILED" "$n" && return 1
+    if __switch_to "$n"; then __SLEEP_PID=; return 0; fi
+    __SLEEP_PID=
+    __failed_add PC_FAILED "$n"
+  done
 }
 
-# __helper_now: CUR and ACC, the helper's `current` and `accounts` (empty on failure).
+# __helper_now: CUR and ACC, the helper's `current` and `accounts` (empty on
+# failure). Both go through __helper_run, like __pick_switch's `planned`.
 __helper_now() {
   CUR='' ACC=''
   [ -x "$__HWAP_HELPER" ] || return 0
-  CUR="$("$__HWAP_HELPER" current 2>/dev/null)"
-  ACC="$("$__HWAP_HELPER" accounts 2>/dev/null)"
+  __helper_run current 2>/dev/null; CUR="$__HELPER_OUT"
+  __helper_run accounts 2>/dev/null; ACC="$__HELPER_OUT"
+  __SLEEP_PID=
   case "$CUR" in error:*) CUR='' ;; esac
+  case "$ACC" in error:*) ACC='' ;; esac
   return 0
 }
 
-# Our /compact finished (compacting -> waiting). Switch to a better account,
-# then wait in rounds until the gate lets the account through and the budget
+# Our /compact finished (compacting -> waiting). Switch to the account the
+# helper's `planned` query names (it, not the budget, picks the account), then
+# wait in rounds until the gate lets the account through and the budget
 # has room (> IDEAL_COMPACT_ARM_TASKS tasks), or nothing can be known (helper
 # error, unknown budget, unknown reset); then send 繼續 (waiting ->
 # continuing). Any round ends the hook without sending once __ic_wait_abort
@@ -721,16 +741,16 @@ __on_post_compact() {
   # One left behind by a run that was killed (SIGKILL runs no trap).
   rm -f "$pchold" 2>/dev/null
   hist="$(__hist_path)"
-  __helper_now
-  __pick_switch "$hist" "$CUR" "$ACC" || true
+  __pick_switch || true
 
   while :; do
     __ic_wait_abort || return 0
-    __gate __ic_wait_abort; rc=$?
+    __gate __ic_wait_abort '' PC_FAILED; rc=$?
     __SLEEP_PID=
     case "$rc" in 3) break ;; 4) return 0 ;; esac
-    # Budget and pick every round, so a more ample account that shows up
-    # while waiting is switched to. go=0: the budget still has no room.
+    # The budget and the helper's `planned` query are asked again every round,
+    # so an account that becomes good enough while waiting is switched to.
+    # go=0: the budget still has no room.
     now="$(date +%s)" go=1 key='' r=''
     __helper_now
     if [ -n "$CUR" ]; then
@@ -759,7 +779,7 @@ __on_post_compact() {
       fi
       break
     fi
-    if __pick_switch "$hist" "$CUR" "$ACC"; then
+    if __pick_switch; then
       # The awaited account changed: its hold no longer applies.
       rm -f "$pchold" 2>/dev/null
       continue
@@ -774,7 +794,6 @@ __on_post_compact() {
     fi
     s=$(( hold - now )); [ "$s" -gt "$maxw" ] && s="$maxw"
     [ "$s" -lt "${IC_MIN_WAIT_SEC:-30}" ] && s="${IC_MIN_WAIT_SEC:-30}"
-    PC_LAST_SWITCH=''
     __ic_sleep "$s"
   done
 

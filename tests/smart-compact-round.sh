@@ -358,6 +358,8 @@ k="$HCOUNT.${SMART_COMPACT_SELF:-x}"; c="$(cat "$k" 2>/dev/null || echo 0)"; ech
 [ -z "${STUB_REASK_SLEEP:-}" ] || [ "$c" -lt 1 ] || sleep "$STUB_REASK_SLEEP"
 # ASK_HOOK: a snippet run on a session's second gate question (the one asked once it holds the right to switch)
 [ -z "${ASK_HOOK:-}" ] || [ "$c" != 1 ] || eval "$ASK_HOOK"
+# FIRST_ASK_HOOK: a snippet run on a session's first gate question
+[ -z "${FIRST_ASK_HOOK:-}" ] || [ "$c" != 0 ] || eval "$FIRST_ASK_HOOK"
 [ -z "${STUB_HELPER_SLEEP:-}" ] || sleep "$STUB_HELPER_SLEEP"
 excl=''; [ "${1:-}" = --exclude ] && excl="${2:-}"
 case "$(cat "$HMODE_FILE" 2>/dev/null)" in
@@ -401,7 +403,7 @@ gfresh() {
   gate_kill
   fresh; : > "$FAKE_LOG"; rm -f "$T"/g-* "$PLANNED_FILE" "$HCOUNT" "$HCOUNT".* "$DONE_DIR"/*
   echo ok > "$HMODE_FILE"; echo stay > "$PLANNED_FILE"
-  export FAILSW=''; unset STUB_SWITCH_RC_2 STUB_SWITCH_SLEEP STUB_HELPER_SLEEP STUB_REASK_SLEEP HDONE PLANNED_HOOK ASK_HOOK GATE_PRE
+  export FAILSW=''; unset STUB_SWITCH_RC_2 STUB_SWITCH_SLEEP STUB_HELPER_SLEEP STUB_REASK_SLEEP HDONE PLANNED_HOOK ASK_HOOK FIRST_ASK_HOOK GATE_PRE
 }
 # GATE_PRE: a snippet the gate's bash runs right after it sources the library (a row overrides a function with it)
 # GATE_TIMEOUT: seconds after which a gate that is run in the foreground is killed (a loop then shows as a failed row, not a hang)
@@ -1344,6 +1346,28 @@ bsb() { bd | grep '^session sidB '; }
 crs() { grep -c "send-keys -l -t %5 $CR\$" "$FAKE_LOG"; }
 keys5() { grep -c 'send-keys -l -t %5' "$FAKE_LOG"; }
 
+# __cache_nearly_cold <hot_until> <now>: 0 when the cache has at most SMART_COMPACT_NUDGE_SOON_PCT (18) percent of
+# SMART_COMPACT_CACHE_TTL_SEC left (at 3600 s that is 648 s, 10.8 minutes), so the nudge cannot wait for the busy sessions
+# rows: <ttl> <seconds left> <want rc>
+while read -r ttl left want; do
+  got="$(icx "SMART_COMPACT_CACHE_TTL_SEC=$ttl; __cache_nearly_cold \$(( 1780000000 + $left )) 1780000000; echo \$?" 2>&1)"
+  ck "nearly-cold-$ttl-$left" "$want" "$got" "TTL $ttl s with $left s left: rc $want"
+done <<'ROWS'
+3600 648 0
+3600 649 1
+3600 1 0
+3600 0 0
+3600 -5 0
+3600 3600 1
+300 54 0
+300 55 1
+ROWS
+for arg in "" "x" "12a"; do
+  got="$(icx "__cache_nearly_cold '$arg' 1780000000; echo \$?" 2>&1)"
+  ck "nearly-cold-bad-${arg:-empty}" 1 "$got" "hot_until '$arg' is not a time: not nearly cold (rc 1), nothing on stderr"
+done
+ck nearly-cold-pct 18 "$(icx 'printf %s "$SMART_COMPACT_NUDGE_SOON_PCT"')" "the threshold is 18 percent"
+
 ck nudge-text "這次 compact 是因為這台機器要切換帳號，趁這個 session 的 cache 還熱先壓縮，不是使用者要求的。摘要請保留目前做到哪裡、完成了什麼，以及每一個還在等使用者回答的問題。compact 之後不要開始新的工作，等使用者的下一個指令。" "$NTXT" "the text __round_nudge types is the one the ticket gives"
 
 nfresh; board "started $NOW"
@@ -1459,6 +1483,9 @@ ck nudge-phase-stopped-old "1|session sidB sent $NOW" "$(sent %5)|$(bsb)" "sidB 
 nfresh; board "started $NOW"; bstate sidB "phase=stopping" "kind=forced" "phase_at=$((NOW - 121))"
 nudge "$NOW"
 ck nudge-phase-stopping-expired "1|session sidB sent $NOW" "$(sent %5)|$(bsb)" "sidB has been stopping for 121 s (the limit is 120) and an idle session runs no hook to expire it: it reads as standby, sent"
+nfresh; board "started $NOW"; bstate sidB "phase=paused" "kind=planned" "phase_at=$((NOW - 7200))"
+nudge "$NOW"
+ck nudge-phase-paused "0|started $NOW" "$(sent %5)|$(bd)" "sidB is paused (two hours ago: paused has no timeout): the user said not to compact, nothing is sent"
 
 # a session id with a space in it cannot be put on the board: it gets no key
 nfresh busy; board "started $NOW"; sim "sid B" 300000 idle %5
@@ -1491,21 +1518,79 @@ wait "$n1" "$n2"
 unset FAKE_ON_CAPTURE
 ck nudge-two-waiters-one-send "1|session sidB sent $NOW" "$(sent %5)|$(bsb)" "two waiters (both sidA) pick sidB at the same time, both looking at its box before either sends: it gets one /compact, not two"
 
+# when to nudge (#94): an idle session whose cache is still well hot waits until every busy session on the list has
+# started compacting (or is done), so it does not stop for good while the others still work. sidC (pane %6) is busy.
+nfresh; sim sidC 300000 busy %6; board "started $NOW"
+nudge "$NOW"
+ck nudge-held-by-busy "0|0|started $NOW" "$NRC|$(sent %5)|$(bd)" "sidB idle with 59 min of cache left, sidC busy and on the list: nothing is sent, the board is as it was"
+SIM_AGE=3000 nfresh; sim sidC 300000 busy %6; board "started $NOW"
+nudge "$NOW"
+ck nudge-soon-cold-despite-busy "1|0|session sidB sent $NOW" "$(sent %5)|$(sent %6)|$(bsb)" "sidB's last request was 50 min ago (10 min left, at most 18 % of the hour): it is sent at once although sidC is busy, and nothing goes to sidC"
+for st in compacting compacted exempt skipped; do
+  nfresh; sim sidC 300000 busy %6; board "started $NOW" "session sidC $st $((NOW - 10))"
+  nudge "$NOW"
+  ck "nudge-busy-$st-releases" "1|session sidB sent $NOW" "$(sent %5)|$(bsb)" "sidC is busy but $st on the board: it holds nothing back, sidB is sent"
+done
+for st in sent "compacting-901"; do
+  nfresh; sim sidC 300000 busy %6
+  if [ "$st" = sent ]; then board "started $NOW" "session sidC sent $((NOW - 10))"; else board "started $NOW" "session sidC compacting $((NOW - 901))"; fi
+  nudge "$NOW"
+  ck "nudge-busy-$st-holds" "0|started $NOW" "$(sent %5)|$(bd | grep -v '^session sidC ')" "sidC is busy and $st on the board (it has not started compacting, or its compact never finished): sidB is not sent"
+done
+nfresh; sim sidC 300000 waiting %6; board "started $NOW"
+nudge "$NOW"
+ck nudge-dialog-does-not-hold "1|session sidB sent $NOW" "$(sent %5)|$(bsb)" "sidC sits at a dialog (status waiting, story 12): it does not compact by itself, so it holds nothing back"
+nfresh; sim sidC 300000 busy %6; bstate sidC "phase=paused" "kind=planned" "phase_at=$NOW"; board "started $NOW"
+nudge "$NOW"
+ck nudge-paused-does-not-hold "1|session sidB sent $NOW" "$(sent %5)|$(bsb)" "sidC is busy but its phase is paused (the user said not to compact): it holds nothing back"
+nfresh; sim sidC 300000 busy %6; bstate sidC "phase=armed" "kind=planned" "phase_at=$NOW"; board "started $NOW"
+nudge "$NOW"
+ck nudge-armed-holds "0" "$(sent %5)" "the control: sidC busy and armed holds sidB back"
+nfresh; sim sidC 100000 busy %6; board "started $NOW"
+nudge "$NOW"
+ck nudge-busy-off-list-does-not-hold "1" "$(sent %5)" "sidC is busy with a context of 100000: not on the list, so it holds nothing back"
+# this session (the caller) is never on its own list: busy, with no mark and a compact to make, it holds back as well
+nfresh; sim sidA 300000 busy %7; board "started $NOW"
+nudge "$NOW"
+ck nudge-self-busy-holds "0|started $NOW" "$(sent %5)|$(bd)" "sidA, the caller, is busy and still has to compact (no mark): sidB is not sent"
+for st in compacted skipped; do
+  nfresh; sim sidA 300000 busy %7; board "started $NOW" "session sidA $st $NOW"
+  nudge "$NOW"
+  ck "nudge-self-$st-does-not-hold" "1" "$(sent %5)" "sidA, the caller, is busy but $st on the board (a waiting gate marks its own session so): sidB is sent"
+done
+
 # through the gate
+# sent_within <pane> <seconds>: waits until a /compact <text> went to that pane (a deadline, not a fixed sleep: under
+# load a lap takes longer), then prints how many did
+sent_within() { local i; for ((i = 0; i < $2 * 10; i++)); do [ "$(sent "$1")" -ge 1 ] && break; sleep 0.1; done; sent "$1"; }
+# sent_mark_within <sid> <seconds>: waits until the board has `session <sid> sent` (written right after the key went
+# through), then prints how many such lines it has
+sent_mark_within() { local i; for ((i = 0; i < $2 * 10; i++)); do bd | grep -q "^session $1 sent " && break; sleep 0.1; done; bd | grep -c "^session $1 sent "; }
+# lap_done <sid> <row>: waits (20 s at most) until that session's gate writes its list file with a newer epoch than the
+# first one seen. The list is written before the lap's nudge, so this proves that the lap before it finished, nudge
+# included, not the one now running: a row that must see a whole lap go by calls it twice. A timeout is a failed row
+# (<row>-lap-timeout), not a silent return.
+lap_done() {
+  local f="$IC_TMP_BASE/smart-compact-round-list.$1" i e1='' e=''
+  for ((i = 0; i < 200; i++)); do read -r e1 _ < "$f" 2>/dev/null && [ -n "$e1" ] && break; e1=''; sleep 0.1; done
+  if [ -n "$e1" ]; then
+    for ((i = 0; i < 200; i++)); do read -r e _ < "$f" 2>/dev/null && [ -n "$e" ] && [ "$e" -gt "$e1" ] && return 0; sleep 0.1; done
+  fi
+  bad "$2-lap-timeout" "the gate of $1 finished a lap within 20 s" "list file epoch '${e1:-none}' then '${e:-none}'"
+  return 1
+}
 nfresh; echo sw2 > "$HMODE_FILE"
 gate_bg n1 sidA
-sleep 2
-w1="$(sent %5)|$(bd | grep -c '^session sidB sent ')"
-sleep 1
-ck nudge-from-gate "1|1|1|0|running" "$w1|$(sent %5)|$(switched)|$(wait_rc n1 0)" "a gate that waits for sidB (idle, hot) types one /compact into it within 2 s and puts sent on the board; one more lap (1 s) later it is still one, and the gate still waits"
+w1="$(sent_within %5 20)|$(sent_mark_within sidB 20)"
+lap_done sidA nudge-from-gate; lap_done sidA nudge-from-gate
+ck nudge-from-gate "1|1|1|0|running" "$w1|$(sent %5)|$(switched)|$(wait_rc n1 0)" "a gate that waits for sidB (idle, hot) types one /compact into it and puts sent on the board; two laps later it is still one, and the gate still waits"
 gate_kill
 
 nfresh; echo sw2 > "$HMODE_FILE"; echo 'switch 2' > "$PLANNED_FILE"
 gate_bg n2 sidA "" "" planned
-sleep 2
-w1="$(sent %5)|$(bd | grep -c '^session sidB sent ')"
-sleep 1
-ck nudge-from-planned-gate "1|1|1|0|running" "$w1|$(sent %5)|$(switched)|$(wait_rc n2 0)" "the same through a gate in planned mode: one /compact within 2 s, still one a lap later"
+w1="$(sent_within %5 20)|$(sent_mark_within sidB 20)"
+lap_done sidA nudge-from-planned-gate; lap_done sidA nudge-from-planned-gate
+ck nudge-from-planned-gate "1|1|1|0|running" "$w1|$(sent %5)|$(switched)|$(wait_rc n2 0)" "the same through a gate in planned mode: one /compact, still one two laps later"
 gate_kill
 
 # nobody is waited for, another session just holds the right to switch: nothing is nudged
@@ -1517,9 +1602,61 @@ ck nudge-not-when-list-empty "running|0|0" "$(wait_rc n3 0)|$(grep -c NUDGE-CALL
 gate_kill
 nfresh; echo sw2 > "$HMODE_FILE"
 GATE_PRE='__round_nudge() { echo NUDGE-CALLED >> "$FAKE_LOG"; }' gate_bg n4 sidA
-sleep 1.5
+for _ in $(seq 200); do grep -q NUDGE-CALLED "$FAKE_LOG" && break; sleep 0.1; done
 ck nudge-called-when-list-not-empty "1" "$([ "$(grep -c NUDGE-CALLED "$FAKE_LOG")" -ge 1 ] && echo 1 || echo 0)" "the control: with sidB on the list the gate calls __round_nudge"
 gate_kill
+# through the gate: it waits for busy sidC and idle sidB; sidB's cache is well hot, so it is left alone until sidC has
+# started compacting, and then the next lap sends it
+nfresh; echo sw2 > "$HMODE_FILE"; sim sidC 300000 busy %6
+gate_bg n5 sidA
+lap_done sidA nudge-gate-waits-for-busy; lap_done sidA nudge-gate-waits-for-busy
+w1="$(sent %5)|$(wait_rc n5 0)"
+icx "__round_mark sidC compacting $(date +%s)"
+ck nudge-gate-waits-for-busy "0|running|1|0|running" "$w1|$(sent_within %5 20)|$(switched)|$(wait_rc n5 0)" "a gate waits for busy sidC and idle hot sidB: no /compact after a whole lap; sidC turns compacting, and a later lap sends sidB one; no switch, the gate still waits"
+gate_kill
+SIM_AGE=3000 nfresh; echo sw2 > "$HMODE_FILE"; sim sidC 300000 busy %6
+gate_bg n6 sidA
+ck nudge-gate-soon-cold-at-once "1|running" "$(sent_within %5 20)|$(wait_rc n6 0)" "the same with 10 min of cache left on sidB: it gets its /compact although sidC is busy, and the gate still waits"
+gate_kill
+# a gate whose account is usable asks the planned query every ROUND_ASK_SEC whether the round is still wanted (story 15);
+# when it says switch, that gate nudges by the same rule (the one that started the round may have been unheld, and then
+# nobody waits for the list)
+okgate() { GATE_TIMEOUT=20 gate "$1" "${2:-sidA}"; }
+nfresh; echo 'switch 2' > "$PLANNED_FILE"; board "started $NOW" "gen ok1"
+okgate k1
+ck nudge-ok-check-switch "0|1|0|session sidB sent $NOW|1" "$(cat "$T/g-k1.rc")|$(sent %5)|$(switched)|$(bsb | sed "s/ [0-9]*\$/ $NOW/")|$(grep -c '^helper planned' "$FAKE_LOG")" "account usable, a board on, the check is due and planned says switch 2: the gate lets the turn through (0), sidB (idle, hot) gets one /compact, nothing is switched"
+nfresh; echo stay > "$PLANNED_FILE"; board "started $NOW" "gen ok2"
+okgate k2
+ck nudge-ok-check-stay "0|0|absent" "$(cat "$T/g-k2.rc")|$(sent %5)|$(has_board)" "planned says stay: the round ends and nothing is sent"
+nfresh; echo 'switch 2' > "$PLANNED_FILE"; board "started $NOW" "gen ok3" "checked $NOW"
+okgate k3
+ck nudge-ok-check-not-due "0|0|0" "$(cat "$T/g-k3.rc")|$(sent %5)|$(grep -c '^helper planned' "$FAKE_LOG")" "the check was made this second by another gate: no planned question, nothing is sent"
+nfresh; echo 'switch 2' > "$PLANNED_FILE"; sim sidC 300000 busy %6; board "started $NOW" "gen ok4"
+okgate k4
+ck nudge-ok-check-busy-holds "0|0" "$(cat "$T/g-k4.rc")|$(sent %5)" "planned says switch but sidC is busy and on the list: sidB (59 min left) is not sent"
+SIM_AGE=3000 nfresh; echo 'switch 2' > "$PLANNED_FILE"; sim sidC 300000 busy %6; board "started $NOW" "gen ok5"
+okgate k5
+ck nudge-ok-check-soon-cold "0|1" "$(cat "$T/g-k5.rc")|$(sent %5)" "the same with 10 min left on sidB: it is sent"
+nfresh; echo 'switch 2' > "$PLANNED_FILE"; sim sidA 300000 busy %7; board "started $NOW" "gen ok6"
+okgate k6
+ck nudge-ok-check-self-busy-holds "0|0" "$(cat "$T/g-k6.rc")|$(sent %5)" "the gate's own session sidA is busy and still has to compact: sidB is not sent"
+# the answer belongs to the board that was checked: when another round replaced it while planned was being asked, the
+# answer says nothing about the new one, and nothing is nudged this time
+nfresh; echo 'switch 2' > "$PLANNED_FILE"; board "started $NOW" "gen ok7"
+PLANNED_HOOK="printf 'started %s\ngen ok7b\n' $NOW > '$BOARD'" okgate k7
+ck nudge-ok-check-board-replaced "0|0|gen ok7b" "$(cat "$T/g-k7.rc")|$(sent %5)|$(grep '^gen ' "$BOARD")" "the board is replaced (gen ok7 -> ok7b) while planned is asked and says switch: the gate lets the turn through, no /compact goes to sidB, the new board is left alone"
+nfresh; echo 'switch 2' > "$PLANNED_FILE"; board "started $NOW" "gen ok8"
+PLANNED_HOOK="printf 'x\n' > '$IC_TMP_BASE/smart-compact-round.ended'" okgate k8
+ck nudge-ok-check-round-ended "0|0" "$(cat "$T/g-k8.rc")|$(sent %5)" "a board was deleted (the ended marker changed) while planned was asked: nothing is nudged"
+# the board is replaced before the check (during the gate's ordinary question): the check stamps the new board, so the
+# answer is about that one and its idle sessions are nudged now (they could not be checked again for ROUND_ASK_SEC)
+nfresh; echo 'switch 2' > "$PLANNED_FILE"; board "started $NOW" "gen ok10"
+FIRST_ASK_HOOK="printf 'started %s\ngen ok10b\n' $NOW > '$BOARD'" okgate k10
+ck nudge-ok-check-board-replaced-before-check "0|1|gen ok10b|checked" "$(cat "$T/g-k10.rc")|$(sent %5)|$(grep '^gen ' "$BOARD")|$(grep -o '^checked' "$BOARD")" "board ok10 turns into ok10b during the ordinary question, before the check: ok10b is stamped checked and planned's switch nudges sidB on it"
+# __round_nudge <now> <detail> <id>: the board must still be round <id> when the key is about to be typed
+nfresh; board "started $NOW" "gen ok9"
+FAKE_ON_CAPTURE="printf 'started %s\ngen ok9b\n' $NOW > '$BOARD'" SMART_COMPACT_SELF=sidA icx "__round_nudge $NOW \"\$(__round_waiting_detail $NOW)\" ok9" 2>/dev/null
+ck nudge-id-replaced-before-send "0|gen ok9b" "$(sent %5)|$(grep '^gen ' "$BOARD")" "__round_nudge for round ok9: the board turns into ok9b between the box check and the lock: no key, no mark on the new board"
 unset FAKE_SCREEN_DIR
 
 # ---- /smart-compact-exempt: a session leaves this round by its own word (the planned flow's UserPromptSubmit) ----

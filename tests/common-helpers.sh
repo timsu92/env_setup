@@ -1619,6 +1619,85 @@ for row in "api:$((HT + 3600))" "away-later:$((HT + 3700))" "api-later:$((HT + 3
 done
 got="$(PATH="$CTX_NOPY" "$CTX_NOPY/bash" -c 'set -u; . "$1"; __cache_hot_until "$2"' _ "$T/common-helpers.sh" "$HOT/api" 2>&1)"
 [ "$got" = 0 ] && pass hot-nojq-nopython-cold "neither jq nor python -> 0 (cold)" || bad hot-nojq-nopython-cold "0" "got '$got'"
+
+# ---- __btw_last: the newest /btw of a session in Claude Code's history.jsonl ----
+# /btw writes no transcript record, only a history line (display, pastedContents, timestamp in ms, project, sessionId).
+# __btw_last <sessionId> prints that line's time in epoch seconds, nothing when there is none. The file is
+# SMART_COMPACT_HISTORY_FILE, by default <CLAUDE_CONFIG_DIR or ~/.claude>/history.jsonl. Synthetic lines only.
+BTW="$T/btw"; mkdir -p "$BTW"
+ck() { if [ "$2" = "$3" ]; then pass "$1" "$4"; else bad "$1" "$4" "want '$2', got '$3'"; fi; }
+# hl <display> <timestamp json> [sessionId]: one history line (sessionId sidH unless given; "-" leaves it out)
+hl() {
+  local sid=',"sessionId":"'"${3:-sidH}"'"'
+  [ "${3:-}" != - ] || sid=''
+  printf '{"display":"%s","pastedContents":{},"timestamp":%s,"project":"/home/u/proj"%s}\n' "$1" "$2" "$sid"
+}
+ms() { printf '%s%03d' "$1" "${2:-0}"; }
+{ hl "/btw what is X" "$(ms $((HT - 900)))"; hl "/btw and Y" "$(ms "$HT" 123)"; hl "hello" "$(ms $((HT + 50)))"; } > "$BTW/newest"
+{ hl "/btw mine" "$(ms "$HT")"; hl "/btw theirs" "$(ms $((HT + 500)))" sidO; } > "$BTW/other-session"
+{ hl "/btw mine" "$(ms "$HT")"; printf 'not json /btw at all\n{"display":"/btw x","sessionId":"sidH","timestamp":\n'; } > "$BTW/broken"
+{ hl "/btw mine" "$(ms "$HT")"; printf '{"display":"/btw x","pastedContents":{},"project":"/p","sessionId":"sidH"}\n'; } > "$BTW/no-timestamp"
+{ hl "/btw mine" "$(ms "$HT")"; hl "/btw x" '"2026-12-12T10:00:00Z"'; hl "/btw y" null; hl "/btw z" true; } > "$BTW/bad-timestamp"
+{ hl "/btw mine" "$(ms "$HT")"; hl "/btw x" "$(ms $((HT + 500)))" -; } > "$BTW/no-session"
+{ hl "/btw mine" "$(ms "$HT")"; printf '{"pastedContents":{},"timestamp":%s,"project":"/btw","sessionId":"sidH"}\n' "$(ms $((HT + 500)))"; } > "$BTW/no-display"
+{ hl "/btw mine" "$(ms "$HT")"; hl "/btwx" "$(ms $((HT + 500)))"; hl "ask about /btw" "$(ms $((HT + 600)))"; hl " /btw lead" "$(ms $((HT + 700)))"; } > "$BTW/not-btw"
+{ hl "/btw mine" "$(ms $((HT - 10)))"; hl "/btw" "$(ms "$HT")"; } > "$BTW/bare"
+{ hl "/btw mine" "$(ms "$HT")"; hl "/btw x" "$(ms $((HT + 500)))" | tr -d '\n'; } > "$BTW/partial"
+{ hl "/btw theirs" "$(ms "$HT")" sidO; hl "hello" "$(ms "$HT")"; } > "$BTW/none"
+{ hl "/btw mine" "$(ms "$HT")"; printf '[1,2]\n"/btw"\n{"display":"/btw x","timestamp":%s,"sessionId":["sidH"]}\n' "$(ms $((HT + 500)))"; } > "$BTW/not-object"
+: > "$BTW/empty"
+btw_rows="newest:$HT other-session:$HT broken:$HT no-timestamp:$HT bad-timestamp:$HT no-session:$HT no-display:$HT not-btw:$HT bare:$HT partial:$HT none: not-object:$HT empty: missing:"
+for row in $btw_rows; do
+  got="$(SMART_COMPACT_HISTORY_FILE="$BTW/${row%%:*}" ic __btw_last sidH 2>&1)"
+  ck "btw-${row%%:*}" "${row#*:}" "$got" "history '${row%%:*}': '${row#*:}'"
+  got="$(SMART_COMPACT_HISTORY_FILE="$BTW/${row%%:*}" PATH="$CTX_NOJQ" "$CTX_NOJQ/bash" -c 'set -u; . "$1"; __btw_last sidH' _ "$T/common-helpers.sh" 2>&1)"
+  ck "btw-nojq-${row%%:*}" "${row#*:}" "$got" "no jq (python 3): history '${row%%:*}' gives '${row#*:}' as well"
+done
+got="$(SMART_COMPACT_HISTORY_FILE="$BTW/newest" PATH="$CTX_NOPY" "$CTX_NOPY/bash" -c 'set -u; . "$1"; __btw_last sidH' _ "$T/common-helpers.sh" 2>&1)"
+ck btw-no-parser "" "$got" "neither jq nor python: nothing, nothing on stderr"
+got="$(SMART_COMPACT_HISTORY_FILE="$BTW" ic __btw_last sidH 2>&1)"
+ck btw-directory "" "$got" "the history path is a directory: nothing, nothing on stderr"
+if [ "$(id -u)" != 0 ]; then
+  cp "$BTW/newest" "$BTW/unreadable"; chmod 000 "$BTW/unreadable"
+  got="$(SMART_COMPACT_HISTORY_FILE="$BTW/unreadable" ic __btw_last sidH 2>&1)"
+  ck btw-unreadable "" "$got" "an unreadable history: nothing, nothing on stderr"
+else
+  echo "SKIP [btw-unreadable] running as root"
+fi
+cp "$BTW/newest" "$CLAUDE_CONFIG_DIR/history.jsonl"
+got="$(env -u SMART_COMPACT_HISTORY_FILE bash -c 'set -u; . "$1"; __btw_last sidH' _ "$T/common-helpers.sh" 2>&1)"
+ck btw-default-path "$HT" "$got" "no SMART_COMPACT_HISTORY_FILE: <CLAUDE_CONFIG_DIR>/history.jsonl is read"
+rm -f "$CLAUDE_CONFIG_DIR/history.jsonl"
+got="$(SMART_COMPACT_HISTORY_FILE="$BTW/newest" ic __btw_last '' 2>&1)"
+ck btw-empty-session "" "$got" "an empty sessionId: nothing"
+
+# __cache_hot_until <transcript> [<sessionId>]: the session's newest /btw counts as a request too, the latest of the three
+# wins. The sessionId defaults to the transcript's name (<sessionId>.jsonl). History that cannot be used: the transcript alone.
+{ h_api "$HT"; ctx_u; } > "$HOT/sidH.jsonl"
+{ ctx_u; h_asst "$HT"; } > "$HOT/sidA.jsonl"
+{ ctx_u; } > "$HOT/sidN.jsonl"
+cp "$HOT/sidH.jsonl" "$HOT/sidZ.jsonl"
+{ hl "/btw later" "$(ms $((HT + 300)))"; hl "/btw asst" "$(ms $((HT + 100)))" sidA; hl "/btw only" "$(ms "$HT")" sidN; hl "/btw other" "$(ms $((HT + 300)))" sidX; } > "$BTW/hot"
+{ hl "/btw earlier" "$(ms $((HT - 300)))"; } > "$BTW/hot-older"
+printf 'garbage /btw\n{"display":"/btw","sessionId":"sidH"\n' > "$BTW/hot-broken"
+while read -r name hist tp sid want; do
+  [ "$sid" != - ] || sid=''
+  got="$(SMART_COMPACT_HISTORY_FILE="$BTW/$hist" ic __cache_hot_until "$HOT/$tp" ${sid:+"$sid"} 2>&1)"
+  ck "hot-btw-$name" "$want" "$got" "transcript $tp, history $hist${sid:+, sessionId $sid}: $want"
+done <<ROWS
+later hot sidH.jsonl - $((HT + 300 + 3600))
+later-explicit-sid hot sidH.jsonl sidH $((HT + 300 + 3600))
+other-sid-named hot sidH.jsonl sidX $((HT + 300 + 3600))
+older hot-older sidH.jsonl - $((HT + 3600))
+over-assistant hot sidA.jsonl - $((HT + 100 + 3600))
+only-btw hot sidN.jsonl - $((HT + 3600))
+broken-history hot-broken sidH.jsonl - $((HT + 3600))
+missing-history nowhere sidH.jsonl - $((HT + 3600))
+other-session hot sidZ.jsonl - $((HT + 3600))
+ROWS
+got="$(SMART_COMPACT_HISTORY_FILE="$BTW/hot" PATH="$CTX_NOJQ" "$CTX_NOJQ/bash" -c 'set -u; . "$1"; __cache_hot_until "$2"' _ "$T/common-helpers.sh" "$HOT/sidH.jsonl" 2>&1)"
+ck hot-btw-nojq "$((HT + 300 + 3600))" "$got" "no jq (python 3): the later /btw counts as well"
+
 # a long transcript whose newest api-request is at the end is answered from the tail
 hbig="$HOT/big"; : > "$hbig"
 for _ in $(seq 1 2000); do printf '{"type":"user","isSidechain":false,"message":{"role":"user","content":"%s"}}\n' "$(head -c 20000 /dev/zero | tr '\0' x)"; done >> "$hbig"

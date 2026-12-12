@@ -213,6 +213,7 @@ cc_reset() {
 cc_pasted() { mkdir -p "$CC/pastes"; printf '%s' "$2" > "$CC/pastes/$1"; [ "$(cat "$CC/paste-n" 2>/dev/null || echo 0)" -ge "$1" ] || echo "$1" > "$CC/paste-n"; }
 # cc_screen: the model behind the fake screen too (see the header); the fake tmux keeps working
 cc_screen() { : > "$CC/screen-mode"; export FAKE_SCREEN="$CC/hardcopy" FAKE_CURSOR_FILE="$CC/screen-cursor"; cc_draw; }
+cc_noscreen() { rm -f "$CC/screen-mode"; unset FAKE_SCREEN FAKE_CURSOR_FILE; }
 cc_draw() { bash "$T/cc.sh" draw; }
 cc_rows() { cat "$CC/rows" 2>/dev/null; }
 cc_stash() { cat "$CC/stash" 2>/dev/null; }

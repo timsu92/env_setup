@@ -3100,12 +3100,41 @@ __mux_type() {
 }
 
 # __mux_key <backend words...> <key...>: sends named keys (C-s, C-u) to the
-# pane, all in one call. tmux only.
+# pane, all in one call. On screen (#99) only C-s, C-u and C-e, each `stuff`ed
+# as its control character (any other key fails before anything is sent).
 __mux_key() {
-  [ "${1:-}" = tmux ] || return 1
-  local __s="$2" __p="$3"
-  shift 3
-  tmux -S "$__s" send-keys -t "$__p" "$@" >/dev/null 2>&1
+  local __s="$2" __p="$3" __k __t=''
+  case "${1:-}" in
+    tmux) shift 3; tmux -S "$__s" send-keys -t "$__p" "$@" >/dev/null 2>&1 ;;
+    screen)
+      shift 3
+      for __k in "$@"; do
+        case "$__k" in C-s) __t+=$'\x13' ;; C-u) __t+=$'\x15' ;; C-e) __t+=$'\x05' ;; *) return 1 ;; esac
+      done
+      [ -n "$__t" ] || return 1
+      screen -S "$__s" -p "$__p" -X stuff "$__t" >/dev/null 2>&1 ;;
+    *) return 1 ;;
+  esac
+}
+
+# __mux_box_head_screen <sty> <window>: __mux_box_scan's `rows` header
+# ("<hint> <more> <pasted>") of a screen hardcopy, the ASCII parts of which
+# (the stash hint, the overflow marker, a placeholder) hold up under its one
+# byte per character; the rows themselves do not and are left out (#99). Fails
+# when there is no box.
+__mux_box_head_screen() {
+  local __f __h __i
+  __f="${IC_TMP_BASE:-/tmp/claude-$(id -u)}"
+  mkdir -p "$__f" 2>/dev/null && __f="$(mktemp "$__f/ic-hardcopy.XXXXXX" 2>/dev/null)" || return 1
+  if ! screen -S "$1" -p "$2" -X hardcopy "$__f" >/dev/null 2>&1; then rm -f "$__f"; return 1; fi
+  for __i in 1 2 3 4 5 6 7 8 9 10; do
+    [ -s "$__f" ] && break
+    sleep 0.1
+  done
+  __h="$(tr '\000' '\001' < "$__f" 2>/dev/null | __mux_box_scan $'o\xa0' $'\001' rows | head -n1)"
+  rm -f "$__f"
+  [ -n "$__h" ] || return 1
+  printf '%s\n' "$__h"
 }
 
 # __mux_paste <backend words...> <text>: puts <text> into the input box as one

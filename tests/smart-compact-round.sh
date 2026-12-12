@@ -1632,6 +1632,18 @@ ck nudge-ok-check-soon-cold "0|1" "$(cat "$T/g-k5.rc")|$(sent %5)" "the same wit
 nfresh; echo 'switch 2' > "$PLANNED_FILE"; sim sidA 300000 busy %7; board "started $NOW" "gen ok6"
 okgate k6
 ck nudge-ok-check-self-busy-holds "0|0" "$(cat "$T/g-k6.rc")|$(sent %5)" "the gate's own session sidA is busy and still has to compact: sidB is not sent"
+# the answer belongs to the board that was checked: when another round replaced it while planned was being asked, the
+# answer says nothing about the new one, and nothing is nudged this time
+nfresh; echo 'switch 2' > "$PLANNED_FILE"; board "started $NOW" "gen ok7"
+PLANNED_HOOK="printf 'started %s\ngen ok7b\n' $NOW > '$BOARD'" okgate k7
+ck nudge-ok-check-board-replaced "0|0|gen ok7b" "$(cat "$T/g-k7.rc")|$(sent %5)|$(grep '^gen ' "$BOARD")" "the board is replaced (gen ok7 -> ok7b) while planned is asked and says switch: the gate lets the turn through, no /compact goes to sidB, the new board is left alone"
+nfresh; echo 'switch 2' > "$PLANNED_FILE"; board "started $NOW" "gen ok8"
+PLANNED_HOOK="printf 'x\n' > '$IC_TMP_BASE/smart-compact-round.ended'" okgate k8
+ck nudge-ok-check-round-ended "0|0" "$(cat "$T/g-k8.rc")|$(sent %5)" "a board was deleted (the ended marker changed) while planned was asked: nothing is nudged"
+# __round_nudge <now> <detail> <id>: the board must still be round <id> when the key is about to be typed
+nfresh; board "started $NOW" "gen ok9"
+FAKE_ON_CAPTURE="printf 'started %s\ngen ok9b\n' $NOW > '$BOARD'" SMART_COMPACT_SELF=sidA icx "__round_nudge $NOW \"\$(__round_waiting_detail $NOW)\" ok9" 2>/dev/null
+ck nudge-id-replaced-before-send "0|gen ok9b" "$(sent %5)|$(grep '^gen ' "$BOARD")" "__round_nudge for round ok9: the board turns into ok9b between the box check and the lock: no key, no mark on the new board"
 unset FAKE_SCREEN_DIR
 
 # ---- /smart-compact-exempt: a session leaves this round by its own word (the planned flow's UserPromptSubmit) ----

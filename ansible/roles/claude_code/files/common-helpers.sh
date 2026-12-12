@@ -519,7 +519,7 @@ __gate() {
               __round_list_write "$scan_id" "$(date +%s)" "$detail"
               # (only with a list: when the list is empty another session holds the right to switch, and
               # nobody has to be sent anything)
-              [ -z "$waiting" ] || __round_nudge "$now" "$detail"
+              [ -z "$waiting" ] || __round_nudge "$now" "$detail" "$scan_id"
               if [ -n "$abort_fn" ] && ! "$abort_fn"; then
                 [ "$pl" = 0 ] || __round_leave "${SMART_COMPACT_SELF:-}" "$scan_id"
                 __round_list_drop
@@ -619,9 +619,14 @@ __gate() {
             case "$__HELPER_OUT" in
               stay) __round_clear_if "$RB_id" "$me" ;;
               switch\ *)
-                now=$(date +%s)
-                detail="$(__round_waiting_detail "$now")"
-                [ -z "$detail" ] || __round_nudge "$now" "$detail" ;;
+                # (the answer is about the board this lap read: when it was replaced or a board was deleted while
+                # the question ran, the answer says nothing about the round there now, so nothing is nudged this
+                # time; __round_nudge checks the id once more under the lock, right before each key)
+                if [ "$(__round_ended_read)" = "$seen_ended" ] && __round_is "$RB_id"; then
+                  now=$(date +%s)
+                  detail="$(__round_waiting_detail "$now")"
+                  [ -z "$detail" ] || __round_nudge "$now" "$detail" "$RB_id"
+                fi ;;
             esac
           fi
         fi
@@ -1892,6 +1897,15 @@ __round_refresh() {
   return "$rc"
 }
 
+# __round_is <id>: 0 when the board exists and is round <id> (its RB_id). It reads without the lock and leaves the
+# caller's RB_* variables as they were.
+__round_is() {
+  # shellcheck disable=SC2086  # the board fields, split on purpose (__RB_VARS)
+  local $__RB_VARS
+  __round_read
+  [ "$RB_exists" = 1 ] && [ -n "${1:-}" ] && [ "$RB_id" = "$1" ]
+}
+
 # __round_exists: 0 when the board exists. It reads without the lock and leaves the caller's RB_*
 # variables as they were.
 __round_exists() {
@@ -2099,7 +2113,7 @@ __round_nudge_held() {
   return 1
 }
 
-# __round_nudge <now> [<detail>]: for the gate that waits for the round (and for a gate whose check of a
+# __round_nudge <now> [<detail> [<id>]]: for the gate that waits for the round (and for a gate whose check of a
 # round it does not wait for gets `switch` from the planned query, see __gate), types `/compact <text>`
 # (SMART_COMPACT_NUDGE_COMPACT_TEXT) into every session that has to compact before the switch
 # but will not do it by itself, so that the wait does not depend on the user coming back to it.
@@ -2126,7 +2140,9 @@ __round_nudge_held() {
 #     nudged session stops until the user comes back, so it is sent only once the busy ones are
 #     on their way too, unless its cache would go cold first. <detail> is the list the caller
 #     has just counted (__round_waiting_detail's output); without it the list is counted here,
-#     and only when a pick needs it
+#     and only when a pick needs it. <id>, when given, is the round the caller's answer belongs to
+#     (RB_id): a board that is another round, at the start or under the lock before a key, gets
+#     nothing, and the loop ends
 # The picks are then handled one at a time, each with its own look at the input box and its own
 # short stay under the lock, so that what separates the look from the key is one box check and
 # not the later sessions' work. The box is looked at outside the lock, because
@@ -2158,13 +2174,14 @@ __round_nudge() {
   # shellcheck disable=SC2086  # the board fields, split on purpose (__RB_VARS)
   local now="${1:-0}" $__RB_VARS
   local self scan pid sid status wf name ns cwd roll tp ctx hot mux need ph dir box i want got act ok
-  local detail="${2:-}" have_detail=0 held=''
+  local detail="${2:-}" have_detail=0 held='' want_id="${3:-}"
   local -a pick_sid=() pick_mux=() mw=()
   [ "$#" -lt 2 ] || have_detail=1
   want="$(printf '%s' "/compact $SMART_COMPACT_NUDGE_COMPACT_TEXT" | LC_ALL=C tr -d ' \t\r\n')"
   case "$now" in ''|*[!0-9]*) now=0 ;; esac
   __round_read
   [ "$RB_exists" = 1 ] || return 0
+  [ -z "$want_id" ] || [ "$RB_id" = "$want_id" ] || return 0
   self="$(__round_self)"
   scan="$(__sessions_scan 2>/dev/null)"
   [ -n "$scan" ] || return 0
@@ -2209,6 +2226,9 @@ __round_nudge() {
     esac
     __round_lock || return 0
     __round_read
+    # (a board that another round has replaced since is not the round this nudge is for: it ends the loop like a board
+    # that is gone)
+    if [ "$RB_exists" = 1 ] && [ -n "$want_id" ] && [ "$RB_id" != "$want_id" ]; then RB_exists=0; fi
     if [ "$RB_exists" = 1 ] && __round_nudge_open "$sid" "$now"; then
       ok=1
       case "$act" in

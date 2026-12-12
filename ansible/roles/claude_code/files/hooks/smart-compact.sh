@@ -217,16 +217,16 @@ while [ -n "$PID_PLANNED$PID_FORCED" ]; do
   if [ "$WHO" = "$PID_PLANNED" ]; then RC_PLANNED=$RC; PID_PLANNED=""
   else RC_FORCED=$RC; PID_FORCED=""; fi
 done
-# __rc_file <file> <var>: <var> becomes the number in <file>, when it holds one.
+# __read_rc_file <file> <var>: <var> becomes the number in <file>, when it holds one.
 # The code a flow wrote there wins over the one `wait` reported (see "Exit
 # code" in the header).
-__rc_file() {
+__read_rc_file() {
   local v=""
   { read -r v < "$1"; } 2>/dev/null
   case "$v" in ''|*[!0-9]*) ;; *) printf -v "$2" '%s' "$v" ;; esac
 }
-__rc_file "$TMP/rc-planned" RC_PLANNED
-__rc_file "$TMP/rc-forced" RC_FORCED
+__read_rc_file "$TMP/rc-planned" RC_PLANNED
+__read_rc_file "$TMP/rc-forced" RC_FORCED
 
 if [ -s "$TMP/out-planned" ] && [ -s "$TMP/out-forced" ]; then
   if __context_json "$TMP/out-forced" && __context_json "$TMP/out-planned" \

@@ -438,6 +438,15 @@ rflow forced "$T/stop.json"; wait "$EP"; RC=$?
 ck "real-rcfile-forced-exit" "rc=0 file=0" "rc=$RC file=$(rcf)"
 rflow planned "$T/stop.json"; wait "$EP"; RC=$?
 ck "real-rcfile-planned-exit" "rc=0 file=0" "rc=$RC file=$(rcf)"
+# an untrapped TERM inside the exit wrapper, right before `builtin exit`: the EXIT trap still writes the code the
+# flow chose, not the $? of the wrapper's own last step. The flows' rc-file lines are taken as they are and run in a
+# shell whose DEBUG trap (set -T reaches into functions) sends that TERM at exactly that command.
+for f in forced planned; do
+  sed -n '/^__RC_FILE=/,/ EXIT$/p' "$REAL/hooks/smart-compact-$f.sh" > "$T/rcblock.sh"
+  rm -f "$T/rcf"
+  SMART_COMPACT_RC_FILE="$T/rcf" bash -c 'set -T; . "$1"; trap '"'"'case "$BASH_COMMAND" in "builtin exit"*) kill -TERM $$ ;; esac'"'"' DEBUG; exit 3' _ "$T/rcblock.sh" 2>/dev/null; RC=$?
+  ck "real-rcfile-$f-term-inside-exit" "lines=4 rc=143 file=3" "lines=$(wc -l < "$T/rcblock.sh") rc=$RC file=$(rcf)"
+done
 # run on their own, without SMART_COMPACT_RC_FILE: nothing written, nothing on stderr
 for f in forced planned; do
   reset; "$REAL/hooks/smart-compact-$f.sh" < "$T/stop.json" > "$T/out" 2> "$T/err"; RC=$?

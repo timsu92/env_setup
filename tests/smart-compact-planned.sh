@@ -941,6 +941,11 @@ st_all "idle-skip-state" "phase=stopped skip=1 suppress=0"
 idle draft "7 1 0" inputbox_fail=0
 ck "idle-draft-nothing-sent" "" "$(sent)"
 st_all "idle-draft-paused" "phase=paused kind=planned suppress=0 inputbox_fail=0"
+# a queued message (#101) is the user speaking too: paused, nothing sent (the box was read fine)
+printf '%s\n%s\n%s\n❯%sPress up to edit queued messages\n%s\n' '❯ during-hook' '  ⎿  Queued · ctrl+x ctrl+s to send now' "$RULE" "$NB" "$RULE" > "$T/screen-queued"
+idle queued "2 3 0" inputbox_fail=0
+ck "idle-queued-nothing-sent" "" "$(sent)"
+st_all "idle-queued-paused" "phase=paused kind=planned suppress=0 inputbox_fail=0"
 # unsure (cursor query fails / no box): takeover with inputbox_fail=1
 export FAKE_FAIL_CURSOR=1
 idle empty "2 1 0"
@@ -1418,6 +1423,31 @@ st_all "pc-unsure-state" "phase=standby suppress=1 inputbox_fail=1"
 FAKE_SCREEN="$T/screen-empty"
 pc_bg inputbox_fail=1; pc_wait 5
 st_all "pc-empty-resets-inputbox-fail" "phase=continuing inputbox_fail=0"
+
+# a queued message (#101): the user sent something during PostCompact. Claude Code sends it once the hook
+# is over, so 繼續 would pile onto it: the user took over (standby, suppress), nothing sent, and the box was
+# read fine (no inputbox_fail)
+QL='  ⎿  Queued · ctrl+x ctrl+s to send now'
+printf '%s\n%s\n%s\n❯%sPress up to edit queued messages\n%s\n' '❯ during-hook' "$QL" "$RULE" "$NB" "$RULE" > "$T/screen-queued"
+printf '%s\n%s\n%s\n❯%s\n%s\n' '❯ an earlier prompt' '' "$RULE" "$NB" "$RULE" > "$T/screen-empty3"
+FAKE_SCREEN="$T/screen-queued" FAKE_CURSOR="2 3 0"
+pc_bg; pc_wait 5
+ck "pc-queued-nothing-sent" "" "$(sent)"
+st_all "pc-queued-state" "phase=standby suppress=1 inputbox_fail=0"
+# the race: the message gets queued after the box check that chose 繼續 (capture 1), before the key goes in.
+# The last look right before the key (capture 2) sees it: the same takeover, nothing sent.
+cp "$T/screen-empty3" "$T/screen-live"; FAKE_SCREEN="$T/screen-live"; rm -f "$T/ncap"
+export FAKE_ON_CAPTURE="n=\$(( \$(cat '$T/ncap' 2>/dev/null || echo 0) + 1 )); echo \$n > '$T/ncap'; [ \$n -ge 2 ] && cp '$T/screen-queued' '$T/screen-live'; true"
+pc_bg; pc_wait 5
+ck "pc-queued-race-nothing-sent" "" "$(sent)"
+st_all "pc-queued-race-state" "phase=standby suppress=1 inputbox_fail=0"
+# (with nothing queued the same run sends 繼續 after two captures, so the row above hit the last look)
+cp "$T/screen-empty3" "$T/screen-live"; rm -f "$T/ncap"
+export FAKE_ON_CAPTURE="n=\$(( \$(cat '$T/ncap' 2>/dev/null || echo 0) + 1 )); echo \$n > '$T/ncap'; true"
+pc_bg; pc_wait 5
+ck "pc-queued-race-control" "$EXP_CONT|2" "$(sent)|$(cat "$T/ncap")"
+unset FAKE_ON_CAPTURE
+FAKE_SCREEN="$T/screen-empty" FAKE_CURSOR="2 1 0"
 
 # b4-loop-guard: a planned compact that came back with `stay` and sent 繼續, then the next completed
 # task with the budget still at 2. The context is now 120000 (after the boundary), so the flow stays in

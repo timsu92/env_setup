@@ -794,8 +794,8 @@ __on_stop() {
 # run first and the input box is checked last, right before the lock, so
 # nothing slow sits between the check and the keys. The lock only re-reads and
 # writes the phase, the keys go out after it. Outcomes by precedence: skip ->
-# nothing; no backend or an unsure box -> takeover; a draft (the user is busy
-# with something) -> paused; else the budget picks the text.
+# nothing; no backend or an unsure box -> takeover; a draft or a queued message
+# (the user is busy with something, #101) -> paused; else the budget picks the text.
 __on_notification() {
   local backend box cur='' acc='' budget n next text
   local -a bw
@@ -821,7 +821,7 @@ __on_notification() {
   box="$(__mux_inputbox_state "${bw[@]}")"
   case "$box" in
     empty|placeholder) ;;
-    draft) __ic_pause stopped || true; return 0 ;;
+    draft|queued) __ic_pause stopped || true; return 0 ;;
     *) __ic_takeover stopped 1 || true; return 0 ;;
   esac
   if [ -n "$n" ] && [ "$n" -gt "$SMART_COMPACT_WARN_TASKS" ]; then
@@ -930,7 +930,8 @@ __pick_switch() {
 # round is over both send 繼續 (waiting -> continuing). The budget is not looked at
 # any more. __ic_wait_abort ends the hook without sending (gate or hold rc 4) once the
 # user or another hook took over or claude is gone. The input box is checked
-# last, right before the lock. Only this flow's own compact (compacting) is handled here: any other
+# last, right before the lock, and once more right before 繼續 (a queued message
+# either time: no 繼續, #101). Only this flow's own compact (compacting) is handled here: any other
 # compact while a round is on (the user's, Claude Code's own, another session's) is held by the forced
 # flow's PostCompact (__hw_hold_foreign), and this one does nothing for it.
 __on_post_compact() {
@@ -982,7 +983,9 @@ __on_post_compact() {
   box="$(__mux_inputbox_state "${bw[@]}")"
   case "$box" in
     empty|placeholder) ;;
-    draft) __ic_takeover waiting || true; return 0 ;;
+    # (a queued message: the user sent something during this hook, which Claude Code sends once the
+    # hook is over; 繼續 would pile onto it, #101)
+    draft|queued) __ic_takeover waiting || true; return 0 ;;
     *) __ic_takeover waiting 1 || true; return 0 ;;
   esac
   __cs_lock || return 0
@@ -999,7 +1002,12 @@ __on_post_compact() {
   # The lock is released but signals stay deferred through the send, so the
   # text and its CR go out as a unit; a signal meanwhile is replayed after.
   __unlock
-  __mux_send "${bw[@]}" "$SMART_COMPACT_CONTINUE_TEXT" || true
+  # One more look right before the key: a message queued (or a draft typed) since the check above
+  # gets nothing on top of it, and the flow gives the session back (#101).
+  case "$(__mux_inputbox_state "${bw[@]}")" in
+    empty|placeholder) __mux_send "${bw[@]}" "$SMART_COMPACT_CONTINUE_TEXT" || true ;;
+    *) __cs_leave; __ic_takeover continuing || true; return 0 ;;
+  esac
   __cs_leave
 }
 

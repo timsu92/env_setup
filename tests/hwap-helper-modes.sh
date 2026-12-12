@@ -189,6 +189,14 @@ for mode in jq python; do
     "$(ac 1 $EA false ok true 40.0 "$R5" 20.0 "$R7"),$A2" \
 "1 $KA 0 0 40 $E5 20 $E7 - -
 2 $KB 1 1 1 $E5 2 $E7 - -"
+  accts $mode "plan.expired alt: usable 0, its numbers as they are" \
+    "$(ac 1 $EA false ok false 40.0 "$R5" 20.0 "$R7" | sed 's/}$/,"plan":{"expired":true}}/'),$A2" \
+"1 $KA 0 0 40 $E5 20 $E7 - -
+2 $KB 1 1 1 $E5 2 $E7 - -"
+  accts $mode "plan.expired false alt: usable 1" \
+    "$(ac 1 $EA false ok false 40.0 "$R5" 20.0 "$R7" | sed 's/}$/,"plan":{"expired":false}}/'),$A2" \
+"1 $KA 0 1 40 $E5 20 $E7 - -
+2 $KB 1 1 1 $E5 2 $E7 - -"
   accts $mode "token_expired alt: usable 0, its own last numbers" \
     "$(ac 1 $EA false token_expired false 40.0 "$R5" 20.0 "$R7"),$A2" \
 "1 $KA 0 0 12 $E5 34 $E7 - -

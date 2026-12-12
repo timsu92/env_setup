@@ -114,10 +114,10 @@
 # none):
 #   <num> <key> <active 0|1> <usable 0|1> <p5> <r5> <p7> <r7> <mult5> <mult7>
 #                               <key> as above. <usable> is 1 only for an ok,
-#                               not disabled account that the decision's own
-#                               "usable" rule passes (the pct/threshold part of
-#                               the filter it applies to alternates; unlike the
-#                               decision, `accounts` does not look at plan.expired).
+#                               not disabled account whose plan has not expired
+#                               and that the decision's own "usable" rule passes
+#                               (the same filter the decision applies to
+#                               alternates).
 #                               The pcts and resets are as in
 #                               `current`, from usage when usageStatus is ok,
 #                               else from lastGoodUsage, else 0. <mult5>/<mult7>
@@ -399,7 +399,8 @@ JQ_PCT_DEFS="$JQ_KEY_DEFS$JQ_TS_DEFS"'
   def usable: (exhausted("fiveHour") | not) and (exhausted("sevenDay") | not);
   # A missing plan, or one that does not say expired: true, is not expired.
   def plan_expired: (try .plan.expired catch null) == true;
-  # An account the decision and `planned` may move to or wait for.
+  # An account the decision and `planned` may move to or wait for, and that
+  # `accounts` may call usable.
   def eligible: .usageStatus == "ok" and .disabled != true and (plan_expired | not);
   # The usage of an account whose usageStatus is not ok, rebuilt from what is left
   # of it (see the header): the account with .usage set to the windows that carry a
@@ -568,7 +569,8 @@ def plan_expired(a):
     p = a.get('plan')
     return isinstance(p, dict) and p.get('expired') is True
 
-# An account the decision and `planned` may move to or wait for.
+# An account the decision and `planned` may move to or wait for, and that
+# `accounts` may call usable.
 def eligible(a):
     return a.get('usageStatus') == 'ok' and a.get('disabled') is not True and not plan_expired(a)
 
@@ -739,7 +741,7 @@ if [ "$accounts" = 1 ]; then
         then .usage = .lastGoodUsage | .usageStatus = "lastgood"
         else .usage = null end;
       (.accounts // []) | sort_by(.number)[]
-      | (.usageStatus == "ok" and .disabled != true and usable) as $u
+      | (eligible and usable) as $u
       | "\(.number) \(key(.)) \(if .active == true then 1 else 0 end) \(if $u then 1 else 0 end) \(shown | "\(fin("fiveHour")) \(fin("sevenDay"))") \(mults($tiers) | map(if . == null then "-" else tostring end) | join(" "))"
     ' 2>/dev/null)" || { emit 'error:cswap_output_unparsable'; exit 0; }
   else
@@ -755,7 +757,7 @@ def shown(a):
     return dict(a, usage=None)
 
 for a in sorted(d.get('accounts') or [], key=lambda x: x.get('number', 0)):
-    u = a.get('usageStatus') == 'ok' and a.get('disabled') is not True and usable(a)
+    u = eligible(a) and usable(a)
     s = shown(a)
     print('%s %s %d %d %s %s %s' % (a.get('number'), key(a), 1 if a.get('active') is True else 0, 1 if u else 0,
                                     fin(s, 'fiveHour'), fin(s, 'sevenDay'), ' '.join('-' if m is None else '%g' % m for m in mults(a))))

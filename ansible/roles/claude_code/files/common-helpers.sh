@@ -62,6 +62,13 @@ SMART_COMPACT_PAUSE_REPLY_STANDBY='smart compact：下一次計畫切換會暫�
 SMART_COMPACT_PAUSE_REPLY_ARMED='smart compact：agent 做完這個 task 停下後會暫停，不會自動 compact'
 SMART_COMPACT_PAUSE_REPLY_PAUSED='smart compact：已暫停在 compact 之前，自己 /compact 時照常切帳號'
 SMART_COMPACT_PAUSE_REPLY_LATER='smart compact：這次 compact 照常進行，下一次計畫切換會暫停在 compact 之前'
+# What /smart-compact-resume answers, by where it leaves the flow: stopped (the next idle_prompt, which
+# Claude Code sends after a blocked command as after a turn, types /compact), armed (the agent still
+# stops first), standby (nothing to start now), or a later phase of this flow or the forced flow's.
+SMART_COMPACT_RESUME_REPLY_STOPPED='smart compact：已恢復，一分鐘內沒有打字就會自動 compact'
+SMART_COMPACT_RESUME_REPLY_ARMED='smart compact：已取消暫停，agent 做完這個 task 停下後會自動 compact'
+SMART_COMPACT_RESUME_REPLY_STANDBY='smart compact：已清掉暫停、skip 與 suppress，下一次計畫切換照常進行'
+SMART_COMPACT_RESUME_REPLY_LATER='smart compact：已清掉暫停、skip 與 suppress，這次的流程照常進行'
 
 # ---- the forced switch flow (hooks/smart-compact-forced.sh) ----
 # A stopping phase older than this means the queued /compact never ran.
@@ -2715,7 +2722,7 @@ __is_handback() {
 __sc_command() {
   local __f
   read -r __f _ <<< "${1:-}"
-  case "$__f" in /smart-compact-pause) printf pause ;; esac
+  case "$__f" in /smart-compact-pause) printf pause ;; /smart-compact-resume) printf resume ;; esac
   return 0
 }
 

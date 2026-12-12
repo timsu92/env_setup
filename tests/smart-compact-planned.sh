@@ -422,6 +422,12 @@ printf '%s' "{\"session_id\":\"sess1\",\"transcript_path\":\"$TP\",\"cwd\":\"$T/
   | PATH="$T/nojq" "$T/nojq/bash" "$T/hooks/smart-compact.sh" >"$T/out" 2>"$T/err"
 st_all "nojq-python-pause" "phase=paused pause=1 dirty=0"
 ck "nojq-python-pause-block" "decision=block" "$(grep -o '"decision":"block"' "$T/out" | tr -d '"' | tr : =)"
+# /smart-compact-resume too (paused goes back to stopped)
+set_state phase=paused kind=planned pause=1 dirty=0
+printf '%s' "{\"session_id\":\"sess1\",\"transcript_path\":\"$TP\",\"cwd\":\"$T/cwd\",\"hook_event_name\":\"UserPromptSubmit\",\"prompt\":\"/smart-compact-resume\"}" \
+  | PATH="$T/nojq" "$T/nojq/bash" "$T/hooks/smart-compact.sh" >"$T/out" 2>"$T/err"
+st_all "nojq-python-resume" "phase=stopped pause=0 dirty=0"
+ck "nojq-python-resume-block" "decision=block" "$(grep -o '"decision":"block"' "$T/out" | tr -d '"' | tr : =)"
 
 
 # ---- PostToolUse ----
@@ -1567,6 +1573,95 @@ jq -n --arg tp "$TP" --arg cwd "$R" '{session_id: "sess1", transcript_path: $tp,
 typer_gone
 ck "pause-cmd-text-old-typer-yields" "second|" "$(cat "$SDIR/smart-compact-typeback" 2>/dev/null)|$(grep ' send-keys ' "$FAKE_LOG")"
 kill "$EPID"; wait "$EPID" 2>/dev/null
+
+# ---- /smart-compact-resume: handled by the hook and blocked; clears pause, skip and suppress, then
+# recomputes from the phase (paused -> stopped, standby with budget <= 2 and a big enough context ->
+# stopped). The block is followed by idle_prompt as usual (spike on 2.1.346), so nothing is typed.
+RS_STOPPED="$(txt SMART_COMPACT_RESUME_REPLY_STOPPED)" RS_ARMED="$(txt SMART_COMPACT_RESUME_REPLY_ARMED)"
+RS_STANDBY="$(txt SMART_COMPACT_RESUME_REPLY_STANDBY)" RS_LATER="$(txt SMART_COMPACT_RESUME_REPLY_LATER)"
+ck "resume-replies-one-line" "4 0" "$(for r in "$RS_STOPPED" "$RS_ARMED" "$RS_STANDBY" "$RS_LATER"; do [ -n "$r" ] && echo x; done | wc -l | tr -d ' ') $(printf '%s' "$RS_STOPPED$RS_ARMED$RS_STANDBY$RS_LATER" | tr -cd '\n' | wc -c | tr -d ' ')"
+FLAGS="skip=1 suppress=1 suppress_key=K suppress_win=5h suppress_resets=5 pause=1 pause_obs=x"
+CLEARED="pause=0 pause_obs= skip=0 suppress=0 suppress_key= suppress_win= suppress_resets=0"
+# rcmd <state...>: /smart-compact-resume (or $RCMD) from that state, through the entry
+# shellcheck disable=SC2086  # $FLAGS: several key=value words on purpose
+rcmd() { PCMD="${RCMD:-/smart-compact-resume}" pcmd "$@"; }
+seed 20
+# paused -> stopped (the flag used up), no dirty: a blocked prompt runs no turn
+rcmd phase=paused kind=planned dirty=2 cheap_obs="$OBS_A" $FLAGS
+st_all "resume-cmd-paused" "phase=stopped kind=planned $CLEARED dirty=2"
+ck "resume-cmd-paused-block" "rc=0 $(blk "$RS_STOPPED")" "rc=$RC $(outj)"
+ck "resume-cmd-paused-no-keys" "" "$(sent)"
+# paused, but the account changed since the flow armed: that paused is over, the resume recomputes
+# as from standby (budget 2 here, so stopped again, now on this account)
+cfg b@x.com
+rcmd phase=paused kind=planned cheap_obs="$OBS_A" armed_key=OLD $FLAGS
+st_all "resume-cmd-paused-obs-changed" "phase=stopped kind=planned armed_key=KEY1 armed_win=5h armed_resets=$R5 $CLEARED"
+ck "resume-cmd-paused-obs-changed-obs" "b@x.com-org1 $R5 $R7" "$(st cheap_obs)"
+cfg a@x.com
+# armed with a pause: the pause is cancelled, armed stays (the agent stops and the flow compacts)
+rcmd phase=armed kind=planned armed_key=KEY1 dirty=2 $FLAGS
+st_all "resume-cmd-armed-pause" "phase=armed kind=planned armed_key=KEY1 $CLEARED dirty=2"
+ck "resume-cmd-armed-pause-block" "rc=0 $(blk "$RS_ARMED")" "rc=$RC $(outj)"
+rcmd phase=armed kind=planned
+st_all "resume-cmd-armed" "phase=armed pause=0"
+ck "resume-cmd-armed-block" "rc=0 $(blk "$RS_ARMED")" "rc=$RC $(outj)"
+# standby, budget 2, context reached (no transcript), tmux: stopped at once, armed on this account
+rcmd phase=standby dirty=2 $FLAGS
+st_all "resume-cmd-standby-stopped" "phase=stopped kind=planned armed_key=KEY1 armed_win=5h armed_resets=$R5 $CLEARED dirty=2"
+ck "resume-cmd-standby-stopped-obs" "$OBS_A" "$(st cheap_obs)"
+ck "resume-cmd-standby-stopped-block" "rc=0 $(blk "$RS_STOPPED")" "rc=$RC $(outj)"
+# then idle_prompt (which follows the block) types /compact as for any stopped
+: > "$FAKE_LOG"
+SEND_CWD="$R" send Notification --arg notification_type idle_prompt
+ck "resume-then-idle-compact" "$EXP_COMPACT" "$(sent)"
+st_all "resume-then-idle-state" "phase=to-compact"
+# standby that does not stop: only the flags are cleared
+seed 6
+rcmd phase=standby $FLAGS
+st_all "resume-cmd-standby-budget" "phase=standby $CLEARED"
+ck "resume-cmd-standby-budget-block" "rc=0 $(blk "$RS_STANDBY")" "rc=$RC $(outj)"
+seed 20
+tp_put "$(tpa 1 199372 626)"
+rcmd phase=standby $FLAGS
+st_all "resume-cmd-standby-context" "phase=standby $CLEARED"
+rm -f "$TP"
+TMUX_PANE='' rcmd phase=standby $FLAGS
+st_all "resume-cmd-standby-no-backend" "phase=standby $CLEARED"
+cp "$T/current" "$T/current.keep"; echo 'error:list' > "$T/current"
+rcmd phase=standby $FLAGS
+st_all "resume-cmd-standby-helper-error" "phase=standby $CLEARED"
+mv "$T/current.keep" "$T/current"
+# stopped stays stopped (its idle_prompt is still to come), only the flags go
+rcmd phase=stopped kind=planned $FLAGS
+st_all "resume-cmd-stopped" "phase=stopped kind=planned $CLEARED"
+ck "resume-cmd-stopped-block" "rc=0 $(blk "$RS_STOPPED")" "rc=$RC $(outj)"
+for ph in to-compact compacting waiting continuing; do
+  rcmd phase=$ph kind=planned dirty=2 $FLAGS
+  st_all "resume-cmd-$ph" "phase=$ph kind=planned $CLEARED dirty=2"
+  ck "resume-cmd-$ph-block" "rc=0 $(blk "$RS_LATER")" "rc=$RC $(outj)"
+done
+for ph in queued stopping compacting; do
+  rcmd phase=$ph kind=forced interrupted=1 $FLAGS
+  st_all "resume-cmd-forced-$ph" "phase=$ph kind=forced interrupted=1 $CLEARED"
+  ck "resume-cmd-forced-$ph-block" "rc=0 $(blk "$RS_LATER")" "rc=$RC $(outj)"
+done
+# the forced flow runs no gate for it and prints nothing
+export STUB_GATE='echo switch 2'
+seed 6
+rcmd phase=standby
+ck "resume-cmd-forced-no-gate" "rc=0 $(blk "$RS_STANDBY")|" "rc=$RC $(outj)|$(grep -v -e '^helper current' -e '^helper accounts' -e ' #{pane_pid}$' "$FAKE_LOG")"
+unset STUB_GATE
+# only the first word counts
+RCMD='please /smart-compact-resume' rcmd phase=stopped dirty=2
+st_all "resume-cmd-not-first-word" "phase=paused dirty=3"
+no_stdout "resume-cmd-not-first-word-quiet"
+RCMD='/smart-compact-resumex' rcmd phase=standby dirty=2
+st_all "resume-cmd-other-word" "phase=standby dirty=3"
+# text after the command goes back into the box, as for pause
+RCMD='/smart-compact-resume  then the docs ' rcmd phase=standby
+typer_gone
+ck "resume-cmd-text-typed-back" "tmux -S $SOCK send-keys -l -t %3 then the docs " "$(grep ' send-keys ' "$FAKE_LOG")"
+seed 20
 unset FAKE_SCREEN FAKE_CURSOR
 
 # ---- leaving paused ----

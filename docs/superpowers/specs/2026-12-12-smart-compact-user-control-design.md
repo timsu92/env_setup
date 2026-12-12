@@ -234,3 +234,21 @@ Spec issue：#92。
 - **請使用者確認**：
   - screen 上被擋下的 prompt 不自動送出 (只留在框裡並說明)
   - resume 進入 `stopped` 後，由背景程序代替 `idle_prompt` 打 `/compact`
+
+## Tickets
+
+由 `/mattpocock-skills:to-tickets` 在 2026-12-12 切出，依 blocking 順序排列。互不依賴的 ticket 並行。
+
+| issue | ticket | blocked by |
+|---|---|---|
+| #93 | D0：fake tmux 的送鍵腳本 (prefactor) | 無 |
+| #94 | D8：nudge 的時機與 cache 熱度算 /btw | 無 |
+| #95 | D1：/smart-compact-pause 與 paused，指令由 hook block | #93 (D0) |
+| #96 | D4：強制流程遇到草稿先 Ctrl+S 暫存，還原後比對 (tmux、單行) | #93 (D0) |
+| #97 | D2：/smart-compact-resume 取代 standby | #95 (D1) |
+| #98 | D3：真正的 /smart-compact-skip，取代 exempt skill | #95 (D1) |
+| #99 | D5：多行貼回、[Pasted text …] 展開與 screen | #96 (D4) |
+| #100 | D6：nudge 遇到草稿也先暫存，這一輪照常等它 | #96 (D4) |
+| #101 | D7：送鍵前先看排隊的訊息 | #96 (D4) |
+| #102 | D9：真 Claude Code 的端到端 Docker 測試 | #97、#98、#99、#100、#101 |
+| #103 | D10：smart compact 的介紹影片 | #94 到 #102 (前置檢查可以先做) |

@@ -72,6 +72,7 @@ render() {
   local rl; rl="$(printf ',"rate_limits":{"five_hour":{"used_percentage":%s,"resets_at":%s},"seven_day":{"used_percentage":%s,"resets_at":%s}}' \
       "$s5" "${S_R5:-$((NOW+7200))}" "$s7" "${S_R7:-$((NOW+259200))}")"
   [ -n "${NO_RL:-}" ] && rl=""
+  [ -z "${CTX:-}" ] || rl="$rl,\"context_window\":$CTX"
   RAW="$(printf '{"session_id":"%s","transcript_path":"%s","model":{"display_name":"M"},"workspace":{"current_dir":"%s"}%s}' \
       "$sid" "$tp" "$T/cwd" "$rl" |
     env IC_TMP_BASE="$IC_TMP_BASE" CLAUDE_CONFIG_DIR="$T/cfg" XDG_DATA_HOME="$T/xdg" STATUSLINE_COLS=200 PATH="$p" HWAP_HINT_DIR="${HINT_DIR_OVERRIDE:-$HD}" \
@@ -79,6 +80,7 @@ render() {
   TXT="$(printf '%s' "$RAW" | sed 's/\x1b\[[0-9;]*m//g')"
   RATE="$(printf '%s' "$TXT" | sed -n 2p | grep -oE '[0-9]+%/[0-9]+%' | head -1)"
   CALLS="$(wc -l < "$T/calls")"
+  CTXT="$(printf '%s' "$TXT" | sed -n 2p | grep -oE '[0-9.]+[kM]?/[0-9.]+[kM]? \([0-9]+%\)' | head -1)"
 }
 check() { # mode label ok-bool detail
   if [ "$3" = 1 ]; then echo "PASS [$1] $2"; else echo "FAIL [$1] $2 -> $4"; fail=1; fi
@@ -89,6 +91,14 @@ expect_rate() { # mode label expected
 
 for mode in jq python; do
   cswap_json 10 20 30 > "$T/c-fresh.json"
+
+  # context: since Claude Code 2.1.336 used_percentage is of the auto-compact window, not of
+  # context_window_size; the percentage shown next to used/size is of the size itself
+  CTX='{"total_input_tokens":120000,"context_window_size":1000000,"used_percentage":15}' render $mode 40 50 idle "$T/c-fresh.json"
+  [ "$CTXT" = "120k/1M (12%)" ] && check $mode "context: pct is of the full window, not of used_percentage" 1 || check $mode "context: pct is of the full window, not of used_percentage" 0 "got '$CTXT'"
+  # input from before 2.1.336, where used_percentage was of the size: the same figure
+  CTX='{"total_input_tokens":50000,"context_window_size":200000,"used_percentage":25}' render $mode 40 50 idle "$T/c-fresh.json"
+  [ "$CTXT" = "50k/200k (25%)" ] && check $mode "context: input from before 2.1.336 reads the same" 1 || check $mode "context: input from before 2.1.336 reads the same" 0 "got '$CTXT'"
 
   rm -f "$CACHE"
   render $mode 41 51 running "$T/c-fresh.json"

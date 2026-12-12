@@ -285,10 +285,15 @@ __tokens_remaining() {
   if [ "$r" -lt 0 ]; then r=0; fi
   printf '%d' "$r"
 }
+# The percentage of the full window (context_window_size), so it matches the
+# used/size figures it is shown with. Not context_window.used_percentage: since
+# Claude Code 2.1.336 that one is of the auto-compact window (before, it was of
+# context_window_size, which this gives as well). 0 when the size is unknown.
 __tokens_pct_int() {
-  local p
-  p="$(__field 'context_window.used_percentage')"
-  __norm_int "$p"
+  local u t
+  u="$(__norm_int "$(__tokens_used)")"
+  t="$(__norm_int "$(__tokens_total)")"
+  if [ "$t" -gt 0 ]; then printf '%d' $((u * 100 / t)); else printf '0'; fi
 }
 __tick() {
   if [ -n "${STATUSLINE_CLOCK_OVERRIDE:-}" ]; then

@@ -527,9 +527,11 @@ D 的框裡有使用者打到一半的字時，送鍵的 gate 跟強制流程一
 - **有暫存提示，但讀不出完整原文** (內容超出畫面、有 `[Pasted text …]`，或者是多行的草稿)：這一圈不送，也不記 `skipped`，下一圈再看。強制流程會停在這裡等，nudge 不等，因為它還要照顧其他 session
 - **screen**：看不到框裡的文字，也送不了 Ctrl+S，所以照舊記 `skipped` (#99 處理)
 
-等框變空要 sleep，而登記板的鎖底下不能 sleep，所以 gate 先在鎖底下記 `session D sent` 佔住，放開鎖之後才送 Ctrl+S 或清空，同時等待的另一個 gate 在鎖底下看到這個 `sent` 就不送，所以 D 只會收到一次 Ctrl+S 與一次 `/compact`。框沒有變空 (例如對話框正好在這時跳出來) 時把佔住的 `sent` 改成 `skipped`，這一輪不等它，也不打 `/compact`。鍵送不出去，或者清空之前框已經變了，就把原本那一行放回去，下一圈再試。這些改動只在登記板上還是自己佔住的那一行時才做，D 自己的 `PreCompact` 已經寫了 `compacting` 的話就留著。
+等框變空要 sleep，而登記板的鎖底下不能 sleep，所以 gate 先在鎖底下記 `session D sent` 佔住，放開鎖之後才送 Ctrl+S 或清空，同時等待的另一個 gate 在鎖底下看到這個 `sent` 就不送，所以 D 只會收到一次 Ctrl+S 與一次 `/compact`。框沒有變空 (例如對話框正好在這時跳出來) 時把佔住的 `sent` 改成 `skipped`，這一輪不等它，也不打 `/compact`。鍵送不出去，或者清空之前框已經變了，就把原本那一行放回去，下一圈再試。這些改動只在登記板還是佔住時那一輪、上面還是自己佔住的那一行時才做，D 自己的 `PreCompact` 已經寫了 `compacting`，或登記板已經換成另一輪的話就留著。
 
-**草稿回來後只比對**：截下的行存進 D 自己 session 目錄的 `smart-compact-draft`。D compact 完，`PostCompact` 被擋到這一輪結束 (步驟 5)，結束之後 Claude Code 才把暫存的草稿放回框裡，所以 D 的 `PostCompact` 結束前照故事 2 開一個背景程序，等草稿回來再比對，說明寫進 `smart-compact-restore.log`。清空後打回的草稿已經在框裡，`PostCompact` 當場比對，說明寫在 stderr。兩種都不按 Enter，也不送「繼續」，因為 D 的 agent 本來就照 compact 的指示停著。這一輪在 D compact 之前就結束時沒有擋，草稿一樣在回來後比對。
+`/compact` 的文字與 Enter 是分兩次送的，所以可能文字進了框而 Enter 沒送到。這時不再按 Ctrl+S，因為框裡現在是 `/compact`，再按會把它存進暫存、蓋掉使用者的草稿。程式重讀一次框，框裡剛好是這段文字就再補一次 Enter，還是送不到就什麼都不再送，佔住的 `sent` 與存下的行都留著，120 秒後的那一圈看到半送出的 nudge 只補 Enter。強制流程遇到同樣的情況也不按第二次 Ctrl+S，直接切帳號，存下的行留在 `smart-compact-draft`，並在 stderr 留一行說明。
+
+**草稿回來後只比對**：截下的行存進 D 自己 session 目錄的 `smart-compact-draft`，多記一行這一輪的代號與時間。D 的 `PostCompact` 只認得有這一行的檔案，登記板已經是另一輪，或時間已經超過 900 秒 (送了之後 D 一直沒有 compact) 時當成過期的，刪掉不比對，沒有這一行的是強制流程自己的檔案，不去動它。D compact 完，`PostCompact` 被擋到這一輪結束 (步驟 5)，結束之後 Claude Code 才把暫存的草稿放回框裡，所以 D 的 `PostCompact` 結束前照故事 2 開一個背景程序，等草稿回來再比對，說明寫進 `smart-compact-restore.log`。清空後打回的草稿已經在框裡，`PostCompact` 當場比對，說明寫在 stderr。兩種都不按 Enter，也不送「繼續」，因為 D 的 agent 本來就照 compact 的指示停著。這一輪在 D compact 之前就結束時沒有擋，草稿一樣在回來後比對。
 
 **有草稿的 session 之後自己 compact**：草稿移不開而記成 `skipped` 的 session，`skipped` 只代表這一輪不等它。它之後自己 compact 時，`PreCompact` 會把 `skipped` 改成 `compacting`，這一輪又會等它 compact 完。
 

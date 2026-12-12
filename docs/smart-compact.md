@@ -71,7 +71,12 @@ hook 不能執行 slash command，所以 smart compact 用 tmux 的 `send-keys` 
 
 只有 `empty` 與 `placeholder` 會送鍵。強制流程遇到 `draft` 時先把草稿移開再送 (故事 2 的〈框裡有草稿時先暫存再 compact〉)。
 
-**對話框開著時不碰輸入框**：Claude Code 2.1.346 實測，框裡有字時對話框顯示在框的上方，框仍然看得到，對話框底下多一行 `Send or clear your message to answer · ctrl+s to stash`。這時 Enter 把框裡的字排進佇列而對話框不關，Ctrl+S 把草稿暫存起來並讓對話框拿回焦點，之後打的字會被丟掉。框是空的時對話框直接佔走整個輸入區，`❯` 那一行不見，單一個數字會直接選中選項。所以從框上方的橫線往上找，跳過空白行與靠右的提示行 (`draft stashed`、`ctrl+y to paste deleted text` 這類前面有 10 個以上空白的行)，第一行整行就是 `Send or clear your message to answer` (後面可以接 ` · ctrl+s to stash`) 或 `You can answer in a moment` 時。2.1.346 在這一行與橫線之間留一行空白，使用者自己有暫存時那一行是 `draft stashed`，而輸出裡夾著同樣的字不算，或者找不到輸入框而畫面最後 3 行 (不算空行) 裡有 `Do you want to proceed?`、`tab to amend`、`esc to cancel`、`enter to select`、`enter to submit`、`Type something else` (不分大小寫，2.1.336 寫成 `Esc to cancel`) 時，判斷成 `dialog`。只看這兩個位置，因為同樣的字出現在輸出或草稿裡時不是對話框，而草稿很長時那一行離畫面底部很遠，也要認得出來。每個呼叫的地方都把它當成 `unsure`，也就是不送鍵，而強制流程啟動時遇到它會停在 hook 裡等對話框關掉 (故事 2)。
+**對話框開著時不碰輸入框**：Claude Code 2.1.346 實測，框裡有字時對話框顯示在框的上方，框仍然看得到，對話框底下多一行 `Send or clear your message to answer · ctrl+s to stash`。這時 Enter 把框裡的字排進佇列而對話框不關，Ctrl+S 把草稿暫存起來並讓對話框拿回焦點，之後打的字會被丟掉。框是空的時對話框直接佔走整個輸入區，`❯` 那一行不見，單一個數字會直接選中選項。所以下面兩種情況判斷成 `dialog`：
+
+- **框還在**：從框上方的橫線往上找，跳過空白行與靠右的提示行 (`draft stashed`、`ctrl+y to paste deleted text` 這類前面有 10 個以上空白的行)，碰到的第一行整行是 `Send or clear your message to answer` (後面可以接 ` · ctrl+s to stash`) 或 `You can answer in a moment`。2.1.346 在這一行與橫線之間留一行空白，使用者自己有暫存時那一行是 `draft stashed`
+- **框不見了**：找不到輸入框，而畫面最後 3 行 (不算空行) 裡有 `Do you want to proceed?`、`tab to amend`、`esc to cancel`、`enter to select`、`enter to submit` 或 `Type something else` (不分大小寫，因為 2.1.336 寫成 `Esc to cancel`)
+
+只看這兩個位置，因為同樣的字出現在輸出或草稿裡時不是對話框，而草稿很長時那一行離畫面底部很遠，也要認得出來。每個呼叫的地方都把它當成 `unsure`，也就是不送鍵，而強制流程啟動時遇到它會停在 hook 裡等對話框關掉 (故事 2)。
 
 框裡的文字也讀得出來 (只有 tmux，screen 的 `hardcopy` 每個字只留一個位元組)。第一行的第 0 格是 `❯`、第 1 格是 U+00A0，文字從第 2 格開始，續行以 2 個空白開頭，右邊 2 格空著，所以文字寬度是 pane 寬減 4。Claude Code 自己換行：有空白時在最後一個放得下的空白處斷行，那個空白不帶到下一行，而沒有空白時排滿寬度硬切。`capture-pane` 又截掉行尾空白，所以畫面上分不出使用者按的換行與自動換行。比對時因此不把畫面還原成原文，而是把存下的原文用同樣的規則排版 (`__box_render`)，再跟畫面逐行比，每行只去掉左邊 2 格與行尾空白。使用者打在斷行處的空白比對不出來，這是接受的限制。中文字佔兩格，而且不會被拆到兩行，放不下時整個移到下一行 (2.1.346 實測，96 格放得下 48 個中文字)。
 

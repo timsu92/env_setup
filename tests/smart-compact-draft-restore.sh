@@ -154,13 +154,28 @@ ck nudged-unstamped-kept "keys= follower=0 mode=stash" "keys=$(keys) follower=$(
 # the hold exits early (the phase is not standby: the planned flow is armed): the draft is still compared
 stash_box 'something else'; STATE=$'phase=armed\nkind=planned' nudged stash board 'something else'; hook_end 10 >/dev/null; sleep 0.3; cc_pop; fol_done
 ck nudged-early-exit-compared "keys= back=yes" "keys=$(keys) back=$(log_has 'the draft is back')" "the PostCompact does not hold (the phase is armed, not standby): the nudge's draft is compared all the same"
-# a retype whose /compact went in without its CR (#100 review): the nudge left the text, the compact has run since, so
-# PostCompact types the draft back into the empty box and drops the copy; a box that holds something else keeps the copy
-TB="$SDIR/smart-compact-typeback"
-cc_reset; nudged retype-pending board 'text=fix the bug' 'fix the bug'; printf 'fix the bug' > "$TB"; sleep 1.5; rm -f "$BOARD"; w2="$(hook_end 10)"
-ck nudged-pending-typed-back "done|keys=fix the bug|box=fix the bug|copy=no|note=yes" "$w2|keys=$(keys)|box=$(cc_rows)|copy=$([ -e "$TB" ] && echo yes || echo no)|note=$(grep -q 'typed back into the input box' "$T/err-held" && echo yes || echo no)" "the held PostCompact ends with the round: the draft is typed back, no CR, the copy in smart-compact-typeback is removed"
-cc_reset 'something new'; nudged retype-pending board 'text=fix the bug' 'fix the bug'; printf 'fix the bug' > "$TB"; sleep 1.5; rm -f "$BOARD"; w2="$(hook_end 10)"
-ck nudged-pending-box-busy "done|keys=|copy=fix the bug|note=yes" "$w2|keys=$(keys)|copy=$(cat "$TB" 2>/dev/null)|note=$(grep -q 'kept in .*smart-compact-typeback' "$T/err-held" && echo yes || echo no)" "the box holds something new: nothing is typed, the copy stays and the note points to it"
+# a retype whose /compact went in without its CR (#100 review): the nudge left the text and a copy of its own, the compact
+# has run since, so PostCompact types the draft back into the empty box, compares it and only then drops the copy; a box
+# that holds something else keeps the copy and the note names it
+CP="$SDIR/smart-compact-draft-saved.20261212-000000.abcdef"
+copy() { mkdir -p "$SDIR"; printf '%s\n' "$1" > "$CP"; chmod 600 "$CP"; }
+cc_reset; nudged retype-pending board 'text=fix the bug' "saved=$CP" 'fix the bug'; copy 'fix the bug'; sleep 1.5; rm -f "$BOARD"; w2="$(hook_end 10)"
+ck nudged-pending-typed-back "done|keys=fix the bug|box=fix the bug|copy=no|note=yes" "$w2|keys=$(keys)|box=$(cc_rows)|copy=$([ -e "$CP" ] && echo yes || echo no)|note=$(grep -q 'the draft is back in the input box' "$T/err-held" && echo yes || echo no)" "the held PostCompact ends with the round: the draft is typed back, no CR, found as it was, and only then the copy is removed"
+cc_reset 'something new'; nudged retype-pending board 'text=fix the bug' "saved=$CP" 'fix the bug'; copy 'fix the bug'; sleep 1.5; rm -f "$BOARD"; w2="$(hook_end 10)"
+ck nudged-pending-box-busy "done|keys=|copy=fix the bug|note=yes" "$w2|keys=$(keys)|copy=$(cat "$CP" 2>/dev/null)|note=$(grep -qF "kept in $CP" "$T/err-held" && echo yes || echo no)" "the box holds something new: nothing is typed, the copy stays and the note names that very file"
+# the nudge typed the draft back after its CR (a plain retype naming its copy): the copy goes only when the box shows the draft
+cc_reset 'fix the bug'; nudged retype board "saved=$CP" 'fix the bug'; copy 'fix the bug'; sleep 1.5; rm -f "$BOARD"; hook_end 10 >/dev/null
+ck nudged-retype-saved-dropped "keys=|copy=no" "keys=$(keys)|copy=$([ -e "$CP" ] && echo yes || echo no)" "the draft is in the box as it was: no key, the copy is removed"
+cc_reset '/compact fix the bug'; nudged retype board "saved=$CP" 'fix the bug'; copy 'fix the bug'; sleep 1.5; rm -f "$BOARD"; hook_end 10 >/dev/null
+ck nudged-retype-saved-kept "keys=|copy=fix the bug|note=yes" "keys=$(keys)|copy=$(cat "$CP" 2>/dev/null)|note=$(grep -qF "kept in $CP" "$T/err-held" && echo yes || echo no)" "the box holds the draft joined to something else: no key, the copy stays and the note names it"
+# no copy named and an older one already there: a new file of its own, never skipped, #95's smart-compact-typeback untouched
+cc_reset 'something new'; nudged retype-pending board 'text=fix the bug' 'fix the bug'; copy 'older draft'; printf 'blocked command' > "$SDIR/smart-compact-typeback"
+sleep 1.5; rm -f "$BOARD"; hook_end 10 >/dev/null
+newf="$(ls "$SDIR"/smart-compact-draft-saved.* 2>/dev/null | grep -vF "$CP")"
+ck nudged-saved-new-file "older draft|fix the bug 600|blocked command|note=yes" "$(cat "$CP")|$(cat "$newf" 2>/dev/null) $(stat -c %a "$newf" 2>/dev/null)|$(cat "$SDIR/smart-compact-typeback")|note=$([ -n "$newf" ] && grep -qF "kept in $newf" "$T/err-held" && echo yes || echo no)" "an older copy is there: the older copy keeps its text, the draft gets a new 0600 file named in the note, and smart-compact-typeback is not touched"
+# a stale pending (another round): not typed back, but the note names the copy
+cc_reset; STAMP='round=g0 at=1' nudged retype-pending board 'text=fix the bug' "saved=$CP" 'fix the bug'; copy 'fix the bug'; sleep 1.5; rm -f "$BOARD"; hook_end 10 >/dev/null
+ck nudged-pending-stale-noted "keys=|copy=fix the bug|note=yes" "keys=$(keys)|copy=$(cat "$CP" 2>/dev/null)|note=$(grep -qF "kept in $CP" "$T/err-held" && echo yes || echo no)" "a pending type-back of another round: nothing typed, the copy stays and a note names it"
 rm -f "$BOARD"
 unset SMART_COMPACT_ROUND_POLL_SEC
 

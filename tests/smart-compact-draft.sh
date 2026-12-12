@@ -34,14 +34,21 @@ ck start-draft-cr-fails-keys "C-s${NL}/compact${NL}<CR>${NL}<CR>" "$(keys)"
 ck start-draft-cr-fails-kept "stash=something else|mode=stash${NL}readable=1${NL}something else|cswap switch 2|1" "stash=$(cc_stash)|$(draft_file)|$(switched)|$(grep -c 'Enter did not go through' "$T/err")"
 
 # a retype (stash hint) whose /compact goes in without its CR: the cleared draft is not typed after it, its text is kept
-# in the 0600 smart-compact-typeback, which neither going idle nor SessionStart deletes
+# in a 0600 copy of its own, named in the note, which neither going idle nor SessionStart deletes
+savedf() { ls "$SDIR"/smart-compact-draft-saved.* 2>/dev/null; }
 reset; cc_reset 'fix the bug'; echo '  draft stashed · ctrl+s to restore' > "$CC/hint"; cc_draw; echo 2 > "$T/crs"; seq_set "switch 2" "switch 2" "switch 2"
 FAKE_FAIL_CR="$T/crs" send PreToolUse --arg tool_name Bash
 ck start-draft-hint-cr-fails-keys "C-e C-u${NL}/compact${NL}<CR>${NL}<CR>" "$(keys)"
-ck start-draft-hint-cr-fails-kept "fix the bug 600|1" "$(cat "$SDIR/smart-compact-typeback" 2>/dev/null) $(stat -c %a "$SDIR/smart-compact-typeback" 2>/dev/null)|$(grep -c 'kept in .*smart-compact-typeback' "$T/err")"
+f="$(savedf)"
+ck start-draft-hint-cr-fails-kept "fix the bug 600|yes" "$(cat "$f" 2>/dev/null) $(stat -c %a "$f" 2>/dev/null)|$([ -n "$f" ] && grep -qF "Enter did not go through; the draft was not typed back and is kept in $f" "$T/err" && echo yes || echo no)"
 send SessionStart --arg source startup
 hw_state phase=stopping phase_at=1; send Stop
-ck start-draft-hint-cr-fails-survives "fix the bug" "$(cat "$SDIR/smart-compact-typeback" 2>/dev/null)"
+ck start-draft-hint-cr-fails-survives "fix the bug" "$(cat "$f" 2>/dev/null)"
+# the /compact goes through but the draft cannot be typed back after it: a copy and the same kind of note
+reset; cc_reset 'fix the bug'; echo '  draft stashed · ctrl+s to restore' > "$CC/hint"; cc_draw; seq_set "switch 2"
+FAKE_FAIL_LIT='fix the bug' send PreToolUse --arg tool_name Bash
+f="$(savedf)"
+ck start-draft-hint-typeback-fails "queued|fix the bug 600|yes" "$(hw phase)|$(cat "$f" 2>/dev/null) $(stat -c %a "$f" 2>/dev/null)|$([ -n "$f" ] && grep -qF "could not be typed back into the input box; it is kept in $f" "$T/err" && echo yes || echo no)"
 
 # the user types between the rows being saved and Ctrl+S: the longer draft is stashed, the saved rows are the old ones
 reset; cc_reset 'something else'; printf ' more' > "$CC/before-cs"; seq_set "switch 2"

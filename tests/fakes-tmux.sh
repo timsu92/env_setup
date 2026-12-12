@@ -121,4 +121,8 @@ FAKE_FAIL_CR="$T/crs" FAKE_ON_SEND="$REC" tmux send-keys -l -t %1 hi; r1=$?
 FAKE_FAIL_CR="$T/crs" FAKE_ON_SEND="$REC" tmux send-keys -l -t %1 $'\r'; r2=$?
 FAKE_FAIL_CR="$T/crs" FAKE_ON_SEND="$REC" tmux send-keys -l -t %1 $'\r'; r3=$?
 ck fail-cr-count "0 1 0|0|2" "$r1 $r2 $r3|$(cat "$T/crs")|$(wc -l < "$REC_FILE")" "with 1 in the file: text goes through, the first CR fails without the script, the second goes through"
+reset
+FAKE_FAIL_LIT=hi FAKE_ON_SEND="$REC" tmux send-keys -l -t %1 hi; r1=$?
+FAKE_FAIL_LIT=hi FAKE_ON_SEND="$REC" tmux send-keys -l -t %1 ho; r2=$?
+ck fail-lit "1 0|1" "$r1 $r2|$(wc -l < "$REC_FILE")" "FAKE_FAIL_LIT=hi: typing exactly hi fails without the script, typing ho goes through"
 exit $fail

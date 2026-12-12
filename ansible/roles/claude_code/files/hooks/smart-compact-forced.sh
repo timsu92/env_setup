@@ -315,7 +315,17 @@ __hw_start() {
   fi
   __unlock
 
+  BOX_SAVED_PATH=''
   __hw_act "${bw[@]}"; rc=$?
+  # (a cleared draft that could not be typed back, whatever came of the /compact: __box_retype_send kept a copy of
+  # its own, named here; no cleanup of this flow deletes it)
+  if [ -n "$BOX_SAVED_PATH" ]; then
+    if [ "$rc" = 3 ]; then
+      echo "smart-compact: /compact was typed but its Enter did not go through; the draft was not typed back and is kept in $BOX_SAVED_PATH" >&2
+    else
+      echo "smart-compact: the draft could not be typed back into the input box; it is kept in $BOX_SAVED_PATH" >&2
+    fi
+  fi
   if [ "$rc" != 0 ]; then
     # No compact is coming: put the phase and what the upgrade set back, but
     # only while the file still holds the queued this call wrote.
@@ -337,11 +347,8 @@ __hw_start() {
     rm -f "$HW_PROMPT" 2>/dev/null
     # (/compact is in the box without its CR: the draft is in the stash or was not typed back, and these
     # rows are all that is left of it, so they stay)
-    if [ "$rc" = 3 ] && [ "$HW_PLAN" = retype ]; then
-      # (the draft was cleared and could not be typed back after the half-sent /compact: __box_retype_send kept its
-      # text in smart-compact-typeback, which no cleanup of this flow deletes)
+    if [ "$rc" = 3 ] && [ -n "$BOX_SAVED_PATH" ]; then
       rm -f "$HW_DRAFT" 2>/dev/null
-      echo "smart-compact: /compact was typed but its Enter did not go through; the draft was not typed back and is kept in $SDIR/smart-compact-typeback" >&2
     elif [ "$rc" = 3 ]; then
       echo "smart-compact: /compact was typed but its Enter did not go through; the draft is in Claude Code's stash (Ctrl+S on an empty box brings it back), its rows are kept in $HW_DRAFT" >&2
     else
@@ -800,39 +807,43 @@ __hw_foreign_draft() {
   HW_draft_mode="$DF_mode" HW_draft_readable="$DF_readable" HW_draft_rows="$DF_rows"
   rm -f "$HW_DRAFT" 2>/dev/null
   __round_read
-  if [ "$RB_exists" = 1 ] && [ "$RB_id" != "$DF_rid" ]; then return 0; fi
-  [ $(( $(date +%s) - DF_at )) -lt "$SMART_COMPACT_COMPACT_TTL_SEC" ] || return 0
+  if { [ "$RB_exists" = 1 ] && [ "$RB_id" != "$DF_rid" ]; } || [ $(( $(date +%s) - DF_at )) -ge "$SMART_COMPACT_COMPACT_TTL_SEC" ]; then
+    # (stale: not compared, but a draft that was taken out of the box and never put back still has its copy)
+    if [ "$DF_mode" = retype-pending ] || [ -n "$DF_saved" ]; then __hw_saved_keep "the type-back of an older nudge was never done"; fi
+    return 0
+  fi
   case "$HW_draft_mode" in stash|retype|retype-pending) ;; *) return 0 ;; esac
   backend="$(__mux_backend)"
   read -r -a bw <<< "$backend"
   if [ "${bw[0]:-}" != tmux ]; then
-    [ "$HW_draft_mode" != retype-pending ] || __hw_note "the draft was not typed back (no tmux); it is kept in $SDIR/smart-compact-typeback"
+    if [ "$DF_mode" = retype-pending ] || [ -n "$DF_saved" ]; then __hw_saved_keep "no tmux"; fi
     return 0
   fi
   if [ "$HW_draft_mode" = retype-pending ]; then
     # (the nudge cleared the draft and its /compact went in without a CR; that /compact has run now, so the draft
-    # goes back into an empty box, and the copy kept in smart-compact-typeback is not needed any more)
+    # goes back into an empty box, and the copy goes only once the box is seen to hold it)
     box="$(__mux_inputbox_state "${bw[@]}")"
     case "$box" in
       empty|placeholder)
-        if __mux_type "${bw[@]}" "$DF_text"; then
-          [ "$(cat "$SDIR/smart-compact-typeback" 2>/dev/null)" != "$DF_text" ] || rm -f "$SDIR/smart-compact-typeback"
-          __hw_note "the draft was typed back into the input box"
-          return 0
-        fi
-        box=unsure ;;
+        if ! __mux_type "${bw[@]}" "$DF_text"; then __hw_saved_keep "unsure"; return 0; fi
+        HW_draft_mode=retype ;;
+      *) __hw_saved_keep "$box"; return 0 ;;
     esac
-    __hw_typeback_keep "$box"
-    return 0
   fi
+  HW_CMP=''
   __hw_resume "${bw[@]}"
+  # (a typed-back draft is compared at once: found as it was, its copy is not needed any more)
+  if [ -n "$DF_saved" ]; then
+    if [ "$HW_draft_mode" = retype ] && [ "$HW_CMP" = same ]; then rm -f "$DF_saved"; else __hw_saved_keep "${HW_CMP:-unsure}"; fi
+  fi
 }
 
-# __hw_typeback_keep <box state>: a cleared draft that cannot go back into the box (HW_draft_rows,
-# DF_text when it is known) stays in smart-compact-typeback, with a note pointing there.
-__hw_typeback_keep() {
-  [ -s "$SDIR/smart-compact-typeback" ] || __typeback_save "${DF_text:-$HW_draft_rows}"
-  __hw_note "the draft was not typed back (input box: $1); it is kept in $SDIR/smart-compact-typeback"
+# __hw_saved_keep <why>: a cleared draft that is not back in the box as it was keeps its copy: the one the
+# nudge saved (DF_saved), or a new one (__draft_save) when there is none, with a note that names the file.
+__hw_saved_keep() {
+  local f="$DF_saved"
+  [ -n "$f" ] && [ -e "$f" ] || f="$(__draft_save "${DF_text:-$HW_draft_rows}")"
+  __hw_note "the draft was not typed back ($1); it is kept in ${f:-<nowhere: the copy could not be written>}"
 }
 
 # PostCompact. A compact of this flow (compacting): waits for the round and for a usable account,

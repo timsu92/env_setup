@@ -3,7 +3,8 @@
 # to $FAKE_LOG. `capture-pane` prints the file $FAKE_SCREEN, `display-message`
 # prints $FAKE_CURSOR ("<x> <y> <pane_in_mode>"; fails with FAKE_FAIL_CURSOR=1),
 # or $FAKE_PANE_PID when asked for #{pane_pid} (fails with FAKE_FAIL_PANE_PID=1);
-# `send-keys` fails with FAKE_FAIL_SEND_KEYS=1; everything else does nothing.
+# `send-keys` fails with FAKE_FAIL_SEND_KEYS=1; `load-buffer`/`paste-buffer` do nothing
+# unless $FAKE_BUFFER_DIR or $FAKE_ON_SEND is set (see below); everything else does nothing.
 # When $FAKE_SCREEN_DIR is set and holds a file named after the pane given by -t
 # (e.g. %5), that pane has a screen of its own: `capture-pane -t %5` prints the
 # file and `display-message -t %5` prints $FAKE_SCREEN_DIR/%5.cursor, so a test
@@ -20,6 +21,9 @@
 # in $FAKE_BUFFER_DIR: `load-buffer [-b name] <file|->` stores the file (or stdin
 # for `-`) there, `paste-buffer [-b name]` reads it back. With a script set, a
 # `load-buffer` or `paste-buffer` without $FAKE_BUFFER_DIR fails with status 1.
+# Like real tmux, with $FAKE_BUFFER_DIR set `load-buffer` of a file that cannot be
+# read and `paste-buffer` of a buffer never loaded print a message to stderr, exit 1
+# and do not run the script. The script's own exit status is ignored for all three.
 [ -n "${FAKE_LOG:-}" ] && printf 'tmux %s\n' "$*" >> "$FAKE_LOG"
 target=''
 for ((i = 1; i < $#; i++)); do [ "${!i}" = -t ] && { j=$((i + 1)); target="${!j}"; }; done
@@ -42,11 +46,18 @@ buffer_cmd() {
   f="$FAKE_BUFFER_DIR/${name:-_default}"
   if [ "$kind" = load ]; then
     src="${*: -1}"
-    if [ "$src" = - ]; then cat > "$f"; else cat "$src" > "$f" 2>/dev/null || : > "$f"; fi
+    if [ "$src" = - ]; then
+      cat > "$f"
+    else
+      cat "$src" > "$f.tmp" 2>/dev/null || { rm -f "$f.tmp"; echo "fake tmux: $src: No such file or directory" >&2; return 1; }
+      mv "$f.tmp" "$f"
+    fi
+  elif [ ! -e "$f" ]; then
+    echo "fake tmux: no buffer ${name:-<default>}" >&2; return 1
   fi
   [ -n "${FAKE_ON_SEND:-}" ] || return 0
-  [ -e "$f" ] || : > "$f"
   FAKE_SEND_BUFFER="$name" FAKE_SEND_CONTENT_FILE="$f" bash -c "$FAKE_ON_SEND" fake-tmux "$cmd" "$@"
+  return 0
 }
 for ((n = 1; n <= $#; n++)); do
   a="${!n}"

@@ -1,0 +1,31 @@
+
+● Declined to answer Claude's questions:
+  ⎿  · Which color? (Red / Blue)
+
+❯ m
+
+● Declined to answer Claude's questions:
+  ⎿  · Which color? (Red / Blue)
+
+❯ m
+
+● Declined to answer Claude's questions:
+  ⎿  · Which color? (Red / Blue)
+
+❯ m
+
+● Declined to answer Claude's questions:
+  ⎿  · Which color? (Red / Blue)
+
+❯ m
+
+● Answered Claude's questions:
+  ⎿  · Which color? → Red
+
+✶ Billowing… (5s · ↓ 5 tokens)
+
+────────────────────────────────────────────────────────────────────────────────────────────────────
+❯ 
+────────────────────────────────────────────────────────────────────────────────────────────────────
+  ⏸ manual mode on · esc to interrupt
+cursor=2,27

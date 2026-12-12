@@ -89,6 +89,12 @@ ck start-draft-hint-retype-race "keys=C-e C-u${NL}/compact${NL}<CR>${NL}fix the 
 reset; cc_reset hello world again; echo 'draft stashed' > "$CC/hint"; echo 0 > "$CC/cursor-row"; echo 2 > "$CC/cursor-col"; cc_draw; seq_set "switch 2"
 FAKE_PANE_WIDTH=14 send PreToolUse --arg tool_name Bash
 ck start-draft-hint-retype-cursor-row1 "keys=Down Down C-e C-u C-u C-u C-u C-u${NL}/compact${NL}<CR>${NL}hello world again box=hello world again state=queued" "keys=$(keys) box=$(cc_rows) state=$(hw phase)"
+# text the user types right after a round of Ctrl+U ("again", which is also the end of a draft row) is not
+# what is left of the draft (its first rows): no further round clears it, the backup goes back, direct switch
+reset; cc_reset hello world again; echo 'draft stashed' > "$CC/hint"; printf 'again' > "$CC/after-cu"; cc_draw; seq_set "switch 2" "switch 2" "switch 2"
+FAKE_PANE_WIDTH=14 send PreToolUse --arg tool_name Bash
+ck start-draft-hint-retype-user-text-kept "box-starts=again switched=cswap switch 2 compact=0" "box-starts=$(head -c5 "$CC/rows") switched=$(switched) compact=$(keys | grep -c '^/compact')"
+
 # a 40-row draft: 79 Ctrl+U go out in batches of at most 40 keys (64 or more in one send-keys are ignored)
 WORDS=(); for i in $(seq 40); do WORDS+=("$(printf 'w%08d' "$i")"); done
 reset; cc_reset "${WORDS[@]}"; echo 'draft stashed' > "$CC/hint"; cc_draw; seq_set "switch 2"
@@ -128,6 +134,12 @@ dialog_rows() {  # <name> <capture after which the dialog closes> <want keys> <b
 }
 dialog_rows start-dialog-draft-waits 4 "C-s${NL}/compact${NL}<CR>" 'half typed'
 dialog_rows start-dialog-empty-waits 4 "/compact${NL}<CR>"
+# a dialog and the user's own stash (its hint between the Send line and the rule, as in captures A5 and
+# e10-*-stashdraft-*): no Ctrl+S, which would overwrite that stash with the dialog open
+reset; cc_reset 'half typed'; : > "$CC/dialog"; printf '%86sdraft stashed\n' '' > "$CC/hint"; cc_draw; seq_set "switch 2"
+printf '[ "$1" = 8 ] && { rm -f "%s"; bash "%s" draw; }\n' "$CC/dialog" "$T/cc.sh" > "$CC/on-capture"
+send PreToolUse --arg tool_name Bash
+ck start-dialog-stash-hint-draft "C-e C-u${NL}/compact${NL}<CR>${NL}half typed violations=" "$(keys) violations=$(cat "$CC/violations" 2>/dev/null)"
 reset; cc_reset 'half typed'; : > "$CC/dialog"; cc_draw; seq_set "switch 2" "switch 2" "switch 2"
 env -i sleep 3600 & GONE=$!
 printf '[ "$1" = 3 ] && kill %s\n' "$GONE" > "$CC/on-capture"

@@ -1,0 +1,31 @@
+
+● Declined to answer Claude's questions:
+  ⎿  · Which color? (Red / Blue)
+
+❯ m
+
+● Answered Claude's questions:
+  ⎿  · Which color? → Red
+
+∷ Interrupted · What should Claude do instead?
+
+❯ m
+
+● Declined to answer Claude's questions:
+  ⎿  · Which color? (Red / Blue)
+
+❯ m
+
+● Declined to answer Claude's questions:
+  ⎿  · Which color? (Red / Blue)
+
+❯ m
+
+● Declined to answer Claude's questions:
+  ⎿  · Which color? (Red / Blue)
+
+────────────────────────────────────────────────────────────────────────────────────────────────────
+❯ abcXYZ qq
+────────────────────────────────────────────────────────────────────────────────────────────────────
+  ⏸ manual mode on
+cursor=11,27

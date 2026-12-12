@@ -1,0 +1,31 @@
+     PreCompact [python3 /home/user/spike/hook.py PreCompact] completed successfully
+     PostCompact [python3 /home/user/spike/hook.py PostCompact] completed successfully
+
+❯ go3
+
+  Spike sleep
+  ⎿  $ X=/tmp/a; touch "$X" && echo done
+
+❯ /compact x
+  ⎿  Queued · ctrl+x ctrl+s to send now
+
+────────────────────────────────────────────────────────────────────────────────────────────────────
+ Bash command
+ spike sleep
+
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+ X=/tmp/a; touch "$X" && echo done
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+
+ Do you want to proceed?
+   1. Yes
+   2. Yes, and switch to auto mode · auto mode handles these prompts for you
+   3. No
+
+  You can answer in a moment
+
+────────────────────────────────────────────────────────────────────────────────────────────────────
+❯ Press up to edit queued messages
+────────────────────────────────────────────────────────────────────────────────────────────────────
+  ⏸ manual mode on · esc to interrupt
+cursor=1,25

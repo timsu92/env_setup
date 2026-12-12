@@ -1,0 +1,31 @@
+
+
+● Declined to answer Claude's questions:
+  ⎿  · Which color? (Red / Blue)
+
+❯ new
+
+● ok done.
+
+✻ Cogitated for 0s · done 7:04 PM
+
+❯ m
+
+────────────────────────────────────────────────────────────────────────────────────────────────────
+  Ask · Color
+
+  Which color?
+    1. Red
+       r
+    2. Blue
+       b
+    3. Type something else
+
+
+  Send or clear your message to answer · ctrl+s to stash
+
+────────────────────────────────────────────────────────────────────────────────────────────────────
+❯ [Pasted text #6 +5 lines]
+────────────────────────────────────────────────────────────────────────────────────────────────────
+  paste again to expand
+cursor=27,27

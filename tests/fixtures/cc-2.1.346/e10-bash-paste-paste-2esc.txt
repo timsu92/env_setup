@@ -1,0 +1,31 @@
+
+❯ m
+
+  Did not run 1 call
+  ⎿  $ X=/tmp/a; touch "$X" && echo done
+  ⎿  Interrupted · What should Claude do instead?
+
+❯ m
+
+  Did not run 1 call
+  ⎿  $ X=/tmp/a; touch "$X" && echo done
+  ⎿  Interrupted · What should Claude do instead?
+
+❯ m
+
+  Did not run 1 call
+  ⎿  $ X=/tmp/a; touch "$X" && echo done
+  ⎿  Interrupted · What should Claude do instead?
+
+❯ m
+
+  Did not run 1 call
+  ⎿  $ X=/tmp/a; touch "$X" && echo done
+  ⎿  Interrupted · What should Claude do instead?
+
+────────────────────────────────────────────────────────────────────────────────────────────────────
+❯ [Pasted text #4 +5 lines]PA
+  PB
+────────────────────────────────────────────────────────────────────────────────────────────────────
+  ⏸ manual mode on
+cursor=4,27

@@ -1,0 +1,31 @@
+
+  Did not run 1 call
+  ⎿  $ X=/tmp/a; touch "$X" && echo done
+  ⎿  Interrupted · What should Claude do instead?
+
+❯ m
+
+  Spike sleep
+  ⎿  $ X=/tmp/a; touch "$X" && echo done
+
+────────────────────────────────────────────────────────────────────────────────────────────────────
+ Bash command
+ spike sleep
+
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+ X=/tmp/a; touch "$X" && echo done
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+
+ Do you want to proceed?
+   1. Yes
+   2. Yes, and switch to auto mode · auto mode handles these prompts for you
+   3. No
+
+  Send or clear your message to answer
+                                                                                     draft stashed
+────────────────────────────────────────────────────────────────────────────────────────────────────
+❯ newPA
+  PB
+────────────────────────────────────────────────────────────────────────────────────────────────────
+  ⏸ manual mode on
+cursor=4,27

@@ -1,0 +1,31 @@
+     PreCompact [python3 /home/user/spike/hook.py PreCompact] completed successfully
+     PostCompact [python3 /home/user/spike/hook.py PostCompact] completed successfully
+
+❯ go1
+
+  Did not run 1 call
+  ⎿  $ X=/tmp/a; touch "$X" && echo done
+  ⎿  Interrupted · What should Claude do instead?
+
+❯ abc/compact x
+
+  Did not run 1 call
+  ⎿  $ X=/tmp/a; touch "$X" && echo done
+  ⎿  Interrupted · What should Claude do instead?
+
+❯ go2
+
+  Did not run 1 call
+  ⎿  $ X=/tmp/a; touch "$X" && echo done
+  ⎿  Interrupted · What should Claude do instead?
+
+❯ /compact x
+  ⎿  Compacted (ctrl+o to see full summary)
+     PreCompact [python3 /home/user/spike/hook.py PreCompact] completed successfully
+     PostCompact [python3 /home/user/spike/hook.py PostCompact] completed successfully
+
+────────────────────────────────────────────────────────────────────────────────────────────────────
+❯ 
+────────────────────────────────────────────────────────────────────────────────────────────────────
+  ⏸ manual mode on · ? for shortcuts
+cursor=2,27

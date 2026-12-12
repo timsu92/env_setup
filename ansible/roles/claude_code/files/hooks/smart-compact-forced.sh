@@ -301,25 +301,29 @@ __hw_rows_below() {
 # deletes only what is before the cursor in its line, so the cursor goes to
 # the last row first (one Down per row below it, never more: Down on the last
 # row recalls history) and to the end of it (Ctrl+E), then 2N-1 Ctrl+U for N
-# rows. Whether Down and Ctrl+E move by visual row is not measured, so the box
-# is read again after each round and another round goes out while it shrank
-# and holds only what is left of the draft (each row a row of the draft or the
-# end of one): text the user typed meanwhile is never cleared. 1 when it does
-# not get empty.
+# rows. That clears the rows from the last one up, so a round that stops short
+# leaves the first rows of the draft. Whether Down and Ctrl+E move by visual row
+# is not measured, so the box is read again after each round, and another round
+# goes out only when what is left is exactly the first rows of the draft (empty
+# rows at the end aside) and there is less of it than before. Anything else
+# (text the user typed meanwhile, a tail left mid-row) stops here: nothing the
+# draft did not have is ever cleared. 1 when it does not get empty.
 __hw_clear() {
-  local i k n below prev='' now r ok
+  local i k n below now left prevlen=-1 draft
   local -a keys
+  draft=$'\n'"$HW_DRAFT_ROWS"$'\n'
   for ((i = 0; i < 4; i++)); do
     now="$(__hw_box_rows "$@")" || return 1
     [ -n "${now//[$'\n ']/}" ] || return 0
-    [ "$now" != "$prev" ] || return 1
-    ok=1
-    while IFS= read -r r; do
-      [ -n "$r" ] || continue
-      case $'\n'"$HW_DRAFT_ROWS"$'\n' in *"$r"$'\n'*) ;; *) ok=0 ;; esac
-    done <<< "$now"
-    [ "$ok" = 1 ] || return 1
-    prev="$now"
+    if [ "$i" -gt 0 ]; then
+      left="$now"
+      while [[ "$left" == *$'\n' ]] || [[ "$left" =~ $'\n'' *'$ ]]; do left="${left%$'\n'*}"; done
+      [ "${draft:0:${#left}+2}" = $'\n'"$left"$'\n' ] || return 1
+      [ "${#left}" -lt "$prevlen" ] || return 1
+      prevlen=${#left}
+    else
+      prevlen=${#now}
+    fi
     n="$(printf '%s\n' "$now" | wc -l)"
     below="$(__hw_rows_below "$@")"
     keys=()

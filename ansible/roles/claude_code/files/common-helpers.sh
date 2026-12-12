@@ -49,7 +49,9 @@ SMART_COMPACT_BOX_MORE_RE='(↑|↓) [0-9]+ more'
 # and gives the dialog the focus, and later typed text is dropped.
 # The line is that sentence alone (a narrow pane drops the " · ctrl+s to
 # stash" part), so the same words inside other output do not match.
-SMART_COMPACT_DIALOG_SEND_RE='^ *Send or clear your message to answer( · .*)? *$'
+# 2.1.346 also shows `You can answer in a moment` there while a dialog is
+# not yet ready for input (capture e9c-3e): no key may go in then either.
+SMART_COMPACT_DIALOG_SEND_RE='^ *(Send or clear your message to answer|You can answer in a moment)( · .*)? *$'
 # With an empty box the dialog takes the whole input area (no ❯ row) and
 # shows one of these; a lone digit typed then picks an option. Lower case: the
 # screen is matched case-insensitively (2.1.336 wrote `Esc to cancel`).
@@ -57,8 +59,8 @@ SMART_COMPACT_DIALOG_SEND_RE='^ *Send or clear your message to answer( · .*)? *
 # to select · esc to cancel` (or `enter to submit`); AskUserQuestion shows
 # `Ask · <title>` and a `Type something else` option.
 SMART_COMPACT_DIALOG_HINT_RE='do you want to proceed\?|tab to amend|esc to cancel|enter to select|enter to submit|type something else'
-# Where they are looked for: the Send line only on the nearest non-blank line
-# above the box's top rule, the hints only in the last this many non-empty lines (the
+# Where they are looked for: the Send line only on the first line above the
+# box's top rule that is neither blank nor the stash hint, the hints only in the last this many non-empty lines (the
 # dialog's footer) and only when there is no box, so the same words in the
 # output or in a draft do not count.
 SMART_COMPACT_DIALOG_FOOTER_LINES=3
@@ -2596,11 +2598,12 @@ __mux_backend() {
 # (SMART_COMPACT_BOX_MORE_RE, see ismore). With a third argument `text`,
 # prints the box's text instead (prompt prefix and every space removed). With
 # `rows`, prints "<hint> <more> <pasted>" (1 or 0 each: the stash hint on the
-# line right above the top border, the overflow marker on a border, a pasted
+# nearest non-blank line above the top border, the overflow marker on a border, a pasted
 # text placeholder in a row) and then the box's rows, one per line: the prompt
 # prefix or the 2-space continuation indent and trailing spaces dropped.
-# The stats line has a fourth field: 1 when the nearest non-blank line above
-# the top rule is a dialog's SMART_COMPACT_DIALOG_SEND_RE line. Byte-based (LC_ALL=C).
+# The stats line has a fourth field: 1 when the first line above the top rule
+# that is neither blank nor the stash hint is a dialog's
+# SMART_COMPACT_DIALOG_SEND_RE line. Byte-based (LC_ALL=C).
 __mux_box_scan() {
   IC_P="$1" IC_R="$2" IC_M="${3:-}" IC_HINT="$SMART_COMPACT_STASH_HINT_RE" IC_MORE="$SMART_COMPACT_BOX_MORE_RE" \
     IC_PASTED="$SMART_COMPACT_PASTED_RE" IC_SEND="$SMART_COMPACT_DIALOG_SEND_RE" LC_ALL=C awk '
@@ -2638,8 +2641,21 @@ __mux_box_scan() {
         bi = i; bj = j
       }
       if (!found) exit
+      # Above the top rule, going up: blank (or whitespace-only) lines are
+      # skipped, and so are the right-aligned hint lines Claude Code draws
+      # there (10 or more leading spaces: `draft stashed`, which sets hint1,
+      # `ctrl+r to search history · draft stashed`, `ctrl+y to paste deleted
+      # text`). The first other line decides whether a dialog is open: the
+      # 2.1.346 order is the Send line, a blank line or a hint line, the rule.
+      hint1 = 0; dlg = 0
+      for (k = bi - 2; k >= 1; k--) {
+        if (L[k] ~ /^ *$/) continue
+        if (L[k] ~ /^          /) { if (L[k] ~ ENVIRON["IC_HINT"]) hint1 = 1; continue }
+        if (k == bi - 2 && L[k] ~ ENVIRON["IC_HINT"]) { hint1 = 1; continue }
+        dlg = (L[k] ~ ENVIRON["IC_SEND"]); break
+      }
       if (ENVIRON["IC_M"] == "rows") {
-        hint = (bi >= 3 && L[bi - 2] ~ ENVIRON["IC_HINT"])
+        hint = hint1
         more = (ismore(L[bi - 1]) || ismore(L[bj]))
         r = L[bi]; if (index(r, P) == 1) r = substr(r, length(P) + 1); else r = substr(r, 3)
         pasted = 0; rows = rtrim(r)
@@ -2652,12 +2668,7 @@ __mux_box_scan() {
         exit
       }
       if (ENVIRON["IC_M"] == "text") printf "%s", btext
-      else {
-        # the nearest line above the top rule that is not blank (2.1.346 leaves a blank or
-        # whitespace-only line between the Send line of a dialog and the rule)
-        for (k = bi - 2; k >= 1 && L[k] ~ /^ *$/; k--) ;
-        printf "%d %d %d %d", n, row, has, (k >= 1 && L[k] ~ ENVIRON["IC_SEND"])
-      }
+      else printf "%d %d %d %d", n, row, has, dlg
     }'
 }
 
@@ -2711,7 +2722,7 @@ __mux_dialog_scan() {
 # placeholder; anything else in a box is a draft. No box or no cursor is
 # unsure. screen's hardcopy keeps only the low byte of each character (the
 # prompt reads o+0xa0, a rule NULs) and a CJK character can split a row, so
-# screen never compares rows. dialog (the Send line right above the box, or
+# screen never compares rows. dialog (the Send line above the box, or
 # a dialog footer with no box, see SMART_COMPACT_DIALOG_FOOTER_LINES): a dialog is open;
 # every caller treats it like unsure and types nothing (#96).
 __mux_inputbox_state() {

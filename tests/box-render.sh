@@ -130,12 +130,9 @@ scr '● Do you want to proceed? asked the agent' '' "$RULE" "❯${NB}" "$RULE" 
 st state-dialog-hint-in-output-with-box "2 3 0" empty
 scr '● output' ' Do you want to proceed?' '' '  Send or clear your message to answer · ctrl+s to stash' '' "$RULE" "❯${NB}r1" '  r2' '  r3' '  r4' '  r5' '  r6' '  r7' '  r8' '  r9' '  r10' "$RULE" '  ⏸ manual mode on'
 st state-dialog-tall-draft "5 15 0" dialog
-# review round 2: a whitespace-only line between (capture A5), the stash hint right above the rule,
-# a capitalized footer (2.1.336), AskUserQuestion's footer with "enter to submit"
-scr '   3. No' '' '  Send or clear your message to answer' '                                ' "$RULE" "❯${NB}after stash" "$RULE"
-st state-dialog-whitespace-line "13 4 0" dialog
-scr '   3. No' '' '  Send or clear your message to answer · ctrl+s to stash' '' "$(printf '%60s' '')draft stashed" "$RULE" "❯${NB}x" "$RULE"
-st state-hint-above-rule-not-dialog "3 5 0" draft
+# review round 2: a capitalized footer (2.1.336), AskUserQuestion's footer with "enter to submit"
+# (the real 2.1.346 screens, a stash hint or a whitespace line between the Send line and the rule
+# included, are table rows in tests/cc-captures.sh)
 scr '  Which color?' '  Esc to cancel'
 st state-dialog-capitalized-footer "1 1 0" dialog
 scr '  Which color?' '  ↑/↓ to navigate · enter to submit · esc to cancel'

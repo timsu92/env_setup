@@ -35,7 +35,9 @@ draw() {
     printf '%s\n' "${lines[@]}" > "$FAKE_SCREEN_DIR/%3"; printf '1 6 0\n' > "$FAKE_SCREEN_DIR/%3.cursor"; return
   fi
   if [ -e "$CC/dialog" ]; then
-    lines=('● output' ' Do you want to proceed?' '   1. Yes' '' '  Send or clear your message to answer · ctrl+s to stash' '')
+    # (as in the 2.1.346 captures: the Send line, then a blank line, or the stash hint when there is one)
+    lines=('● output' ' Do you want to proceed?' '   1. Yes' '' '  Send or clear your message to answer · ctrl+s to stash')
+    if [ -e "$CC/hint" ]; then lines+=("$(cat "$CC/hint")"); else lines+=(''); fi
   elif [ -e "$CC/hint" ]; then lines+=("$(cat "$CC/hint")"); else lines+=(''); fi
   lines+=("$RULE")
   if [ "${#rows[@]}" = 0 ]; then lines+=("❯$NB"); y=$((${#lines[@]} - 1)); x=2
@@ -90,6 +92,7 @@ if [ "$lit" = 1 ]; then
   draw; exit 0
 fi
 # (2.1.346: one send-keys with 64 keys or more is ignored as a whole)
+[ -e "$CC/dialog" ] && echo "keys while a dialog is open: ${keys[*]}" >> "$CC/violations"
 if [ "${#keys[@]}" -ge 64 ]; then echo "send-keys with ${#keys[@]} keys (ignored)" >> "$CC/violations"; draw; exit 0; fi
 rows=(); [ -s "$CC/rows" ] && mapfile -t rows < "$CC/rows"
 n=${#rows[@]}
@@ -100,7 +103,6 @@ moved=0
 for k in "${keys[@]}"; do
   case "$k" in
     C-s)
-      [ -e "$CC/dialog" ] && echo "C-s while a dialog is open" >> "$CC/violations"
       [ -e "$CC/cs-noop" ] && continue
       [ -e "$CC/before-cs" ] && { append "$(cat "$CC/before-cs")"; rm -f "$CC/before-cs"; rows=(); mapfile -t rows < "$CC/rows"; }
       rm -f "$CC/cursor-row" "$CC/cursor-col"; moved=0

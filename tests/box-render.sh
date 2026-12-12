@@ -54,9 +54,16 @@ u unwrap-hard-cut         10 "abcdefghij${NL}klmnop"     'abcdefghijklmnop'
 u unwrap-cjk-cut          5  "中文${NL}字"               '中文字'
 u unwrap-cjk-full         6  "中文字${NL}測試"           '中文字測試'
 u unwrap-leading-spaces   8  "  hi${NL}there${NL}you"    '  hi there you'
-u unwrap-newline          10 "ab${NL}cd"                 "ab${NL}cd"
-u unwrap-empty-row        10 "ab${NL}${NL}cd"            "ab${NL}${NL}cd"
-u unwrap-newline-and-wrap 10 "hello${NL}world${NL}x${NL}again" "hello world${NL}x${NL}again"
+u unwrap-newline          10 "ab${NL}cd ef"              "ab${NL}cd ef"
+u unwrap-empty-row        10 "ab${NL}${NL}cd ef"         "ab${NL}${NL}cd ef"
+u unwrap-newline-and-wrap 12 "x${NL}hello world${NL}again" "x${NL}hello world again"
+# (review round 1) a typed newline is only read when no narrower pane could have wrapped the rows
+# that way: rows that a smaller width explains (every row break a wrap or cut at the widest row's
+# width) are not read, as #96 did for any newline
+u unwrap-newline-narrower 10 "ab${NL}cd"                 '!fail'
+u unwrap-wrong-width      20 "hello${NL}world${NL}again" '!fail'
+u unwrap-narrower-mixed   10 "hello${NL}world${NL}x${NL}again" '!fail'
+u unwrap-empty-row-narrower 10 "ab${NL}${NL}cd"          '!fail'
 u unwrap-newline-cjk      6  "中文字${NL}測試${NL}o"    "中文字測試${NL}o"
 u unwrap-pasted           40 '[Pasted text #1 +5 lines]' '!fail'
 u unwrap-pasted-in-text   40 'see [Pasted text #2 +12 lines] ok' '!fail'

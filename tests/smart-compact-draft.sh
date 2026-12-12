@@ -114,14 +114,17 @@ wait_rows start-draft-hint-wait-more 4 ": > '$CC/rows'; rm -f '$CC/hint' '$CC/mo
 cc_reset 'see [Pasted text #1 +20 lines]'; echo 'draft stashed' > "$CC/hint"; cc_draw
 wait_rows start-draft-hint-wait-pasted 4 "rm -f '$CC/hint'" "C-s${NL}/compact${NL}<CR>"
 # more than one line under a hint (#99): read back with its newlines, cleared, /compact, pasted back
-reset; cc_reset 'ab' 'cd'; echo 'draft stashed' > "$CC/hint"; cc_draw; seq_set "switch 2"
+reset; cc_reset 'ab' 'cd ef'; echo 'draft stashed' > "$CC/hint"; cc_draw; seq_set "switch 2"
 send PreToolUse --arg tool_name Bash
-ck start-draft-hint-retype-multiline "keys=C-e C-u C-u C-u${NL}/compact${NL}<CR> pastes=1 box=ab${NL}cd state=queued" "keys=$(keys) pastes=$(pastes) box=$(cc_rows) state=$(hw phase)"
-ck start-draft-hint-retype-multiline-file "mode=retype${NL}readable=1${NL}ab${NL}cd" "$(draft_file)"
+ck start-draft-hint-retype-multiline "keys=C-e C-u C-u C-u${NL}/compact${NL}<CR> pastes=1 box=ab${NL}cd ef state=queued" "keys=$(keys) pastes=$(pastes) box=$(cc_rows) state=$(hw phase)"
+ck start-draft-hint-retype-multiline-file "mode=retype${NL}readable=1${NL}ab${NL}cd ef" "$(draft_file)"
+# rows a narrower pane could have wrapped that way (review round 1): not read, waited out as in #96
+cc_reset 'ab' 'cd'; echo 'draft stashed' > "$CC/hint"; cc_draw
+wait_rows start-draft-hint-wait-ambiguous-newline 4 "echo 'abcd' > '$CC/rows'" "C-e C-u${NL}/compact${NL}<CR>${NL}abcd"
 # four lines: the paste shows as a placeholder, so it is pasted a second time, which expands it
-reset; cc_reset l1 l2 l3 l4; echo 'draft stashed' > "$CC/hint"; cc_draw; seq_set "switch 2"
+reset; cc_reset l1 'l2 x' l3 l4; echo 'draft stashed' > "$CC/hint"; cc_draw; seq_set "switch 2"
 send PreToolUse --arg tool_name Bash
-ck start-draft-hint-retype-four-lines "pastes=2 box=l1${NL}l2${NL}l3${NL}l4 buffers=" "pastes=$(pastes) box=$(cc_rows) buffers=$(ls "$FAKE_BUFFER_DIR")"
+ck start-draft-hint-retype-four-lines "pastes=2 box=l1${NL}l2 x${NL}l3${NL}l4 buffers=" "pastes=$(pastes) box=$(cc_rows) buffers=$(ls "$FAKE_BUFFER_DIR")"
 # claude goes away while it waits: no flow, direct switch
 reset; cc_reset 'see [Pasted text #1 +20 lines]'; echo 'draft stashed' > "$CC/hint"; cc_draw; seq_set "switch 2" "switch 2" "switch 2"
 env -i sleep 3600 & GONE=$!

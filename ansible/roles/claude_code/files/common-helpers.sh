@@ -3277,12 +3277,15 @@ __box_render() {
 # cannot be told. A row break is a hard cut when the row has no space and is
 # full (or one cell short with a wide character next), else a wrap at a dropped
 # space, which needs the next word not to have fitted on the row; a break that
-# is neither is a typed newline, kept as one (#99). A `[Pasted text …]`
-# placeholder is not the text. The answer laid out again must give the same
-# rows. Three cases read wrong and lay out to the same rows: a space typed right
-# at a full row's edge (read as a hard cut), extra spaces at a break (read as
-# one) and a newline typed where a wrap could also be (read as a wrap, so a
-# space).
+# is neither is a typed newline, kept as one (#99), but only when no narrower
+# pane explains the rows: with M the widest row's cells (M < width), when every
+# row break read as a newline would also be a wrap or a hard cut at width M,
+# the rows may be another width's layout of a single line, so rc 1 (the caller
+# waits, as #96 did for any newline). A `[Pasted text …]` placeholder is not
+# the text. The answer laid out again must give the same rows. Three cases read
+# wrong and lay out to the same rows: a space typed right at a full row's edge
+# (read as a hard cut), extra spaces at a break (read as one) and a newline
+# typed where a wrap could also be (read as a wrap, so a space).
 __box_unwrap() {
   IC_TXT="$(cat; printf x)" IC_W="$1" IC_PASTED="$SMART_COMPACT_PASTED_RE" LC_ALL=C awk "$__BOX_AWK_U8"'
     function cells(s,   n, i, c) { n = u8split(s); c = 0; for (i = 1; i <= n; i++) c += WD[i]; return c }
@@ -3294,13 +3297,18 @@ __box_unwrap() {
       if (n == 0) exit 1
       pj = R[1]; for (k = 2; k <= n; k++) pj = pj " " R[k]
       if (pj ~ ENVIRON["IC_PASTED"]) exit 1
-      out = R[1]
+      out = R[1]; mx = 0; nls = 0; narrow = 1
+      for (k = 1; k <= n; k++) { C[k] = cells(R[k]); if (C[k] > mx) mx = C[k] }
       for (k = 1; k < n; k++) {
-        c = cells(R[k])
+        c = C[k]
         if (index(R[k], " ") == 0 && (c == w || (c == w - 1 && firstwide(R[k + 1])))) out = out R[k + 1]
         else if (c + 1 + cells(firstword(R[k + 1])) > w) out = out " " R[k + 1]
-        else out = out "\n" R[k + 1]
+        else {
+          out = out "\n" R[k + 1]; nls++
+          if (!((index(R[k], " ") == 0 && c == mx) || c + 1 + cells(firstword(R[k + 1])) > mx)) narrow = 0
+        }
       }
+      if (nls > 0 && mx < w && narrow) exit 1
       if (layout(out, w) != n) exit 1
       for (k = 1; k <= n; k++) if (ROWS[k] != R[k]) exit 1
       printf "%s", out

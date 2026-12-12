@@ -76,4 +76,44 @@ for c in 'e10-bash-paste-cs-0before|1 5' 'e10-bash-paste-lit-1after|3 5' 'e10-as
   got="$(FAKE_SCREEN="$FX/${c%%|*}.txt" bash -c '. "$1"; __mux_box_read S %1 | tail -n +2 | __pasted_find' _ "$LIB")"
   ck "find-capture-${c%%|*}" "${c#*|}" "$got"
 done
+
+# ---- __mux_paste / __mux_put against the box model (tests/lib/cc-box.sh) ----
+export FAKE_LOG="$T/log"
+source "$TESTS_DIR/lib/cc-box.sh"
+# put <backend> <text>: __mux_put into pane %3 (tmux socket S, or screen 1.x window 0)
+put() {
+  : > "$FAKE_LOG"
+  if [ "$1" = tmux ]; then bash -c '. "$1"; __mux_put tmux S %3 "$2"' _ "$LIB" "$2"
+  else bash -c '. "$1"; __mux_put screen 1.x 0 "$2"' _ "$LIB" "$2"; fi
+  RC=$?
+}
+calls() { sed -e 's/^tmux -S S //' -e 's/^screen -S 1.x -p 0 //' -e 's/smart-compact-paste-[0-9a-z.]*/<buf>/g' -e "s|$IC_TMP_BASE/ic-paste\.[A-Za-z0-9]*|<file>|g" "$FAKE_LOG"; }
+cc_reset; printf 'mine' > "$FAKE_BUFFER_DIR/mine"
+put tmux 'one line'
+ck put-one-line "rc=0 send-keys -l -t %3 one line|one line" "rc=$RC $(calls)|$(cc_rows)"
+cc_reset; put tmux $'two\nlines'
+ck put-two-lines "rc=0 load-buffer -b <buf> <file>${NL}paste-buffer -p -d -b <buf> -t %3|two${NL}lines" "rc=$RC $(calls)|$(cc_rows)"
+ck put-buffer-gone "mine" "$(ls "$FAKE_BUFFER_DIR")"
+ck put-no-temp-left "" "$(ls "$IC_TMP_BASE" | grep ic-paste)"
+cc_reset 'see '; put tmux $'a\nb\nc\nd'
+ck put-placeholder-expanded "rc=0 pastes=2|see a${NL}b${NL}c${NL}d" "rc=$RC pastes=$(calls | grep -c '^paste-buffer -p -d -b <buf> -t %3$')|$(cc_rows)"
+# the user's own placeholder with the same line count is in the box already: only the new one is expanded
+cc_reset '[Pasted text #1 +3 lines]'; cc_pasted 1 $'w\nx\ny\nz'; put tmux $'a\nb\nc\nd'
+ck put-placeholder-user-one-kept "rc=0 pastes=2|[Pasted text #1 +3 lines]a${NL}b${NL}c${NL}d" "rc=$RC pastes=$(calls | grep -c '^paste-buffer')|$(cc_rows)"
+# the paste never shows a placeholder (here: a dialog swallows it): not pasted a second time
+cc_reset 'x'; : > "$CC/dialog"; cc_draw; put tmux $'a\nb\nc\nd'
+ck put-no-placeholder-once "pastes=1" "pastes=$(calls | grep -c '^paste-buffer')"
+rm -f "$CC/dialog"
+# a failed load: the buffer is deleted all the same, rc 1, no temp file left
+cc_reset; FAKE_BUFFER_DIR='' put tmux $'a\nb'
+ck put-load-fails "rc=1 delete-buffer -b <buf>" "rc=$RC $(calls | grep -v -e load-buffer -e paste-buffer)"
+ck put-load-fails-no-temp "" "$(ls "$IC_TMP_BASE" | grep ic-paste)"
+cc_reset; put tmux ''
+ck put-empty "rc=1 calls=" "rc=$RC calls=$(calls)"
+# screen: markers inside the register file, msgwait 0 before the register is read, then paste; no stuff
+cc_screen; cc_reset; rm -f "$FAKE_BUFFER_DIR"/screen-*; put screen $'two\nlines'
+ck put-screen-calls "rc=0 -X msgwait 0${NL}-X readreg s <file>${NL}-X paste s" "rc=$RC $(calls)"
+ck put-screen-markers "$(printf '\033[200~two\nlines\033[201~')" "$(cat "$FAKE_BUFFER_DIR/screen-paste.1")"
+ck put-screen-box "two${NL}lines|" "$(cc_rows)|$(cat "$CC/submitted" 2>/dev/null)"
+ck put-screen-no-temp "" "$(ls "$IC_TMP_BASE" | grep ic-paste)"
 exit $fail

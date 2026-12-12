@@ -3108,6 +3108,61 @@ __mux_key() {
   tmux -S "$__s" send-keys -t "$__p" "$@" >/dev/null 2>&1
 }
 
+# __mux_paste <backend words...> <text>: puts <text> into the input box as one
+# bracketed paste, so its newlines do not submit (#99, spike E4/E5). tmux: a
+# named buffer of this process (`load-buffer -b`, then `paste-buffer -p -d -b`,
+# which deletes it; deleted by hand when the paste did not happen), so the
+# user's own buffers are not touched. screen: the file carries the ESC[200~ …
+# ESC[201~ markers itself (screen's paste adds none), `msgwait 0` goes first
+# (else the paste waits ~5 s behind the "Slurped" message) and the file is
+# read into register s, not the paste buffer `.` the user may hold. The text
+# goes through a 0600 temp file that is removed afterwards. Returns the
+# backend's rc.
+__mux_paste() {
+  local __d __f __b __rc
+  [ -n "$4" ] || return 1
+  __d="${IC_TMP_BASE:-/tmp/claude-$(id -u)}"
+  mkdir -p "$__d" 2>/dev/null && __f="$(mktemp "$__d/ic-paste.XXXXXX" 2>/dev/null)" || return 1
+  case "${1:-}" in
+    tmux)
+      printf '%s' "$4" > "$__f" || { rm -f "$__f"; return 1; }
+      __b="smart-compact-paste-$$.$RANDOM"
+      tmux -S "$2" load-buffer -b "$__b" "$__f" >/dev/null 2>&1 \
+        && tmux -S "$2" paste-buffer -p -d -b "$__b" -t "$3" >/dev/null 2>&1; __rc=$?
+      [ "$__rc" = 0 ] || tmux -S "$2" delete-buffer -b "$__b" >/dev/null 2>&1 ;;
+    screen)
+      printf '\033[200~%s\033[201~' "$4" > "$__f" || { rm -f "$__f"; return 1; }
+      screen -S "$2" -p "$3" -X msgwait 0 >/dev/null 2>&1
+      screen -S "$2" -p "$3" -X readreg s "$__f" >/dev/null 2>&1 \
+        && screen -S "$2" -p "$3" -X paste s >/dev/null 2>&1; __rc=$? ;;
+    *) __rc=1 ;;
+  esac
+  rm -f "$__f"
+  return "$__rc"
+}
+
+# __mux_put <backend words...> <text>: puts <text> back into the input box
+# without a CR. One line is typed (__mux_type), more lines are pasted
+# (__mux_paste). On tmux, a paste big enough to show as a placeholder
+# (__pasted_expect) is pasted a second time once one more placeholder with its
+# line count is in the box (up to 1 s), which expands it in place; one that
+# never shows up is not pasted again. 1 on an empty text or a failed send.
+__mux_put() {
+  local __m __c0 __c __i
+  case "$4" in '') return 1 ;; *$'\n'*) ;; *) __mux_type "$@"; return ;; esac
+  if [ "$1" != tmux ] || ! __m="$(__pasted_expect "$4")"; then
+    __mux_paste "$@"; return
+  fi
+  __c0="$(__mux_box_read "$2" "$3" | tail -n +2 | __pasted_find | grep -c " $__m\$")"
+  __mux_paste "$@" || return
+  for __i in 1 2 3 4 5 6 7 8 9 10; do
+    __c="$(__mux_box_read "$2" "$3" | tail -n +2 | __pasted_find | grep -c " $__m\$")"
+    [ "$__c" -gt "$__c0" ] && { __mux_paste "$@"; return; }
+    sleep 0.1
+  done
+  return 0
+}
+
 # ---- the input box's text, laid out the way Claude Code wraps it (#96) ----
 # Claude Code 2.1.336 (spike, 100-column pane): column 0 of the first box row
 # is ❯, column 1 U+00A0, the text starts at column 2; continuation rows start

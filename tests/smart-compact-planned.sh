@@ -1007,6 +1007,32 @@ for line in skip=1 phase=armed phase=standby; do
   ck "idle-race-$line-inputbox-fail-reset" "0" "$(st inputbox_fail)"
 done
 unset RACE_LINE
+# /smart-compact-pause and idle_prompt at the same time, in stopped: the pause lands between
+# idle_prompt's box check and its lock (the fake tmux runs FAKE_ON_CAPTURE at the capture, once).
+# idle_prompt's locked re-read sees paused: nothing is typed, the flow stays paused.
+cat > "$T/pause-now" <<PNOW
+#!/usr/bin/env bash
+[ -e "$T/pause-once" ] && exit 0
+: > "$T/pause-once"
+jq -n --arg tp "$TP" --arg cwd "$R" '{session_id: "sess1", transcript_path: \$tp, cwd: \$cwd, hook_event_name: "UserPromptSubmit", prompt: "/smart-compact-pause"}' \
+  | "$T/hooks/smart-compact.sh" > "$T/pause-now.out" 2>/dev/null
+PNOW
+chmod +x "$T/pause-now"
+rm -f "$T/pause-once"
+FAKE_ON_CAPTURE="$T/pause-now" idle empty "2 1 0"
+ck "race-pause-vs-idle-nothing-sent" "" "$(sent)"
+st_all "race-pause-vs-idle-state" "phase=paused kind=planned pause=1 suppress=0"
+ck "race-pause-vs-idle-pause-ran" "$(jq -cn --arg r "$(bash -c '. "$1"; printf %s "$SMART_COMPACT_PAUSE_REPLY_PAUSED"' _ "$T/common-helpers.sh")" '{decision: "block", reason: $r}')" "$(jq -c . "$T/pause-now.out" 2>&1)"
+# stopped's 80 s run out between idle_prompt's box check and its lock (the injection moves phase_at
+# back, as if the clock had crossed the limit there): the locked re-read applies the timeout, so the
+# session is not both back in standby (where another session may nudge it) and sent its own /compact
+FAKE_ON_CAPTURE="sed -i \"s/^phase_at=.*/phase_at=\$(( \$(date +%s) - 81 ))/\" '$SDIR/smart-compact-state'" idle empty "2 1 0" armed_key=ARMK armed_win=5h armed_resets=55
+ck "race-ttl-vs-idle-81-nothing-sent" "" "$(sent)"
+st_all "race-ttl-vs-idle-81-state" "phase=standby suppress=1 suppress_key=ARMK suppress_win=5h suppress_resets=55"
+# still inside the limit at the lock: /compact once, to-compact
+FAKE_ON_CAPTURE="sed -i \"s/^phase_at=.*/phase_at=\$(( \$(date +%s) - 78 ))/\" '$SDIR/smart-compact-state'" idle empty "2 1 0"
+ck "race-ttl-vs-idle-78-sent-once" "$EXP_COMPACT" "$(sent)"
+st_all "race-ttl-vs-idle-78-state" "phase=to-compact suppress=0"
 unset FAKE_SCREEN FAKE_CURSOR
 
 # ---- PostCompact: switch, wait, continue ----

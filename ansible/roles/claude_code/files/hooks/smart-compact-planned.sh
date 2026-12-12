@@ -831,8 +831,13 @@ __on_notification() {
   # A check that answered empty/placeholder resets inputbox_fail in this write
   # whatever the re-read finds.
   IC_inputbox_fail=0
-  # The forced switch flow turns stopped into its own queued under this lock,
-  # so this re-read is what keeps both from sending keys.
+  # The timeout is applied again here: stopped may have run out since __ttl_step
+  # (the helper and the box check take time), and from then on the statusline
+  # and other sessions read it as standby (they may nudge it), so typing our own
+  # /compact now could compact it twice. The forced switch flow turns stopped
+  # into its own queued, and /smart-compact-pause turns it into paused, under
+  # this lock, so this re-read is what keeps either from meeting our keys.
+  __phase_ttl_check "$(date +%s)" || true
   if [ "$IC_phase" != stopped ] || ! __planned_owns || [ "$IC_skip" != 0 ]; then
     __state_write "$SDIR"
     __unlock

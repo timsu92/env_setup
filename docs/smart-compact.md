@@ -384,7 +384,7 @@ compact 後的 context 本來就還有約 83k 到 133k，context 不到 200000 �
    - 使用者在 B 手動 `/compact`，或 Claude Code 對 B auto-compact 時，B compact 完被擋住 (故事 14)，擋住它的 hook 也會替這一輪做決定
    - B 的帳號用量碰到門檻時，B 的 gate 得到 `switch`，照故事 10 的 B 進入強制切換，也就是說 A 等待的上限就是用量碰到門檻
    - 使用者豁免 B (故事 18)
-6. **名單空了，誰先拿到切換權誰切**：可能是 A 的 gate 下一圈先發現名單空了，也可能是 B 的 hook 先發現。拿到切換權的那一個重問 helper、續期、`cswap switch`、刪掉登記板 (故事 15)。另一個發現登記板不見了就重問 helper，這時目前帳號已經是新帳號，`planned` 回 `stay`、gate 回 `ok`，不會再切
+6. **名單空了，誰先拿到切換權誰切**：可能是 A 的 gate 下一圈先發現名單空了，也可能是 B 的 hook 先發現。拿到切換權的那一個重問 helper、續期、`cswap switch`、刪掉登記板 (故事 15)。另一個發現登記板不見了就重問 helper，這時目前帳號已經是新帳號，`planned` 回 `stay`、gate 回 `ok`，不會再切。它手上的 `switch 2` 如果是登記板刪掉之前拿到的 (等待中留著的答案，或刪掉時剛好在問)，也不會拿它開新的一輪，因為那個答案屬於它看過的那一份登記板，而那份已經不在了，所以一樣重問。它剛加入登記板、還沒登記自己就發現登記板不見了，也是重問，而不是把答案留給「沒有登記板」 (#82，測試列 `gate-planned-kept-answer-round-gone`、`gate-answer-round-gone`、`gate-planned-round-gone-before-mark`、`gate-default-round-gone-before-mark`)
 7. **兩邊各自送後續的鍵**：A 回到故事 1 的步驟 10，打入「繼續」。B 如果是自己的計畫流程或強制流程 compact 的，也照各自的規則送「繼續」或重送被擋下的 prompt，手動 compact 或 auto-compact 則什麼都不送 (測試列 `planned-round-other-planned-joins`、`planned-round-other-forced-joins`、`planned-round-joins-existing-done`)
 
 **計畫切換中被打斷或 skip 的 session 仍在名單上**：B 如果是在 `stopped` 時被使用者打斷 (回到 `standby`、設 suppress)，或下過 `/smart-compact-skip`，點名照樣等它，因為這兩個旗標只代表 smart compact 不要主動 compact 它，切帳號仍然會讓它全價重讀 (測試列 `planned-round-suppress-still-waited`、`planned-round-skip-still-waited`)。

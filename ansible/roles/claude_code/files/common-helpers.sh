@@ -321,7 +321,9 @@ __gate() {
   # last `switch` answer. The gate prints nothing on stderr in this mode.
   # The round board (see "the round board" below) makes the switch one decision for every
   # session of the machine. A "switch <num>" answer first starts a round (the board, when there
-  # is none), and with defer that is all: the return is 5. Otherwise, while __round_waiting
+  # is none; but when the board this lap read before the answer is gone or replaced, the round the
+  # answer belongs to is over, nothing is started and the helper is asked again), and with defer
+  # that is all: the return is 5. Otherwise, while __round_waiting
   # names a session (it has to compact first) or another session holds the right to switch (a
   # `switching` line younger than SMART_COMPACT_SWITCH_CLAIM_TTL_SEC), nothing is switched: the
   # gate sleeps SMART_COMPACT_ROUND_POLL_SEC (abort_fn first, no hold file) and asks the helper
@@ -364,11 +366,14 @@ __gate() {
   [ -n "$fv" ] || fv=__gate_failed
   __clear_hold_until
   while :; do
-    local result now wait_s target failed board claimed waiting crc detail line
+    local result now wait_s target failed board claimed waiting crc detail line seen src
     # What failed is this call's list plus the round's, when a round is on (read without the
     # lock: a stale answer only costs one more helper question). With no board it is the list
     # of this call alone, as it always was.
     __round_read
+    # (the board this lap's answer belongs to, for __round_start below)
+    seen=''
+    [ "$RB_exists" = 0 ] || seen="$RB_id"
     failed="${!fv}"
     __failed_merge failed "$RB_failed"
     if [ "$have_pending" = 1 ]; then
@@ -448,14 +453,22 @@ __gate() {
         # takes over, and it is what makes the other sessions' switch points hold back. When
         # it cannot be made (no lock, no write) there is no board and the gate switches as it
         # always did.
+        # The answer belongs to the board this lap read (seen). When that round has ended meanwhile
+        # (another session switched and deleted the board, after the helper answered or while this gate
+        # kept the answer through its wait), the answer is stale: a new board made from it would wait
+        # for every session that needs a compact, for an account that may already be the active one.
+        # __round_start then makes nothing (2) and the helper is asked again (#82).
         board=0 claimed=0
         now=$(date +%s)
-        __round_start "$now" && board=1
+        __round_start "$now" "$seen"; src=$?
+        [ "$src" != 2 ] || continue
+        [ "$src" != 0 ] || board=1
         if [ "$defer" = 1 ]; then
           __clear_hold_until
           return 5
         fi
         if [ "$board" = 1 ]; then
+          seen="$RB_id"
           # This gate cannot start a forced compact for its session (the forced flow, which can,
           # passes defer), so the round must not wait for it: mark it skipped. A session that
           # is compacting or compacted keeps that mark. In planned mode the session has just
@@ -470,6 +483,13 @@ __gate() {
           # are any, and while another session holds the right to switch, nothing is switched:
           # sleep, then ask the helper afresh. The wait publishes no hold file.
           scan_id="$RB_id"
+          # The mark reads the board again (unless the session id is unusable: then RB_* stay as
+          # __round_start left them): when it is gone (RB_id empty) or another took its place since
+          # __round_start (seen is the board that call left), the round ended meanwhile, so ask
+          # again, as for a claim that finds the board gone. Waiting on would keep the answer for
+          # no board at all (an empty scan_id), and the next lap, finding no board, would take it
+          # for the board it waited on and make a new one from the stale answer (#82).
+          [ -n "$scan_id" ] && [ "$scan_id" = "$seen" ] || continue
           detail="$(__round_waiting_detail "$now")"
           waiting=''
           while IFS= read -r line; do waiting+="${line%%$'\t'*}"$'\n'; done <<< "$detail"
@@ -1501,14 +1521,18 @@ __round_newgen() {
   RB_id="$RB_gen"
 }
 
-# __round_start <now>: under the lock, creates the board when there is none (a board that is
+# __round_start <now> [<seen id>]: under the lock, creates the board when there is none (a board that is
 # there is left as it is). 0 when a board exists afterwards, 1 when it could not be created
-# (the lock or the write failed).
+# (the lock or the write failed). <seen id> is the RB_id of the board the caller looked at before it
+# decided to start (empty: there was none): when that board is no longer the one there (it is gone,
+# or another took its place), the round it saw is over and nothing is made or left as it is: 2.
 __round_start() {
   local rc=0
   __round_lock || return 1
   __round_read
-  if [ "$RB_exists" = 0 ]; then
+  if [ -n "${2:-}" ] && { [ "$RB_exists" = 0 ] || [ "$RB_id" != "$2" ]; }; then
+    rc=2
+  elif [ "$RB_exists" = 0 ]; then
     RB_started="${1:-0}"
     __round_newgen
     __round_write || rc=1

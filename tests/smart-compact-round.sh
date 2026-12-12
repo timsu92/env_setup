@@ -59,6 +59,17 @@ icx '__round_mark s1 compacting 1100'
 icx '__round_start 2000'; rc=$?
 ck round-start-creates-once "0|started 1000
 session s1 compacting 1100" "$rc|$(bd)" "a board that is there is not touched by a second __round_start 2000 (started and the progress stay)"
+# the board the caller saw (its id) must still be the one there
+board "started 1000" "gen g1" "session s1 compacting 1100"
+icx '__round_start 2000 g1'; rc=$?
+ck round-start-seen-same "0|started 1000
+session s1 compacting 1100" "$rc|$(bd)" "__round_start 2000 g1 with board g1 there: rc 0, the board is left as it is"
+rm -f "$BOARD"
+icx '__round_start 2000 g1'; rc=$?
+ck round-start-seen-gone "2|absent" "$rc|$([ -e "$BOARD" ] && echo present || echo absent)" "the board g1 is gone: rc 2, no board is made"
+board "started 1500" "gen g2"
+icx '__round_start 2000 g1'; rc=$?
+ck round-start-seen-replaced "2|started 1500" "$rc|$(bd)" "board g2 took g1's place: rc 2, g2 is left as it is"
 
 # every board has a generation of its own: two made in the same second differ, and a mark keeps it
 fresh
@@ -876,6 +887,47 @@ unset PLANNED_HOOK
 gfresh; echo 'switch 2' > "$PLANNED_FILE"
 timeout 15 bash -c '. "$1"; __HWAP_HELPER="$2"; F=2; __gate "" "" F planned; echo "$?"' _ "$T/common-helpers.sh" "$T/hwap-helper.sh" > "$T/g-ex.rc" 2> "$T/g-ex.err"
 ck gate-planned-named-again "1|0||absent" "$(cat "$T/g-ex.rc")|$(switched)|$(cat "$T/g-ex.err")|$(has_board)" "the helper names an account that is on the caller's failed list: return 1, no switch, nothing on stderr"
+
+# A `switch` answer belongs to the round the gate looked at before it got the answer. When that round
+# ends meanwhile (another session switched and deleted the board), the answer is stale: the gate asks
+# again instead of making a new board from it, which would wait for every session that needs a compact
+# (#82). Each row's other session switches by writing `cswap switch 2` to FAKE_LOG and deleting the board.
+# The waiting gate's kept answer: the board goes between the lap's read and its __round_start (#82's race)
+gfresh; echo 'switch 2' > "$PLANNED_FILE"; sim sidB 300000
+board "started $NOW" "gen st1" "session sidB compacting $(date +%s)"
+export PLANNED_HOOK='grep -q "^cswap switch" "$FAKE_LOG" && echo stay > "$PLANNED_FILE"'
+export GATE_PRE='eval "$(declare -f __round_start | sed "1s/^__round_start/__orig_round_start/")"; __rs_n=0
+__round_start() { __rs_n=$((__rs_n + 1)); [ "$__rs_n" != 2 ] || { rm -f "$IC_TMP_BASE/smart-compact-round"; echo "cswap switch 2" >> "$FAKE_LOG"; }; __orig_round_start "$@"; }'
+GATE_TIMEOUT=8 gate stc sidA "" "" planned
+ck gate-planned-kept-answer-round-gone "1|absent|1|2" "$(cat "$T/g-stc.rc" 2>/dev/null)|$(has_board)|$(switched)|$(grep -c '^helper planned' "$FAKE_LOG")" "the board the kept switch 2 belongs to is gone at the next lap: no new board, planned is asked again, says stay, return 1 (the only cswap switch is the other session's)"
+unset GATE_PRE PLANNED_HOOK
+# the default gate: the board goes while the helper answers its question
+gfresh; echo sw2 > "$HMODE_FILE"; sim sidB 300000
+board "started $NOW" "gen st2" "session sidB compacting $(date +%s)"
+# (the stub runs ASK_HOOK on a session's second question: this count makes the first one that)
+echo 1 > "$HCOUNT.sidA"
+export ASK_HOOK='rm -f "$IC_TMP_BASE/smart-compact-round"; echo "cswap switch 2" >> "$FAKE_LOG"'
+GATE_TIMEOUT=8 gate std sidA
+ck gate-answer-round-gone "0|absent|1" "$(cat "$T/g-std.rc" 2>/dev/null)|$(has_board)|$(switched)" "the board is deleted while the helper answers switch 2: no new board, the helper is asked again, says ok (2 is active), return 0"
+unset ASK_HOOK
+# The board goes right after the gate joined it, before it marks its own session: the gate asks again.
+# It must not keep the answer for "no board", which the next lap would read as the board it waited on.
+for m in planned default; do
+  gfresh; sim sidB 300000
+  board "started $NOW" "gen st3" "session sidB compacting $(date +%s)"
+  if [ "$m" = planned ]; then
+    echo 'switch 2' > "$PLANNED_FILE"; fn=__round_mark
+    export PLANNED_HOOK='grep -q "^cswap switch" "$FAKE_LOG" && echo stay > "$PLANNED_FILE"'
+  else
+    echo sw2 > "$HMODE_FILE"; fn=__round_skip
+  fi
+  export GATE_PRE="eval \"\$(declare -f $fn | sed '1s/^$fn/__orig_mark/')\"; __mk_n=0
+$fn() { __mk_n=\$((__mk_n + 1)); [ \"\$__mk_n\" != 1 ] || { rm -f \"\$IC_TMP_BASE/smart-compact-round\"; echo 'cswap switch 2' >> \"\$FAKE_LOG\"; }; __orig_mark \"\$@\"; }"
+  GATE_TIMEOUT=8 gate "stm-$m" sidA "" "" "$([ "$m" = planned ] && echo planned)"
+  want=0; [ "$m" = planned ] && want=1
+  ck "gate-$m-round-gone-before-mark" "$want|absent|1" "$(cat "$T/g-stm-$m.rc" 2>/dev/null)|$(has_board)|$(switched)" "$m gate: the board is deleted between its __round_start and the mark of its session: no new board on the next lap, the helper is asked again (planned: stay, return 1; default: ok, return 0)"
+  unset GATE_PRE PLANNED_HOOK
+done
 
 # ---- a planned switch with several sessions (through the hook entry) ----
 # Every hook of these rows runs with TMUX_PANE %3, so a key sent to any session shows as one `send-keys` in FAKE_LOG.

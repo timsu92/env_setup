@@ -144,6 +144,21 @@ Spec issue：#92。
    - **被擋下的 prompt**：見下一節
 6. 「繼續」的規則不受影響：框是空的才送「繼續」，框裡是還原的草稿時不送
 
+### 對話框開著時不碰輸入框
+
+Claude Code 2.1.346 實測 (使用者 2026-12-12 遇到後在 Docker 重現)：權限對話框或 AskUserQuestion 開著而框裡有字時，對話框顯示在框的上方，框仍然看得到，對話框底下多一行 `Send or clear your message to answer · ctrl+s to stash`。這時：
+
+- Enter 把框裡的字排進佇列，對話框不關
+- Ctrl+S 把草稿暫存起來，對話框拿回焦點，之後打的字會被丟掉 (AskUserQuestion 則變成「Type something else」的答案)
+- 框是空的時對話框直接佔走輸入區，`❯` 那一行不見，打的字也會被丟掉，單一個數字會直接選中選項
+
+所以輸入框的判斷多一種狀態：畫面底部有 `Send or clear your message to answer`，或有對話框的提示 (`Do you want to proceed?`、`tab to amend`、`esc to cancel`、`enter to select`) 而沒有 `❯` 那一行時，視為**對話框開著**。每一個要碰輸入框的地方 (送 Ctrl+S、清空、打 `/compact`、打「繼續」、打回文字、貼回、按 Enter) 都照 `unsure` 處理，也就是不送，強制流程等它結束，nudge 這一圈不送。這也跟故事 12 (卡在對話框的 session 不送鍵) 一致
+
+另外兩個畫面在 2.1.346 量到了：
+
+- **已暫存的提示**：框上方的橫線之上、靠右的一行，字是 `draft stashed`，跟其他提示用 ` · ` 連在一起 (例如 `ctrl+r to search history · draft stashed`)
+- **內容超出畫面**：框的上下橫線裡出現 `↑ N more` 或 `↓ N more` (例如 `─── ↑ 31 more ───`)
+
 ### 被擋下的 prompt：放回、比對、相同才送
 
 - 強制流程擋下 prompt 時，Claude Code 立刻把整段 prompt 放回框裡，框裡原本有字時接在後面另起一行 (實測)。所以被擋下的 prompt 在框裡就是一份草稿，照上一節暫存、compact，原文已經存在 `smart-compact-prompt`
@@ -234,6 +249,7 @@ Spec issue：#92。
 
 - Claude Code 的輸入框、Ctrl+S、被擋下的 prompt、bracketed paste、排隊的訊息、`/btw` 與 idleCompaction 的行為，都是 2026-12-12 在 Docker 裡對 Claude Code 2.1.336 實測或讀程式碼得到的，都是沒有公開文件的內部行為。實作時先確認當時的版本仍然如此
 - 實測時發現 `pkill -f` 會配對到自己的 shell，測試要用 PID 檔
+- **對話框開著時不碰輸入框** (2.1.346 重現，使用者 2026-12-12 同意加入)：見〈對話框開著時不碰輸入框〉
 - **暫存提示與內容超出畫面的規則** (使用者 2026-12-12 決定)：見〈框裡有草稿時先 Ctrl+S 暫存再 compact〉第 2 步
 - **ticket 前的檢查補上的規則** (2026-12-12)：pause 旗標什麼時候清掉、`to-compact` 之後下 pause 或 skip 怎麼辦、`paused` 時 auto-compact 跟手動 `/compact` 一樣、statusline 的 ` pause` 與 ` skip`、nudge 等的只有 `busy` 的 session、使用者自己的暫存會被 Ctrl+S 蓋掉
 - **請使用者確認**：

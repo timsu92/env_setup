@@ -19,6 +19,23 @@
 # time spent waiting never counts as part of the turn's duration.
 set -u
 
+# The rc file of smart-compact.sh (#78): the entry hands this flow a path in
+# SMART_COMPACT_RC_FILE and prefers the code written there over what its `wait`
+# reports, which can be wrong when a signal races with this flow's exit.
+# The function below shadows the `exit` builtin on purpose: every exit of this
+# flow, a signal handler's `exit 1` and any exit added later included, stores
+# its code in __RC_CODE before it sets __RC_EXITING, and the EXIT trap writes
+# __RC_CODE (not $?) only when __RC_EXITING is set. A fatal signal this flow
+# does not trap also runs the EXIT trap, with a stale $? and no `exit` call, so
+# nothing is written and the entry keeps `wait`'s 128+n. One that lands inside
+# the function itself still finds the chosen code. Run on its own (no
+# SMART_COMPACT_RC_FILE) this writes nothing. The variable is not passed on to
+# the programs this flow starts.
+__RC_FILE="${SMART_COMPACT_RC_FILE-}" __RC_EXITING=0 __RC_CODE=
+unset SMART_COMPACT_RC_FILE
+exit() { local rc=$?; __RC_CODE="${1:-$rc}"; __RC_EXITING=1; builtin exit "$__RC_CODE"; }
+[ -z "$__RC_FILE" ] || trap '[ "$__RC_EXITING" = 0 ] || { printf "%s\n" "$__RC_CODE" > "$__RC_FILE"; } 2>/dev/null' EXIT
+
 # Relative to this script (~/.claude/hooks/), so a moved ~/.claude keeps working.
 # The library holds the gate and finds hwap-helper.sh next to itself.
 LIB="$(dirname "${BASH_SOURCE[0]}")/../common-helpers.sh"

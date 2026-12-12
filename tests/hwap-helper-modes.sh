@@ -204,8 +204,12 @@ for mode in jq python; do
   }
   mrow "seat team_standard" team_standard null null 1.25 1.25
   mrow "seat team_tier_1" team_tier_1 null null 6.25 6.25
-  mrow "any other seat is unknown" team_premium null null - -
-  mrow "other seat stops: user tier is not consulted" team_premium default_claude_max_5x default_claude_ai - -
+  mrow "unknown seat and no other tier is unknown" team_premium null null - -
+  mrow "unknown seat falls through to user tier" team_premium default_claude_max_5x default_claude_ai 5 5
+  mrow "unknown seat falls through to org tier" team_premium null default_claude_max_20x 20 20
+  # tiers seen on real accounts: Team Standard and Team Premium
+  mrow "Team Standard (team_standard, default_raven x2)" team_standard default_raven default_raven 1.25 1.25
+  mrow "Team Premium (team_tier_1, user max_5x, org default_raven)" team_tier_1 default_claude_max_5x default_raven 6.25 6.25
   mrow "user max_5x" null default_claude_max_5x null 5 5
   mrow "user max_20x" null default_claude_max_20x null 20 20
   mrow "org default_claude_ai" null null default_claude_ai 1 1

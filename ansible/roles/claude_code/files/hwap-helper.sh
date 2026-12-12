@@ -129,7 +129,7 @@
 #                               then organizationRateLimitTier:
 #                                 seat team_standard   1.25 1.25   team_tier_1  6.25 6.25
 #                                      (the 7-day figures are estimates)
-#                                 (any other seat tier is - -, nothing later is read)
+#                                 (any other seat tier is read past, on to the user tier)
 #                                 user default_claude_max_5x 5 5   ..._max_20x 20 20
 #                                 org  default_claude_ai 1 1   ..._max_5x 5 5   ..._max_20x 20 20
 #                                 anything else - -, also a missing/unreadable file
@@ -430,7 +430,8 @@ JQ_PCT_DEFS="$JQ_KEY_DEFS$JQ_TS_DEFS"'
   # "o": organizationRateLimitTier}}; keep in sync with the Python mults().
   def mults($tiers):
     $tiers[.number | tostring] as $t
-    | if $t.s != null then (if $t.s == "team_standard" then [1.25, 1.25] elif $t.s == "team_tier_1" then [6.25, 6.25] else [null, null] end)
+    | if $t.s == "team_standard" then [1.25, 1.25]
+      elif $t.s == "team_tier_1" then [6.25, 6.25]
       elif $t.u == "default_claude_max_5x" then [5, 5]
       elif $t.u == "default_claude_max_20x" then [20, 20]
       elif $t.o == "default_claude_ai" then [1, 1]
@@ -605,8 +606,8 @@ def tiers(num):
 def mults(a):
     t = tiers(a.get('number'))
     s, u, o = t.get('s'), t.get('u'), t.get('o')
-    if s is not None:
-        return {'team_standard': (1.25, 1.25), 'team_tier_1': (6.25, 6.25)}.get(s, (None, None))
+    if s in ('team_standard', 'team_tier_1'):
+        return {'team_standard': (1.25, 1.25), 'team_tier_1': (6.25, 6.25)}[s]
     if u in ('default_claude_max_5x', 'default_claude_max_20x'):
         return {'default_claude_max_5x': (5, 5), 'default_claude_max_20x': (20, 20)}[u]
     return {'default_claude_ai': (1, 1), 'default_claude_max_5x': (5, 5), 'default_claude_max_20x': (20, 20)}.get(o, (None, None))

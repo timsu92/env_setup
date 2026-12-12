@@ -202,8 +202,8 @@ for mode in jq python; do
     mkcfg 1 "$2" "$3" "$4"
     accts $mode "plan: $1" "$(ac 1 $EA true ok false 40.0 "$R5" 20.0 "$R7")" "1 $KA 1 1 40 $E5 20 $E7 $5 $6"
   }
-  mrow "seat team_standard" team_standard null null 1.25 -
-  mrow "seat team_tier_1" team_tier_1 null null 6.25 -
+  mrow "seat team_standard" team_standard null null 1.25 1.25
+  mrow "seat team_tier_1" team_tier_1 null null 6.25 6.25
   mrow "any other seat is unknown" team_premium null null - -
   mrow "other seat stops: user tier is not consulted" team_premium default_claude_max_5x default_claude_ai - -
   mrow "user max_5x" null default_claude_max_5x null 5 5
@@ -214,7 +214,7 @@ for mode in jq python; do
   mrow "default_raven alone is unknown" null null default_raven - -
   mrow "nothing set is unknown" null null null - -
   mrow "unknown user tier falls through to org" null something_else default_claude_ai 1 1
-  mrow "seat team_standard beats user max_5x" team_standard default_claude_max_5x null 1.25 -
+  mrow "seat team_standard beats user max_5x" team_standard default_claude_max_5x null 1.25 1.25
   mrow "user max_5x beats org max_20x" null default_claude_max_5x default_claude_max_20x 5 5
 
   # config file lookup

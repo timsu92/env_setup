@@ -87,12 +87,12 @@ Spec issue：#92。
   - 帶著 pause 旗標的流程在 agent 停下時 (`armed` → 原本的 `stopped`)，直接進入 `paused`
 - **`paused` 期間**：`idle_prompt` 不 compact，沒有逾時。點名照樣等它 (它活著、cache 熱、context 夠大)，cache 冷了點名自然不等。不被 nudge，因為使用者明確說了先不要
 - **離開的方式**：
-  - 使用者手動 `/compact`：當成流程自己的 compact，`PreCompact` 記 `compacting`，`PostCompact` 照計畫流程問 `planned`、加入或開始一輪、照常切帳號，但不送「繼續」，最後回到 `standby`
+  - 使用者手動 `/compact` 或 Claude Code 的 auto-compact：當成流程自己的 compact，`PreCompact` 記 `compacting`，`PostCompact` 照計畫流程問 `planned`、加入或開始一輪、照常切帳號，但不送「繼續」，最後回到 `standby`
   - 帳號到門檻：升級成強制切換，照故事 3
   - `/smart-compact-resume`：回到 `stopped`
   - 帳號或窗口換了：回到 `standby`
   - `SessionStart`：回到 `standby`，跟其他 phase 一樣
-- **statusline 第三行**顯示 `paused`，讓使用者知道流程在等他
+- **statusline 第三行**顯示 `paused`，讓使用者知道流程在等他。還沒用到的 pause 旗標顯示成 ` pause`，這個窗口的 skip 顯示成 ` skip`
 
 ### `stopped` 逾時改成 80 秒，逾時後讓別人 nudge
 
@@ -107,8 +107,8 @@ Spec issue：#92。
 | `/smart-compact-skip` | 這個窗口的計畫切換取消，每一輪都不等、不 nudge | `/smart-compact-exempt` skill |
 | `/smart-compact-resume` | 清掉 pause、skip、suppress 並馬上重算 | `/smart-compact-standby` |
 
-- **pause**：任何 phase 都設 pause 旗標。`stopped` 時立刻進入 `paused`，`armed` 時 agent 停下才進入，`standby` 時留到下一次計畫切換。強制流程不看這個旗標
-- **skip**：記下這個窗口 (跟 suppress 用同樣的帳號與窗口鍵)。`armed` 時注入取消暫停的指示，`stopped`、`paused` 時回到 `standby`。窗口內：
+- **pause**：任何 phase 都設 pause 旗標。`stopped` 時立刻進入 `paused`，`armed` 時 agent 停下才進入，`standby` 時留到下一次計畫切換。強制流程不看這個旗標。旗標在流程從 `paused` 離開時用掉 (清掉)，帳號或窗口換了、`SessionStart`、resume 也清掉。`to-compact`、`compacting`、`waiting`、`continuing` 時下的 pause 只設旗標，這次的 compact 照常進行，旗標留到下一次計畫切換
+- **skip**：記下這個窗口 (跟 suppress 用同樣的帳號與窗口鍵)。`armed` 時注入取消暫停的指示，`stopped`、`paused` 時回到 `standby`。`to-compact`、`compacting`、`waiting`、`continuing` 時照故事 4 使用者在那個 phase 說話的規則接手 (`waiting` 時也離開那一輪)，因為使用者要的就是這個窗口別再管它。窗口內：
   - 不進入 `armed`
   - 點名不把它列進名單，也不 nudge 它，不論一輪是誰發起的
   - 強制切換照舊：它自己的 gate 照樣把它拉進強制切換，它自己 compact 時登記板照樣記錄
@@ -132,7 +132,7 @@ Spec issue：#92。
 適用於強制流程啟動時，以及 nudge 別的 session 時。計畫流程的 `idle_prompt` 看到草稿是進入 `paused` (見上面)，不暫存。
 
 1. 截取框裡的文字存起來 (tmux 才讀得到，screen 見下面)
-2. 送 Ctrl+S。Claude Code 的 Ctrl+S 是只有一格的暫存：再按一次會蓋掉前一次，框是空的時按會把暫存放回來，下一次送出 prompt 後自動放回。所以每個 session 一次 compact 只能送一次 Ctrl+S，兩個等待中的 gate 同時 nudge 時也只能有一個送
+2. 送 Ctrl+S。Claude Code 的 Ctrl+S 是只有一格的暫存：再按一次會蓋掉前一次，框是空的時按會把暫存放回來，下一次送出 prompt 後自動放回。所以每個 session 一次 compact 只能送一次 Ctrl+S，兩個等待中的 gate 同時 nudge 時也只能有一個送。使用者自己已經暫存了東西時，我們的 Ctrl+S 會把它蓋掉：第二個 seam 確認畫面上有沒有「已暫存」的提示，有的話看到提示就不暫存 (照第 3 步沒有變空處理)，沒有的話接受這個風險並寫進文件
 3. 重新檢查框變成 `empty` 才打 `/compact`。沒有變空 (例如對話框開著時 Ctrl+S 不作用) 就照現在不能啟動的規則：強制流程直接切帳號，nudge 記成 `skipped`
 4. nudge 送出後記 `sent`，這一輪照常等它 (取代現在的「有草稿就 `skipped`」)
 5. Claude Code 在 compact **與 `PostCompact` 都結束後**把草稿放回框裡 (實測，閒著時)，所以還原後的比對不能在 `PostCompact` 裡做。`PostCompact` 結束前開一個背景程序，等草稿回到框裡再比對：
@@ -176,7 +176,7 @@ Spec issue：#92。
 ### nudge 的時機
 
 - **cache 剩 ≤ 18% 的 TTL 時立刻送**：1 小時的 TTL 是剩 10.8 分鐘。依據是 Claude Code 的 idleCompaction 在 cache 剩 10% 時自己 compact (用量接近上限時跳過)，gate 120 秒一次的檢查約佔 3.3%，再留約 5% 餘裕
-- **其餘閒置 session 等名單上非閒置的 session 都已 `compacting` 或 `compacted` 才送**，取代現在「一開始等就送」
+- **其餘閒置 session 等名單上正在工作 (`busy`) 的 session 都已 `compacting` 或 `compacted` 才送**，取代現在「一開始等就送」。卡在對話框的 (故事 12) 與 `paused` 的不算在內，因為它們不會自己 compact，算進來的話閒置 session 只能等到 cache 剩 18%
 - **帳號可用的 gate 每 120 秒確認一輪還要不要切時** (`planned` 說 `switch`)，也照同樣規則 nudge。發起一輪的 session 被 unhold 之後就是靠這個，閒置 session 才不會沒人送
 - `paused` 與 skip 的 session 不 nudge
 
@@ -230,6 +230,7 @@ Spec issue：#92。
 
 - Claude Code 的輸入框、Ctrl+S、被擋下的 prompt、bracketed paste、排隊的訊息、`/btw` 與 idleCompaction 的行為，都是 2026-12-12 在 Docker 裡對 Claude Code 2.1.336 實測或讀程式碼得到的，都是沒有公開文件的內部行為。實作時先確認當時的版本仍然如此
 - 實測時發現 `pkill -f` 會配對到自己的 shell，測試要用 PID 檔
+- **ticket 前的檢查補上的規則** (2026-12-12)：pause 旗標什麼時候清掉、`to-compact` 之後下 pause 或 skip 怎麼辦、`paused` 時 auto-compact 跟手動 `/compact` 一樣、statusline 的 ` pause` 與 ` skip`、nudge 等的只有 `busy` 的 session、使用者自己的暫存會被 Ctrl+S 蓋掉
 - **請使用者確認**：
   - screen 上被擋下的 prompt 不自動送出 (只留在框裡並說明)
   - resume 進入 `stopped` 後，由背景程序代替 `idle_prompt` 打 `/compact`

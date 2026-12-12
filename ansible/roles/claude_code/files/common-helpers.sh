@@ -72,8 +72,9 @@ SMART_COMPACT_DIALOG_HINT_RE='do you want to proceed\?|tab to amend|esc to cance
 # dialog's footer) and only when there is no box, so the same words in the
 # output or in a draft do not count.
 SMART_COMPACT_DIALOG_FOOTER_LINES=3
-# A big paste shows as `[Pasted text #N +M lines]` (spike E4), not as its text.
-SMART_COMPACT_PASTED_RE='\[Pasted text #[0-9]+'
+# A big paste shows as `[Pasted text #N +M lines]` (spike E4), not as its text,
+# a single line over 800 characters as `[Pasted text #N]` (2.1.346, see __pasted_find).
+SMART_COMPACT_PASTED_RE='\[Pasted text #[0-9]+( \+[0-9]+ lines)?\]'
 # How often a forced flow waiting for a draft it cannot read checks the box again.
 SMART_COMPACT_BOX_POLL_SEC="${SMART_COMPACT_BOX_POLL_SEC:-2}"
 # How long, after the PostCompact hook ended, a stashed draft gets to come back
@@ -2930,7 +2931,8 @@ __mux_box_scan() {
           r = L[k]; if (substr(r, 1, 2) == "  ") r = substr(r, 3)
           rows = rows "\n" rtrim(r)
         }
-        pasted = (rows ~ ENVIRON["IC_PASTED"])
+        # (rows joined by a space: a placeholder wrapped at one of its spaces lost it)
+        pj = rows; gsub(/\n/, " ", pj); pasted = (pj ~ ENVIRON["IC_PASTED"])
         printf "%d %d %d\n%s\n", hint, more, pasted, rows
         exit
       }
@@ -3198,7 +3200,8 @@ __box_unwrap() {
       w = ENVIRON["IC_W"] + 0; if (w < 2) w = 2
       n = split(t, R, "\n")
       if (n == 0) exit 1
-      for (k = 1; k <= n; k++) if (R[k] ~ ENVIRON["IC_PASTED"]) exit 1
+      pj = R[1]; for (k = 2; k <= n; k++) pj = pj " " R[k]
+      if (pj ~ ENVIRON["IC_PASTED"]) exit 1
       out = R[1]
       for (k = 1; k < n; k++) {
         c = cells(R[k])
@@ -3210,4 +3213,63 @@ __box_unwrap() {
       for (k = 1; k <= n; k++) if (ROWS[k] != R[k]) exit 1
       printf "%s", out
     }'
+}
+
+# ---- `[Pasted text …]` placeholders (#99) ----
+# Claude Code 2.1.346 (spike E4, E11): a bracketed paste with 3 or more newlines
+# (4 lines, or 3 lines and a final newline) shows in the box as
+# `[Pasted text #N +M lines]`, M its newlines, and a single line over 800
+# characters as `[Pasted text #N]`; anything less goes in as text. Pasting the
+# same text again while the placeholder is in the box expands it in place (one
+# copy). A blocked prompt that held such a paste comes back to the box as its
+# placeholder, while the hook got the text inside `<pasted_content id="…">`
+# wrappers (spike E1b): `\n\n<pasted_content id="X">\n<text>\n</pasted_content id="X">\n`.
+
+# __pasted_find < rows: one line "N M" per placeholder in the box's rows, in
+# order (M is - for `[Pasted text #N]`). The rows are joined by a space, so a
+# placeholder wrapped at one of its spaces is found too.
+__pasted_find() {
+  LC_ALL=C awk '{ t = (NR == 1 ? $0 : t " " $0) }
+    END { while (match(t, /\[Pasted text #[0-9]+( \+[0-9]+ lines)?\]/)) {
+        s = substr(t, RSTART + 14, RLENGTH - 15); t = substr(t, RSTART + RLENGTH)
+        n = s; sub(/ .*/, "", n); m = "-"
+        if (index(s, "+")) { m = s; sub(/^[0-9]+ \+/, "", m); sub(/ lines$/, "", m) }
+        print n, m } }'
+}
+
+# __pasted_expect <text>: prints the M a bracketed paste of <text> shows as
+# (__pasted_find's second field: its newlines, or - for one long line); rc 1
+# when it goes in as text. Characters, not bytes, are counted.
+__pasted_expect() {
+  IC_TXT="$1" LC_ALL=C awk "$__BOX_AWK_U8"'
+    BEGIN { u8init(); t = ENVIRON["IC_TXT"]; nl = gsub(/\n/, "&", t)
+      if (nl >= 3) { print nl; exit 0 }
+      if (nl == 0 && u8split(t) > 800) { print "-"; exit 0 }
+      exit 1 }'
+}
+
+# __pasted_split <prompt>: PASTED_TEXT, the prompt as the box shows it with
+# every placeholder expanded (each wrapper replaced by its text), and
+# PASTED_PARTS, the pasted texts in order. A wrapper without its closing tag is
+# left as it is.
+__pasted_split() {
+  local p="$1" pre rest id close body
+  PASTED_TEXT='' PASTED_PARTS=()
+  while [[ "$p" == *'<pasted_content id="'* ]]; do
+    pre="${p%%<pasted_content id=\"*}"
+    rest="${p#*<pasted_content id=\"}"
+    id="${rest%%\"*}"
+    rest="${rest#*\"}"
+    [ "${rest:0:1}" = '>' ] || break
+    rest="${rest:1}"
+    close="</pasted_content id=\"$id\">"
+    [[ "$rest" == *"$close"* ]] || break
+    body="${rest%%"$close"*}"
+    rest="${rest#*"$close"}"
+    pre="${pre%$'\n\n'}" body="${body#$'\n'}" body="${body%$'\n'}" rest="${rest#$'\n'}"
+    PASTED_TEXT+="$pre$body"
+    PASTED_PARTS+=("$body")
+    p="$rest"
+  done
+  PASTED_TEXT+="$p"
 }

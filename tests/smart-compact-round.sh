@@ -1558,20 +1558,31 @@ for st in compacted skipped; do
 done
 
 # through the gate
+# sent_within <pane> <seconds>: waits until a /compact <text> went to that pane (a deadline, not a fixed sleep: under
+# load a lap takes longer), then prints how many did
+sent_within() { local i; for ((i = 0; i < $2 * 10; i++)); do [ "$(sent "$1")" -ge 1 ] && break; sleep 0.1; done; sent "$1"; }
+# sent_mark_within <sid> <seconds>: waits until the board has `session <sid> sent` (written right after the key went
+# through), then prints how many such lines it has
+sent_mark_within() { local i; for ((i = 0; i < $2 * 10; i++)); do bd | grep -q "^session $1 sent " && break; sleep 0.1; done; bd | grep -c "^session $1 sent "; }
+# lap_done <sid>: waits (20 s at most) until that session's gate has finished a whole lap, list write and nudge included:
+# its list file, written at the start of each lap's waiting part, shows a newer epoch than the first one seen
+lap_done() {
+  local f="$IC_TMP_BASE/smart-compact-round-list.$1" i e1='' e
+  for ((i = 0; i < 200; i++)); do read -r e1 _ < "$f" 2>/dev/null && [ -n "$e1" ] && break; sleep 0.1; done
+  for ((i = 0; i < 200; i++)); do read -r e _ < "$f" 2>/dev/null && [ -n "$e" ] && [ "$e" -gt "${e1:-0}" ] && break; sleep 0.1; done
+}
 nfresh; echo sw2 > "$HMODE_FILE"
 gate_bg n1 sidA
-sleep 2
-w1="$(sent %5)|$(bd | grep -c '^session sidB sent ')"
-sleep 1
-ck nudge-from-gate "1|1|1|0|running" "$w1|$(sent %5)|$(switched)|$(wait_rc n1 0)" "a gate that waits for sidB (idle, hot) types one /compact into it within 2 s and puts sent on the board; one more lap (1 s) later it is still one, and the gate still waits"
+w1="$(sent_within %5 20)|$(sent_mark_within sidB 20)"
+lap_done sidA
+ck nudge-from-gate "1|1|1|0|running" "$w1|$(sent %5)|$(switched)|$(wait_rc n1 0)" "a gate that waits for sidB (idle, hot) types one /compact into it and puts sent on the board; a whole lap later it is still one, and the gate still waits"
 gate_kill
 
 nfresh; echo sw2 > "$HMODE_FILE"; echo 'switch 2' > "$PLANNED_FILE"
 gate_bg n2 sidA "" "" planned
-sleep 2
-w1="$(sent %5)|$(bd | grep -c '^session sidB sent ')"
-sleep 1
-ck nudge-from-planned-gate "1|1|1|0|running" "$w1|$(sent %5)|$(switched)|$(wait_rc n2 0)" "the same through a gate in planned mode: one /compact within 2 s, still one a lap later"
+w1="$(sent_within %5 20)|$(sent_mark_within sidB 20)"
+lap_done sidA
+ck nudge-from-planned-gate "1|1|1|0|running" "$w1|$(sent %5)|$(switched)|$(wait_rc n2 0)" "the same through a gate in planned mode: one /compact, still one a whole lap later"
 gate_kill
 
 # nobody is waited for, another session just holds the right to switch: nothing is nudged
@@ -1583,23 +1594,21 @@ ck nudge-not-when-list-empty "running|0|0" "$(wait_rc n3 0)|$(grep -c NUDGE-CALL
 gate_kill
 nfresh; echo sw2 > "$HMODE_FILE"
 GATE_PRE='__round_nudge() { echo NUDGE-CALLED >> "$FAKE_LOG"; }' gate_bg n4 sidA
-sleep 1.5
+for _ in $(seq 200); do grep -q NUDGE-CALLED "$FAKE_LOG" && break; sleep 0.1; done
 ck nudge-called-when-list-not-empty "1" "$([ "$(grep -c NUDGE-CALLED "$FAKE_LOG")" -ge 1 ] && echo 1 || echo 0)" "the control: with sidB on the list the gate calls __round_nudge"
 gate_kill
 # through the gate: it waits for busy sidC and idle sidB; sidB's cache is well hot, so it is left alone until sidC has
 # started compacting, and then the next lap sends it
 nfresh; echo sw2 > "$HMODE_FILE"; sim sidC 300000 busy %6
 gate_bg n5 sidA
-sleep 2.5
+lap_done sidA
 w1="$(sent %5)|$(wait_rc n5 0)"
 icx "__round_mark sidC compacting $(date +%s)"
-sleep 2
-ck nudge-gate-waits-for-busy "0|running|1|0|running" "$w1|$(sent %5)|$(switched)|$(wait_rc n5 0)" "a gate waits for busy sidC and idle hot sidB: no /compact for 2.5 s; sidC turns compacting, and within 2 s (two laps) sidB gets one; no switch, the gate still waits"
+ck nudge-gate-waits-for-busy "0|running|1|0|running" "$w1|$(sent_within %5 20)|$(switched)|$(wait_rc n5 0)" "a gate waits for busy sidC and idle hot sidB: no /compact after a whole lap; sidC turns compacting, and a later lap sends sidB one; no switch, the gate still waits"
 gate_kill
 SIM_AGE=3000 nfresh; echo sw2 > "$HMODE_FILE"; sim sidC 300000 busy %6
 gate_bg n6 sidA
-sleep 2
-ck nudge-gate-soon-cold-at-once "1|running" "$(sent %5)|$(wait_rc n6 0)" "the same with 10 min of cache left on sidB: it gets its /compact within the first laps although sidC is busy"
+ck nudge-gate-soon-cold-at-once "1|running" "$(sent_within %5 20)|$(wait_rc n6 0)" "the same with 10 min of cache left on sidB: it gets its /compact although sidC is busy, and the gate still waits"
 gate_kill
 # a gate whose account is usable asks the planned query every ROUND_ASK_SEC whether the round is still wanted (story 15);
 # when it says switch, that gate nudges by the same rule (the one that started the round may have been unheld, and then

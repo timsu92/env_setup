@@ -9,8 +9,13 @@ T="$(mktemp -d)"
 HD="$T/hints"
 FAKE_EMAIL="statusline-test@example.invalid"
 CACHE="/tmp/claude-$UID_N/ratelimit-$FAKE_EMAIL"
+# The old ratelimit cache lived in /tmp/claude-<uid>/, which a fresh test container lacks:
+# make it so the cache rows below can write a cache, and remove it again if made here.
+CACHE_DIR_MADE=""
+[ -d "${CACHE%/*}" ] || { mkdir -p "${CACHE%/*}" && CACHE_DIR_MADE=1; }
 cleanup() {
   rm -rf "$T" "$ISO" "$CACHE"
+  [ -z "$CACHE_DIR_MADE" ] || rmdir "${CACHE%/*}" 2>/dev/null
 }
 trap cleanup EXIT
 
@@ -182,11 +187,11 @@ EOF
   { ! printf '%s' "$TXT" | grep -q ' ago)'; } && check $mode "no lastGoodUsage: no age" 1 || check $mode "no lastGoodUsage: no age" 0 "ago present"
 
   # a stale cache must not change anything and must stay untouched
-  printf '99\n1893000000\n99\n1893000000\n' > "$CACHE"; before="$(cat "$CACHE")"; mt="$(stat -c %Y "$CACHE")"
+  printf '99\n1893000000\n99\n1893000000\n' > "$CACHE"; before="$(cat "$CACHE")"; mt="$(stat -c %y "$CACHE")"
   KEEP_CACHE=1 render $mode 40 50 idle "$T/c-fresh.json"
   expect_rate $mode "poisoned cache is ignored" "10%/20%"
   KEEP_CACHE=1 render $mode 41 51 running "$T/c-fresh.json"
-  [ "$(cat "$CACHE")" = "$before" ] && [ "$(stat -c %Y "$CACHE")" = "$mt" ] && check $mode "poisoned cache left untouched" 1 || check $mode "poisoned cache left untouched" 0 "cache changed"
+  [ -n "$before" ] && [ -n "$mt" ] && [ "$(cat "$CACHE")" = "$before" ] && [ "$(stat -c %y "$CACHE")" = "$mt" ] && check $mode "poisoned cache left untouched" 1 || check $mode "poisoned cache left untouched" 0 "cache changed"
   rm -f "$CACHE"
 
   # everything exhausted -> pause segment still shown

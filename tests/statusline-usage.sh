@@ -78,8 +78,8 @@ render() {
       "$s5" "${S_R5:-$((NOW+7200))}" "$s7" "${S_R7:-$((NOW+259200))}")"
   [ -n "${NO_RL:-}" ] && rl=""
   [ -z "${CTX:-}" ] || rl="$rl,\"context_window\":$CTX"
-  RAW="$(printf '{"session_id":"%s","transcript_path":"%s","model":{"id":"claude-opus-5-5","display_name":"M"},"workspace":{"current_dir":"%s"}%s}' \
-      "$sid" "$tp" "$T/cwd" "$rl" |
+  RAW="$(printf '{"session_id":"%s","transcript_path":"%s","model":{"id":"%s","display_name":"M"},"workspace":{"current_dir":"%s"}%s}' \
+      "$sid" "$tp" "${MODEL_ID:-claude-opus-5-5}" "$T/cwd" "$rl" |
     env IC_TMP_BASE="$IC_TMP_BASE" CLAUDE_CONFIG_DIR="$T/cfg" XDG_DATA_HOME="$T/xdg" STATUSLINE_COLS=200 PATH="$p" HWAP_HINT_DIR="${HINT_DIR_OVERRIDE:-$HD}" \
         STUB_JSON="$jf" STUB_COUNT="$T/calls" STUB_FAIL="$failflag" "$BASH_BIN" "$STATUSLINE" 2>/dev/null)"
   TXT="$(printf '%s' "$RAW" | sed 's/\x1b\[[0-9;]*m//g')"
@@ -121,7 +121,7 @@ for mode in jq python; do
   ctx_row "estimate off by rounding snaps to the configured window" "100k/600k (17%)" \
     '{"total_input_tokens":100000,"context_window_size":1000000,"used_percentage":17}' \
     '{"modelSettings":{"claude-opus-5-5":{"autoCompactWindow":600000}}}'
-  ctx_row "auto-compact off in settings: the estimate snaps to the full window" "325k/1M (33%)" \
+  ctx_row "estimate that rounds to the size snaps to the full window" "325k/1M (33%)" \
     '{"total_input_tokens":325000,"context_window_size":1000000,"used_percentage":33}'
   CLAUDE_CODE_AUTO_COMPACT_WINDOW=500000 ctx_row "CLAUDE_CODE_AUTO_COMPACT_WINDOW wins over settings and the estimate" "100k/500k (25%)" \
     '{"total_input_tokens":100000,"context_window_size":1000000,"used_percentage":25}' \
@@ -146,8 +146,22 @@ for mode in jq python; do
   ctx_row "pct 100 (clamped): no estimate, the configured window" "700k/600k (100%)" \
     '{"total_input_tokens":700000,"context_window_size":1000000,"used_percentage":100}' \
     '{"modelSettings":{"claude-opus-5-5":{"autoCompactWindow":600000}}}'
-  ctx_row "configured window over the size is capped" "5k/200k (3%)" \
-    '{"total_input_tokens":5000,"context_window_size":200000,"used_percentage":3}' \
+  ctx_row "configured window over the size is capped" "500/200k (0%)" \
+    '{"total_input_tokens":500,"context_window_size":200000,"used_percentage":0}' \
+    '{"modelSettings":{"claude-opus-5-5":{"autoCompactWindow":600000}}}'
+  # off wins over the env window: Claude Code checks DISABLE_* first, and then the pct is of the size
+  DISABLE_AUTO_COMPACT=1 CLAUDE_CODE_AUTO_COMPACT_WINDOW=500000 ctx_row "auto-compact off wins over CLAUDE_CODE_AUTO_COMPACT_WINDOW" "30k/1M (3%)" \
+    '{"total_input_tokens":30000,"context_window_size":1000000,"used_percentage":3}'
+  ctx_row "low pct (3) is estimated too, not the full window" "12k/400k (3%)" \
+    '{"total_input_tokens":12000,"context_window_size":1000000,"used_percentage":3}'
+  ctx_row "autoCompactEnabled false in settings: the full window" "700k/1M (100%)" \
+    '{"total_input_tokens":700000,"context_window_size":1000000,"used_percentage":100}' \
+    '{"autoCompactEnabled":false,"modelSettings":{"claude-opus-5-5":{"autoCompactWindow":600000}}}'
+  MODEL_ID='claude-opus-5-5[1m]' ctx_row "model id with [1m] finds the bare id's setting" "100k/600k (17%)" \
+    '{"total_input_tokens":100000,"context_window_size":1000000,"used_percentage":17}' \
+    '{"modelSettings":{"claude-opus-5-5":{"autoCompactWindow":600000}}}'
+  MODEL_ID='claude-opus-5-5-20261001' ctx_row "model id with a date finds the bare id's setting" "100k/600k (17%)" \
+    '{"total_input_tokens":100000,"context_window_size":1000000,"used_percentage":17}' \
     '{"modelSettings":{"claude-opus-5-5":{"autoCompactWindow":600000}}}'
   # input from before 2.1.336, where used_percentage was of the size: the same figure
   ctx_row "input from before 2.1.336 reads the same" "50k/200k (25%)" \

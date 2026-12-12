@@ -619,13 +619,15 @@ __gate() {
             case "$__HELPER_OUT" in
               stay) __round_clear_if "$RB_id" "$me" ;;
               switch\ *)
-                # (the answer is about the board this lap read: when it was replaced or a board was deleted while
-                # the question ran, the answer says nothing about the round there now, so nothing is nudged this
-                # time; __round_nudge checks the id once more under the lock, right before each key)
-                if [ "$(__round_ended_read)" = "$seen_ended" ] && __round_is "$RB_id"; then
+                # (the answer is about the board the check stamped (__CHECKED_ID, __CHECKED_ENDED: it may differ from
+                # the one this lap read, and it cannot be checked again for ROUND_ASK_SEC). When that board was
+                # replaced or a board was deleted while the question ran, the answer says nothing about the round there
+                # now, so nothing is nudged this time; __round_nudge checks the id once more under the lock, right before
+                # each key)
+                if [ "$(__round_ended_read)" = "$__CHECKED_ENDED" ] && __round_is "$__CHECKED_ID"; then
                   now=$(date +%s)
                   detail="$(__round_waiting_detail "$now")"
-                  [ -z "$detail" ] || __round_nudge "$now" "$detail" "$RB_id"
+                  [ -z "$detail" ] || __round_nudge "$now" "$detail" "$__CHECKED_ID"
                 fi ;;
             esac
           fi
@@ -1925,7 +1927,11 @@ __round_exists() {
 # stamp in the future would block the question until the clock caught up), writes
 # `checked <now>` and returns 0: this call asks, outside the lock. It returns 1 when it need not
 # ask: no board, a question asked recently, or the lock or the write failed (nothing is asked then,
-# and the next call tries again). It leaves the caller's RB_* variables as they were.
+# and the next call tries again). It leaves the caller's RB_* variables as they were. On 0 it sets
+# __CHECKED_ID and __CHECKED_ENDED to the RB_id of the board it stamped and the ended marker read under the same
+# lock: the question that follows is about that board, which need not be the one the caller read before (another
+# round may have replaced it meanwhile), and nobody can check that board again for ROUND_ASK_SEC.
+__CHECKED_ID='' __CHECKED_ENDED=''
 __round_check_due() {
   # shellcheck disable=SC2086  # the board fields, split on purpose (__RB_VARS)
   local $__RB_VARS
@@ -1935,7 +1941,7 @@ __round_check_due() {
   if [ "$RB_exists" = 1 ] && { [ "$RB_checked" -gt "${1:-0}" ] \
       || [ $(( ${1:-0} - RB_checked )) -ge "$SMART_COMPACT_ROUND_ASK_SEC" ]; }; then
     RB_checked="${1:-0}"
-    if __round_write; then rc=0; fi
+    if __round_write; then rc=0; __CHECKED_ID="$RB_id" __CHECKED_ENDED="$(__round_ended_read)"; fi
   fi
   __round_unlock
   return "$rc"

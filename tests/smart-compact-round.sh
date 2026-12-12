@@ -358,6 +358,8 @@ k="$HCOUNT.${SMART_COMPACT_SELF:-x}"; c="$(cat "$k" 2>/dev/null || echo 0)"; ech
 [ -z "${STUB_REASK_SLEEP:-}" ] || [ "$c" -lt 1 ] || sleep "$STUB_REASK_SLEEP"
 # ASK_HOOK: a snippet run on a session's second gate question (the one asked once it holds the right to switch)
 [ -z "${ASK_HOOK:-}" ] || [ "$c" != 1 ] || eval "$ASK_HOOK"
+# FIRST_ASK_HOOK: a snippet run on a session's first gate question
+[ -z "${FIRST_ASK_HOOK:-}" ] || [ "$c" != 0 ] || eval "$FIRST_ASK_HOOK"
 [ -z "${STUB_HELPER_SLEEP:-}" ] || sleep "$STUB_HELPER_SLEEP"
 excl=''; [ "${1:-}" = --exclude ] && excl="${2:-}"
 case "$(cat "$HMODE_FILE" 2>/dev/null)" in
@@ -401,7 +403,7 @@ gfresh() {
   gate_kill
   fresh; : > "$FAKE_LOG"; rm -f "$T"/g-* "$PLANNED_FILE" "$HCOUNT" "$HCOUNT".* "$DONE_DIR"/*
   echo ok > "$HMODE_FILE"; echo stay > "$PLANNED_FILE"
-  export FAILSW=''; unset STUB_SWITCH_RC_2 STUB_SWITCH_SLEEP STUB_HELPER_SLEEP STUB_REASK_SLEEP HDONE PLANNED_HOOK ASK_HOOK GATE_PRE
+  export FAILSW=''; unset STUB_SWITCH_RC_2 STUB_SWITCH_SLEEP STUB_HELPER_SLEEP STUB_REASK_SLEEP HDONE PLANNED_HOOK ASK_HOOK FIRST_ASK_HOOK GATE_PRE
 }
 # GATE_PRE: a snippet the gate's bash runs right after it sources the library (a row overrides a function with it)
 # GATE_TIMEOUT: seconds after which a gate that is run in the foreground is killed (a loop then shows as a failed row, not a hang)
@@ -1646,6 +1648,11 @@ ck nudge-ok-check-board-replaced "0|0|gen ok7b" "$(cat "$T/g-k7.rc")|$(sent %5)|
 nfresh; echo 'switch 2' > "$PLANNED_FILE"; board "started $NOW" "gen ok8"
 PLANNED_HOOK="printf 'x\n' > '$IC_TMP_BASE/smart-compact-round.ended'" okgate k8
 ck nudge-ok-check-round-ended "0|0" "$(cat "$T/g-k8.rc")|$(sent %5)" "a board was deleted (the ended marker changed) while planned was asked: nothing is nudged"
+# the board is replaced before the check (during the gate's ordinary question): the check stamps the new board, so the
+# answer is about that one and its idle sessions are nudged now (they could not be checked again for ROUND_ASK_SEC)
+nfresh; echo 'switch 2' > "$PLANNED_FILE"; board "started $NOW" "gen ok10"
+FIRST_ASK_HOOK="printf 'started %s\ngen ok10b\n' $NOW > '$BOARD'" okgate k10
+ck nudge-ok-check-board-replaced-before-check "0|1|gen ok10b|checked" "$(cat "$T/g-k10.rc")|$(sent %5)|$(grep '^gen ' "$BOARD")|$(grep -o '^checked' "$BOARD")" "board ok10 turns into ok10b during the ordinary question, before the check: ok10b is stamped checked and planned's switch nudges sidB on it"
 # __round_nudge <now> <detail> <id>: the board must still be round <id> when the key is about to be typed
 nfresh; board "started $NOW" "gen ok9"
 FAKE_ON_CAPTURE="printf 'started %s\ngen ok9b\n' $NOW > '$BOARD'" SMART_COMPACT_SELF=sidA icx "__round_nudge $NOW \"\$(__round_waiting_detail $NOW)\" ok9" 2>/dev/null

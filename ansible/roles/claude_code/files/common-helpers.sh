@@ -1497,6 +1497,21 @@ __skip_holds() {
   [ $(( r - IC_skip_resets )) -le 3 ] && [ $(( IC_skip_resets - r )) -le 3 ]
 }
 
+# __session_skips <session dir>: 0 when that session skipped this window (/smart-compact-skip) and the skip
+# still holds for the account and windows of now as the statusline sees them (__obs_now: the account is
+# the machine's, so another session's view of it is this one's), by __skip_holds' rule (nothing known of
+# now holds). The roll call and the nudges of a round leave such a session out. Reads the state without
+# a lock, in a subshell (the caller's IC_* stay), and prints nothing.
+__session_skips() {
+  [ -n "${1:-}" ] || return 1
+  (
+    __state_read "$1"
+    [ "$IC_skip" = 1 ] || exit 1
+    read -r __k __r5 __r7 _ <<< "$(__obs_now)"
+    __skip_holds "${__k:-}" "${__r5:-}" "${__r7:-}"
+  )
+}
+
 # __phase_set <new>: only changes the IC_* variables; the caller writes.
 # Standby clears kind and the forced flow's fields; any other phase sets
 # kind=planned when it is empty (the forced flow sets kind=forced itself).
@@ -2113,7 +2128,8 @@ __round_release() {
 #     roll call lists them at all: the wait ends when the session turns `compacted`, or at the
 #     timeout, which is what keeps it finite
 #   - the sessions the roll call lists (alive, interactive) that need a compact and are not
-#     `compacted`, `exempt` or `skipped` on the board
+#     `compacted`, `exempt` or `skipped` on the board, and did not skip this window
+#     (/smart-compact-skip, __session_skips; its own compact still counts by the first part)
 # each named once, and never this session (__round_self: its own compact is the forced
 # flow's business, and its `compacted` may not be written yet when its PostCompact asks).
 # An unreadable sessions directory means an empty roll call, so only the first part is left.
@@ -2153,6 +2169,8 @@ __round_waiting_detail() {
     case "${state%% *}" in compacted|exempt|skipped) continue ;; esac
     roll="$(__session_roll "$pid" "$sid" "$status" "$now" </dev/null 2>/dev/null)"
     IFS=$'\t' read -r tp ctx hot mux need <<< "$roll"
+    # (a session that skipped this window is not waited for, whoever started the round)
+    [ "$need" != yes ] || ! __session_skips "$(__session_dir "$tp" "$sid")" || continue
     case "$need" in
       yes)
         [ "$ns" = user ] || name=-
@@ -2233,6 +2251,7 @@ __round_nudge_held() {
 #   - the board has nothing against it (__round_nudge_open: not compacted, exempt or skipped, no
 #     `compacting` younger than SMART_COMPACT_COMPACT_TTL_SEC and no `sent` younger than
 #     SMART_COMPACT_SENT_TTL_SEC)
+#   - it did not skip this window (/smart-compact-skip, __session_skips)
 #   - its phase as the statusline shows it (__phase_display: a phase that has outlived its
 #     timeout reads as standby, which an idle session never expires itself, because it runs no
 #     hook) is standby or armed. Any other phase means a compact of its own is lined up
@@ -2302,6 +2321,7 @@ __round_nudge() {
     [ "$need" = yes ] || continue
     dir="$(__session_dir "$tp" "$sid")"
     [ -n "$dir" ] || continue
+    ! __session_skips "$dir" || continue
     ph="$(__phase_display "$dir" "$now" </dev/null 2>/dev/null)"
     case "$ph" in standby|armed) ;; *) continue ;; esac
     # (a cache that is nearly cold cannot wait; any other waits for the busy sessions, worked out once)

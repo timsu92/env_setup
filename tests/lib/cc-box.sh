@@ -63,7 +63,8 @@ draw() {
     fi
   fi
   if [ -e "$CC/more" ]; then lines+=("$RULE $(cat "$CC/more") ─"); else lines+=("$RULE"); fi
-  if printf '%s\n' "${rows[@]}" | grep -q '\[Pasted text #[0-9]*[] ]'; then lines+=('  paste again to expand'); else lines+=('  ? for shortcuts'); fi
+  # (a bash match, not a grep: draw runs on every key and capture)
+  if [[ "${rows[*]}" == *'[Pasted text #'* ]]; then lines+=('  paste again to expand'); else lines+=('  ? for shortcuts'); fi
   printf '%s\n' "${lines[@]}" > "$FAKE_SCREEN_DIR/%3"
   printf '%s %s 0\n' "$x" "$y" > "$FAKE_SCREEN_DIR/%3.cursor"
   if [ -e "$CC/screen-mode" ]; then

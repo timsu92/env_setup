@@ -2305,7 +2305,7 @@ __round_nudge() {
   local now="${1:-0}" $__RB_VARS
   local self scan pid sid status wf name ns cwd roll tp ctx hot mux need ph dir box i want got act ok
   local detail="${2:-}" have_detail=0 held='' want_id="${3:-}"
-  local -a pick_sid=() pick_mux=() mw=()
+  local -a pick_sid=() pick_mux=() pick_dir=() mw=()
   [ "$#" -lt 2 ] || have_detail=1
   want="$(printf '%s' "/compact $SMART_COMPACT_NUDGE_COMPACT_TEXT" | LC_ALL=C tr -d ' \t\r\n')"
   case "$now" in ''|*[!0-9]*) now=0 ;; esac
@@ -2337,7 +2337,7 @@ __round_nudge() {
       fi
       [ "$held" = 0 ] || continue
     fi
-    pick_sid+=("$sid") pick_mux+=("$mux")
+    pick_sid+=("$sid") pick_mux+=("$mux") pick_dir+=("$dir")
   done 3<<< "$scan"
   for i in "${!pick_sid[@]}"; do
     sid="${pick_sid[i]}"
@@ -2360,7 +2360,8 @@ __round_nudge() {
     # (a board that another round has replaced since is not the round this nudge is for: it ends the loop like a board
     # that is gone)
     if [ "$RB_exists" = 1 ] && [ -n "$want_id" ] && [ "$RB_id" != "$want_id" ]; then RB_exists=0; fi
-    if [ "$RB_exists" = 1 ] && __round_nudge_open "$sid" "$now"; then
+    # (a skip the session recorded since the pick, /smart-compact-skip: nothing sent, nothing recorded)
+    if [ "$RB_exists" = 1 ] && __round_nudge_open "$sid" "$now" && ! __session_skips "${pick_dir[i]}"; then
       ok=1
       case "$act" in
         skip) __round_put "$sid" skipped "$now" ;;

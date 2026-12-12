@@ -51,8 +51,11 @@ SMART_COMPACT_DIALOG_SEND_RE='Send or clear your message to answer'
 # With an empty box the dialog takes the whole input area (no ❯ row) and
 # shows one of these; a lone digit typed then picks an option.
 SMART_COMPACT_DIALOG_HINT_RE='Do you want to proceed\?|tab to amend|esc to cancel|enter to select'
-# How many lines at the bottom of the screen are searched for those two.
-SMART_COMPACT_DIALOG_LINES=12
+# Where they are looked for: the Send line only on the line right above the
+# box's top rule, the hints only in the last this many non-empty lines (the
+# dialog's footer) and only when there is no box, so the same words in the
+# output or in a draft do not count.
+SMART_COMPACT_DIALOG_FOOTER_LINES=3
 # A big paste shows as `[Pasted text #N +M lines]` (spike E4), not as its text.
 SMART_COMPACT_PASTED_RE='\[Pasted text #[0-9]+'
 # How often a forced flow waiting for a draft it cannot read checks the box again.
@@ -2465,13 +2468,27 @@ __proc_claude_pid() {
 # __proc_claude_alive: true while the claude process (__proc_claude_pid) exists
 # and is not a zombie. A hook that waits a long time stops once it is false
 # (the planned and the forced switch flow's PostCompact waits both use it).
+# With IC_CLAUDE_START set (__proc_start of that pid when it was resolved, see
+# the forced flow's restore follower), a process with another start time is a
+# reused pid and counts as gone.
 __proc_claude_alive() {
   local __pid __s
   __pid="$(__proc_claude_pid)"
   [ -n "$__pid" ] && kill -0 "$__pid" 2>/dev/null || return 1
   { read -r __s < "/proc/$__pid/stat"; } 2>/dev/null || return 1
   __s="${__s##*) }"
-  [ "${__s%% *}" != Z ]
+  [ "${__s%% *}" != Z ] || return 1
+  [ -z "${IC_CLAUDE_START:-}" ] || [ "$(__proc_start "$__pid")" = "$IC_CLAUDE_START" ]
+}
+
+# __proc_start <pid>: the process's start time (field 22 of /proc/<pid>/stat,
+# clock ticks since boot), empty when it cannot be read.
+__proc_start() {
+  local __s
+  { read -r __s < "/proc/$1/stat"; } 2>/dev/null || return 0
+  __s="${__s##*) }"
+  set -- $__s
+  printf '%s' "${20:-}"
 }
 
 # __is_handback <prompt>: true for a prompt Claude Code submits itself, a
@@ -2576,10 +2593,11 @@ __mux_backend() {
 # line right above the top border, the overflow marker on a border, a pasted
 # text placeholder in a row) and then the box's rows, one per line: the prompt
 # prefix or the 2-space continuation indent and trailing spaces dropped.
-# Byte-based (LC_ALL=C).
+# The stats line has a fourth field: 1 when the line right above the top rule
+# is a dialog's SMART_COMPACT_DIALOG_SEND_RE line. Byte-based (LC_ALL=C).
 __mux_box_scan() {
   IC_P="$1" IC_R="$2" IC_M="${3:-}" IC_HINT="$SMART_COMPACT_STASH_HINT_RE" IC_MORE="$SMART_COMPACT_BOX_MORE_RE" \
-    IC_PASTED="$SMART_COMPACT_PASTED_RE" LC_ALL=C awk '
+    IC_PASTED="$SMART_COMPACT_PASTED_RE" IC_SEND="$SMART_COMPACT_DIALOG_SEND_RE" LC_ALL=C awk '
     function isrule(s,    t, n) { t = s; sub(/ +$/, "", t); n = 0
       while (index(t, R) == 1) { t = substr(t, length(R) + 1); n++ }
       return t == "" && n >= 8 }
@@ -2628,7 +2646,7 @@ __mux_box_scan() {
         exit
       }
       if (ENVIRON["IC_M"] == "text") printf "%s", btext
-      else printf "%d %d %d", n, row, has
+      else printf "%d %d %d %d", n, row, has, (bi >= 3 && L[bi - 2] ~ ENVIRON["IC_SEND"])
     }'
 }
 
@@ -2664,19 +2682,15 @@ __mux_pane_width() {
   printf '%s' "$__w"
 }
 
-# __mux_dialog_scan <has box: 0|1> < screen: prints 1 when a dialog is open:
-# the last SMART_COMPACT_DIALOG_LINES non-empty lines hold
-# SMART_COMPACT_DIALOG_SEND_RE, or, with no box found, one of
-# SMART_COMPACT_DIALOG_HINT_RE. Else prints 0. Byte-based (LC_ALL=C).
+# __mux_dialog_scan < screen: prints 1 when the last
+# SMART_COMPACT_DIALOG_FOOTER_LINES non-empty lines hold one of
+# SMART_COMPACT_DIALOG_HINT_RE (a dialog that took the whole input area; only
+# asked when no box was found), else 0. Byte-based (LC_ALL=C).
 __mux_dialog_scan() {
-  IC_BOX="$1" IC_SEND="$SMART_COMPACT_DIALOG_SEND_RE" IC_HINT="$SMART_COMPACT_DIALOG_HINT_RE" \
-    IC_N="$SMART_COMPACT_DIALOG_LINES" LC_ALL=C awk '
+  IC_HINT="$SMART_COMPACT_DIALOG_HINT_RE" IC_N="$SMART_COMPACT_DIALOG_FOOTER_LINES" LC_ALL=C awk '
     /[^ ]/ { L[++n] = $0 }
     END { d = 0
-      for (i = n; i >= 1 && i > n - ENVIRON["IC_N"]; i--) {
-        if (L[i] ~ ENVIRON["IC_SEND"]) d = 1
-        if (ENVIRON["IC_BOX"] == 0 && L[i] ~ ENVIRON["IC_HINT"]) d = 1
-      }
+      for (i = n; i >= 1 && i > n - ENVIRON["IC_N"]; i--) if (L[i] ~ ENVIRON["IC_HINT"]) d = 1
       print d }'
 }
 
@@ -2686,7 +2700,8 @@ __mux_dialog_scan() {
 # placeholder; anything else in a box is a draft. No box or no cursor is
 # unsure. screen's hardcopy keeps only the low byte of each character (the
 # prompt reads o+0xa0, a rule NULs) and a CJK character can split a row, so
-# screen never compares rows. dialog (__mux_dialog_scan): a dialog is open;
+# screen never compares rows. dialog (the Send line right above the box, or
+# a dialog footer with no box, see SMART_COMPACT_DIALOG_FOOTER_LINES): a dialog is open;
 # every caller treats it like unsure and types nothing (#96).
 __mux_inputbox_state() {
   local __scr __cur __box __n __row __has __x __y='' __mode='' __f __i __at_prompt=0 __dlg=0
@@ -2702,7 +2717,7 @@ __mux_inputbox_state() {
       case "$__y" in ''|*[!0-9]*) printf unsure; return 0 ;; esac
       [ "$__mode" = 0 ] || { printf unsure; return 0; }
       __box="$(printf '%s\n' "$__scr" | __mux_box_scan $'\xe2\x9d\xaf\xc2\xa0' $'\xe2\x94\x80')"
-      __dlg="$(printf '%s\n' "$__scr" | __mux_dialog_scan "$([ -n "$__box" ] && echo 1 || echo 0)")"
+      [ -n "$__box" ] || __dlg="$(printf '%s\n' "$__scr" | __mux_dialog_scan)"
       ;;
     screen)
       [ -n "${2:-}" ] && [ -n "${3:-}" ] || { printf unsure; return 0; }
@@ -2716,7 +2731,7 @@ __mux_inputbox_state() {
         sleep 0.1
       done
       __box="$(tr '\000' '\001' < "$__f" 2>/dev/null | __mux_box_scan $'o\xa0' $'\001')"
-      __dlg="$(__mux_dialog_scan "$([ -n "$__box" ] && echo 1 || echo 0)" < "$__f" 2>/dev/null)"
+      [ -n "$__box" ] || __dlg="$(__mux_dialog_scan < "$__f" 2>/dev/null)"
       rm -f "$__f"
       # The cursor is read after the hardcopy (up to ~1 s later): a keystroke
       # in between moves it off column 3, which reads as draft (abandon).
@@ -2728,7 +2743,8 @@ __mux_inputbox_state() {
   case "$__x" in ''|*[!0-9]*) printf unsure; return 0 ;; esac
   [ "$__dlg" = 1 ] && { printf dialog; return 0; }
   [ -n "$__box" ] || { printf unsure; return 0; }
-  read -r __n __row __has <<< "$__box"
+  read -r __n __row __has __dlg <<< "$__box"
+  [ "$__dlg" = 1 ] && { printf dialog; return 0; }
   if [ "$1" = tmux ]; then
     [ "$__x" = 2 ] && [ "$__y" = "$__row" ] && __at_prompt=1
   else

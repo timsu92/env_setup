@@ -115,6 +115,16 @@ scr "$RULE" '  Ask · Color' '  Which color?' '    1. Red' '    3. Type somethin
 st state-346-ask-with-draft "15 7 0" dialog
 scr '  Which color?' '  enter to select · esc to cancel'
 st state-346-ask-empty-box "1 1 0" dialog
+# review fixes: the dialog is anchored to the line right above the box's top rule (with a box), or
+# to the footer (without one), not to anywhere in the last lines
+scr '● the spec says: Send or clear your message to answer' '' "$RULE" "❯${NB}" "$RULE" '  ? for shortcuts'
+st state-dialog-phrase-in-output "2 3 0" empty
+scr '' "$RULE" "❯${NB}Send or clear your message to answer" "$RULE" '  ? for shortcuts'
+st state-dialog-phrase-in-draft "38 2 0" draft
+scr '● Do you want to proceed? asked the agent' '' "$RULE" "❯${NB}" "$RULE" '  ? for shortcuts'
+st state-dialog-hint-in-output-with-box "2 3 0" empty
+scr '● output' ' Do you want to proceed?' '  Send or clear your message to answer · ctrl+s to stash' "$RULE" "❯${NB}r1" '  r2' '  r3' '  r4' '  r5' '  r6' '  r7' '  r8' '  r9' '  r10' "$RULE" '  ⏸ manual mode on'
+st state-dialog-tall-draft "5 13 0" dialog
 # the hints of a dialog with a box under them (no "Send or clear" line) are not an open dialog
 scr '● told the user: press esc to cancel' "$RULE" "❯${NB}" "$RULE" '  ? for shortcuts'
 st state-346-hint-words-with-box "2 2 0" empty

@@ -262,13 +262,28 @@ __hw_box_rows() {
   case "$r" in *$'\n'*) printf '%s' "${r#*$'\n'}" ;; esac
 }
 
+# __hw_draft_write: HW_DRAFT from HW_PLAN and the HW_DRAFT_* (none: no file).
+__hw_draft_write() {
+  local tmp
+  rm -f "$HW_DRAFT" 2>/dev/null
+  [ "$HW_PLAN" != none ] || return 0
+  tmp="$(mktemp "$HW_DRAFT.XXXXXX" 2>/dev/null)" \
+    && { printf 'mode=%s\nreadable=%s\n%s\n' "$HW_PLAN" "$HW_DRAFT_READABLE" "$HW_DRAFT_ROWS" > "$tmp" \
+      && mv -f "$tmp" "$HW_DRAFT" || rm -f "$tmp"; } 2>/dev/null
+}
+
 # __hw_act <backend words...>: empties the box as HW_PLAN says and types
 # /compact. 1 when the box did not get empty or /compact could not be typed,
 # with the draft left where the user finds it: a stash that went out is popped
 # back by a second Ctrl+S on the empty box, a retype that cleared some of the
 # text types the backup back in (unless the box still shows it as it was).
+# Before a retype clears anything, the box is read again: the user may have
+# typed since __hw_draft_plan looked. Changed rows are planned again (which can
+# wait, or turn into a stash or nothing to clear) and HW_DRAFT is rewritten, so
+# what goes back is what is there now. Ctrl+U only deletes up to the cursor,
+# so Ctrl+E (end of line) goes first.
 __hw_act() {
-  local compact="/compact $SMART_COMPACT_FORCED_COMPACT_TEXT" i keys=() now
+  local compact="/compact $SMART_COMPACT_FORCED_COMPACT_TEXT" i keys=() now try
   case "$HW_PLAN" in
     none) __mux_send "$@" "$compact" ;;
     stash)
@@ -278,6 +293,15 @@ __hw_act() {
       __mux_key "$@" C-s
       return 1 ;;
     retype)
+      for ((try = 0; ; try++)); do
+        now="$(__hw_box_rows "$@")" || return 1
+        [ "$now" = "$HW_DRAFT_ROWS" ] && break
+        [ "$try" -lt 3 ] || return 1
+        __hw_draft_plan "$@" || return 1
+        __hw_draft_write
+        [ "$HW_PLAN" = retype ] || { __hw_act "$@"; return; }
+      done
+      keys=(C-e)
       for ((i = 1; i < 2 * HW_DRAFT_N; i++)); do keys+=(C-u); done
       __mux_key "$@" "${keys[@]}" || return 1
       if ! __hw_box_cleared "$@"; then
@@ -353,12 +377,7 @@ __hw_start() {
       tmp="$(mktemp "$HW_PROMPT.XXXXXX" 2>/dev/null)" \
         && { printf '%s' "$(__field prompt)" > "$tmp" && mv -f "$tmp" "$HW_PROMPT" || rm -f "$tmp"; } 2>/dev/null ;;
   esac
-  rm -f "$HW_DRAFT" 2>/dev/null
-  if [ "$HW_PLAN" != none ]; then
-    tmp="$(mktemp "$HW_DRAFT.XXXXXX" 2>/dev/null)" \
-      && { printf 'mode=%s\nreadable=%s\n%s\n' "$HW_PLAN" "$HW_DRAFT_READABLE" "$HW_DRAFT_ROWS" > "$tmp" \
-        && mv -f "$tmp" "$HW_DRAFT" || rm -f "$tmp"; } 2>/dev/null
-  fi
+  __hw_draft_write
   if ! __state_write "$SDIR"; then
     rm -f "$HW_PROMPT" "$HW_DRAFT" 2>/dev/null
     __unlock
@@ -643,6 +662,19 @@ __hw_after() {
       [ "$(date +%s)" -lt "$end" ] && __proc_claude_alive || break
       sleep 0.2
     done
+    # claude is gone: nothing is typed into a box no one will read
+    __proc_claude_alive || { __hw_note "claude is gone, nothing typed"; return 0; }
+  fi
+  # A stash whose rows were not the whole text: nothing to compare, say what is there.
+  if [ "$HW_had_prompt" != 1 ] && [ -n "$HW_draft_mode" ] && [ "$HW_draft_readable" != 1 ]; then
+    case "$(__mux_inputbox_state "$@")" in
+      draft) HW_CMP=same ;;
+      empty|placeholder) HW_CMP=empty ;;
+      dialog) HW_CMP=dialog ;;
+      *) HW_CMP=unsure ;;
+    esac
+    __hw_after_draft "$@"
+    return 0
   fi
   if [ "$HW_had_prompt" = 1 ]; then
     w="$(__mux_pane_width "$2" "$3")" || { __hw_note "the blocked prompt was not resubmitted (no pane width)"; return 0; }
@@ -659,7 +691,8 @@ __hw_after() {
         while [ "$HW_CMP" = unreadable ] && [ "$(date +%s)" -lt "$end" ] && __proc_claude_alive; do
           sleep "$SMART_COMPACT_BOX_POLL_SEC"
           __hw_box_compare "$@" "$want"
-        done ;;
+        done
+        __proc_claude_alive || { __hw_note "claude is gone, nothing typed"; return 0; } ;;
     esac
   fi
   if [ "$HW_had_prompt" = 1 ]; then
@@ -674,6 +707,12 @@ __hw_after() {
     __hw_note "the blocked prompt was not resubmitted (input box: $HW_CMP)"
     return 0
   fi
+  __hw_after_draft "$@"
+}
+
+# __hw_after_draft <backend words...>: the end of __hw_after for a draft (no
+# blocked prompt), on HW_CMP: a note, and 繼續 only into an empty box.
+__hw_after_draft() {
   if [ -n "$HW_draft_mode" ]; then
     case "$HW_CMP" in
       same) [ "$HW_draft_readable" = 1 ] && __hw_note "the draft is back in the input box" \
@@ -695,10 +734,23 @@ __hw_after() {
 # waits for their end before it counts the hook as over, and only then puts a
 # stash back), writes its notes to $SDIR/smart-compact-restore.log, and does
 # not run this flow's exit and signal handlers.
+# claude is resolved here, while this flow still runs (__proc_claude_pid walks
+# up from it, and the follower's parents are gone), and handed over with its
+# start time. The follower runs in a process group of its own (job control in
+# the subshell that starts it) and ignores SIGHUP, so a kill aimed at the
+# hook's group or the end of the terminal session does not take it along
+# (whether Claude Code does either is for #102 to measure); TERM still ends it.
 __hw_spawn_after() {
+  local cpid cstart
   HW_HOOK_PID=$PPID HW_FLOW_PID=$$
-  ( trap - EXIT TERM HUP; __RC_FILE=''; __HW_IN_CS=0; __hw_after "$@"; echo "smart-compact: restore follower done" >&2 ) \
-    </dev/null >>"$SDIR/smart-compact-restore.log" 2>&1 &
+  cpid="$(__proc_claude_pid)"
+  cstart="$([ -n "$cpid" ] && __proc_start "$cpid")"
+  ( set -m
+    ( trap - EXIT TERM; trap '' HUP; __RC_FILE=''; __HW_IN_CS=0
+      IC_CLAUDE_PID="$cpid" IC_CLAUDE_START="$cstart"
+      echo "smart-compact: restore follower started (pid $BASHPID)" >&2
+      __hw_after "$@"; echo "smart-compact: restore follower done" >&2 ) \
+      </dev/null >>"$SDIR/smart-compact-restore.log" 2>&1 & ) </dev/null >/dev/null 2>&1
 }
 
 # __hw_resume <backend words...>: after the switch. A stash goes to the

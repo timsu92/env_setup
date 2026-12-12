@@ -40,6 +40,22 @@ hw() { sed -n "s/^$1=//p" "$SDIR/smart-compact-state" 2>/dev/null | tail -n1; }
 hw_state() {  # key=value...: a forced phase (kind=forced)
   mkdir -p "$SDIR"; { printf 'phase_at=%s\nkind=forced\n' "$(date +%s)"; printf '%s\n' "$@"; } > "$SDIR/smart-compact-state"
 }
+# send_as_claude <event> [jq --arg pairs]: like send, but with no IC_CLAUDE_PID: the hook runs as the child
+# of a stand-in process named claude ($CLAUDE_PID), which outlives the hook until the test kills it
+# (claude_gone), so the hook finds claude the way it does for real (__proc_claude_pid walks up from itself).
+mkdir -p "$T/cbin"
+printf '#!/bin/bash\n"$1" < "$2" > "$3" 2> "$4"; echo $? > "$5"\nsleep 60 & wait\n' > "$T/cbin/claude"
+chmod +x "$T/cbin/claude"
+send_as_claude() {
+  local ev="$1" i; shift
+  jq -n --arg ev "$ev" --arg tp "$TP" "$@" \
+    '{session_id: "sess1", transcript_path: $tp, cwd: "/tmp", hook_event_name: $ev} + ($ARGS.named | del(.ev, .tp))' > "$T/in"
+  rm -f "$T/claude-rc"
+  (unset IC_CLAUDE_PID; exec "$T/cbin/claude" "$T/hooks/smart-compact.sh" "$T/in" "$T/out" "$T/err" "$T/claude-rc") & CLAUDE_PID=$!
+  for ((i = 0; i < 200; i++)); do [ -s "$T/claude-rc" ] && break; sleep 0.05; done
+  RC="$(cat "$T/claude-rc" 2>/dev/null)"
+}
+claude_gone() { kill "$CLAUDE_PID" 2>/dev/null; wait "$CLAUDE_PID" 2>/dev/null; }
 send() {
   local ev="$1"; shift
   jq -n --arg ev "$ev" --arg tp "$TP" "$@" \

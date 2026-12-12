@@ -67,6 +67,36 @@ stash_box 'fix the bug'; fol 'fix the bug' 'fix the bug'; sleep 0.3
 printf 'something else entirely\n' > "$FAKE_SCREEN_DIR/%3"; fol_done
 ck fol-unsure "keys= note=yes" "keys=$(keys) note=$(log_has 'could not be read')"
 
+# ---- review fixes ----
+# fol_claude <state args...>: fol, but the hook runs under a stand-in claude (no IC_CLAUDE_PID): the
+# follower must find claude by itself, before its parent hook is gone
+fol_claude() {
+  local p="$1" d="$2"; shift 2
+  reset; hw_state phase=compacting "$@"
+  [ "$p" = - ] || printf '%s' "$p" > "$SDIR/smart-compact-prompt"
+  [ "$d" = - ] || printf 'mode=stash\nreadable=1\n%s\n' "$d" > "$SDIR/smart-compact-draft"
+  send_as_claude PostCompact --arg trigger manual
+}
+stash_box 'something else'; fol_claude - 'something else' interrupted=1; sleep 0.5; cc_pop; fol_done
+ck fol-claude-found-waits "keys= back=yes" "keys=$(keys) back=$(log_has 'the draft is back')"
+claude_gone
+# claude ends while the follower waits: nothing typed (no 繼續 into the empty box)
+stash_box 'something else'; fol_claude - 'something else' interrupted=1; sleep 0.3; claude_gone; fol_done
+ck fol-claude-gone-no-keys "" "$(keys)"
+stash_box 'fix the bug'; fol_claude 'fix the bug' 'fix the bug'; sleep 0.3; claude_gone; fol_done
+ck fol-claude-gone-prompt-not-typed "" "$(keys)"
+# the follower runs in a process group of its own and ignores SIGHUP
+stash_box 'something else'; fol - 'something else'; sleep 0.2
+fpid="$(sed -n 's/.*restore follower started (pid \([0-9]*\)).*/\1/p' "$LOG" | tail -n1)"
+fpg="$([ -n "$fpid" ] && ps -o pgid= -p "$fpid" 2>/dev/null | tr -d ' ')" mypg="$(ps -o pgid= -p $$ | tr -d ' ')"
+[ -n "$fpid" ] && kill -HUP "$fpid" 2>/dev/null; sleep 0.2; cc_pop; fol_done
+ck fol-own-group-ignores-hup "own-group=yes alive-after-hup=yes" "own-group=$([ -n "$fpg" ] && [ "$fpg" != "$mypg" ] && echo yes || echo "no ($fpg vs $mypg)") alive-after-hup=$(log_has 'the draft is back')"
+# a stash whose rows were not the whole text (readable=0): no long wait for a compare that cannot match
+stash_box 'line 7' 'line 8'; reset; hw_state phase=compacting
+printf 'mode=stash\nreadable=0\nline 7\nline 8\n' > "$SDIR/smart-compact-draft"
+t0=$(date +%s); send PostCompact --arg trigger manual; sleep 0.3; cc_pop; printf '↓ 3 more' > "$CC/more"; cc_draw; fol_done
+ck fol-unreadable-stops-early "fast=yes note=yes" "fast=$([ $(( $(date +%s) - t0 )) -le 4 ] && echo yes || echo no) note=$(log_has 'not compared')"
+
 # no stash, but the box shows only part of the prompt (overflow): a follower waits it out, then compares
 cc_reset 'line 7' 'line 8'; printf '↑ 6 more' > "$CC/more"; cc_draw
 reset; hw_state phase=compacting; printf '%s' $'line 7\nline 8' > "$SDIR/smart-compact-prompt"

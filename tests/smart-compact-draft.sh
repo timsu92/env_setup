@@ -56,21 +56,33 @@ ck start-prompt-draft-kept "fix the bug|mode=stash" "$(cat "$SDIR/smart-compact-
 # readable single line: 2N-1 Ctrl+U, /compact, the text typed straight back, no Ctrl+S
 reset; cc_reset 'fix the bug'; echo '  draft stashed · ctrl+s to restore' > "$CC/hint"; cc_draw; seq_set "switch 2"
 send PreToolUse --arg tool_name Bash
-ck start-draft-hint-retype-keys "C-u${NL}/compact${NL}<CR>${NL}fix the bug" "$(keys)"
+ck start-draft-hint-retype-keys "C-e C-u${NL}/compact${NL}<CR>${NL}fix the bug" "$(keys)"
 ck start-draft-hint-retype-file "mode=retype${NL}readable=1${NL}fix the bug" "$(draft_file)"
 ck start-draft-hint-retype-box "box=fix the bug submitted=/compact $COMPACT" "box=$(cc_rows) submitted=$(head -n1 "$CC/submitted")"
 # three rows at a 14-column pane (text width 10): 5 Ctrl+U, the text unwrapped
 reset; cc_reset hello world again; echo 'draft stashed' > "$CC/hint"; cc_draw; seq_set "switch 2"
 FAKE_PANE_WIDTH=14 send PreToolUse --arg tool_name Bash
-ck start-draft-hint-retype-wrapped "C-u C-u C-u C-u C-u${NL}/compact${NL}<CR>${NL}hello world again" "$(keys)"
+ck start-draft-hint-retype-wrapped "C-e C-u C-u C-u C-u C-u${NL}/compact${NL}<CR>${NL}hello world again" "$(keys)"
 # Ctrl+U does nothing: the box still shows the draft as it was, nothing typed back, direct switch
 reset; cc_reset 'fix the bug'; echo 'draft stashed' > "$CC/hint"; : > "$CC/cu-noop"; cc_draw; seq_set "switch 2" "switch 2" "switch 2"
 send PreToolUse --arg tool_name Bash
-ck start-draft-hint-clear-noop "keys=C-u box=fix the bug switched=cswap switch 2 state=standby" "keys=$(keys) box=$(cc_rows) switched=$(switched) state=$(hw phase)"
+ck start-draft-hint-clear-noop "keys=C-e C-u box=fix the bug switched=cswap switch 2 state=standby" "keys=$(keys) box=$(cc_rows) switched=$(switched) state=$(hw phase)"
 # the user types while it clears: the box is not empty and not the draft: the backup goes back in, direct switch
 reset; cc_reset 'fix the bug'; echo 'draft stashed' > "$CC/hint"; printf 'x' > "$CC/after-cu"; cc_draw; seq_set "switch 2" "switch 2" "switch 2"
 send PreToolUse --arg tool_name Bash
-ck start-draft-hint-clear-typed "keys=C-u${NL}fix the bug box=xfix the bug switched=cswap switch 2" "keys=$(keys) box=$(cc_rows) switched=$(switched)"
+ck start-draft-hint-clear-typed "keys=C-e C-u${NL}fix the bug box=xfix the bug switched=cswap switch 2" "keys=$(keys) box=$(cc_rows) switched=$(switched)"
+
+# the cursor sits mid-line: C-e first, so C-u takes the whole line and no tail is left behind
+reset; cc_reset 'fix the bug'; echo 'draft stashed' > "$CC/hint"; echo 4 > "$CC/cursor-off"; cc_draw; seq_set "switch 2"
+send PreToolUse --arg tool_name Bash
+ck start-draft-hint-retype-cursor-mid "keys=C-e C-u${NL}/compact${NL}<CR>${NL}fix the bug box=fix the bug state=queued" "keys=$(keys) box=$(cc_rows) state=$(hw phase)"
+# the user types between the snapshot and C-u: the box is read again right before C-u, the new text is planned
+# again and is what goes back (nothing the user typed is lost)
+reset; cc_reset 'fix the bug'; echo 'draft stashed' > "$CC/hint"; cc_draw; seq_set "switch 2"
+printf '[ "$1" = 3 ] && { printf "%%s\n" "fix the bugx" > "%s"; bash "%s" draw; }
+' "$CC/rows" "$T/cc.sh" > "$CC/on-capture"
+send PreToolUse --arg tool_name Bash
+ck start-draft-hint-retype-race "keys=C-e C-u${NL}/compact${NL}<CR>${NL}fix the bugx box=fix the bugx state=queued file=fix the bugx" "keys=$(keys) box=$(cc_rows) state=$(hw phase) file=$(tail -n1 "$SDIR/smart-compact-draft" 2>/dev/null)"
 
 # not readable under a hint: wait, checking again, until the box leaves that state
 wait_rows() {  # <name> <capture after which the box changes> <change script> <want keys>
@@ -84,7 +96,7 @@ wait_rows start-draft-hint-wait-more 4 ": > '$CC/rows'; rm -f '$CC/hint' '$CC/mo
 cc_reset 'see [Pasted text #1 +20 lines]'; echo 'draft stashed' > "$CC/hint"; cc_draw
 wait_rows start-draft-hint-wait-pasted 4 "rm -f '$CC/hint'" "C-s${NL}/compact${NL}<CR>"
 cc_reset 'ab' 'cd'; echo 'draft stashed' > "$CC/hint"; cc_draw
-wait_rows start-draft-hint-wait-multiline 6 "echo 'abcd' > '$CC/rows'" "C-u${NL}/compact${NL}<CR>${NL}abcd"
+wait_rows start-draft-hint-wait-multiline 6 "echo 'abcd' > '$CC/rows'" "C-e C-u${NL}/compact${NL}<CR>${NL}abcd"
 # claude goes away while it waits: no flow, direct switch
 reset; cc_reset 'ab' 'cd'; echo 'draft stashed' > "$CC/hint"; cc_draw; seq_set "switch 2" "switch 2" "switch 2"
 env -i sleep 3600 & GONE=$!

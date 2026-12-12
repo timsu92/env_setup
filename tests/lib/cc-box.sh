@@ -9,7 +9,9 @@
 #            when $CC/busy exists (queued while busy)
 # The box is $CC/rows (one row per line), the stash $CC/stash. Knobs (files in
 # $CC): hint (a line drawn right above the top border), more (text added to the
-# bottom border), cs-noop / cu-noop (the key does nothing, as with a dialog
+# bottom border), cursor-off (the cursor sits this many characters before the
+# end of the last row: C-u keeps what is after it, C-e moves it to the end),
+# cs-noop / cu-noop (the key does nothing, as with a dialog
 # open), before-cs (text the user types right before C-s acts), after-cu (text
 # the user types right after C-u), dialog (a permission dialog is open, drawn
 # the way Claude Code 2.1.346 does: above the box with a "Send or clear your
@@ -38,7 +40,7 @@ draw() {
   else
     lines+=("❯$NB${rows[0]}")
     for r in "${rows[@]:1}"; do lines+=("  $r"); done
-    y=$((${#lines[@]} - 1)); last="${rows[-1]}"; x=$((2 + ${#last}))
+    y=$((${#lines[@]} - 1)); last="${rows[-1]}"; x=$((2 + ${#last} - $(cat "$CC/cursor-off" 2>/dev/null || echo 0)))
   fi
   if [ -e "$CC/more" ]; then lines+=("$RULE $(cat "$CC/more") ─"); else lines+=("$RULE"); fi
   lines+=('  ? for shortcuts')
@@ -90,9 +92,17 @@ for k in "${keys[@]}"; do
       [ -e "$CC/before-cs" ] && { append "$(cat "$CC/before-cs")"; rm -f "$CC/before-cs"; }
       if [ -s "$CC/rows" ]; then mv "$CC/rows" "$CC/stash"; : > "$CC/rows"
       elif [ -e "$CC/stash" ]; then mv "$CC/stash" "$CC/rows"; fi ;;
+    C-e) rm -f "$CC/cursor-off" ;;
     C-u)
       [ -e "$CC/cu-noop" ] && continue
       mapfile -t rows < "$CC/rows"
+      off="$(cat "$CC/cursor-off" 2>/dev/null || echo 0)"
+      if [ "$off" -gt 0 ] && [ "${#rows[@]}" -gt 0 ]; then
+        # the cursor is mid-row: only what is before it goes, the tail stays (and the cursor is at its start)
+        rows[-1]="${rows[-1]: -$off}"; printf '%s\n' "${rows[@]}" > "$CC/rows"; echo "${#rows[-1]}" > "$CC/cursor-off"
+        continue
+      fi
+      [ -s "$CC/cursor-off" ] && [ "$(cat "$CC/cursor-off")" != 0 ] && continue
       if [ "${#rows[@]}" -gt 0 ]; then
         if [ -n "${rows[-1]}" ]; then rows[-1]=''; elif [ "${#rows[@]}" -gt 1 ]; then unset 'rows[-1]'; fi
       fi

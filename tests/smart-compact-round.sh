@@ -1564,25 +1564,31 @@ sent_within() { local i; for ((i = 0; i < $2 * 10; i++)); do [ "$(sent "$1")" -g
 # sent_mark_within <sid> <seconds>: waits until the board has `session <sid> sent` (written right after the key went
 # through), then prints how many such lines it has
 sent_mark_within() { local i; for ((i = 0; i < $2 * 10; i++)); do bd | grep -q "^session $1 sent " && break; sleep 0.1; done; bd | grep -c "^session $1 sent "; }
-# lap_done <sid>: waits (20 s at most) until that session's gate has finished a whole lap, list write and nudge included:
-# its list file, written at the start of each lap's waiting part, shows a newer epoch than the first one seen
+# lap_done <sid> <row>: waits (20 s at most) until that session's gate writes its list file with a newer epoch than the
+# first one seen. The list is written before the lap's nudge, so this proves that the lap before it finished, nudge
+# included, not the one now running: a row that must see a whole lap go by calls it twice. A timeout is a failed row
+# (<row>-lap-timeout), not a silent return.
 lap_done() {
-  local f="$IC_TMP_BASE/smart-compact-round-list.$1" i e1='' e
-  for ((i = 0; i < 200; i++)); do read -r e1 _ < "$f" 2>/dev/null && [ -n "$e1" ] && break; sleep 0.1; done
-  for ((i = 0; i < 200; i++)); do read -r e _ < "$f" 2>/dev/null && [ -n "$e" ] && [ "$e" -gt "${e1:-0}" ] && break; sleep 0.1; done
+  local f="$IC_TMP_BASE/smart-compact-round-list.$1" i e1='' e=''
+  for ((i = 0; i < 200; i++)); do read -r e1 _ < "$f" 2>/dev/null && [ -n "$e1" ] && break; e1=''; sleep 0.1; done
+  if [ -n "$e1" ]; then
+    for ((i = 0; i < 200; i++)); do read -r e _ < "$f" 2>/dev/null && [ -n "$e" ] && [ "$e" -gt "$e1" ] && return 0; sleep 0.1; done
+  fi
+  bad "$2-lap-timeout" "the gate of $1 finished a lap within 20 s" "list file epoch '${e1:-none}' then '${e:-none}'"
+  return 1
 }
 nfresh; echo sw2 > "$HMODE_FILE"
 gate_bg n1 sidA
 w1="$(sent_within %5 20)|$(sent_mark_within sidB 20)"
-lap_done sidA
-ck nudge-from-gate "1|1|1|0|running" "$w1|$(sent %5)|$(switched)|$(wait_rc n1 0)" "a gate that waits for sidB (idle, hot) types one /compact into it and puts sent on the board; a whole lap later it is still one, and the gate still waits"
+lap_done sidA nudge-from-gate; lap_done sidA nudge-from-gate
+ck nudge-from-gate "1|1|1|0|running" "$w1|$(sent %5)|$(switched)|$(wait_rc n1 0)" "a gate that waits for sidB (idle, hot) types one /compact into it and puts sent on the board; two laps later it is still one, and the gate still waits"
 gate_kill
 
 nfresh; echo sw2 > "$HMODE_FILE"; echo 'switch 2' > "$PLANNED_FILE"
 gate_bg n2 sidA "" "" planned
 w1="$(sent_within %5 20)|$(sent_mark_within sidB 20)"
-lap_done sidA
-ck nudge-from-planned-gate "1|1|1|0|running" "$w1|$(sent %5)|$(switched)|$(wait_rc n2 0)" "the same through a gate in planned mode: one /compact, still one a whole lap later"
+lap_done sidA nudge-from-planned-gate; lap_done sidA nudge-from-planned-gate
+ck nudge-from-planned-gate "1|1|1|0|running" "$w1|$(sent %5)|$(switched)|$(wait_rc n2 0)" "the same through a gate in planned mode: one /compact, still one two laps later"
 gate_kill
 
 # nobody is waited for, another session just holds the right to switch: nothing is nudged
@@ -1601,7 +1607,7 @@ gate_kill
 # started compacting, and then the next lap sends it
 nfresh; echo sw2 > "$HMODE_FILE"; sim sidC 300000 busy %6
 gate_bg n5 sidA
-lap_done sidA
+lap_done sidA nudge-gate-waits-for-busy; lap_done sidA nudge-gate-waits-for-busy
 w1="$(sent %5)|$(wait_rc n5 0)"
 icx "__round_mark sidC compacting $(date +%s)"
 ck nudge-gate-waits-for-busy "0|running|1|0|running" "$w1|$(sent_within %5 20)|$(switched)|$(wait_rc n5 0)" "a gate waits for busy sidC and idle hot sidB: no /compact after a whole lap; sidC turns compacting, and a later lap sends sidB one; no switch, the gate still waits"

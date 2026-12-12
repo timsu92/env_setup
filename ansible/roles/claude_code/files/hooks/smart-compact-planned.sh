@@ -778,6 +778,10 @@ __on_post_tool_use() {
         if [ -z "$IC_pause_obs" ]; then IC_pause_obs="$pobs"
         else __obs_same "$IC_pause_obs" "$pobs" || IC_pause=0 IC_pause_obs=''; fi
       fi
+      # The window's skip (/smart-compact-skip): no arming while it holds for the account and the
+      # windows of now (the helper's current, as suppress); once they changed it is dropped and this
+      # completion is evaluated as usual. Nothing known of now holds.
+      if [ "$IC_skip" = 1 ] && ! __skip_holds "$key" "$r5" "$r7"; then __skip_clear; fi
       if [ "$IC_suppress" = 1 ]; then
         if [ -n "$IC_suppress_key" ]; then
           __suppress_holds "$IC_suppress_key" "$IC_suppress_win" "$IC_suppress_resets"
@@ -785,7 +789,7 @@ __on_post_tool_use() {
           __suppress_holds "$IC_armed_key" "$IC_armed_win" "$IC_armed_resets"
         fi || IC_suppress=0 IC_suppress_key='' IC_suppress_win='' IC_suppress_resets=0
       fi
-      if [ "$IC_suppress" = 0 ] && [ -n "$n" ] && [ "$n" -le "$SMART_COMPACT_ARM_TASKS" ] && [ -n "$backend" ] && [ "$ready" = 1 ]; then
+      if [ "$IC_suppress" = 0 ] && [ "$IC_skip" = 0 ] && [ -n "$n" ] && [ "$n" -le "$SMART_COMPACT_ARM_TASKS" ] && [ -n "$backend" ] && [ "$ready" = 1 ]; then
         __phase_set armed
         IC_armed_key="$key" IC_armed_win="$bwin"
         if [ "$bwin" = 7d ]; then IC_armed_resets="$r7"; else IC_armed_resets="$r5"; fi

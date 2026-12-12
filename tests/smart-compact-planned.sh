@@ -1644,6 +1644,32 @@ ck "skip-cmd-text-typed-back" "tmux -S $SOCK send-keys -l -t %3 then run the tes
 ck "skip-cmd-text-block" "$(blk "$S_STANDBY")" "$(outj)"
 unset FAKE_SCREEN FAKE_CURSOR
 
+# ---- within the skipped window the flow does not arm; a new window or account arms as usual (#98) ----
+cfg a@x.com
+printf 'usage KEY1 50 %s 20 %s 97 99 120 3\n' $R5 $R7 > "$T/current"
+# skarm <name> <skip fields...> <want>: a completion that would arm (budget 2), from standby with that skip
+skarm() {
+  local name="$1" want="${*: -1}"
+  seed 20 1; ledger 1 2
+  set_state phase=standby "${@:2:$#-2}"
+  ptu Bash '{"command":"task-done docs/plan.md 2 abc -- true"}'
+  st_all "$name" "$want"
+}
+skarm skip-window-no-arm skip=1 skip_key=KEY1 skip_win=5h skip_resets=$R5 "phase=standby skip=1 skip_key=KEY1 skip_win=5h skip_resets=$R5"
+ck "skip-window-no-arm-quiet" "" "$(ctx)"
+skarm skip-window-jitter-no-arm skip=1 skip_key=KEY1 skip_win=5h skip_resets=$((R5 - 3)) "phase=standby skip=1"
+skarm skip-window-7d-no-arm skip=1 skip_key=KEY1 skip_win=7d skip_resets=$R7 "phase=standby skip=1"
+skarm skip-window-unknown-no-arm skip=1 skip_key= skip_win= skip_resets=0 "phase=standby skip=1"
+skarm skip-window-reset-arms skip=1 skip_key=KEY1 skip_win=5h skip_resets=$((R5 - 18000)) "phase=armed skip=0 skip_key= skip_win= skip_resets=0"
+ck "skip-window-reset-arms-pause-text" "$(txt SMART_COMPACT_PAUSE_TEXT)" "$(ctx)"
+skarm skip-window-7d-reset-arms skip=1 skip_key=KEY1 skip_win=7d skip_resets=$((R7 - 604800)) "phase=armed skip=0"
+skarm skip-account-changed-arms skip=1 skip_key=KEY9 skip_win=5h skip_resets=$R5 "phase=armed skip=0 skip_key="
+# a completion that would not arm keeps a skip that holds
+seed 6 1; ledger 1 2
+set_state phase=standby skip=1 skip_key=KEY1 skip_win=5h skip_resets=$R5
+ptu Bash '{"command":"task-done docs/plan.md 2 abc -- true"}'
+st_all "skip-window-no-arm-budget-ok" "phase=standby skip=1 skip_key=KEY1"
+
 # ---- leaving paused ----
 # the user's /compact or Claude Code's auto-compact while paused is the flow's compact: compacting,
 # with user_compact=1 (no 繼續 afterwards); leaving paused uses the flag up

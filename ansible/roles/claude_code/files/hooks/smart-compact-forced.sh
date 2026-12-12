@@ -216,9 +216,11 @@ __hw_draft_plan() {
 __hw_draft_write() { __box_draft_write "$HW_DRAFT"; }
 
 # __hw_act <backend words...>: empties the box as HW_PLAN says and types
-# /compact (__box_stash_send, __box_retype_send). 1 when the box did not get
-# empty or /compact could not be typed, with the draft left where the user
-# finds it. Before a retype clears anything, the box is read again: the user
+# /compact (__box_stash_send, __box_retype_send). Non-zero when the box did
+# not get empty or /compact could not be submitted, with the draft left where
+# the user finds it: 3 (their rc) when /compact went in but its CR did not,
+# so the draft is still in the stash (or was not typed back) and HW_DRAFT is
+# the only copy of its rows. Before a retype clears anything, the box is read again: the user
 # may have typed since __hw_draft_plan looked. Changed rows are planned again
 # (which can wait, or turn into a stash or nothing to clear) and HW_DRAFT is
 # rewritten, so what goes back is what is there now.
@@ -226,7 +228,7 @@ __hw_act() {
   local compact="/compact $SMART_COMPACT_FORCED_COMPACT_TEXT" now try
   case "$HW_PLAN" in
     none) __mux_send "$@" "$compact" ;;
-    stash) __box_stash_send "$compact" "$@" || return 1 ;;
+    stash) __box_stash_send "$compact" "$@" ;;
     retype)
       for ((try = 0; ; try++)); do
         now="$(__hw_box_rows "$@")" || return 1
@@ -236,7 +238,7 @@ __hw_act() {
         __hw_draft_write
         [ "$HW_PLAN" = retype ] || { __hw_act "$@"; return; }
       done
-      __box_retype_send "$compact" "$@" || return 1 ;;
+      __box_retype_send "$compact" "$@" ;;
     *) return 1 ;;
   esac
 }
@@ -263,7 +265,7 @@ __hw_act() {
 # re-arm until that window resets, and skip=0 like any takeover. A /compact
 # that cannot be sent puts back what this write changed.
 __hw_start() {
-  local kind="$1" backend tmp
+  local kind="$1" backend tmp rc
   local -a bw
   local o_phase o_kind o_at o_skip o_sup o_skey o_swin o_sres o_pend o_sp o_int o_pc o_pause o_pobs
   [ -n "$SDIR" ] || return 1
@@ -313,7 +315,8 @@ __hw_start() {
   fi
   __unlock
 
-  if ! __hw_act "${bw[@]}"; then
+  __hw_act "${bw[@]}"; rc=$?
+  if [ "$rc" != 0 ]; then
     # No compact is coming: put the phase and what the upgrade set back, but
     # only while the file still holds the queued this call wrote.
     if __lock "$HW_LOCK"; then
@@ -331,7 +334,14 @@ __hw_start() {
       fi
       __unlock
     fi
-    rm -f "$HW_PROMPT" "$HW_DRAFT" 2>/dev/null
+    rm -f "$HW_PROMPT" 2>/dev/null
+    # (/compact is in the box without its CR: the draft is in the stash or was not typed back, and these
+    # rows are all that is left of it, so they stay)
+    if [ "$rc" = 3 ]; then
+      echo "smart-compact: /compact was typed but its Enter did not go through; the draft's rows are kept in $HW_DRAFT" >&2
+    else
+      rm -f "$HW_DRAFT" 2>/dev/null
+    fi
     return 1
   fi
   case "$kind" in
@@ -747,7 +757,7 @@ __hw_hold_foreign() {
   trap __hw_on_signal TERM HUP
   __hw_cs_lock || return 0
   __state_read "$SDIR"
-  if [ "$IC_phase" != standby ]; then __unlock; __hw_cs_leave; return 0; fi
+  if [ "$IC_phase" != standby ]; then __unlock; __hw_cs_leave; __hw_foreign_draft; return 0; fi
   __hw_read
   __hw_phase waiting
   HW_pc_pid=$$ HW_held=1
@@ -757,7 +767,7 @@ __hw_hold_foreign() {
   # (the state lock is not held while waiting, and the board's lock is only held inside the gates)
   __round_hold __hw_wait_ok HW_HOLD_FAILED || true
   __SLEEP_PID=
-  # (before going idle, which deletes HW_DRAFT; a held compact is never the forced flow's own, so the file is a nudge's)
+  # (before going idle, which deletes HW_DRAFT)
   ! __hw_wait_ok || __hw_foreign_draft
   __hw_cs_lock || return 0
   __hw_read
@@ -770,17 +780,27 @@ __hw_hold_foreign() {
 # cleared out of the box (HW_DRAFT, see __round_nudge) is compared as __hw_resume compares the forced
 # flow's own: a stash by the follower once Claude Code puts it back, a typed-back draft at once. Only
 # a note (stderr or smart-compact-restore.log), never a key: no prompt was blocked and the agent was
-# not interrupted, so no 繼續 either. The file is used once and deleted. tmux only (a nudge clears
-# no draft on screen). Nothing happens without the file.
+# not interrupted, so no 繼續 either. Only a nudge's file counts: its third line is
+# `round=<id> at=<epoch>` (__box_draft_write). A file without it is the forced flow's own and is left
+# alone. A nudge's file is used once and deleted, and it is stale (deleted, not compared) when the
+# board now is another round than <id>, or when <epoch> is SMART_COMPACT_COMPACT_TTL_SEC or more ago
+# (a nudge whose session never compacted then). tmux only (a nudge clears no draft on screen).
 __hw_foreign_draft() {
-  local backend
+  # shellcheck disable=SC2086  # the board fields, split on purpose (__RB_VARS)
+  local backend stamp rid at $__RB_VARS
   local -a bw
   [ -r "$HW_DRAFT" ] || return 0
+  stamp="$(sed -n '3p' "$HW_DRAFT" 2>/dev/null)"
+  [[ "$stamp" =~ ^round=([^[:space:]]+)\ at=([0-9]+)$ ]] || return 0
+  rid="${BASH_REMATCH[1]}" at="${BASH_REMATCH[2]}"
   HW_had_prompt=0 HW_prompt='' HW_was_interrupted=0
   HW_draft_mode="$(sed -n '1s/^mode=//p' "$HW_DRAFT" 2>/dev/null)"
   HW_draft_readable="$(sed -n '2s/^readable=//p' "$HW_DRAFT" 2>/dev/null)"
-  HW_draft_rows="$(sed '1,2d' "$HW_DRAFT" 2>/dev/null)"
+  HW_draft_rows="$(sed '1,3d' "$HW_DRAFT" 2>/dev/null)"
   rm -f "$HW_DRAFT" 2>/dev/null
+  __round_read
+  if [ "$RB_exists" = 1 ] && [ "$RB_id" != "$rid" ]; then return 0; fi
+  [ $(( $(date +%s) - at )) -lt "$SMART_COMPACT_COMPACT_TTL_SEC" ] || return 0
   case "$HW_draft_mode" in stash|retype) ;; *) return 0 ;; esac
   backend="$(__mux_backend)"
   read -r -a bw <<< "$backend"

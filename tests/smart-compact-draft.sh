@@ -26,6 +26,13 @@ ck start-draft-stash-not-empty-switch "cswap switch 2" "$(switched)"
 ck start-draft-stash-not-empty-state "standby <none>" "$(hw phase) $(draft_file)"
 ck start-draft-stash-not-empty-box "something else" "$(cc_rows)"
 
+# /compact goes in but its CR does not (#100 review): no second Ctrl+S (it would stash /compact over the draft), direct
+# switch, and the draft's rows are kept with a note
+reset; cc_reset 'something else'; echo 2 > "$T/crs"; seq_set "switch 2" "switch 2" "switch 2"
+FAKE_FAIL_CR="$T/crs" send PreToolUse --arg tool_name Bash
+ck start-draft-cr-fails-keys "C-s${NL}/compact${NL}<CR>${NL}<CR>" "$(keys)"
+ck start-draft-cr-fails-kept "stash=something else|mode=stash${NL}readable=1${NL}something else|cswap switch 2|1" "stash=$(cc_stash)|$(draft_file)|$(switched)|$(grep -c 'Enter did not go through' "$T/err")"
+
 # the user types between the rows being saved and Ctrl+S: the longer draft is stashed, the saved rows are the old ones
 reset; cc_reset 'something else'; printf ' more' > "$CC/before-cs"; seq_set "switch 2"
 send PreToolUse --arg tool_name Bash

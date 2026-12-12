@@ -1460,6 +1460,31 @@ mdraft 'fix the bug'; echo "$HINT" > "$CC/hint"; : > "$CC/cu-noop"; cc_draw
 mnudge "$NOW"
 ck nudge-draft-hint-not-cleared "C-e C-u|session sidB skipped $NOW|no|fix the bug" "$(k5 | tr '\n' '|')$(bsb)|$(in_waiting "$NOW")|$(cc_rows)" "Ctrl+U does nothing: no /compact, nothing typed back, sidB is skipped and not waited for, the draft is still in the box"
 
+# /compact goes in but its CR does not (#100 review): no second Ctrl+S (it would stash /compact over the draft), the claim
+# and the draft file stay, so a later lap sends only the CR to the half-sent nudge and the draft can still be compared
+BDRAFT="$IC_TMP_BASE/-x/sidB/smart-compact-draft"
+mdraft 'hello'; echo 2 > "$T/crs"
+FAKE_FAIL_CR="$T/crs" mnudge "$NOW"
+ck nudge-draft-cr-fails "C-s|/compact|<CR>|<CR>|1|session sidB sent $NOW|hello|mode=stash" "$(k5 | tr '\n' '|')$(grep -c 'send-keys -t %5 C-s' "$FAKE_LOG")|$(bsb)|$(cc_stash)|$(head -n1 "$BDRAFT" 2>/dev/null)" "the CR fails twice (the first try and the one after the box is seen to hold exactly the nudge): one Ctrl+S only, sent stays, the draft stays in the stash and its file in sidB's directory"
+mdraft 'hello'; echo 1 > "$T/crs"
+FAKE_FAIL_CR="$T/crs" mnudge "$NOW"
+ck nudge-draft-cr-retried "1|1|session sidB sent $NOW|hello|" "$(grep -c 'send-keys -t %5 C-s' "$FAKE_LOG")|$(sent %5)|$(bsb)|$(cc_stash)|$(cc_rows)" "the first CR fails, the box holds exactly the nudge, the second CR goes through: one Ctrl+S, one /compact, sent, the box submitted"
+mdraft 'fix the bug'; echo "$HINT" > "$CC/hint"; cc_draw; echo 2 > "$T/crs"
+FAKE_FAIL_CR="$T/crs" mnudge "$NOW"
+ck nudge-draft-hint-cr-fails "C-e C-u|/compact|<CR>|<CR>|session sidB sent $NOW|mode=retype" "$(k5 | tr '\n' '|')$(bsb)|$(head -n1 "$BDRAFT" 2>/dev/null)" "retype and the CR fails: the draft is not typed after the half-sent /compact, sent and the draft file stay"
+# the claim is given back only while the board still holds it (#100 review): a board another round put in its place,
+# or a compacting that sidB's own PreCompact wrote meanwhile, is left as it is
+for kind in replaced replaced-same-line compacting; do
+  nfresh; board "started $NOW" "gen g1"; cc_reset 'hello'; : > "$CC/cs-noop"
+  case "$kind" in
+    replaced) nb="started $NOW\ngen g2\n" ;;
+    replaced-same-line) nb="started $NOW\ngen g2\nsession sidB sent $NOW\n" ;;
+    compacting) nb="started $NOW\ngen g1\nsession sidB compacting $((NOW - 1))\n" ;;
+  esac
+  FAKE_ON_SEND="$CC_ON_SEND; case \" \$* \" in *' C-s '*) printf '$nb' > '$BOARD' ;; esac" FAKE_ON_CAPTURE="$CC_ON_CAPTURE" nudge "$NOW"
+  ck "nudge-unclaim-$kind" "$(printf "$nb")" "$(cat "$BOARD")" "Ctrl+S does not empty the box, and at that moment the board becomes '$kind': the claim is not turned into skipped and the board is kept as it is"
+done
+
 # a nudge whose text went in but whose CR did not (__mux_send types the two in two calls): on tmux the box then
 # holds exactly the nudge, and only the CR is sent; any other draft is left alone
 half_sent() { printf '%s\n❯%s%s\n%s\n' "$RULE" "$NB" "$1" "$RULE" > "$FAKE_SCREEN_DIR/%5"; echo "8 1 0" > "$FAKE_SCREEN_DIR/%5.cursor"; }
@@ -1579,15 +1604,19 @@ SMART_COMPACT_SELF=sidA icx "__round_nudge $NOW" 2>/dev/null & n2=$!
 wait "$n1" "$n2"
 unset FAKE_ON_CAPTURE
 ck nudge-two-waiters-one-send "1|session sidB sent $NOW" "$(sent %5)|$(bsb)" "two waiters (both sidA) pick sidB at the same time, both looking at its box before either sends: it gets one /compact, not two"
-# the same with a draft in sidB's box (#100): both look at the draft before either takes the lock, and Ctrl+S is a
-# one-slot stash (a second one on the emptied box would pop the draft back), so only one Ctrl+S and one /compact go in
-mdraft 'hello'
-export FAKE_ON_SEND="$CC_ON_SEND" FAKE_ON_CAPTURE="$CC_ON_CAPTURE; sleep 0.5"
-SMART_COMPACT_SELF=sidA icx "__round_nudge $NOW" 2>/dev/null & n1=$!
-SMART_COMPACT_SELF=sidA icx "__round_nudge $NOW" 2>/dev/null & n2=$!
-wait "$n1" "$n2"
-unset FAKE_ON_SEND FAKE_ON_CAPTURE
-ck nudge-two-waiters-one-stash "1|1|session sidB sent $NOW|hello|" "$(grep -c 'send-keys -t %5 C-s' "$FAKE_LOG")|$(sent %5)|$(bsb)|$(cc_stash)|$(cc_rows)" "two waiters pick sidB with a draft at the same time, both seeing the draft: one Ctrl+S and one /compact, sent on the board, the draft in the stash (not popped back) and the box empty"
+# the same with a draft in sidB's box (#100). Ctrl+S is a one-slot stash (a second one on the emptied box would pop the
+# draft back), so only one Ctrl+S and one /compact may go in. A barrier makes the order certain: waiter 2 looks at the
+# box only once waiter 1 has claimed sidB on the board, and waiter 1's Ctrl+S waits until waiter 2 is done, so waiter 2
+# sees both the draft and the claim
+mdraft 'hello'; rm -f "$T/w2done"
+W1_SEND="case \" \$* \" in *' C-s '*) for i in \$(seq 100); do [ -e '$T/w2done' ] && break; sleep 0.1; done ;; esac"
+W2_CAP="for i in \$(seq 100); do grep -q '^session sidB sent ' '$BOARD' && break; sleep 0.1; done"
+WAITER=1 FAKE_ON_SEND="$W1_SEND; $CC_ON_SEND" FAKE_ON_CAPTURE="$CC_ON_CAPTURE" SMART_COMPACT_SELF=sidA icx "__round_nudge $NOW" 2>/dev/null & n1=$!
+WAITER=2 FAKE_ON_SEND="$CC_ON_SEND" FAKE_ON_CAPTURE="$W2_CAP; $CC_ON_CAPTURE" SMART_COMPACT_SELF=sidA icx "__round_nudge $NOW" 2>/dev/null & n2=$!
+# (the fake logs a key before its script runs, so waiter 1's Ctrl+S, held at the barrier, is already in the log)
+wait "$n2"; w2="$(k5 | tr '\n' ' ')|$(cc_rows)"; : > "$T/w2done"
+wait "$n1"
+ck nudge-two-waiters-one-stash "C-s |hello|1|1|session sidB sent $NOW|hello|" "$w2|$(grep -c 'send-keys -t %5 C-s' "$FAKE_LOG")|$(sent %5)|$(bsb)|$(cc_stash)|$(cc_rows)" "waiter 2 looks at sidB's draft after waiter 1's claim and sends nothing (only waiter 1's held Ctrl+S is logged, the draft is still in the box); in the end one Ctrl+S and one /compact, sent on the board, the draft in the stash and the box empty"
 
 # when to nudge (#94): an idle session whose cache is still well hot waits until every busy session on the list has
 # started compacting (or is done), so it does not stop for good while the others still work. sidC (pane %6) is busy.

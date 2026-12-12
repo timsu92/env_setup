@@ -113,17 +113,23 @@ ck fol-more-then-cr "<CR>" "$(keys)"
 # so PostCompact holds while the round's board is there and compares the draft once it is over: a note, no key.
 BOARD="$IC_TMP_BASE/smart-compact-round"
 export SMART_COMPACT_ROUND_POLL_SEC=1
-# nudged <mode> <board|-> <rows...>: standby, a nudge's draft file, PostCompact in the background (HP)
+# nudged <mode> <board|-> <rows...>: standby, a nudge's draft file (stamped with the board's round, an older board's
+# id being its started, and now), PostCompact in the background (HP). STAMP overrides the stamp line, STATE the state.
 nudged() {
-  local mode="$1" b="$2"; shift 2
+  local mode="$1" b="$2" t; shift 2
+  t="$(date +%s)"
   reset; mkdir -p "$IC_TMP_BASE"
-  [ "$b" = - ] || printf 'started %s\n' "$(date +%s)" > "$BOARD"
-  printf 'phase=standby\n' > "$SDIR/smart-compact-state"
-  { printf 'mode=%s\nreadable=1\n' "$mode"; printf '%s\n' "$@"; } > "$SDIR/smart-compact-draft"
+  [ "$b" = - ] || printf 'started %s\n' "$t" > "$BOARD"
+  printf '%s\n' "${STATE:-phase=standby}" > "$SDIR/smart-compact-state"
+  { printf 'mode=%s\nreadable=1\n%s\n' "$mode" "${STAMP:-round=$t at=$t}"; printf '%s\n' "$@"; } > "$SDIR/smart-compact-draft"
   ( send PostCompact --arg trigger manual; cp "$T/err" "$T/err-held" ) & HP=$!
 }
 # hook_end <seconds>: waits for the held hook, prints done or running
-hook_end() { local i; for ((i = 0; i < $1 * 10; i++)); do kill -0 "$HP" 2>/dev/null || { echo done; return; }; sleep 0.1; done; echo running; }
+hook_end() {
+  local i
+  for ((i = 0; i < $1 * 10; i++)); do kill -0 "$HP" 2>/dev/null || break; sleep 0.1; done
+  if kill -0 "$HP" 2>/dev/null; then echo running; else echo done; fi
+}
 stash_box 'something else'; nudged stash board 'something else'; sleep 1.5
 w1="$(hook_end 0) $(cat "$LOG" 2>/dev/null | grep -c 'restore follower started')"
 rm -f "$BOARD"; w2="$(hook_end 10)"; cc_pop; fol_done
@@ -135,6 +141,20 @@ ck nudged-retype-compared "done|keys= note=yes" "$w2|keys=$(keys) note=$(grep -q
 stash_box 'something else'; nudged stash board 'something else'; sleep 1.5; rm -f "$BOARD"; hook_end 10 >/dev/null; sleep 0.3
 printf 'something else more\n' > "$CC/rows"; rm -f "$CC/stash"; cc_draw; fol_done
 ck nudged-stash-differs "keys= note=yes" "keys=$(keys) note=$(log_has 'not the draft as it was (input box: differs)')" "the box after the compact is not the draft the nudge saved (the user typed between the look and Ctrl+S): a note, no key"
+# stale or not a nudge's (#100 review): another round's draft, a stamp 900 s old or more, and a file with no stamp (the
+# forced flow's own) are not compared; the first two are deleted, the forced flow's file is left alone
+stash_box 'something else'; STAMP='round=g0 at=1' nudged stash board 'something else'; sleep 1.5; rm -f "$BOARD"; hook_end 10 >/dev/null
+sleep 0.3; cc_pop; sleep 0.5
+ck nudged-other-round "keys= follower=0 draft=<none>" "keys=$(keys) follower=$(cat "$LOG" 2>/dev/null | grep -c 'follower started') draft=$(draft_file)" "a draft file stamped with another round: no follower, no key, the file is deleted"
+stash_box 'something else'; STAMP="round=x at=$(( $(date +%s) - 900 ))" nudged stash - 'something else'; hook_end 10 >/dev/null
+sleep 0.3; cc_pop; sleep 0.5
+ck nudged-old-stamp "keys= follower=0 draft=<none>" "keys=$(keys) follower=$(cat "$LOG" 2>/dev/null | grep -c 'follower started') draft=$(draft_file)" "no board and the stamp is 900 s old (a nudge whose session never compacted then): no follower, the file is deleted"
+stash_box 'something else'; nudged stash - 'something else'; sed -i 3d "$SDIR/smart-compact-draft"; hook_end 10 >/dev/null
+ck nudged-unstamped-kept "keys= follower=0 mode=stash" "keys=$(keys) follower=$(cat "$LOG" 2>/dev/null | grep -c 'follower started') mode=$(head -n1 "$SDIR/smart-compact-draft" 2>/dev/null | sed 's/^mode=//')" "a draft file with no stamp is the forced flow's own: a foreign compact leaves it alone"
+# the hold exits early (the phase is not standby: the planned flow is armed): the draft is still compared
+stash_box 'something else'; STATE=$'phase=armed\nkind=planned' nudged stash board 'something else'; hook_end 10 >/dev/null; sleep 0.3; cc_pop; fol_done
+ck nudged-early-exit-compared "keys= back=yes" "keys=$(keys) back=$(log_has 'the draft is back')" "the PostCompact does not hold (the phase is armed, not standby): the nudge's draft is compared all the same"
+rm -f "$BOARD"
 unset SMART_COMPACT_ROUND_POLL_SEC
 
 exit $fail

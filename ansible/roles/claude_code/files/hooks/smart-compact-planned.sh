@@ -56,6 +56,7 @@ PYEOF
 }
 
 EVENT="$(__field hook_event_name)"
+SMART_COMPACT_SELF="$(__field session_id)"
 TPATH="$(__field transcript_path)"
 CWD="$(__field cwd)"
 SDIR="$(__session_dir "$TPATH" "$(__field session_id)")"
@@ -155,14 +156,16 @@ __ttl_step() {
   __unlock
 }
 
-# __session_notice: SessionStart's systemMessage, one line for the user on the
+# __session_notice [<mux>]: SessionStart's systemMessage, one line for the user on the
 # mode this session runs in: tmux or screen (the hook can type /compact into
 # it), or disabled. Nothing for a headless claude, which has no one to read it.
+# <mux> is __mux_backend's output when the caller already has it.
 __session_notice() {
-  local pid mode
+  local pid mode mux
   pid="$(__proc_claude_pid)"
   if [ -n "$pid" ] && __proc_headless "$pid"; then return 0; fi
-  case "$(__mux_backend)" in
+  if [ "$#" -gt 0 ]; then mux="$1"; else mux="$(__mux_backend)"; fi
+  case "$mux" in
     tmux*) mode='tmux mode' ;;
     screen*) mode='screen mode' ;;
     *)
@@ -173,19 +176,28 @@ __session_notice() {
   printf '{"systemMessage":"smart-compact: %s"}\n' "$mode"
 }
 
-# New session (not the one /compact restarts): nothing of an old flow applies.
-# dirty stays, it counts activity that already happened.
+# Every SessionStart, whatever its source (a compact included), records where
+# this session's keys can be sent (state field mux), so that another session,
+# which finds it by this one's sessionId, knows whether this one can be reached
+# and how. The value is not written again when it has not changed. A new
+# session (startup, resume, clear; not the one /compact restarts) also has
+# nothing of an old flow apply: dirty stays, it counts activity that already
+# happened.
 __on_session_start() {
-  case "$(__field source)" in startup|resume|clear) ;; *) return 0 ;; esac
-  __session_notice
+  local new=0 changed=0 mux
+  case "$(__field source)" in startup|resume|clear) new=1 ;; esac
+  mux="$(__mux_backend)"
+  [ "$new" = 0 ] || __session_notice "$mux"
   __lock "$LOCK" || return 0
   __state_read "$SDIR"
-  if [ "$IC_phase" != standby ] || [ "$IC_skip" != 0 ] || [ "$IC_suppress" != 0 ] || [ -n "$IC_ledger" ] \
-     || [ -n "$IC_pending_inject" ] || [ "$IC_ledger_done" != 0 ]; then
+  if [ "$IC_mux" != "$mux" ]; then IC_mux="$mux"; changed=1; fi
+  if [ "$new" = 1 ] && { [ "$IC_phase" != standby ] || [ "$IC_skip" != 0 ] || [ "$IC_suppress" != 0 ] || [ -n "$IC_ledger" ] \
+     || [ -n "$IC_pending_inject" ] || [ "$IC_ledger_done" != 0 ]; }; then
     __phase_set standby
     IC_suppress=0 IC_suppress_key='' IC_suppress_win='' IC_suppress_resets=0 IC_ledger='' IC_ledger_done=0
-    __state_write "$SDIR"
+    changed=1
   fi
+  [ "$changed" = 0 ] || __state_write "$SDIR"
   __unlock
 }
 
@@ -198,6 +210,8 @@ __on_prompt() {
   read -r first _ <<< "$prompt"
   if [ "$first" = /smart-compact-skip ] || [[ "$prompt" == *'<!-- smart-compact:skip -->'* ]]; then
     kind=skip
+  elif [ "$first" = /smart-compact-exempt ] || [[ "$prompt" == *'<!-- smart-compact:exempt -->'* ]]; then
+    kind=exempt
   elif [ "$first" = /smart-compact-standby ] || [[ "$prompt" == *'<!-- smart-compact:standby -->'* ]]; then
     kind=standby
   elif [ "$prompt" = "$SMART_COMPACT_CONTINUE_TEXT" ]; then
@@ -215,6 +229,9 @@ __on_prompt() {
   case "$kind" in
     skip)
       IC_skip=1 ;;
+    exempt)
+      # not the user speaking, and not about this flow: only the round's board hears of it (below)
+      ;;
     standby)
       case "$IC_phase" in armed|stopped) __phase_set standby ;; esac
       IC_skip=0 IC_suppress=0 IC_suppress_key='' IC_suppress_win='' IC_suppress_resets=0 ;;
@@ -231,6 +248,9 @@ __on_prompt() {
   if __planned_owns; then seen="$IC_phase"; else seen=standby; fi
   __state_write "$SDIR"
   __unlock
+  # /smart-compact-exempt: this session is not waited for in the round that is on. Marked after the state lock
+  # is let go (the board's lock is never held with it), and nothing when there is no board.
+  [ "$kind" != exempt ] || __round_mark "$SMART_COMPACT_SELF" exempt "$(date +%s)"
   # Any other prompt while the flow runs takes it over, except while armed: the
   # user talking then does not cancel the flow. Every later phase (to-compact,
   # compacting, waiting, continuing, stopped) still gives up. pending_inject
@@ -670,6 +690,8 @@ __on_signal() {
   # From here on a second signal only sets the flag; this path exits anyway.
   __IC_SIGNALED=0 __IC_IN_CS=1
   [ -n "${__SLEEP_PID:-}" ] && kill "$__SLEEP_PID" 2>/dev/null
+  # (a signal that lands inside a board critical section must not leave its lock behind)
+  __round_unlock
   if __lock "$LOCK"; then
     __state_read "$SDIR"
     if [ "$IC_phase" = waiting ] && __planned_owns; then
@@ -679,6 +701,7 @@ __on_signal() {
     fi
     __unlock
   fi
+  __round_list_drop
   __clear_hold_until
   exit 1
 }
@@ -693,46 +716,46 @@ __ic_wait_abort() {
   __proc_claude_alive
 }
 
-# __pick_switch: switches to the account the helper's `planned` query names
-# (`switch <num>`) through __switch_to, which also confirms through the helper's
-# `accounts` that it is now the active one; 0 when it did. Any other answer
-# (`stay`, `error:*`, empty) is no switch. An account whose switch failed goes on
-# PC_FAILED (comma separated, one list for the whole PostCompact run, shared with
-# the __gate call of the same PostCompact: it takes it as its failed_var, so an
-# account that failed in either place is not the target of the other) and every
-# later `planned` carries --exclude <list>, so it is not picked again; the next
-# candidate is asked for at once (unless __ic_wait_abort says the wait is over),
-# until one switch works or none is left.
-# `planned` runs through __helper_run (in the background, its pid in
-# __SLEEP_PID), so the SIGTERM trap is not deferred while a `cswap list` hangs.
+# __pick_switch: takes part in the round for the switch the helper's `planned` query names
+# (`switch <num>`): the session has just compacted, so it joins the round (the board is made when
+# there is none), waits while other sessions still have to compact, and switches through
+# __switch_to, which also confirms through the helper's `accounts` that <num> is now the active
+# account; 0 when it did (the round is over then). That is __gate's planned mode, which holds
+# everything about rounds (see there). Any other answer (`stay`, `error:*`, empty) is no switch
+# and no round, and so is __ic_wait_abort ending the wait (this session then leaves the round,
+# which is deleted when nobody else is on it): 1. An account whose switch failed goes on PC_FAILED (comma separated,
+# one list for the whole PostCompact run, shared with the __gate call of the same PostCompact: it
+# takes it as its failed_var, so an account that failed in either place is not the target of the
+# other) and every later `planned` carries --exclude <list>, so it is not picked again; the next
+# candidate is asked for at once, until one switch works or none is left.
+# `planned` runs through __helper_run (in the background, its pid in __SLEEP_PID), so the SIGTERM
+# trap is not deferred while a `cswap list` hangs.
 PC_FAILED=''
 __pick_switch() {
-  local verb n
+  local rc
   [ -x "$__HWAP_HELPER" ] || return 1
-  while :; do
-    # A failed switch can take a while (a timeout): the user or Claude's exit
-    # may have ended the wait meanwhile, and no other account is switched to then.
-    __ic_wait_abort || return 1
-    __helper_run planned ${PC_FAILED:+--exclude "$PC_FAILED"} 2>/dev/null
-    __SLEEP_PID=
-    read -r verb n <<< "$__HELPER_OUT"
-    [ "$verb" = switch ] && [[ "$n" =~ ^[0-9]+$ ]] || return 1
-    # The helper names an account it was told to leave out: stop, don't spin.
-    __failed_has "$PC_FAILED" "$n" && return 1
-    if __switch_to "$n"; then __SLEEP_PID=; return 0; fi
-    __SLEEP_PID=
-    __failed_add PC_FAILED "$n"
-  done
+  __gate __ic_wait_abort '' PC_FAILED planned; rc=$?
+  __SLEEP_PID=
+  [ "$rc" = 0 ]
 }
 
-# Our /compact finished (compacting -> waiting). Switch to the account the
-# helper's `planned` query names (once; `stay` or an error is no switch), then
-# let the gate decide: it waits until the active account is usable (it switches
+# Our /compact finished (compacting -> waiting). When the helper's `planned`
+# query names an account (`switch <n>`; `stay` or an error is no switch), this
+# session joins the round (__pick_switch, __gate's planned mode: the round is
+# made when there is none), waits there for every other session that still has
+# to compact, which can take a long time, and switches once (or, when another
+# session's switch ended the round first, not at all); the user typing meanwhile
+# ends the wait and the hook (the session leaves the round). Then the gate
+# decides: it waits until the active account is usable (it switches
 # only when the active account is unusable and another one is usable), returns
-# 0 when it is, or 3 when the helper failed, and both send 繼續 (waiting -> continuing). The budget is not looked at
-# any more. __ic_wait_abort ends the hook without sending (gate rc 4) once the
+# 0 when it is, or 3 when the helper failed. While a round is still on after that, the hook holds
+# (__round_hold) with pc_pid its own pid in `waiting`, so that `smart-compact unhold` can end it; once the
+# round is over both send 繼續 (waiting -> continuing). The budget is not looked at
+# any more. __ic_wait_abort ends the hook without sending (gate or hold rc 4) once the
 # user or another hook took over or claude is gone. The input box is checked
-# last, right before the lock.
+# last, right before the lock. Only this flow's own compact (compacting) is handled here: any other
+# compact while a round is on (the user's, Claude Code's own, another session's) is held by the forced
+# flow's PostCompact (__hw_hold_foreign), and this one does nothing for it.
 __on_post_compact() {
   local rc box backend
   local -a bw
@@ -743,11 +766,19 @@ __on_post_compact() {
   __state_read "$SDIR"
   if [ "$IC_phase" != compacting ] || ! __planned_owns; then __cs_unlock; return 0; fi
   __phase_set waiting
+  IC_pc_pid=$$   # the pid `smart-compact unhold` signals (cleared when this waiting ends: standby, or continuing below)
   __state_write "$SDIR"
   __cs_unlock
   __pick_switch || true
   __ic_wait_abort || return 0
   __gate __ic_wait_abort '' PC_FAILED; rc=$?
+  __SLEEP_PID=
+  [ "$rc" = 4 ] && return 0
+  # A round that is still on holds the follow-up key: it goes out once the round is over (the gates
+  # above only end it when the planned query says stay, and then only once per ROUND_ASK_SEC for the
+  # whole machine). The hold takes part in the round too (see __round_hold), because the sessions it
+  # waited for may all have left. A stop (the user typed, claude gone) ends the hook without a key.
+  __round_hold __ic_wait_abort PC_FAILED; rc=$?
   __SLEEP_PID=
   [ "$rc" = 4 ] && return 0
 
@@ -773,6 +804,7 @@ __on_post_compact() {
     return 0
   fi
   __phase_set continuing
+  IC_pc_pid=0   # no longer waiting: nothing for `smart-compact unhold` to signal
   __state_write "$SDIR"
   # The lock is released but signals stay deferred through the send, so the
   # text and its CR go out as a unit; a signal meanwhile is replayed after.

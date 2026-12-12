@@ -14,14 +14,21 @@ cp "$SRC/common-helpers.sh" "$T/common-helpers.sh"
 cp "$SRC/hooks/smart-compact.sh" "$SRC/hooks/smart-compact-planned.sh" "$SRC/hooks/smart-compact-forced.sh" "$T/hooks/"
 chmod +x "$T"/hooks/*.sh
 # The stub helper logs its arguments ("helper <args>") to $FAKE_LOG. `accounts` prints $STUB_ACCOUNTS (the
-# __switch_to confirmation reads it). Any other call, which is a gate question with or without --exclude,
+# __switch_to confirmation reads it). `planned` (asked when a round board is there and the answer is ok) prints
+# $STUB_PLANNED (default stay) and takes nothing from the sequence. Any other call, which is a gate question
+# with or without --exclude,
 # first sleeps $STUB_HELPER_SLEEP seconds (default none), then prints the first line of $STUB_SEQ and removes
-# it, one answer per call; "ok" once the file is empty.
+# it, one answer per call; "ok" once the file is empty. A switch is asked twice (the second time once the gate
+# holds the right to switch), so a row that expects one switch gives "switch <n>" twice.
 cat > "$T/hwap-helper.sh" <<'STUB'
 #!/usr/bin/env bash
 printf 'helper %s\n' "$*" >> "$FAKE_LOG"
 if [ "${1:-}" = accounts ]; then
   [ -n "${STUB_ACCOUNTS:-}" ] && printf '%s\n' "$STUB_ACCOUNTS"
+  exit 0
+fi
+if [ "${1:-}" = planned ]; then
+  printf '%s\n' "${STUB_PLANNED:-stay}"
   exit 0
 fi
 [ -n "${STUB_HELPER_SLEEP:-}" ] && sleep "$STUB_HELPER_SLEEP"
@@ -35,9 +42,14 @@ STUB
 chmod +x "$T/hwap-helper.sh"
 export STUB_SEQ="$T/seq"
 
-seq_set() { printf '%s\n' "$@" > "$STUB_SEQ"; }
+# seq_set <answer>...: the helper's next answers, one per call. It also removes the round board: a gate whose
+# switch failed leaves the board with the failed account on it (for the next gate of that round to keep
+# off), and every row here is a round of its own.
+seq_set() { rm -f "$IC_TMP_BASE/smart-compact-round" "$IC_TMP_BASE/smart-compact-round.lock"; printf '%s\n' "$@" > "$STUB_SEQ"; }
 # helper_calls: the helper's gate questions, one per line ("" = no --exclude)
-helper_calls() { grep '^helper ' "$FAKE_LOG" | grep -v '^helper accounts' | sed 's/^helper //'; }
+helper_calls() { grep '^helper ' "$FAKE_LOG" | grep -v -e '^helper accounts' -e '^helper planned' | sed 's/^helper //'; }
+# planned_calls: the helper's `planned` questions, one per line
+planned_calls() { grep '^helper planned' "$FAKE_LOG" | sed 's/^helper //'; }
 # acct <num> [active 0|1]: one `accounts` line
 acct() { printf '%s k%s %s 1 0 0 0 0 - -' "$1" "$1" "${2:-1}"; }
 # run_gate [abort_fn] [defer]: runs __gate in a fresh bash, prints "rc=<n> secs=<n>" and keeps stderr in $T/err
@@ -76,7 +88,7 @@ r="$(run_gate)"; case "$r" in rc=0*) secs_between "$r" 1.0 3.5 && pass gate-wait
 [ -e "$IC_TMP_BASE/hwap-hold-until" ] && bad gate-hold-cleared "hold file left behind" "" || pass gate-hold-cleared "hold file removed when the gate finishes"
 
 : > "$FAKE_LOG"
-seq_set "switch 3" ok
+seq_set "switch 3" "switch 3" ok
 r="$(STUB_ACCOUNTS="$(acct 3)" run_gate)"; case "$r" in rc=0*) grep -qx 'cswap switch 3' "$FAKE_LOG" && pass gate-switch "switch 3 -> cswap switch 3, then rc 0" || bad gate-switch "no switch logged" "$(cat "$FAKE_LOG")" ;; *) bad gate-switch "rc" "$r" ;; esac
 
 seq_set "error:x"
@@ -155,7 +167,7 @@ if [ "${r%% *}" = rc=0 ] && [ "$(grep -c '^cswap add' "$FAKE_LOG")" = 1 ] && ! g
 else bad gate-add-ok "add/rc/stderr/file" "$r | $(cat "$FAKE_LOG") | $(cat "$T/err")"; fi
 
 add_reset
-seq_set unmanaged "switch 3"
+seq_set unmanaged "switch 3" "switch 3"
 r="$(run_gate)"
 if [ "${r%% *}" = rc=0 ] && [ "$(grep '^cswap' "$FAKE_LOG" | grep -v '^cswap list')" = $'cswap add\ncswap switch 3' ]; then
   pass gate-add-then-switch "unmanaged then switch 3 -> cswap add, then cswap switch 3 (normal rules once managed)"
@@ -267,10 +279,10 @@ n_switch() { grep -c '^cswap switch' "$FAKE_LOG"; }
 # switch 3 fails (rc 1), the helper then names 4 (confirmed): both switched once, the
 # second question excludes 3, no "did not take effect", no 30 s sleep
 : > "$FAKE_LOG"
-seq_set "switch 3" "switch 4" ok
+seq_set "switch 3" "switch 3" "switch 4" "switch 4" ok
 r="$(STUB_SWITCH_RC_3=1 STUB_ACCOUNTS="$(acct 4)" run_gate)"
 if [ "${r%% *}" = rc=0 ] && [ "$(grep '^cswap switch' "$FAKE_LOG")" = $'cswap switch 3\ncswap switch 4' ] && secs_between "$r" 0 1 \
-   && [ "$(helper_calls)" = $'\n--exclude 3\n--exclude 3' ] && ! grep -q 'did not take effect' "$T/err" && grep -q 'account 3 failed' "$T/err"; then
+   && [ "$(helper_calls)" = $'\n\n--exclude 3\n--exclude 3\n--exclude 3' ] && ! grep -q 'did not take effect' "$T/err" && grep -q 'account 3 failed' "$T/err"; then
   pass gate-switch-fail-next "switch 3 fails, switch 4 confirmed -> each switched once, --exclude 3 after the failure, rc 0 in under 1 s, no 'did not take effect'"
 else bad gate-switch-fail-next "log/err/timing" "$r | $(cat "$FAKE_LOG") | $(cat "$T/err")"; fi
 
@@ -278,34 +290,34 @@ else bad gate-switch-fail-next "log/err/timing" "$r | $(cat "$FAKE_LOG") | $(cat
 # otherwise): still a failure, so the next question excludes 3 (pins the exit-code check
 # apart from the active-account check)
 : > "$FAKE_LOG"
-seq_set "switch 3" ok
+seq_set "switch 3" "switch 3" ok
 r="$(STUB_SWITCH_RC_3=1 STUB_ACCOUNTS="$(acct 3)" run_gate)"
-if [ "${r%% *}" = rc=0 ] && [ "$(n_switch)" = 1 ] && [ "$(helper_calls)" = $'\n--exclude 3' ] && grep -q 'account 3 failed' "$T/err"; then
+if [ "${r%% *}" = rc=0 ] && [ "$(n_switch)" = 1 ] && [ "$(helper_calls)" = $'\n\n--exclude 3' ] && grep -q 'account 3 failed' "$T/err"; then
   pass gate-switch-nonzero-exit "switch 3 exits 1 but accounts shows 3 active -> counted as failed, next question has --exclude 3"
 else bad gate-switch-nonzero-exit "log/err" "$r | $(cat "$FAKE_LOG") | $(cat "$T/err")"; fi
 
 # switch 3 exits 0 but cswap still has account 1 active: a failure, excluded from then on
 : > "$FAKE_LOG"
-seq_set "switch 3" ok
+seq_set "switch 3" "switch 3" ok
 r="$(STUB_ACCOUNTS="$(acct 1 1)"$'\n'"$(acct 3 0)" run_gate)"
-if [ "${r%% *}" = rc=0 ] && [ "$(n_switch)" = 1 ] && [ "$(helper_calls)" = $'\n--exclude 3' ] && grep -q 'account 3 failed' "$T/err"; then
+if [ "${r%% *}" = rc=0 ] && [ "$(n_switch)" = 1 ] && [ "$(helper_calls)" = $'\n\n--exclude 3' ] && grep -q 'account 3 failed' "$T/err"; then
   pass gate-switch-unconfirmed "switch 3 rc 0 but account 1 stays active -> counted as failed, next question has --exclude 3"
 else bad gate-switch-unconfirmed "log/err" "$r | $(cat "$FAKE_LOG") | $(cat "$T/err")"; fi
 
 # no active account in `accounts` (or an error): not confirmed either
 : > "$FAKE_LOG"
-seq_set "switch 3" ok
+seq_set "switch 3" "switch 3" ok
 r="$(STUB_ACCOUNTS="error:cswap_list_failed" run_gate)"
-[ "${r%% *}" = rc=0 ] && [ "$(helper_calls)" = $'\n--exclude 3' ] \
+[ "${r%% *}" = rc=0 ] && [ "$(helper_calls)" = $'\n\n--exclude 3' ] \
   && pass gate-switch-unconfirmed-error "accounts answers an error -> not confirmed, --exclude 3" || bad gate-switch-unconfirmed-error "log" "$r | $(cat "$FAKE_LOG")"
 
 # confirmed, then the helper names 3 again: "did not take effect", no second cswap switch 3, no
 # sleep, then the question excludes 3
 : > "$FAKE_LOG"
-seq_set "switch 3" "switch 3" ok
+seq_set "switch 3" "switch 3" "switch 3" "switch 3" ok
 r="$(STUB_ACCOUNTS="$(acct 3)" run_gate)"
 if [ "${r%% *}" = rc=0 ] && [ "$(n_switch)" = 1 ] && grep -q 'switching to account 3 did not take effect' "$T/err" \
-   && [ "$(helper_calls)" = $'\n\n--exclude 3' ] && secs_between "$r" 0 1; then
+   && [ "$(helper_calls)" = $'\n\n\n\n--exclude 3' ] && secs_between "$r" 0 1; then
   pass gate-switch-same-target "confirmed switch 3 then switch 3 again -> 'did not take effect', one cswap switch 3, then --exclude 3, no 30 s sleep"
 else bad gate-switch-same-target "log/err/timing" "$r | $(cat "$FAKE_LOG") | $(cat "$T/err")"; fi
 
@@ -313,10 +325,10 @@ else bad gate-switch-same-target "log/err/timing" "$r | $(cat "$FAKE_LOG") | $(c
 # fresher account appeared): that is a new switch, not "did not take effect", and it is
 # confirmed on its own. The stub's `accounts` shows both as active so each confirmation passes.
 : > "$FAKE_LOG"
-seq_set "switch 3" "switch 4" ok
+seq_set "switch 3" "switch 3" "switch 4" "switch 4" ok
 r="$(STUB_ACCOUNTS="$(acct 3)"$'\n'"$(acct 4)" run_gate)"
 if [ "${r%% *}" = rc=0 ] && [ "$(grep '^cswap switch' "$FAKE_LOG")" = $'cswap switch 3\ncswap switch 4' ] \
-   && ! grep -q 'did not take effect' "$T/err" && [ ! -s "$T/err" ] && [ "$(helper_calls | wc -l)" = 3 ] \
+   && ! grep -q 'did not take effect' "$T/err" && [ ! -s "$T/err" ] && [ "$(helper_calls | wc -l)" = 5 ] \
    && ! helper_calls | grep -q -e '--exclude' && secs_between "$r" 0 1; then
   pass gate-switch-new-target "confirmed switch 3, then switch 4 (a different account) -> both switched once, no 'did not take effect', rc 0 in under 1 s"
 else bad gate-switch-new-target "rc/log/err/timing" "$r | $(cat "$FAKE_LOG") | $(cat "$T/err")"; fi
@@ -326,10 +338,10 @@ else bad gate-switch-new-target "rc/log/err/timing" "$r | $(cat "$FAKE_LOG") | $
 # switch itself takes time) still leaves a sleep to wait out; the row checks it happened: the
 # trailing ok consumed and the helper asked three times (first, after the failure, after the sleep).
 : > "$FAKE_LOG"
-NOW=$(date +%s); seq_set "switch 3" "wait $((NOW + 3)) $((NOW + 2))" ok
+NOW=$(date +%s); seq_set "switch 3" "switch 3" "wait $((NOW + 3)) $((NOW + 2))" ok
 r="$(STUB_SWITCH_RC=1 STUB_ACCOUNTS="$(acct 1)" run_gate)"
-if [ "${r%% *}" = rc=0 ] && [ "$(n_switch)" = 1 ] && [ "$(helper_calls | sed -n 2p)" = '--exclude 3' ] && secs_between "$r" 0.9 4.5 \
-   && [ ! -s "$STUB_SEQ" ] && [ "$(helper_calls | wc -l)" = 3 ]; then
+if [ "${r%% *}" = rc=0 ] && [ "$(n_switch)" = 1 ] && [ "$(helper_calls | sed -n 3p)" = '--exclude 3' ] && secs_between "$r" 0.9 4.5 \
+   && [ ! -s "$STUB_SEQ" ] && [ "$(helper_calls | wc -l)" = 4 ]; then
   pass gate-switch-all-failed "switch 3 fails, helper answers wait, then ok -> rc 0 after the sleep, no extra switch ($r)"
 else bad gate-switch-all-failed "log/timing" "$r | $(cat "$FAKE_LOG") | $(cat "$T/err")"; fi
 
@@ -348,7 +360,7 @@ else bad gate-switch-excluded-again "rc/log" "$r | $(cat "$FAKE_LOG") | $(cat "$
 : > "$FAKE_LOG"
 abort_after_switch() { ! grep -q '^cswap switch' "$FAKE_LOG"; }
 export -f abort_after_switch
-seq_set "switch 3" "switch 4" ok
+seq_set "switch 3" "switch 3" "switch 4" "switch 4" ok
 r="$(STUB_SWITCH_SLEEP=1 STUB_SWITCH_RC=1 STUB_ACCOUNTS="$(acct 4)" run_gate abort_after_switch)"
 if [ "${r%% *}" = rc=4 ] && [ "$(grep '^cswap switch' "$FAKE_LOG")" = 'cswap switch 3' ] && secs_between "$r" 0.8 3 \
    && [ ! -e "$IC_TMP_BASE/hwap-hold-until" ]; then
@@ -357,22 +369,22 @@ else bad gate-switch-abort-after-fail "rc/log" "$r | $(cat "$FAKE_LOG") | $(cat 
 
 # a hung cswap switch is cut off by CSWAP_SWITCH_TIMEOUT_SEC and counts as failed
 : > "$FAKE_LOG"
-seq_set "switch 3" ok
+seq_set "switch 3" "switch 3" ok
 r="$(CSWAP_SWITCH_TIMEOUT_SEC=1 STUB_SWITCH_SLEEP=5 STUB_ACCOUNTS="$(acct 3)" run_gate)"
-if [ "${r%% *}" = rc=0 ] && secs_between "$r" 0.8 2.5 && [ "$(helper_calls)" = $'\n--exclude 3' ]; then
+if [ "${r%% *}" = rc=0 ] && secs_between "$r" 0.8 2.5 && [ "$(helper_calls)" = $'\n\n--exclude 3' ]; then
   pass gate-switch-timeout "hung switch + timeout 1 -> failed after ~1 s even though accounts says 3 ($r)"
 else bad gate-switch-timeout "timing/log" "$r | $(cat "$FAKE_LOG")"; fi
 # ... and one that ignores TERM is KILLed CSWAP_KILL_AFTER_SEC later
 : > "$FAKE_LOG"
-seq_set "switch 3" ok
+seq_set "switch 3" "switch 3" ok
 r="$(CSWAP_SWITCH_TIMEOUT_SEC=1 CSWAP_KILL_AFTER_SEC=1 STUB_SWITCH_SLEEP=8 STUB_SWITCH_IGNORE_TERM=1 STUB_ACCOUNTS="$(acct 3)" run_gate)"
-if [ "${r%% *}" = rc=0 ] && secs_between "$r" 1.5 4 && [ "$(helper_calls)" = $'\n--exclude 3' ]; then
+if [ "${r%% *}" = rc=0 ] && secs_between "$r" 1.5 4 && [ "$(helper_calls)" = $'\n\n--exclude 3' ]; then
   pass gate-switch-ignore-term "switch ignoring TERM + timeout 1, kill-after 1 -> failed after ~2 s ($r)"
 else bad gate-switch-ignore-term "timing/log (without kill-after ~8 s)" "$r | $(cat "$FAKE_LOG")"; fi
 
 # SIGTERM while `cswap switch` runs (the fake sleeps 5 s) or while the helper hangs ends the gate at once
 for what in switch helper; do
-  : > "$FAKE_LOG"; seq_set "switch 3"
+  : > "$FAKE_LOG"; seq_set "switch 3" "switch 3"
   if [ "$what" = switch ]; then export STUB_SWITCH_SLEEP=5; else export STUB_HELPER_SLEEP=5; fi
   ( . "$T/common-helpers.sh"; __HWAP_HELPER="$T/hwap-helper.sh"; trap 'exit 0' TERM; __gate; exit 9 ) >/dev/null 2>&1 &
   pid=$!
@@ -423,7 +435,7 @@ seq_set "switch 4"
 out="$(bash -c '. "$1"; __HWAP_HELPER="$2"; __gate "" 1; echo "rc=$?"' _ "$T/common-helpers.sh" "$T/hwap-helper.sh" 2>&1)"
 [ "$out" = "rc=5" ] && ! grep -q '^cswap switch' "$FAKE_LOG" \
   && pass gate-defer "switch with defer -> rc 5, nothing switched" || bad gate-defer "rc=5" "$out $(cat "$FAKE_LOG")"
-seq_set "switch 4"
+seq_set "switch 4" "switch 4"
 out="$(STUB_ACCOUNTS="$(acct 4)" bash -c '. "$1"; __HWAP_HELPER="$2"; __gate; echo "rc=$?"' _ "$T/common-helpers.sh" "$T/hwap-helper.sh" 2>&1)"
 [ "$out" = "rc=0" ] && grep -qx 'cswap switch 4' "$FAKE_LOG" \
   && pass gate-no-defer "switch without defer -> switched as before" || bad gate-no-defer "rc=0" "$out $(cat "$FAKE_LOG")"
@@ -509,9 +521,9 @@ seq_set ok
   && pass stamp-no-transcript "no transcript_path -> nothing written" || bad stamp-no-transcript "wrote" "$(find "$IC_TMP_BASE" -name 'turn_*')"
 
 # ---- state file ----
-KEYS="phase kind phase_at skip suppress suppress_key suppress_win suppress_resets dirty ledger ledger_done last_record_ledger armed_key armed_win armed_resets cheap_obs inputbox_fail pending_inject stop_pending interrupted pc_pid"
+KEYS="phase kind phase_at skip suppress suppress_key suppress_win suppress_resets dirty ledger ledger_done last_record_ledger armed_key armed_win armed_resets cheap_obs inputbox_fail pending_inject stop_pending interrupted pc_pid held mux"
 DUMP='for k in '"$KEYS"'; do n=IC_$k; printf "%s=%s\n" "$k" "${!n}"; done'
-DEFAULTS="$(printf '%s\n' phase=standby kind= phase_at=0 skip=0 suppress=0 suppress_key= suppress_win= suppress_resets=0 dirty=0 ledger= ledger_done=0 last_record_ledger= armed_key= armed_win= armed_resets=0 cheap_obs= inputbox_fail=0 pending_inject= stop_pending=0 interrupted=0 pc_pid=0)"
+DEFAULTS="$(printf '%s\n' phase=standby kind= phase_at=0 skip=0 suppress=0 suppress_key= suppress_win= suppress_resets=0 dirty=0 ledger= ledger_done=0 last_record_ledger= armed_key= armed_win= armed_resets=0 cheap_obs= inputbox_fail=0 pending_inject= stop_pending=0 interrupted=0 pc_pid=0 held=0 mux=)"
 # sc '<script>': the script runs in a fresh bash with the library sourced under set -u
 sc() { bash -c 'set -u; . "$1"; shift; eval "$1"' _ "$T/common-helpers.sh" "$1"; }
 
@@ -521,16 +533,16 @@ out="$(sc "IC_phase=armed IC_dirty=7 IC_cheap_obs=old; __state_read '$T/sess/mis
 out="$(sc "__state_read ''; $DUMP" 2>&1)"
 [ "$out" = "$DEFAULTS" ] && pass state-no-dir "empty session dir -> defaults" || bad state-no-dir "got" "$out"
 
-sc "IC_phase=to-compact IC_phase_at=1700000000 IC_skip=1 IC_suppress=1 IC_suppress_key=sk IC_suppress_win=5h IC_suppress_resets=1700000500 IC_dirty=3 IC_ledger=/a/b/ledger.md IC_ledger_done=4 IC_last_record_ledger=/a/c/progress.md IC_armed_key=ak IC_armed_win=7d IC_armed_resets=1700009999 IC_cheap_obs='3 4  5=x' IC_inputbox_fail=2 IC_pending_inject='繼續 now' IC_kind=forced IC_stop_pending=1 IC_interrupted=1 IC_pc_pid=4242; __state_write '$SD'"
+sc "IC_phase=to-compact IC_phase_at=1700000000 IC_skip=1 IC_suppress=1 IC_suppress_key=sk IC_suppress_win=5h IC_suppress_resets=1700000500 IC_dirty=3 IC_ledger=/a/b/ledger.md IC_ledger_done=4 IC_last_record_ledger=/a/c/progress.md IC_armed_key=ak IC_armed_win=7d IC_armed_resets=1700009999 IC_cheap_obs='3 4  5=x' IC_inputbox_fail=2 IC_pending_inject='繼續 now' IC_kind=forced IC_stop_pending=1 IC_interrupted=1 IC_pc_pid=4242 IC_held=1 IC_mux='tmux /s/sock %3'; __state_write '$SD'"
 [ -f "$SD/smart-compact-state" ] && [ "$(ls -A "$SD" | wc -l)" = 1 ] && pass state-write "mkdir -p, one file, no temp left behind" || bad state-write "dir" "$(ls -A "$SD" 2>&1)"
-want="$(printf '%s\n' phase=to-compact kind=forced phase_at=1700000000 skip=1 suppress=1 suppress_key=sk suppress_win=5h suppress_resets=1700000500 dirty=3 ledger=/a/b/ledger.md ledger_done=4 last_record_ledger=/a/c/progress.md armed_key=ak armed_win=7d armed_resets=1700009999 'cheap_obs=3 4  5=x' inputbox_fail=2 'pending_inject=繼續 now' stop_pending=1 interrupted=1 pc_pid=4242)"
+want="$(printf '%s\n' phase=to-compact kind=forced phase_at=1700000000 skip=1 suppress=1 suppress_key=sk suppress_win=5h suppress_resets=1700000500 dirty=3 ledger=/a/b/ledger.md ledger_done=4 last_record_ledger=/a/c/progress.md armed_key=ak armed_win=7d armed_resets=1700009999 'cheap_obs=3 4  5=x' inputbox_fail=2 'pending_inject=繼續 now' stop_pending=1 interrupted=1 pc_pid=4242 held=1 'mux=tmux /s/sock %3')"
 [ "$(sc "__state_read '$SD'; $DUMP")" = "$want" ] && pass state-roundtrip "every key survives write -> read (spaces, '=' and CJK in values)" || bad state-roundtrip "got" "$(sc "__state_read '$SD'; $DUMP")"
 [ "$(cat "$SD/smart-compact-state")" = "$want" ] && pass state-format "plain key=value lines" || bad state-format "file" "$(cat "$SD/smart-compact-state")"
 
 mkdir -p "$T/g"
 printf 'phase=bogus\n\nphase_at\n=x\nskip=1\ndirty=abc\nsuppress_key=kk\nunknown=zz\nsuppress_resets=-5\nlinewithout\nledger_done=x1\narmed_win=7d\ncheap_obs=a=b c\narme' > "$T/g/smart-compact-state"
 out="$(sc "__state_read '$T/g'; $DUMP" 2>&1)"
-want="$(printf '%s\n' phase=standby kind= phase_at=0 skip=1 suppress=0 suppress_key=kk suppress_win= suppress_resets=0 dirty=0 ledger= ledger_done=0 last_record_ledger= armed_key= armed_win=7d armed_resets=0 'cheap_obs=a=b c' inputbox_fail=0 pending_inject= stop_pending=0 interrupted=0 pc_pid=0)"
+want="$(printf '%s\n' phase=standby kind= phase_at=0 skip=1 suppress=0 suppress_key=kk suppress_win= suppress_resets=0 dirty=0 ledger= ledger_done=0 last_record_ledger= armed_key= armed_win=7d armed_resets=0 'cheap_obs=a=b c' inputbox_fail=0 pending_inject= stop_pending=0 interrupted=0 pc_pid=0 held=0 mux=)"
 [ "$out" = "$want" ] && pass state-garbage "bogus phase, '=x', no-'=', non-numbers, unknown key, truncated tail -> defaults, rest kept, no output" || bad state-garbage "got" "$out"
 : > "$T/g/smart-compact-state"
 [ "$(sc "__state_read '$T/g'; $DUMP" 2>&1)" = "$DEFAULTS" ] && pass state-empty "empty file -> defaults" || bad state-empty "got" "$(sc "__state_read '$T/g'; $DUMP" 2>&1)"
@@ -597,8 +609,8 @@ out="$(sc "IC_phase=armed IC_kind=planned; __phase_set to-compact; echo \"\$IC_p
 [ "$out" = "to-compact [planned]" ] && pass setphase-kind-planned-kept "planned stays planned across phases" || bad setphase-kind-planned-kept "got" "$out"
 
 # standby also drops what the forced flow carried
-out="$(sc "IC_phase=waiting IC_kind=forced IC_stop_pending=1 IC_interrupted=1 IC_pc_pid=42 IC_dirty=3; __phase_set standby; echo \"\$IC_phase [\$IC_kind] \$IC_stop_pending \$IC_interrupted \$IC_pc_pid \$IC_dirty\"")"
-[ "$out" = "standby [] 0 0 0 3" ] && pass setphase-standby-forced-fields "standby clears stop_pending/interrupted/pc_pid, keeps dirty" || bad setphase-standby-forced-fields "got" "$out"
+out="$(sc "IC_phase=waiting IC_kind=forced IC_stop_pending=1 IC_interrupted=1 IC_pc_pid=42 IC_held=1 IC_dirty=3; __phase_set standby; echo \"\$IC_phase [\$IC_kind] \$IC_stop_pending \$IC_interrupted \$IC_pc_pid \$IC_held \$IC_dirty\"")"
+[ "$out" = "standby [] 0 0 0 0 3" ] && pass setphase-standby-forced-fields "standby clears stop_pending/interrupted/pc_pid/held, keeps dirty" || bad setphase-standby-forced-fields "got" "$out"
 out="$(sc "IC_phase=queued IC_kind=forced IC_stop_pending=1 IC_interrupted=1 IC_pc_pid=42; __phase_set stopping; echo \"\$IC_stop_pending \$IC_interrupted \$IC_pc_pid\"")"
 [ "$out" = "1 1 42" ] && pass setphase-other-forced-fields "another phase keeps the forced fields" || bad setphase-other-forced-fields "got" "$out"
 
@@ -1466,5 +1478,172 @@ cat "$CTX/at" >> "$big"
 s=$(date +%s.%N); ctx_check ctx-big-transcript 0 "$big" "40 MB transcript with the decisive record at the end -> ready"; e=$(date +%s.%N)
 awk -v a="$s" -v b="$e" 'BEGIN{exit !(b-a < 3)}' && pass ctx-big-fast "answered in under 3 s ($(awk -v a="$s" -v b="$e" 'BEGIN{printf "%.2f", b-a}') s)" || bad ctx-big-fast "too slow" "$(awk -v a="$s" -v b="$e" 'BEGIN{printf "%.2f", b-a}') s"
 rm -f "$big"
+
+# ---- __context_tokens: the number itself, for the roll call (smart-compact status) ----
+# Same scan as __context_ready, which now asks it: the sum for the newest main assistant record, 0 when there is none after
+# the last boundary (or in the whole file), nothing at all when it cannot tell (a 0 there would make a session look small).
+tk() { ic __context_tokens "$1" 2>&1; }
+tk_check() { # <label> <want> <file> <what>
+  local got; got="$(tk "$3")"
+  [ "$got" = "$2" ] && pass "$1" "$4" || bad "$1" "want '$2'" "got '$got'"
+}
+tk_check tokens-number 200000 "$CTX/at" "2 + 199372 + 626 -> 200000 (a number, not an rc, not one field)"
+tk_check tokens-below 199999 "$CTX/below" "1 + 199372 + 626 -> 199999"
+tk_check tokens-last-wins 1000 "$CTX/last" "300000 then 1000 -> the newest decides"
+tk_check tokens-sidechain-ignored 1000 "$CTX/side" "a sidechain record after the main one is not counted"
+tk_check tokens-synthetic-skipped 300000 "$CTX/syn" "a <synthetic> all-zero record is skipped"
+tk_check tokens-boundary-zero 0 "$CTX/after-none" "only a user record after the last boundary -> 0"
+tk_check tokens-no-assistant-zero 0 "$CTX/only-user" "a readable file with no assistant record -> 0"
+tk_check tokens-empty-file-zero 0 "$CTX/zero-bytes" "an empty file -> 0"
+tk_check tokens-partial-last-line 300000 "$CTX/partial" "an unfinished last line is left out"
+tk_check tokens-unreadable-missing "" "$CTX/does-not-exist" "a missing file -> nothing (cannot tell), not 0"
+tk_check tokens-unreadable-empty-path "" "" "an empty path -> nothing"
+tk_check tokens-unreadable-directory "" "$CTX/adir" "a directory -> nothing"
+if [ "$(id -u)" != 0 ]; then
+  chmod 000 "$CTX/mode000"
+  tk_check tokens-unreadable-mode000 "" "$CTX/mode000" "a mode 000 file -> nothing"
+  chmod 600 "$CTX/mode000"
+fi
+fake_jq 'echo oops'
+got="$(PATH="$CTX_FJQ:$PATH" tk "$CTX/below")"
+[ -z "$got" ] && pass tokens-parser-garbage-empty "a parser that prints no answer -> nothing (cannot tell)" || bad tokens-parser-garbage-empty "empty" "got '$got'"
+fake_jq 'printf "%s\n" 300000 1 2'
+got="$(PATH="$CTX_FJQ:$PATH" tk "$CTX/below")"
+[ "$got" = 300000 ] && pass tokens-jq16-first-answer "a jq that prints 300000, 1, 2: the first line counts" || bad tokens-jq16-first-answer "300000" "got '$got'"
+got="$(PATH="$CTX_NOJQ" "$CTX_NOJQ/bash" -c 'set -u; . "$1"; __context_tokens "$2"' _ "$T/common-helpers.sh" "$CTX/at" 2>&1)"
+[ "$got" = 200000 ] && pass tokens-nojq-python "no jq: python3 prints 200000" || bad tokens-nojq-python "200000" "got '$got'"
+got="$(PATH="$CTX_NOPY" "$CTX_NOPY/bash" -c 'set -u; . "$1"; __context_tokens "$2"' _ "$T/common-helpers.sh" "$CTX/at" 2>&1)"
+[ -z "$got" ] && pass tokens-nojq-nopython-empty "neither jq nor python -> nothing" || bad tokens-nojq-nopython-empty "empty" "got '$got'"
+# __context_ready is __context_tokens plus a comparison: the same fixtures give the same rc through it
+for row in "at:0" "below:1" "after-none:1" "only-user:1" "does-not-exist:0"; do
+  cr "$CTX/${row%%:*}"
+  { [ "$CR_RC" = "${row##*:}" ] && [ -z "$CR_OUT" ]; } && pass "tokens-ready-agrees-${row%%:*}" "__context_ready on '${row%%:*}' gives rc ${row##*:}" || bad "tokens-ready-agrees-${row%%:*}" "rc ${row##*:}, silent" "rc=$CR_RC '$CR_OUT'"
+done
+
+# $(__context_tokens ...) must not wait for what the scan leaves behind: with a tac that stays open for 3 s (sleep), or that
+# never stops (yes), the whole call returns within 1.5 s with the right number, holds neither stdout nor stderr of the caller
+# (the outer $(...) and the pipe below are read to EOF), and leaves no yes, grep, jq or python3 of its own.
+tok_timed() { # <PATH> <mode>: TK_OUT, TK_EL; modes out (stdout read to EOF by $(...)) and err (stderr read to EOF through a pipe)
+  local s e
+  s=$(date +%s.%N)
+  case "$2" in
+    out) TK_OUT="$(PATH="$1" bash -c 'set -u; . "$1"; v="$(__context_tokens "$2")"; printf "%s" "$v"' _ "$T/common-helpers.sh" "$CTX/at" 2>/dev/null)" ;;
+    err) PATH="$1" bash -c 'set -u; . "$1"; v="$(__context_tokens "$2")"; printf "%s" "$v"' _ "$T/common-helpers.sh" "$CTX/at" 2>&1 >/dev/null | cat >/dev/null; TK_OUT='' ;;
+  esac
+  e=$(date +%s.%N)
+  TK_EL="$(awk -v a="$s" -v b="$e" 'BEGIN{printf "%.2f", b-a}')"
+}
+for pp in jq python3; do
+  if [ "$pp" = jq ]; then sl_path="$CTX_FTAC:$PATH"; ye_path="$CTX_FYES:$PATH"; else sl_path="$CTX_FTAC_PY"; ye_path="$CTX_FYES_PY"; fi
+  for kind in sleep yes; do
+    if [ "$kind" = sleep ]; then tp_path="$sl_path"; else tp_path="$ye_path"; fi
+    for mode in out err; do
+      CTX_ROW_MARK="tokens-$pp-$kind-$mode" tok_timed "$tp_path" "$mode"
+      sleep 0.5
+      left="$(ctx_row_procs "tokens-$pp-$kind-$mode" "yes|grep|sleep|tac|$pp" | paste -sd' ')"
+      if [ "$mode" = out ]; then okv=$([ "$TK_OUT" = 199999 ] && echo 1 || echo 0); else okv=1; fi
+      { [ "$okv" = 1 ] && awk -v x="$TK_EL" 'BEGIN{exit !(x < 1.5)}' && [ -z "$left" ]; } \
+        && pass "tokens-substitution-returns-$pp-$kind-$mode" "\$(__context_tokens) came back in $TK_EL s (${TK_OUT:+199999, }nothing of its scan left 0.5 s later)" \
+        || bad "tokens-substitution-returns-$pp-$kind-$mode" "199999 within 1.5 s, nothing left" "out='$TK_OUT' after $TK_EL s, left: ${left:-none}"
+      for e in $left; do kill "${e%%:*}" 2>/dev/null; done
+    done
+  done
+done
+
+# ---- __cache_hot_until: when the prompt cache stops being hot ----
+# (it converts timestamps with date, which the stripped-down PATHs of the rows above do not carry)
+for d in "$CTX_NOJQ" "$CTX_NOPY"; do ln -sf "$(command -v date)" "$d/date"; done
+# max(newest api-request with querySource repl_main_thread, newest away_summary) + 1 hour; failing both, the newest main
+# assistant record; failing that 0 (cold). Timestamps are written the way Claude Code writes them.
+iso() { date -u -d "@$1" +%Y-%m-%dT%H:%M:%S.000Z; }
+h_api() { printf '{"type":"api-request","timestamp":"%s","querySource":"%s","model":"x"}\n' "$(iso "$1")" "${2:-repl_main_thread}"; }
+h_away() { printf '{"type":"system","subtype":"away_summary","isSidechain":false,"timestamp":"%s","content":"recap"}\n' "$(iso "$1")"; }
+h_asst() { printf '{"type":"assistant","isSidechain":%s,"timestamp":"%s","message":{"role":"assistant","usage":{"input_tokens":1,"cache_read_input_tokens":1,"cache_creation_input_tokens":1}}}\n' "${2:-false}" "$(iso "$1")"; }
+HT=1780000000
+hot() { ic __cache_hot_until "$1" 2>&1; }
+hot_check() { # <label> <want> <file> <what>
+  local got; got="$(hot "$3")"
+  [ "$got" = "$2" ] && pass "$1" "$4" || bad "$1" "want '$2'" "got '$got'"
+}
+HOT="$T/hot"; mkdir -p "$HOT"
+{ ctx_u; h_api $((HT - 500)); ctx_u; h_api "$HT"; ctx_u; } > "$HOT/api"
+hot_check hot-api-request $((HT + 3600)) "$HOT/api" "the newest api-request (not the first one) + 3600"
+{ h_api "$HT"; h_away $((HT + 100)); ctx_u; } > "$HOT/away-later"
+hot_check hot-away-summary-later $((HT + 3700)) "$HOT/away-later" "api-request at T, away_summary at T+100 -> T+3700"
+{ h_away "$HT"; h_api $((HT + 100)); ctx_u; } > "$HOT/api-later"
+hot_check hot-api-later-than-away $((HT + 3700)) "$HOT/api-later" "away_summary at T, api-request at T+100 -> T+3700"
+{ h_away $((HT - 900)); h_away "$HT"; ctx_u; } > "$HOT/away-only"
+hot_check hot-away-only $((HT + 3600)) "$HOT/away-only" "no api-request, two away_summary -> the newest + 3600"
+{ ctx_u; h_asst $((HT - 50)); h_asst "$HT"; ctx_u; } > "$HOT/asst"
+hot_check hot-fallback-assistant $((HT + 3600)) "$HOT/asst" "neither of the two: the newest main assistant record + 3600"
+{ ctx_u; ctx_u; } > "$HOT/none"
+hot_check hot-cold 0 "$HOT/none" "nothing at all -> 0"
+: > "$HOT/empty"
+hot_check hot-cold-empty-file 0 "$HOT/empty" "an empty file -> 0"
+hot_check hot-cold-missing 0 "$HOT/does-not-exist" "a missing file -> 0"
+hot_check hot-cold-empty-path 0 "" "an empty path -> 0"
+{ h_api $((HT - 700)); h_api $((HT + 200)) compact; ctx_u; } > "$HOT/qs"
+hot_check hot-ignores-other-querysource $((HT - 700 + 3600)) "$HOT/qs" "the newest api-request is a compact one: the older repl_main_thread one counts"
+{ h_asst "$HT"; h_asst $((HT + 500)) true; ctx_u; } > "$HOT/side"
+hot_check hot-ignores-sidechain-assistant $((HT + 3600)) "$HOT/side" "a sidechain assistant record at T+500 does not count: the main one at T does"
+{ h_api "$HT" compact; h_api "$HT" repl_sub_thread; } > "$HOT/qs-none"
+hot_check hot-other-querysource-only 0 "$HOT/qs-none" "api-requests that are not repl_main_thread, nothing else -> 0"
+# text matching alone is not enough: a record that only holds the marker in a nested object is not an api-request
+printf '{"type":"user","message":{"content":"x"},"meta":{"type":"api-request","querySource":"repl_main_thread","timestamp":"%s"}}\n' "$(iso $((HT + 900)))" > "$HOT/nest.tail"
+{ h_api "$HT"; cat "$HOT/nest.tail"; } > "$HOT/nested"
+hot_check hot-nested-marker $((HT + 3600)) "$HOT/nested" "a record with a nested api-request is not one: the real one at T counts"
+{ h_api "$HT"; printf '{"type":"api-request","timestamp":"%s","querySource":"repl_main_thread"' "$(iso $((HT + 400)))"; } > "$HOT/partial"
+hot_check hot-partial-last-line $((HT + 3600)) "$HOT/partial" "an unfinished last line is left out"
+{ h_api "$HT"; printf '{"type":"api-request","timestamp":"not a time","querySource":"repl_main_thread"}\n'; } > "$HOT/baddate"
+hot_check hot-bad-timestamp-skipped $((HT + 3600)) "$HOT/baddate" "a timestamp date cannot read counts as no such record"
+# a timestamp that passes the shape check but that date cannot read (month 99) is no record, and the scan goes on to an older one
+h_badapi() { printf '{"type":"api-request","timestamp":"2026-99-99T00:00:00Z","querySource":"repl_main_thread"}\n'; }
+{ h_api "$HT"; h_badapi; } > "$HOT/bad-api"
+hot_check hot-unconvertible-api $((HT + 3600)) "$HOT/bad-api" "the newest api-request has a timestamp date cannot read: the older api-request at T counts -> T+3600"
+{ h_away "$HT"; h_badapi; } > "$HOT/bad-api-away"
+hot_check hot-unconvertible-api-then-away $((HT + 3600)) "$HOT/bad-api-away" "the newest api-request cannot be read, an older away_summary at T -> T+3600"
+{ h_asst "$HT"; h_badapi; } > "$HOT/bad-api-asst"
+hot_check hot-unconvertible-api-then-assistant $((HT + 3600)) "$HOT/bad-api-asst" "the newest api-request cannot be read, only an older assistant record at T -> T+3600"
+{ h_api "$HT"; h_badapi; h_badapi; } > "$HOT/bad-api-twice"
+hot_check hot-unconvertible-api-twice $((HT + 3600)) "$HOT/bad-api-twice" "two api-requests that cannot be read, then a good one -> T+3600"
+{ h_api "$HT"; h_away $((HT + 100)); h_badapi; } > "$HOT/bad-api-newer-away"
+hot_check hot-unconvertible-api-newer-away $((HT + 3700)) "$HOT/bad-api-newer-away" "api at T, away_summary at T+100, newest api cannot be read -> T+3700"
+printf '{"type":"api-request","querySource":"repl_main_thread"}\n' > "$HOT/nots"
+hot_check hot-no-timestamp 0 "$HOT/nots" "an api-request with no timestamp -> 0"
+got="$(bash -c '. "$1"; echo "$SMART_COMPACT_CACHE_TTL_SEC"' _ "$T/common-helpers.sh")"
+[ "$got" = 3600 ] && pass hot-ttl-const "SMART_COMPACT_CACHE_TTL_SEC is 3600" || bad hot-ttl-const "3600" "got '$got'"
+# no jq: python3 reads the same; neither: cold
+for row in "api:$((HT + 3600))" "away-later:$((HT + 3700))" "api-later:$((HT + 3700))" "asst:$((HT + 3600))" "none:0" "qs:$((HT - 700 + 3600))" "side:$((HT + 3600))" "nested:$((HT + 3600))" "partial:$((HT + 3600))" "baddate:$((HT + 3600))" "bad-api:$((HT + 3600))" "bad-api-away:$((HT + 3600))" "bad-api-asst:$((HT + 3600))" "bad-api-twice:$((HT + 3600))" "bad-api-newer-away:$((HT + 3700))"; do
+  got="$(PATH="$CTX_NOJQ" "$CTX_NOJQ/bash" -c 'set -u; . "$1"; __cache_hot_until "$2"' _ "$T/common-helpers.sh" "$HOT/${row%%:*}" 2>&1)"
+  [ "$got" = "${row##*:}" ] && pass "hot-nojq-${row%%:*}" "no jq: python3 gives ${row##*:}" || bad "hot-nojq-${row%%:*}" "${row##*:}" "got '$got'"
+done
+got="$(PATH="$CTX_NOPY" "$CTX_NOPY/bash" -c 'set -u; . "$1"; __cache_hot_until "$2"' _ "$T/common-helpers.sh" "$HOT/api" 2>&1)"
+[ "$got" = 0 ] && pass hot-nojq-nopython-cold "neither jq nor python -> 0 (cold)" || bad hot-nojq-nopython-cold "0" "got '$got'"
+# a long transcript whose newest api-request is at the end is answered from the tail
+hbig="$HOT/big"; : > "$hbig"
+for _ in $(seq 1 2000); do printf '{"type":"user","isSidechain":false,"message":{"role":"user","content":"%s"}}\n' "$(head -c 20000 /dev/zero | tr '\0' x)"; done >> "$hbig"
+h_api "$HT" >> "$hbig"
+s=$(date +%s.%N); got="$(hot "$hbig")"; e=$(date +%s.%N)
+{ [ "$got" = $((HT + 3600)) ] && awk -v a="$s" -v b="$e" 'BEGIN{exit !(b-a < 3)}'; } && pass hot-big-fast "40 MB transcript, api-request at the end: right answer in $(awk -v a="$s" -v b="$e" 'BEGIN{printf "%.2f", b-a}') s" || bad hot-big-fast "answer under 3 s" "'$got' in $(awk -v a="$s" -v b="$e" 'BEGIN{printf "%.2f", b-a}') s"
+rm -f "$hbig"
+# the scan stops at the answer: a tac that never ends (yes) leaves nothing of its own behind, and the call is quick
+h_api "$HT" > "$HOT/one-api"
+# (its own fake tac dirs: the ones above belong to the rows that use them)
+HOT_FYES="$T/hot-fyes"; HOT_FYES_PY="$T/hot-fyes-py"; mkdir -p "$HOT_FYES" "$HOT_FYES_PY"
+printf '#!/bin/sh\ncat "%s"\nexec yes filler\n' "$HOT/one-api" > "$HOT_FYES/tac"; chmod +x "$HOT_FYES/tac"
+for b in bash tail grep wc head dirname cat python3 yes date; do ln -sf "$(command -v "$b")" "$HOT_FYES_PY/$b"; done
+cp "$HOT_FYES/tac" "$HOT_FYES_PY/tac"
+for b in tmux screen cswap; do ln -sf "$TESTS_DIR/fakes/$b" "$HOT_FYES_PY/$b"; done
+iso_guard "$HOT_FYES_PY" "$HOT_FYES_PY"
+for pp in jq python3; do
+  if [ "$pp" = jq ]; then ye_path="$HOT_FYES:$PATH"; else ye_path="$HOT_FYES_PY"; fi
+  s=$(date +%s.%N)
+  got="$(CTX_ROW_MARK="hot-stop-$pp" PATH="$ye_path" bash -c 'set -u; . "$1"; v="$(__cache_hot_until "$2")"; printf "%s" "$v"' _ "$T/common-helpers.sh" "$CTX/at" 2>/dev/null)"
+  e=$(date +%s.%N)
+  sleep 0.5
+  left="$(ctx_row_procs "hot-stop-$pp" "yes|grep|$pp" | paste -sd' ')"
+  { [ "$got" = $((HT + 3600)) ] && [ -z "$left" ] && awk -v a="$s" -v b="$e" 'BEGIN{exit !(b-a < 1.5)}'; } && pass "hot-producers-stopped-$pp" "back in $(awk -v a="$s" -v b="$e" 'BEGIN{printf "%.2f", b-a}') s, no yes, grep or $pp left 0.5 s later" || bad "hot-producers-stopped-$pp" "right answer within 1.5 s, nothing left" "left: ${left:-none}, got '$got'"
+  for e in $left; do kill "${e%%:*}" 2>/dev/null; done
+done
 
 exit $fail

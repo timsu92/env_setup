@@ -664,6 +664,49 @@ __ic_sdir=""
 if declare -F __session_dir >/dev/null; then
   __ic_sdir="$(__session_dir "$(__field 'transcript_path')" "$(__field 'session_id')")"
 fi
+# This session's flow phase, read here because the Paused text and the third line both
+# go by it. A phase that reads standby needs no __phase_display (standby never expires).
+# Reads the state without a lock and never writes it.
+__ic_phase=standby
+if [ -n "$__ic_sdir" ] && declare -F __state_read >/dev/null && declare -F __phase_display >/dev/null; then
+  __state_read "$__ic_sdir"
+  if [ "${IC_phase:-standby}" != standby ]; then __ic_phase="$(__phase_display "$__ic_sdir" "$(date +%s)")"; fi
+fi
+# What the round board says about this session, in __rd_n (how many sessions its gate waits
+# for, 0 for none), __rd_text (the list of them) and __rd_failed (the accounts the round
+# failed to switch to). Reads the board without a lock and this session's own list file, both
+# only. The file (written by this session's waiting gate) is read and judged by __round_list_read in
+# common-helpers.sh: it counts only for the board's round and while it is fresh. Without that library
+# there is no round text.
+__rd_n=0; __rd_text=""; __rd_failed=""
+__round_info() {
+  declare -F __round_read >/dev/null && declare -F __round_list_read >/dev/null || return 0
+  __round_read
+  [ "${RB_exists:-0}" = 1 ] || return 0
+  __rd_failed="$RB_failed"
+  local details line n=0 list="" lsid proj name st wf
+  details="$(__round_list_read "$__sid" "${RB_id:-}" "$(date +%s)")" || return 0
+  while IFS= read -r line; do
+    IFS=$'\t' read -r lsid proj name st wf <<< "$line"
+    # No control character reaches the terminal: a name or a reason may carry a CR or an ESC.
+    lsid="${lsid//[[:cntrl:]]/}"; proj="${proj//[[:cntrl:]]/}"; name="${name//[[:cntrl:]]/}"; wf="${wf//[[:cntrl:]]/}"
+    n=$((n + 1))
+    [ "$n" -le 3 ] || continue
+    if [ -z "$proj" ] || [ "$proj" = - ]; then proj="${lsid:0:8}"; fi
+    [ -z "$list" ] || list+=", "
+    list+="$proj"
+    if [ -n "$name" ] && [ "$name" != - ]; then list+=" ($name)"; fi
+    if [ "$st" = waiting ] && [ -n "$wf" ] && [ "$wf" != - ]; then list+=": $wf"; fi
+  done <<< "$details"
+  [ "$n" -gt 0 ] || return 0
+  [ "$n" -le 3 ] || list+=", +$((n - 3)) more"
+  __rd_n="$n"
+  if [ "$n" = 1 ]; then __rd_text="waiting for 1 session to compact: $list"
+  else __rd_text="waiting for $n sessions to compact: $list"; fi
+}
+__round_info
+__rd_failed_text=""
+[ -z "$__rd_failed" ] || __rd_failed_text=" · switch failed: $__rd_failed"
 # The global hold file the gate writes. A session's checkpoint-hold-until, left
 # behind by an older version, is neither read nor deleted.
 __hold_file="${IC_TMP_BASE:-/tmp/claude-$(id -u)}/hwap-hold-until"
@@ -675,7 +718,12 @@ if [ -z "$__resume_epoch" ] && [ -r "$__hold_file" ]; then
     *) [ "$__hold_until" -gt "$(date +%s)" ] && __resume_epoch="$__hold_until" ;;
   esac
 fi
-if [ -n "$__resume_epoch" ]; then
+if [ "$__rd_n" -gt 0 ] && [ "$__ic_phase" != waiting ]; then
+  # Not waiting itself, but its gate holds while the round waits for other sessions. This
+  # replaces "resuming in" (nothing resumes by the clock, and the gate writes no hold file).
+  __repeat_char ' ' 1
+  __emit '1;3;38;2;125;207;255' "⏸  Paused: $__rd_text$__rd_failed_text"
+elif [ -n "$__resume_epoch" ]; then
   __repeat_char ' ' 1
   __now=$(date +%s)
   __wait_ms=$(( (__resume_epoch - __now) * 1000 ))
@@ -710,18 +758,23 @@ __emit '2;38;2;211;134;155' "$__uf/$__tf ($__p%)"
 # ledger. With a ledger: tasks left in the plan, how many more tasks the account
 # is expected to last, and the flow's phase (planned or forced). Without one
 # (no ledger, or an unreadable one): only the phase part (the phase and the flags
-# after it), and nothing at all while the phase is standby. waiting never gets a
-# label: it means waiting for a usable account and the Paused line says so.
-# Reads the state without a lock and never writes it.
+# after it), and nothing at all while the phase is standby. waiting has a label
+# only when the round board says what it waits for (`[waiting for N sessions to
+# compact: ...]`, with the failed accounts after it) or that a switch failed;
+# otherwise it means waiting for a usable account and the Paused line says so.
+# Reads the state and the board without a lock and never writes them.
 # The helper's current/accounts modes are asked for only with a ledger, so a
 # session without one costs no extra cswap call.
 if [ -n "$__ic_sdir" ] && declare -F __state_read >/dev/null && declare -F __budget_tasks >/dev/null; then
-  __state_read "$__ic_sdir"
-  # A phase that reads standby here stays standby, so skip the second read.
-  if [ "${IC_phase:-standby}" = standby ]; then __ic_phase=standby
-  else __ic_phase="$(__phase_display "$__ic_sdir" "$(date +%s)")"; fi
+  # The state and __ic_phase were read above, with the Paused text.
   __ic_label=""
   case "$__ic_phase" in ''|standby|waiting) ;; *) __ic_label="[$__ic_phase]" ;; esac
+  # waiting: for the other sessions of the round, or (without a list) for a usable account,
+  # which the Paused line says. The failed accounts are shown in both cases.
+  if [ "$__ic_phase" = waiting ]; then
+    if [ "$__rd_n" -gt 0 ]; then __ic_label="[$__rd_text]$__rd_failed_text"
+    elif [ -n "$__rd_failed" ]; then __ic_label="[switch failed: $__rd_failed]"; fi
+  fi
   # The flags after the phase, the same with or without a ledger: skip and
   # suppressed go right after the label, the failed input box check at the end.
   __ic_flags=""

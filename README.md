@@ -97,7 +97,7 @@ Roles implement individual capabilities. Each role encapsulates everything neede
 | `fzf` | fzf fuzzy finder |
 | `github_cli` | GitHub CLI (gh) |
 | `htop` | htop process viewer |
-| `claude_code` | Claude Code + plugins, skills, hooks (including smart compact, which compacts before switching accounts; `/smart-compact-skip`, `/smart-compact-standby`), MCP servers and the Codex CLI (for the `codex` plugin), plus the AppArmor profile Codex's sandbox needs on Ubuntu >= 24.04 and the config that lets Codex read `CLAUDE.md` |
+| `claude_code` | Claude Code + plugins, skills, hooks (including smart compact, which compacts before switching accounts; `/smart-compact-skip`, `/smart-compact-standby`, `/smart-compact-exempt` and `smart-compact exempt` to stop the round of account switches from waiting for a session, `smart-compact unhold` to let go of a held one, `smart-compact status` to list the sessions on the machine and, while a round is on, what it waits for, and a zsh completion for these commands), MCP servers and the Codex CLI (for the `codex` plugin), plus the AppArmor profile Codex's sandbox needs on Ubuntu >= 24.04 and the config that lets Codex read `CLAUDE.md` |
 
 ---
 

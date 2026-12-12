@@ -154,6 +154,48 @@ no_stdout "ss-notice-headless-quiet"
 send SessionStart --arg source startup
 [ -e "$SDIR/smart-compact-state" ] && st_all "ss-clean-standby" "phase=standby dirty=0" || pass "ss-clean-standby" "no state"
 
+# The send target (mux) is recorded on every SessionStart, compact included: the roll call of
+# smart-compact status reads it from this state. The value is __mux_backend's output.
+TMUX_MUX="tmux $T/sock %3"
+for src in startup resume clear compact; do
+  set_state phase=standby mux=OLD
+  TMUX="$T/sock,1,0" TMUX_PANE=%3 send SessionStart --arg source "$src"
+  ck "session-start-records-mux-$src" "$TMUX_MUX" "$(st mux)"
+done
+set_state phase=armed suppress=1 skip=1 ledger=x dirty=1 armed_key=K mux=OLD
+TMUX="$T/sock,1,0" TMUX_PANE=%3 send SessionStart --arg source compact
+st_all "session-start-mux-compact-keeps-flow" "phase=armed suppress=1 skip=1 ledger=x dirty=1 armed_key=K"
+ck "session-start-mux-compact-sets-mux" "$TMUX_MUX" "$(st mux)"
+no_stdout "session-start-mux-compact-quiet"
+set_state phase=armed suppress=1 skip=1 ledger=x dirty=1 mux=OLD
+TMUX="$T/sock,1,0" TMUX_PANE=%3 send SessionStart --arg source startup
+st_all "session-start-mux-startup-resets" "phase=standby suppress=0 skip=0 ledger= dirty=1"
+ck "session-start-mux-startup-sets-mux" "$TMUX_MUX" "$(st mux)"
+notice "session-start-mux-startup-notice" '{"systemMessage":"smart-compact: tmux mode"}'
+set_state phase=standby
+STY="$$.x" WINDOW=2 send SessionStart --arg source resume
+ck "session-start-records-mux-screen" "screen $$.x 2" "$(st mux)"
+# the same value again is not written again (the file is replaced by a temp file plus mv, so its inode would change)
+set_state phase=standby mux="$TMUX_MUX"
+ino="$(stat -c %i "$SDIR/smart-compact-state")"
+TMUX="$T/sock,1,0" TMUX_PANE=%3 send SessionStart --arg source compact
+ck "session-start-mux-unchanged-no-write" "$ino" "$(stat -c %i "$SDIR/smart-compact-state")"
+# no multiplexer: the field is emptied, the old value does not stay; the notice is as before
+set_state phase=standby mux="tmux /old/sock %9"
+send SessionStart --arg source startup
+ck "session-start-no-mux" "|rc=0 out=$NOTICE_OFF" "$(st mux)|rc=$RC out=$(cat "$T/out")"
+set_state phase=standby mux="tmux /old/sock %9"
+send SessionStart --arg source compact
+ck "session-start-no-mux-compact" "|rc=0 out=" "$(st mux)|rc=$RC out=$(cat "$T/out")"
+# a claude -p has no multiplexer either
+set_state phase=standby mux="tmux /old/sock %9"
+IC_CLAUDE_PID=$HP TMUX="$T/sock,1,0" TMUX_PANE=%3 send SessionStart --arg source startup
+ck "session-start-headless-no-mux" "" "$(st mux)"
+# no state file and no multiplexer: nothing is created
+rm -rf "$SDIR"
+send SessionStart --arg source compact
+[ ! -e "$SDIR/smart-compact-state" ] && pass "session-start-no-mux-no-file" "no state file made for an empty value" || bad "session-start-no-mux-no-file" "no file" "created"
+
 # ---- UserPromptSubmit: dirty ----
 for ph in standby armed waiting to-compact compacting continuing stopped; do
   set_state phase=$ph dirty=4
@@ -1006,6 +1048,66 @@ ck "pc-switch-sent" "$EXP_CONT" "$(sent)"
 st_all "pc-switch-state" "phase=continuing suppress=0"
 no_stdout "pc-switch-quiet"
 
+# A round is on (the board exists) and nobody has to compact: __pick_switch joins it. The
+# switch is made once and the board is gone afterwards (the switch ended the round).
+pchist 20 10; pc_cur $R5
+printf '1 KEY1 1 1 50 %s 20 %s 1 1\n2 KEY2 0 1 10 %s 20 %s 1 1\n3 KEY3 0 1 10 %s 20 %s 1 1\n' $R5 $R7 $R5 $R7 $R5 $R7 > "$T/accounts"
+echo 'switch 3' > "$T/planned"
+printf 'started %s\n' "$(date +%s)" > "$IC_TMP_BASE/smart-compact-round"
+export STUB_SIDE="\"$T/apply-switch\""
+pc_bg; pc_wait 10
+unset STUB_SIDE
+BOARD_AFTER="$(absent "$IC_TMP_BASE/smart-compact-round")"
+rm -f "$IC_TMP_BASE/smart-compact-round"
+: > "$T/accounts"; : > "$T/planned"
+ck "pick-switch-joins-round-rc" "0" "$RC"
+ck "pick-switch-joins-round" "cswap switch 3" "$(switched)"
+ck "pick-switch-joins-round-board-gone" "absent" "$BOARD_AFTER"
+ck "pick-switch-joins-round-sent" "$EXP_CONT" "$(sent)"
+
+# A round starts while `planned` is being asked (the stub makes the board during that call) and another
+# session is compacting on it: __pick_switch joins the round, so it waits for that session and switches
+# nothing until the wait is over. The user takes over meanwhile (standby): the hook ends, nothing is
+# switched or sent. The board stays for the other session, without this one's line (it is working again).
+pchist 20 10; pc_cur $R5
+printf '1 KEY1 1 1 50 %s 20 %s 1 1\n2 KEY2 0 1 10 %s 20 %s 1 1\n3 KEY3 0 1 10 %s 20 %s 1 1\n' $R5 $R7 $R5 $R7 $R5 $R7 > "$T/accounts"
+echo 'switch 3' > "$T/planned"
+rm -f "$IC_TMP_BASE/smart-compact-round"
+export SMART_COMPACT_ROUND_POLL_SEC=1
+export STUB_SIDE='[ "$1" = planned ] && [ ! -e "$IC_TMP_BASE/smart-compact-round" ] && printf "started %s\nsession other compacting %s\n" "$(date +%s)" "$(date +%s)" > "$IC_TMP_BASE/smart-compact-round"; "'"$T"'/apply-switch"'
+pc_bg; until_ok 5 in_sleep
+sleep 1.5
+ck "pick-switch-joins-round-waits" "|present|waiting" "$(switched)|$(absent "$IC_TMP_BASE/smart-compact-round")|$(st phase)"
+ck "pick-switch-joins-round-list-written" "present" "$(absent "$IC_TMP_BASE/smart-compact-round-list.sess1")" "the waiting gate wrote this session's list file for the statusline"
+printf 'phase=standby\n' >> "$SDIR/smart-compact-state"
+pc_wait 8
+unset STUB_SIDE SMART_COMPACT_ROUND_POLL_SEC
+ck "list-dropped-on-abort-planned" "absent" "$(absent "$IC_TMP_BASE/smart-compact-round-list.sess1")" "the user took the session back (standby): the gate aborts, and the list file is gone while the board stays"
+BOARD_MARK="$(grep -c '^session sess1 ' "$IC_TMP_BASE/smart-compact-round" 2>/dev/null)|$(grep -c '^session other ' "$IC_TMP_BASE/smart-compact-round" 2>/dev/null)"
+rm -f "$IC_TMP_BASE/smart-compact-round"
+: > "$T/accounts"; : > "$T/planned"
+ck "pick-switch-joins-round-abort-rc" "0" "$RC"
+ck "pick-switch-joins-round-abort-switched" "" "$(switched)"
+ck "pick-switch-joins-round-abort-sent" "" "$(sent)"
+ck "pick-switch-joins-round-abort-left" "0|1" "$BOARD_MARK"
+
+# the same wait, ended by a kill (what `smart-compact unhold` sends): the list file goes with the hook
+pchist 20 10; pc_cur $R5
+printf '1 KEY1 1 1 50 %s 20 %s 1 1\n2 KEY2 0 1 10 %s 20 %s 1 1\n3 KEY3 0 1 10 %s 20 %s 1 1\n' $R5 $R7 $R5 $R7 $R5 $R7 > "$T/accounts"
+echo 'switch 3' > "$T/planned"
+rm -f "$IC_TMP_BASE/smart-compact-round" "$IC_TMP_BASE"/smart-compact-round-list.*
+export SMART_COMPACT_ROUND_POLL_SEC=1
+export STUB_SIDE='[ "$1" = planned ] && [ ! -e "$IC_TMP_BASE/smart-compact-round" ] && printf "started %s\nsession other compacting %s\n" "$(date +%s)" "$(date +%s)" > "$IC_TMP_BASE/smart-compact-round"; "'"$T"'/apply-switch"'
+pc_bg; until_ok 5 in_sleep
+sleep 1.5
+TERM_BEFORE="$(absent "$IC_TMP_BASE/smart-compact-round-list.sess1")"
+kill -TERM "$HPID"; pc_wait 3
+unset STUB_SIDE SMART_COMPACT_ROUND_POLL_SEC
+TERM_AFTER="$(absent "$IC_TMP_BASE/smart-compact-round-list.sess1")|$(absent "$IC_TMP_BASE/smart-compact-round")"
+rm -f "$IC_TMP_BASE/smart-compact-round" "$IC_TMP_BASE"/smart-compact-round-list.*
+: > "$T/accounts"; : > "$T/planned"
+ck "list-dropped-on-signal-planned" "present|1|absent|present" "$TERM_BEFORE|$RC|$TERM_AFTER" "a planned hook waiting in a round gets TERM: it exits 1, its list file is gone, the board stays"
+
 # #2 is usable in `accounts`, but planned does not say `switch <n>` -> no switch, 繼續.
 # `switch` without a number is no switch either.
 for ans in stay error:boom error:cswap_list_failed '' 'switch' 'switch x' 'switch 2x'; do
@@ -1130,8 +1232,10 @@ pc_bg; pc_wait 10
 unset STUB_SIDE STUB_SWITCH_RC_2
 ck "pc-switch-fail-rc" "0" "$RC"
 ck "pc-switch-fail-switched" "cswap switch 2|cswap switch 3" "$(switched | paste -sd'|')"
-ck "pc-switch-fail-excluded" "helper planned --exclude 2" "$(grep -e 'helper planned --exclude' "$FAKE_LOG")"
+# (the round's re-ask once the right to switch is held carries the list too: the same line twice is fine)
+ck "pc-switch-fail-excluded" "helper planned --exclude 2" "$(grep -e 'helper planned --exclude' "$FAKE_LOG" | sort -u)"
 ck "pc-switch-fail-sent" "$EXP_CONT" "$(sent)"
+ck "pc-switch-fail-quiet" "0" "$(grep -c 'switching to account' "$T/err")"
 st_all "pc-switch-fail-state" "phase=continuing"
 
 # `cswap switch 2` exits 1 although `accounts` shows 2 as active afterwards (the
@@ -1147,7 +1251,7 @@ pc_bg; pc_wait 10
 unset STUB_SIDE STUB_SWITCH_RC_2 APPLY_IGNORE_RC
 ck "pc-switch-nonzero-exit-rc" "0" "$RC"
 ck "pc-switch-nonzero-exit-switched" "cswap switch 2|cswap switch 3" "$(switched | paste -sd'|')"
-ck "pc-switch-nonzero-exit-excluded" "helper planned --exclude 2" "$(grep -e 'helper planned --exclude' "$FAKE_LOG")"
+ck "pc-switch-nonzero-exit-excluded" "helper planned --exclude 2" "$(grep -e 'helper planned --exclude' "$FAKE_LOG" | sort -u)"
 ck "pc-switch-nonzero-exit-sent" "$EXP_CONT" "$(sent)"
 : > "$T/accounts"; : > "$T/planned"; pc_cur $R5
 
@@ -1157,13 +1261,20 @@ ck "pc-switch-nonzero-exit-sent" "$EXP_CONT" "$(sent)"
 pchist 20 10; pc_cur $R5
 printf '1 KEY1 1 1 50 %s 20 %s 1 1\n2 KEY2 0 1 10 %s 20 %s 1 1\n' $R5 $R7 $R5 $R7 > "$T/accounts"
 echo 'switch 2' > "$T/planned"
+export STUB_GATE='printf ok'
 pc_bg; pc_wait 10
+unset STUB_GATE
 ck "pc-confirm-fail-rc" "0" "$RC"
 ck "pc-confirm-fail-switched-once" "cswap switch 2" "$(switched)"
-# every `planned` after the first one carries the list (the first ran before 2 failed)
-ck "pc-confirm-fail-excluded" "1 later-ones-carry-it" "$(grep -c -e 'helper planned$' "$FAKE_LOG") $(
+# every `planned` after the switch carries the list (the two before ran before 2 failed: the question and the
+# re-ask once the round's right to switch is held)
+ck "pc-confirm-fail-excluded" "2 later-ones-carry-it" "$(grep -c -e 'helper planned$' "$FAKE_LOG") $(
   grep -q -e 'helper planned --exclude 2$' "$FAKE_LOG" && echo later-ones-carry-it)"
 ck "pc-confirm-fail-sent" "$EXP_CONT" "$(sent)"
+# the failed switch left the board with failed 2 (and this session compacted); the gate that follows
+# hears ok, asks `planned --exclude 2`, hears stay and ends the round
+ck "pc-confirm-fail-board-cleared" "absent" "$(absent "$IC_TMP_BASE/smart-compact-round")"
+ck "pc-confirm-fail-quiet" "0" "$(grep -c 'switching to account' "$T/err")"
 : > "$T/accounts"; : > "$T/planned"; pc_cur $R5
 
 # One PostCompact wait shares one failed list between __pick_switch's `planned` and the
@@ -1172,18 +1283,20 @@ ck "pc-confirm-fail-sent" "$EXP_CONT" "$(sent)"
 # not switched to a second time, and 繼續 goes out.
 printf '1 KEY1 1 1 50 %s 20 %s 1 1\n2 KEY2 0 1 10 %s 20 %s 1 1\n' $R5 $R7 $R5 $R7 > "$T/accounts"
 echo 'switch 2' > "$T/planned"
-export STUB_SWITCH_RC_2=1 STUB_GATE='[ "$1" = --exclude ] || echo "switch 2"'
+export STUB_SWITCH_RC_2=1 STUB_GATE='[ "$1" = --exclude ] && printf ok || echo "switch 2"'
 pc_bg; pc_wait 10
 unset STUB_SWITCH_RC_2 STUB_GATE
 ck "pc-shared-failed-planned-rc" "0" "$RC"
 ck "pc-shared-failed-planned-switched-once" "cswap switch 2" "$(switched)"
 ck "pc-shared-failed-planned-gate-excludes" "helper --exclude 2" "$(grep -x -e 'helper --exclude 2' "$FAKE_LOG" | head -n1)"
 ck "pc-shared-failed-planned-sent" "$EXP_CONT" "$(sent)"
+ck "pc-shared-failed-planned-board-cleared" "absent" "$(absent "$IC_TMP_BASE/smart-compact-round")"
 : > "$T/accounts"; : > "$T/planned"; pc_cur $R5
 
 # `cswap switch 2` is slow and then fails; the user takes over (phase standby)
-# while it runs. The next candidate is not asked for or switched to: the hook
-# ends, nothing sent, no `cswap switch 3`.
+# while it runs. The failure goes on the round's board and the next candidate is
+# asked for, but the gate's abort check (before every switch) ends the hook:
+# nothing sent, no `cswap switch 3`.
 pchist 20 10; pc_cur $R5
 printf '1 KEY1 1 1 50 %s 20 %s 1 1\n2 KEY2 0 1 10 %s 20 %s 1 1\n3 KEY3 0 1 10 %s 20 %s 1 1\n' $R5 $R7 $R5 $R7 $R5 $R7 > "$T/accounts"
 printf 'switch 2\nswitch 3\n' > "$T/planned"

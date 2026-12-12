@@ -1630,6 +1630,29 @@ mv "$T/current.keep" "$T/current"
 rcmd phase=stopped kind=planned $FLAGS
 st_all "resume-cmd-stopped" "phase=stopped kind=planned $CLEARED"
 ck "resume-cmd-stopped-block" "rc=0 $(blk "$RS_STOPPED")" "rc=$RC $(outj)"
+# resume restarts stopped's 80 s: Claude Code's idle_prompt timer starts again at the blocked command,
+# so a stopped entered 50 s ago must not expire before that idle_prompt (60 s after the command)
+rcmd phase=stopped kind=planned phase_at=$(( $(date +%s) - 50 )) armed_key=KEY1 armed_win=5h armed_resets=$R5
+ck "resume-cmd-stopped-timer-restarted" "stopped|yes" "$(st phase)|$([ $(( $(date +%s) - $(st phase_at) )) -le 5 ] && echo yes || echo no)"
+sed -i "s/^phase_at=.*/phase_at=$(( $(st phase_at) - 40 ))/" "$SDIR/smart-compact-state"   # (40 s later: 90 s after the first stopped)
+: > "$FAKE_LOG"
+SEND_CWD="$R" send Notification --arg notification_type idle_prompt
+ck "resume-cmd-stopped-timer-idle-compacts" "$EXP_COMPACT" "$(sent)"
+st_all "resume-cmd-stopped-timer-idle-state" "phase=to-compact suppress=0"
+# standby -> stopped is decided from the account and windows seen before the lock: when they change
+# before the lock (another session switched the account, a window reset), the flow stays in standby
+# rather than stopping on a budget that no longer counts. The change lands at the helper's `accounts`.
+for chg in account window; do
+  case $chg in
+    account) export STUB_SIDE="[ \"\$1\" = accounts ] && printf '{\"oauthAccount\":{\"emailAddress\":\"b@x.com\",\"organizationUuid\":\"org1\"}}\\n' > \"\$CLAUDE_CONFIG_DIR/.claude.json\" && printf '50 $R5 20 $R7\\n' > \"\$HWAP_HINT_DIR/usage-b@x.com-org1\"" ;;
+    window) export STUB_SIDE="[ \"\$1\" = accounts ] && printf '50 $((R5 + 18000)) 20 $R7\\n' > \"\$HWAP_HINT_DIR/usage-a@x.com-org1\"" ;;
+  esac
+  rcmd phase=standby $FLAGS
+  unset STUB_SIDE
+  st_all "resume-cmd-standby-$chg-changed-before-lock" "phase=standby $CLEARED"
+  ck "resume-cmd-standby-$chg-changed-before-lock-block" "rc=0 $(blk "$RS_STANDBY")" "rc=$RC $(outj)"
+  cfg a@x.com
+done
 for ph in to-compact compacting waiting continuing; do
   rcmd phase=$ph kind=planned dirty=2 $FLAGS
   st_all "resume-cmd-$ph" "phase=$ph kind=planned $CLEARED dirty=2"

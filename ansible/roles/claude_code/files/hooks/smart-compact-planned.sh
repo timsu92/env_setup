@@ -369,9 +369,12 @@ __cmd_rest_back() {
 #   standby -> stopped when a completion now would arm (budget <= SMART_COMPACT_ARM_TASKS, a
 #              multiplexer, a context that reached SMART_COMPACT_MIN_CONTEXT), armed on this account
 #              and window like an arming; else it stays standby
+#   stopped -> stopped, its timer started again (SMART_COMPACT_STOPPED_TTL_SEC from now)
 #   any other phase, and a phase of the forced flow: only the flags
-# stopped is then left to idle_prompt as after a turn: Claude Code sends one after a blocked command
-# too (spike on 2.1.346, #97), so nothing is typed here. The helper, the budget and the transcript
+# A standby that would stop stays standby when the account or a window changed between the budget's
+# reading and the lock. stopped is then left to idle_prompt as after a turn: Claude Code sends one
+# after a blocked command too (spike on 2.1.346, #97), restarting its timer there, so nothing is typed
+# here. The helper, the budget and the transcript
 # are read before the lock, only when the phase may stop. dirty is not counted (no turn runs). Text
 # typed after the command goes back into the input box (__type_back).
 __on_resume_cmd() {
@@ -405,9 +408,15 @@ __on_resume_cmd() {
   if __planned_owns && [ "$IC_phase" = paused ]; then
     if __obs_same "$OBS" "$IC_cheap_obs"; then __phase_set stopped; else __phase_set standby; fi
   fi
+  # The account and windows the budget was read for (OBS, before the lock) must still be the ones of
+  # now: another session may have switched the account, or a window reset, meanwhile, and then the
+  # budget no longer counts. __obs_now only reads files, so it may run under the lock.
+  [ "$ready" = 0 ] || __obs_same "$OBS" "$(__obs_now)" || ready=0
   if __planned_owns; then
     case "$IC_phase" in
-      stopped) reply="$SMART_COMPACT_RESUME_REPLY_STOPPED" ;;
+      # (stopped's timer starts again: Claude Code's idle_prompt timer restarts at the blocked command,
+      # so the 80 s from the first entry into stopped could run out before that idle_prompt comes)
+      stopped) __phase_set stopped; reply="$SMART_COMPACT_RESUME_REPLY_STOPPED" ;;
       armed) reply="$SMART_COMPACT_RESUME_REPLY_ARMED" ;;
       standby)
         reply="$SMART_COMPACT_RESUME_REPLY_STANDBY"

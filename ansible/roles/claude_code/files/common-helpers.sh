@@ -32,6 +32,26 @@ SMART_COMPACT_MIN_CONTEXT=200000
 # __cache_hot_until).
 SMART_COMPACT_CACHE_TTL_SEC=3600
 
+# ---- the input box's draft (#96, see __mux_box_scan and __box_unwrap) ----
+# What the screen shows around the input box, as byte-based awk EREs (LC_ALL=C:
+# a multibyte character must stand on its own or in an alternation, never in a
+# bracket). #102 confirms each of them against a real Claude Code.
+# The "stashed" hint Claude Code shows on the line right above the box while
+# its one-slot Ctrl+S stash holds something. The exact text is not known yet.
+SMART_COMPACT_STASH_HINT_RE='[Ss]tash'
+# The box's text is taller than the box: Claude Code's string is
+# `↑ N more` / `↓ N more` (joined by " · "), taken to sit on a border line.
+SMART_COMPACT_BOX_MORE_RE='(↑|↓) [0-9]+ more'
+# A big paste shows as `[Pasted text #N +M lines]` (spike E4), not as its text.
+SMART_COMPACT_PASTED_RE='\[Pasted text #[0-9]+'
+# How often a forced flow waiting for a draft it cannot read checks the box again.
+SMART_COMPACT_BOX_POLL_SEC="${SMART_COMPACT_BOX_POLL_SEC:-2}"
+# How long, after the PostCompact hook ended, a stashed draft gets to come back
+# before it counts as not restored.
+SMART_COMPACT_RESTORE_WAIT_SEC="${SMART_COMPACT_RESTORE_WAIT_SEC:-10}"
+# The longest the restore follower waits for a box it cannot read to change.
+SMART_COMPACT_RESTORE_GIVEUP_SEC="${SMART_COMPACT_RESTORE_GIVEUP_SEC:-900}"
+
 # ---- cswap add and cswap switch (what the gate runs itself, see __gate) ----
 # Tests may override all of these through the environment.
 # Longest a `cswap add` may run (same as the limit on `cswap list`).
@@ -2668,4 +2688,110 @@ __mux_cr() {
     screen) screen -S "$2" -p "$3" -X stuff $'\r' >/dev/null 2>&1 ;;
     *) return 1 ;;
   esac
+}
+
+# ---- the input box's text, laid out the way Claude Code wraps it (#96) ----
+# Claude Code 2.1.336 (spike, 100-column pane): column 0 of the first box row
+# is ❯, column 1 U+00A0, the text starts at column 2; continuation rows start
+# with 2 spaces and the 2 rightmost columns stay empty, so the text is the pane
+# width minus 4 wide. A line longer than that breaks at its last space that
+# still fits (the char right after a full row counts), and that space is
+# dropped; with no such space the row is cut where it is full. capture-pane
+# drops trailing spaces, so the screen cannot tell a typed newline from a wrap:
+# the original is laid out and compared row by row instead of rebuilt from the
+# screen. A CJK character is taken as 2 cells and moves to the next row when
+# it does not fit (#102 confirms the real layout). Byte-based awk (LC_ALL=C)
+# with its own UTF-8 decoding, so no UTF-8 locale is needed.
+__BOX_AWK_U8='
+function u8init(   i) { for (i = 1; i < 256; i++) ORD[sprintf("%c", i)] = i }
+function u8wide(cp) {
+  return (cp >= 4352 && cp <= 4447) || (cp >= 11904 && cp <= 12350) \
+    || (cp >= 12353 && cp <= 13311) || (cp >= 13312 && cp <= 19903) \
+    || (cp >= 19968 && cp <= 40959) || (cp >= 40960 && cp <= 42191) \
+    || (cp >= 44032 && cp <= 55203) || (cp >= 63744 && cp <= 64255) \
+    || (cp >= 65072 && cp <= 65103) || (cp >= 65280 && cp <= 65376) \
+    || (cp >= 65504 && cp <= 65510) || (cp >= 127744 && cp <= 128591) \
+    || (cp >= 129280 && cp <= 129535) || (cp >= 131072 && cp <= 262141)
+}
+# u8split <s>: CH[1..n] the characters of s, WD[1..n] their cells; returns n
+function u8split(s,   n, i, j, len, b, k, c, cp) {
+  n = 0; i = 1; len = length(s)
+  while (i <= len) {
+    b = ORD[substr(s, i, 1)]
+    if (b >= 240) k = 4; else if (b >= 224) k = 3; else if (b >= 192) k = 2; else k = 1
+    c = substr(s, i, k)
+    if (k == 1) cp = b; else if (k == 2) cp = b % 32; else if (k == 3) cp = b % 16; else cp = b % 8
+    for (j = 2; j <= k; j++) cp = cp * 64 + ORD[substr(c, j, 1)] % 64
+    n++; CH[n] = c; WD[n] = u8wide(cp) ? 2 : 1
+    i += k
+  }
+  return n
+}
+function rtrim(s) { sub(/ +$/, "", s); return s }
+# layout <text> <width>: ROWS[1..m] the rows of the text, trailing spaces
+# trimmed; returns m. Each newline starts a row, an empty line is an empty row.
+function layout(t, w,   nl, L, k, m, n, a, b, cells, p, i, row) {
+  m = 0
+  if (t == "") return 0
+  nl = split(t, L, "\n")
+  for (k = 1; k <= nl; k++) {
+    n = u8split(L[k])
+    if (n == 0) { ROWS[++m] = ""; continue }
+    a = 1
+    while (a <= n) {
+      cells = 0
+      for (b = a; b <= n && cells + WD[b] <= w; b++) cells += WD[b]
+      row = ""
+      if (b > n) { for (i = a; i <= n; i++) row = row CH[i]; ROWS[++m] = rtrim(row); break }
+      if (b == a) b = a + 1
+      p = 0
+      for (i = b; i > a; i--) if (CH[i] == " ") { p = i; break }
+      if (p) { for (i = a; i < p; i++) row = row CH[i]; a = p + 1 }
+      else { for (i = a; i < b; i++) row = row CH[i]; a = b }
+      ROWS[++m] = rtrim(row)
+    }
+  }
+  return m
+}
+'
+
+# __box_render <width> < text: the rows the input box shows for the text, one
+# per line (see above).
+__box_render() {
+  IC_TXT="$(cat; printf x)" IC_W="$1" LC_ALL=C awk "$__BOX_AWK_U8"'
+    BEGIN { u8init(); t = ENVIRON["IC_TXT"]; t = substr(t, 1, length(t) - 1)
+      w = ENVIRON["IC_W"] + 0; if (w < 2) w = 2
+      m = layout(t, w); for (k = 1; k <= m; k++) print ROWS[k] }'
+}
+
+# __box_unwrap <width> < rows: the single-line text the box rows show, or rc 1
+# when it cannot be told. A row break is a hard cut when the row has no space
+# and is full (or one cell short with a wide character next), else a wrap at a
+# dropped space, which needs the next word not to have fitted on the row; a
+# break that is neither is a typed newline (more than one line: #99). A
+# `[Pasted text …]` placeholder is not the text. The answer laid out again must
+# give the same rows. Two cases read wrong and lay out to the same rows: a space
+# typed right at a full row's edge (read as a hard cut) and extra spaces at a
+# break (read as one).
+__box_unwrap() {
+  IC_TXT="$(cat; printf x)" IC_W="$1" IC_PASTED="$SMART_COMPACT_PASTED_RE" LC_ALL=C awk "$__BOX_AWK_U8"'
+    function cells(s,   n, i, c) { n = u8split(s); c = 0; for (i = 1; i <= n; i++) c += WD[i]; return c }
+    function firstwide(s) { return u8split(s) > 0 && WD[1] == 2 }
+    function firstword(s) { sub(/ .*/, "", s); return s }
+    BEGIN { u8init(); t = ENVIRON["IC_TXT"]; t = substr(t, 1, length(t) - 1)
+      w = ENVIRON["IC_W"] + 0; if (w < 2) w = 2
+      n = split(t, R, "\n")
+      if (n == 0) exit 1
+      for (k = 1; k <= n; k++) if (R[k] ~ ENVIRON["IC_PASTED"]) exit 1
+      out = R[1]
+      for (k = 1; k < n; k++) {
+        c = cells(R[k])
+        if (index(R[k], " ") == 0 && (c == w || (c == w - 1 && firstwide(R[k + 1])))) out = out R[k + 1]
+        else if (c + 1 + cells(firstword(R[k + 1])) > w) out = out " " R[k + 1]
+        else exit 1
+      }
+      if (layout(out, w) != n) exit 1
+      for (k = 1; k <= n; k++) if (ROWS[k] != R[k]) exit 1
+      printf "%s", out
+    }'
 }

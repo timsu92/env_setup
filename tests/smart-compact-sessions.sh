@@ -279,6 +279,14 @@ ck status-reason-no-mux "$(want_row "$P1" a n1 busy 250000 'hot 50m' - 'no: no t
 ck status-reason-context "$(want_row "$P2" b n2 busy 150000 'hot 50m' tmux 'no: context 150000 < 200000')" "$(row_of "$P2")" "a small context -> the reason is written"
 ck status-reason-cache-cold "$(want_row "$P3" c n3 idle 250000 cold screen 'no: cache cold')" "$(row_of "$P3")" "idle with a cold cache -> the reason is written, cache says cold"
 
+# /btw leaves no transcript record, only a history line: the same idle session with a /btw of its own 10 minutes ago is hot
+# (another session's newer /btw does not count). The history path comes from SMART_COMPACT_HISTORY_FILE.
+btwl() { printf '{"display":"/btw %s","pastedContents":{},"timestamp":%s000,"project":"/x/c","sessionId":"%s"}\n' "$1" "$(( $(date +%s) - $2 ))" "$3"; }
+{ btwl mine 600 sidR3; btwl theirs 60 sidR1; } > "$T/history.jsonl"
+SMART_COMPACT_HISTORY_FILE="$T/history.jsonl" sc status
+ck status-hot-btw "$(want_row "$P3" c n3 idle 250000 'hot 50m' screen yes)" "$(row_of "$P3")" "idle, transcript 2 h old, its own /btw 10 min ago: hot 50m and it needs a compact"
+rm -f "$T/history.jsonl"
+
 # cache heat by querySource: the assistant record is two hours old, so only the newer
 # api-request can keep the cache hot. With an outputStyle set, Claude Code writes
 # "repl_main_thread:outputStyle:<name>"; another name that merely starts with

@@ -31,6 +31,11 @@ SMART_COMPACT_MIN_CONTEXT=200000
 # How long a prompt cache stays hot after the last request that used it (see
 # __cache_hot_until).
 SMART_COMPACT_CACHE_TTL_SEC=3600
+# An idle session whose cache has at most this percent of SMART_COMPACT_CACHE_TTL_SEC left is
+# nudged at once, without waiting for the busy sessions (see __cache_nearly_cold, __round_nudge).
+# Claude Code's idle compaction compacts by itself at 10 % left; a waiting gate looks every lap and
+# re-asks every 120 s (about 3.3 % of an hour); the rest is a margin.
+SMART_COMPACT_NUDGE_SOON_PCT=18
 
 # ---- cswap add and cswap switch (what the gate runs itself, see __gate) ----
 # Tests may override all of these through the environment.
@@ -331,7 +336,9 @@ __gate() {
   # and the helper is asked again only every SMART_COMPACT_ROUND_ASK_SEC (the roll call runs every
   # poll), or at once when the board's failed list has taken in the account that answer names.
   # While the list is not empty every lap also calls __round_nudge, which types /compact into the
-  # idle sessions whose cache is still hot, so that they have compacted by the time the list is empty.
+  # idle sessions whose cache is still hot, so that they have compacted by the time the list is empty:
+  # at once when the cache is nearly cold, else once every busy session on the list has started
+  # compacting (see __round_nudge).
   # With the list empty the gate takes the right to switch (__round_claim, under the board's
   # lock, for the board generation the list was counted from; the board gone or replaced means ask
   # again). The holder is a token of the session and this process (__round_token), so two gates of
@@ -341,7 +348,8 @@ __gate() {
   # helper still says "switch" and the refresh went through: success ends the round (the board is
   # deleted), a failure goes on the board's failed list and the round stays (every helper question
   # carries this call's failed list plus the board's). When the helper says "ok" and a round is
-  # on, the helper's `planned` answer decides: "stay" ends the round, anything else leaves it. That
+  # on, the helper's `planned` answer decides: "stay" ends the round, "switch" leaves it and nudges
+  # the idle sessions on its list by the same rules (__round_nudge), anything else leaves it. That
   # question is asked at most once per SMART_COMPACT_ROUND_ASK_SEC by all the gates of the machine
   # together (the board's `checked` line, __round_check_due); the others let the turn through.
   # Every clear is conditional on the board that was looked at (__round_clear_if): a newer round
@@ -511,7 +519,7 @@ __gate() {
               __round_list_write "$scan_id" "$(date +%s)" "$detail"
               # (only with a list: when the list is empty another session holds the right to switch, and
               # nobody has to be sent anything)
-              [ -z "$waiting" ] || __round_nudge "$now"
+              [ -z "$waiting" ] || __round_nudge "$now" "$detail"
               if [ -n "$abort_fn" ] && ! "$abort_fn"; then
                 [ "$pl" = 0 ] || __round_leave "${SMART_COMPACT_SELF:-}" "$scan_id"
                 __round_list_drop
@@ -602,9 +610,19 @@ __gate() {
           # asked at most once per SMART_COMPACT_ROUND_ASK_SEC for the whole machine
           # (__round_check_due), as a round that is waiting for sessions that use their tools all
           # the while would otherwise ask it on every one of their hook events.
+          # `switch <n>` means the round is still wanted, and the idle sessions it waits for need
+          # someone to type their /compact: maybe no gate waits for the list (the session that
+          # started the round was unheld, and nobody else waits). So this gate nudges, by the rules
+          # of a waiting gate's lap (__round_nudge), for the board that was looked at.
           if __round_check_due "$(date +%s)"; then
             __gate_ask 1 "$failed"
-            case "$__HELPER_OUT" in stay) __round_clear_if "$RB_id" "$me" ;; esac
+            case "$__HELPER_OUT" in
+              stay) __round_clear_if "$RB_id" "$me" ;;
+              switch\ *)
+                now=$(date +%s)
+                detail="$(__round_waiting_detail "$now")"
+                [ -z "$detail" ] || __round_nudge "$now" "$detail" ;;
+            esac
           fi
         fi
         ;;
@@ -912,9 +930,9 @@ else:
 
 # ---- cache heat: how long a session's prompt cache stays hot ----
 
-# __cache_hot_until <transcript_path>: prints the epoch second after which the
+# __cache_hot_until <transcript_path> [<sessionId>]: prints the epoch second after which the
 # session's prompt cache is cold, or 0 when it is cold already or cannot be
-# told (the transcript is missing or unreadable, no parser, no record). It is
+# told (no record in the transcript or the history: both missing or unreadable, no parser). It is
 # SMART_COMPACT_CACHE_TTL_SEC after the later of two moments: the newest request
 # of the main conversation and the newest away_summary record. A request of the
 # main conversation (not a compact's or a subagent's) is an api-request record
@@ -929,9 +947,17 @@ else:
 # __context_ready), and stops at the newest api-request that has a time: an
 # away_summary written before it is older than it, so only those after it can
 # matter.
+# The session's newest /btw (__btw_last, from the history file: /btw leaves no
+# transcript record) is a third moment, and the latest of the three counts. The
+# session is <sessionId>, by default the transcript's name without .jsonl. When
+# the history gives nothing (missing, unreadable, no /btw line it can use), only
+# the transcript counts.
 __cache_hot_until() {
-  local line api='' away='' asst='' best=0
-  __scan_run "${1:-}" __hot_scan END || { printf '0\n'; return 0; }
+  local line api='' away='' asst='' best=0 sid="${2:-}" btw
+  if [ -z "$sid" ]; then sid="${1##*/}"; sid="${sid%.jsonl}"; fi
+  btw="$(__btw_last "$sid")"
+  __SCAN_OUT=''
+  __scan_run "${1:-}" __hot_scan END || __SCAN_OUT=''
   while IFS= read -r line; do
     case "${line#? }" in ''|*[!0-9]*) continue ;; esac
     case "$line" in
@@ -946,8 +972,91 @@ __cache_hot_until() {
   elif [ -n "$asst" ]; then
     best="$asst"
   fi
+  [ -z "$btw" ] || [ "$btw" -le "$best" ] || best="$btw"
   if [ "$best" -gt 0 ]; then printf '%s\n' $(( best + SMART_COMPACT_CACHE_TTL_SEC )); else printf '0\n'; fi
   return 0
+}
+
+# __history_file: Claude Code's prompt history, SMART_COMPACT_HISTORY_FILE when it is set (tests), else
+# <CLAUDE_CONFIG_DIR or ~/.claude>/history.jsonl.
+__history_file() {
+  printf '%s' "${SMART_COMPACT_HISTORY_FILE:-${CLAUDE_CONFIG_DIR:-$HOME/.claude}/history.jsonl}"
+}
+
+# __btw_last <sessionId>: prints the epoch second of that session's newest /btw, nothing when there is
+# none or it cannot be told. /btw sends a request on the main conversation's cache but writes nothing to
+# the transcript, only a line to the history (__history_file) before the request goes out (also when it
+# fails): {"display":"/btw ...","pastedContents":{},"timestamp":<Date.now(), ms>,"project":...,
+# "sessionId":...}, as Claude Code 2.1.336 writes and reads it. A line counts when it is a JSON object
+# whose sessionId is <sessionId>, whose display is a string that starts with /btw followed by white
+# space or nothing, and whose timestamp is a number above 0 (milliseconds, floored to seconds). Any other
+# line (not JSON, another session's, a field missing or of another type) is skipped, and the scan goes on
+# to an older one. The file is read from the end (__scan_run, the steps of __context_ready) and only the
+# lines that hold the text /btw go to the parser, so a session that never used /btw costs a grep of the
+# file. A missing or unreadable file, a directory, no parser: nothing.
+__btw_last() {
+  local __BTW_SID="${1:-}" res
+  [ -n "$__BTW_SID" ] || return 0
+  __scan_run "$(__history_file)" __btw_scan || return 0
+  res="${__SCAN_OUT%%$'\n'*}"
+  case "$res" in ''|*[!0-9]*) return 0 ;; esac
+  [ "${#res}" -le 15 ] || return 0
+  printf '%s\n' "$res"
+}
+
+# __btw_scan <file> <python or empty for jq>: the history lines that hold /btw, newest first, through
+# __btw_parse for the session in __BTW_SID (a variable of the caller, __btw_last).
+__btw_scan() {
+  __tail_lines "$1" | __context_filter '/btw' | __btw_parse "$2" "$__BTW_SID"
+}
+
+# __btw_parse <python or empty for jq> <sessionId>: stdin history lines to the epoch second of the first
+# one that is a /btw of that session (the rules at __btw_last), then it ends; "none" when there is none.
+__btw_parse() {
+  if [ -z "$1" ]; then
+    jq -nrR --unbuffered --arg sid "$2" '
+      (inputs | (fromjson? // empty) | select(type == "object") | (try (
+        # the /btw rule: keep in sync with the python branch below
+        if .sessionId == $sid and (.display | type) == "string" and (.display | test("^/btw(\\s|$)"))
+           and (.timestamp | type) == "number" and .timestamp > 0 then (.timestamp / 1000 | floor)
+        else empty end
+      ) catch empty) | (., halt)), "none"'
+  else
+    "$1" -I -u -c '
+import json, math, re, sys
+sid = sys.argv[1]
+btw = re.compile(r"/btw(\s|$)")
+for raw in sys.stdin.buffer:
+    try:
+        d = json.loads(raw.decode("utf-8", "replace"))
+    except ValueError:
+        continue
+    if not isinstance(d, dict):
+        continue
+    # the /btw rule: keep in sync with the jq branch above
+    s, t = d.get("display"), d.get("timestamp")
+    if d.get("sessionId") != sid or not isinstance(s, str) or not btw.match(s):
+        continue
+    if isinstance(t, bool) or not isinstance(t, (int, float)) or not math.isfinite(t) or t <= 0:
+        continue
+    print(int(t // 1000))
+    sys.stdout.flush()
+    break
+else:
+    print("none")
+' "$2"
+  fi
+}
+
+# __cache_nearly_cold <hot_until> <now>: 0 when the cache has at most SMART_COMPACT_NUDGE_SOON_PCT
+# percent of SMART_COMPACT_CACHE_TTL_SEC left at <now> (or none: a time not after <now>), 1 when it
+# has more, or when <hot_until> is not a plain number. A pure function of its arguments.
+__cache_nearly_cold() {
+  local hot="${1:-}" now="${2:-0}"
+  case "$hot" in ''|*[!0-9]*) return 1 ;; esac
+  case "$now" in ''|*[!0-9]*) now=0 ;; esac
+  [ "${#hot}" -le 15 ] || return 1
+  [ $(( (10#$hot - 10#$now) * 100 )) -le $(( SMART_COMPACT_CACHE_TTL_SEC * SMART_COMPACT_NUDGE_SOON_PCT )) ]
 }
 
 # __hot_scan <file> <python or empty for jq>: the lines of the file that may
@@ -1255,7 +1364,7 @@ __session_roll() {
     return 0
   fi
   ctx="$(__context_tokens "$tp")"
-  hot="$(__cache_hot_until "$tp")"
+  hot="$(__cache_hot_until "$tp" "$sid")"
   mux="$(__session_mux "$tp" "$sid")"
   need="$(__session_need "$status" "$ctx" "$hot" "$mux" "$now")"
   printf '%s\t%s\t%s\t%s\t%s\n' "$tp" "${ctx:--}" "$hot" "${mux:--}" "$need"
@@ -1307,7 +1416,8 @@ __state_read() {
         __v=$((10#$__v)) ;;
     esac
     if [ "$__k" = phase ]; then
-      case "$__v" in standby|armed|stopped|to-compact|queued|stopping|compacting|waiting|continuing) ;; *) continue ;; esac
+      # (paused: the planned flow's stop before its compact, #95; readers such as __round_nudge_held already know it)
+      case "$__v" in standby|armed|stopped|paused|to-compact|queued|stopping|compacting|waiting|continuing) ;; *) continue ;; esac
     fi
     if [ "$__k" = kind ]; then
       case "$__v" in ''|planned|forced) ;; *) continue ;; esac
@@ -1958,7 +2068,39 @@ __round_nudge_open() {
   return 0
 }
 
-# __round_nudge <now>: for the gate that waits for the round, types `/compact <text>`
+# __round_nudge_held <now> <detail> <scan> <self>: 0 when a busy session still holds the nudges back:
+# a session that the round waits for (a line of <detail>, __round_waiting_detail's output) or this
+# session (<self>, which the list never names: it counts when the board has no mark for it, or only
+# `sent`, and the roll call says it needs a compact) whose status (<scan>, __sessions_scan's output,
+# for this session) is busy and that has not started compacting: no `compacting` younger than
+# SMART_COMPACT_COMPACT_TTL_SEC on the board (the caller's RB_sessions). compacted, exempt and skipped
+# ones are not on the list. A session at a dialog (status waiting) does not hold back, and neither
+# does one whose phase is paused: neither compacts by itself, so the idle ones would wait until their
+# cache is nearly cold. 1 when nothing holds back. Takes no lock and prints nothing.
+__round_nudge_held() {
+  local now="${1:-0}" sid status st e pid ssid sstatus roll tp ctx hot mux need
+  while IFS=$'\t' read -r sid _ _ status _; do
+    [ -n "$sid" ] && [ "$status" = busy ] || continue
+    read -r st e <<< "$(__round_mark_of "$sid")"
+    if [ "$st" = compacting ] && [ $(( now - e )) -lt "$SMART_COMPACT_COMPACT_TTL_SEC" ]; then continue; fi
+    [ "$(__session_field "$sid" phase </dev/null 2>/dev/null)" != paused ] || continue
+    return 0
+  done <<< "${2:-}"
+  read -r st e <<< "$(__round_mark_of "${4:-}")"
+  case "$st" in ''|sent) ;; *) return 1 ;; esac
+  while IFS=$'\t' read -r pid ssid sstatus _; do
+    [ "$ssid" = "${4:-}" ] && [ "$sstatus" = busy ] || continue
+    roll="$(__session_roll "$pid" "$ssid" "$sstatus" "$now" </dev/null 2>/dev/null)"
+    IFS=$'\t' read -r tp ctx hot mux need <<< "$roll"
+    [ "$need" = yes ] || return 1
+    [ "$(__session_field "$ssid" phase </dev/null 2>/dev/null)" != paused ] || return 1
+    return 0
+  done <<< "${3:-}"
+  return 1
+}
+
+# __round_nudge <now> [<detail>]: for the gate that waits for the round (and for a gate whose check of a
+# round it does not wait for gets `switch` from the planned query, see __gate), types `/compact <text>`
 # (SMART_COMPACT_NUDGE_COMPACT_TEXT) into every session that has to compact before the switch
 # but will not do it by itself, so that the wait does not depend on the user coming back to it.
 # A session is picked when
@@ -1976,7 +2118,15 @@ __round_nudge_open() {
 #     (to-compact, queued, stopping), going (compacting), waited for (waiting, continuing) or
 #     about to be typed by its own idle_prompt (a stopped one that has not expired), and a
 #     second /compact would compact twice or take that compact's text and 繼續 away. An armed
-#     one is fine: the planned flow's PreCompact takes the nudge over
+#     one is fine: the planned flow's PreCompact takes the nudge over (paused, the user's "not
+#     yet", is not picked either)
+#   - its cache is nearly cold (__cache_nearly_cold: at most SMART_COMPACT_NUDGE_SOON_PCT of the
+#     TTL left, from __session_roll's hot_until), or no busy session holds the nudges back
+#     (__round_nudge_held: every busy session on the list has started compacting or is done). A
+#     nudged session stops until the user comes back, so it is sent only once the busy ones are
+#     on their way too, unless its cache would go cold first. <detail> is the list the caller
+#     has just counted (__round_waiting_detail's output); without it the list is counted here,
+#     and only when a pick needs it
 # The picks are then handled one at a time, each with its own look at the input box and its own
 # short stay under the lock, so that what separates the look from the key is one box check and
 # not the later sessions' work. The box is looked at outside the lock, because
@@ -2008,7 +2158,9 @@ __round_nudge() {
   # shellcheck disable=SC2086  # the board fields, split on purpose (__RB_VARS)
   local now="${1:-0}" $__RB_VARS
   local self scan pid sid status wf name ns cwd roll tp ctx hot mux need ph dir box i want got act ok
+  local detail="${2:-}" have_detail=0 held=''
   local -a pick_sid=() pick_mux=() mw=()
+  [ "$#" -lt 2 ] || have_detail=1
   want="$(printf '%s' "/compact $SMART_COMPACT_NUDGE_COMPACT_TEXT" | LC_ALL=C tr -d ' \t\r\n')"
   case "$now" in ''|*[!0-9]*) now=0 ;; esac
   __round_read
@@ -2028,6 +2180,15 @@ __round_nudge() {
     [ -n "$dir" ] || continue
     ph="$(__phase_display "$dir" "$now" </dev/null 2>/dev/null)"
     case "$ph" in standby|armed) ;; *) continue ;; esac
+    # (a cache that is nearly cold cannot wait; any other waits for the busy sessions, worked out once)
+    if ! __cache_nearly_cold "$hot" "$now"; then
+      if [ -z "$held" ]; then
+        [ "$have_detail" = 1 ] || detail="$(__round_waiting_detail "$now" </dev/null 2>/dev/null)"
+        held=0
+        __round_nudge_held "$now" "$detail" "$scan" "$self" && held=1
+      fi
+      [ "$held" = 0 ] || continue
+    fi
     pick_sid+=("$sid") pick_mux+=("$mux")
   done 3<<< "$scan"
   for i in "${!pick_sid[@]}"; do

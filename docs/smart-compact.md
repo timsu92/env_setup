@@ -88,7 +88,7 @@ hook 不能執行 slash command，所以 smart compact 用 tmux 的 `send-keys` 
 **多行的文字用貼上放回框裡**：程式要把文字放回框裡時 (打回的草稿、被擋下的 prompt、指令後面多打的文字)，單行的直接打字，多行的不能逐字打，因為換行會被當成 Enter，所以改用 bracketed paste (`__mux_put`)，Claude Code 把它當成一次貼上而不送出 (spike E4、E5)：
 
 - **tmux**：文字寫進只有自己讀得到的暫存檔，`load-buffer -b <名稱>` 載入這個程序專用的具名 buffer，再 `paste-buffer -p -d -b <名稱>` 貼上，`-p` 加上 bracketed paste 的標記，`-d` 貼完就刪掉那個 buffer。貼不成時也把它刪掉，所以使用者自己的 buffer 不受影響
-- **screen**：`paste` 不加標記，每個換行都會送出，所以暫存檔裡自己帶 `ESC[200~ … ESC[201~`。先設 `msgwait 0`，否則貼上要等 `Slurped …` 的訊息約 5 秒，再讀進 register `s` 貼上 (`readreg s` 加 `paste s`)，不用使用者可能存著東西的 paste buffer `.`
+- **screen**：`paste` 不加標記，每個換行都會送出，所以暫存檔裡自己帶 `ESC[200~ … ESC[201~`。先設 `msgwait 0` (spike 量到不設時貼上要等 `Slurped …` 的訊息約 5 秒)，再讀進 register `s` 貼上 (`readreg s` 加 `paste s`)，不用使用者可能存著東西的 paste buffer `.`，貼完 (成功或失敗都一樣) 把 `msgwait` 設回 screen 的預設 5，因為 screen 查不到原本的值，所以使用者自己改過的 `msgwait` 會變回 5。用 register 而不用 ticket 寫的 `readbuf` 加 `paste .` 是 2026-12-12 在 Docker 裡用真的 GNU screen 4.09.01 量過的：在 attach 的視窗裡跑一個開著 bracketed paste、以 raw mode 記下收到的位元組的小程式，兩種做法收到的位元組完全一樣 (標記完整，`$` 與 `^` 照字面，檔案裡的 LF 兩種都被 screen 換成 CR)，`readreg` 的 `-X` 回來時檔案已經讀完 (之後馬上刪掉也照樣貼得出來，連續 20 次都是)，而這次不論有沒有設 `msgwait 0` 都沒有出現 5 秒的延遲。`stuff` 送 `\x13`、`\023` 或 `^S` 收到的都是 0x13
 - **`[Pasted text …]`**：貼上的內容有 3 個換行 (4 行，或 3 行加結尾換行) 時框裡顯示成 `[Pasted text #N +M lines]`，M 是換行的數目，單行超過 800 字時顯示成 `[Pasted text #N]` (2.1.346 實測)。框裡有這個 placeholder 時再貼一次同樣的內容，Claude Code 會在原處展開成原文，只留一份。所以 tmux 上貼的內容會變成 placeholder 時 (`__pasted_expect`)，程式等框裡多出一個行數相同的 placeholder (最多 1 秒) 就再貼一次，沒有出現就不再貼，免得多出一份。screen 讀不到框裡的文字，所以不展開，送出時 Claude Code 照樣送出原文
 - **認出 placeholder** (`__pasted_find`)：從框的每一行找出 `[Pasted text #N +M lines]` 與 `[Pasted text #N]`，兩種寫法都認，行與行之間用一個空白接起來再找，因為 placeholder 本身有空白，可能在空白處被換到下一行
 
@@ -209,7 +209,7 @@ compact 後的 context 大約還有 83k 到 133k (system prompt、tool 定義、
 - **對話框開著** (`dialog`)：Ctrl+S 會讓對話框拿到焦點，打的字也會被丟掉，所以什麼都不送，hook 每 `SMART_COMPACT_BOX_POLL_SEC` 秒重看一次，等對話框關掉再照上面兩種情況做，claude 結束了就放棄
 - **有暫存提示，但讀不出完整原文**：內容超出畫面、有 `[Pasted text …]`，或者 session 在 screen 裡。這時沒有辦法不碰使用者的暫存又不弄丟草稿，所以 hook 停在這裡每 `SMART_COMPACT_BOX_POLL_SEC` 秒重看一次框，等到離開這個狀態 (通常是使用者送出或清掉)，claude 結束了就放棄
 
-讀回原文時，一行排滿而且沒有空白就當成硬切，行尾放不下下一個字就當成在空白處斷行，兩者都不是就是使用者按的換行，照樣留成換行。剛好打在排滿那一格之後的空白、斷行處多打的空白，以及剛好按在可以自動換行之處的換行，排出來的畫面一樣，分不出來，前一種會被讀成硬切，後兩種都會被讀成一個空白。
+讀回原文時，一行排滿而且沒有空白就當成硬切，行尾放不下下一個字就當成在空白處斷行，兩者都不是就是使用者按的換行，照樣留成換行。只是最寬的一行比 pane 窄時，如果每一個讀成換行的地方換成以最寬那一行為寬度也剛好是自動換行或硬切，這些行就可能是別的寬度排出來的單行文字，所以不讀 (跟 #96 一樣等它離開這個狀態)。剛好打在排滿那一格之後的空白、斷行處多打的空白，以及剛好按在可以自動換行之處的換行，排出來的畫面一樣，分不出來，前一種會被讀成硬切，後兩種都會被讀成一個空白。
 
 **screen 上的草稿**：`hardcopy` 每個字只留一個位元組，框裡的文字讀不回來，但判斷框是 `empty` 或 `draft`、暫存提示 (`draft stashed` 是 ASCII) 都照樣做得到。所以沒有暫存提示時一樣送 Ctrl+S (用 `stuff` 送出控制字元) 再打 `/compact`，存下的行標成 `readable=0`，之後不比對，草稿回來就結束。有暫存提示時讀不回原文，照上面最後一種情況等它離開這個狀態。
 

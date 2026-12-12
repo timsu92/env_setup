@@ -65,7 +65,9 @@ run() {
   printf '%s' "$1" | "$ENTRY" >"$T/out" 2>"$T/err"; RC=$?
 }
 ran() { sort "$FAKE/log" | tr '\n' ' '; }
-fresh_env() { unset FAKE_PLANNED_OUT FAKE_FORCED_OUT FAKE_PLANNED_RC FAKE_FORCED_RC FAKE_PLANNED_SLEEP FAKE_FORCED_SLEEP FAKE_PLANNED_SIGRC FAKE_FORCED_SIGRC FAKE_PLANNED_KILLPARENT FAKE_FORCED_KILLPARENT FAKE_PLANNED_RCFILE FAKE_FORCED_RCFILE; }
+# fresh_env: clears every knob of the fake flows (FAKE_PLANNED_*, FAKE_FORCED_*), new ones included;
+# FAKE_DIR, FAKE_LOG and FAKE_PANE_PID stay
+fresh_env() { local v; for v in ${!FAKE_PLANNED_@} ${!FAKE_FORCED_@}; do unset "$v"; done; }
 # same_bytes <name> <expected bytes> : $T/out equals them exactly
 same_bytes() {
   printf '%s' "$2" > "$T/exp"

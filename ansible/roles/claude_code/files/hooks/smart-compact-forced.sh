@@ -167,7 +167,8 @@ __hw_deliver_stop() {
 # __hw_start <main|sub|prompt|handback>: starts the compact-before-switch
 # flow (queued). 0 when it started here, 2 when another hook started it a
 # moment ago (the caller treats the event as one arriving while queued), 1
-# when it cannot start and the caller switches directly. Conditions, all of
+# when it cannot start and the caller switches directly (unless the planned
+# flow's own compact is lined up or running, see __hw_gate). Conditions, all of
 # them: a context that has reached SMART_COMPACT_MIN_CONTEXT (__context_ready:
 # below it a compact saves too little re-reading to be worth the wait, and
 # with no assistant message since the last compact boundary /compact answers
@@ -258,11 +259,35 @@ __hw_start() {
   return 0
 }
 
+# __hw_planned_compact_pending <kind>: true when this session's own compact of
+# the planned flow is lined up (to-compact) or running (compacting), by the
+# phase the statusline shows (__phase_display: an expired one reads as
+# standby, so a /compact that never ran stops counting after
+# SMART_COMPACT_SENT_TTL_SEC, one whose PostCompact never came after
+# SMART_COMPACT_COMPACT_TTL_SEC). A main agent's tool call (kind main) during
+# compacting is not one: the main agent runs no tool while a compaction is in
+# progress, so that compact failed and no PostCompact is coming.
+__hw_planned_compact_pending() {
+  [ -n "$SDIR" ] || return 1
+  case "$(__phase_display "$SDIR" "$(date +%s)")" in
+    to-compact) return 0 ;;
+    compacting) [ "$1" != main ] ;;
+    *) return 1 ;;
+  esac
+}
+
 # __hw_gate <kind> <event>: the gate, compacting before a switch when it can.
 # Sets HW_STARTED=1 when the flow started here. When another hook started it
 # a moment ago, the event passes like one arriving while queued (a waiting
-# stop request goes out with it). Exits 1 (non-blocking error) when the
-# helper failed: Claude Code treats exit 2 as a "deny" and aborts the turn.
+# stop request goes out with it). When the flow cannot start because the
+# planned flow's own compact is lined up or running (__hw_planned_compact_pending),
+# the event passes too, with nothing switched, typed or written: a direct
+# switch here would come before that compact is done, so it would run on the
+# new account, and the planned flow's PostCompact switches anyway once the
+# compact is done (its gate after __pick_switch). No stop request is needed: the
+# planned flow typed /compact at idle_prompt, so it runs after whatever turn is
+# going. Exits 1 (non-blocking error) when the helper failed: Claude Code
+# treats exit 2 as a "deny" and aborts the turn.
 HW_STARTED=0
 __hw_gate() {
   local rc
@@ -275,6 +300,7 @@ __hw_gate() {
         case "$rc" in
           0) HW_STARTED=1; return 0 ;;
           2) __hw_read; __hw_deliver_stop "$2"; return 0 ;;
+          1) ! __hw_planned_compact_pending "$1" || return 0 ;;
         esac ;;
       *) exit 1 ;;
     esac

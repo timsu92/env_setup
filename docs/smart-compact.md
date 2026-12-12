@@ -198,9 +198,10 @@ compact 完、帳號可用之後，`PostCompact` 依輸入框決定怎麼送出�
 
 - **打不進 `/compact`**：送鍵失敗時，把升級改過的欄位放回原值 (只在檔案仍是這次寫入的 `queued` 時)，然後直接切帳號。如果這期間使用者下了 `/smart-compact-skip`，那個 skip 會保留
 - **context 不到 200000**：不升級，直接切帳號，計畫流程留在 `armed` 或 `stopped`。換到新帳號之後，`armed` 的重新評估多半會算出預算 > 4，於是回到 `standby` 並注入取消指示 (測試列 `up-below-threshold-*`)
-- **計畫流程已經在 `to-compact`、`compacting`、`waiting`、`continuing`**：它自己的 compact 已經在排隊、進行或剛結束，`PostCompact` 會自己挑帳號，所以強制流程不啟動，gate 直接切換。這時切的帳號可能跟計畫流程 `planned` 查詢挑的不同，最壞是多切一次
+- **計畫流程已經在 `to-compact` 或 `compacting`**：它自己的 compact 已經在排隊或進行中，所以強制流程不啟動，也不切帳號，這個事件直接放行 (不擋 prompt、不注入停下指示、不打字)。這時切帳號會搶在這次 compact 完成之前，compact 就跑在新帳號上，而帳號用完時計畫流程的 `PostCompact` 在 `planned` 查詢之後的 gate 本來就會切。計畫流程是在 `idle_prompt` 打入 `/compact` 的，所以不需要停下指示，正在跑的 turn 結束後 compact 就會執行。phase 逾時之後 (`to-compact` 超過 120 秒、`compacting` 超過 900 秒，跟 statusline 用同一條規則) 不再放行，gate 照常直接切帳號。主 agent 在 `compacting` 時呼叫 tool 也不放行，因為 compact 進行中主 agent 不會呼叫 tool，這代表 compact 失敗了，`PostCompact` 不會來 (測試列 `ic-to-compact-*`、`ic-compacting-*`)
+- **計畫流程已經在 `waiting`、`continuing`**：它自己的 compact 剛結束，`PostCompact` 會自己挑帳號，所以強制流程不啟動，gate 直接切換。這時切的帳號可能跟計畫流程 `planned` 查詢挑的不同，最壞是多切一次
 
-上面三種「直接切帳號」都是這台機器上只有這個 session 時的結果。有登記板時，不帶 `defer` 的 gate 不會當場切，而是把這個 session 記成 `skipped`，名單上還有別的 session 就暫停到它們 compact 完，切換由名單清空後拿到切換權的 gate 做 (故事 10、15)。計畫流程在 `to-compact` 時被記成 `skipped`，之後它自己的 `PreCompact` 會改成 `compacting`，這一輪又會等它。因為一輪只切一次，上面「最壞是多切一次」在有登記板時不會發生
+上面幾種「直接切帳號」都是這台機器上只有這個 session 時的結果。有登記板時，不帶 `defer` 的 gate 不會當場切，而是把這個 session 記成 `skipped`，名單上還有別的 session 就暫停到它們 compact 完，切換由名單清空後拿到切換權的 gate 做 (故事 10、15)。因為一輪只切一次，`waiting`、`continuing` 的「最壞是多切一次」在有登記板時不會發生。不過點名不算自己，名單上沒有別的 session 時這個 gate 馬上就切，所以 `to-compact`、`compacting` 不能走這條路，改成放行。放行時帶 `defer` 的 gate 已經建好登記板，`to-compact` 的 session 接著由自己的 `PreCompact` 記成 `compacting`，這一輪會等它，切換交給它的 `PostCompact`
 
 ## 4. 使用者在不同時間點介入，計畫切換讓開，強制切換不讓
 
@@ -409,7 +410,8 @@ compact 後的 context 本來就還有約 83k 到 133k，context 不到 200000 �
 
 - C 的 `PreToolUse` 一樣得到 `switch 2`，回 5 之後強制流程發現 context 不到 200000，不能啟動 (故事 6)。以前這裡會當場切帳號，搶在 A、B compact 之前。現在不帶 `defer` 的 gate 先把 C 記成 `skipped` (這一輪不等它)，再點名，名單上還有 A、B 就暫停，C 那個 tool call 停在 hook 裡
 - 名單空了之後，C 的 gate 也可能是拿到切換權的那一個。別人切完之後 C 重問 helper 得到 `ok`，tool call 照常執行
-- 走這條路的還有輸入框有草稿的 session (強制流程的啟動條件不成立)、沒有 tmux/screen 的 session，以及計畫流程正在 `to-compact`、`compacting`、`waiting`、`continuing` 的 session。計畫流程的 `to-compact` 之後它自己的 `PreCompact` 會把 `skipped` 改成 `compacting`，這一輪又會等它。只是在它的 `PreCompact` 之前別人可能已經切了，那個 compact 就跑在新帳號上，這個窗口很短
+- 走這條路的還有輸入框有草稿的 session (強制流程的啟動條件不成立)、沒有 tmux/screen 的 session，以及計畫流程正在 `waiting`、`continuing` 的 session
+- 計畫流程正在 `to-compact`、`compacting` 的 session 不走這條路：它的 gate 放行事件，不記 `skipped`，也不切 (故事 3)。`to-compact` 的 session 接著由自己的 `PreCompact` 記成 `compacting`，這一輪會等它，切換交給它的 `PostCompact`。以前它也走這條路，而點名不算自己，名單在它的 `PreCompact` 之前可能已經空了，於是搶在它的 compact 之前切帳號
 
 **只有一個 session 時**：一樣會建立登記板，但點名是空的，A 的 `PostCompact` 馬上拿到切換權並切換，結果跟故事 2 相同，登記板只存在一下子。
 

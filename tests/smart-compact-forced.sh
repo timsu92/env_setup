@@ -181,13 +181,46 @@ fallback "draft"
 reset; box empty "2 1 0"; seq_set "switch 2" "switch 2" "switch 2"
 (unset TMUX TMUX_PANE; send PreToolUse --arg tool_name Bash)
 fallback "no-mux"
-for ph in to-compact compacting waiting continuing; do
+# (compacting: a main agent's tool call means the planned flow's compact failed, see below)
+for ph in compacting waiting continuing; do
   reset; box empty "2 1 0"; seq_set "switch 2" "switch 2" "switch 2"; ic_state phase=$ph
   send PreToolUse --arg tool_name Bash
   # the planned flow's own later phases are not upgraded: the switch is direct, the phase stays its own
   ck "ic-$ph-direct" "cswap switch 2 phase=$ph kind=planned" "$(switched) phase=$(ic phase) kind=$(ic kind)"
   ck "ic-$ph-no-keys" "" "$(keys)"
   ck "ic-$ph-confirmed" "0" "$(grep -c -e '--exclude' "$FAKE_LOG")"
+done
+# The planned flow's own /compact is lined up (to-compact) or running (compacting): a direct switch
+# would come before it, and the compact would run on the new account. The event passes instead
+# (no block, no stop request, nothing typed or switched) and the planned flow's PostCompact
+# switches. A main agent's tool call during compacting is not one of them (the row above): the
+# compact failed.
+ic_pass() {  # <name> <phase>: passed, nothing switched or typed, the planned phase left as it was
+  ck "$1-pass" "rc=0 out=" "rc=$RC out=$(out)"
+  ck "$1-no-switch" "" "$(switched)"
+  ck "$1-no-keys" "" "$(keys)"
+  ck "$1-state" "phase=$2 kind=planned" "phase=$(ic phase) kind=$(ic kind)"
+}
+for ph in to-compact compacting; do
+  reset; box empty "2 1 0"; seq_set "switch 2" "switch 2" "switch 2"; ic_state phase=$ph
+  send PreToolUse --arg tool_name Bash --arg agent_id a1
+  ic_pass "ic-$ph-sub" "$ph"
+  reset; box empty "2 1 0"; seq_set "switch 2" "switch 2" "switch 2"; ic_state phase=$ph
+  send UserPromptSubmit --arg prompt '<task-notification>shell done</task-notification>'
+  ic_pass "ic-$ph-handback" "$ph"
+  [ -f "$SDIR/turn_start" ] && pass "ic-$ph-handback-stamp" "turn_start" || bad "ic-$ph-handback-stamp" "turn_start" "missing"
+done
+reset; box empty "2 1 0"; seq_set "switch 2" "switch 2" "switch 2"; ic_state phase=to-compact
+send PreToolUse --arg tool_name Bash
+ic_pass "ic-to-compact-main" to-compact
+# an expired phase (the /compact never ran, or its PostCompact never came) lets nothing through:
+# the gate switches as usual
+for e in "to-compact 121" "compacting 901"; do
+  read -r ph age <<< "$e"
+  reset; box empty "2 1 0"; seq_set "switch 2" "switch 2" "switch 2"; ic_state phase=$ph phase_at=$((NOW - age))
+  send PreToolUse --arg tool_name Bash --arg agent_id a1
+  ck "ic-$ph-expired-sub-direct" "rc=0 cswap switch 2" "rc=$RC $(switched)"
+  ck "ic-$ph-expired-sub-no-keys" "" "$(keys)"
 done
 # The flow starts only once the context has reached SMART_COMPACT_MIN_CONTEXT (200000, the sum
 # of the last main-conversation assistant record's three input fields). Below it a /compact
@@ -333,12 +366,13 @@ FAKE_FAIL_SEND_KEYS=1 FAKE_ON_CAPTURE="sed -i 's/^phase=armed\$/phase=to-compact
   send PreToolUse --arg tool_name Bash
 ck "up-moved-on-skip" "skip=1 phase=to-compact kind=planned suppress=0" "skip=$(ic skip) phase=$(ic phase) kind=$(ic kind) suppress=$(ic suppress)"
 # the planned flow moves on between the forced flow's unlocked check and its locked re-read
-# (the fake tmux's capture-pane runs inside that window): the forced flow backs off
+# (the fake tmux's capture-pane runs inside that window): the forced flow backs off, and since the
+# planned flow's own /compact is now lined up, nothing is switched before it (its PostCompact switches)
 reset; box empty "2 1 0"; seq_set "switch 2" "switch 2" "switch 2"; ic_state phase=armed skip=0
 FAKE_ON_CAPTURE="sed -i 's/^phase=armed\$/phase=to-compact/' '$SDIR/smart-compact-state'" \
   send PreToolUse --arg tool_name Bash
 ck "ic-moved-on-skip" "skip=0 phase=to-compact kind=planned suppress=0" "skip=$(ic skip) phase=$(ic phase) kind=$(ic kind) suppress=$(ic suppress)"
-ck "ic-moved-on-switched" "cswap switch 2" "$(switched)"
+ck "ic-moved-on-not-switched" "rc=0 out=" "rc=$RC out=$(out)$(switched)"
 ck "ic-moved-on-keys" "" "$(keys)"
 
 # /compact cannot be typed and the planned flow writes a skip inside that window (its

@@ -1570,7 +1570,8 @@ unset FAKE_SCREEN FAKE_CURSOR
 
 # ---- /smart-compact-skip: handled by the hook and blocked, for the rest of the window (#98) ----
 S_STANDBY="$(txt SMART_COMPACT_SKIP_REPLY)" S_ARMED="$(txt SMART_COMPACT_SKIP_REPLY_ARMED)" S_STOPPED="$(txt SMART_COMPACT_SKIP_REPLY_STOPPED)"
-ck "skip-replies-one-line" "3 0" "$(for r in "$S_STANDBY" "$S_ARMED" "$S_STOPPED"; do [ -n "$r" ] && echo x; done | wc -l | tr -d ' ') $(printf '%s' "$S_STANDBY$S_ARMED$S_STOPPED" | tr -cd '\n' | wc -c | tr -d ' ')"
+S_TAKEOVER="$(txt SMART_COMPACT_SKIP_REPLY_TAKEOVER)"
+ck "skip-replies-one-line" "4 0 4" "$(for r in "$S_STANDBY" "$S_ARMED" "$S_STOPPED" "$S_TAKEOVER"; do [ -n "$r" ] && echo x; done | wc -l | tr -d ' ') $(printf '%s' "$S_STANDBY$S_ARMED$S_STOPPED$S_TAKEOVER" | tr -cd '\n' | wc -c | tr -d ' ') $(printf '%s\n' "$S_STANDBY" "$S_ARMED" "$S_STOPPED" "$S_TAKEOVER" | sort -u | wc -l | tr -d ' ')"
 cfg a@x.com
 export FAKE_SCREEN="$T/screen-empty" FAKE_CURSOR="2 1 0"
 printf 'usage KEY1 50 %s 20 %s 97 99 120 3\n' $R5 $R7 > "$T/current"
@@ -1598,11 +1599,12 @@ ck "skip-cmd-stopped-block" "rc=0 $(blk "$S_STOPPED")" "rc=$RC $(outj)"
 scmd phase=paused kind=planned pause=1 pause_obs="$OBS_A" dirty=2
 st_all "skip-cmd-paused" "phase=standby kind= $SKIP_WIN pause=0 suppress=0 dirty=2"
 ck "skip-cmd-paused-block" "rc=0 $(blk "$S_STOPPED")" "rc=$RC $(outj)"
-# a later phase of this flow: taken over like the user talking there (story 4), standby with suppress
+# a later phase of this flow: taken over like the user talking there (story 4), standby with suppress; the compact
+# may already run or be done, so the answer says only the switch (and the round) is off, not the compact
 for ph in to-compact compacting waiting continuing; do
   scmd phase=$ph kind=planned dirty=2 armed_key=ARMK armed_win=7d armed_resets=777
   st_all "skip-cmd-$ph" "phase=standby kind= $SKIP_WIN suppress=1 suppress_key=KEY1 suppress_win=5h suppress_resets=$R5 dirty=2"
-  ck "skip-cmd-$ph-block" "rc=0 $(blk "$S_STOPPED")" "rc=$RC $(outj)"
+  ck "skip-cmd-$ph-block" "rc=0 $(blk "$S_TAKEOVER")" "rc=$RC $(outj)"
 done
 # a phase of the forced flow goes on (the forced switch is not skipped): only the skip is recorded
 for ph in queued stopping compacting waiting; do

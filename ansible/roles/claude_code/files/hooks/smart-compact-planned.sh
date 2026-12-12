@@ -419,7 +419,8 @@ __on_skip_cmd() {
         if [ -z "$bwin" ]; then s_key="$IC_armed_key" s_win="$IC_armed_win" s_resets="$IC_armed_resets"; fi
         __phase_set standby
         IC_suppress=1 IC_suppress_key="$s_key" IC_suppress_win="$s_win" IC_suppress_resets="${s_resets:-0}"
-        reply="$SMART_COMPACT_SKIP_REPLY_STOPPED" ;;
+        # (the compact may already run or be done: only the switch, the 繼續 and the round are off)
+        reply="$SMART_COMPACT_SKIP_REPLY_TAKEOVER" ;;
     esac
   fi
   __state_write "$SDIR"

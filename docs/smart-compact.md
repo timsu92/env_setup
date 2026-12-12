@@ -72,7 +72,7 @@ hook 不能執行 slash command，所以 smart compact 用 tmux 的 `send-keys` 
 - `dialog`：對話框 (權限確認、AskUserQuestion) 開著，見下面
 - `unsure`：找不到輸入框、讀不到游標，或 tmux 在 copy mode
 
-只有 `empty` 與 `placeholder` 會送鍵。強制流程遇到 `draft` 時先把草稿移開再送 (故事 2 的〈框裡有草稿時先暫存再 compact〉)。
+只有 `empty` 與 `placeholder` 會送鍵。強制流程與替別人送 `/compact` 的 nudge 遇到 `draft` 時，都先把草稿移開再送 (故事 2 的〈框裡有草稿時先暫存再 compact〉、故事 11)。
 
 **對話框開著時不碰輸入框**：Claude Code 2.1.346 實測，框裡有字時對話框顯示在框的上方，框仍然看得到，對話框底下多一行 `Send or clear your message to answer · ctrl+s to stash`。這時 Enter 把框裡的字排進佇列而對話框不關，Ctrl+S 把草稿暫存起來並讓對話框拿回焦點，之後打的字會被丟掉。框是空的時對話框直接佔走整個輸入區，`❯` 那一行不見，單一個數字會直接選中選項。所以下面兩種情況判斷成 `dialog`：
 
@@ -117,7 +117,7 @@ hook 不能執行 slash command，所以 smart compact 用 tmux 的 `send-keys` 
     - `compacting`：它的 `PreCompact` 寫的，誰發起的 compact 都算
     - `compacted`：它的 `PostCompact` 寫的，這一輪不再等它
     - `exempt`：使用者豁免了它
-    - `skipped`：它這一輪不參與，不等它。gate 沒辦法替自己的 session 開始強制 compact 時把自己標成這個 (故事 10)，替別人送 `/compact` 時發現輸入框有草稿也標成這個 (故事 11)。已經是 `compacting`、`compacted` 的不會被改成 `skipped`
+    - `skipped`：它這一輪不參與，不等它。gate 沒辦法替自己的 session 開始強制 compact 時把自己標成這個 (故事 10)，替別人送 `/compact` 時對方框裡的草稿移不開 (Ctrl+S 或清空之後框沒有變空，或是 screen 上的草稿) 也標成這個 (故事 11)。已經是 `compacting`、`compacted` 的不會被改成 `skipped`
 - **機器鎖**：`smart-compact-round.lock` 上的 `flock`，只在讀寫登記板的那一下拿著，process 死掉時 kernel 自動釋放。helper、點名、`cswap`、sleep 都在鎖外，也從不跟 session 的狀態鎖同時拿
 - **切換權**：名單空了的 gate 在鎖底下寫 `switching`。只有在登記板還是它點名時那個 `gen`、沒有別人拿著不到 120 秒的切換權、也沒有別的 session 在 900 秒內標成 `compacting` 時才拿得到。同一個 session 的兩個 gate 行程 (例如 subagent 的 `PreToolUse` 與 `PostCompact`) 是兩個持有者
 - **結束標記**：`/tmp/claude-<uid>/smart-compact-round.ended`，每刪一份登記板就換一個新值 (寫法跟 `gen` 一樣)，讓 gate 認出它等答案的期間有一輪結束了 (見故事的〈舊答案不會開新的一輪〉)
@@ -506,9 +506,9 @@ compact 後的 context 本來就還有約 83k 到 133k，context 不到 200000 �
    - cache 快冷掉，或沒有正在工作的 session 擋著 (見步驟 2)
 4. **一個一個看輸入框再送**：每個候選先在鎖外檢查輸入框，再拿機器鎖重讀登記板，確認還沒人送，然後：
    - 框是 `empty` 或 `placeholder` 時，打入 `/compact ` 加 `SMART_COMPACT_NUDGE_COMPACT_TEXT`，送成功才記 `session D sent`。這段摘要指示說明這次 compact 是因為機器要切帳號、不是使用者要求的，並要求 compact 之後不要開始新工作，等使用者的下一個指令
-   - 框是 `draft` 時記成 `skipped`，這一輪不等它，草稿不動，也就是「輸入框有草稿就不參與」。例外是 tmux 上框裡的文字剛好是這段 nudge (去掉空白後相同)，代表上次文字送到了而 Enter 沒送到，這時只補送 Enter 並記 `sent`。screen 看不到框裡的文字，半送出的 nudge 照草稿處理
-   - 框是 `unsure` (例如 tmux 在 copy mode) 時什麼都不做也不記，下一圈再看
-   - 兩個等待中的 gate 同時挑到 D 時，第二個在鎖底下看到第一個的 `sent`，所以只送一次 (測試列 `nudge-two-waiters-one-send`)
+   - 框是 `draft` 時照故事 2 的〈框裡有草稿時先暫存再 compact〉先把草稿移開，送出後記 `sent`，這一輪照常等它 (見下面〈框裡有草稿時，先暫存再送，這一輪照常等它〉)。例外是 tmux 上框裡的文字剛好是這段 nudge (去掉空白後相同)，代表上次文字送到了而 Enter 沒送到，這時只補送 Enter 並記 `sent`
+   - 框是 `dialog` (對話框開著) 或 `unsure` (例如 tmux 在 copy mode) 時什麼都不做也不記，下一圈再看
+   - 兩個等待中的 gate 同時挑到 D 時，第二個在鎖底下看到第一個的 `sent`，所以只送一次 (測試列 `nudge-two-waiters-one-send`)，框裡有草稿時 Ctrl+S 也只有一次 (測試列 `nudge-two-waiters-one-stash`)
 5. **D compact**：D 閒著，`/compact` 立刻執行。`PreCompact` 把 D 記成 `compacting`，D 的計畫流程如果在 `armed`，這時接手 (回到 `standby` 並設 suppress)。`PostCompact` 記 `compacted`，因為這不是 D 自己流程的 compact，D 被擋住直到這一輪結束 (故事 14)
 6. **這一輪結束，D 回到 `standby`，什麼都不送**：D 的 agent 照 compact 的指示停著，等使用者回來
 
@@ -516,11 +516,24 @@ compact 後的 context 本來就還有約 83k 到 133k，context 不到 200000 �
 
 **開始了卻一直沒 compact 完**：D 停在 `compacting` 超過 900 秒時，點名不再一律等它，只看它還需不需要 compact。D 還閒著、cache 還熱、context 還大的話，它仍在名單上，而 `__round_nudge` 也把超過 900 秒的 `compacting` 當成跟逾時的 `sent` 一樣，下一圈重新看輸入框再送一次 (測試列 `nudge-compacting-expired`)。
 
-**有草稿的 session 之後自己 compact**：`skipped` 只代表這一輪不等它。它之後自己 compact 時，`PreCompact` 會把 `skipped` 改成 `compacting`，這一輪又會等它 compact 完。
-
-實作的 plan 原本寫「有草稿的不送，仍在名單上」，實作時改成記 `skipped`，因為 spec 的 Out of Scope 寫明現行規則是「輸入框有草稿就不參與」，而一直等它會讓這一輪卡到它的 cache 冷掉。plan 的「phase 是 `standby`、`armed`、`stopped` 才送」也改成上面依 `__phase_display` 只送 `standby` 與 `armed`。
-
 **statusline**：送鍵的 A、C 看到的清單裡有 D，D 變成 `compacted` 之後就消失。D 被擋住時 phase 是 `waiting`，擋住它的 hook 裡的 gate 在等名單時，D 的第三行是 `[waiting for N sessions to compact: …]`。
+
+### 框裡有草稿時，先暫存再送，這一輪照常等它
+
+D 的框裡有使用者打到一半的字時，送鍵的 gate 跟強制流程一樣先把草稿移開 (同一組 helper，故事 2)，不再像以前一樣記 `skipped` 就不管它：
+
+- **沒有暫存提示**：截下框裡每一行，送一次 Ctrl+S，確認框在 1 秒內變成 `empty` 或 `placeholder` 才打 `/compact`。框的內容超出畫面時照樣按，因為 Ctrl+S 收走的是整段文字
+- **有暫存提示，框裡是讀得出來的單行文字**：再按 Ctrl+S 會蓋掉使用者自己暫存的內容，所以改成讀回原文、用 Ctrl+U 清空、打 `/compact` 送出，再立刻把原文打回框裡。清空之前再讀一次框，跟剛才看到的不一樣 (使用者正在打字) 就這一圈不送
+- **有暫存提示，但讀不出完整原文** (內容超出畫面、有 `[Pasted text …]`，或者是多行的草稿)：這一圈不送，也不記 `skipped`，下一圈再看。強制流程會停在這裡等，nudge 不等，因為它還要照顧其他 session
+- **screen**：看不到框裡的文字，也送不了 Ctrl+S，所以照舊記 `skipped` (#99 處理)
+
+等框變空要 sleep，而登記板的鎖底下不能 sleep，所以 gate 先在鎖底下記 `session D sent` 佔住，放開鎖之後才送 Ctrl+S 或清空，同時等待的另一個 gate 在鎖底下看到這個 `sent` 就不送，所以 D 只會收到一次 Ctrl+S 與一次 `/compact`。框沒有變空 (例如對話框正好在這時跳出來) 時把佔住的 `sent` 改成 `skipped`，這一輪不等它，也不打 `/compact`。鍵送不出去，或者清空之前框已經變了，就把原本那一行放回去，下一圈再試。這些改動只在登記板上還是自己佔住的那一行時才做，D 自己的 `PreCompact` 已經寫了 `compacting` 的話就留著。
+
+**草稿回來後只比對**：截下的行存進 D 自己 session 目錄的 `smart-compact-draft`。D compact 完，`PostCompact` 被擋到這一輪結束 (步驟 5)，結束之後 Claude Code 才把暫存的草稿放回框裡，所以 D 的 `PostCompact` 結束前照故事 2 開一個背景程序，等草稿回來再比對，說明寫進 `smart-compact-restore.log`。清空後打回的草稿已經在框裡，`PostCompact` 當場比對，說明寫在 stderr。兩種都不按 Enter，也不送「繼續」，因為 D 的 agent 本來就照 compact 的指示停著。這一輪在 D compact 之前就結束時沒有擋，草稿一樣在回來後比對。
+
+**有草稿的 session 之後自己 compact**：草稿移不開而記成 `skipped` 的 session，`skipped` 只代表這一輪不等它。它之後自己 compact 時，`PreCompact` 會把 `skipped` 改成 `compacting`，這一輪又會等它 compact 完。
+
+實作的 plan 原本寫「有草稿的不送，仍在名單上」，實作時改成記 `skipped`，因為當時 spec 的 Out of Scope 寫明現行規則是「輸入框有草稿就不參與」，而一直等它會讓這一輪卡到它的 cache 冷掉。#100 改成上面的先暫存再送，所以有草稿的 session 也照常參與。plan 的「phase 是 `standby`、`armed`、`stopped` 才送」也改成上面依 `__phase_display` 只送 `standby` 與 `armed`。
 
 ## 12. 卡在對話框的 session 不送鍵，但這一輪照樣等它
 
@@ -788,8 +801,7 @@ spec #92 的〈`paused`〉說 `/smart-compact-resume` 從 `paused` 回到 `stopp
 
 ## 這份文件沒有涵蓋的範圍
 
-- **nudge 遇到草稿**：替別的 session 送 `/compact` 時，框裡有草稿仍然不送並記成 `skipped` (#100 會改成也先暫存)
-- **screen 與多行的草稿**：screen 上有草稿仍直接切帳號，有暫存提示的多行草稿只能等，多行 prompt 沒被放回時也不貼回 (#99)
+- **screen 與多行的草稿**：screen 上有草稿仍直接切帳號，nudge 遇到 screen 上的草稿仍記成 `skipped`，有暫存提示的多行草稿只能等，多行 prompt 沒被放回時也不貼回 (#99)
 - **跨機器的協調**：cswap 的帳號是每台機器各自的，登記板只在同一台機器的 `/tmp` 裡
 - **沒有真實 session 的端到端測試**：多 session 的行為都是在 Docker 裡用 hook 的 seam 模擬的，也就是用幾個 `sleep` 程序當成活著的 session，換掉 session 紀錄與 transcript 的目錄寫出假的紀錄。沒有開兩個真的 Claude Code session 實測過一輪，真實環境的試用由使用者在部署後決定
 - **Claude Code 的內部行為**：session 紀錄、transcript 的 `api-request` 與 `away_summary` 紀錄、對話框的按鍵行為都沒有公開文件，是 2026-12-03 從 Claude Code 2.1.335 查到的。`history.jsonl` 的格式與 `/btw` 寫它的時機是 2026-12-12 對 2.1.336 實測的。新版本改了格式時點名會退回單一 session (故事 13)，`history.jsonl` 看不懂時 cache 熱度只看 transcript，但如果欄位還在而意思變了，可能等錯或送錯 session

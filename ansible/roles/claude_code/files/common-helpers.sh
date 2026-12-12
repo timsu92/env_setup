@@ -24,7 +24,10 @@ SMART_COMPACT_ROUND_ASK_SEC="${SMART_COMPACT_ROUND_ASK_SEC:-120}"
 # `cswap switch` (CSWAP_SWITCH_TIMEOUT_SEC plus CSWAP_KILL_AFTER_SEC, 30 + 5) and the helper's
 # `accounts` confirmation (a `cswap list`, up to 30 + 5 as well), with room to spare.
 SMART_COMPACT_SWITCH_CLAIM_TTL_SEC="${SMART_COMPACT_SWITCH_CLAIM_TTL_SEC:-120}"
-SMART_COMPACT_STOPPED_TTL_SEC=900
+# stopped waits for idle_prompt, which Claude Code sends once per turn after the user has not
+# typed for messageIdleNotifThresholdMs (60000 by default): one that has not come 20 s after that
+# is not coming, and the session reads as standby again (nudgeable, see __round_nudge).
+SMART_COMPACT_STOPPED_TTL_SEC=80
 # Both flows start a compact only when the context has reached this many tokens
 # (see __context_ready).
 SMART_COMPACT_MIN_CONTEXT=200000
@@ -54,6 +57,11 @@ SMART_COMPACT_PAUSE_TEXT='目前用量接近上限，系統會在這個 task 結
 SMART_COMPACT_PLANNED_COMPACT_TEXT='使用者目前不在場，不知道上次查看之後發生了什麼事。摘要請保留這幾個 task 過程中發現的事、完成了什麼與結果如何，以及每一個還在等使用者回答的問題，讓使用者回來問的時候答得出來。compact 之後不用先回報，依摘要接著做下一個 task。'
 SMART_COMPACT_CANCEL_TEXT='用量已經恢復，不需要停下了。請忽略先前的暫停要求，繼續正常工作，不用寫 [[STOP_FOR_COMPACT]]。'
 SMART_COMPACT_CONTINUE_TEXT='繼續'
+# What /smart-compact-pause answers (the block reason, shown to the user only), by where the flow is.
+SMART_COMPACT_PAUSE_REPLY_STANDBY='smart compact：下一次計畫切換會暫停在 compact 之前'
+SMART_COMPACT_PAUSE_REPLY_ARMED='smart compact：agent 做完這個 task 停下後會暫停，不會自動 compact'
+SMART_COMPACT_PAUSE_REPLY_PAUSED='smart compact：已暫停在 compact 之前，自己 /compact 時照常切帳號'
+SMART_COMPACT_PAUSE_REPLY_LATER='smart compact：這次 compact 照常進行，下一次計畫切換會暫停在 compact 之前'
 
 # ---- the forced switch flow (hooks/smart-compact-forced.sh) ----
 # A stopping phase older than this means the queued /compact never ran.
@@ -1395,19 +1403,27 @@ __session_roll() {
 # signals it. `held` is 1 when that waiting is a hold of a compact that belongs to neither flow
 # (the user's `/compact`, Claude Code's auto-compact, another session's) while a round is on, so a
 # reader can tell it from the forced flow's own `waiting`; it is only ever 1 with kind=forced.
+# `pause` is the flag /smart-compact-pause sets in any phase: the planned flow stops before its
+# compact (phase `paused`) instead of compacting. It is used up when the flow leaves `paused`
+# (__phase_set), and dropped on SessionStart or when the account or window changes; `pause_obs`
+# is "<account key> <5h reset> <7d reset>" the flag belongs to, to tell that change: recorded when
+# it is set in standby or armed, else when the flow it was given in ends in standby (__phase_set,
+# the forced flow's __hw_write), else at the first budget evaluation back in standby.
+# `user_compact` is 1 while this flow runs a compact the user started from `paused` (their own
+# /compact or Claude Code's auto-compact): it switches like the flow's own, but sends no 繼續.
 # `mux` is not part of either flow: it is where this session's keys can be sent
 # (the output of __mux_backend, empty when there is none), written by the
 # planned flow on every SessionStart, so that another session can find it from
 # this one's sessionId (see __session_dir).
 
-__IC_STATE_KEYS="phase kind phase_at skip suppress suppress_key suppress_win suppress_resets dirty ledger ledger_done last_record_ledger armed_key armed_win armed_resets cheap_obs inputbox_fail pending_inject stop_pending interrupted pc_pid held mux"
-__IC_STATE_NUMERIC=" phase_at skip suppress suppress_resets dirty ledger_done armed_resets inputbox_fail stop_pending interrupted pc_pid held "
+__IC_STATE_KEYS="phase kind phase_at skip pause pause_obs user_compact suppress suppress_key suppress_win suppress_resets dirty ledger ledger_done last_record_ledger armed_key armed_win armed_resets cheap_obs inputbox_fail pending_inject stop_pending interrupted pc_pid held mux"
+__IC_STATE_NUMERIC=" phase_at skip pause user_compact suppress suppress_resets dirty ledger_done armed_resets inputbox_fail stop_pending interrupted pc_pid held "
 
 # Sets every IC_<key> (defaults for anything missing or malformed). Parsed
 # line by line, never sourced: values may hold spaces and are not trusted.
 __state_read() {
   local __k __line __v
-  IC_phase=standby IC_kind='' IC_phase_at=0 IC_skip=0 IC_suppress=0 IC_suppress_key='' IC_suppress_win=''
+  IC_phase=standby IC_kind='' IC_phase_at=0 IC_skip=0 IC_pause=0 IC_pause_obs='' IC_user_compact=0 IC_suppress=0 IC_suppress_key='' IC_suppress_win=''
   IC_suppress_resets=0 IC_dirty=0 IC_ledger='' IC_ledger_done=0 IC_last_record_ledger='' IC_armed_key='' IC_armed_win='' IC_armed_resets=0
   IC_cheap_obs='' IC_inputbox_fail=0 IC_pending_inject='' IC_stop_pending=0 IC_interrupted=0 IC_pc_pid=0 IC_held=0 IC_mux=''
   [ -n "${1:-}" ] && [ -r "$1/smart-compact-state" ] || return 0
@@ -1423,7 +1439,6 @@ __state_read() {
         __v=$((10#$__v)) ;;
     esac
     if [ "$__k" = phase ]; then
-      # (paused: the planned flow's stop before its compact, #95; readers such as __round_nudge_held already know it)
       case "$__v" in standby|armed|stopped|paused|to-compact|queued|stopping|compacting|waiting|continuing) ;; *) continue ;; esac
     fi
     if [ "$__k" = kind ]; then
@@ -1457,18 +1472,73 @@ __state_write() {
 # A caller that queues an injection sets IC_pending_inject after this call.
 # Only standby clears pc_pid and held; a caller that leaves `waiting` for another phase clears them
 # itself, and one that enters `waiting` with its own pid writes IC_pc_pid=$$ after this call.
+# Leaving `paused` uses the pause flag up; standby keeps it otherwise (a pause given in standby or
+# during a compact waits for the next planned switch), but ends user_compact. A kept flag that has
+# no pause_obs yet (given during a compact) takes the account and windows of now (__obs_now): this
+# flow's own switch is behind it, any later change drops it.
 __phase_set() {
+  [ "${IC_phase:-standby}" != paused ] || [ "$1" = paused ] || IC_pause=0 IC_pause_obs=''
   IC_phase="$1"
   IC_phase_at="$(date +%s)"
   IC_pending_inject=''
   if [ "$1" = standby ]; then
-    IC_skip=0
+    [ "${IC_pause:-0}" != 1 ] || [ -n "${IC_pause_obs:-}" ] || IC_pause_obs="$(__obs_now)"
+    IC_skip=0 IC_user_compact=0
     IC_kind=''
     IC_stop_pending=0 IC_interrupted=0 IC_pc_pid=0 IC_held=0   # nothing the forced flow carried survives standby
   elif [ -z "${IC_kind:-}" ]; then
     IC_kind=planned
   fi
   return 0
+}
+
+# __obs_key: the key (helper's rule: <email>-<organizationUuid or personal>,
+# [^A-Za-z0-9._@+-] -> _) of the account in the config file the statusline's
+# __oauth_email reads, same lookup order. Nothing when unknown.
+__obs_key() {
+  local home cfg py
+  home="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
+  if [ -f "$home/.config.json" ]; then
+    cfg="$home/.config.json"
+  else
+    cfg="${CLAUDE_CONFIG_DIR:-$HOME}/.claude.json"
+  fi
+  [ -f "$cfg" ] || return 0
+  if command -v jq >/dev/null 2>&1; then
+    jq -r 'def clean: tostring | gsub("[^A-Za-z0-9._@+-]"; "_");
+      (.oauthAccount // {}) as $a
+      | if ($a.emailAddress // "") == "" then empty
+        else "\($a.emailAddress | clean)-\(if ($a.organizationUuid // "") == "" then "personal" else ($a.organizationUuid | clean) end)" end' \
+      "$cfg" 2>/dev/null
+  else
+    py="$(__json_parser)" || return 0
+    [ -n "$py" ] || return 0
+    IC_CFG="$cfg" "$py" - <<'PYEOF' 2>/dev/null
+import json, os, re
+def clean(x):
+    return re.sub(r'[^A-Za-z0-9._@+-]', '_', str(x))
+try:
+    with open(os.environ['IC_CFG'], encoding='utf-8') as f:
+        a = json.load(f).get('oauthAccount') or {}
+    e, o = a.get('emailAddress') or '', a.get('organizationUuid') or ''
+    if e:
+        print('%s-%s' % (clean(e), clean(o) if o else 'personal'), end='')
+except Exception:
+    pass
+PYEOF
+  fi
+}
+
+# __obs_now: "<key> <r5> <r7>" of the active account without asking cswap: the key from
+# __obs_key and the two resets from the statusline's usage hint for it; nothing when either is
+# missing. The pause flag is tied to this (pause_obs).
+__obs_now() {
+  local key r5='' r7='' _x
+  key="$(__obs_key)"
+  [[ "$key" =~ ^[A-Za-z0-9._@+-]+$ ]] || return 0
+  { read -r _x r5 _x r7 _x < "${HWAP_HINT_DIR:-/tmp/claude-$(id -u)}/usage-$key"; } 2>/dev/null
+  [[ "$r5" =~ ^[0-9]+$ && "$r7" =~ ^[0-9]+$ ]] || return 0
+  printf '%s %s %s' "$key" "$r5" "$r7"
 }
 
 # __lock <file>: a fresh fd per call (bash picks one >= 10), kept in
@@ -2639,6 +2709,16 @@ __is_handback() {
   return 1
 }
 
+# __sc_command <prompt>: the name of the smart compact command the hook handles and blocks itself
+# (the prompt's first word is the command), or nothing. The forced flow lets such a prompt through
+# untouched (no gate), the planned flow handles it.
+__sc_command() {
+  local __f
+  read -r __f _ <<< "${1:-}"
+  case "$__f" in /smart-compact-pause) printf pause ;; esac
+  return 0
+}
+
 # __proc_hosts <pid> <claude pid>: true when <pid> (> 1) is <claude pid> or
 # one of its ancestors.
 __proc_hosts() {
@@ -2853,6 +2933,26 @@ __mux_cr() {
   case "${1:-}" in
     tmux) tmux -S "$2" send-keys -l -t "$3" $'\r' >/dev/null 2>&1 ;;
     screen) screen -S "$2" -p "$3" -X stuff $'\r' >/dev/null 2>&1 ;;
+    *) return 1 ;;
+  esac
+}
+
+# __mux_type <backend words...> <text>: types <text> into the input box without a CR, so it stays
+# there as a draft. One line only: a newline would submit. On screen the text goes through a temp
+# file read into register s and pasted (`stuff` would expand $VAR and turn ^M into a CR); the user's
+# paste buffer `.` is not touched. Returns the backend's rc.
+__mux_type() {
+  local __f __d __rc
+  case "${1:-}" in
+    tmux) tmux -S "$2" send-keys -l -t "$3" "$4" >/dev/null 2>&1 ;;
+    screen)
+      __d="${IC_TMP_BASE:-/tmp/claude-$(id -u)}"
+      mkdir -p "$__d" 2>/dev/null && __f="$(mktemp "$__d/ic-type.XXXXXX" 2>/dev/null)" || return 1
+      printf '%s' "$4" > "$__f" || { rm -f "$__f"; return 1; }
+      screen -S "$2" -p "$3" -X readreg s "$__f" >/dev/null 2>&1 \
+        && screen -S "$2" -p "$3" -X paste s >/dev/null 2>&1; __rc=$?
+      rm -f "$__f"
+      return "$__rc" ;;
     *) return 1 ;;
   esac
 }

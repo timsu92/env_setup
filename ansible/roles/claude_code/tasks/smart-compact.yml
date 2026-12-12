@@ -59,9 +59,13 @@
     mode: "0755"
   loop:
     - smart-compact-exempt
+    - smart-compact-pause
     - smart-compact-skip
     - smart-compact-standby
 
+# smart-compact-pause is only a name, a description and disable-model-invocation: the hook handles
+# and blocks the command itself (no model turn), but Claude Code does not recognise a slash command
+# without a skill, and then UserPromptSubmit never fires for it.
 - name: Deploy smart compact skills
   ansible.builtin.copy:
     src: "skills/{{ item }}/SKILL.md"
@@ -71,6 +75,7 @@
     mode: "0644"
   loop:
     - smart-compact-exempt
+    - smart-compact-pause
     - smart-compact-skip
     - smart-compact-standby
 

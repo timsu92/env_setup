@@ -144,6 +144,22 @@ render; line3_is "skip" '📋 2 left · budget 9 [armed] skip'
 new_session; state phase=standby suppress=1 "ledger=$LEDGER"; hist 3.3
 render; line3_is "suppressed" '📋 2 left · budget 9 suppressed'
 
+# 8b. paused, and the pause flag that has not been used yet (/smart-compact-pause before the flow pauses)
+new_session; state phase=paused kind=planned "phase_at=$((NOW-86400))" pause=1
+render; line3_is "paused: label, never expires, no pause flag" '[paused]'
+new_session; state phase=paused kind=planned pause=1 "ledger=$LEDGER"; hist 3.3
+render; line3_is "paused with a ledger" '📋 2 left · budget 9 [paused]'
+new_session; state phase=armed pause=1 skip=1 "ledger=$LEDGER"; hist 3.3
+render; line3_is "pause flag while armed" '📋 2 left · budget 9 [armed] pause skip'
+new_session; state phase=standby pause=1 "ledger=$LEDGER"; hist 3.3
+render; line3_is "pause flag in standby" '📋 2 left · budget 9 pause'
+new_session; state phase=standby pause=1
+render; line3_is "pause flag in standby, no ledger" 'pause'
+new_session; state phase=compacting kind=forced "phase_at=$((NOW-5))" pause=1
+render; line3_is "pause flag during a forced compact" '[compacting] pause'
+new_session; state phase=stopped kind=planned "phase_at=$((NOW-81))" "ledger=$LEDGER"; hist 3.3
+render; line3_is "stopped expires after 80 s" '📋 2 left · budget 9'
+
 # 9. An expired to-compact shows no phase, and the state file is not touched.
 new_session; state phase=to-compact "phase_at=$((NOW-1000))" "ledger=$LEDGER"; hist 3.3
 BEFORE="$(cat "$SDIR/smart-compact-state")"; BEFORE_M="$(stat -c %Y.%y "$SDIR/smart-compact-state")"

@@ -33,8 +33,11 @@
 #   additionalContext       comes first because its stop request is what takes
 #                           effect when the two disagree
 #   anything else           the forced output only, and `smart-compact: dropped
-#                           planned output` on stderr. Only the forced flow can
-#                           block, and a block must not be diluted
+#                           planned output` on stderr. A block must not be
+#                           diluted. The forced flow blocks a prompt it saves for
+#                           its compact; the planned flow blocks only its own
+#                           commands (/smart-compact-pause), where the forced flow
+#                           prints nothing, so the two never block together
 #
 # Exit code: the forced flow's when it is not 0, else the planned flow's. With
 # one flow, that flow's. A non-zero code from either flow means Claude Code
@@ -67,6 +70,10 @@
 # Waiting: `wait -n -p` (bash 5.1 or newer) returns the moment either flow ends,
 # so this adds no delay to the slower flow, and it reaps each flow right away
 # so its PID cannot be reused before its status is read.
+#
+# The planned flow gets this script's pid in SMART_COMPACT_ENTRY_PID: what it leaves running in the
+# background after the hook (the type-back of /smart-compact-pause) waits for this script, the hook
+# Claude Code waits for, to end.
 #
 # Only bash builtins and cat, mktemp, rm, jq/python3 are used here.
 set -u
@@ -184,7 +191,7 @@ esac
 if [ -n "$SIG_PENDING" ]; then exit 143; fi
 
 if [ "$RUN_PLANNED" = 1 ]; then
-  SMART_COMPACT_RC_FILE="$TMP/rc-planned" "$BASH" "$DIR/smart-compact-planned.sh" < "$TMP/in" > "$TMP/out-planned" &
+  SMART_COMPACT_RC_FILE="$TMP/rc-planned" SMART_COMPACT_ENTRY_PID=$$ "$BASH" "$DIR/smart-compact-planned.sh" < "$TMP/in" > "$TMP/out-planned" &
   PID_PLANNED=$!
 fi
 if [ "$RUN_FORCED" = 1 ]; then

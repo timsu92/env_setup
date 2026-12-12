@@ -314,6 +314,22 @@ for ph in armed stopped; do
   # (through the entry the planned flow's UserPromptSubmit runs in parallel and counts the prompt)
   hw_all "up-$ph-prompt-state" "${UP_WANT/dirty=3/dirty=4} interrupted=0"
 done
+# paused (the planned flow waits for the user before its compact): upgraded like stopped, and leaving
+# paused uses the pause flag up. A flag carried in armed or stopped stays: the forced flow does not
+# look at it, it waits for the next planned switch
+reset; box empty "2 1 0"; seq_set "switch 2"; ic_state phase=paused pause=1 $UP_FIX
+send PreToolUse --arg tool_name Bash
+ck "up-paused-keys" "$EXP_COMPACT" "$(keys)"
+hw_all "up-paused-state" "$UP_WANT interrupted=1 pause=0"
+reset; box empty "2 1 0"; seq_set "switch 2"; ic_state phase=paused pause=1 $UP_FIX
+send UserPromptSubmit --arg prompt "fix it"
+ck "up-paused-prompt-block" "{\"decision\":\"block\",\"reason\":\"$REASON\"}" "$(out)"
+hw_all "up-paused-prompt-state" "${UP_WANT/dirty=3/dirty=4} pause=0"
+for ph in armed stopped; do
+  reset; box empty "2 1 0"; seq_set "switch 2"; ic_state phase=$ph pause=1 $UP_FIX
+  send PreToolUse --arg tool_name Bash
+  hw_all "up-$ph-pause-flag-kept" "phase=queued kind=forced pause=1"
+done
 # standby: nothing to upgrade, a suppress the planned flow already holds stays as it is
 reset; box empty "2 1 0"; seq_set "switch 2"; ic_state phase=standby skip=0 armed_key=KA armed_win=5h armed_resets=111
 send PreToolUse --arg tool_name Bash
@@ -346,6 +362,13 @@ for ph in armed stopped; do
     ck "up-sendfail-$ph-$kind-quiet" "" "$(out)"
   done
 done
+# /compact cannot be typed from paused: everything is put back, the flag too
+reset; box empty "2 1 0"; seq_set "switch 2" "switch 2" "switch 2"
+ic_state phase=paused pause=1 phase_at=$((NOW - 50)) $UP_FIX cheap_obs="KA 1 2" dirty=3
+before="$(snap) pause=$(ic pause)"
+FAKE_FAIL_SEND_KEYS=1 send PreToolUse --arg tool_name Bash
+ck "up-sendfail-paused-restored" "$before" "$(snap) pause=$(ic pause)"
+ck "up-sendfail-paused-direct" "cswap switch 2" "$(switched)"
 # up-below-threshold: the conditions hold but the context is 1000 tokens: the planned flow's phase is not
 # upgraded (every field as it was, like after a failed /compact) and the switch is direct
 for ph in armed stopped; do
@@ -405,23 +428,21 @@ send PreToolUse --arg tool_name Bash
 ck "stale-kind-armed-starts" "$EXP_COMPACT" "$(keys)"
 hw_all "stale-kind-armed-state" "phase=queued kind=forced interrupted=1"
 
-# the forced upgrade lands inside the planned flow's UserPromptSubmit window: the planned flow
-# wrote dirty++/seen=stopped, unlocked and asks the helper for `current` outside the lock; the forced
-# flow's UserPromptSubmit runs in that gap and upgrades stopped to queued kind=forced. The planned
-# takeover then must see the phase is not its own and change nothing. (stopped, not armed: an
-# ordinary prompt while armed is not taken over, so armed has no such window.)
-cat > "$T/on-current.sh" <<ONCUR
-printf '%s' "\$(jq -n --arg tp '$TP' '{session_id: "sess1", transcript_path: \$tp, cwd: "/tmp", hook_event_name: "UserPromptSubmit", prompt: "hello"}')" \\
-  | bash '$T/hooks/smart-compact-forced.sh'
-ONCUR
-reset; box empty "2 1 0"; seq_set "switch 2"; ic_state phase=stopped $UP_FIX
-rm -f "$T/on-current.sh.done"
-STUB_ON_CURRENT="$T/on-current.sh" flow planned UserPromptSubmit --arg prompt "hello"
-unset STUB_ON_CURRENT
-ck "up-in-takeover-window-ran" "yes" "$([ -e "$T/on-current.sh.done" ] && echo yes || echo no)"
-hw_all "up-in-takeover-window-state" "phase=queued kind=forced skip=0 suppress=1 suppress_key=KA dirty=4"
-ck "up-in-takeover-window-prompt" "hello" "$(cat "$SDIR/smart-compact-prompt" 2>/dev/null)"
-ck "up-in-takeover-window-keys" "$EXP_COMPACT" "$(keys)"
+# A prompt in stopped reaches both flows: the planned flow pauses (no takeover, so no helper call
+# outside the lock and no window between its read and its write any more), the forced flow
+# upgrades. Whichever runs first, the end is the forced flow's queued with suppress for the armed
+# window: from paused the upgrade is the same as from stopped (the pause flag is used up).
+for order in planned-first forced-first; do
+  reset; box empty "2 1 0"; seq_set "switch 2"; ic_state phase=stopped pause=1 $UP_FIX
+  case $order in
+    planned-first) flow planned UserPromptSubmit --arg prompt "hello"; mid="$(ic phase)"; flow forced UserPromptSubmit --arg prompt "hello" ;;
+    forced-first) flow forced UserPromptSubmit --arg prompt "hello"; mid="$(ic phase)"; flow planned UserPromptSubmit --arg prompt "hello" ;;
+  esac
+  ck "up-stopped-prompt-$order-mid" "$([ $order = planned-first ] && echo paused || echo queued)" "$mid"
+  hw_all "up-stopped-prompt-$order-state" "phase=queued kind=forced skip=0 suppress=1 suppress_key=KA dirty=4 pause=$([ $order = planned-first ] && echo 0 || echo 1)"
+  ck "up-stopped-prompt-$order-prompt" "hello" "$(cat "$SDIR/smart-compact-prompt" 2>/dev/null)"
+  ck "up-stopped-prompt-$order-keys" "$EXP_COMPACT" "$(keys)"
+done
 
 # ---- the two flows on the same event, run one after the other in either order ----
 # Each order is pinned with flow(). From armed the planned flow only counts the prompt and the

@@ -62,6 +62,10 @@ SMART_COMPACT_PAUSE_REPLY_STANDBY='smart compact：下一次計畫切換會暫�
 SMART_COMPACT_PAUSE_REPLY_ARMED='smart compact：agent 做完這個 task 停下後會暫停，不會自動 compact'
 SMART_COMPACT_PAUSE_REPLY_PAUSED='smart compact：已暫停在 compact 之前，自己 /compact 時照常切帳號'
 SMART_COMPACT_PAUSE_REPLY_LATER='smart compact：這次 compact 照常進行，下一次計畫切換會暫停在 compact 之前'
+# What /smart-compact-skip answers (the block reason, shown to the user only), by where the flow is.
+SMART_COMPACT_SKIP_REPLY='smart compact：這個窗口不再計畫切換，一輪也不等這個 session，強制切換照舊'
+SMART_COMPACT_SKIP_REPLY_ARMED='smart compact：暫停取消了，agent 不會停下來 compact，這個窗口不再計畫切換'
+SMART_COMPACT_SKIP_REPLY_STOPPED='smart compact：這次的 compact 取消了，這個窗口不再計畫切換，一輪也不等這個 session'
 
 # ---- the forced switch flow (hooks/smart-compact-forced.sh) ----
 # A stopping phase older than this means the queued /compact never ran.
@@ -2742,7 +2746,7 @@ __is_handback() {
 __sc_command() {
   local __f
   read -r __f _ <<< "${1:-}"
-  case "$__f" in /smart-compact-pause) printf pause ;; esac
+  case "$__f" in /smart-compact-pause) printf pause ;; /smart-compact-skip) printf skip ;; esac
   return 0
 }
 

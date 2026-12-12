@@ -1666,7 +1666,7 @@ FAKE_ON_CAPTURE="printf 'started %s\ngen ok9b\n' $NOW > '$BOARD'" SMART_COMPACT_
 ck nudge-id-replaced-before-send "0|gen ok9b" "$(sent %5)|$(grep '^gen ' "$BOARD")" "__round_nudge for round ok9: the board turns into ok9b between the box check and the lock: no key, no mark on the new board"
 unset FAKE_SCREEN_DIR
 
-# ---- /smart-compact-exempt: a session leaves this round by its own word (the planned flow's UserPromptSubmit) ----
+# ---- /smart-compact-exempt is gone (#98): the prompt is an ordinary one and marks nothing on the board ----
 # sfield <sid> <key>: the last value of that key in the session's state file; sstate <sid>: the whole file
 sfield() { sed -n "s/^$2=//p" "$IC_TMP_BASE/-x/$1/smart-compact-state" | tail -n1; }
 # as_waiting <self> <now>: the sorted list __round_waiting prints for that caller, space separated
@@ -1674,33 +1674,8 @@ sfield() { sed -n "s/^$2=//p" "$IC_TMP_BASE/-x/$1/smart-compact-state" | tail -n
 ebd() { board "started $NOW" "gen ex" "checked $NOW"; }
 as_waiting() { local w; w="$(SMART_COMPACT_SELF="$1" icx "__round_waiting $2" 2>/dev/null | sort | tr '\n' ' ')"; printf '%s' "${w% }"; }
 gfresh; NOW=$(date +%s); sim sidA 300000; sim sidB 300000; ebd
-w0="$(as_waiting sidB "$NOW")"
 send sidA UserPromptSubmit --arg prompt "/smart-compact-exempt"
-line="$(bd | grep '^session sidA ')"; ep="${line##* }"
-ck exempt-skill-marks "sidA|session sidA exempt|yes|" "$w0|${line% *}|$([ "${ep:-0}" -ge "$NOW" ] 2>/dev/null && echo yes)|$(as_waiting sidB "$NOW")" "the board is on and sidA is on sidB's list: /smart-compact-exempt as sidA's prompt puts 'session sidA exempt <epoch>' on the board and the list has no sidA"
-gfresh; NOW=$(date +%s); sim sidA 300000; sim sidB 300000; ebd
-send sidA UserPromptSubmit --arg prompt "$(printf '<!-- smart-compact:exempt -->\n\nThe user ran /smart-compact-exempt. Reply with one sentence.')"
-ck exempt-skill-marker "exempt|" "$(bd | sed -n 's/^session sidA \([a-z]*\) .*/\1/p')|$(as_waiting sidB "$NOW")" "the prompt is the skill's expanded text (the marker comment): the same, sidA is exempt and not on the list"
-
-gfresh; sim sidA 300000; sim sidB 300000
-pstate sidA standby
-send sidA UserPromptSubmit --arg prompt "/smart-compact-exempt"
-ck exempt-skill-no-board "absent|standby|0|0|1" "$(has_board)|$(sfield sidA phase)|$(sfield sidA skip)|$(sfield sidA suppress)|$(sfield sidA dirty)" "no board: the prompt makes none, and sidA's state is as it was (standby, no skip, no suppress) but for dirty (it counts the prompt)"
-
-# the user is not speaking: the exemption does not take a stopped flow over, and does not touch skip or suppress
-gfresh; NOW=$(date +%s); sim sidA 300000; sim sidB 300000; ebd
-pstate sidA stopped skip=1 suppress=1 suppress_key=K
-send sidA UserPromptSubmit --arg prompt "/smart-compact-exempt"
-ck exempt-skill-stopped "stopped|1|1|K|session sidA exempt" "$(sfield sidA phase)|$(sfield sidA skip)|$(sfield sidA suppress)|$(sfield sidA suppress_key)|$(bd | grep '^session sidA' | cut -d' ' -f1-3)" "sidA's planned flow is stopped (skip and suppress set): /smart-compact-exempt leaves phase, skip and suppress as they were (it is not the user interrupting), and sidA is exempt on the board"
-
-# a gate that waits for sidC ends its wait one lap after sidC exempts itself
-gfresh; echo sw2 > "$HMODE_FILE"; NOW=$(date +%s); sim sidC 300000
-gate_bg ex sidA
-sleep 2
-w1="$(wait_rc ex 0)|$(switched)"
-send sidC UserPromptSubmit --arg prompt "/smart-compact-exempt"
-ck exempt-skill-ends-wait "running|0|0|1|absent" "$w1|$(wait_rc ex 4)|$(switched)|$(has_board)" "a gate waits for sidC (no switch after 2 s); sidC exempts itself: within two laps the gate returns 0, switches once and the round ends"
-gate_kill
+ck exempt-cmd-gone "|sidA|" "$(bd | grep '^session sidA ')|$(as_waiting sidB "$NOW")|$(cat "$T/o-sidA")" "/smart-compact-exempt as sidA's prompt: no mark on the board, sidB's list still has sidA, nothing printed"
 
 ck helper-not-under-lock "" "$(cat "$VIOL" 2>/dev/null)" "no helper call arrived while the board's lock was held"
 

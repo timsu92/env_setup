@@ -2698,11 +2698,21 @@ __mux_cr() {
 }
 
 # __mux_type <backend words...> <text>: types <text> into the input box without a CR, so it stays
-# there as a draft. One line only: a newline would submit. Returns the backend's rc.
+# there as a draft. One line only: a newline would submit. On screen the text goes through a temp
+# file read into register s and pasted (`stuff` would expand $VAR and turn ^M into a CR); the user's
+# paste buffer `.` is not touched. Returns the backend's rc.
 __mux_type() {
+  local __f __d __rc
   case "${1:-}" in
     tmux) tmux -S "$2" send-keys -l -t "$3" "$4" >/dev/null 2>&1 ;;
-    screen) screen -S "$2" -p "$3" -X stuff "${4//\\/\\\\}" >/dev/null 2>&1 ;;
+    screen)
+      __d="${IC_TMP_BASE:-/tmp/claude-$(id -u)}"
+      mkdir -p "$__d" 2>/dev/null && __f="$(mktemp "$__d/ic-type.XXXXXX" 2>/dev/null)" || return 1
+      printf '%s' "$4" > "$__f" || { rm -f "$__f"; return 1; }
+      screen -S "$2" -p "$3" -X readreg s "$__f" >/dev/null 2>&1 \
+        && screen -S "$2" -p "$3" -X paste s >/dev/null 2>&1; __rc=$?
+      rm -f "$__f"
+      return "$__rc" ;;
     *) return 1 ;;
   esac
 }

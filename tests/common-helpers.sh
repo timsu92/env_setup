@@ -63,6 +63,34 @@ run_gate() {
 }
 secs_between() { awk -v v="${1##*secs=}" -v lo="$2" -v hi="$3" 'BEGIN{exit !(v>=lo && v<=hi)}'; }
 
+# ---- __mux_type on screen: the text arrives verbatim through a register paste, never `stuff` ----
+# (stuff interprets $VAR, ^X and backslashes: ^M would submit the box). A stub screen of this test
+# keeps what readreg reads (the file is gone afterwards).
+mkdir -p "$T/scrstub"
+cat > "$T/scrstub/screen" <<'SCR'
+#!/usr/bin/env bash
+printf 'screen %s\n' "$*" >> "$SCR_LOG"
+prev2='' prev=''
+for a in "$@"; do
+  [ "$prev2" = readreg ] && cp "$a" "$SCR_LOG.reg-$prev"
+  prev2="$prev" prev="$a"
+done
+exit 0
+SCR
+chmod +x "$T/scrstub/screen"
+iso_guard "$T/scrstub:$PATH" "$T/scrstub"
+for txt in 'go to $HOME now' 'a ^M b ^C c' 'back\slash \\ and \n' "quotes ' and \" mixed" '先看 `ls` 再說'; do
+  rm -f "$T/scr.log"*; : > "$T/scr.log"
+  PATH="$T/scrstub:$PATH" SCR_LOG="$T/scr.log" bash -c '. "$1"; __mux_type screen 123.x 2 "$2"' _ "$T/common-helpers.sh" "$txt"
+  reg="$(ls "$T/scr.log.reg-"* 2>/dev/null | head -n1)"
+  got="$([ -n "$reg" ] && cat "$reg")"
+  [ "$got" = "$txt" ] && pass "mux-type-screen-verbatim [$txt]" "readreg gets the exact text" || bad "mux-type-screen-verbatim [$txt]" "$txt" "$got"
+  if grep -q -- '-X stuff' "$T/scr.log" || ! grep -q -- "-X paste ${reg##*reg-}\$" "$T/scr.log"; then
+    bad "mux-type-screen-paste [$txt]" "readreg then paste of that register, no stuff" "$(cat "$T/scr.log")"
+  else pass "mux-type-screen-paste [$txt]" "readreg then paste, no stuff (so no CR)"; fi
+done
+[ -z "$(find "$IC_TMP_BASE" -name 'ic-type.*' 2>/dev/null)" ] && pass mux-type-screen-tempfile-gone "the temp file is removed" || bad mux-type-screen-tempfile-gone "removed" "$(find "$IC_TMP_BASE" -name 'ic-type.*')"
+
 # ---- sourcing the library ----
 out="$(bash -c 'set -u; . "$1"; declare -F __field >/dev/null && echo has_field; echo "${SMART_COMPACT_WARN_TASKS}/${SMART_COMPACT_ARM_TASKS}/${SMART_COMPACT_MARKER}/${SMART_COMPACT_RATE_SAMPLES}/${SMART_COMPACT_HISTORY_PER_ACCOUNT}/${SMART_COMPACT_SENT_TTL_SEC}/${SMART_COMPACT_COMPACT_TTL_SEC}/${SMART_COMPACT_STOPPED_TTL_SEC}/${SMART_COMPACT_CONTINUE_TEXT}"' _ "$T/common-helpers.sh" 2>&1)"
 [ "$out" = '4/2/[[STOP_FOR_COMPACT]]/5/20/120/900/80/繼續' ] && pass source "set -u: no __field, constants defined, no output" || bad source "constants" "$out"

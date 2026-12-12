@@ -378,7 +378,7 @@ __cmd_rest_back() {
 # are read before the lock, only when the phase may stop. dirty is not counted (no turn runs). Text
 # typed after the command goes back into the input box (__type_back).
 __on_resume_cmd() {
-  local prompt="$1" reply seen ready=0 acc='' budget n='' bwin='' key='' r5='' r7='' backend hist
+  local prompt="$1" reply seen ready=0 nobs acc='' budget n='' bwin='' key='' r5='' r7='' backend hist
   __cheap_obs nohelper
   __state_read "$SDIR"
   seen="$IC_phase"
@@ -410,8 +410,13 @@ __on_resume_cmd() {
   fi
   # The account and windows the budget was read for (OBS, before the lock) must still be the ones of
   # now: another session may have switched the account, or a window reset, meanwhile, and then the
-  # budget no longer counts. __obs_now only reads files, so it may run under the lock.
-  [ "$ready" = 0 ] || __obs_same "$OBS" "$(__obs_now)" || ready=0
+  # budget no longer counts. __obs_now only reads files, so it may run under the lock. Unlike
+  # __obs_same's other callers this fails closed: an observation of now that is gone (an account with
+  # no usage hint yet) when there was one before the lock is a change too.
+  if [ "$ready" = 1 ]; then
+    nobs="$(__obs_now)"
+    if [ -n "$OBS" ] && [ -z "$nobs" ]; then ready=0; else __obs_same "$OBS" "$nobs" || ready=0; fi
+  fi
   if __planned_owns; then
     case "$IC_phase" in
       # (stopped's timer starts again: Claude Code's idle_prompt timer restarts at the blocked command,

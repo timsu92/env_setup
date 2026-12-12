@@ -1642,8 +1642,11 @@ st_all "resume-cmd-stopped-timer-idle-state" "phase=to-compact suppress=0"
 # standby -> stopped is decided from the account and windows seen before the lock: when they change
 # before the lock (another session switched the account, a window reset), the flow stays in standby
 # rather than stopping on a budget that no longer counts. The change lands at the helper's `accounts`.
-for chg in account window; do
+# (hintgone: the account switched to one with no usage hint yet, so the account and windows of now are
+# unknown under the lock; this check fails closed and stays in standby)
+for chg in account window hintgone; do
   case $chg in
+    hintgone) export STUB_SIDE="[ \"\$1\" = accounts ] && printf '{\"oauthAccount\":{\"emailAddress\":\"c@x.com\",\"organizationUuid\":\"org1\"}}\\n' > \"\$CLAUDE_CONFIG_DIR/.claude.json\"" ;;
     account) export STUB_SIDE="[ \"\$1\" = accounts ] && printf '{\"oauthAccount\":{\"emailAddress\":\"b@x.com\",\"organizationUuid\":\"org1\"}}\\n' > \"\$CLAUDE_CONFIG_DIR/.claude.json\" && printf '50 $R5 20 $R7\\n' > \"\$HWAP_HINT_DIR/usage-b@x.com-org1\"" ;;
     window) export STUB_SIDE="[ \"\$1\" = accounts ] && printf '50 $((R5 + 18000)) 20 $R7\\n' > \"\$HWAP_HINT_DIR/usage-a@x.com-org1\"" ;;
   esac

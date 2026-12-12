@@ -1534,6 +1534,17 @@ ck "pause-cmd-text-waits-for-entry" "" "$(grep ' send-keys ' "$FAKE_LOG")"
 kill "$EPID"; wait "$EPID" 2>/dev/null
 typer_gone
 ck "pause-cmd-text-after-entry" "tmux -S $SOCK send-keys -l -t %3 later" "$(grep ' send-keys ' "$FAKE_LOG")"
+ck "pause-cmd-text-after-entry-no-leftover" "absent" "$([ -e "$SDIR/smart-compact-typeback" ] && echo present || echo absent)"
+# the hook outlives the cap on that wait (SMART_COMPACT_TYPE_BACK_WAIT_SEC): the typer gives up instead
+# of typing into a box the hook may still hold, and leaves the text in the session dir
+sleep 300 & EPID=$!; KILLS+=("$EPID")
+set_state phase=standby; : > "$FAKE_LOG"
+jq -n --arg tp "$TP" --arg cwd "$R" '{session_id: "sess1", transcript_path: $tp, cwd: $cwd, hook_event_name: "UserPromptSubmit", prompt: "/smart-compact-pause still later"}' \
+  | SMART_COMPACT_TYPE_BACK_WAIT_SEC=1 SMART_COMPACT_ENTRY_PID=$EPID "$BASH" "$T/hooks/smart-compact-planned.sh" > "$T/out" 2> "$T/err"
+typer_gone
+ck "pause-cmd-text-entry-cap-gives-up" "" "$(grep ' send-keys ' "$FAKE_LOG")"
+ck "pause-cmd-text-entry-cap-kept" "still later" "$(cat "$SDIR/smart-compact-typeback" 2>/dev/null)"
+kill "$EPID"; wait "$EPID" 2>/dev/null
 # no tmux/screen: nothing can be typed, the command still works
 PCMD='/smart-compact-pause later' TMUX_PANE='' pcmd phase=standby
 typer_gone

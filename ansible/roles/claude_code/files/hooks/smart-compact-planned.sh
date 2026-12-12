@@ -245,13 +245,16 @@ __json_block() {
 }
 
 # __type_back <text>: puts <text> back into the input box (no CR), once the hook has ended (this
-# flow, then the entry smart-compact.sh, which may still be running the forced flow; at most 30 s
-# for both, so a reused pid cannot keep it forever) and the box is empty or shows a placeholder: Claude Code clears a blocked slash command from the box and
+# flow, then the entry smart-compact.sh, which may still be running the forced flow) and the box is
+# empty or shows a placeholder. A hook still running after SMART_COMPACT_TYPE_BACK_WAIT_SEC (a long
+# one, or a pid reused) means giving up rather than typing into a box it may still hold. Text that
+# was not typed back for any reason is left in <session dir>/smart-compact-typeback. Claude Code clears a blocked slash command from the box and
 # does not put it back. Runs in the background, detached from the hook's output, and gives up when
 # the box holds a draft (the user is typing again) or stays unreadable for
 # SMART_COMPACT_TYPE_BACK_TRIES looks, 0.2 s apart. One line only: a newline would submit it
 # (more lines are #99's paste). Nothing without a multiplexer.
 SMART_COMPACT_TYPE_BACK_TRIES="${SMART_COMPACT_TYPE_BACK_TRIES:-50}"
+SMART_COMPACT_TYPE_BACK_WAIT_SEC="${SMART_COMPACT_TYPE_BACK_WAIT_SEC:-30}"
 __type_back() {
   local text="$1" backend flow=$$ entry="$__ENTRY_PID"
   local -a bw
@@ -261,22 +264,26 @@ __type_back() {
     return 0
   fi
   read -r -a bw <<< "$backend"
+  rm -f "$SDIR/smart-compact-typeback" 2>/dev/null
   (
     trap - EXIT TERM HUP
     __RC_FILE=''
+    keep() { printf '%s' "$text" > "$SDIR/smart-compact-typeback" 2>/dev/null; builtin exit 0; }
     # The hook has to be over first: Claude Code may not take keys into the box while it runs.
-    for ((i = 0; i < 600; i++)); do
-      kill -0 "$flow" 2>/dev/null || { [ -n "$entry" ] && kill -0 "$entry" 2>/dev/null; } || break
+    hook_over=0
+    for ((i = 0; i < SMART_COMPACT_TYPE_BACK_WAIT_SEC * 20; i++)); do
+      kill -0 "$flow" 2>/dev/null || { [ -n "$entry" ] && kill -0 "$entry" 2>/dev/null; } || { hook_over=1; break; }
       sleep 0.05
     done
+    [ "$hook_over" = 1 ] || keep
     for ((i = 0; i < SMART_COMPACT_TYPE_BACK_TRIES; i++)); do
       case "$(__mux_inputbox_state "${bw[@]}")" in
-        empty|placeholder) __mux_type "${bw[@]}" "$text"; builtin exit 0 ;;
-        draft) builtin exit 0 ;;
+        empty|placeholder) __mux_type "${bw[@]}" "$text" || keep; builtin exit 0 ;;
+        draft) keep ;;
       esac
       sleep 0.2
     done
-    builtin exit 0
+    keep
   ) </dev/null >/dev/null 2>&1 &
   disown 2>/dev/null || true
 }

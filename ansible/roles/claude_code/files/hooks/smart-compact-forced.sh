@@ -199,9 +199,9 @@ __hw_deliver_stop() {
 # in HW_PLAN: none (it is empty or a placeholder), stash (a draft and no stash
 # hint: Ctrl+S) or retype (a draft and the hint: Ctrl+S would overwrite the
 # user's own stash, so the text is backed up, cleared with Ctrl+U and typed
-# back after /compact; only for a single line the screen gives back for sure,
-# see __box_unwrap). A hinted draft that cannot be read whole (overflow,
-# pasted text, more than one line) is waited out: the box is checked again
+# back after /compact, pasted when it has more than one line, see __box_unwrap
+# and __mux_put). A hinted draft that cannot be read whole (overflow, pasted
+# text) is waited out: the box is checked again
 # every SMART_COMPACT_BOX_POLL_SEC until it leaves that state, for as long as
 # claude lives. The box's rows go in HW_DRAFT_ROWS, HW_DRAFT_READABLE says
 # whether they are the whole text, HW_DRAFT_TEXT holds the text to type back.
@@ -369,12 +369,12 @@ __hw_act() {
       done
       if ! __hw_clear "$@"; then
         now="$(__hw_box_rows "$@")" && [ "$now" = "$HW_DRAFT_ROWS" ] && return 1
-        __mux_type "$@" "$HW_DRAFT_TEXT"
+        __mux_put "$@" "$HW_DRAFT_TEXT"
         return 1
       fi
-      if ! __mux_send "$@" "$compact"; then __mux_type "$@" "$HW_DRAFT_TEXT"; return 1; fi
+      if ! __mux_send "$@" "$compact"; then __mux_put "$@" "$HW_DRAFT_TEXT"; return 1; fi
       # Typed back at once, not after PreCompact: PostCompact compares it.
-      __mux_type "$@" "$HW_DRAFT_TEXT" || true ;;
+      __mux_put "$@" "$HW_DRAFT_TEXT" || true ;;
     *) return 1 ;;
   esac
 }
@@ -676,7 +676,7 @@ __hw_note() { echo "smart-compact: account switched after compact; $1" >&2; }
 # open: no key may go in) or unsure.
 __hw_box_compare() {
   local want="$4" prev='' cur='' head hint more pasted i
-  HW_CMP=differs
+  HW_CMP=differs HW_CMP_MORE=0 HW_CMP_ROWS=
   for ((i = 0; i < 5; i++)); do
     case "$(__mux_inputbox_state "$1" "$2" "$3")" in
       empty|placeholder) HW_CMP=empty; return 0 ;;
@@ -693,9 +693,33 @@ __hw_box_compare() {
   head="${cur%%$'\n'*}"
   case "$cur" in *$'\n'*) cur="${cur#*$'\n'}" ;; *) cur='' ;; esac
   read -r hint more pasted <<< "$head"
+  HW_CMP_MORE="$more" HW_CMP_ROWS="$cur"
   if [ "$more" != 0 ] || [ "$pasted" != 0 ]; then HW_CMP=unreadable
   elif [ "$cur" = "$want" ]; then HW_CMP=same
   fi
+}
+
+# __hw_expand <backend words...> <rows>: after __hw_box_compare read the box as
+# unreadable because of `[Pasted text …]` (no overflow), pastes each of the
+# blocked prompt's pasted texts (PASTED_PARTS, __pasted_split) a second time,
+# in order, which expands each placeholder in place (spike E4), then compares
+# again. Only when the box's placeholders are exactly those pastes: as many,
+# and each with the line count its text gives (__pasted_expect). Anything else
+# (the user's own paste in a draft, a box that changed) is not pasted into.
+__hw_expand() {
+  local want="$4" i m
+  local -a ph
+  [ "$HW_CMP" = unreadable ] && [ "$HW_CMP_MORE" = 0 ] && [ "${#PASTED_PARTS[@]}" -gt 0 ] || return 0
+  mapfile -t ph < <(printf '%s\n' "$HW_CMP_ROWS" | __pasted_find)
+  [ "${#ph[@]}" = "${#PASTED_PARTS[@]}" ] || return 0
+  for ((i = 0; i < ${#ph[@]}; i++)); do
+    m="$(__pasted_expect "${PASTED_PARTS[i]}")" || return 0
+    [ "${ph[i]#* }" = "$m" ] || return 0
+  done
+  for ((i = 0; i < ${#PASTED_PARTS[@]}; i++)); do
+    __mux_paste "$1" "$2" "$3" "${PASTED_PARTS[i]}" || return 0
+  done
+  __hw_box_compare "$@" "$want"
 }
 
 # __hw_after <how> <backend words...>: what goes into the input box after the
@@ -715,7 +739,10 @@ __hw_box_compare() {
 # width get a CR, anything else is left alone, and so is an empty box (the
 # user cleared it) unless Claude Code never put it back: a slash command
 # (Claude Code does not put a blocked one back) or a stash that did not come
-# back, then it is typed back (one line only, #99) and compared once more.
+# back, then it is put back (__mux_put: typed, or pasted when it has more than
+# one line) and compared once more. A prompt that held a big paste is compared
+# as the box shows it once every placeholder is expanded (__pasted_split), and
+# its placeholders in the box are expanded first (__hw_expand).
 # A draft gets no key: it is only compared, in a note. 繼續 goes out only
 # when the main agent was interrupted and the box is empty.
 __hw_after() {
@@ -748,13 +775,16 @@ __hw_after() {
     __hw_after_draft "$@"
     return 0
   fi
+  PASTED_TEXT='' PASTED_PARTS=()
   if [ "$HW_had_prompt" = 1 ]; then
     w="$(__mux_pane_width "$2" "$3")" || { __hw_note "the blocked prompt was not resubmitted (no pane width)"; return 0; }
-    want="$(printf '%s' "$HW_prompt" | __box_render $((w - 4)))"
+    __pasted_split "$HW_prompt"
+    want="$(printf '%s' "$PASTED_TEXT" | __box_render $((w - 4)))"
   else
     want="$HW_draft_rows"
   fi
   __hw_box_compare "$@" "$want"
+  __hw_expand "$@" "$want"
   if [ "$HW_CMP" = unreadable ]; then
     case "$how" in
       now) __hw_spawn_after wait "$@"; return 0 ;;
@@ -763,16 +793,17 @@ __hw_after() {
         while [ "$HW_CMP" = unreadable ] && [ "$(date +%s)" -lt "$end" ] && __proc_claude_alive; do
           sleep "$SMART_COMPACT_BOX_POLL_SEC"
           __hw_box_compare "$@" "$want"
+          __hw_expand "$@" "$want"
         done
         __proc_claude_alive || { __hw_note "claude is gone, nothing typed"; return 0; } ;;
     esac
   fi
   if [ "$HW_had_prompt" = 1 ]; then
     if [ "$HW_CMP" = empty ] && { [ "$how" = restore ] && [ "$restored" = 0 ] || [ "${HW_prompt:0:1}" = / ]; }; then
-      if __mux_type "$@" "$HW_prompt"; then
+      if __mux_put "$@" "$PASTED_TEXT"; then
         __hw_box_compare "$@" "$want"
       else
-        __hw_note "the blocked prompt was not typed back (more than one line or not tmux)"; return 0
+        __hw_note "the blocked prompt was not put back (the keys or the paste failed)"; return 0
       fi
     fi
     if [ "$HW_CMP" = same ]; then __mux_cr "$@" || true; return 0; fi

@@ -113,10 +113,17 @@ cc_reset 'line 7' 'line 8'; echo 'draft stashed' > "$CC/hint"; printf '↓ 3 mor
 wait_rows start-draft-hint-wait-more 4 ": > '$CC/rows'; rm -f '$CC/hint' '$CC/more'" "/compact${NL}<CR>"
 cc_reset 'see [Pasted text #1 +20 lines]'; echo 'draft stashed' > "$CC/hint"; cc_draw
 wait_rows start-draft-hint-wait-pasted 4 "rm -f '$CC/hint'" "C-s${NL}/compact${NL}<CR>"
-cc_reset 'ab' 'cd'; echo 'draft stashed' > "$CC/hint"; cc_draw
-wait_rows start-draft-hint-wait-multiline 6 "echo 'abcd' > '$CC/rows'" "C-e C-u${NL}/compact${NL}<CR>${NL}abcd"
+# more than one line under a hint (#99): read back with its newlines, cleared, /compact, pasted back
+reset; cc_reset 'ab' 'cd'; echo 'draft stashed' > "$CC/hint"; cc_draw; seq_set "switch 2"
+send PreToolUse --arg tool_name Bash
+ck start-draft-hint-retype-multiline "keys=C-e C-u C-u C-u${NL}/compact${NL}<CR> pastes=1 box=ab${NL}cd state=queued" "keys=$(keys) pastes=$(pastes) box=$(cc_rows) state=$(hw phase)"
+ck start-draft-hint-retype-multiline-file "mode=retype${NL}readable=1${NL}ab${NL}cd" "$(draft_file)"
+# four lines: the paste shows as a placeholder, so it is pasted a second time, which expands it
+reset; cc_reset l1 l2 l3 l4; echo 'draft stashed' > "$CC/hint"; cc_draw; seq_set "switch 2"
+send PreToolUse --arg tool_name Bash
+ck start-draft-hint-retype-four-lines "pastes=2 box=l1${NL}l2${NL}l3${NL}l4 buffers=" "pastes=$(pastes) box=$(cc_rows) buffers=$(ls "$FAKE_BUFFER_DIR")"
 # claude goes away while it waits: no flow, direct switch
-reset; cc_reset 'ab' 'cd'; echo 'draft stashed' > "$CC/hint"; cc_draw; seq_set "switch 2" "switch 2" "switch 2"
+reset; cc_reset 'see [Pasted text #1 +20 lines]'; echo 'draft stashed' > "$CC/hint"; cc_draw; seq_set "switch 2" "switch 2" "switch 2"
 env -i sleep 3600 & GONE=$!
 printf '[ "$1" = 3 ] && kill %s\n' "$GONE" > "$CC/on-capture"
 IC_CLAUDE_PID=$GONE send PreToolUse --arg tool_name Bash
@@ -185,7 +192,32 @@ ck pc-prompt-empty-cleared "keys= note=yes" "keys=$(keys) note=$(err_has 'not re
 cc_reset; pc '/review the diff'
 ck pc-prompt-empty-slash "/review the diff${NL}<CR>" "$(keys)"
 cc_reset; pc $'/review\nthe diff'
-ck pc-prompt-empty-slash-multiline "keys= note=yes" "keys=$(keys) note=$(err_has 'not typed back')"
+ck pc-prompt-empty-slash-multiline "keys=<CR> pastes=1 sent=/review${NL}the diff${NL}<CR>" "keys=$(keys) pastes=$(pastes) sent=$(cat "$CC/submitted" 2>/dev/null)"
+# a slash command with 4 lines: pasted, pasted again to expand the placeholder, compared, CR
+cc_reset; pc $'/review\none\ntwo\nthree'
+ck pc-prompt-empty-slash-four-lines "keys=<CR> pastes=2 sent=/review${NL}one${NL}two${NL}three${NL}<CR>" "keys=$(keys) pastes=$(pastes) sent=$(cat "$CC/submitted" 2>/dev/null)"
+# a blocked prompt holding a big paste comes back as its placeholder (spike E1b): the pasted text is
+# pasted again, which expands it in place, then the whole prompt is compared
+PP=$'fix \n\n<pasted_content id="ab12">\np1\np2\np3\np4\np5\n</pasted_content id="ab12">\n'
+cc_reset 'fix [Pasted text #7 +4 lines]'; cc_pasted 7 $'p1\np2\np3\np4\np5'; pc "$PP"
+ck pc-prompt-pasted-expands "keys=<CR> pastes=1 sent=fix p1${NL}p2${NL}p3${NL}p4${NL}p5${NL}<CR>" "keys=$(keys) pastes=$(pastes) sent=$(cat "$CC/submitted" 2>/dev/null)"
+# two pastes in the prompt, two placeholders in the box: each pasted again in order
+PP2=$'a \n\n<pasted_content id="x">\n1\n2\n3\n4\n</pasted_content id="x">\n and \n\n<pasted_content id="y">\n5\n6\n7\n8\n9\n</pasted_content id="y">\n'
+cc_reset 'a [Pasted text #3 +3 lines] and [Pasted text #4 +4 lines]'; cc_pasted 3 $'1\n2\n3\n4'; cc_pasted 4 $'5\n6\n7\n8\n9'; pc "$PP2"
+ck pc-prompt-pasted-two "keys=<CR> pastes=2" "keys=$(keys) pastes=$(pastes)"
+# the placeholders in the box do not match the prompt's pastes (line counts, or how many): nothing is
+# pasted, the box cannot be read whole, a follower waits (nothing typed while it does)
+for c in 'count|fix [Pasted text #7 +9 lines]' 'number|fix [Pasted text #7 +4 lines] [Pasted text #8 +4 lines]'; do
+  cc_reset "${c#*|}"
+  env -i sleep 3600 & FOLLOWER_CLAUDE=$!
+  IC_CLAUDE_PID=$FOLLOWER_CLAUDE pc "$PP"
+  ck "pc-prompt-pasted-mismatch-${c%%|*}" "keys= pastes=0" "keys=$(keys) pastes=$(pastes)"
+  kill "$FOLLOWER_CLAUDE"; wait "$FOLLOWER_CLAUDE" 2>/dev/null; sleep 0.5
+done
+# the slash command with a big paste was not put back: the whole text is pasted (a placeholder, then
+# expanded by the second paste), compared, CR
+cc_reset; pc $'/review \n\n<pasted_content id="q">\nr1\nr2\nr3\nr4\n</pasted_content id="q">\n'
+ck pc-prompt-empty-slash-pasted "keys=<CR> pastes=2 sent=/review r1${NL}r2${NL}r3${NL}r4${NL}<CR>" "keys=$(keys) pastes=$(pastes) sent=$(cat "$CC/submitted" 2>/dev/null)"
 # the box changes between the two reads of the comparison: it is read again until it holds still, then differs
 cc_reset 'fix the bug'
 printf '[ "$1" = 3 ] && { printf "%%s\\n" "fix the bugx" > "%s"; bash "%s" draw; }\n' "$CC/rows" "$T/cc.sh" > "$CC/on-capture"

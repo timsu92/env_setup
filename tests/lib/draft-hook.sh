@@ -71,6 +71,8 @@ keys() {
     -e "s|^/compact $COMPACT\$|/compact|" | sed "s/\r/<CR>/"
 }
 switched() { grep '^cswap switch' "$FAKE_LOG" 2>/dev/null; }
+# pastes: how many bracketed pastes the hook sent (#99)
+pastes() { grep -c ' paste-buffer -p -d -b smart-compact-paste-' "$FAKE_LOG" 2>/dev/null; }
 draft_file() { cat "$SDIR/smart-compact-draft" 2>/dev/null || echo '<none>'; }
 export TMUX="$T/sock,1,0" TMUX_PANE=%3
 source "$TESTS_DIR/lib/cc-box.sh"

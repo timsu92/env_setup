@@ -55,6 +55,14 @@ ck fol-prompt-cleared "keys= note=yes" "keys=$(keys) note=$(log_has 'not resubmi
 stash_box 'fix the bug'; fol 'fix the bug' 'fix the bug'; fol_done
 ck fol-prompt-not-restored "fix the bug${NL}<CR>" "$(keys)"
 
+# (#99) never put back, more than one line: pasted back, compared, CR
+stash_box $'fix\nthe bug'; fol $'fix\nthe bug' $'fix\nthe bug'; fol_done
+ck fol-prompt-multiline-not-restored "keys=<CR> pastes=1" "keys=$(keys) pastes=$(pastes)"
+# put back as its placeholder (a big paste in the prompt): pasted again, expanded, compared, CR
+stash_box 'see [Pasted text #2 +3 lines]'; cc_pasted 2 $'a\nb\nc\nd'
+fol $'see \n\n<pasted_content id="k">\na\nb\nc\nd\n</pasted_content id="k">\n' 'see [Pasted text #2 +3 lines]'; sleep 0.3; cc_pop; fol_done
+ck fol-prompt-pasted-restored "keys=<CR> pastes=1 sent=see a${NL}b${NL}c${NL}d${NL}<CR>" "keys=$(keys) pastes=$(pastes) sent=$(cat "$CC/submitted" 2>/dev/null)"
+
 # 繼續: only into an empty box
 stash_box 'something else'; fol - 'something else' interrupted=1; fol_done
 ck fol-continue-empty "keys=繼續${NL}<CR> note=yes" "keys=$(keys) note=$(log_has 'did not come back')"

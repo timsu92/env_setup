@@ -58,9 +58,13 @@ ck fol-continue-empty "keys=繼續${NL}<CR> note=yes" "keys=$(keys) note=$(log_h
 stash_box 'something else'; fol - 'something else' interrupted=1; sleep 0.3; cc_pop; fol_done
 ck fol-continue-draft "keys= note=yes" "keys=$(keys) note=$(log_has '繼續 not sent (input box: draft)')"
 
-# the box disappears (a dialog took the input area): nothing typed
+# a dialog takes the input area instead of the draft coming back: nothing typed
 stash_box 'fix the bug'; fol 'fix the bug' 'fix the bug'; sleep 0.3
 printf 'Do you want to proceed?\n  1. Yes\n' > "$FAKE_SCREEN_DIR/%3"; fol_done
+ck fol-dialog "keys= note=yes" "keys=$(keys) note=$(log_has 'not resubmitted (input box: dialog)')"
+# the box cannot be found at all: nothing typed
+stash_box 'fix the bug'; fol 'fix the bug' 'fix the bug'; sleep 0.3
+printf 'something else entirely\n' > "$FAKE_SCREEN_DIR/%3"; fol_done
 ck fol-unsure "keys= note=yes" "keys=$(keys) note=$(log_has 'could not be read')"
 
 # no stash, but the box shows only part of the prompt (overflow): a follower waits it out, then compares

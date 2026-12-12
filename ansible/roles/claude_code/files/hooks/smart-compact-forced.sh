@@ -203,8 +203,9 @@ __hw_deliver_stop() {
 # every SMART_COMPACT_BOX_POLL_SEC until it leaves that state, for as long as
 # claude lives. The box's rows go in HW_DRAFT_ROWS, HW_DRAFT_READABLE says
 # whether they are the whole text, HW_DRAFT_TEXT holds the text to type back.
-# 1: the flow cannot start (unsure box, which includes an open dialog, no
-# rows, screen with a draft (#99), claude gone).
+# An open dialog (__mux_inputbox_state's dialog) is waited out the same way.
+# 1: the flow cannot start (unsure box, no rows, screen with a draft (#99),
+# claude gone).
 __hw_draft_plan() {
   local box head rows hint more pasted w again=0
   HW_PLAN=none HW_DRAFT_ROWS='' HW_DRAFT_READABLE=0 HW_DRAFT_TEXT='' HW_DRAFT_N=0
@@ -213,6 +214,8 @@ __hw_draft_plan() {
     case "$box" in
       empty|placeholder) HW_PLAN=none; return 0 ;;
       draft) ;;
+      # An open dialog would take Ctrl+S (stash, then the focus) and drop typed text: wait it out.
+      dialog) __proc_claude_alive || return 1; sleep "$SMART_COMPACT_BOX_POLL_SEC"; continue ;;
       *) return 1 ;;
     esac
     [ "$1" = tmux ] || return 1
@@ -578,7 +581,8 @@ __hw_note() { echo "smart-compact: account switched after compact; $1" >&2; }
 # 0.2 s apart are the same (5 tries; one that keeps changing counts as
 # differs), so a box Claude Code or the user is still changing is not
 # compared halfway. HW_CMP: same, differs, empty (or a placeholder),
-# unreadable (overflow or pasted text: not the whole text) or unsure.
+# unreadable (overflow or pasted text: not the whole text), dialog (one is
+# open: no key may go in) or unsure.
 __hw_box_compare() {
   local want="$4" prev='' cur='' head hint more pasted i
   HW_CMP=differs
@@ -586,6 +590,7 @@ __hw_box_compare() {
     case "$(__mux_inputbox_state "$1" "$2" "$3")" in
       empty|placeholder) HW_CMP=empty; return 0 ;;
       draft) ;;
+      dialog) HW_CMP=dialog; return 0 ;;
       *) HW_CMP=unsure; return 0 ;;
     esac
     cur="$(__mux_box_read "$2" "$3")" || { HW_CMP=unsure; return 0; }
@@ -632,7 +637,7 @@ __hw_after() {
     while :; do
       case "$(__mux_inputbox_state "$@")" in
         draft) restored=1; break ;;
-        empty|placeholder) ;;
+        empty|placeholder|dialog) ;;
         *) __hw_note "the input box could not be read after the compact (draft not checked)"; return 0 ;;
       esac
       [ "$(date +%s)" -lt "$end" ] && __proc_claude_alive || break

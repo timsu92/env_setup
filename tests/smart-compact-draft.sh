@@ -93,6 +93,24 @@ IC_CLAUDE_PID=$GONE send PreToolUse --arg tool_name Bash
 wait "$GONE" 2>/dev/null
 ck start-draft-hint-wait-claude-gone "keys= switched=cswap switch 2" "keys=$(keys) switched=$(switched)"
 
+# a dialog is open (Claude Code 2.1.346): no Ctrl+S (it would hand the dialog the focus), no /compact,
+# the hook waits until the dialog is gone
+dialog_rows() {  # <name> <capture after which the dialog closes> <want keys> <box rows...>
+  local name="$1" at="$2" want="$3"; shift 3
+  reset; cc_reset "$@"; : > "$CC/dialog"; cc_draw; seq_set "switch 2"
+  printf '[ "$1" = %s ] && { rm -f "%s"; bash "%s" draw; }\n' "$at" "$CC/dialog" "$T/cc.sh" > "$CC/on-capture"
+  send PreToolUse --arg tool_name Bash
+  ck "$name" "$want violations=" "$(keys) violations=$(cat "$CC/violations" 2>/dev/null)"
+}
+dialog_rows start-dialog-draft-waits 4 "C-s${NL}/compact${NL}<CR>" 'half typed'
+dialog_rows start-dialog-empty-waits 4 "/compact${NL}<CR>"
+reset; cc_reset 'half typed'; : > "$CC/dialog"; cc_draw; seq_set "switch 2" "switch 2" "switch 2"
+env -i sleep 3600 & GONE=$!
+printf '[ "$1" = 3 ] && kill %s\n' "$GONE" > "$CC/on-capture"
+IC_CLAUDE_PID=$GONE send PreToolUse --arg tool_name Bash
+wait "$GONE" 2>/dev/null
+ck start-dialog-claude-gone "keys= switched=cswap switch 2 box=half typed violations=" "keys=$(keys) switched=$(switched) box=$(cc_rows) violations=$(cat "$CC/violations" 2>/dev/null)"
+
 # screen keeps the old rule for a draft (#99): direct switch, nothing typed
 reset; seq_set "switch 2" "switch 2" "switch 2"
 printf '\0\0\0\0\0\0\0\0\0\0\no\xa0something\n\0\0\0\0\0\0\0\0\0\0\n' > "$T/hardcopy"
@@ -137,6 +155,9 @@ cc_reset 'fix the bug'
 printf '[ "$1" = 3 ] && { printf "%%s\\n" "fix the bugx" > "%s"; bash "%s" draw; }\n' "$CC/rows" "$T/cc.sh" > "$CC/on-capture"
 pc 'fix the bug'
 ck pc-prompt-changing "keys= box=fix the bugx" "keys=$(keys) box=$(cc_rows)"
+# a dialog is open over the restored prompt: no CR (Enter would only queue it)
+cc_reset 'fix the bug'; : > "$CC/dialog"; cc_draw; pc 'fix the bug'
+ck pc-prompt-dialog "keys= note=yes" "keys=$(keys) note=$(err_has 'not resubmitted (input box: dialog)')"
 # typed back right after /compact (stash hint): only compared, 繼續 not sent over it
 cc_reset 'fix the bug'
 reset; hw_state phase=compacting interrupted=1; printf 'mode=retype\nreadable=1\nfix the bug\n' > "$SDIR/smart-compact-draft"

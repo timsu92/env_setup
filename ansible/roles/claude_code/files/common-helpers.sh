@@ -35,14 +35,24 @@ SMART_COMPACT_CACHE_TTL_SEC=3600
 # ---- the input box's draft (#96, see __mux_box_scan and __box_unwrap) ----
 # What the screen shows around the input box, as byte-based awk EREs (LC_ALL=C:
 # a multibyte character must stand on its own or in an alternation, never in a
-# bracket). #102 confirms each of them against a real Claude Code.
-# The "stashed" hint Claude Code shows on the line right above the box while
-# its one-slot Ctrl+S stash holds something: two strings found in the 2.1.336
-# binary, not yet seen on screen (where and how they are drawn is #102's).
-SMART_COMPACT_STASH_HINT_RE='(stashed · ctrl\+s to restore|draft stashed)'
-# The box's text is taller than the box: Claude Code's string is
-# `↑ N more` / `↓ N more` (joined by " · "), taken to sit on a border line.
+# bracket). Measured on Claude Code 2.1.346 (spike captures, 2026-12-12); #102
+# confirms them in its end-to-end tests.
+# The "stashed" hint while the one-slot Ctrl+S stash holds something: right
+# aligned on the line right above the box's top rule, joined to other hints
+# with " · " (e.g. `ctrl+r to search history · draft stashed`).
+SMART_COMPACT_STASH_HINT_RE='draft stashed'
+# The box's text is taller than the box: `↑ N more` / `↓ N more` inside the
+# top / bottom rule (e.g. `─── ↑ 31 more ───`); the ❯ row may be scrolled out.
 SMART_COMPACT_BOX_MORE_RE='(↑|↓) [0-9]+ more'
+# An open dialog (permission prompt, AskUserQuestion). With text in the box
+# the box stays and this line shows above it; Ctrl+S then stashes the draft
+# and gives the dialog the focus, and later typed text is dropped.
+SMART_COMPACT_DIALOG_SEND_RE='Send or clear your message to answer'
+# With an empty box the dialog takes the whole input area (no ❯ row) and
+# shows one of these; a lone digit typed then picks an option.
+SMART_COMPACT_DIALOG_HINT_RE='Do you want to proceed\?|tab to amend|esc to cancel|enter to select'
+# How many lines at the bottom of the screen are searched for those two.
+SMART_COMPACT_DIALOG_LINES=12
 # A big paste shows as `[Pasted text #N +M lines]` (spike E4), not as its text.
 SMART_COMPACT_PASTED_RE='\[Pasted text #[0-9]+'
 # How often a forced flow waiting for a draft it cannot read checks the box again.
@@ -2581,17 +2591,20 @@ __mux_box_scan() {
       while (index(t, R) == 1) { t = substr(t, length(R) + 1); n++ }
       return n >= 8 && substr(t, 1, 1) == " " && length(t) >= length(R) + 2 \
         && substr(t, length(t) - length(R)) == " " R }
-    # A border that shows "↑ N more" / "↓ N more": >= 8 rules, then the marker somewhere.
+    # A border that shows "↑ N more" / "↓ N more": rules, a space, the marker.
     function ismore(s,    t, n) { t = s; n = 0
       while (index(t, R) == 1) { t = substr(t, length(R) + 1); n++ }
-      return n >= 8 && t ~ ENVIRON["IC_MORE"] }
+      return n >= 3 && substr(t, 1, 1) == " " && t ~ ENVIRON["IC_MORE"] }
     function rtrim(s) { sub(/ +$/, "", s); return s }
     BEGIN { P = ENVIRON["IC_P"]; R = ENVIRON["IC_R"] }
     { L[NR] = $0 }
     END {
       found = 0
       for (i = 1; i <= NR; i++) {
-        if (index(L[i], P) != 1 || i < 2 || !(istop(L[i - 1]) || ismore(L[i - 1]))) continue
+        # (under an overflow marker the first row shown can be a continuation row)
+        if (i < 2) continue
+        if (!((index(L[i], P) == 1 && (istop(L[i - 1]) || ismore(L[i - 1]))) \
+          || (ismore(L[i - 1]) && substr(L[i], 1, 2) == "  "))) continue
         for (j = i + 1; j <= NR && !isrule(L[j]) && !ismore(L[j]); j++) ;
         if (j > NR) continue
         text = substr(L[i], length(P) + 1)
@@ -2604,7 +2617,8 @@ __mux_box_scan() {
       if (ENVIRON["IC_M"] == "rows") {
         hint = (bi >= 3 && L[bi - 2] ~ ENVIRON["IC_HINT"])
         more = (ismore(L[bi - 1]) || ismore(L[bj]))
-        pasted = 0; rows = rtrim(substr(L[bi], length(P) + 1))
+        r = L[bi]; if (index(r, P) == 1) r = substr(r, length(P) + 1); else r = substr(r, 3)
+        pasted = 0; rows = rtrim(r)
         for (k = bi + 1; k < bj; k++) {
           r = L[k]; if (substr(r, 1, 2) == "  ") r = substr(r, 3)
           rows = rows "\n" rtrim(r)
@@ -2650,15 +2664,32 @@ __mux_pane_width() {
   printf '%s' "$__w"
 }
 
-# __mux_inputbox_state <backend words...>: empty, placeholder, draft or unsure.
+# __mux_dialog_scan <has box: 0|1> < screen: prints 1 when a dialog is open:
+# the last SMART_COMPACT_DIALOG_LINES non-empty lines hold
+# SMART_COMPACT_DIALOG_SEND_RE, or, with no box found, one of
+# SMART_COMPACT_DIALOG_HINT_RE. Else prints 0. Byte-based (LC_ALL=C).
+__mux_dialog_scan() {
+  IC_BOX="$1" IC_SEND="$SMART_COMPACT_DIALOG_SEND_RE" IC_HINT="$SMART_COMPACT_DIALOG_HINT_RE" \
+    IC_N="$SMART_COMPACT_DIALOG_LINES" LC_ALL=C awk '
+    /[^ ]/ { L[++n] = $0 }
+    END { d = 0
+      for (i = n; i >= 1 && i > n - ENVIRON["IC_N"]; i--) {
+        if (L[i] ~ ENVIRON["IC_SEND"]) d = 1
+        if (ENVIRON["IC_BOX"] == 0 && L[i] ~ ENVIRON["IC_HINT"]) d = 1
+      }
+      print d }'
+}
+
+# __mux_inputbox_state <backend words...>: empty, placeholder, draft, dialog or unsure.
 # One box line with the cursor right after the prompt (tmux: col 2 of that
 # row, 0-based; screen: col 3, 1-based) is empty or, with text, a suggested
 # placeholder; anything else in a box is a draft. No box or no cursor is
 # unsure. screen's hardcopy keeps only the low byte of each character (the
 # prompt reads o+0xa0, a rule NULs) and a CJK character can split a row, so
-# screen never compares rows.
+# screen never compares rows. dialog (__mux_dialog_scan): a dialog is open;
+# every caller treats it like unsure and types nothing (#96).
 __mux_inputbox_state() {
-  local __scr __cur __box __n __row __has __x __y='' __mode='' __f __i __at_prompt=0
+  local __scr __cur __box __n __row __has __x __y='' __mode='' __f __i __at_prompt=0 __dlg=0
   case "${1:-}" in
     tmux)
       [ -n "${2:-}" ] && [ -n "${3:-}" ] || { printf unsure; return 0; }
@@ -2671,6 +2702,7 @@ __mux_inputbox_state() {
       case "$__y" in ''|*[!0-9]*) printf unsure; return 0 ;; esac
       [ "$__mode" = 0 ] || { printf unsure; return 0; }
       __box="$(printf '%s\n' "$__scr" | __mux_box_scan $'\xe2\x9d\xaf\xc2\xa0' $'\xe2\x94\x80')"
+      __dlg="$(printf '%s\n' "$__scr" | __mux_dialog_scan "$([ -n "$__box" ] && echo 1 || echo 0)")"
       ;;
     screen)
       [ -n "${2:-}" ] && [ -n "${3:-}" ] || { printf unsure; return 0; }
@@ -2684,6 +2716,7 @@ __mux_inputbox_state() {
         sleep 0.1
       done
       __box="$(tr '\000' '\001' < "$__f" 2>/dev/null | __mux_box_scan $'o\xa0' $'\001')"
+      __dlg="$(__mux_dialog_scan "$([ -n "$__box" ] && echo 1 || echo 0)" < "$__f" 2>/dev/null)"
       rm -f "$__f"
       # The cursor is read after the hardcopy (up to ~1 s later): a keystroke
       # in between moves it off column 3, which reads as draft (abandon).
@@ -2693,6 +2726,7 @@ __mux_inputbox_state() {
     *) printf unsure; return 0 ;;
   esac
   case "$__x" in ''|*[!0-9]*) printf unsure; return 0 ;; esac
+  [ "$__dlg" = 1 ] && { printf dialog; return 0; }
   [ -n "$__box" ] || { printf unsure; return 0; }
   read -r __n __row __has <<< "$__box"
   if [ "$1" = tmux ]; then

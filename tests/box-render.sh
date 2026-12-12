@@ -90,4 +90,35 @@ ck_w="$(grep -c 'display-message -p -t %1 #{pane_width}' "$FAKE_LOG")"
 [ "$got/$ck_w" = "87/1" ] && pass pane-width "tmux #{pane_width}" || bad pane-width "87/1" "$got/$ck_w"
 FAKE_FAIL_CURSOR=1 bash -c '. "$1"; __mux_pane_width S %1' _ "$LIB" >/dev/null \
   && bad pane-width-fail "fails" "succeeded" || pass pane-width-fail "tmux fails -> fails"
+# ---- measured on Claude Code 2.1.346 (spike raw captures dialog346-*): hint, overflow, open dialogs ----
+R3='───' LONG='──────────────────────────────────────'
+scr "$(printf '%85s' '')draft stashed" "$R3 ↑ 31 more $LONG" '  line 32' '  line 33' "$RULE" '  ⏸ manual mode on'
+b rows-346-overflow-bottom "1 1 0${NL}line 32${NL}line 33"
+scr '' "$R3 ↑ 15 more $LONG" '  line 16' '  line 17' "$R3 ↓ 16 more $LONG" '  ⏸ manual mode on'
+b rows-346-overflow-mid "0 1 0${NL}line 16${NL}line 17"
+scr '  ctrl+r to search history · draft stashed' "$RULE" "❯${NB}hello" "$RULE"
+b rows-346-hint-joined "1 0 0${NL}hello"
+# st <name> <cursor> <want>: __mux_inputbox_state on the screen set up before
+st() {
+  local got
+  got="$(FAKE_CURSOR="$2" bash -c '. "$1"; __mux_inputbox_state tmux S %1' _ "$LIB")"
+  if [ "$got" = "$3" ]; then pass "$1" "$3"; else bad "$1" "$3" "$got"; fi
+}
+scr "$(printf '%85s' '')draft stashed" "$R3 ↑ 31 more $LONG" '  line 32' '  line 33' "$RULE" '  ⏸ manual mode on'
+st state-346-overflow-draft "9 3 0" draft
+DIALOG=(' Bash command' ' spike sleep' ' Do you want to proceed?' '   1. Yes' '   2. Yes, and switch to auto mode' '   3. No')
+scr '● Spike sleep' "${DIALOG[@]}" '  Send or clear your message to answer · ctrl+s to stash' "$RULE" "❯${NB}typed while busy" "$RULE" '  ⏸ manual mode on'
+st state-346-dialog-with-draft "18 9 0" dialog
+scr '● Spike sleep' "${DIALOG[@]:0:3}" ' ❯ 1. Yes' "${DIALOG[@]:4}" ' tab to amend · esc to cancel'
+st state-346-dialog-empty-box "1 8 0" dialog
+scr "$RULE" '  Ask · Color' '  Which color?' '    1. Red' '    3. Type something else' '  Send or clear your message to answer · ctrl+s to stash' "$RULE" "❯${NB}draft for ask" "$RULE" '  ⏸ manual mode on'
+st state-346-ask-with-draft "15 7 0" dialog
+scr '  Which color?' '  enter to select · esc to cancel'
+st state-346-ask-empty-box "1 1 0" dialog
+# the hints of a dialog with a box under them (no "Send or clear" line) are not an open dialog
+scr '● told the user: press esc to cancel' "$RULE" "❯${NB}" "$RULE" '  ? for shortcuts'
+st state-346-hint-words-with-box "2 2 0" empty
+# "Send or clear…" far up in the history (above the bottom 12 lines) does not count
+scr '  Send or clear your message to answer · ctrl+s to stash' 1 2 3 4 5 6 7 8 9 10 11 12 "$RULE" "❯${NB}" "$RULE" '  ? for shortcuts'
+st state-346-old-dialog-line "2 14 0" empty
 exit $fail

@@ -11,8 +11,12 @@
 # $CC): hint (a line drawn right above the top border), more (text added to the
 # bottom border), cs-noop / cu-noop (the key does nothing, as with a dialog
 # open), before-cs (text the user types right before C-s acts), after-cu (text
-# the user types right after C-u), on-capture (a script run before each capture,
-# with $CC/ncap counting captures). cc_draw writes the screen and the cursor
+# the user types right after C-u), dialog (a permission dialog is open, drawn
+# the way Claude Code 2.1.346 does: above the box with a "Send or clear your
+# message to answer" line when the box holds text, in place of the whole input
+# area when it is empty), on-capture (a script run before each capture,
+# with $CC/ncap counting captures). A key sent while dialog is set is logged to
+# $CC/violations. cc_draw writes the screen and the cursor
 # into $FAKE_SCREEN_DIR for pane %3.
 CC="$T/cc"; mkdir -p "$CC" "$T/screens"
 export CC FAKE_SCREEN_DIR="$T/screens"
@@ -22,13 +26,19 @@ RULE='────────────────────────�
 draw() {
   local -a rows=() lines=('● output'); local r y x last
   [ -s "$CC/rows" ] && mapfile -t rows < "$CC/rows"
-  if [ -e "$CC/hint" ]; then lines+=("$(cat "$CC/hint")"); else lines+=(''); fi
+  if [ -e "$CC/dialog" ] && [ "${#rows[@]}" = 0 ]; then
+    lines+=(' Bash command' ' Do you want to proceed?' ' ❯ 1. Yes' '   2. No' ' tab to amend · esc to cancel')
+    printf '%s\n' "${lines[@]}" > "$FAKE_SCREEN_DIR/%3"; printf '1 6 0\n' > "$FAKE_SCREEN_DIR/%3.cursor"; return
+  fi
+  if [ -e "$CC/dialog" ]; then
+    lines=('● output' ' Do you want to proceed?' '   1. Yes' '  Send or clear your message to answer · ctrl+s to stash')
+  elif [ -e "$CC/hint" ]; then lines+=("$(cat "$CC/hint")"); else lines+=(''); fi
   lines+=("$RULE")
-  if [ "${#rows[@]}" = 0 ]; then lines+=("❯$NB"); y=3; x=2
+  if [ "${#rows[@]}" = 0 ]; then lines+=("❯$NB"); y=$((${#lines[@]} - 1)); x=2
   else
     lines+=("❯$NB${rows[0]}")
     for r in "${rows[@]:1}"; do lines+=("  $r"); done
-    y=$((3 + ${#rows[@]} - 1)); last="${rows[-1]}"; x=$((2 + ${#last}))
+    y=$((${#lines[@]} - 1)); last="${rows[-1]}"; x=$((2 + ${#last}))
   fi
   if [ -e "$CC/more" ]; then lines+=("$RULE $(cat "$CC/more") ─"); else lines+=("$RULE"); fi
   lines+=('  ? for shortcuts')
@@ -59,6 +69,7 @@ while [ $# -gt 0 ]; do
 done
 if [ "$lit" = 1 ]; then
   t="${keys[-1]}"
+  [ -e "$CC/dialog" ] && echo "typed while a dialog is open: $t" >> "$CC/violations"
   if [ "$t" = $'\r' ]; then
     cat "$CC/rows" >> "$CC/submitted" 2>/dev/null; echo '<CR>' >> "$CC/submitted"
     if head -n1 "$CC/rows" 2>/dev/null | grep -q '^/compact' && [ -e "$CC/busy" ] && [ -e "$CC/stash" ]; then
@@ -66,7 +77,7 @@ if [ "$lit" = 1 ]; then
     else
       : > "$CC/rows"
     fi
-  else
+  elif [ ! -e "$CC/dialog" ]; then  # (an open dialog drops typed text)
     append "$t"
   fi
   draw; exit 0
@@ -74,6 +85,7 @@ fi
 for k in "${keys[@]}"; do
   case "$k" in
     C-s)
+      [ -e "$CC/dialog" ] && echo "C-s while a dialog is open" >> "$CC/violations"
       [ -e "$CC/cs-noop" ] && continue
       [ -e "$CC/before-cs" ] && { append "$(cat "$CC/before-cs")"; rm -f "$CC/before-cs"; }
       if [ -s "$CC/rows" ]; then mv "$CC/rows" "$CC/stash"; : > "$CC/rows"

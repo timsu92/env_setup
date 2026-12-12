@@ -1396,24 +1396,79 @@ nfresh idle 100000; board "started $NOW"
 nudge "$NOW"
 ck nudge-small-context "0|started $NOW" "$(sent %5)|$(bd)" "sidB's context is 100000, below the minimum: nothing is sent"
 
+# a draft in sidB's box (#100): the box model of tests/lib/cc-box.sh plays Claude Code in pane %5 (Ctrl+S stashes,
+# Ctrl+U clears, a CR submits); its hooks go only to the rows that call mnudge
+source "$TESTS_DIR/lib/cc-box.sh"
+export CC_PANE=%5
+CC_ON_SEND="$FAKE_ON_SEND" CC_ON_CAPTURE="$FAKE_ON_CAPTURE"
+unset FAKE_ON_SEND FAKE_ON_CAPTURE
+# mnudge <now>: nudge with the box model behind the fake tmux
+mnudge() { FAKE_ON_SEND="$CC_ON_SEND" FAKE_ON_CAPTURE="$CC_ON_CAPTURE" nudge "$@"; }
+# mdraft <row>...: nfresh, a board, and these rows in sidB's box
+mdraft() { nfresh; board "started $NOW"; cc_reset "$@"; }
+# k5: every key that went to %5, in order: C-s, C-e C-u…, a typed text (the nudge as /compact) or <CR>
+k5() {
+  grep ' send-keys .*-t %5 ' "$FAKE_LOG" | sed -e 's/^tmux -S [^ ]* send-keys -l -t %5 //' -e 's/^tmux -S [^ ]* send-keys -t %5 //' \
+    -e "s|^/compact $NTXT\$|/compact|" | sed "s/\r/<CR>/"
+}
+mdraft 'hello'
+mnudge "$NOW"
+ck nudge-draft-stash "C-s|/compact|<CR>|session sidB sent $NOW|yes|hello|" "$(k5 | tr '\n' '|')$(bsb)|$(in_waiting "$NOW")|$(cc_stash)|$(cc_rows)" "sidB's box holds a draft and no stash hint: one Ctrl+S, the box reads empty, /compact goes in, sent is on the board and the round waits for sidB; the draft is in Claude Code's stash"
+mdraft 'hello'; : > "$CC/cs-noop"
+mnudge "$NOW"
+ck nudge-draft-stash-not-empty "C-s|session sidB skipped $NOW|no|hello" "$(k5 | tr '\n' '|')$(bsb)|$(in_waiting "$NOW")|$(cc_rows)" "Ctrl+S leaves the box as it was: no /compact, sidB is skipped and not waited for, the draft is still in the box"
+mdraft 'hello'; : > "$CC/dialog"; cc_draw
+mnudge "$NOW"
+ck nudge-draft-dialog "|started $NOW|yes|" "$(k5 | tr '\n' '|')|$(bd)|$(in_waiting "$NOW")|$(cat "$CC/violations" 2>/dev/null)" "a permission dialog is open above sidB's draft: no key at all this lap, no mark, sidB is still waited for"
+mdraft; : > "$CC/dialog"; cc_draw
+mnudge "$NOW"
+ck nudge-dialog-empty-box "|started $NOW|yes|" "$(k5 | tr '\n' '|')|$(bd)|$(in_waiting "$NOW")|$(cat "$CC/violations" 2>/dev/null)" "a dialog took sidB's whole input area (empty box): no key this lap, no mark, still waited for"
+# tmux cannot send at all: neither Ctrl+S nor /compact went in, so nothing is recorded and the next lap tries again
 nfresh; board "started $NOW"
 printf '%s\n❯%shello\n%s\n' "$RULE" "$NB" "$RULE" > "$FAKE_SCREEN_DIR/%5"; echo "8 1 0" > "$FAKE_SCREEN_DIR/%5.cursor"
-nudge "$NOW"
-ck nudge-draft "0|session sidB skipped $NOW|no" "$(keys5)|$(bsb)|$(in_waiting "$NOW")" "sidB's input box holds a draft: no key goes to %5, sidB is marked skipped now and the round does not wait for it"
+FAKE_FAIL_SEND_KEYS=1 nudge "$NOW"
+ck nudge-draft-keys-fail "1|0|started $NOW|yes" "$(grep -c 'send-keys -t %5 C-s' "$FAKE_LOG")|$(sent %5)|$(bd)|$(in_waiting "$NOW")" "send-keys fails for sidB's pane: Ctrl+S was tried once, no /compact, no mark (not skipped), sidB is still waited for"
 # the board says compacting by the time the lock is taken: the draft does not turn it into skipped
 nfresh; board "started $NOW"
 printf '%s\n❯%shello\n%s\n' "$RULE" "$NB" "$RULE" > "$FAKE_SCREEN_DIR/%5"; echo "8 1 0" > "$FAKE_SCREEN_DIR/%5.cursor"
 FAKE_ON_CAPTURE="printf 'started %s\nsession sidB compacting %s\n' $NOW $((NOW - 10)) > '$BOARD'" nudge "$NOW"
 ck nudge-draft-compacting-kept "0|session sidB compacting $((NOW - 10))" "$(keys5)|$(bsb)" "sidB turns compacting on the board after its draft was seen and before the lock is taken: the compacting mark stays, nothing is sent"
+# a stash hint above sidB's box: Ctrl+S would overwrite the user's own stash, so #96's retype rule applies: a single line
+# that reads back whole is cleared, /compact goes in and the text is typed straight back; anything else waits a lap
+HINT='  draft stashed · ctrl+s to restore'
+mdraft 'fix the bug'; echo "$HINT" > "$CC/hint"; echo 'mine' > "$CC/stash"; cc_draw
+mnudge "$NOW"
+ck nudge-draft-hint-retype "C-e C-u|/compact|<CR>|fix the bug|session sidB sent $NOW|yes|mine|fix the bug" "$(k5 | tr '\n' '|')$(bsb)|$(in_waiting "$NOW")|$(cc_stash)|$(cc_rows)" "a stash hint and a readable single line: no Ctrl+S, the line is cleared, /compact goes in, the line is typed back at once; sent, waited for, the user's stash untouched"
+for kind in more multiline pasted; do
+  case "$kind" in
+    more) mdraft 'line 7' 'line 8'; echo '↓ 3 more' > "$CC/more" ;;
+    multiline) mdraft 'first line' 'x' ;;
+    pasted) mdraft '[Pasted text #1 +5 lines]' ;;
+  esac
+  echo "$HINT" > "$CC/hint"; echo 'mine' > "$CC/stash"; cc_draw
+  mnudge "$NOW"
+  ck "nudge-draft-hint-$kind" "|started $NOW|yes|mine" "$(k5 | tr '\n' '|')|$(bd)|$(in_waiting "$NOW")|$(cc_stash)" "a stash hint and a draft that cannot be read whole ($kind): no key this lap, not skipped, still waited for, the user's stash untouched"
+done
+# the box changes after the look and before the keys (the user types): this lap sends nothing and gives the claim back
+mdraft 'fix the bug'; echo "$HINT" > "$CC/hint"; cc_draw
+# (once sidB is claimed on the board, that is between the look and the keys)
+printf '%s\n' "grep -q '^session sidB sent ' '$BOARD' && [ ! -e '$CC/typed' ] && { : > '$CC/typed'; printf 'fix the bug more\\n' > '$CC/rows'; bash '$T/cc.sh' draw; }; true" > "$CC/on-capture"
+mnudge "$NOW"
+ck nudge-draft-hint-changed "|started $NOW|yes|fix the bug more" "$(k5 | tr '\n' '|')|$(bd)|$(in_waiting "$NOW")|$(cc_rows)" "sidB's box gets more text between the look and the keys: no key, no mark (the claim is taken back), the box is as the user left it"
+# Ctrl+U clears nothing: the draft is still there as it was, nothing is typed back, sidB is skipped
+mdraft 'fix the bug'; echo "$HINT" > "$CC/hint"; : > "$CC/cu-noop"; cc_draw
+mnudge "$NOW"
+ck nudge-draft-hint-not-cleared "C-e C-u|session sidB skipped $NOW|no|fix the bug" "$(k5 | tr '\n' '|')$(bsb)|$(in_waiting "$NOW")|$(cc_rows)" "Ctrl+U does nothing: no /compact, nothing typed back, sidB is skipped and not waited for, the draft is still in the box"
+
 # a nudge whose text went in but whose CR did not (__mux_send types the two in two calls): on tmux the box then
 # holds exactly the nudge, and only the CR is sent; any other draft is left alone
 half_sent() { printf '%s\n❯%s%s\n%s\n' "$RULE" "$NB" "$1" "$RULE" > "$FAKE_SCREEN_DIR/%5"; echo "8 1 0" > "$FAKE_SCREEN_DIR/%5.cursor"; }
 nfresh; board "started $NOW"; half_sent "/compact $NTXT"
 nudge "$NOW"
 ck nudge-half-sent-resubmitted "0|1|1|session sidB sent $NOW" "$(sent %5)|$(crs)|$(keys5)|$(bsb)" "sidB's box holds exactly the nudge (its CR was lost): one CR and nothing else goes to %5, no second /compact text, and sent is on the board"
-nfresh; board "started $NOW"; half_sent "/compact $NTXT but with something else after it"
-nudge "$NOW"
-ck nudge-other-draft-untouched "0|session sidB skipped $NOW|no" "$(keys5)|$(bsb)|$(in_waiting "$NOW")" "a different draft in sidB's box (it only starts like the nudge): no key goes to %5, it is a draft like any other (skipped, not waited for), no sent"
+mdraft "/compact $NTXT but with something else after it"
+mnudge "$NOW"
+ck nudge-other-draft-stashed "C-s|/compact|<CR>|session sidB sent $NOW" "$(k5 | tr '\n' '|')$(bsb)" "a different draft in sidB's box (it only starts like the nudge): no lone CR, it is stashed like any other draft and the nudge goes in"
 nfresh; board "started $NOW" "session sidB sent $((NOW - 30))"; half_sent "/compact $NTXT"
 nudge "$NOW"
 ck nudge-half-sent-fresh "0|session sidB sent $((NOW - 30))" "$(keys5)|$(bsb)" "the half-sent nudge is there but sent is 30 s old: no CR yet"
@@ -1524,6 +1579,15 @@ SMART_COMPACT_SELF=sidA icx "__round_nudge $NOW" 2>/dev/null & n2=$!
 wait "$n1" "$n2"
 unset FAKE_ON_CAPTURE
 ck nudge-two-waiters-one-send "1|session sidB sent $NOW" "$(sent %5)|$(bsb)" "two waiters (both sidA) pick sidB at the same time, both looking at its box before either sends: it gets one /compact, not two"
+# the same with a draft in sidB's box (#100): both look at the draft before either takes the lock, and Ctrl+S is a
+# one-slot stash (a second one on the emptied box would pop the draft back), so only one Ctrl+S and one /compact go in
+mdraft 'hello'
+export FAKE_ON_SEND="$CC_ON_SEND" FAKE_ON_CAPTURE="$CC_ON_CAPTURE; sleep 0.5"
+SMART_COMPACT_SELF=sidA icx "__round_nudge $NOW" 2>/dev/null & n1=$!
+SMART_COMPACT_SELF=sidA icx "__round_nudge $NOW" 2>/dev/null & n2=$!
+wait "$n1" "$n2"
+unset FAKE_ON_SEND FAKE_ON_CAPTURE
+ck nudge-two-waiters-one-stash "1|1|session sidB sent $NOW|hello|" "$(grep -c 'send-keys -t %5 C-s' "$FAKE_LOG")|$(sent %5)|$(bsb)|$(cc_stash)|$(cc_rows)" "two waiters pick sidB with a draft at the same time, both seeing the draft: one Ctrl+S and one /compact, sent on the board, the draft in the stash (not popped back) and the box empty"
 
 # when to nudge (#94): an idle session whose cache is still well hot waits until every busy session on the list has
 # started compacting (or is done), so it does not stop for good while the others still work. sidC (pane %6) is busy.

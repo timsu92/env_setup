@@ -2231,6 +2231,34 @@ __round_nudge_held() {
   return 1
 }
 
+# __round_nudge_unclaim <sessionId> <now> <rc> <prev> <id>: __round_nudge claimed the session with
+# `sent <now>` and then could not send: rc 1 (the box did not get empty) marks it skipped, as the
+# rule for a session that cannot take part says; any other puts back <prev> (its mark before the
+# claim, __round_mark_of's "<state> <epoch>", or none), so the next lap tries again. Only while the
+# board (still round <id> when given) holds that very claim: a compacting the session's own
+# PreCompact wrote meanwhile stays. 1 when the board is gone (the caller's loop ends), else 0.
+__round_nudge_unclaim() {
+  local out='' s st e
+  __round_lock || return 1
+  __round_read
+  if [ "$RB_exists" = 1 ] && [ -n "$5" ] && [ "$RB_id" != "$5" ]; then RB_exists=0; fi
+  if [ "$RB_exists" = 1 ] && [ "$(__round_mark_of "$1")" = "sent $2" ]; then
+    if [ "$3" = 1 ]; then
+      __round_put "$1" skipped "$2"
+    elif [ -n "$4" ]; then
+      __round_put "$1" "${4% *}" "${4##* }"
+    else
+      while read -r s st e; do
+        [ -n "$s" ] && [ "$s" != "$1" ] && out+="$s $st $e"$'\n'
+      done <<< "$RB_sessions"
+      RB_sessions="${out%$'\n'}"
+    fi
+    __round_write || true
+  fi
+  __round_unlock
+  [ "$RB_exists" = 1 ]
+}
+
 # __round_nudge <now> [<detail> [<id>]]: for the gate that waits for the round (and for a gate whose check of a
 # round it does not wait for gets `switch` from the planned query, see __gate), types `/compact <text>`
 # (SMART_COMPACT_NUDGE_COMPACT_TEXT) into every session that has to compact before the switch
@@ -2267,22 +2295,36 @@ __round_nudge_held() {
 # __mux_inputbox_state sleeps and retries (the lock may not be held for that), so a draft typed
 # after the look is the price: /compact then follows the draft, as the planned flow's key can.
 #   - empty or a placeholder: the nudge is typed
-#   - a draft: the session does not take part (the existing rule: a draft in the box means no
-#     part in the round), so it is marked `skipped` and the round stops waiting for it; its own
-#     later PreCompact still overwrites that with `compacting`. The one exception is on tmux a box
+#   - a draft (#100): it is cleared out of the way first, as the forced flow does (__box_plan and the
+#     rest of the "clearing a draft" helpers), and the round waits for the session as usual. With no
+#     stash hint, one Ctrl+S and /compact once the box reads empty (__box_stash_send); with the hint
+#     and a single line that reads back whole, the line is cleared, /compact typed and the line typed
+#     back at once (__box_retype_send), after a last look that the box still holds what was looked at.
+#     The rows are left as `smart-compact-draft` in that session's own directory, for its PostCompact
+#     to compare once the draft is back (__hw_hold_foreign in smart-compact-forced.sh: a note, no
+#     key). A box that does not get empty marks it `skipped` (the session cannot take part, and its
+#     own later PreCompact still overwrites that with `compacting`). A hinted draft that cannot be
+#     read whole (overflow, pasted text, more than one line) gets nothing this lap and no mark: the
+#     next lap looks again. Before any of that, on tmux a box
 #     that holds exactly this nudge (__mux_box_text, every space, tab, CR and LF removed on both
 #     sides, as __hw_resume compares): our own half-sent one (__mux_send types the text and the
 #     CR as two calls and the CR can be rejected), which gets only a CR (__mux_cr). On screen
-#     the box text cannot be compared, so a half-sent nudge there is a draft like any other
-#   - no box to be seen, or copy mode (unsure): nothing is done and nothing is marked, the next
-#     lap looks again
+#     the box text cannot be read and no Ctrl+S can be sent (#99), so a draft there, a half-sent
+#     nudge too, still marks the session `skipped`
+#   - a dialog (__mux_inputbox_state's dialog), no box to be seen, or copy mode (unsure): nothing is
+#     done and nothing is marked, the next lap looks again
 # Under the lock the board is read again and the pick is looked at once more
 # (__round_nudge_open): two waiters that picked the same session together send only once,
 # because the second sees the first one's `sent`; a session that has meanwhile turned
 # compacting, compacted or exempt keeps that mark; a board that has gone (the round is over)
 # gets no key and ends the loop. The key is typed under the lock (it does not sleep), and
 # `session <sid> sent <now>` is put on the board only when the send (or the CR) went through, so
-# a failed one is tried again on the next lap. A session that never turns `compacting` is sent
+# a failed one is tried again on the next lap. A draft is the exception: clearing it waits for the
+# box, which may not happen under the lock, so `sent <now>` is put on the board first as a claim
+# (the second waiter sees it and sends no Ctrl+S of its own) and the keys go out after the lock is
+# released. A box that did not get empty turns the claim into `skipped`, a key that failed or a box
+# that changed before the keys gives the earlier mark back (__round_nudge_unclaim), only while the
+# board still holds the claim. A session that never turns `compacting` is sent
 # to again after SMART_COMPACT_SENT_TTL_SEC, and `sent` stays on the roll call's list meanwhile
 # (__round_waiting does not look at it). The status is not read again before the key: a session
 # that has just started working gets its /compact after its turn, which is what its own compact
@@ -2291,9 +2333,10 @@ __round_nudge_held() {
 __round_nudge() {
   # shellcheck disable=SC2086  # the board fields, split on purpose (__RB_VARS)
   local now="${1:-0}" $__RB_VARS
-  local self scan pid sid status wf name ns cwd roll tp ctx hot mux need ph dir box i want got act ok
+  local self scan pid sid status wf name ns cwd roll tp ctx hot mux need ph dir box i want got act ok claimed prev rc
   local detail="${2:-}" have_detail=0 held='' want_id="${3:-}"
-  local -a pick_sid=() pick_mux=() mw=()
+  local HW_PLAN HW_DRAFT_ROWS HW_DRAFT_READABLE HW_DRAFT_TEXT HW_DRAFT_N
+  local -a pick_sid=() pick_mux=() pick_dir=() mw=()
   [ "$#" -lt 2 ] || have_detail=1
   want="$(printf '%s' "/compact $SMART_COMPACT_NUDGE_COMPACT_TEXT" | LC_ALL=C tr -d ' \t\r\n')"
   case "$now" in ''|*[!0-9]*) now=0 ;; esac
@@ -2324,7 +2367,7 @@ __round_nudge() {
       fi
       [ "$held" = 0 ] || continue
     fi
-    pick_sid+=("$sid") pick_mux+=("$mux")
+    pick_sid+=("$sid") pick_mux+=("$mux") pick_dir+=("$dir")
   done 3<<< "$scan"
   for i in "${!pick_sid[@]}"; do
     sid="${pick_sid[i]}"
@@ -2337,8 +2380,17 @@ __round_nudge() {
         if [ "${mw[0]}" = tmux ] && got="$(__mux_box_text "${mw[1]}" "${mw[2]}" </dev/null 2>/dev/null)" \
             && [ "$got" = "$want" ]; then
           act=cr
-        else
+        elif [ "${mw[0]}" != tmux ]; then
           act=skip
+        else
+          # (#96's look at the box: anything it cannot decide now, a dialog or a hinted draft that
+          # cannot be read whole, waits for the next lap, with nothing sent and nothing marked)
+          __box_plan "${mw[@]}" </dev/null >/dev/null 2>&1 || continue
+          case "$HW_PLAN" in
+            none) ;;
+            stash|retype) act="$HW_PLAN" ;;
+            *) continue ;;
+          esac
         fi ;;
       *) continue ;;
     esac
@@ -2347,12 +2399,19 @@ __round_nudge() {
     # (a board that another round has replaced since is not the round this nudge is for: it ends the loop like a board
     # that is gone)
     if [ "$RB_exists" = 1 ] && [ -n "$want_id" ] && [ "$RB_id" != "$want_id" ]; then RB_exists=0; fi
+    claimed=0
     if [ "$RB_exists" = 1 ] && __round_nudge_open "$sid" "$now"; then
       ok=1
       case "$act" in
         skip) __round_put "$sid" skipped "$now" ;;
         cr)
           if __mux_cr "${mw[@]}" </dev/null >/dev/null 2>&1; then __round_put "$sid" sent "$now"; else ok=0; fi ;;
+        stash|retype)
+          # (claimed with `sent` under the lock, so a second waiter sends no Ctrl+S of its own; the keys go out
+          # after the lock is released, because waiting for the box to empty sleeps)
+          prev="$(__round_mark_of "$sid")"
+          __round_put "$sid" sent "$now"
+          claimed=1 ;;
         *)
           if __mux_send "${mw[@]}" "/compact $SMART_COMPACT_NUDGE_COMPACT_TEXT" </dev/null >/dev/null 2>&1; then
             __round_put "$sid" sent "$now"
@@ -2360,10 +2419,23 @@ __round_nudge() {
             ok=0
           fi ;;
       esac
-      [ "$ok" = 0 ] || __round_write || true
+      [ "$ok" = 0 ] || __round_write || claimed=0
     fi
     __round_unlock
     [ "$RB_exists" = 1 ] || return 0
+    [ "$claimed" = 1 ] || continue
+    __box_draft_write "${pick_dir[i]}/smart-compact-draft"
+    if [ "$act" = stash ]; then
+      __box_stash_send "/compact $SMART_COMPACT_NUDGE_COMPACT_TEXT" "${mw[@]}" </dev/null >/dev/null 2>&1; rc=$?
+    elif got="$(__hw_box_rows "${mw[@]}" </dev/null 2>/dev/null)" && [ "$got" = "$HW_DRAFT_ROWS" ]; then
+      __box_retype_send "/compact $SMART_COMPACT_NUDGE_COMPACT_TEXT" "${mw[@]}" </dev/null >/dev/null 2>&1; rc=$?
+    else
+      # (the box is not what was looked at any more, the user may be typing: the next lap looks again)
+      rc=3
+    fi
+    [ "$rc" != 0 ] || continue
+    rm -f "${pick_dir[i]}/smart-compact-draft" 2>/dev/null
+    __round_nudge_unclaim "$sid" "$now" "$rc" "$prev" "$want_id" || return 0
   done
   return 0
 }
@@ -3256,14 +3328,14 @@ __hw_clear() {
 }
 
 # __box_stash_send <text> <backend words...>: one Ctrl+S, then <text> (and a
-# CR) once the box reads empty within 1 s. 1: Ctrl+S could not be sent or the
-# box did not get empty (a dialog that came up, the user typing): nothing is
-# typed. 2: <text> could not be typed, and a second Ctrl+S on the empty box
-# pops the stash back.
+# CR) once the box reads empty within 1 s. 1: the box did not get empty (a
+# dialog that came up, the user typing): nothing is typed. 2: a key could not
+# be sent: Ctrl+S (nothing happened), or <text>, and then a second Ctrl+S on
+# the empty box pops the stash back.
 __box_stash_send() {
   local t="$1"
   shift
-  __mux_key "$@" C-s || return 1
+  __mux_key "$@" C-s || return 2
   __hw_box_cleared "$@" || return 1
   __mux_send "$@" "$t" && return 0
   __mux_key "$@" C-s

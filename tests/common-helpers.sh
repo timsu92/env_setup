@@ -1264,6 +1264,14 @@ out="$(ibs '34 5 0' 'tmux /tmp/s %3')"
 tfix "${HIST[@]}" '● it says ⎿ Queued · in the docs' '  Queued · ctrl+x' '' "$RULE" "❯${NB}" "$RULE" '  ? for shortcuts'
 out="$(ibs '2 7 0' 'tmux /tmp/s %3')"
 [ "$out" = empty ] && pass box-tmux-queued-lookalike "Queued not at the start of a ⎿ line -> empty" || bad box-tmux-queued-lookalike "got" "$out"
+# a tool result whose first line starts with `Queued · ` is drawn the same way, `  ⎿  ` and all: only
+# Claude Code's own line (`Queued · ctrl+x ctrl+s to send now`, or that cut short by a narrow pane) counts
+tfix "${HIST[@]}" '● Bash(cat notes.txt)' '  ⎿  Queued · send later' '' "$RULE" "❯${NB}" "$RULE" '  ? for shortcuts'
+out="$(ibs '2 7 0' 'tmux /tmp/s %3')"
+[ "$out" = empty ] && pass box-tmux-queued-tool-output "a tool result 'Queued · send later' under ⎿, empty box -> empty" || bad box-tmux-queued-tool-output "got" "$out"
+tfix "${HIST[@]}" '❯ during-hook' '  ⎿  Queued · ctrl+x' '' "$RULE" "❯${NB}fix" "$RULE" '  ? for shortcuts'
+out="$(ibs '5 7 0' 'tmux /tmp/s %3')"
+[ "$out" = queued ] && pass box-tmux-queued-narrow "the Queued line cut short (narrow pane) above a draft -> queued" || bad box-tmux-queued-narrow "got" "$out"
 # screen's hardcopy keeps one byte: ⎿ -> \xbf, · -> \xb7
 sfix "$SH  \xbf  Queued \xb7 ctrl+x ctrl+s to send now\n\n$SR\no\xa0Press up to edit queued messages\n$SR\n"
 out="$(ibs '(3,20)/(80,24)+1024' 'screen 123.x 2')"

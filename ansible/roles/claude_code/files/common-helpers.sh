@@ -77,8 +77,12 @@ SMART_COMPACT_DIALOG_FOOTER_LINES=3
 # text, any number of rows above the box: a spinner, a tip, a todo list or a dialog can be in
 # between, so every line above the box is looked at), and an empty box shows
 # `Press up to edit queued messages` with the cursor at column 2. Nothing may be typed then, or it
-# piles onto that message. \xbf and \xb7 are what screen's hardcopy keeps of ⎿ and ·.
-SMART_COMPACT_QUEUED_RE=$'^ *(⎿|\xbf) +Queued (·|\xb7) '
+# piles onto that message. A tool result whose first line starts with `Queued` is drawn under the
+# same `  ⎿  `, so the whole line must be Claude Code's: SMART_COMPACT_QUEUED_RE and then nothing,
+# or SMART_COMPACT_QUEUED_HINT or the start of it (a narrow pane cuts or wraps it; not measured,
+# 2.1.346 at 100 columns shows it whole). \xbf and \xb7 are what screen's hardcopy keeps of ⎿ and ·.
+SMART_COMPACT_QUEUED_RE=$'^ *(⎿|\xbf) +Queued'
+SMART_COMPACT_QUEUED_HINT=' · ctrl+x ctrl+s to send now'
 SMART_COMPACT_QUEUED_BOX_RE='^Press up to edit queued messages *$'
 # A big paste shows as `[Pasted text #N +M lines]` (spike E4), not as its text.
 SMART_COMPACT_PASTED_RE='\[Pasted text #[0-9]+'
@@ -2879,13 +2883,14 @@ __mux_backend() {
 # The stats line has a fourth field: 1 when the first line above the top rule
 # that is neither blank nor the stash hint is a dialog's
 # SMART_COMPACT_DIALOG_SEND_RE line, a fifth: 1 when any line above the top
-# rule is SMART_COMPACT_QUEUED_RE (a queued message), and a sixth: 1 when the
+# rule is Claude Code's queued line (SMART_COMPACT_QUEUED_RE), and a sixth: 1 when the
 # box is one row reading SMART_COMPACT_QUEUED_BOX_RE (its cursor decides,
 # __mux_inputbox_state). Byte-based (LC_ALL=C).
 __mux_box_scan() {
   IC_P="$1" IC_R="$2" IC_M="${3:-}" IC_HINT="$SMART_COMPACT_STASH_HINT_RE" IC_MORE="$SMART_COMPACT_BOX_MORE_RE" \
     IC_PASTED="$SMART_COMPACT_PASTED_RE" IC_SEND="$SMART_COMPACT_DIALOG_SEND_RE" \
-    IC_QUE="$SMART_COMPACT_QUEUED_RE" IC_QBOX="$SMART_COMPACT_QUEUED_BOX_RE" LC_ALL=C awk '
+    IC_QUE="$SMART_COMPACT_QUEUED_RE" IC_QH="$SMART_COMPACT_QUEUED_HINT" IC_QH2="${SMART_COMPACT_QUEUED_HINT/·/$'\xb7'}" \
+    IC_QBOX="$SMART_COMPACT_QUEUED_BOX_RE" LC_ALL=C awk '
     function isrule(s,    t, n) { t = s; sub(/ +$/, "", t); n = 0
       while (index(t, R) == 1) { t = substr(t, length(R) + 1); n++ }
       return t == "" && n >= 8 }
@@ -2902,6 +2907,10 @@ __mux_box_scan() {
       while (index(t, R) == 1) { t = substr(t, length(R) + 1); n++ }
       return n >= 3 && substr(t, 1, 1) == " " && t ~ ENVIRON["IC_MORE"] }
     function rtrim(s) { sub(/ +$/, "", s); return s }
+    # Claude Code'"'"'s queued line: the head, then nothing or the start of the hint (see SMART_COMPACT_QUEUED_HINT).
+    function isqueued(s,    t) { if (s !~ ENVIRON["IC_QUE"]) return 0
+      t = s; sub(ENVIRON["IC_QUE"], "", t); t = rtrim(t)
+      return t == "" || index(ENVIRON["IC_QH"], t) == 1 || index(ENVIRON["IC_QH2"], t) == 1 }
     BEGIN { P = ENVIRON["IC_P"]; R = ENVIRON["IC_R"] }
     { L[NR] = $0 }
     END {
@@ -2934,7 +2943,7 @@ __mux_box_scan() {
         dlg = (L[k] ~ ENVIRON["IC_SEND"]); break
       }
       que = 0
-      for (k = bi - 2; k >= 1; k--) if (L[k] ~ ENVIRON["IC_QUE"]) { que = 1; break }
+      for (k = bi - 2; k >= 1; k--) if (isqueued(L[k])) { que = 1; break }
       r = L[bi]; qbox = 0
       if (n == 1 && index(r, P) == 1) { r = substr(r, length(P) + 1); qbox = (rtrim(r) ~ ENVIRON["IC_QBOX"]) }
       if (ENVIRON["IC_M"] == "rows") {

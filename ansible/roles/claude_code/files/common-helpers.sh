@@ -52,6 +52,11 @@ SMART_COMPACT_PAUSE_TEXT='目前用量接近上限，系統會在這個 task 結
 SMART_COMPACT_PLANNED_COMPACT_TEXT='使用者目前不在場，不知道上次查看之後發生了什麼事。摘要請保留這幾個 task 過程中發現的事、完成了什麼與結果如何，以及每一個還在等使用者回答的問題，讓使用者回來問的時候答得出來。compact 之後不用先回報，依摘要接著做下一個 task。'
 SMART_COMPACT_CANCEL_TEXT='用量已經恢復，不需要停下了。請忽略先前的暫停要求，繼續正常工作，不用寫 [[STOP_FOR_COMPACT]]。'
 SMART_COMPACT_CONTINUE_TEXT='繼續'
+# What /smart-compact-pause answers (the block reason, shown to the user only), by where the flow is.
+SMART_COMPACT_PAUSE_REPLY_STANDBY='smart compact：下一次計畫切換會暫停在 compact 之前'
+SMART_COMPACT_PAUSE_REPLY_ARMED='smart compact：agent 做完這個 task 停下後會暫停，不會自動 compact'
+SMART_COMPACT_PAUSE_REPLY_PAUSED='smart compact：已暫停在 compact 之前，自己 /compact 時照常切帳號'
+SMART_COMPACT_PAUSE_REPLY_LATER='smart compact：這次 compact 照常進行，下一次計畫切換會暫停在 compact 之前'
 
 # ---- the forced switch flow (hooks/smart-compact-forced.sh) ----
 # A stopping phase older than this means the queued /compact never ran.
@@ -1352,7 +1357,7 @@ __state_write() {
 # Leaving `paused` uses the pause flag up; standby keeps it otherwise (a pause given in standby or
 # during a compact waits for the next planned switch), but ends user_compact.
 __phase_set() {
-  [ "${IC_phase:-standby}" != paused ] || [ "$1" = paused ] || IC_pause=0
+  [ "${IC_phase:-standby}" != paused ] || [ "$1" = paused ] || IC_pause=0 IC_pause_obs=''
   IC_phase="$1"
   IC_phase_at="$(date +%s)"
   IC_pending_inject=''
@@ -2464,6 +2469,16 @@ __is_handback() {
   return 1
 }
 
+# __sc_command <prompt>: the name of the smart compact command the hook handles and blocks itself
+# (the prompt's first word is the command), or nothing. The forced flow lets such a prompt through
+# untouched (no gate), the planned flow handles it.
+__sc_command() {
+  local __f
+  read -r __f _ <<< "${1:-}"
+  case "$__f" in /smart-compact-pause) printf pause ;; esac
+  return 0
+}
+
 # __proc_hosts <pid> <claude pid>: true when <pid> (> 1) is <claude pid> or
 # one of its ancestors.
 __proc_hosts() {
@@ -2678,6 +2693,16 @@ __mux_cr() {
   case "${1:-}" in
     tmux) tmux -S "$2" send-keys -l -t "$3" $'\r' >/dev/null 2>&1 ;;
     screen) screen -S "$2" -p "$3" -X stuff $'\r' >/dev/null 2>&1 ;;
+    *) return 1 ;;
+  esac
+}
+
+# __mux_type <backend words...> <text>: types <text> into the input box without a CR, so it stays
+# there as a draft. One line only: a newline would submit. Returns the backend's rc.
+__mux_type() {
+  case "${1:-}" in
+    tmux) tmux -S "$2" send-keys -l -t "$3" "$4" >/dev/null 2>&1 ;;
+    screen) screen -S "$2" -p "$3" -X stuff "${4//\\/\\\\}" >/dev/null 2>&1 ;;
     *) return 1 ;;
   esac
 }

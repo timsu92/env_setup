@@ -33,8 +33,11 @@
 #   additionalContext       comes first because its stop request is what takes
 #                           effect when the two disagree
 #   anything else           the forced output only, and `smart-compact: dropped
-#                           planned output` on stderr. Only the forced flow can
-#                           block, and a block must not be diluted
+#                           planned output` on stderr. A block must not be
+#                           diluted. The forced flow blocks a prompt it saves for
+#                           its compact; the planned flow blocks only its own
+#                           commands (/smart-compact-pause), where the forced flow
+#                           prints nothing, so the two never block together
 #
 # Exit code: the forced flow's when it is not 0, else the planned flow's. With
 # one flow, that flow's. A non-zero code from either flow means Claude Code

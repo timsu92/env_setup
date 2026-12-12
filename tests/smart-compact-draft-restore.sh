@@ -154,6 +154,13 @@ ck nudged-unstamped-kept "keys= follower=0 mode=stash" "keys=$(keys) follower=$(
 # the hold exits early (the phase is not standby: the planned flow is armed): the draft is still compared
 stash_box 'something else'; STATE=$'phase=armed\nkind=planned' nudged stash board 'something else'; hook_end 10 >/dev/null; sleep 0.3; cc_pop; fol_done
 ck nudged-early-exit-compared "keys= back=yes" "keys=$(keys) back=$(log_has 'the draft is back')" "the PostCompact does not hold (the phase is armed, not standby): the nudge's draft is compared all the same"
+# a retype whose /compact went in without its CR (#100 review): the nudge left the text, the compact has run since, so
+# PostCompact types the draft back into the empty box and drops the copy; a box that holds something else keeps the copy
+TB="$SDIR/smart-compact-typeback"
+cc_reset; nudged retype-pending board 'text=fix the bug' 'fix the bug'; printf 'fix the bug' > "$TB"; sleep 1.5; rm -f "$BOARD"; w2="$(hook_end 10)"
+ck nudged-pending-typed-back "done|keys=fix the bug|box=fix the bug|copy=no|note=yes" "$w2|keys=$(keys)|box=$(cc_rows)|copy=$([ -e "$TB" ] && echo yes || echo no)|note=$(grep -q 'typed back into the input box' "$T/err-held" && echo yes || echo no)" "the held PostCompact ends with the round: the draft is typed back, no CR, the copy in smart-compact-typeback is removed"
+cc_reset 'something new'; nudged retype-pending board 'text=fix the bug' 'fix the bug'; printf 'fix the bug' > "$TB"; sleep 1.5; rm -f "$BOARD"; w2="$(hook_end 10)"
+ck nudged-pending-box-busy "done|keys=|copy=fix the bug|note=yes" "$w2|keys=$(keys)|copy=$(cat "$TB" 2>/dev/null)|note=$(grep -q 'kept in .*smart-compact-typeback' "$T/err-held" && echo yes || echo no)" "the box holds something new: nothing is typed, the copy stays and the note points to it"
 rm -f "$BOARD"
 unset SMART_COMPACT_ROUND_POLL_SEC
 

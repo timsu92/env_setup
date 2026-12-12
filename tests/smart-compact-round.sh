@@ -1471,7 +1471,12 @@ FAKE_FAIL_CR="$T/crs" mnudge "$NOW"
 ck nudge-draft-cr-retried "1|1|session sidB sent $NOW|hello|" "$(grep -c 'send-keys -t %5 C-s' "$FAKE_LOG")|$(sent %5)|$(bsb)|$(cc_stash)|$(cc_rows)" "the first CR fails, the box holds exactly the nudge, the second CR goes through: one Ctrl+S, one /compact, sent, the box submitted"
 mdraft 'fix the bug'; echo "$HINT" > "$CC/hint"; cc_draw; echo 2 > "$T/crs"
 FAKE_FAIL_CR="$T/crs" mnudge "$NOW"
-ck nudge-draft-hint-cr-fails "C-e C-u|/compact|<CR>|<CR>|session sidB sent $NOW|mode=retype" "$(k5 | tr '\n' '|')$(bsb)|$(head -n1 "$BDRAFT" 2>/dev/null)" "retype and the CR fails: the draft is not typed after the half-sent /compact, sent and the draft file stay"
+BTB="$IC_TMP_BASE/-x/sidB/smart-compact-typeback"
+ck nudge-draft-hint-cr-fails "C-e C-u|/compact|<CR>|<CR>|session sidB sent $NOW|mode=retype-pending|text=fix the bug|fix the bug 600" "$(k5 | tr '\n' '|')$(bsb)|$(head -n1 "$BDRAFT" 2>/dev/null)|$(sed -n 4p "$BDRAFT" 2>/dev/null)|$(cat "$BTB" 2>/dev/null) $(stat -c %a "$BTB" 2>/dev/null)" "retype and the CR fails: the draft is not typed after the half-sent /compact; sent stays, the draft file says the type-back is pending and holds the text, and a 0600 copy is in sidB's smart-compact-typeback"
+# a later lap (the claim has expired) sends the CR to the half-sent nudge, and the cleared draft goes back right after it
+: > "$FAKE_LOG"
+mnudge "$((NOW + 121))"
+ck nudge-draft-hint-cr-later "<CR>|fix the bug|session sidB sent $((NOW + 121))|fix the bug|mode=retype|no copy" "$(k5 | tr '\n' '|')$(bsb)|$(cc_rows)|$(head -n1 "$BDRAFT" 2>/dev/null)|$([ -e "$BTB" ] && echo copy || echo no copy)" "121 s later the lap sees the half-sent nudge: one CR, then the draft typed back into the box; the file becomes a plain retype (compared after the compact) and the copy is removed"
 # the claim is given back only while the board still holds it (#100 review): a board another round put in its place,
 # or a compacting that sidB's own PreCompact wrote meanwhile, is left as it is
 for kind in replaced replaced-same-line compacting; do

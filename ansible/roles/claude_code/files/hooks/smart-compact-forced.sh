@@ -337,8 +337,13 @@ __hw_start() {
     rm -f "$HW_PROMPT" 2>/dev/null
     # (/compact is in the box without its CR: the draft is in the stash or was not typed back, and these
     # rows are all that is left of it, so they stay)
-    if [ "$rc" = 3 ]; then
-      echo "smart-compact: /compact was typed but its Enter did not go through; the draft's rows are kept in $HW_DRAFT" >&2
+    if [ "$rc" = 3 ] && [ "$HW_PLAN" = retype ]; then
+      # (the draft was cleared and could not be typed back after the half-sent /compact: __box_retype_send kept its
+      # text in smart-compact-typeback, which no cleanup of this flow deletes)
+      rm -f "$HW_DRAFT" 2>/dev/null
+      echo "smart-compact: /compact was typed but its Enter did not go through; the draft was not typed back and is kept in $SDIR/smart-compact-typeback" >&2
+    elif [ "$rc" = 3 ]; then
+      echo "smart-compact: /compact was typed but its Enter did not go through; the draft is in Claude Code's stash (Ctrl+S on an empty box brings it back), its rows are kept in $HW_DRAFT" >&2
     else
       rm -f "$HW_DRAFT" 2>/dev/null
     fi
@@ -787,25 +792,47 @@ __hw_hold_foreign() {
 # (a nudge whose session never compacted then). tmux only (a nudge clears no draft on screen).
 __hw_foreign_draft() {
   # shellcheck disable=SC2086  # the board fields, split on purpose (__RB_VARS)
-  local backend stamp rid at $__RB_VARS
+  local backend box $__RB_VARS
   local -a bw
-  [ -r "$HW_DRAFT" ] || return 0
-  stamp="$(sed -n '3p' "$HW_DRAFT" 2>/dev/null)"
-  [[ "$stamp" =~ ^round=([^[:space:]]+)\ at=([0-9]+)$ ]] || return 0
-  rid="${BASH_REMATCH[1]}" at="${BASH_REMATCH[2]}"
+  __box_draft_read "$HW_DRAFT" || return 0
+  [ -n "$DF_rid" ] || return 0
   HW_had_prompt=0 HW_prompt='' HW_was_interrupted=0
-  HW_draft_mode="$(sed -n '1s/^mode=//p' "$HW_DRAFT" 2>/dev/null)"
-  HW_draft_readable="$(sed -n '2s/^readable=//p' "$HW_DRAFT" 2>/dev/null)"
-  HW_draft_rows="$(sed '1,3d' "$HW_DRAFT" 2>/dev/null)"
+  HW_draft_mode="$DF_mode" HW_draft_readable="$DF_readable" HW_draft_rows="$DF_rows"
   rm -f "$HW_DRAFT" 2>/dev/null
   __round_read
-  if [ "$RB_exists" = 1 ] && [ "$RB_id" != "$rid" ]; then return 0; fi
-  [ $(( $(date +%s) - at )) -lt "$SMART_COMPACT_COMPACT_TTL_SEC" ] || return 0
-  case "$HW_draft_mode" in stash|retype) ;; *) return 0 ;; esac
+  if [ "$RB_exists" = 1 ] && [ "$RB_id" != "$DF_rid" ]; then return 0; fi
+  [ $(( $(date +%s) - DF_at )) -lt "$SMART_COMPACT_COMPACT_TTL_SEC" ] || return 0
+  case "$HW_draft_mode" in stash|retype|retype-pending) ;; *) return 0 ;; esac
   backend="$(__mux_backend)"
   read -r -a bw <<< "$backend"
-  [ "${bw[0]:-}" = tmux ] || return 0
+  if [ "${bw[0]:-}" != tmux ]; then
+    [ "$HW_draft_mode" != retype-pending ] || __hw_note "the draft was not typed back (no tmux); it is kept in $SDIR/smart-compact-typeback"
+    return 0
+  fi
+  if [ "$HW_draft_mode" = retype-pending ]; then
+    # (the nudge cleared the draft and its /compact went in without a CR; that /compact has run now, so the draft
+    # goes back into an empty box, and the copy kept in smart-compact-typeback is not needed any more)
+    box="$(__mux_inputbox_state "${bw[@]}")"
+    case "$box" in
+      empty|placeholder)
+        if __mux_type "${bw[@]}" "$DF_text"; then
+          [ "$(cat "$SDIR/smart-compact-typeback" 2>/dev/null)" != "$DF_text" ] || rm -f "$SDIR/smart-compact-typeback"
+          __hw_note "the draft was typed back into the input box"
+          return 0
+        fi
+        box=unsure ;;
+    esac
+    __hw_typeback_keep "$box"
+    return 0
+  fi
   __hw_resume "${bw[@]}"
+}
+
+# __hw_typeback_keep <box state>: a cleared draft that cannot go back into the box (HW_draft_rows,
+# DF_text when it is known) stays in smart-compact-typeback, with a note pointing there.
+__hw_typeback_keep() {
+  [ -s "$SDIR/smart-compact-typeback" ] || __typeback_save "${DF_text:-$HW_draft_rows}"
+  __hw_note "the draft was not typed back (input box: $1); it is kept in $SDIR/smart-compact-typeback"
 }
 
 # PostCompact. A compact of this flow (compacting): waits for the round and for a usable account,
@@ -844,7 +871,8 @@ __on_post_compact() {
   if [ -r "$HW_DRAFT" ]; then
     HW_draft_mode="$(sed -n '1s/^mode=//p' "$HW_DRAFT" 2>/dev/null)"
     HW_draft_readable="$(sed -n '2s/^readable=//p' "$HW_DRAFT" 2>/dev/null)"
-    HW_draft_rows="$(sed '1,2d' "$HW_DRAFT" 2>/dev/null)"
+    # (a stamp line, which only a nudge's file has, is not a row)
+    HW_draft_rows="$(sed '1,2d; 3{/^round=[^ ]* at=[0-9]*$/d}' "$HW_DRAFT" 2>/dev/null)"
   fi
   backend="$(__mux_backend)"
   __hw_cs_lock || return 0

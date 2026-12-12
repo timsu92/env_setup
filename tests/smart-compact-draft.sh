@@ -33,6 +33,16 @@ FAKE_FAIL_CR="$T/crs" send PreToolUse --arg tool_name Bash
 ck start-draft-cr-fails-keys "C-s${NL}/compact${NL}<CR>${NL}<CR>" "$(keys)"
 ck start-draft-cr-fails-kept "stash=something else|mode=stash${NL}readable=1${NL}something else|cswap switch 2|1" "stash=$(cc_stash)|$(draft_file)|$(switched)|$(grep -c 'Enter did not go through' "$T/err")"
 
+# a retype (stash hint) whose /compact goes in without its CR: the cleared draft is not typed after it, its text is kept
+# in the 0600 smart-compact-typeback, which neither going idle nor SessionStart deletes
+reset; cc_reset 'fix the bug'; echo '  draft stashed · ctrl+s to restore' > "$CC/hint"; cc_draw; echo 2 > "$T/crs"; seq_set "switch 2" "switch 2" "switch 2"
+FAKE_FAIL_CR="$T/crs" send PreToolUse --arg tool_name Bash
+ck start-draft-hint-cr-fails-keys "C-e C-u${NL}/compact${NL}<CR>${NL}<CR>" "$(keys)"
+ck start-draft-hint-cr-fails-kept "fix the bug 600|1" "$(cat "$SDIR/smart-compact-typeback" 2>/dev/null) $(stat -c %a "$SDIR/smart-compact-typeback" 2>/dev/null)|$(grep -c 'kept in .*smart-compact-typeback' "$T/err")"
+send SessionStart --arg source startup
+hw_state phase=stopping phase_at=1; send Stop
+ck start-draft-hint-cr-fails-survives "fix the bug" "$(cat "$SDIR/smart-compact-typeback" 2>/dev/null)"
+
 # the user types between the rows being saved and Ctrl+S: the longer draft is stashed, the saved rows are the old ones
 reset; cc_reset 'something else'; printf ' more' > "$CC/before-cs"; seq_set "switch 2"
 send PreToolUse --arg tool_name Bash

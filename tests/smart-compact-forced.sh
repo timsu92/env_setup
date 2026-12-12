@@ -291,11 +291,11 @@ flow() {
 }
 # ---- upgrading the planned flow's armed or stopped phase ----
 # From armed or stopped, the same write that starts the flow makes the phase queued
-# kind=forced and suppress=1 for the window it was armed on (armed_* copied); skip is cleared
-# (skip=1 in the fixture, like every takeover). A planned phase that is not armed or
-# stopped is not upgraded.
+# kind=forced and suppress=1 for the window it was armed on (armed_* copied). The window's skip
+# (/smart-compact-skip, #98) is not the forced flow's: it stays as it was (skip=1 in the fixture).
+# A planned phase that is not armed or stopped is not upgraded.
 UP_FIX="armed_key=KA armed_win=5h armed_resets=111 dirty=3 skip=1 pending_inject=pause stop_pending=0 interrupted=0 pc_pid=0 suppress_resets=0"
-UP_WANT="phase=queued kind=forced skip=0 suppress=1 suppress_key=KA suppress_win=5h suppress_resets=111 dirty=3 armed_key=KA armed_win=5h armed_resets=111 pending_inject= stop_pending=0"
+UP_WANT="phase=queued kind=forced skip=1 suppress=1 suppress_key=KA suppress_win=5h suppress_resets=111 dirty=3 armed_key=KA armed_win=5h armed_resets=111 pending_inject= stop_pending=0"
 for ph in armed stopped; do
   reset; box empty "2 1 0"; seq_set "switch 2"; ic_state phase=$ph $UP_FIX
   send PreToolUse --arg tool_name Bash
@@ -400,7 +400,7 @@ ck "ic-moved-on-keys" "" "$(keys)"
 
 # /compact cannot be typed and the planned flow writes a skip inside that window (its
 # /smart-compact-skip ran after the upgrade and before the restore): the restore must not drop
-# it. skip=0 is what the upgrade wrote, so the restore puts o_skip back only while skip still is 0.
+# it. The forced flow never writes skip, so whatever the file holds stays.
 for ph in armed stopped; do
   reset; box empty "2 1 0"; seq_set "switch 2" "switch 2" "switch 2"; ic_state phase=$ph $UP_FIX skip=0
   FAKE_FAIL_SEND_KEYS=1 FAKE_ON_SEND="sed -i 's/^skip=0\$/skip=1/' '$SDIR/smart-compact-state'" \
@@ -439,7 +439,7 @@ for order in planned-first forced-first; do
     forced-first) flow forced UserPromptSubmit --arg prompt "hello"; mid="$(ic phase)"; flow planned UserPromptSubmit --arg prompt "hello" ;;
   esac
   ck "up-stopped-prompt-$order-mid" "$([ $order = planned-first ] && echo paused || echo queued)" "$mid"
-  hw_all "up-stopped-prompt-$order-state" "phase=queued kind=forced skip=0 suppress=1 suppress_key=KA dirty=4 pause=$([ $order = planned-first ] && echo 0 || echo 1)"
+  hw_all "up-stopped-prompt-$order-state" "phase=queued kind=forced skip=1 suppress=1 suppress_key=KA dirty=4 pause=$([ $order = planned-first ] && echo 0 || echo 1)"
   ck "up-stopped-prompt-$order-prompt" "hello" "$(cat "$SDIR/smart-compact-prompt" 2>/dev/null)"
   ck "up-stopped-prompt-$order-keys" "$EXP_COMPACT" "$(keys)"
 done
@@ -448,7 +448,7 @@ done
 # Each order is pinned with flow(). From armed the planned flow only counts the prompt and the
 # forced flow upgrades armed itself. From stopped the planned flow takes it over first (standby
 # with suppress) and the forced flow upgrades that. The result is the same either way.
-RACE_WANT="phase=queued kind=forced skip=0 suppress=1 suppress_key=KA suppress_win=5h suppress_resets=111 dirty=4 armed_key=KA armed_win=5h armed_resets=111 stop_pending=0 interrupted=0"
+RACE_WANT="phase=queued kind=forced skip=1 suppress=1 suppress_key=KA suppress_win=5h suppress_resets=111 dirty=4 armed_key=KA armed_win=5h armed_resets=111 stop_pending=0 interrupted=0"
 for ph in armed stopped; do
   for order in "planned forced" "forced planned"; do
     o="${order// /-}"
@@ -531,7 +531,7 @@ send Stop
 ck "sh-forced-stop-keeps-planned" "phase=stopping kind=forced $before" "phase=$(ic phase) kind=$(ic kind) $(plsnap)"
 reset; hw_state phase=compacting $PL_FIX; before="$(plsnap)"
 send PreToolUse --arg tool_name Bash
-ck "sh-forced-idle-keeps-planned" "phase=standby kind= ${before/skip=1/skip=0}" "phase=$(ic phase) kind=$(ic kind) $(plsnap)"
+ck "sh-forced-idle-keeps-planned" "phase=standby kind= $before" "phase=$(ic phase) kind=$(ic kind) $(plsnap)"
 # the forced flow's idle never touches a phase of the planned flow
 for ph in armed stopped to-compact compacting waiting continuing; do
   reset; ic_state phase=$ph phase_at=$((NOW - 5)) $PL_FIX; before="phase=$(ic phase) kind=$(ic kind) phase_at=$(ic phase_at) $(plsnap)"
@@ -539,22 +539,23 @@ for ph in armed stopped to-compact compacting waiting continuing; do
   ck "sh-forced-idle-leaves-$ph" "$before" "phase=$(ic phase) kind=$(ic kind) phase_at=$(ic phase_at) $(plsnap)"
 done
 
-# ---- a skip given while the forced flow owns the phase ends with it ----
-# (the planned flow's /smart-compact-skip is a command it still handles; standby clears skip)
+# ---- a skip given while the forced flow owns the phase outlives it ----
+# (/smart-compact-skip is for the window, #98: the forced flow's end in standby, whatever it is, keeps it;
+# the planned flow's SessionStart clears it, see smart-compact-planned.sh)
 reset; hw_state phase=compacting phase_at=$((NOW - 5)); box empty "2 1 0"
 flow planned UserPromptSubmit --arg prompt "/smart-compact-skip"
 ck "skip-in-forced-window" "phase=compacting kind=forced skip=1" "phase=$(ic phase) kind=$(ic kind) skip=$(ic skip)"
 send PostCompact --arg trigger manual
-ck "skip-cleared-postcompact" "phase=standby kind= skip=0" "phase=$(ic phase) kind=$(ic kind) skip=$(ic skip)"
-reset; hw_state phase=compacting skip=1; box draft "16 1 0"; seq_set "switch 2" "switch 2"
+ck "skip-kept-postcompact" "phase=standby kind= skip=1" "phase=$(ic phase) kind=$(ic kind) skip=$(ic skip)"
+reset; hw_state phase=compacting skip=1 skip_key=KA skip_win=5h skip_resets=111; box draft "16 1 0"; seq_set "switch 2" "switch 2"
 send PreToolUse --arg tool_name Bash
-ck "skip-cleared-compact-failed" "phase=standby kind= skip=0" "phase=$(ic phase) kind=$(ic kind) skip=$(ic skip)"
+ck "skip-kept-compact-failed" "phase=standby kind= skip=1 KA 5h 111" "phase=$(ic phase) kind=$(ic kind) skip=$(ic skip) $(ic skip_key) $(ic skip_win) $(ic skip_resets)"
 reset; hw_state phase=stopping phase_at=$((NOW - 200)) skip=1
 send Stop
-ck "skip-cleared-ttl" "phase=standby kind= skip=0" "phase=$(ic phase) kind=$(ic kind) skip=$(ic skip)"
+ck "skip-kept-ttl" "phase=standby kind= skip=1" "phase=$(ic phase) kind=$(ic kind) skip=$(ic skip)"
 reset; hw_state phase=waiting skip=1 pc_pid=$CLEAN_PID
 flow forced SessionStart --arg source startup
-ck "skip-cleared-sessionstart" "phase=standby kind= skip=0" "phase=$(ic phase) kind=$(ic kind) skip=$(ic skip)"
+ck "skip-kept-forced-sessionstart" "phase=standby kind= skip=1" "phase=$(ic phase) kind=$(ic kind) skip=$(ic skip)"
 
 # ---- SessionStart while the forced flow owns the phase: both flows reset, nothing of it stays ----
 SS_WANT="phase=standby kind= stop_pending=0 interrupted=0 pc_pid=0 dirty=2"

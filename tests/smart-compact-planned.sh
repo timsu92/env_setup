@@ -120,11 +120,15 @@ printf 'usage KEY1 50 %s 20 %s 97 99 120 3\n' $((NOW + 9000)) $((NOW + 90000)) >
 # This hook's claude stand-in has no multiplexer in its environment, so the plain case is disabled.
 NOTICE_OFF='{"systemMessage":"smart-compact: disabled (not in tmux or screen)"}'
 for src in startup resume clear; do
-  set_state phase=armed suppress=1 skip=1 ledger=x dirty=1 armed_key=K
+  set_state phase=armed suppress=1 skip=1 skip_key=K skip_win=5h skip_resets=9 ledger=x dirty=1 armed_key=K
   send SessionStart --arg source "$src"
-  st_all "ss-$src" "phase=standby suppress=0 skip=0 ledger= dirty=1"
+  st_all "ss-$src" "phase=standby suppress=0 skip=0 skip_key= skip_win= skip_resets=0 ledger= dirty=1"
   ck "ss-$src-notice" "rc=0 out=$NOTICE_OFF" "rc=$RC out=$(cat "$T/out")"
 done
+# the window's skip alone is something of an old flow too (#98)
+set_state phase=standby skip=1 skip_key=K skip_win=5h skip_resets=9
+send SessionStart --arg source startup
+st_all "ss-skip-only-cleared" "phase=standby skip=0 skip_key= skip_win= skip_resets=0"
 set_state phase=standby pending_inject=cancel ledger_done=3
 send SessionStart --arg source resume
 st_all "ss-pending-cleared" "phase=standby pending_inject= ledger_done=0"
@@ -222,10 +226,11 @@ set_state phase=armed skip=1 pending_inject=x dirty=2 armed_key=K armed_win=5h a
 send UserPromptSubmit --arg prompt "do something else"
 st_all "prompt-armed-stays" "phase=armed suppress=0 skip=1 pending_inject=x dirty=3 armed_key=K"
 no_stdout "prompt-armed-stays-quiet"
+# (a takeover keeps the window's skip, #98: only SessionStart, a new window and resume end it)
 for ph in waiting to-compact compacting continuing; do
   set_state phase=$ph skip=1 pending_inject=x
   send UserPromptSubmit --arg prompt "do something else"
-  st_all "takeover-$ph" "phase=standby suppress=1 skip=0 pending_inject="
+  st_all "takeover-$ph" "phase=standby suppress=1 skip=1 pending_inject="
   no_stdout "takeover-$ph-quiet"
 done
 # stopped: the user talking pauses the flow before its compact instead of giving it up (no suppress);

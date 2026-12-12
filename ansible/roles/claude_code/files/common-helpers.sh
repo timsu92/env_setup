@@ -1409,6 +1409,11 @@ __session_roll() {
 # is "<account key> <5h reset> <7d reset>" the flag belongs to, to tell that change: recorded when
 # it is set in standby or armed, else when the flow it was given in ends in standby (__phase_set,
 # the forced flow's __hw_write), else at the first budget evaluation back in standby.
+# `skip` is 1 after /smart-compact-skip: the planned flow does not arm in this window, and the roll
+# call and the nudges of a round leave this session out (__session_skips), whoever started the round;
+# the forced flow does not look at it. `skip_key`, `skip_win` and `skip_resets` are the account and
+# the window it was given in, the same key as suppress_*: it ends when they change (__skip_holds),
+# and on SessionStart; returning to standby keeps it (#98). __skip_clear drops it.
 # `user_compact` is 1 while this flow runs a compact the user started from `paused` (their own
 # /compact or Claude Code's auto-compact): it switches like the flow's own, but sends no 繼續.
 # `mux` is not part of either flow: it is where this session's keys can be sent
@@ -1416,14 +1421,14 @@ __session_roll() {
 # planned flow on every SessionStart, so that another session can find it from
 # this one's sessionId (see __session_dir).
 
-__IC_STATE_KEYS="phase kind phase_at skip pause pause_obs user_compact suppress suppress_key suppress_win suppress_resets dirty ledger ledger_done last_record_ledger armed_key armed_win armed_resets cheap_obs inputbox_fail pending_inject stop_pending interrupted pc_pid held mux"
-__IC_STATE_NUMERIC=" phase_at skip pause user_compact suppress suppress_resets dirty ledger_done armed_resets inputbox_fail stop_pending interrupted pc_pid held "
+__IC_STATE_KEYS="phase kind phase_at skip skip_key skip_win skip_resets pause pause_obs user_compact suppress suppress_key suppress_win suppress_resets dirty ledger ledger_done last_record_ledger armed_key armed_win armed_resets cheap_obs inputbox_fail pending_inject stop_pending interrupted pc_pid held mux"
+__IC_STATE_NUMERIC=" phase_at skip skip_resets pause user_compact suppress suppress_resets dirty ledger_done armed_resets inputbox_fail stop_pending interrupted pc_pid held "
 
 # Sets every IC_<key> (defaults for anything missing or malformed). Parsed
 # line by line, never sourced: values may hold spaces and are not trusted.
 __state_read() {
   local __k __line __v
-  IC_phase=standby IC_kind='' IC_phase_at=0 IC_skip=0 IC_pause=0 IC_pause_obs='' IC_user_compact=0 IC_suppress=0 IC_suppress_key='' IC_suppress_win=''
+  IC_phase=standby IC_kind='' IC_phase_at=0 IC_skip=0 IC_skip_key='' IC_skip_win='' IC_skip_resets=0 IC_pause=0 IC_pause_obs='' IC_user_compact=0 IC_suppress=0 IC_suppress_key='' IC_suppress_win=''
   IC_suppress_resets=0 IC_dirty=0 IC_ledger='' IC_ledger_done=0 IC_last_record_ledger='' IC_armed_key='' IC_armed_win='' IC_armed_resets=0
   IC_cheap_obs='' IC_inputbox_fail=0 IC_pending_inject='' IC_stop_pending=0 IC_interrupted=0 IC_pc_pid=0 IC_held=0 IC_mux=''
   [ -n "${1:-}" ] && [ -r "$1/smart-compact-state" ] || return 0
@@ -1466,6 +1471,28 @@ __state_write() {
   done > "$__tmp" 2>/dev/null && mv -f "$__tmp" "$1/smart-compact-state" 2>/dev/null || { rm -f "$__tmp" 2>/dev/null; return 1; }
 }
 
+# __skip_clear: drops the window's skip (/smart-compact-skip) from the IC_* variables; the caller holds
+# the lock and writes. SessionStart and an expired window call it, and so does resume (#97).
+__skip_clear() {
+  IC_skip=0 IC_skip_key='' IC_skip_win='' IC_skip_resets=0
+}
+
+# __skip_holds <key> <r5> <r7>: on the IC_* variables the caller just read, 0 while the window's skip
+# still holds for the account <key> whose 5h and 7d windows reset at <r5> and <r7>: same account, and
+# the reset of the window it was given in (skip_win) within 3 s of skip_resets (the helper's
+# tolerance). 1 when there is no skip, or it was given for another account or window. What cannot be
+# compared holds: no account recorded with the skip, nothing known of now (an empty <key>), no
+# window recorded (only the account counts then), or no reset known for that window.
+__skip_holds() {
+  local r
+  [ "${IC_skip:-0}" = 1 ] || return 1
+  [ -n "${IC_skip_key:-}" ] && [ -n "${1:-}" ] || return 0
+  [ "$1" = "$IC_skip_key" ] || return 1
+  case "${IC_skip_win:-}" in 5h) r="${2:-}" ;; 7d) r="${3:-}" ;; *) return 0 ;; esac
+  [[ "$r" =~ ^[0-9]+$ ]] || return 0
+  [ $(( r - IC_skip_resets )) -le 3 ] && [ $(( IC_skip_resets - r )) -le 3 ]
+}
+
 # __phase_set <new>: only changes the IC_* variables; the caller writes.
 # Standby clears kind and the forced flow's fields; any other phase sets
 # kind=planned when it is empty (the forced flow sets kind=forced itself).
@@ -1475,7 +1502,7 @@ __state_write() {
 # Leaving `paused` uses the pause flag up; standby keeps it otherwise (a pause given in standby or
 # during a compact waits for the next planned switch), but ends user_compact. A kept flag that has
 # no pause_obs yet (given during a compact) takes the account and windows of now (__obs_now): this
-# flow's own switch is behind it, any later change drops it.
+# flow's own switch is behind it, any later change drops it. The window's skip is not touched.
 __phase_set() {
   [ "${IC_phase:-standby}" != paused ] || [ "$1" = paused ] || IC_pause=0 IC_pause_obs=''
   IC_phase="$1"
@@ -1483,7 +1510,7 @@ __phase_set() {
   IC_pending_inject=''
   if [ "$1" = standby ]; then
     [ "${IC_pause:-0}" != 1 ] || [ -n "${IC_pause_obs:-}" ] || IC_pause_obs="$(__obs_now)"
-    IC_skip=0 IC_user_compact=0
+    IC_user_compact=0
     IC_kind=''
     IC_stop_pending=0 IC_interrupted=0 IC_pc_pid=0 IC_held=0   # nothing the forced flow carried survives standby
   elif [ -z "${IC_kind:-}" ]; then

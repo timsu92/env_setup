@@ -101,7 +101,7 @@ export TMUX="$T/sock,1,0" TMUX_PANE=%3
 SOCK="$T/sock" CR=$'\r'
 RULE="$(printf '─%.0s' 1 2 3 4 5 6 7 8 9 10)" NB=$'\xc2\xa0'
 printf '%s\n❯%s\n%s\n' "$RULE" "$NB" "$RULE" > "$T/screen-empty"
-printf '%s\n❯%sfix the  bug\n  in main.c\n%s\n' "$RULE" "$NB" "$RULE" > "$T/screen-restored"
+printf '%s\n❯%sfix the bug\n  in main.c\n%s\n' "$RULE" "$NB" "$RULE" > "$T/screen-restored"
 printf '%s\n❯%ssomething else\n%s\n' "$RULE" "$NB" "$RULE" > "$T/screen-draft"
 box() { FAKE_SCREEN="$T/screen-$1" FAKE_CURSOR="$2"; export FAKE_SCREEN FAKE_CURSOR; }
 EXP_COMPACT="tmux -S $SOCK send-keys -l -t %3 /compact $COMPACT"$'\n'"tmux -S $SOCK send-keys -l -t %3 $CR"
@@ -666,11 +666,13 @@ box draft "16 1 0"; reset; hw_state phase=compacting
 printf '%s' $'fix the bug\nin main.c' > "$SDIR/smart-compact-prompt"
 send PostCompact --arg trigger manual
 ck "pc-prompt-other-draft" "" "$(keys)"
-grep -q 'blocked prompt was not resubmitted (input box: draft)' "$T/err" && pass "pc-prompt-other-note" "stderr" || bad "pc-prompt-other-note" "stderr" "$(cat "$T/err")"
+grep -q 'blocked prompt was not resubmitted (input box: differs)' "$T/err" && pass "pc-prompt-other-note" "stderr" || bad "pc-prompt-other-note" "stderr" "$(cat "$T/err")"
 box empty "2 1 0"; reset; hw_state phase=compacting interrupted=1
 printf '%s' 'fix it' > "$SDIR/smart-compact-prompt"
 send PostCompact --arg trigger manual
-ck "pc-prompt-empty-typed" "tmux -S $SOCK send-keys -l -t %3 fix it"$'\n'"$EXP_CR" "$(keys)"
+# an empty box: the user cleared the prompt Claude Code put back, so nothing is sent (a slash command,
+# which Claude Code never puts back, is typed back: tests/smart-compact-draft.sh)
+ck "pc-prompt-empty-not-sent" "" "$(keys)"
 box empty "2 1 0"; reset; hw_state phase=compacting
 printf '%s' $'two\nlines' > "$SDIR/smart-compact-prompt"
 send PostCompact --arg trigger manual

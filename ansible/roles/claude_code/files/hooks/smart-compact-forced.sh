@@ -564,40 +564,163 @@ __hw_wait_ok() {
   [ "$HW_phase" = waiting ] && __proc_claude_alive
 }
 
-# __hw_resume <backend words...>: what goes into the input box after the
-# compact. The prompt this flow blocked was put back in the box by Claude
-# Code: a CR submits it, but only while the box still holds exactly it. Else
-# 繼續, only when the main agent was interrupted (a main agent that was only
-# waiting for background work is woken by their hand-back). Nothing is typed
-# over a draft.
+# ---- after the compact: the draft and the blocked prompt (#96) ----
+# HW_had_prompt/HW_prompt (the blocked prompt) and HW_draft_mode/_readable/_rows
+# (what __hw_start cleared out of the box, see HW_DRAFT) are read by
+# __on_post_compact before it goes idle, which deletes both files.
+
+# __hw_note <text>: one line for the user. In PostCompact it is the hook's
+# stderr; in the follower, stderr is $SDIR/smart-compact-restore.log.
+__hw_note() { echo "smart-compact: account switched after compact; $1" >&2; }
+
+# __hw_box_compare <backend words...> <rows>: compares the box with <rows>
+# (the original laid out, see __box_render). The box is read until two reads
+# 0.2 s apart are the same (5 tries; one that keeps changing counts as
+# differs), so a box Claude Code or the user is still changing is not
+# compared halfway. HW_CMP: same, differs, empty (or a placeholder),
+# unreadable (overflow or pasted text: not the whole text) or unsure.
+__hw_box_compare() {
+  local want="$4" prev='' cur='' head hint more pasted i
+  HW_CMP=differs
+  for ((i = 0; i < 5; i++)); do
+    case "$(__mux_inputbox_state "$1" "$2" "$3")" in
+      empty|placeholder) HW_CMP=empty; return 0 ;;
+      draft) ;;
+      *) HW_CMP=unsure; return 0 ;;
+    esac
+    cur="$(__mux_box_read "$2" "$3")" || { HW_CMP=unsure; return 0; }
+    [ -n "$prev" ] && [ "$cur" = "$prev" ] && break
+    prev="$cur" cur=''
+    sleep 0.2
+  done
+  [ -n "$cur" ] || return 0
+  head="${cur%%$'\n'*}"
+  case "$cur" in *$'\n'*) cur="${cur#*$'\n'}" ;; *) cur='' ;; esac
+  read -r hint more pasted <<< "$head"
+  if [ "$more" != 0 ] || [ "$pasted" != 0 ]; then HW_CMP=unreadable
+  elif [ "$cur" = "$want" ]; then HW_CMP=same
+  fi
+}
+
+# __hw_after <how> <backend words...>: what goes into the input box after the
+# compact, tmux only. <how>:
+#   now     in PostCompact: the box already holds what it will hold (a blocked
+#           prompt Claude Code put back when it was blocked, a draft typed back
+#           right after /compact). A box that cannot be read whole is left
+#           to a follower (`wait`), so PostCompact does not hold the session.
+#   restore in the follower, after a Ctrl+S stash: Claude Code puts the
+#           stash back once the compact AND the PostCompact hook are over, so
+#           this waits for the hook to end and then up to
+#           SMART_COMPACT_RESTORE_WAIT_SEC for a draft that stays the same.
+#   wait    in the follower: a box that cannot be read whole is checked every
+#           SMART_COMPACT_BOX_POLL_SEC until it can, up to
+#           SMART_COMPACT_RESTORE_GIVEUP_SEC, while claude lives.
+# The blocked prompt: the same rows as the prompt laid out at the pane's
+# width get a CR, anything else is left alone, and so is an empty box (the
+# user cleared it) unless Claude Code never put it back: a slash command
+# (Claude Code does not put a blocked one back) or a stash that did not come
+# back, then it is typed back (one line only, #99) and compared once more.
+# A draft gets no key: it is only compared, in a note. 繼續 goes out only
+# when the main agent was interrupted and the box is empty.
+__hw_after() {
+  local how="$1" w want end restored=0 i
+  shift
+  if [ "$how" = restore ]; then
+    end=$(( $(date +%s) + SMART_COMPACT_RESTORE_GIVEUP_SEC ))
+    while { kill -0 "$HW_HOOK_PID" 2>/dev/null || kill -0 "$HW_FLOW_PID" 2>/dev/null; } && [ "$(date +%s)" -lt "$end" ]; do sleep 0.1; done
+    end=$(( $(date +%s) + SMART_COMPACT_RESTORE_WAIT_SEC ))
+    while :; do
+      case "$(__mux_inputbox_state "$@")" in
+        draft) restored=1; break ;;
+        empty|placeholder) ;;
+        *) __hw_note "the input box could not be read after the compact (draft not checked)"; return 0 ;;
+      esac
+      [ "$(date +%s)" -lt "$end" ] && __proc_claude_alive || break
+      sleep 0.2
+    done
+  fi
+  if [ "$HW_had_prompt" = 1 ]; then
+    w="$(__mux_pane_width "$2" "$3")" || { __hw_note "the blocked prompt was not resubmitted (no pane width)"; return 0; }
+    want="$(printf '%s' "$HW_prompt" | __box_render $((w - 4)))"
+  else
+    want="$HW_draft_rows"
+  fi
+  __hw_box_compare "$@" "$want"
+  if [ "$HW_CMP" = unreadable ]; then
+    case "$how" in
+      now) __hw_spawn_after wait "$@"; return 0 ;;
+      *)
+        end=$(( $(date +%s) + SMART_COMPACT_RESTORE_GIVEUP_SEC ))
+        while [ "$HW_CMP" = unreadable ] && [ "$(date +%s)" -lt "$end" ] && __proc_claude_alive; do
+          sleep "$SMART_COMPACT_BOX_POLL_SEC"
+          __hw_box_compare "$@" "$want"
+        done ;;
+    esac
+  fi
+  if [ "$HW_had_prompt" = 1 ]; then
+    if [ "$HW_CMP" = empty ] && { [ "$how" = restore ] && [ "$restored" = 0 ] || [ "${HW_prompt:0:1}" = / ]; }; then
+      if __mux_type "$@" "$HW_prompt"; then
+        __hw_box_compare "$@" "$want"
+      else
+        __hw_note "the blocked prompt was not typed back (more than one line or not tmux)"; return 0
+      fi
+    fi
+    if [ "$HW_CMP" = same ]; then __mux_cr "$@" || true; return 0; fi
+    __hw_note "the blocked prompt was not resubmitted (input box: $HW_CMP)"
+    return 0
+  fi
+  if [ -n "$HW_draft_mode" ]; then
+    case "$HW_CMP" in
+      same) [ "$HW_draft_readable" = 1 ] && __hw_note "the draft is back in the input box" \
+        || __hw_note "a draft is back in the input box (not compared: it was not readable whole)" ;;
+      empty) __hw_note "the draft did not come back to the input box" ;;
+      *) __hw_note "the input box after the compact is not the draft as it was (input box: $HW_CMP)" ;;
+    esac
+  fi
+  [ "$HW_was_interrupted" = 1 ] || return 0
+  if [ "$HW_CMP" = empty ]; then
+    __mux_send "$@" "$SMART_COMPACT_CONTINUE_TEXT" || true
+  else
+    __hw_note "繼續 not sent (input box: draft)"
+  fi
+}
+
+# __hw_spawn_after <how> <backend words...>: __hw_after in a follower that
+# outlives the hook. It holds none of the hook's file descriptors (Claude Code
+# waits for their end before it counts the hook as over, and only then puts a
+# stash back), writes its notes to $SDIR/smart-compact-restore.log, and does
+# not run this flow's exit and signal handlers.
+__hw_spawn_after() {
+  HW_HOOK_PID=$PPID HW_FLOW_PID=$$
+  ( trap - EXIT TERM HUP; __RC_FILE=''; __HW_IN_CS=0; __hw_after "$@"; echo "smart-compact: restore follower done" >&2 ) \
+    </dev/null >>"$SDIR/smart-compact-restore.log" 2>&1 &
+}
+
+# __hw_resume <backend words...>: after the switch. A stash goes to the
+# follower; a blocked prompt or a typed-back draft is handled here
+# (__hw_after now). Else 繼續, only when the main agent was interrupted (a
+# main agent that was only waiting for background work is woken by their
+# hand-back), only into an empty box. Screen keeps the old rule for a blocked
+# prompt: it cannot be compared there (#99).
 # The 繼續 and the resubmitted prompt reach the planned flow's UserPromptSubmit
 # after this flow is back in standby, where both are an ordinary prompt that
 # only bumps dirty. It treats 繼續 as its own only in continuing, which it
 # cannot be in after this flow's compact.
 __hw_resume() {
-  local box want got
+  local box
+  if [ "$1" = tmux ]; then
+    if [ "$HW_draft_mode" = stash ]; then __hw_spawn_after restore "$@"; return 0; fi
+    if [ "$HW_had_prompt" = 1 ] || [ -n "$HW_draft_mode" ]; then __hw_after now "$@"; return 0; fi
+  fi
   box="$(__mux_inputbox_state "$@")"
   if [ "$HW_had_prompt" = 1 ]; then
-    want="$(printf '%s' "$HW_prompt" | LC_ALL=C tr -d ' \t\r\n')"
-    case "$box" in
-      draft)
-        if [ "$1" = tmux ] && got="$(__mux_box_text "$2" "$3")" && [ "$got" = "$want" ]; then
-          __mux_cr "$@" || true
-          return 0
-        fi ;;
-      empty|placeholder)
-        if [[ "$HW_prompt" != *$'\n'* ]] && [ -n "$HW_prompt" ]; then
-          __mux_send "$@" "$HW_prompt" || true
-          return 0
-        fi ;;
-    esac
-    echo "smart-compact: account switched after compact; the blocked prompt was not resubmitted (input box: $box)" >&2
+    __hw_note "the blocked prompt was not resubmitted (input box: $box)"
     return 0
   fi
   [ "$HW_was_interrupted" = 1 ] || return 0
   case "$box" in
     empty|placeholder) __mux_send "$@" "$SMART_COMPACT_CONTINUE_TEXT" || true ;;
-    *) echo "smart-compact: account switched after compact; 繼續 not sent (input box: $box)" >&2 ;;
+    *) __hw_note "繼續 not sent (input box: $box)" ;;
   esac
 }
 
@@ -679,8 +802,13 @@ __on_post_compact() {
   [ "$rc" = 4 ] && return 0
   __hw_wait_ok || return 0
 
-  HW_had_prompt=0 HW_prompt=''
+  HW_had_prompt=0 HW_prompt='' HW_draft_mode='' HW_draft_readable=0 HW_draft_rows=''
   if [ -r "$HW_PROMPT" ]; then HW_had_prompt=1; HW_prompt="$(cat "$HW_PROMPT" 2>/dev/null)"; fi
+  if [ -r "$HW_DRAFT" ]; then
+    HW_draft_mode="$(sed -n '1s/^mode=//p' "$HW_DRAFT" 2>/dev/null)"
+    HW_draft_readable="$(sed -n '2s/^readable=//p' "$HW_DRAFT" 2>/dev/null)"
+    HW_draft_rows="$(sed '1,2d' "$HW_DRAFT" 2>/dev/null)"
+  fi
   backend="$(__mux_backend)"
   __hw_cs_lock || return 0
   __hw_read

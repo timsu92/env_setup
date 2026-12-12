@@ -99,4 +99,62 @@ printf '\0\0\0\0\0\0\0\0\0\0\no\xa0something\n\0\0\0\0\0\0\0\0\0\0\n' > "$T/hard
 (unset TMUX TMUX_PANE FAKE_ON_SEND FAKE_ON_CAPTURE; STY="$$.x" WINDOW=0 FAKE_SCREEN="$T/hardcopy" FAKE_CURSOR='(12,2) 80x24' send PreToolUse --arg tool_name Bash)
 ck start-draft-screen "stuff= switched=cswap switch 2" "stuff=$(grep -c ' stuff ' "$FAKE_LOG" | sed 's/^0$//') switched=$(switched)"
 
+# ---- PostCompact without a stash: the box already holds what it will hold ----
+# pc <prompt|-> <state args...>: a forced compacting with this blocked prompt, PostCompact run (helper: ok, no switch)
+pc() {
+  local p="$1"; shift
+  reset; hw_state phase=compacting "$@"
+  [ "$p" = - ] || printf '%s' "$p" > "$SDIR/smart-compact-prompt"
+  send PostCompact --arg trigger manual
+}
+err_has() { grep -qF "$1" "$T/err" && echo yes || echo "no: $(cat "$T/err")"; }
+cc_reset 'fix the bug'; pc 'fix the bug'
+ck pc-prompt-equal "<CR>" "$(keys)"
+ck pc-prompt-equal-state "standby" "$(hw phase)"
+cc_reset 'fix the bug'; pc 'fix the  bug'
+ck pc-prompt-space-differs "keys= note=yes" "keys=$(keys) note=$(err_has 'not resubmitted (input box: differs)')"
+cc_reset hello world again; FAKE_PANE_WIDTH=14 pc 'hello world again'
+ck pc-prompt-wrapped "<CR>" "$(keys)"
+# two spaces where the row breaks: one is dropped and the other ends the row, which capture-pane trims,
+# so the screen is the same (the spec accepts this: spaces at a row's end cannot be compared)
+cc_reset hello world again; FAKE_PANE_WIDTH=14 pc 'hello  world again'
+ck pc-prompt-wrapped-break-spaces-invisible "<CR>" "$(keys)"
+# two spaces inside a row are seen
+cc_reset 'hello world'; pc 'hello  world'
+ck pc-prompt-inner-spaces-differ "" "$(keys)"
+cc_reset 'line one' 'line two'; pc $'line one\nline two'
+ck pc-prompt-multiline-restored "<CR>" "$(keys)"
+cc_reset '修正這個錯' '誤然後跑測' '試'; FAKE_PANE_WIDTH=14 pc '修正這個錯誤然後跑測試'
+ck pc-prompt-cjk-restored "<CR>" "$(keys)"
+cc_reset; pc 'fix it'
+ck pc-prompt-empty-cleared "keys= note=yes" "keys=$(keys) note=$(err_has 'not resubmitted (input box: empty)')"
+cc_reset; pc '/review the diff'
+ck pc-prompt-empty-slash "/review the diff${NL}<CR>" "$(keys)"
+cc_reset; pc $'/review\nthe diff'
+ck pc-prompt-empty-slash-multiline "keys= note=yes" "keys=$(keys) note=$(err_has 'not typed back')"
+# the box changes between the two reads of the comparison: it is read again until it holds still, then differs
+cc_reset 'fix the bug'
+printf '[ "$1" = 3 ] && { printf "%%s\\n" "fix the bugx" > "%s"; bash "%s" draw; }\n' "$CC/rows" "$T/cc.sh" > "$CC/on-capture"
+pc 'fix the bug'
+ck pc-prompt-changing "keys= box=fix the bugx" "keys=$(keys) box=$(cc_rows)"
+# typed back right after /compact (stash hint): only compared, 繼續 not sent over it
+cc_reset 'fix the bug'
+reset; hw_state phase=compacting interrupted=1; printf 'mode=retype\nreadable=1\nfix the bug\n' > "$SDIR/smart-compact-draft"
+send PostCompact --arg trigger manual
+ck pc-retype-confirmed "keys= back=yes cont=yes gone=yes" "keys=$(keys) back=$(err_has 'the draft is back') cont=$(err_has '繼續 not sent (input box: draft)') gone=$([ -e "$SDIR/smart-compact-draft" ] && echo no || echo yes)"
+cc_reset
+reset; hw_state phase=compacting interrupted=1; printf 'mode=retype\nreadable=1\nfix the bug\n' > "$SDIR/smart-compact-draft"
+send PostCompact --arg trigger manual
+ck pc-retype-gone-continue "keys=繼續${NL}<CR> note=yes" "keys=$(keys) note=$(err_has 'did not come back')"
+cc_reset 'fix the bug'; printf '↓ 2 more' > "$CC/more"; cc_draw
+reset; hw_state phase=compacting interrupted=0; printf 'mode=retype\nreadable=1\nfix the bug\n' > "$SDIR/smart-compact-draft"
+env -i sleep 3600 & FOLLOWER_CLAUDE=$!
+IC_CLAUDE_PID=$FOLLOWER_CLAUDE send PostCompact --arg trigger manual
+ck pc-retype-unreadable-no-keys "" "$(keys)"
+# (the follower it left waiting stops once claude is gone)
+kill "$FOLLOWER_CLAUDE"; wait "$FOLLOWER_CLAUDE" 2>/dev/null; sleep 0.5
+# no draft, no prompt: 繼續 into an empty box as before
+cc_reset; pc - interrupted=1
+ck pc-plain-continue "繼續${NL}<CR>" "$(keys)"
+
 exit $fail

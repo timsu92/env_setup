@@ -1,0 +1,31 @@
+  line 34
+  line 35
+  line 36
+  line 37
+  line 38
+  line 39
+  line 40
+
+● ok done.
+
+✻ Cooked for 0s · done 7:03 PM
+
+❯ m
+
+● Declined to answer Claude's questions:
+  ⎿  · Which color? (Red / Blue)
+
+❯ m
+
+────────────────────────────────────────────────────────────────────────────────────────────────────
+  Ask · Color
+
+  Which color?
+  ❯ 1. Red
+       r
+    2. Blue
+       b
+    3. Type something else
+
+  ↑/↓ to navigate · enter to select · esc to cancel
+cursor=2,23

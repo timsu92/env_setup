@@ -1,0 +1,31 @@
+
+
+● ok done.
+
+✻ Cooked for 0s · done 7:03 PM
+
+❯ m
+
+● Declined to answer Claude's questions:
+  ⎿  · Which color? (Red / Blue)
+
+❯ m
+
+────────────────────────────────────────────────────────────────────────────────────────────────────
+  Ask · Color
+
+  Which color?
+    1. Red
+       r
+    2. Blue
+       b
+    3. Type something else
+
+
+  Send or clear your message to answer
+                                                                                     draft stashed
+────────────────────────────────────────────────────────────────────────────────────────────────────
+❯ new
+────────────────────────────────────────────────────────────────────────────────────────────────────
+  ⏸ manual mode on
+cursor=5,27

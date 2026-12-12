@@ -1,0 +1,217 @@
+#!/usr/bin/env bash
+# Tests for the forced flow with a draft in the input box (#96), run through
+# the entry hooks/smart-compact.sh against a model of Claude Code's box
+# (tests/lib/cc-box.sh): the draft is stashed (Ctrl+S) or, under a stash hint,
+# cleared and typed back before /compact, a box that cannot be read whole is
+# waited out, and PostCompact compares what is in the box with the original
+# laid out the way Claude Code wraps it. The restore follower's timing rows are
+# in smart-compact-draft-restore.sh. Usage: smart-compact-draft.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib/draft-hook.sh"
+
+# ---- starting with a draft, no stash hint: Ctrl+S once, /compact once the box is empty ----
+reset; cc_reset 'something else'; seq_set "switch 2"
+send PreToolUse --arg tool_name Bash
+ck start-draft-stash-keys "C-s${NL}/compact${NL}<CR>" "$(keys)"
+ck start-draft-stash-state "queued" "$(hw phase)"
+ck start-draft-stash-file "mode=stash${NL}readable=1${NL}something else" "$(draft_file)"
+ck start-draft-stash-box "stash=something else box=" "stash=$(cc_stash) box=$(cc_rows)"
+ck start-draft-stash-out "{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"additionalContext\":\"$STOP\"}}" "$(out)"
+ck start-draft-stash-no-switch "" "$(switched)"
+
+# Ctrl+S does nothing (a dialog would also hide the box, this row keeps it): no /compact, direct switch
+reset; cc_reset 'something else'; : > "$CC/cs-noop"; seq_set "switch 2" "switch 2" "switch 2"
+send PreToolUse --arg tool_name Bash
+ck start-draft-stash-not-empty-keys "C-s" "$(keys)"
+ck start-draft-stash-not-empty-switch "cswap switch 2" "$(switched)"
+ck start-draft-stash-not-empty-state "standby <none>" "$(hw phase) $(draft_file)"
+ck start-draft-stash-not-empty-box "something else" "$(cc_rows)"
+
+# the user types between the rows being saved and Ctrl+S: the longer draft is stashed, the saved rows are the old ones
+reset; cc_reset 'something else'; printf ' more' > "$CC/before-cs"; seq_set "switch 2"
+send PreToolUse --arg tool_name Bash
+ck start-draft-race-typed-file "mode=stash${NL}readable=1${NL}something else" "$(draft_file)"
+ck start-draft-race-typed-stash "something else more" "$(cc_stash)"
+ck start-draft-race-typed-keys "C-s${NL}/compact${NL}<CR>" "$(keys)"
+
+# another hook starts the flow between this one's look at the box and its lock: no Ctrl+S from this one
+reset; cc_reset 'something else'; seq_set "switch 2"
+printf '%s\n' "[ \"\$1\" = 2 ] && printf '%s\\n' phase=queued kind=forced phase_at=$(date +%s) > '$SDIR/smart-compact-state'" > "$CC/on-capture"
+send PreToolUse --arg tool_name Bash
+ck start-draft-race-other-hook "keys= box=something else" "keys=$(keys) box=$(cc_rows)"
+
+# overflow without a hint: Ctrl+S takes the whole text anyway, the rows are not the whole text
+reset; cc_reset 'line 7' 'line 8'; printf '↓ 3 more' > "$CC/more"; cc_draw; seq_set "switch 2"
+send PreToolUse --arg tool_name Bash
+ck start-draft-more-nohint-keys "C-s${NL}/compact${NL}<CR>" "$(keys)"
+ck start-draft-more-nohint-file "mode=stash${NL}readable=0${NL}line 7${NL}line 8" "$(draft_file)"
+
+# a blocked prompt with a draft in the box: the draft is stashed, the prompt kept and blocked
+reset; cc_reset 'half typed'; seq_set "switch 2"
+send UserPromptSubmit --arg prompt 'fix the bug'
+ck start-prompt-draft-keys "C-s${NL}/compact${NL}<CR>" "$(keys)"
+ck start-prompt-draft-out "{\"decision\":\"block\",\"reason\":\"$REASON\"}" "$(out)"
+ck start-prompt-draft-kept "fix the bug|mode=stash" "$(cat "$SDIR/smart-compact-prompt")|$(head -n1 "$SDIR/smart-compact-draft")"
+
+# ---- a stash hint: Ctrl+S would overwrite the user's stash ----
+# readable single line: 2N-1 Ctrl+U, /compact, the text typed straight back, no Ctrl+S
+reset; cc_reset 'fix the bug'; echo '  draft stashed · ctrl+s to restore' > "$CC/hint"; cc_draw; seq_set "switch 2"
+send PreToolUse --arg tool_name Bash
+ck start-draft-hint-retype-keys "C-e C-u${NL}/compact${NL}<CR>${NL}fix the bug" "$(keys)"
+ck start-draft-hint-retype-file "mode=retype${NL}readable=1${NL}fix the bug" "$(draft_file)"
+ck start-draft-hint-retype-box "box=fix the bug submitted=/compact $COMPACT" "box=$(cc_rows) submitted=$(head -n1 "$CC/submitted")"
+# three rows at a 14-column pane (text width 10): 5 Ctrl+U, the text unwrapped
+reset; cc_reset hello world again; echo 'draft stashed' > "$CC/hint"; cc_draw; seq_set "switch 2"
+FAKE_PANE_WIDTH=14 send PreToolUse --arg tool_name Bash
+ck start-draft-hint-retype-wrapped "C-e C-u C-u C-u C-u C-u${NL}/compact${NL}<CR>${NL}hello world again" "$(keys)"
+# Ctrl+U does nothing: the box still shows the draft as it was, nothing typed back, direct switch
+reset; cc_reset 'fix the bug'; echo 'draft stashed' > "$CC/hint"; : > "$CC/cu-noop"; cc_draw; seq_set "switch 2" "switch 2" "switch 2"
+send PreToolUse --arg tool_name Bash
+ck start-draft-hint-clear-noop "keys=C-e C-u box=fix the bug switched=cswap switch 2 state=standby" "keys=$(keys) box=$(cc_rows) switched=$(switched) state=$(hw phase)"
+# the user types while it clears: the box is not empty and not the draft: the backup goes back in, direct switch
+reset; cc_reset 'fix the bug'; echo 'draft stashed' > "$CC/hint"; printf 'x' > "$CC/after-cu"; cc_draw; seq_set "switch 2" "switch 2" "switch 2"
+send PreToolUse --arg tool_name Bash
+ck start-draft-hint-clear-typed "keys=C-e C-u${NL}fix the bug box=xfix the bug switched=cswap switch 2" "keys=$(keys) box=$(cc_rows) switched=$(switched)"
+
+# the cursor sits mid-line: C-e first, so C-u takes the whole line and no tail is left behind
+reset; cc_reset 'fix the bug'; echo 'draft stashed' > "$CC/hint"; echo 4 > "$CC/cursor-off"; cc_draw; seq_set "switch 2"
+send PreToolUse --arg tool_name Bash
+ck start-draft-hint-retype-cursor-mid "keys=C-e C-u${NL}/compact${NL}<CR>${NL}fix the bug box=fix the bug state=queued" "keys=$(keys) box=$(cc_rows) state=$(hw phase)"
+# the user types between the snapshot and C-u: the box is read again right before C-u, the new text is planned
+# again and is what goes back (nothing the user typed is lost)
+reset; cc_reset 'fix the bug'; echo 'draft stashed' > "$CC/hint"; cc_draw; seq_set "switch 2"
+printf '[ "$1" = 3 ] && { printf "%%s\n" "fix the bugx" > "%s"; bash "%s" draw; }
+' "$CC/rows" "$T/cc.sh" > "$CC/on-capture"
+send PreToolUse --arg tool_name Bash
+ck start-draft-hint-retype-race "keys=C-e C-u${NL}/compact${NL}<CR>${NL}fix the bugx box=fix the bugx state=queued file=fix the bugx" "keys=$(keys) box=$(cc_rows) state=$(hw phase) file=$(tail -n1 "$SDIR/smart-compact-draft" 2>/dev/null)"
+
+# review round 2: the cursor on row 1 of a 3-row draft: it is moved down to the last row first (as many
+# Down as there are rows below it, never more: Down on the last row would go to the history)
+reset; cc_reset hello world again; echo 'draft stashed' > "$CC/hint"; echo 0 > "$CC/cursor-row"; echo 2 > "$CC/cursor-col"; cc_draw; seq_set "switch 2"
+FAKE_PANE_WIDTH=14 send PreToolUse --arg tool_name Bash
+ck start-draft-hint-retype-cursor-row1 "keys=Down Down C-e C-u C-u C-u C-u C-u${NL}/compact${NL}<CR>${NL}hello world again box=hello world again state=queued" "keys=$(keys) box=$(cc_rows) state=$(hw phase)"
+# text the user types right after a round of Ctrl+U ("again", which is also the end of a draft row) is not
+# what is left of the draft (its first rows): no further round clears it, the backup goes back, direct switch
+reset; cc_reset hello world again; echo 'draft stashed' > "$CC/hint"; printf 'again' > "$CC/after-cu"; cc_draw; seq_set "switch 2" "switch 2" "switch 2"
+FAKE_PANE_WIDTH=14 send PreToolUse --arg tool_name Bash
+ck start-draft-hint-retype-user-text-kept "box-starts=again switched=cswap switch 2 compact=0" "box-starts=$(head -c5 "$CC/rows") switched=$(switched) compact=$(keys | grep -c '^/compact')"
+
+# a 40-row draft: 79 Ctrl+U go out in batches of at most 40 keys (64 or more in one send-keys are ignored)
+WORDS=(); for i in $(seq 40); do WORDS+=("$(printf 'w%08d' "$i")"); done
+reset; cc_reset "${WORDS[@]}"; echo 'draft stashed' > "$CC/hint"; cc_draw; seq_set "switch 2"
+FAKE_PANE_WIDTH=14 send PreToolUse --arg tool_name Bash
+maxk="$(grep ' send-keys -t %3 ' "$FAKE_LOG" | sed 's/.* send-keys -t %3 //' | awk '{ if (NF > m) m = NF } END { print m + 0 }')"
+ck start-draft-hint-retype-batches "max-keys<=40=yes violations= box=${WORDS[*]} state=queued" "max-keys<=40=$([ "$maxk" -le 40 ] && echo yes || echo "no ($maxk)") violations=$(cat "$CC/violations" 2>/dev/null) box=$(cc_rows) state=$(hw phase)"
+
+# not readable under a hint: wait, checking again, until the box leaves that state
+wait_rows() {  # <name> <capture after which the box changes> <change script> <want keys>
+  reset; seq_set "switch 2"
+  printf '[ "$1" = %s ] && { %s; bash "%s" draw; }\n' "$2" "$3" "$T/cc.sh" > "$CC/on-capture"
+  send PreToolUse --arg tool_name Bash
+  ck "$1" "$4 ncap>=$2" "$(keys) ncap>=$([ "$(cat "$CC/ncap")" -ge "$2" ] && echo "$2" || cat "$CC/ncap")"
+}
+cc_reset 'line 7' 'line 8'; echo 'draft stashed' > "$CC/hint"; printf '↓ 3 more' > "$CC/more"; cc_draw
+wait_rows start-draft-hint-wait-more 4 ": > '$CC/rows'; rm -f '$CC/hint' '$CC/more'" "/compact${NL}<CR>"
+cc_reset 'see [Pasted text #1 +20 lines]'; echo 'draft stashed' > "$CC/hint"; cc_draw
+wait_rows start-draft-hint-wait-pasted 4 "rm -f '$CC/hint'" "C-s${NL}/compact${NL}<CR>"
+cc_reset 'ab' 'cd'; echo 'draft stashed' > "$CC/hint"; cc_draw
+wait_rows start-draft-hint-wait-multiline 6 "echo 'abcd' > '$CC/rows'" "C-e C-u${NL}/compact${NL}<CR>${NL}abcd"
+# claude goes away while it waits: no flow, direct switch
+reset; cc_reset 'ab' 'cd'; echo 'draft stashed' > "$CC/hint"; cc_draw; seq_set "switch 2" "switch 2" "switch 2"
+env -i sleep 3600 & GONE=$!
+printf '[ "$1" = 3 ] && kill %s\n' "$GONE" > "$CC/on-capture"
+IC_CLAUDE_PID=$GONE send PreToolUse --arg tool_name Bash
+wait "$GONE" 2>/dev/null
+ck start-draft-hint-wait-claude-gone "keys= switched=cswap switch 2" "keys=$(keys) switched=$(switched)"
+
+# a dialog is open (Claude Code 2.1.346): no Ctrl+S (it would hand the dialog the focus), no /compact,
+# the hook waits until the dialog is gone
+dialog_rows() {  # <name> <capture after which the dialog closes> <want keys> <box rows...>
+  local name="$1" at="$2" want="$3"; shift 3
+  reset; cc_reset "$@"; : > "$CC/dialog"; cc_draw; seq_set "switch 2"
+  printf '[ "$1" = %s ] && { rm -f "%s"; bash "%s" draw; }\n' "$at" "$CC/dialog" "$T/cc.sh" > "$CC/on-capture"
+  send PreToolUse --arg tool_name Bash
+  ck "$name" "$want violations=" "$(keys) violations=$(cat "$CC/violations" 2>/dev/null)"
+}
+dialog_rows start-dialog-draft-waits 4 "C-s${NL}/compact${NL}<CR>" 'half typed'
+dialog_rows start-dialog-empty-waits 4 "/compact${NL}<CR>"
+# a dialog and the user's own stash (its hint between the Send line and the rule, as in captures A5 and
+# e10-*-stashdraft-*): no Ctrl+S, which would overwrite that stash with the dialog open
+reset; cc_reset 'half typed'; : > "$CC/dialog"; printf '%86sdraft stashed\n' '' > "$CC/hint"; cc_draw; seq_set "switch 2"
+printf '[ "$1" = 8 ] && { rm -f "%s"; bash "%s" draw; }\n' "$CC/dialog" "$T/cc.sh" > "$CC/on-capture"
+send PreToolUse --arg tool_name Bash
+ck start-dialog-stash-hint-draft "C-e C-u${NL}/compact${NL}<CR>${NL}half typed violations=" "$(keys) violations=$(cat "$CC/violations" 2>/dev/null)"
+reset; cc_reset 'half typed'; : > "$CC/dialog"; cc_draw; seq_set "switch 2" "switch 2" "switch 2"
+env -i sleep 3600 & GONE=$!
+printf '[ "$1" = 3 ] && kill %s\n' "$GONE" > "$CC/on-capture"
+IC_CLAUDE_PID=$GONE send PreToolUse --arg tool_name Bash
+wait "$GONE" 2>/dev/null
+ck start-dialog-claude-gone "keys= switched=cswap switch 2 box=half typed violations=" "keys=$(keys) switched=$(switched) box=$(cc_rows) violations=$(cat "$CC/violations" 2>/dev/null)"
+
+# screen keeps the old rule for a draft (#99): direct switch, nothing typed
+reset; seq_set "switch 2" "switch 2" "switch 2"
+printf '\0\0\0\0\0\0\0\0\0\0\no\xa0something\n\0\0\0\0\0\0\0\0\0\0\n' > "$T/hardcopy"
+(unset TMUX TMUX_PANE FAKE_ON_SEND FAKE_ON_CAPTURE; STY="$$.x" WINDOW=0 FAKE_SCREEN="$T/hardcopy" FAKE_CURSOR='(12,2) 80x24' send PreToolUse --arg tool_name Bash)
+ck start-draft-screen "stuff= switched=cswap switch 2" "stuff=$(grep -c ' stuff ' "$FAKE_LOG" | sed 's/^0$//') switched=$(switched)"
+
+# ---- PostCompact without a stash: the box already holds what it will hold ----
+# pc <prompt|-> <state args...>: a forced compacting with this blocked prompt, PostCompact run (helper: ok, no switch)
+pc() {
+  local p="$1"; shift
+  reset; hw_state phase=compacting "$@"
+  [ "$p" = - ] || printf '%s' "$p" > "$SDIR/smart-compact-prompt"
+  send PostCompact --arg trigger manual
+}
+err_has() { grep -qF "$1" "$T/err" && echo yes || echo "no: $(cat "$T/err")"; }
+cc_reset 'fix the bug'; pc 'fix the bug'
+ck pc-prompt-equal "<CR>" "$(keys)"
+ck pc-prompt-equal-state "standby" "$(hw phase)"
+cc_reset 'fix the bug'; pc 'fix the  bug'
+ck pc-prompt-space-differs "keys= note=yes" "keys=$(keys) note=$(err_has 'not resubmitted (input box: differs)')"
+cc_reset hello world again; FAKE_PANE_WIDTH=14 pc 'hello world again'
+ck pc-prompt-wrapped "<CR>" "$(keys)"
+# two spaces where the row breaks: one is dropped and the other ends the row, which capture-pane trims,
+# so the screen is the same (the spec accepts this: spaces at a row's end cannot be compared)
+cc_reset hello world again; FAKE_PANE_WIDTH=14 pc 'hello  world again'
+ck pc-prompt-wrapped-break-spaces-invisible "<CR>" "$(keys)"
+# two spaces inside a row are seen
+cc_reset 'hello world'; pc 'hello  world'
+ck pc-prompt-inner-spaces-differ "" "$(keys)"
+cc_reset 'line one' 'line two'; pc $'line one\nline two'
+ck pc-prompt-multiline-restored "<CR>" "$(keys)"
+cc_reset '修正這個錯' '誤然後跑測' '試'; FAKE_PANE_WIDTH=14 pc '修正這個錯誤然後跑測試'
+ck pc-prompt-cjk-restored "<CR>" "$(keys)"
+cc_reset; pc 'fix it'
+ck pc-prompt-empty-cleared "keys= note=yes" "keys=$(keys) note=$(err_has 'not resubmitted (input box: empty)')"
+cc_reset; pc '/review the diff'
+ck pc-prompt-empty-slash "/review the diff${NL}<CR>" "$(keys)"
+cc_reset; pc $'/review\nthe diff'
+ck pc-prompt-empty-slash-multiline "keys= note=yes" "keys=$(keys) note=$(err_has 'not typed back')"
+# the box changes between the two reads of the comparison: it is read again until it holds still, then differs
+cc_reset 'fix the bug'
+printf '[ "$1" = 3 ] && { printf "%%s\\n" "fix the bugx" > "%s"; bash "%s" draw; }\n' "$CC/rows" "$T/cc.sh" > "$CC/on-capture"
+pc 'fix the bug'
+ck pc-prompt-changing "keys= box=fix the bugx" "keys=$(keys) box=$(cc_rows)"
+# a dialog is open over the restored prompt: no CR (Enter would only queue it)
+cc_reset 'fix the bug'; : > "$CC/dialog"; cc_draw; pc 'fix the bug'
+ck pc-prompt-dialog "keys= note=yes" "keys=$(keys) note=$(err_has 'not resubmitted (input box: dialog)')"
+# typed back right after /compact (stash hint): only compared, 繼續 not sent over it
+cc_reset 'fix the bug'
+reset; hw_state phase=compacting interrupted=1; printf 'mode=retype\nreadable=1\nfix the bug\n' > "$SDIR/smart-compact-draft"
+send PostCompact --arg trigger manual
+ck pc-retype-confirmed "keys= back=yes cont=yes gone=yes" "keys=$(keys) back=$(err_has 'the draft is back') cont=$(err_has '繼續 not sent (input box: draft)') gone=$([ -e "$SDIR/smart-compact-draft" ] && echo no || echo yes)"
+cc_reset
+reset; hw_state phase=compacting interrupted=1; printf 'mode=retype\nreadable=1\nfix the bug\n' > "$SDIR/smart-compact-draft"
+send PostCompact --arg trigger manual
+ck pc-retype-gone-continue "keys=繼續${NL}<CR> note=yes" "keys=$(keys) note=$(err_has 'did not come back')"
+cc_reset 'fix the bug'; printf '↓ 2 more' > "$CC/more"; cc_draw
+reset; hw_state phase=compacting interrupted=0; printf 'mode=retype\nreadable=1\nfix the bug\n' > "$SDIR/smart-compact-draft"
+env -i sleep 3600 & FOLLOWER_CLAUDE=$!
+IC_CLAUDE_PID=$FOLLOWER_CLAUDE send PostCompact --arg trigger manual
+ck pc-retype-unreadable-no-keys "" "$(keys)"
+# (the follower it left waiting stops once claude is gone)
+kill "$FOLLOWER_CLAUDE"; wait "$FOLLOWER_CLAUDE" 2>/dev/null; sleep 0.5
+# no draft, no prompt: 繼續 into an empty box as before
+cc_reset; pc - interrupted=1
+ck pc-plain-continue "繼續${NL}<CR>" "$(keys)"
+
+exit $fail

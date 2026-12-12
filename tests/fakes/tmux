@@ -2,7 +2,8 @@
 # Test double for tmux, so a test can never reach a real session. Logs its argv
 # to $FAKE_LOG. `capture-pane` prints the file $FAKE_SCREEN, `display-message`
 # prints $FAKE_CURSOR ("<x> <y> <pane_in_mode>"; fails with FAKE_FAIL_CURSOR=1),
-# or $FAKE_PANE_PID when asked for #{pane_pid} (fails with FAKE_FAIL_PANE_PID=1);
+# or $FAKE_PANE_PID when asked for #{pane_pid} (fails with FAKE_FAIL_PANE_PID=1),
+# or $FAKE_PANE_WIDTH (default 100) when asked for #{pane_width} (fails with FAKE_FAIL_CURSOR=1);
 # `send-keys` fails with FAKE_FAIL_SEND_KEYS=1; `load-buffer`/`paste-buffer` do nothing
 # unless $FAKE_BUFFER_DIR or $FAKE_ON_SEND is set (see below); everything else does nothing.
 # When $FAKE_SCREEN_DIR is set and holds a file named after the pane given by -t
@@ -71,6 +72,9 @@ for ((n = 1; n <= $#; n++)); do
     load-buffer|paste-buffer)
       cmd="$a"; buffer_cmd "${a%-buffer}" "${@:n+1}"; exit $? ;;
     display-message)
+      if [ "${*: -1}" = '#{pane_width}' ]; then
+        [ "${FAKE_FAIL_CURSOR:-}" = 1 ] && exit 1; printf '%s\n' "${FAKE_PANE_WIDTH:-100}"; exit 0
+      fi
       if [ "${*: -1}" = '#{pane_pid}' ]; then
         [ "${FAKE_FAIL_PANE_PID:-}" = 1 ] && exit 1; printf '%s\n' "${FAKE_PANE_PID:-}"; exit 0
       fi

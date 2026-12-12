@@ -1,0 +1,31 @@
+
+
+❯ p1
+  p2
+  p3
+  p4
+  p5
+
+● ok done.
+
+✻ Churned for 0s · done 6:56 PM
+
+❯ m
+
+● Declined to answer Claude's questions:
+  ⎿  · Which color? (Red / Blue)
+
+❯ m
+
+────────────────────────────────────────────────────────────────────────────────────────────────────
+  Ask · Color
+
+  Which color?
+  ❯ 1. Red
+       r
+    2. Blue
+       b
+    3. Type something else
+
+  ↑/↓ to navigate · enter to select · esc to cancel
+cursor=2,23

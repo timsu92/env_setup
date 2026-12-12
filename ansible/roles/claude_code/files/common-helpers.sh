@@ -3146,7 +3146,13 @@ __mux_box_head_screen() {
 # (else the paste waits ~5 s behind the "Slurped" message) and the file is
 # read into register s, not the paste buffer `.` the user may hold. The text
 # goes through a 0600 temp file that is removed afterwards. Returns the
-# backend's rc.
+# backend's rc. Measured on GNU screen 4.09.01 (#99 review, a raw-mode program
+# with bracketed paste on in an attached window): `readreg s` + `paste s`
+# delivers the same bytes as `readbuf` + `paste .` (markers intact, `$`/`^`
+# literal, each LF turned into a CR by screen in both), readreg has read the
+# file when its -X returns (removing it right after is safe), and no 5 s delay
+# showed up with or without `msgwait 0`. msgwait cannot be queried, so it is
+# set back to screen's default 5 afterwards on every path.
 __mux_paste() {
   local __d __f __b __rc
   [ -n "$4" ] || return 1
@@ -3163,7 +3169,8 @@ __mux_paste() {
       printf '\033[200~%s\033[201~' "$4" > "$__f" || { rm -f "$__f"; return 1; }
       screen -S "$2" -p "$3" -X msgwait 0 >/dev/null 2>&1
       screen -S "$2" -p "$3" -X readreg s "$__f" >/dev/null 2>&1 \
-        && screen -S "$2" -p "$3" -X paste s >/dev/null 2>&1; __rc=$? ;;
+        && screen -S "$2" -p "$3" -X paste s >/dev/null 2>&1; __rc=$?
+      screen -S "$2" -p "$3" -X msgwait 5 >/dev/null 2>&1 ;;
     *) __rc=1 ;;
   esac
   rm -f "$__f"

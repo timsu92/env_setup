@@ -112,8 +112,13 @@ cc_reset; put tmux ''
 ck put-empty "rc=1 calls=" "rc=$RC calls=$(calls)"
 # screen: markers inside the register file, msgwait 0 before the register is read, then paste; no stuff
 cc_screen; cc_reset; rm -f "$FAKE_BUFFER_DIR"/screen-*; put screen $'two\nlines'
-ck put-screen-calls "rc=0 -X msgwait 0${NL}-X readreg s <file>${NL}-X paste s" "rc=$RC $(calls)"
+ck put-screen-calls "rc=0 -X msgwait 0${NL}-X readreg s <file>${NL}-X paste s${NL}-X msgwait 5" "rc=$RC $(calls)"
 ck put-screen-markers "$(printf '\033[200~two\nlines\033[201~')" "$(cat "$FAKE_BUFFER_DIR/screen-paste.1")"
 ck put-screen-box "two${NL}lines|" "$(cc_rows)|$(cat "$CC/submitted" 2>/dev/null)"
 ck put-screen-no-temp "" "$(ls "$IC_TMP_BASE" | grep ic-paste)"
+# (review round 1) msgwait goes back to screen's default 5 on every path, a failed read or paste included
+for c in readreg paste; do
+  cc_reset; FAKE_FAIL_SCREEN_CMD=$c put screen $'two\nlines'
+  ck "put-screen-$c-fails-msgwait-back" "rc=1 last=-X msgwait 5" "rc=$RC last=$(calls | tail -n1)"
+done
 exit $fail

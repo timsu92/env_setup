@@ -11,9 +11,14 @@
 # $FAKE_ON_SEND, when set, is run before `-X stuff` and `-X paste` answer, as
 # `bash -c "$FAKE_ON_SEND" fake-screen <stuff|paste> <its arguments>`; for paste
 # $FAKE_SEND_CONTENT_FILE holds what is pasted. Its exit status is ignored.
+# FAKE_FAIL_SCREEN_CMD=<subcommand> makes that -X subcommand fail (exit 1, nothing kept).
+# (Real screen also turns each LF of a paste into a CR; the kept bytes are the file's.)
 [ -n "${FAKE_LOG:-}" ] && printf 'screen %s\n' "$*" >> "$FAKE_LOG"
 prev=''
 args=("$@")
+for ((n = 0; n < ${#args[@]} - 1; n++)); do
+  [ "${args[n]}" = -X ] && [ -n "${FAKE_FAIL_SCREEN_CMD:-}" ] && [ "${args[n + 1]}" = "$FAKE_FAIL_SCREEN_CMD" ] && exit 1
+done
 for ((n = 0; n < ${#args[@]}; n++)); do
   a="${args[n]}"
   case "$prev $a" in

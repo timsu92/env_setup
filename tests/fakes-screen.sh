@@ -53,6 +53,11 @@ reset
 screen -S 1.x -p 0 -X msgwait 0; rc=$?
 ck msgwait "0 screen -S 1.x -p 0 -X msgwait 0" "$rc $(cat "$FAKE_LOG")" "msgwait is logged and succeeds"
 
+# FAKE_FAIL_SCREEN_CMD=<subcommand>: that -X subcommand fails (logged, nothing kept)
+reset
+FAKE_FAIL_SCREEN_CMD=readreg screen -S 1.x -p 0 -X readreg s "$T/in"; rc=$?
+ck fail-cmd "1 0" "$rc $(ls "$FAKE_BUFFER_DIR" | grep -c '^screen-reg-')" "a failing subcommand exits 1 and keeps nothing"
+
 # without FAKE_BUFFER_DIR: only logged, as before
 reset; unset FAKE_BUFFER_DIR
 screen -S 1.x -p 0 -X readbuf "$T/in"; rc1=$?

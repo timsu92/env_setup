@@ -132,7 +132,11 @@ Spec issue：#92。
 適用於強制流程啟動時，以及 nudge 別的 session 時。計畫流程的 `idle_prompt` 看到草稿是進入 `paused` (見上面)，不暫存。
 
 1. 截取框裡的文字存起來 (tmux 才讀得到，screen 見下面)
-2. 送 Ctrl+S。Claude Code 的 Ctrl+S 是只有一格的暫存：再按一次會蓋掉前一次，框是空的時按會把暫存放回來，下一次送出 prompt 後自動放回。所以每個 session 一次 compact 只能送一次 Ctrl+S，兩個等待中的 gate 同時 nudge 時也只能有一個送。使用者自己已經暫存了東西時，我們的 Ctrl+S 會把它蓋掉：第二個 seam 確認畫面上有沒有「已暫存」的提示，有的話看到提示就不暫存 (照第 3 步沒有變空處理)，沒有的話接受這個風險並寫進文件
+2. 送 Ctrl+S。Claude Code 的 Ctrl+S 是只有一格的暫存：再按一次會蓋掉前一次，框是空的時按會把暫存放回來，下一次送出 prompt 後自動放回。所以每個 session 一次 compact 只能送一次 Ctrl+S，兩個等待中的 gate 同時 nudge 時也只能有一個送。**框上方已經有「已暫存」的提示時不送 Ctrl+S**，因為那會蓋掉使用者自己暫存的內容，改用下面三種情況之一 (使用者 2026-12-12 決定)：
+   - **沒有暫存提示**：照這一步送 Ctrl+S
+   - **有暫存提示，tmux，框裡的文字完整讀得出來**：備份框裡的文字，用 Ctrl+U 清空 (N 行按 2N−1 次，多按無害，清完截畫面確認是空的)，打 `/compact` 送出，**立刻**把文字打回框裡 (單行直接打，多行用下面的貼回)，不等 `PreCompact`。這時第 5 步的比對在 `PostCompact` 裡就能做，不用背景程序
+   - **有暫存提示，但讀不出完整原文** (screen，或框裡有 `[Pasted text …]`)：等到離開這個狀態再看，通常是使用者打完字送出或清掉。強制流程停在這裡反覆檢查，nudge 這一圈不送、也不記 `skipped`，下一圈再看
+   - **框的內容超出畫面** (邊框上顯示 `↑ N more` 或 `↓ N more`)：讀不到完整的文字，同樣等到離開這個狀態。凡是需要完整原文的地方 (第二種情況的備份、按 Enter 前的比對) 都照這個規則
 3. 重新檢查框變成 `empty` 才打 `/compact`。沒有變空 (例如對話框開著時 Ctrl+S 不作用) 就照現在不能啟動的規則：強制流程直接切帳號，nudge 記成 `skipped`
 4. nudge 送出後記 `sent`，這一輪照常等它 (取代現在的「有草稿就 `skipped`」)
 5. Claude Code 在 compact **與 `PostCompact` 都結束後**把草稿放回框裡 (實測，閒著時)，所以還原後的比對不能在 `PostCompact` 裡做。`PostCompact` 結束前開一個背景程序，等草稿回到框裡再比對：
@@ -230,6 +234,7 @@ Spec issue：#92。
 
 - Claude Code 的輸入框、Ctrl+S、被擋下的 prompt、bracketed paste、排隊的訊息、`/btw` 與 idleCompaction 的行為，都是 2026-12-12 在 Docker 裡對 Claude Code 2.1.336 實測或讀程式碼得到的，都是沒有公開文件的內部行為。實作時先確認當時的版本仍然如此
 - 實測時發現 `pkill -f` 會配對到自己的 shell，測試要用 PID 檔
+- **暫存提示與內容超出畫面的規則** (使用者 2026-12-12 決定)：見〈框裡有草稿時先 Ctrl+S 暫存再 compact〉第 2 步
 - **ticket 前的檢查補上的規則** (2026-12-12)：pause 旗標什麼時候清掉、`to-compact` 之後下 pause 或 skip 怎麼辦、`paused` 時 auto-compact 跟手動 `/compact` 一樣、statusline 的 ` pause` 與 ` skip`、nudge 等的只有 `busy` 的 session、使用者自己的暫存會被 Ctrl+S 蓋掉
 - **請使用者確認**：
   - screen 上被擋下的 prompt 不自動送出 (只留在框裡並說明)

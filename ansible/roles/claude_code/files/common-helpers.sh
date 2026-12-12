@@ -1290,7 +1290,8 @@ __session_roll() {
 # `pause` is the flag /smart-compact-pause sets in any phase: the planned flow stops before its
 # compact (phase `paused`) instead of compacting. It is used up when the flow leaves `paused`
 # (__phase_set), and dropped on SessionStart or when the account or window changes; `pause_obs`
-# is "<account key> <5h reset> <7d reset>" when it was set outside a flow, to tell that change.
+# is "<account key> <5h reset> <7d reset>" the flag belongs to, to tell that change: recorded when
+# it is set in standby or armed, else at the first budget evaluation back in standby.
 # `user_compact` is 1 while this flow runs a compact the user started from `paused` (their own
 # /compact or Claude Code's auto-compact): it switches like the flow's own, but sends no 繼續.
 # `mux` is not part of either flow: it is where this session's keys can be sent

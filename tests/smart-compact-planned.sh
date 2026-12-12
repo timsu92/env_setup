@@ -1464,7 +1464,8 @@ st_all "pause-cmd-standby" "phase=standby pause=1 dirty=2"
 ck "pause-cmd-standby-obs" "$OBS_A" "$(st pause_obs)"
 ck "pause-cmd-standby-block" "rc=0 $(blk "$R_STANDBY")" "rc=$RC $(outj)"
 pcmd phase=armed dirty=2 armed_key=KEY1
-st_all "pause-cmd-armed" "phase=armed pause=1 pause_obs= dirty=2"
+st_all "pause-cmd-armed" "phase=armed pause=1 dirty=2"
+ck "pause-cmd-armed-obs" "$OBS_A" "$(st pause_obs)"
 ck "pause-cmd-armed-block" "rc=0 $(blk "$R_ARMED")" "rc=$RC $(outj)"
 pcmd phase=stopped dirty=2
 st_all "pause-cmd-stopped" "phase=paused kind=planned pause=1 suppress=0 dirty=2"
@@ -1632,6 +1633,40 @@ seed 20 1; ledger 1 2
 set_state phase=standby pause=1 pause_obs=
 ptu Bash '{"command":"task-done docs/plan.md 2 abc -- true"}'
 st_all "pause-flag-standby-no-obs" "phase=armed pause=1"
+ck "pause-flag-standby-no-obs-recorded" "$OBS_A" "$(st pause_obs)"
+# a flag without an observation (given during a compact) gets one at the first evaluated completion in
+# standby that does not arm, and is dropped once the account changes after that
+seed 6 1; ledger 1 2
+set_state phase=standby pause=1 pause_obs=
+ptu Bash '{"command":"task-done docs/plan.md 2 abc -- true"}'
+st_all "pause-flag-obs-recorded-no-arm" "phase=standby pause=1"
+ck "pause-flag-obs-recorded-no-arm-obs" "$OBS_A" "$(st pause_obs)"
+cfg b@x.com; seed 20 1; ledger 1 2
+sed -i 's/^ledger_done=.*/ledger_done=0/' "$SDIR/smart-compact-state"   # (the same completion counts again)
+ptu Bash '{"command":"task-done docs/plan.md 2 abc -- true"}'
+st_all "pause-flag-obs-recorded-then-dropped" "phase=armed pause=0 pause_obs="
+cfg a@x.com
+# armed + pause, then the forced flow takes the flow over and switches the account: back in standby
+# the flag is for the old account, so the next completion drops it instead of pausing the new window
+export FAKE_SCREEN="$T/screen-empty" FAKE_CURSOR="2 1 0"
+pcmd phase=armed armed_key=KEY1 armed_win=5h armed_resets=$R5
+sed -i 's/^phase=armed$/phase=standby/' "$SDIR/smart-compact-state"   # (the forced flow came and went)
+cfg b@x.com; seed 20 1; ledger 1 2
+ptu Bash '{"command":"task-done docs/plan.md 2 abc -- true"}'
+st_all "pause-flag-armed-forced-switch-dropped" "phase=armed pause=0 pause_obs="
+cfg a@x.com
+# armed + pause, then the window resets: the budget recovers and armed goes back to standby (cancel);
+# the next arming is in the new window and the flag is dropped
+pcmd phase=armed armed_key=KEY1 armed_win=5h armed_resets=$R5 ledger="$LEDP" cheap_obs="$OBS_A"
+printf '50 %s 20 %s\n' $((R5 + 18000)) $R7 > "$HWAP_HINT_DIR/usage-a@x.com-org1"
+seed 5 1; ledger 1 2
+ptu Bash '{"command":"task-done docs/plan.md 2 abc -- true"}'
+st_all "pause-flag-armed-window-reset-cancel" "phase=standby pause=1"
+seed 20 2; ledger 1 2 3
+ptu Bash '{"command":"task-done docs/plan.md 3 abc -- true"}'
+st_all "pause-flag-armed-window-reset-dropped" "phase=armed pause=0 pause_obs="
+cfg a@x.com
+unset FAKE_SCREEN FAKE_CURSOR
 
 # SessionStart (a new session, not compact's) ends paused and drops the flag like every other phase
 for ph in paused standby armed; do

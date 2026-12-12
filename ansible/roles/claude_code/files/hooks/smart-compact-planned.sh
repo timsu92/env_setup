@@ -283,8 +283,8 @@ __type_back() {
 
 # /smart-compact-pause (__sc_command): sets the pause flag in any phase and blocks the prompt with a
 # one-line answer. stopped pauses at once; armed pauses when the agent stops (__on_stop); standby
-# keeps the flag for the next planned switch, with the account and resets of now (pause_obs, so a
-# changed account or window drops it); a later phase of this flow (to-compact, compacting, waiting,
+# keeps the flag for the next planned switch; both record the account and resets of now (pause_obs,
+# so a changed account or window drops it); a later phase of this flow (to-compact, compacting, waiting,
 # continuing) and a phase of the forced flow only keep the flag: this compact goes on. dirty is not
 # counted: a blocked prompt is no turn and uses nothing. Text typed after the command goes back
 # into the input box (__type_back).
@@ -300,7 +300,10 @@ __on_pause_cmd() {
     IC_pause_obs="$obs" reply="$SMART_COMPACT_PAUSE_REPLY_STANDBY"
   elif __planned_owns; then
     case "$IC_phase" in
-      armed) reply="$SMART_COMPACT_PAUSE_REPLY_ARMED" ;;
+      # armed: the pause is for this flow, so it is tied to this account and these windows too
+      # (else the arming observation): a forced takeover that switches, or a reset that cancels
+      # armed, leaves a flag the next completion drops
+      armed) IC_pause_obs="${obs:-$IC_cheap_obs}" reply="$SMART_COMPACT_PAUSE_REPLY_ARMED" ;;
       stopped) __phase_set paused; reply="$SMART_COMPACT_PAUSE_REPLY_PAUSED" ;;
       paused) reply="$SMART_COMPACT_PAUSE_REPLY_PAUSED" ;;
     esac
@@ -711,9 +714,12 @@ __on_post_tool_use() {
     if [ "$IC_phase" = standby ] && [ "$seen" = standby ] && __planned_owns; then
       # A pause given in standby is for this account and these windows (pause_obs): dropped once
       # they changed. The observation is the cheap one, else the helper's current.
-      if [ "$IC_pause" = 1 ] && [ -n "$IC_pause_obs" ]; then
+      # A flag kept from a compact or a forced phase has none yet: it gets this observation, so a
+      # later change drops it too.
+      if [ "$IC_pause" = 1 ]; then
         if [ -n "$OBS" ]; then pobs="$OBS"; elif [ -n "$key" ]; then pobs="$key $r5 $r7"; else pobs=''; fi
-        __obs_same "$IC_pause_obs" "$pobs" || IC_pause=0 IC_pause_obs=''
+        if [ -z "$IC_pause_obs" ]; then IC_pause_obs="$pobs"
+        else __obs_same "$IC_pause_obs" "$pobs" || IC_pause=0 IC_pause_obs=''; fi
       fi
       if [ "$IC_suppress" = 1 ]; then
         if [ -n "$IC_suppress_key" ]; then

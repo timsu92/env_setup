@@ -393,7 +393,7 @@ compact 後的 context 本來就還有約 83k 到 133k，context 不到 200000 �
 - **登記板換了**：它看到的那份登記板不在了，或換成別的 `gen`。等待中留著的答案、刪登記板時剛好在問的答案都是這樣 (測試列 `gate-planned-kept-answer-round-gone`、`gate-answer-round-gone`)
 - **結束標記變了**：每刪一份登記板就寫一次 `smart-compact-round.ended`。gate 問的時候沒有登記板，而另一個 session 在它等答案的期間開了一輪、切完又刪掉，前後都看不到登記板，只有這個標記會變 (測試列 `gate-planned-whole-round-meanwhile`)
 
-gate 剛加入登記板、還沒登記自己就發現登記板不見了，也是重問，而不是把答案留給「沒有登記板」，否則下一圈沒有登記板時會把它當成還在等的那一輪 (測試列 `gate-planned-round-gone-before-mark`、`gate-default-round-gone-before-mark`)
+**還沒登記自己登記板就不見了也重問**：gate 剛加入登記板、還沒登記自己就發現登記板不見了，也是重問，而不是把答案留給「沒有登記板」，否則下一圈沒有登記板時會把它當成還在等的那一輪 (測試列 `gate-planned-round-gone-before-mark`、`gate-default-round-gone-before-mark`)
 
 **計畫切換中被打斷或 skip 的 session 仍在名單上**：B 如果是在 `stopped` 時被使用者打斷 (回到 `standby`、設 suppress)，或下過 `/smart-compact-skip`，點名照樣等它，因為這兩個旗標只代表 smart compact 不要主動 compact 它，切帳號仍然會讓它全價重讀 (測試列 `planned-round-suppress-still-waited`、`planned-round-skip-still-waited`)。
 

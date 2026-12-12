@@ -62,6 +62,19 @@ rec "$P2" "$LS" sdk-ts busy sidSdk2
 scan
 ck scan-sdk-excluded "|0" "$SCAN_OUT|$SCAN_RC" "sdk-cli and sdk-ts are not listed"
 
+# Claude Code 2.1.336 records a kind: when it is there, only interactive is listed
+# (no kind at all is the older record, listed as above)
+kind_recs() {
+  fresh; live; K1=$LP; live; K2=$LP; live; K3=$LP; live; K4=$LP
+  rec "$K1" "$(pstart "$K1")" cli busy sidKi ',"kind":"interactive"'
+  rec "$K2" "$(pstart "$K2")" cli busy sidKb ',"kind":"bg"'
+  rec "$K3" "$(pstart "$K3")" cli busy sidKd ',"kind":"daemon"'
+  rec "$K4" "$(pstart "$K4")" cli busy sidKw ',"kind":"daemon-worker"'
+}
+kind_recs
+scan
+ck scan-kind-interactive-only "$(want_line "$K1" sidKi busy - "fix bug" user /home/u/proj)|0" "$SCAN_OUT|$SCAN_RC" "kind interactive is listed, bg, daemon and daemon-worker are not"
+
 fresh; live; P1=$LP; live; P2=$LP; live; P3=$LP
 rec "$P1" "$(pstart "$P1")" cli busy sidNum
 # the same live session, under names that are not <number>.json
@@ -129,7 +142,7 @@ ck scan-waiting-for "$(want_line "$LP" sidW waiting "approve Bash now" - derived
 
 # no jq: python3 gives the same
 NOJQ="$T/nojq"; mkdir -p "$NOJQ"
-for b in bash python3 sleep cat dirname; do ln -sf "$(command -v "$b")" "$NOJQ/$b"; done
+for b in bash python3 sleep cat dirname date tac tail grep wc head; do ln -sf "$(command -v "$b")" "$NOJQ/$b"; done
 for b in tmux screen cswap; do ln -sf "$TESTS_DIR/fakes/$b" "$NOJQ/$b"; done
 iso_guard "$NOJQ" "$NOJQ"
 if PATH="$NOJQ" command -v jq >/dev/null 2>&1; then bad scan-nojq-setup "jq still reachable" ""; fi
@@ -157,6 +170,9 @@ parity scan-nojq-empty-fields "no jq: empty fields, tab in the name, CJK" full
 fresh; live; rec "$LP" "$LS" cli busy sidA
 a="$(ic_nojq __sessions_scan 2>/dev/null)"
 ck scan-nojq-alive-value "$(want_line "$LP" sidA busy - "fix bug" user /home/u/proj)" "$a" "the python path itself gives the full line (not only the same as jq)"
+kind_recs
+a="$(ic_nojq __sessions_scan 2>/dev/null)"
+ck scan-nojq-kind-interactive-only "$(want_line "$K1" sidKi busy - "fix bug" user /home/u/proj)" "$a" "no jq: kind interactive is listed, bg, daemon and daemon-worker are not"
 # neither jq nor python: nothing, rc 0
 NOPY="$T/nopy"; mkdir -p "$NOPY"
 for b in bash sleep cat dirname; do ln -sf "$(command -v "$b")" "$NOPY/$b"; done
@@ -262,6 +278,27 @@ sc status
 ck status-reason-no-mux "$(want_row "$P1" a n1 busy 250000 'hot 50m' - 'no: no tmux/screen')" "$(row_of "$P1")" "no send target -> the reason is written"
 ck status-reason-context "$(want_row "$P2" b n2 busy 150000 'hot 50m' tmux 'no: context 150000 < 200000')" "$(row_of "$P2")" "a small context -> the reason is written"
 ck status-reason-cache-cold "$(want_row "$P3" c n3 idle 250000 cold screen 'no: cache cold')" "$(row_of "$P3")" "idle with a cold cache -> the reason is written, cache says cold"
+
+# cache heat by querySource: the assistant record is two hours old, so only the newer
+# api-request can keep the cache hot. With an outputStyle set, Claude Code writes
+# "repl_main_thread:outputStyle:<name>"; another name that merely starts with
+# repl_main_thread is not the main thread.
+# transcript_qs <sessionId> <context> <api-request seconds ago> <assistant seconds ago> <querySource>
+transcript_qs() {
+  mkdir -p "$T/projects/-x"
+  printf '{"type":"assistant","isSidechain":false,"timestamp":"%s","message":{"usage":{"input_tokens":%s}}}\n{"type":"api-request","timestamp":"%s","querySource":"%s"}\n' \
+    "$(stamp "$4")" "$2" "$(stamp "$3")" "$5" > "$T/projects/-x/$1.jsonl"
+}
+fresh; live; P1=$LP; live; P2=$LP
+srow "$P1" "$(pstart "$P1")" idle sidQ1 /x/a n1 user; transcript_qs sidQ1 250000 600 7200 'repl_main_thread:outputStyle:Explanatory'; mux_state sidQ1 "tmux /s %1"
+srow "$P2" "$LS" idle sidQ2 /x/b n2 user; transcript_qs sidQ2 250000 600 7200 'repl_main_thread_x'; mux_state sidQ2 "tmux /s %2"
+sc status
+ck status-hot-output-style "$(want_row "$P1" a n1 idle 250000 'hot 50m' tmux yes)" "$(row_of "$P1")" "querySource repl_main_thread:outputStyle:<name> is the main thread: the cache is hot"
+ck status-hot-other-prefix "$(want_row "$P2" b n2 idle 250000 cold tmux 'no: cache cold')" "$(row_of "$P2")" "querySource repl_main_thread_x is not the main thread: the cache is cold"
+# the same two transcripts without jq
+hot_nj() { ic_nojq __cache_hot_until "$T/projects/-x/$1.jsonl" 2>&1; }
+nq1="$(hot_nj sidQ1)"; nq2="$(hot_nj sidQ2)"; nnow="$(date +%s)"
+ck status-hot-output-style-nojq "hot|cold" "$([ "$nq1" -gt "$nnow" ] && echo hot || echo cold)|$([ "$nq2" -gt "$nnow" ] && echo hot || echo cold)" "without jq (python 3 reads them): the outputStyle request is hot, repl_main_thread_x is not"
 
 # no transcript to be found: the context is ? (not 0) and the cache is cold. Without the
 # transcript's path the session's state directory is not known either, so there is no mux

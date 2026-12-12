@@ -285,10 +285,99 @@ __tokens_remaining() {
   if [ "$r" -lt 0 ]; then r=0; fi
   printf '%d' "$r"
 }
+# The context percentage: context_window.used_percentage, which since Claude Code
+# 2.1.336 is of the auto-compact window (of context_window_size when auto-compact
+# is off). Input without it (older versions, or early in a session) gets
+# used * 100 / context_window_size, 0 when the size is unknown.
 __tokens_pct_int() {
-  local p
+  local p u t
   p="$(__field 'context_window.used_percentage')"
-  __norm_int "$p"
+  if [ -n "$p" ]; then __norm_int "$p"; return; fi
+  u="$(__norm_int "$(__tokens_used)")"
+  t="$(__norm_int "$(__tokens_total)")"
+  if [ "$t" -gt 0 ]; then printf '%d' $((u * 100 / t)); else printf '0'; fi
+}
+# __token_count <value>: a token count from a setting or env value, as an integer:
+# 600000, "600000", "600k" or "1M" ("1.5M" too). Empty for anything else ("auto").
+__token_count() {
+  printf '%s' "$1" | awk '{
+    v = tolower($0)
+    if (v ~ /^[0-9]+(\.[0-9]+)?[km]?$/) {
+      m = 1; if (v ~ /k$/) m = 1000; if (v ~ /m$/) m = 1000000
+      sub(/[km]$/, "", v); printf "%d", v * m
+    }
+  }'
+}
+# The user settings file, ${CLAUDE_CONFIG_DIR:-~/.claude}/settings.json, as text
+# (empty when it cannot be read). Managed and project settings are not read.
+__user_settings() {
+  local f="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/settings.json"
+  [ -r "$f" ] && cat "$f" 2>/dev/null
+  return 0
+}
+# The auto-compact window configured in the user settings:
+# modelSettings.<model key>.autoCompactWindow (where /autocompact saves it), else
+# the top-level autoCompactWindow. Empty when neither is set. The model key is
+# stdin's model.id as is, then without a trailing [...] (claude-opus-5-5[1m]),
+# then also without a trailing -YYYYMMDD date, because the user's keys are bare
+# ids such as claude-opus-5-5. The --autocompact flag is not seen.
+__configured_window() {
+  local cfg id key v=""
+  cfg="$(__user_settings)"
+  [ -n "$cfg" ] || return 0
+  id="$(__field 'model.id')"
+  if [ -n "$id" ]; then
+    for key in "$id" "${id%\[*\]}" "$(printf '%s' "${id%\[*\]}" | sed -E 's/-[0-9]{8}$//')"; do
+      v="$(INPUT_JSON="$cfg" __field "modelSettings.$key.autoCompactWindow")"
+      [ -z "$v" ] || break
+    done
+  fi
+  [ -n "$v" ] || v="$(INPUT_JSON="$cfg" __field 'autoCompactWindow')"
+  __token_count "$v"
+}
+# Whether auto-compact is off, as Claude Code decides it: DISABLE_COMPACT or
+# DISABLE_AUTO_COMPACT non-empty, else autoCompactEnabled false in the user settings.
+__auto_compact_off() {
+  [ -n "${DISABLE_COMPACT:-}" ] || [ -n "${DISABLE_AUTO_COMPACT:-}" ] && return 0
+  [ "$(INPUT_JSON="$(__user_settings)" __field 'autoCompactEnabled')" = false ]
+}
+# __rounds_to <used> <window> <pct>: true when used * 100 / window, rounded half
+# up as Claude Code's Math.round does, is pct.
+__rounds_to() {
+  [ "$2" -gt 0 ] && [ $(( ($1 * 200 + $2) / (2 * $2) )) -eq "$3" ]
+}
+# __ctx_window <used> <size> <pct>: the window the context percentage is of, so
+# the used/window figures match it. Claude Code sends no field for it, so:
+#   1. the size when auto-compact is off (__auto_compact_off; the pct is of the
+#      size then, even with CLAUDE_CODE_AUTO_COMPACT_WINDOW set) or when the
+#      input has no used_percentage (pct empty: it is of the size then)
+#   2. CLAUDE_CODE_AUTO_COMPACT_WINDOW when set (it beats settings in Claude Code)
+#   3. with a pct of 1..99: used * 100 / pct, which only approximates the window
+#      (the pct is rounded), so the configured window, or else the size, is taken
+#      instead when it rounds to the same pct
+#   4. otherwise (pct 0, or 100 where Claude Code clamps it: no estimate) the
+#      configured window, else the size
+# Never more than the size.
+__ctx_window() {
+  local u="$1" t="$2" p="$3" w="" c
+  if [ -z "$p" ] || __auto_compact_off; then
+    w="$t"
+  elif [ -n "${CLAUDE_CODE_AUTO_COMPACT_WINDOW:-}" ]; then
+    w="$(__token_count "$CLAUDE_CODE_AUTO_COMPACT_WINDOW")"
+  else
+    p="$(__norm_int "$p")"
+    c="$(__configured_window)"
+    if [ "$p" -ge 1 ] && [ "$p" -le 99 ]; then
+      if [ -n "$c" ] && __rounds_to "$u" "$c" "$p"; then w="$c"
+      elif __rounds_to "$u" "$t" "$p"; then w="$t"
+      else w=$(( (u * 100 + p / 2) / p )); fi
+    else
+      w="${c:-$t}"
+    fi
+  fi
+  [ -n "$w" ] || w="$t"
+  if [ "$t" -gt 0 ] && [ "$w" -gt "$t" ]; then w="$t"; fi
+  printf '%d' "$w"
 }
 __tick() {
   if [ -n "${STATUSLINE_CLOCK_OVERRIDE:-}" ]; then
@@ -747,8 +836,8 @@ fi
 __repeat_char ' ' 1
 __repeat_char ' ' 1
 __emit '2;38;2;211;134;155' ' '
-__u="$(__tokens_used)"
-__t="$(__tokens_total)"
+__u="$(__norm_int "$(__tokens_used)")"
+__t="$(__ctx_window "$__u" "$(__norm_int "$(__tokens_total)")" "$(__field 'context_window.used_percentage')")"
 __p="$(__tokens_pct_int)"
 __uf="$(__fmt_token_compact "$__u")"
 __tf="$(__fmt_token_compact "$__t")"

@@ -189,6 +189,14 @@ for mode in jq python; do
     "$(ac 1 $EA false ok true 40.0 "$R5" 20.0 "$R7"),$A2" \
 "1 $KA 0 0 40 $E5 20 $E7 - -
 2 $KB 1 1 1 $E5 2 $E7 - -"
+  accts $mode "plan.expired alt: usable 0, its numbers as they are" \
+    "$(ac 1 $EA false ok false 40.0 "$R5" 20.0 "$R7" | sed 's/}$/,"plan":{"expired":true}}/'),$A2" \
+"1 $KA 0 0 40 $E5 20 $E7 - -
+2 $KB 1 1 1 $E5 2 $E7 - -"
+  accts $mode "plan.expired false alt: usable 1" \
+    "$(ac 1 $EA false ok false 40.0 "$R5" 20.0 "$R7" | sed 's/}$/,"plan":{"expired":false}}/'),$A2" \
+"1 $KA 0 1 40 $E5 20 $E7 - -
+2 $KB 1 1 1 $E5 2 $E7 - -"
   accts $mode "token_expired alt: usable 0, its own last numbers" \
     "$(ac 1 $EA false token_expired false 40.0 "$R5" 20.0 "$R7"),$A2" \
 "1 $KA 0 0 12 $E5 34 $E7 - -
@@ -202,10 +210,14 @@ for mode in jq python; do
     mkcfg 1 "$2" "$3" "$4"
     accts $mode "plan: $1" "$(ac 1 $EA true ok false 40.0 "$R5" 20.0 "$R7")" "1 $KA 1 1 40 $E5 20 $E7 $5 $6"
   }
-  mrow "seat team_standard" team_standard null null 1.25 -
-  mrow "seat team_tier_1" team_tier_1 null null 6.25 -
-  mrow "any other seat is unknown" team_premium null null - -
-  mrow "other seat stops: user tier is not consulted" team_premium default_claude_max_5x default_claude_ai - -
+  mrow "seat team_standard" team_standard null null 1.25 1.25
+  mrow "seat team_tier_1" team_tier_1 null null 6.25 6.25
+  mrow "unknown seat and no other tier is unknown" team_premium null null - -
+  mrow "unknown seat falls through to user tier" team_premium default_claude_max_5x default_claude_ai 5 5
+  mrow "unknown seat falls through to org tier" team_premium null default_claude_max_20x 20 20
+  # tiers seen on real accounts: Team Standard and Team Premium
+  mrow "Team Standard (team_standard, default_raven x2)" team_standard default_raven default_raven 1.25 1.25
+  mrow "Team Premium (team_tier_1, user max_5x, org default_raven)" team_tier_1 default_claude_max_5x default_raven 6.25 6.25
   mrow "user max_5x" null default_claude_max_5x null 5 5
   mrow "user max_20x" null default_claude_max_20x null 20 20
   mrow "org default_claude_ai" null null default_claude_ai 1 1
@@ -214,7 +226,7 @@ for mode in jq python; do
   mrow "default_raven alone is unknown" null null default_raven - -
   mrow "nothing set is unknown" null null null - -
   mrow "unknown user tier falls through to org" null something_else default_claude_ai 1 1
-  mrow "seat team_standard beats user max_5x" team_standard default_claude_max_5x null 1.25 -
+  mrow "seat team_standard beats user max_5x" team_standard default_claude_max_5x null 1.25 1.25
   mrow "user max_5x beats org max_20x" null default_claude_max_5x default_claude_max_20x 5 5
 
   # config file lookup

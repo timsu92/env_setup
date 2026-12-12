@@ -24,7 +24,10 @@ SMART_COMPACT_ROUND_ASK_SEC="${SMART_COMPACT_ROUND_ASK_SEC:-120}"
 # `cswap switch` (CSWAP_SWITCH_TIMEOUT_SEC plus CSWAP_KILL_AFTER_SEC, 30 + 5) and the helper's
 # `accounts` confirmation (a `cswap list`, up to 30 + 5 as well), with room to spare.
 SMART_COMPACT_SWITCH_CLAIM_TTL_SEC="${SMART_COMPACT_SWITCH_CLAIM_TTL_SEC:-120}"
-SMART_COMPACT_STOPPED_TTL_SEC=900
+# stopped waits for idle_prompt, which Claude Code sends once per turn after the user has not
+# typed for messageIdleNotifThresholdMs (60000 by default): one that has not come 20 s after that
+# is not coming, and the session reads as standby again (nudgeable, see __round_nudge).
+SMART_COMPACT_STOPPED_TTL_SEC=80
 # Both flows start a compact only when the context has reached this many tokens
 # (see __context_ready).
 SMART_COMPACT_MIN_CONTEXT=200000
@@ -1279,19 +1282,25 @@ __session_roll() {
 # signals it. `held` is 1 when that waiting is a hold of a compact that belongs to neither flow
 # (the user's `/compact`, Claude Code's auto-compact, another session's) while a round is on, so a
 # reader can tell it from the forced flow's own `waiting`; it is only ever 1 with kind=forced.
+# `pause` is the flag /smart-compact-pause sets in any phase: the planned flow stops before its
+# compact (phase `paused`) instead of compacting. It is used up when the flow leaves `paused`
+# (__phase_set), and dropped on SessionStart or when the account or window changes; `pause_obs`
+# is "<account key> <5h reset> <7d reset>" when it was set outside a flow, to tell that change.
+# `user_compact` is 1 while this flow runs a compact the user started from `paused` (their own
+# /compact or Claude Code's auto-compact): it switches like the flow's own, but sends no 繼續.
 # `mux` is not part of either flow: it is where this session's keys can be sent
 # (the output of __mux_backend, empty when there is none), written by the
 # planned flow on every SessionStart, so that another session can find it from
 # this one's sessionId (see __session_dir).
 
-__IC_STATE_KEYS="phase kind phase_at skip suppress suppress_key suppress_win suppress_resets dirty ledger ledger_done last_record_ledger armed_key armed_win armed_resets cheap_obs inputbox_fail pending_inject stop_pending interrupted pc_pid held mux"
-__IC_STATE_NUMERIC=" phase_at skip suppress suppress_resets dirty ledger_done armed_resets inputbox_fail stop_pending interrupted pc_pid held "
+__IC_STATE_KEYS="phase kind phase_at skip pause pause_obs user_compact suppress suppress_key suppress_win suppress_resets dirty ledger ledger_done last_record_ledger armed_key armed_win armed_resets cheap_obs inputbox_fail pending_inject stop_pending interrupted pc_pid held mux"
+__IC_STATE_NUMERIC=" phase_at skip pause user_compact suppress suppress_resets dirty ledger_done armed_resets inputbox_fail stop_pending interrupted pc_pid held "
 
 # Sets every IC_<key> (defaults for anything missing or malformed). Parsed
 # line by line, never sourced: values may hold spaces and are not trusted.
 __state_read() {
   local __k __line __v
-  IC_phase=standby IC_kind='' IC_phase_at=0 IC_skip=0 IC_suppress=0 IC_suppress_key='' IC_suppress_win=''
+  IC_phase=standby IC_kind='' IC_phase_at=0 IC_skip=0 IC_pause=0 IC_pause_obs='' IC_user_compact=0 IC_suppress=0 IC_suppress_key='' IC_suppress_win=''
   IC_suppress_resets=0 IC_dirty=0 IC_ledger='' IC_ledger_done=0 IC_last_record_ledger='' IC_armed_key='' IC_armed_win='' IC_armed_resets=0
   IC_cheap_obs='' IC_inputbox_fail=0 IC_pending_inject='' IC_stop_pending=0 IC_interrupted=0 IC_pc_pid=0 IC_held=0 IC_mux=''
   [ -n "${1:-}" ] && [ -r "$1/smart-compact-state" ] || return 0
@@ -1307,7 +1316,7 @@ __state_read() {
         __v=$((10#$__v)) ;;
     esac
     if [ "$__k" = phase ]; then
-      case "$__v" in standby|armed|stopped|to-compact|queued|stopping|compacting|waiting|continuing) ;; *) continue ;; esac
+      case "$__v" in standby|armed|stopped|paused|to-compact|queued|stopping|compacting|waiting|continuing) ;; *) continue ;; esac
     fi
     if [ "$__k" = kind ]; then
       case "$__v" in ''|planned|forced) ;; *) continue ;; esac
@@ -1340,12 +1349,15 @@ __state_write() {
 # A caller that queues an injection sets IC_pending_inject after this call.
 # Only standby clears pc_pid and held; a caller that leaves `waiting` for another phase clears them
 # itself, and one that enters `waiting` with its own pid writes IC_pc_pid=$$ after this call.
+# Leaving `paused` uses the pause flag up; standby keeps it otherwise (a pause given in standby or
+# during a compact waits for the next planned switch), but ends user_compact.
 __phase_set() {
+  [ "${IC_phase:-standby}" != paused ] || [ "$1" = paused ] || IC_pause=0
   IC_phase="$1"
   IC_phase_at="$(date +%s)"
   IC_pending_inject=''
   if [ "$1" = standby ]; then
-    IC_skip=0
+    IC_skip=0 IC_user_compact=0
     IC_kind=''
     IC_stop_pending=0 IC_interrupted=0 IC_pc_pid=0 IC_held=0   # nothing the forced flow carried survives standby
   elif [ -z "${IC_kind:-}" ]; then

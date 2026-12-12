@@ -1453,9 +1453,16 @@ done
 nfresh; board "started $NOW"; bstate sidB "phase=stopped" "kind=planned" "phase_at=$NOW"
 nudge "$NOW"
 ck nudge-phase-stopped-young "0|started $NOW" "$(sent %5)|$(bd)" "sidB is stopped and young: its own idle_prompt is about to type /compact and 繼續, so nothing is sent"
-nfresh; board "started $NOW"; bstate sidB "phase=stopped" "kind=planned" "phase_at=$((NOW - 901))"
+nfresh; board "started $NOW"; bstate sidB "phase=stopped" "kind=planned" "phase_at=$((NOW - 81))"
 nudge "$NOW"
-ck nudge-phase-stopped-old "1|session sidB sent $NOW" "$(sent %5)|$(bsb)" "sidB has been stopped for 901 s (the limit is 900): it reads as standby, sent"
+ck nudge-phase-stopped-old "1|session sidB sent $NOW" "$(sent %5)|$(bsb)" "sidB has been stopped for 81 s (the limit is 80): it reads as standby, sent"
+# paused: the user said not to compact yet, and paused never expires: no /compact, however old,
+# but the roll call still waits for it (it is alive, hot and big; a switch would make it re-read all)
+for age in 0 864000; do
+  nfresh; board "started $NOW"; bstate sidB "phase=paused" "kind=planned" "phase_at=$((NOW - age))"
+  nudge "$NOW"
+  ck "nudge-phase-paused-$age" "0|started $NOW|yes" "$(sent %5)|$(bd)|$(in_waiting "$NOW")" "sidB has been paused for $age s: nothing is sent, the round still waits for it"
+done
 nfresh; board "started $NOW"; bstate sidB "phase=stopping" "kind=forced" "phase_at=$((NOW - 121))"
 nudge "$NOW"
 ck nudge-phase-stopping-expired "1|session sidB sent $NOW" "$(sent %5)|$(bsb)" "sidB has been stopping for 121 s (the limit is 120) and an idle session runs no hook to expire it: it reads as standby, sent"

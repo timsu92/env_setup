@@ -716,7 +716,7 @@ done
 
 # TTL-expired stopped (suppress copied from armed_*), then a completion with budget 2
 seed 20 1; ledger 1 2
-set_state phase=stopped phase_at=$(( $(date +%s) - 901 )) armed_key=KEY1 armed_win=5h armed_resets=$R5
+set_state phase=stopped phase_at=$(( $(date +%s) - 81 )) armed_key=KEY1 armed_win=5h armed_resets=$R5
 edit_led
 st_all "ptu-ttl-stopped-suppressed" "phase=standby suppress=1 suppress_key=KEY1"
 no_stdout "ptu-ttl-stopped-quiet"
@@ -834,7 +834,7 @@ send Stop --argjson background_tasks '[]' --argjson session_crons '[]'
 st_all "stop-no-message" "phase=armed"
 # stopped + marker again: still stopped, phase_at refreshed; otherwise back to armed
 # (the old time comes from the clock now, not from NOW at the start of the file)
-OLD_AT=$(( $(date +%s) - 100 ))
+OLD_AT=$(( $(date +%s) - 50 ))
 set_state phase=stopped phase_at=$OLD_AT
 stop "$MARK"
 ck "stop-stopped-marker" "stopped" "$(st phase)"
@@ -885,7 +885,7 @@ for kind in empty placeholder; do
   no_stdout "idle-$kind-quiet"
 done
 # phase_at is stamped when the compact goes out: start from an old one and expect it newer
-OLD_AT=$(( $(date +%s) - 100 ))
+OLD_AT=$(( $(date +%s) - 50 ))
 idle empty "2 1 0" phase_at=$OLD_AT
 [ "$(st phase_at)" -gt "$OLD_AT" ] && pass "idle-compact-phase-at" ok || bad "idle-compact-phase-at" "> $OLD_AT" "$(st phase_at)"
 seed 6

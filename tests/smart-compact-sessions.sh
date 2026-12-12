@@ -142,7 +142,7 @@ ck scan-waiting-for "$(want_line "$LP" sidW waiting "approve Bash now" - derived
 
 # no jq: python3 gives the same
 NOJQ="$T/nojq"; mkdir -p "$NOJQ"
-for b in bash python3 sleep cat dirname; do ln -sf "$(command -v "$b")" "$NOJQ/$b"; done
+for b in bash python3 sleep cat dirname date tac tail grep wc head; do ln -sf "$(command -v "$b")" "$NOJQ/$b"; done
 for b in tmux screen cswap; do ln -sf "$TESTS_DIR/fakes/$b" "$NOJQ/$b"; done
 iso_guard "$NOJQ" "$NOJQ"
 if PATH="$NOJQ" command -v jq >/dev/null 2>&1; then bad scan-nojq-setup "jq still reachable" ""; fi
@@ -296,14 +296,7 @@ sc status
 ck status-hot-output-style "$(want_row "$P1" a n1 idle 250000 'hot 50m' tmux yes)" "$(row_of "$P1")" "querySource repl_main_thread:outputStyle:<name> is the main thread: the cache is hot"
 ck status-hot-other-prefix "$(want_row "$P2" b n2 idle 250000 cold tmux 'no: cache cold')" "$(row_of "$P2")" "querySource repl_main_thread_x is not the main thread: the cache is cold"
 # the same two transcripts without jq
-NJ="$T/nojq-all"; mkdir -p "$NJ"
-for f in /usr/bin/* /bin/*; do
-  b="${f##*/}"; case "$b" in jq|tmux|screen|cswap) continue ;; esac
-  [ -e "$NJ/$b" ] || ln -s "$f" "$NJ/$b" 2>/dev/null
-done
-for b in tmux screen cswap; do ln -sf "$TESTS_DIR/fakes/$b" "$NJ/$b"; done
-iso_guard "$NJ" "$NJ"
-hot_nj() { PATH="$NJ" "$NJ/bash" -c 'set -u; . "$1"; __cache_hot_until "$2"' _ "$T/common-helpers.sh" "$T/projects/-x/$1.jsonl" 2>&1; }
+hot_nj() { ic_nojq __cache_hot_until "$T/projects/-x/$1.jsonl" 2>&1; }
 nq1="$(hot_nj sidQ1)"; nq2="$(hot_nj sidQ2)"; nnow="$(date +%s)"
 ck status-hot-output-style-nojq "hot|cold" "$([ "$nq1" -gt "$nnow" ] && echo hot || echo cold)|$([ "$nq2" -gt "$nnow" ] && echo hot || echo cold)" "without jq (python 3 reads them): the outputStyle request is hot, repl_main_thread_x is not"
 

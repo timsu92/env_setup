@@ -84,6 +84,18 @@ printf '[ "$1" = 3 ] && { printf "%%s\n" "fix the bugx" > "%s"; bash "%s" draw; 
 send PreToolUse --arg tool_name Bash
 ck start-draft-hint-retype-race "keys=C-e C-u${NL}/compact${NL}<CR>${NL}fix the bugx box=fix the bugx state=queued file=fix the bugx" "keys=$(keys) box=$(cc_rows) state=$(hw phase) file=$(tail -n1 "$SDIR/smart-compact-draft" 2>/dev/null)"
 
+# review round 2: the cursor on row 1 of a 3-row draft: it is moved down to the last row first (as many
+# Down as there are rows below it, never more: Down on the last row would go to the history)
+reset; cc_reset hello world again; echo 'draft stashed' > "$CC/hint"; echo 0 > "$CC/cursor-row"; echo 2 > "$CC/cursor-col"; cc_draw; seq_set "switch 2"
+FAKE_PANE_WIDTH=14 send PreToolUse --arg tool_name Bash
+ck start-draft-hint-retype-cursor-row1 "keys=Down Down C-e C-u C-u C-u C-u C-u${NL}/compact${NL}<CR>${NL}hello world again box=hello world again state=queued" "keys=$(keys) box=$(cc_rows) state=$(hw phase)"
+# a 40-row draft: 79 Ctrl+U go out in batches of at most 40 keys (64 or more in one send-keys are ignored)
+WORDS=(); for i in $(seq 40); do WORDS+=("$(printf 'w%08d' "$i")"); done
+reset; cc_reset "${WORDS[@]}"; echo 'draft stashed' > "$CC/hint"; cc_draw; seq_set "switch 2"
+FAKE_PANE_WIDTH=14 send PreToolUse --arg tool_name Bash
+maxk="$(grep ' send-keys -t %3 ' "$FAKE_LOG" | sed 's/.* send-keys -t %3 //' | awk '{ if (NF > m) m = NF } END { print m + 0 }')"
+ck start-draft-hint-retype-batches "max-keys<=40=yes violations= box=${WORDS[*]} state=queued" "max-keys<=40=$([ "$maxk" -le 40 ] && echo yes || echo "no ($maxk)") violations=$(cat "$CC/violations" 2>/dev/null) box=$(cc_rows) state=$(hw phase)"
+
 # not readable under a hint: wait, checking again, until the box leaves that state
 wait_rows() {  # <name> <capture after which the box changes> <change script> <want keys>
   reset; seq_set "switch 2"

@@ -41,6 +41,10 @@ r render-cjk              6  '中文字測試'                "中文字${NL}測
 r render-cjk-odd-width    5  '中文字'                    "中文${NL}字"
 r render-cjk-mixed        6  '修 bug 很快'               "修 bug${NL}很快"
 r render-cjk-fullwidth    4  '（好）'                    "（好${NL}）"
+r render-cjk-48-fit       96 "$(printf '中%.0s' $(seq 48))" "$(printf '中%.0s' $(seq 48))"
+r render-cjk-49-moves     96 "$(printf '中%.0s' $(seq 49))" "$(printf '中%.0s' $(seq 48))${NL}中"
+r render-cjk-odd-boundary 95 "$(printf '中%.0s' $(seq 48))" "$(printf '中%.0s' $(seq 47))${NL}中"
+r render-cjk-after-ascii  6  'ab中文字'                "ab中文${NL}字"
 r render-100-cols         96 "$(printf 'word %.0s' $(seq 20))" "$(printf 'word %.0s' $(seq 18))word${NL}word"
 u unwrap-one-row          10 'hello'                     'hello'
 u unwrap-space-wrap       10 "hello${NL}world${NL}again" 'hello world again'
@@ -107,12 +111,13 @@ st() {
 scr "$(printf '%85s' '')draft stashed" "$R3 ↑ 31 more $LONG" '  line 32' '  line 33' "$RULE" '  ⏸ manual mode on'
 st state-346-overflow-draft "9 3 0" draft
 DIALOG=(' Bash command' ' spike sleep' ' Do you want to proceed?' '   1. Yes' '   2. Yes, and switch to auto mode' '   3. No')
-scr '● Spike sleep' "${DIALOG[@]}" '  Send or clear your message to answer · ctrl+s to stash' "$RULE" "❯${NB}typed while busy" "$RULE" '  ⏸ manual mode on'
-st state-346-dialog-with-draft "18 9 0" dialog
+# (as in the 2.1.346 captures: a blank line between the Send line and the box's top rule)
+scr '● Spike sleep' "${DIALOG[@]}" '' '  Send or clear your message to answer · ctrl+s to stash' '' "$RULE" "❯${NB}typed while busy" "$RULE" '  ⏸ manual mode on'
+st state-346-dialog-with-draft "18 11 0" dialog
 scr '● Spike sleep' "${DIALOG[@]:0:3}" ' ❯ 1. Yes' "${DIALOG[@]:4}" ' tab to amend · esc to cancel'
 st state-346-dialog-empty-box "1 8 0" dialog
-scr "$RULE" '  Ask · Color' '  Which color?' '    1. Red' '    3. Type something else' '  Send or clear your message to answer · ctrl+s to stash' "$RULE" "❯${NB}draft for ask" "$RULE" '  ⏸ manual mode on'
-st state-346-ask-with-draft "15 7 0" dialog
+scr "$RULE" '  Ask · Color' '  Which color?' '    1. Red' '    3. Type something else' '' '  Send or clear your message to answer · ctrl+s to stash' '' "$RULE" "❯${NB}draft for ask" "$RULE" '  ⏸ manual mode on'
+st state-346-ask-with-draft "15 9 0" dialog
 scr '  Which color?' '  enter to select · esc to cancel'
 st state-346-ask-empty-box "1 1 0" dialog
 # review fixes: the dialog is anchored to the line right above the box's top rule (with a box), or
@@ -123,8 +128,18 @@ scr '' "$RULE" "❯${NB}Send or clear your message to answer" "$RULE" '  ? for s
 st state-dialog-phrase-in-draft "38 2 0" draft
 scr '● Do you want to proceed? asked the agent' '' "$RULE" "❯${NB}" "$RULE" '  ? for shortcuts'
 st state-dialog-hint-in-output-with-box "2 3 0" empty
-scr '● output' ' Do you want to proceed?' '  Send or clear your message to answer · ctrl+s to stash' "$RULE" "❯${NB}r1" '  r2' '  r3' '  r4' '  r5' '  r6' '  r7' '  r8' '  r9' '  r10' "$RULE" '  ⏸ manual mode on'
-st state-dialog-tall-draft "5 13 0" dialog
+scr '● output' ' Do you want to proceed?' '' '  Send or clear your message to answer · ctrl+s to stash' '' "$RULE" "❯${NB}r1" '  r2' '  r3' '  r4' '  r5' '  r6' '  r7' '  r8' '  r9' '  r10' "$RULE" '  ⏸ manual mode on'
+st state-dialog-tall-draft "5 15 0" dialog
+# review round 2: a whitespace-only line between (capture A5), the stash hint right above the rule,
+# a capitalized footer (2.1.336), AskUserQuestion's footer with "enter to submit"
+scr '   3. No' '' '  Send or clear your message to answer' '                                ' "$RULE" "❯${NB}after stash" "$RULE"
+st state-dialog-whitespace-line "13 4 0" dialog
+scr '   3. No' '' '  Send or clear your message to answer · ctrl+s to stash' '' "$(printf '%60s' '')draft stashed" "$RULE" "❯${NB}x" "$RULE"
+st state-hint-above-rule-not-dialog "3 5 0" draft
+scr '  Which color?' '  Esc to cancel'
+st state-dialog-capitalized-footer "1 1 0" dialog
+scr '  Which color?' '  ↑/↓ to navigate · enter to submit · esc to cancel'
+st state-dialog-submit-footer "1 1 0" dialog
 # the hints of a dialog with a box under them (no "Send or clear" line) are not an open dialog
 scr '● told the user: press esc to cancel' "$RULE" "❯${NB}" "$RULE" '  ? for shortcuts'
 st state-346-hint-words-with-box "2 2 0" empty

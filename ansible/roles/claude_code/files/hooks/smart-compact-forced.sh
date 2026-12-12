@@ -272,6 +272,66 @@ __hw_draft_write() {
       && mv -f "$tmp" "$HW_DRAFT" || rm -f "$tmp"; } 2>/dev/null
 }
 
+# __hw_send_keys <backend words...> <key...>: the keys in send-keys calls of
+# at most 40 (2.1.346 ignores a whole send-keys of 64 keys or more).
+__hw_send_keys() {
+  local -a bw=("$1" "$2" "$3") k
+  shift 3
+  while [ "$#" -gt 0 ]; do
+    k=("${@:1:40}")
+    __mux_key "${bw[@]}" "${k[@]}" || return 1
+    shift "${#k[@]}"
+  done
+}
+
+# __hw_rows_below <backend words...>: how many box rows are below the cursor's
+# row (0 when it cannot be told).
+__hw_rows_below() {
+  local scr cur y n row
+  scr="$(tmux -S "$2" capture-pane -p -t "$3" 2>/dev/null)" || { echo 0; return; }
+  read -r _ cur _ <<< "$(tmux -S "$2" display-message -p -t "$3" '#{cursor_x} #{cursor_y} #{pane_in_mode}' 2>/dev/null)"
+  read -r n row _ <<< "$(printf '%s\n' "$scr" | __mux_box_scan $'\xe2\x9d\xaf\xc2\xa0' $'\xe2\x94\x80')"
+  case "$cur$n$row" in ''|*[!0-9]*) echo 0; return ;; esac
+  y=$((row + n - 1 - cur))
+  [ "$y" -ge 0 ] && [ "$y" -lt "$n" ] || y=0
+  echo "$y"
+}
+
+# __hw_clear <backend words...>: empties a box holding HW_DRAFT_ROWS. Ctrl+U
+# deletes only what is before the cursor in its line, so the cursor goes to
+# the last row first (one Down per row below it, never more: Down on the last
+# row recalls history) and to the end of it (Ctrl+E), then 2N-1 Ctrl+U for N
+# rows. Whether Down and Ctrl+E move by visual row is not measured, so the box
+# is read again after each round and another round goes out while it shrank
+# and holds only what is left of the draft (each row a row of the draft or the
+# end of one): text the user typed meanwhile is never cleared. 1 when it does
+# not get empty.
+__hw_clear() {
+  local i k n below prev='' now r ok
+  local -a keys
+  for ((i = 0; i < 4; i++)); do
+    now="$(__hw_box_rows "$@")" || return 1
+    [ -n "${now//[$'\n ']/}" ] || return 0
+    [ "$now" != "$prev" ] || return 1
+    ok=1
+    while IFS= read -r r; do
+      [ -n "$r" ] || continue
+      case $'\n'"$HW_DRAFT_ROWS"$'\n' in *"$r"$'\n'*) ;; *) ok=0 ;; esac
+    done <<< "$now"
+    [ "$ok" = 1 ] || return 1
+    prev="$now"
+    n="$(printf '%s\n' "$now" | wc -l)"
+    below="$(__hw_rows_below "$@")"
+    keys=()
+    for ((k = 0; k < below; k++)); do keys+=(Down); done
+    keys+=(C-e)
+    for ((k = 1; k < 2 * n; k++)); do keys+=(C-u); done
+    __hw_send_keys "$@" "${keys[@]}" || return 1
+    __hw_box_cleared "$@" && return 0
+  done
+  return 1
+}
+
 # __hw_act <backend words...>: empties the box as HW_PLAN says and types
 # /compact. 1 when the box did not get empty or /compact could not be typed,
 # with the draft left where the user finds it: a stash that went out is popped
@@ -301,10 +361,7 @@ __hw_act() {
         __hw_draft_write
         [ "$HW_PLAN" = retype ] || { __hw_act "$@"; return; }
       done
-      keys=(C-e)
-      for ((i = 1; i < 2 * HW_DRAFT_N; i++)); do keys+=(C-u); done
-      __mux_key "$@" "${keys[@]}" || return 1
-      if ! __hw_box_cleared "$@"; then
+      if ! __hw_clear "$@"; then
         now="$(__hw_box_rows "$@")" && [ "$now" = "$HW_DRAFT_ROWS" ] && return 1
         __mux_type "$@" "$HW_DRAFT_TEXT"
         return 1

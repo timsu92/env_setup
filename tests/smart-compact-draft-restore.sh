@@ -28,8 +28,11 @@ fol_done() {
 log_has() { grep -qF "$1" "$LOG" && echo yes || echo "no: $(cat "$LOG" 2>/dev/null)"; }
 stash_box() { cc_reset; printf '%s\n' "$@" > "$CC/stash"; }
 
-stash_box 'something else'; fol - 'something else'
-ck fol-detached "hook<2000ms" "hook<$([ "$SEND_SEC" -lt 2000 ] && echo 2000ms || echo "${SEND_SEC}ms")"
+# the hook does not wait for its follower: when it returns, the follower is still waiting for the draft
+# (a follower that held the hook's output would make the hook end only with it; the wait is long here so
+# that a slow machine cannot run it out before the check)
+stash_box 'something else'; SMART_COMPACT_RESTORE_WAIT_SEC=30 fol - 'something else'
+ck fol-detached "follower still running when the hook returned" "$(grep -q 'restore follower done' "$LOG" && echo "follower done first (hook ${SEND_SEC}ms)" || echo 'follower still running when the hook returned')"
 sleep 0.3; cc_pop; fol_done
 ck fol-draft-restored "keys= back=yes box=something else" "keys=$(keys) back=$(log_has 'the draft is back') box=$(cc_rows)"
 

@@ -263,6 +263,34 @@ ck status-reason-no-mux "$(want_row "$P1" a n1 busy 250000 'hot 50m' - 'no: no t
 ck status-reason-context "$(want_row "$P2" b n2 busy 150000 'hot 50m' tmux 'no: context 150000 < 200000')" "$(row_of "$P2")" "a small context -> the reason is written"
 ck status-reason-cache-cold "$(want_row "$P3" c n3 idle 250000 cold screen 'no: cache cold')" "$(row_of "$P3")" "idle with a cold cache -> the reason is written, cache says cold"
 
+# cache heat by querySource: the assistant record is two hours old, so only the newer
+# api-request can keep the cache hot. With an outputStyle set, Claude Code writes
+# "repl_main_thread:outputStyle:<name>"; another name that merely starts with
+# repl_main_thread is not the main thread.
+# transcript_qs <sessionId> <context> <api-request seconds ago> <assistant seconds ago> <querySource>
+transcript_qs() {
+  mkdir -p "$T/projects/-x"
+  printf '{"type":"assistant","isSidechain":false,"timestamp":"%s","message":{"usage":{"input_tokens":%s}}}\n{"type":"api-request","timestamp":"%s","querySource":"%s"}\n' \
+    "$(stamp "$4")" "$2" "$(stamp "$3")" "$5" > "$T/projects/-x/$1.jsonl"
+}
+fresh; live; P1=$LP; live; P2=$LP
+srow "$P1" "$(pstart "$P1")" idle sidQ1 /x/a n1 user; transcript_qs sidQ1 250000 600 7200 'repl_main_thread:outputStyle:Explanatory'; mux_state sidQ1 "tmux /s %1"
+srow "$P2" "$LS" idle sidQ2 /x/b n2 user; transcript_qs sidQ2 250000 600 7200 'repl_main_thread_x'; mux_state sidQ2 "tmux /s %2"
+sc status
+ck status-hot-output-style "$(want_row "$P1" a n1 idle 250000 'hot 50m' tmux yes)" "$(row_of "$P1")" "querySource repl_main_thread:outputStyle:<name> is the main thread: the cache is hot"
+ck status-hot-other-prefix "$(want_row "$P2" b n2 idle 250000 cold tmux 'no: cache cold')" "$(row_of "$P2")" "querySource repl_main_thread_x is not the main thread: the cache is cold"
+# the same two transcripts without jq
+NJ="$T/nojq-all"; mkdir -p "$NJ"
+for f in /usr/bin/* /bin/*; do
+  b="${f##*/}"; case "$b" in jq|tmux|screen|cswap) continue ;; esac
+  [ -e "$NJ/$b" ] || ln -s "$f" "$NJ/$b" 2>/dev/null
+done
+for b in tmux screen cswap; do ln -sf "$TESTS_DIR/fakes/$b" "$NJ/$b"; done
+iso_guard "$NJ" "$NJ"
+hot_nj() { PATH="$NJ" "$NJ/bash" -c 'set -u; . "$1"; __cache_hot_until "$2"' _ "$T/common-helpers.sh" "$T/projects/-x/$1.jsonl" 2>&1; }
+nq1="$(hot_nj sidQ1)"; nq2="$(hot_nj sidQ2)"; nnow="$(date +%s)"
+ck status-hot-output-style-nojq "hot|cold" "$([ "$nq1" -gt "$nnow" ] && echo hot || echo cold)|$([ "$nq2" -gt "$nnow" ] && echo hot || echo cold)" "without jq (python 3 reads them): the outputStyle request is hot, repl_main_thread_x is not"
+
 # no transcript to be found: the context is ? (not 0) and the cache is cold. Without the
 # transcript's path the session's state directory is not known either, so there is no mux
 # and nothing to compact with

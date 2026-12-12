@@ -893,8 +893,10 @@ else:
 # session's prompt cache is cold, or 0 when it is cold already or cannot be
 # told (the transcript is missing or unreadable, no parser, no record). It is
 # the later of two moments plus SMART_COMPACT_CACHE_TTL_SEC: the newest
-# api-request record whose querySource is repl_main_thread (a request of the
-# main conversation, not a compact's or a subagent's) and the newest
+# api-request record whose querySource is repl_main_thread, or starts with
+# "repl_main_thread:" as it does with an outputStyle set
+# ("repl_main_thread:outputStyle:<name>"): a request of the main conversation,
+# not a compact's or a subagent's. And the newest
 # away_summary record. When there is neither, the newest main-conversation
 # (not isSidechain) assistant record stands in for them. A record's time is its
 # timestamp read by GNU date; a record whose timestamp date cannot read is no
@@ -942,7 +944,8 @@ __hot_parse() {
     jq -nrR --unbuffered '
       def ts: if (.timestamp | type) == "string" and (.timestamp | test("^[-0-9T:.+Z ]+$")) then .timestamp else empty end;
       inputs | (fromjson? // empty) | select(type == "object") | (try (
-        if .type == "api-request" and .querySource == "repl_main_thread" then "A " + ts
+        if .type == "api-request" and (.querySource | type) == "string"
+           and (.querySource == "repl_main_thread" or (.querySource | startswith("repl_main_thread:"))) then "A " + ts
         elif .type == "system" and .subtype == "away_summary" then "S " + ts
         elif .type == "assistant" and .isSidechain != true then "M " + ts
         else empty end
@@ -961,7 +964,8 @@ for raw in sys.stdin.buffer:
     t = d.get("timestamp")
     if not (isinstance(t, str) and ok.fullmatch(t)):
         continue
-    if d.get("type") == "api-request" and d.get("querySource") == "repl_main_thread":
+    qs = d.get("querySource")
+    if d.get("type") == "api-request" and isinstance(qs, str) and (qs == "repl_main_thread" or qs.startswith("repl_main_thread:")):
         print("A " + t)
     elif d.get("type") == "system" and d.get("subtype") == "away_summary":
         print("S " + t)

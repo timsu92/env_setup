@@ -243,10 +243,10 @@ handback (`<agent-message `、`<task-notification>`) 不是使用者說話，計
   - `standby`：只記下 skip，理由是 `SMART_COMPACT_SKIP_REPLY`
   - `armed`：回到 `standby`，主 agent 下一次的 `PostToolUse` 注入取消指示 (`SMART_COMPACT_CANCEL_TEXT`)，agent 不會停下 (`_ARMED`)
   - `stopped`、`paused`：回到 `standby`，不設 suppress，從 `paused` 離開時 pause 旗標用掉 (`_STOPPED`)
-  - `to-compact`、`compacting`、`waiting`、`continuing`：照上面使用者在那個 phase 說話的規則接手，回到 `standby` 並設 suppress，`waiting` 時也離開那一輪 (故事 9)，因為使用者要的就是這個窗口別再管它 (`_STOPPED`)
+  - `to-compact`、`compacting`、`waiting`、`continuing`：照上面使用者在那個 phase 說話的規則接手，回到 `standby` 並設 suppress，`waiting` 時也離開那一輪 (故事 9)，因為使用者要的就是這個窗口別再管它。這時 compact 可能已經在跑或已經完成，所以理由 (`_TAKEOVER`) 只說這次計畫切換到此為止，不再切帳號也不送「繼續」，不說 compact 取消了
   - 強制流程的 phase：只記下 skip，這次強制切換照常進行 (`SMART_COMPACT_SKIP_REPLY`)
 - **skip 的窗口內**：計畫流程完成 task 時不進入 `armed`，點名不列它，`__round_nudge` 也不送它，不論一輪是誰發起的 (故事 18)。強制切換照舊，它自己的 gate 照樣把它拉進強制切換，它的 `PreCompact` 照樣在登記板上記 `compacting`，這一輪也等它 compact 完
-- **skip 結束**：計畫流程自己的 `PostToolUse` 算預算時，目前的帳號或那個窗口的 reset 跟記下的不同 (3 秒內算相同)，就清掉 skip 照常判斷。別的 session 與 statusline 用 statusline 讀的帳號與 hint 判斷，所以失效的 skip 在那裡不算數，不必等它被清掉。`SessionStart` (`startup`、`resume`、`clear`) 也清掉它，回到 `standby` 不清。帳號或窗口不知道時當成還有效。以前的 skip 只讓 `stopped` 時的 `idle_prompt` 不做事，這個行為已經由 `/smart-compact-pause` 接手
+- **skip 結束**：計畫流程自己的 `PostToolUse` 算預算時，目前的帳號或那個窗口的 reset 跟記下的不同 (helper 的容許誤差內算相同，跟 suppress 一樣)，就清掉 skip 照常判斷。別的 session 與 statusline 用 statusline 讀的帳號與 hint 判斷，所以失效的 skip 在那裡不算數，不必等它被清掉。`SessionStart` (`startup`、`resume`、`clear`) 也清掉它，回到 `standby` 不清。帳號或窗口不知道時當成還有效，helper 的 `current` 暫時沒有用量資料 (`none - 0 0 0 0`) 時也一樣，所以一次 helper 失敗不會清掉使用者的 skip。以前的 skip 只讓 `stopped` 時的 `idle_prompt` 不做事，這個行為已經由 `/smart-compact-pause` 接手
 - **`/smart-compact-standby`**：`armed`、`stopped` 或 `paused` 時回到 `standby`，同時清掉 `skip` 與 suppress，從 `paused` 回去時 pause 旗標也用掉。其他 phase 只清這兩個旗標，phase 不變。hook 不另外注入取消指示，而是由 skill 的內容告訴模型暫停已經取消。因為 suppress 也清了，下一個 task 完成時預算仍 ≤ 2 就會再進入 `armed`
 
 `/smart-compact-pause` 與 `/smart-compact-skip` 由 hook 處理並 block (故事 20)，模型看不到也不跑回合，它們的 skill 只剩名稱、中文說明與 `disable-model-invocation: true`，因為沒有 skill 的 slash command Claude Code 不認得，`UserPromptSubmit` 根本不會觸發。`/smart-compact-standby` 的 skill 也設 `disable-model-invocation: true`，hook 認得 `prompt` 的第一個字是指令名稱，處理完之後模型照樣讀 skill 回一句話。以前的 `<!-- smart-compact:… -->` 標記不再辨識，`/smart-compact-exempt` 也拿掉了，兩者現在都只是一般 prompt，舊的 `/ideal-compact-*` 也一樣。
@@ -475,7 +475,7 @@ compact 後的 context 本來就還有約 83k 到 133k，context 不到 200000 �
    - 點名說它需要 compact，也就是 cache 還熱、context 夠大、有 `mux`。cache 已經冷掉 (超過 1 小時沒有請求) 的不在名單上，也不送，因為它切帳號後本來就要全價重讀，這時 compact 只會多花舊帳號的用量
    - 登記板上沒有它，或它是 `sent` 而已經超過 120 秒 (`SMART_COMPACT_SENT_TTL_SEC`)，或它是 `compacting` 而已經超過 900 秒 (`SMART_COMPACT_COMPACT_TTL_SEC`，它的 compact 沒有完成)
    - 它的 phase 照 statusline 的讀法 (`__phase_display`，逾時的算 `standby`) 是 `standby` 或 `armed`。其他 phase 代表它自己的 compact 已經排好、進行中或剛結束，再送一次會 compact 兩次，或搶走它的摘要指示與「繼續」。還沒逾時的 `stopped` 也不送，因為它大約 60 秒內會在 `idle_prompt` 自己送 `/compact`，而 `idle_prompt` 一直沒來的話，80 秒逾時之後就會被送。`paused` 也不送，因為使用者明確說了先不要，而 `paused` 沒有逾時 (故事 20)
-   - 它沒有在這個窗口下 `/smart-compact-skip` (`__session_skips`，故事 4)
+   - 它沒有在這個窗口下 `/smart-compact-skip` (`__session_skips`，故事 4)。挑完到送鍵之間它才下 skip 的話，送鍵前在機器鎖底下再看一次，就不送也不記 (測試列 `nudge-skip-after-pick`)
    - cache 快冷掉，或沒有正在工作的 session 擋著 (見步驟 2)
 4. **一個一個看輸入框再送**：每個候選先在鎖外檢查輸入框，再拿機器鎖重讀登記板，確認還沒人送，然後：
    - 框是 `empty` 或 `placeholder` 時，打入 `/compact ` 加 `SMART_COMPACT_NUDGE_COMPACT_TEXT`，送成功才記 `session D sent`。這段摘要指示說明這次 compact 是因為機器要切帳號、不是使用者要求的，並要求 compact 之後不要開始新工作，等使用者的下一個指令
@@ -629,6 +629,7 @@ pid   project  name  status                     context  cache    mux     compac
 ### 有人在等它，就在那個 session 下 skip，或從任何終端機豁免它
 
 - **`/smart-compact-skip`**：在被等的 session 裡打 (故事 4)。這個窗口內點名不列它，在等名單的 gate 下一圈 (最多 15 秒) 就不再等它 (測試列 `planned-round-skip-not-waited`)，它也不會被 nudge，不論一輪是誰發起的，之後的每一輪也一樣，直到窗口或帳號換了。它不在登記板上留標記，所以 round 欄是 `-`。跟以前的 `/smart-compact-exempt` 不同，它也取消這個窗口的計畫切換，作用到窗口結束而不只當下一輪。強制切換照舊，它的帳號用完時一樣被拉進強制切換，它自己 compact 時登記板記 `compacting`，這一輪也等它 compact 完 (測試列 `skip-forced-still-runs`、`waiting-skip-own-compact-counted`)
+- **沒有記下帳號的 skip**：下 skip 時 helper 與 statusline 讀的帳號都不知道 (或狀態檔是升級前留下的、只有 `skip=1`)，skip 就沒有帳號與窗口可比，一直有效到 `SessionStart` 或 resume 為止。這段期間每一輪都不等這個 session、不 nudge 它，計畫切換也一直不會進入 `armed`，statusline 第三行的 ` skip` 會一直在
 - **`smart-compact exempt <session>`**：在任何終端機打，適合卡在很長的 tool 裡、卡在對話框 (故事 12)，或人不在那個 session 前面的情況：
   - 沒有進行中的一輪時印 `smart-compact: no round is on`，以 1 結束。這個檢查在解析 `<session>` 之前，所以打錯名稱也不會被指出
   - `<session>` 對不到任何 session 時印 `smart-compact: no session matches <session>`，對到好幾個時列出候選 (`<專案> (<名稱>) pid <pid>`)，照著打 pid 就能指定。兩種都以 2 結束
@@ -741,7 +742,7 @@ spec #92 的〈`paused`〉說 `/smart-compact-resume` 從 `paused` 回到 `stopp
 - `SMART_COMPACT_NUDGE_COMPACT_TEXT`：替閒置 session 送的 `/compact` 後面的摘要指示 (故事 11)
 - `SMART_COMPACT_CONTINUE_TEXT`：compact 後送出的「繼續」。計畫流程靠這個字串完全相符來辨認自己送的訊息，所以改它時兩邊會一起改
 - `SMART_COMPACT_PAUSE_REPLY_STANDBY`、`_ARMED`、`_PAUSED`、`_LATER`：`/smart-compact-pause` 被 block 時給使用者看的一行說明，依當下的 phase 選一個 (故事 20)
-- `SMART_COMPACT_SKIP_REPLY`、`_ARMED`、`_STOPPED`：`/smart-compact-skip` 被 block 時給使用者看的一行說明，依當下的 phase 選一個 (故事 4)
+- `SMART_COMPACT_SKIP_REPLY`、`_ARMED`、`_STOPPED`、`_TAKEOVER`：`/smart-compact-skip` 被 block 時給使用者看的一行說明，依當下的 phase 選一個 (故事 4)
 
 其他相關的設定：
 

@@ -346,6 +346,8 @@ else
   done < <(grep '^cswap switch ' "$FAKE_LOG" 2>/dev/null)
 fi
 case "${1:-}" in
+  # `current`: $STUB_CURRENT_LINE when a row sets it (a resume's budget), else the gate's answer below
+  current) [ -n "${STUB_CURRENT_LINE:-}" ] && { printf '%s\n' "$STUB_CURRENT_LINE"; exit 0; } ;;
   accounts)
     for n in 1 2 3; do a=0; [ "$n" = "$active" ] && a=1; printf '%s k%s %s 1 0 0 0 0 - -\n' "$n" "$n" "$a"; done
     exit 0 ;;
@@ -1561,13 +1563,18 @@ FAKE_ON_CAPTURE="$T/inject" nudge "$NOW"
 ck race-resume-paused-during-nudge "0|1|stopped|$(icx 'printf %s "$SMART_COMPACT_RESUME_REPLY_STOPPED"')" "$(bcompacts)|$(sent %6)|$(bfield phase)|$(jq -r .reason "$T/o-resume" 2>&1)" "sidB resumes while the nudge decides (at sidC's box check): sidC is sent, sidB nothing"
 bsend Notification --arg notification_type idle_prompt
 ck race-resume-paused-during-nudge-idle "1|to-compact" "$(bcompacts)|$(bfield phase)" "then sidB's own idle_prompt types the one /compact"
-# standby -> stopped after the nudge picked sidB (the resume's write injected at sidB's box check): the
-# nudge's /compact goes out, and sidB's PreCompact takes its stopped over (standby), so the idle_prompt
-# that would follow the block types nothing
+# standby -> stopped after the nudge picked sidB (sidB's real resume, at sidB's box check: budget 2 from
+# a `current` line and a history entry, a context of 300000, pane %5): the nudge's /compact goes out, and
+# sidB's PreCompact takes its stopped over (standby), so the idle_prompt that would follow the block
+# types nothing
 nfresh; board "started $NOW"
-once_inject "printf '%s\\n' phase=stopped kind=planned phase_at=\$(date +%s) >> '$IC_TMP_BASE/-x/sidB/smart-compact-state'"
+R5B=$((NOW + 9000)) R7B=$((NOW + 90000))
+export STUB_CURRENT_LINE="usage KEY1 50 $R5B 20 $R7B 97 99 120 3"
+printf '1\tL\t1\tKEY1\t10\t%s\t10\t%s\t0\t20\t-\t1\t10\t%s\t1\t10\t%s\n' $R5B $R7B $R5B $R7B > "$IC_TMP_BASE/-x/smart-compact-history"
+once_inject "$RESUME_B"
 FAKE_ON_CAPTURE="$T/inject" nudge "$NOW"
-ck race-resume-standby-during-nudge "1|stopped" "$(bcompacts)|$(bfield phase)" "sidB turns stopped after the nudge picked it: the nudge's /compact is sent"
+unset STUB_CURRENT_LINE
+ck race-resume-standby-during-nudge "1|stopped|KEY1|$(icx 'printf %s "$SMART_COMPACT_RESUME_REPLY_STOPPED"')" "$(bcompacts)|$(bfield phase)|$(bfield armed_key)|$(jq -r .reason "$T/o-resume" 2>&1)" "sidB's resume turns its standby into stopped after the nudge picked it: the nudge's /compact is sent"
 bsend PreCompact --arg trigger manual
 bsend Notification --arg notification_type idle_prompt
 ck race-resume-standby-during-nudge-idle "1|standby" "$(bcompacts)|$(bfield phase)" "sidB's PreCompact takes the stopped over and its idle_prompt sends nothing: one /compact in all"

@@ -724,7 +724,9 @@ HW_HOLD_FAILED=''
 #   - a compact the user typed (/compact),
 #   - one Claude Code started by itself (auto-compact),
 #   - one another session sent for this session (the board has it as sent),
-# all three arrive here the same way. The planned flow's own compact looks the same from the
+# all three arrive here the same way. A session that another session's nudge cleared a draft out of
+# (#100) has that draft's rows in HW_DRAFT: once the hold is over (or at once with no board), the
+# draft is compared like the forced flow's own (__hw_foreign_draft), with a note and no key. The planned flow's own compact looks the same from the
 # HW_* (a phase this flow does not own reads as idle), so the raw state is read under the lock:
 # the planned flow's compacting and waiting are its own business (its PostCompact holds them, see
 # smart-compact-planned.sh), and any other phase is left alone too. A planned flow that was armed,
@@ -740,8 +742,8 @@ HW_HOLD_FAILED=''
 # next word is what continues the session. No board: nothing at all happens, the hook is what it
 # always was (nothing is read or written).
 __hw_hold_foreign() {
-  __round_exists || return 0
   [ -n "$SDIR" ] || return 0
+  if ! __round_exists; then __hw_foreign_draft; return 0; fi
   trap __hw_on_signal TERM HUP
   __hw_cs_lock || return 0
   __state_read "$SDIR"
@@ -755,11 +757,35 @@ __hw_hold_foreign() {
   # (the state lock is not held while waiting, and the board's lock is only held inside the gates)
   __round_hold __hw_wait_ok HW_HOLD_FAILED || true
   __SLEEP_PID=
+  # (before going idle, which deletes HW_DRAFT; a held compact is never the forced flow's own, so the file is a nudge's)
+  ! __hw_wait_ok || __hw_foreign_draft
   __hw_cs_lock || return 0
   __hw_read
   if [ "$HW_phase" = waiting ]; then __hw_phase idle; __hw_write; fi
   __unlock
   __hw_cs_leave
+}
+
+# __hw_foreign_draft: after a compact that is not this flow's, the draft another session's nudge
+# cleared out of the box (HW_DRAFT, see __round_nudge) is compared as __hw_resume compares the forced
+# flow's own: a stash by the follower once Claude Code puts it back, a typed-back draft at once. Only
+# a note (stderr or smart-compact-restore.log), never a key: no prompt was blocked and the agent was
+# not interrupted, so no 繼續 either. The file is used once and deleted. tmux only (a nudge clears
+# no draft on screen). Nothing happens without the file.
+__hw_foreign_draft() {
+  local backend
+  local -a bw
+  [ -r "$HW_DRAFT" ] || return 0
+  HW_had_prompt=0 HW_prompt='' HW_was_interrupted=0
+  HW_draft_mode="$(sed -n '1s/^mode=//p' "$HW_DRAFT" 2>/dev/null)"
+  HW_draft_readable="$(sed -n '2s/^readable=//p' "$HW_DRAFT" 2>/dev/null)"
+  HW_draft_rows="$(sed '1,2d' "$HW_DRAFT" 2>/dev/null)"
+  rm -f "$HW_DRAFT" 2>/dev/null
+  case "$HW_draft_mode" in stash|retype) ;; *) return 0 ;; esac
+  backend="$(__mux_backend)"
+  read -r -a bw <<< "$backend"
+  [ "${bw[0]:-}" = tmux ] || return 0
+  __hw_resume "${bw[@]}"
 }
 
 # PostCompact. A compact of this flow (compacting): waits for the round and for a usable account,

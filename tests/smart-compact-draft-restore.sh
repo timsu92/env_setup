@@ -108,4 +108,33 @@ ck fol-more-waits "keys= rc=0" "keys=$(keys) rc=$RC"
 sleep 0.5; rm -f "$CC/more"; cc_draw; fol_done
 ck fol-more-then-cr "<CR>" "$(keys)"
 
+# ---- a draft another session's nudge cleared out of the box (#100) ----
+# The nudge leaves the rows in this session's smart-compact-draft; the compact is not the forced flow's (standby),
+# so PostCompact holds while the round's board is there and compares the draft once it is over: a note, no key.
+BOARD="$IC_TMP_BASE/smart-compact-round"
+export SMART_COMPACT_ROUND_POLL_SEC=1
+# nudged <mode> <board|-> <rows...>: standby, a nudge's draft file, PostCompact in the background (HP)
+nudged() {
+  local mode="$1" b="$2"; shift 2
+  reset; mkdir -p "$IC_TMP_BASE"
+  [ "$b" = - ] || printf 'started %s\n' "$(date +%s)" > "$BOARD"
+  printf 'phase=standby\n' > "$SDIR/smart-compact-state"
+  { printf 'mode=%s\nreadable=1\n' "$mode"; printf '%s\n' "$@"; } > "$SDIR/smart-compact-draft"
+  ( send PostCompact --arg trigger manual; cp "$T/err" "$T/err-held" ) & HP=$!
+}
+# hook_end <seconds>: waits for the held hook, prints done or running
+hook_end() { local i; for ((i = 0; i < $1 * 10; i++)); do kill -0 "$HP" 2>/dev/null || { echo done; return; }; sleep 0.1; done; echo running; }
+stash_box 'something else'; nudged stash board 'something else'; sleep 1.5
+w1="$(hook_end 0) $(cat "$LOG" 2>/dev/null | grep -c 'restore follower started')"
+rm -f "$BOARD"; w2="$(hook_end 10)"; cc_pop; fol_done
+ck nudged-stash-held-then-compared "running 0|done|keys= back=yes draft=<none>" "$w1|$w2|keys=$(keys) back=$(log_has 'the draft is back') draft=$(draft_file)" "a nudge stashed the draft: PostCompact holds while the board is there with no follower yet; the round ends, the hook ends, the draft comes back and is compared in a note, no key, the draft file is used up"
+stash_box 'something else'; nudged stash - 'something else'; w2="$(hook_end 10)"; sleep 0.3; cc_pop; fol_done
+ck nudged-stash-no-board "done|keys= back=yes" "$w2|keys=$(keys) back=$(log_has 'the draft is back')" "the round was over before the nudged session compacted: no hold, the draft is still compared once it is back"
+cc_reset 'fix the bug'; nudged retype board 'fix the bug'; sleep 1.5; rm -f "$BOARD"; w2="$(hook_end 10)"
+ck nudged-retype-compared "done|keys= note=yes" "$w2|keys=$(keys) note=$(grep -q 'the draft is back in the input box' "$T/err-held" && echo yes || echo no)" "the nudge cleared and typed the draft back (stash hint): once the round is over PostCompact compares it at once, a note on stderr, no key"
+stash_box 'something else'; nudged stash board 'something else'; sleep 1.5; rm -f "$BOARD"; hook_end 10 >/dev/null; sleep 0.3
+printf 'something else more\n' > "$CC/rows"; rm -f "$CC/stash"; cc_draw; fol_done
+ck nudged-stash-differs "keys= note=yes" "keys=$(keys) note=$(log_has 'not the draft as it was (input box: differs)')" "the box after the compact is not the draft the nudge saved (the user typed between the look and Ctrl+S): a note, no key"
+unset SMART_COMPACT_ROUND_POLL_SEC
+
 exit $fail

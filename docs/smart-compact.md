@@ -99,6 +99,7 @@ hook 不能執行 slash command，所以 smart compact 用 tmux 的 `send-keys` 
     - `skipped`：它這一輪不參與，不等它。gate 沒辦法替自己的 session 開始強制 compact 時把自己標成這個 (故事 10)，替別人送 `/compact` 時發現輸入框有草稿也標成這個 (故事 11)。已經是 `compacting`、`compacted` 的不會被改成 `skipped`
 - **機器鎖**：`smart-compact-round.lock` 上的 `flock`，只在讀寫登記板的那一下拿著，process 死掉時 kernel 自動釋放。helper、點名、`cswap`、sleep 都在鎖外，也從不跟 session 的狀態鎖同時拿
 - **切換權**：名單空了的 gate 在鎖底下寫 `switching`。只有在登記板還是它點名時那個 `gen`、沒有別人拿著不到 120 秒的切換權、也沒有別的 session 在 900 秒內標成 `compacting` 時才拿得到。同一個 session 的兩個 gate 行程 (例如 subagent 的 `PreToolUse` 與 `PostCompact`) 是兩個持有者
+- **結束標記**：`/tmp/claude-<uid>/smart-compact-round.ended`，每刪一份登記板就換一個新值 (寫法跟 `gen` 一樣)，讓 gate 認出它等答案的期間有一輪結束了 (見故事的〈舊答案不會開新的一輪〉)
 - **名單檔**：`/tmp/claude-<uid>/smart-compact-round-list.<sessionId>`，在等名單的 gate 每一圈 (15 秒) 寫一次自己 session 的檔。第一行是 `<epoch> <登記板的 gen>`，之後每一行是一個還要等的 session (`sessionId`、專案、名稱、`status`、`waitingFor`)。只給 statusline 讀，`gen` 對不上或超過 35 秒 (兩圈加 5 秒) 沒更新就不算，這個判斷集中在 `__round_list_read`。名單檔跟登記板一樣用 `mktemp` 建立，權限是 0600，因為裡面有 sessionId、名稱與對話框的原因
 - **`held`**：狀態檔的新欄位。一輪進行中，一個不屬於任何流程的 compact (使用者的 `/compact`、auto-compact、別的 session 送的) 結束時，強制流程把 phase 設成 `waiting`、`kind=forced`、`held=1`，`pc_pid` 是擋住它的 `PostCompact` hook (故事 14)。計畫流程自己的 `waiting` 現在也記 `pc_pid`，讓 `smart-compact unhold` 找得到要送訊號的程序
 
@@ -384,8 +385,15 @@ compact 後的 context 本來就還有約 83k 到 133k，context 不到 200000 �
    - 使用者在 B 手動 `/compact`，或 Claude Code 對 B auto-compact 時，B compact 完被擋住 (故事 14)，擋住它的 hook 也會替這一輪做決定
    - B 的帳號用量碰到門檻時，B 的 gate 得到 `switch`，照故事 10 的 B 進入強制切換，也就是說 A 等待的上限就是用量碰到門檻
    - 使用者豁免 B (故事 18)
-6. **名單空了，誰先拿到切換權誰切**：可能是 A 的 gate 下一圈先發現名單空了，也可能是 B 的 hook 先發現。拿到切換權的那一個重問 helper、續期、`cswap switch`、刪掉登記板 (故事 15)。另一個發現登記板不見了就重問 helper，這時目前帳號已經是新帳號，`planned` 回 `stay`、gate 回 `ok`，不會再切
+6. **名單空了，誰先拿到切換權誰切**：可能是 A 的 gate 下一圈先發現名單空了，也可能是 B 的 hook 先發現。拿到切換權的那一個重問 helper、續期、`cswap switch`、刪掉登記板 (故事 15)。另一個發現登記板不見了就重問 helper，這時目前帳號已經是新帳號，`planned` 回 `stay`、gate 回 `ok`，不會再切。手上舊的 `switch 2` 不算數，見下面的〈舊答案不會開新的一輪〉
 7. **兩邊各自送後續的鍵**：A 回到故事 1 的步驟 10，打入「繼續」。B 如果是自己的計畫流程或強制流程 compact 的，也照各自的規則送「繼續」或重送被擋下的 prompt，手動 compact 或 auto-compact 則什麼都不送 (測試列 `planned-round-other-planned-joins`、`planned-round-other-forced-joins`、`planned-round-joins-existing-done`)
+
+**舊答案不會開新的一輪**：gate 的 `switch 2` 屬於它問之前看到的那一輪。那一輪在它拿到答案以後才結束時，答案就過時了，gate 重問 helper，而不是拿它建新的登記板，因為新的一輪會等所有需要 compact 的 session，要切去的帳號卻可能已經是目前帳號 (#82)。gate 用兩樣東西認出那一輪結束了：
+
+- **登記板換了**：它看到的那份登記板不在了，或換成別的 `gen`。等待中留著的答案、刪登記板時剛好在問的答案都是這樣 (測試列 `gate-planned-kept-answer-round-gone`、`gate-answer-round-gone`)
+- **結束標記變了**：每刪一份登記板就寫一次 `smart-compact-round.ended`。gate 問的時候沒有登記板，而另一個 session 在它等答案的期間開了一輪、切完又刪掉，前後都看不到登記板，只有這個標記會變 (測試列 `gate-planned-whole-round-meanwhile`)
+
+**還沒登記自己登記板就不見了也重問**：gate 剛加入登記板、還沒登記自己就發現登記板不見了，也是重問，而不是把答案留給「沒有登記板」，否則下一圈沒有登記板時會把它當成還在等的那一輪 (測試列 `gate-planned-round-gone-before-mark`、`gate-default-round-gone-before-mark`)
 
 **計畫切換中被打斷或 skip 的 session 仍在名單上**：B 如果是在 `stopped` 時被使用者打斷 (回到 `standby`、設 suppress)，或下過 `/smart-compact-skip`，點名照樣等它，因為這兩個旗標只代表 smart compact 不要主動 compact 它，切帳號仍然會讓它全價重讀 (測試列 `planned-round-suppress-still-waited`、`planned-round-skip-still-waited`)。
 

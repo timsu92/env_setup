@@ -72,6 +72,14 @@ SMART_COMPACT_DIALOG_HINT_RE='do you want to proceed\?|tab to amend|esc to cance
 # dialog's footer) and only when there is no box, so the same words in the
 # output or in a draft do not count.
 SMART_COMPACT_DIALOG_FOOTER_LINES=3
+# A message the user sent while a hook (PostCompact) or a turn runs waits in Claude Code's queue
+# (#101, spike E6/E11): `  ⎿  Queued · ctrl+x ctrl+s to send now` above the box (under the queued
+# text, any number of rows above the box: a spinner, a tip, a todo list or a dialog can be in
+# between, so every line above the box is looked at), and an empty box shows
+# `Press up to edit queued messages` with the cursor at column 2. Nothing may be typed then, or it
+# piles onto that message. \xbf and \xb7 are what screen's hardcopy keeps of ⎿ and ·.
+SMART_COMPACT_QUEUED_RE=$'^ *(⎿|\xbf) +Queued (·|\xb7) '
+SMART_COMPACT_QUEUED_BOX_RE='^Press up to edit queued messages *$'
 # A big paste shows as `[Pasted text #N +M lines]` (spike E4), not as its text.
 SMART_COMPACT_PASTED_RE='\[Pasted text #[0-9]+'
 # How often a forced flow waiting for a draft it cannot read checks the box again.
@@ -2870,10 +2878,14 @@ __mux_backend() {
 # prefix or the 2-space continuation indent and trailing spaces dropped.
 # The stats line has a fourth field: 1 when the first line above the top rule
 # that is neither blank nor the stash hint is a dialog's
-# SMART_COMPACT_DIALOG_SEND_RE line. Byte-based (LC_ALL=C).
+# SMART_COMPACT_DIALOG_SEND_RE line, a fifth: 1 when any line above the top
+# rule is SMART_COMPACT_QUEUED_RE (a queued message), and a sixth: 1 when the
+# box is one row reading SMART_COMPACT_QUEUED_BOX_RE (its cursor decides,
+# __mux_inputbox_state). Byte-based (LC_ALL=C).
 __mux_box_scan() {
   IC_P="$1" IC_R="$2" IC_M="${3:-}" IC_HINT="$SMART_COMPACT_STASH_HINT_RE" IC_MORE="$SMART_COMPACT_BOX_MORE_RE" \
-    IC_PASTED="$SMART_COMPACT_PASTED_RE" IC_SEND="$SMART_COMPACT_DIALOG_SEND_RE" LC_ALL=C awk '
+    IC_PASTED="$SMART_COMPACT_PASTED_RE" IC_SEND="$SMART_COMPACT_DIALOG_SEND_RE" \
+    IC_QUE="$SMART_COMPACT_QUEUED_RE" IC_QBOX="$SMART_COMPACT_QUEUED_BOX_RE" LC_ALL=C awk '
     function isrule(s,    t, n) { t = s; sub(/ +$/, "", t); n = 0
       while (index(t, R) == 1) { t = substr(t, length(R) + 1); n++ }
       return t == "" && n >= 8 }
@@ -2921,6 +2933,10 @@ __mux_box_scan() {
         if (k == bi - 2 && L[k] ~ ENVIRON["IC_HINT"]) { hint1 = 1; continue }
         dlg = (L[k] ~ ENVIRON["IC_SEND"]); break
       }
+      que = 0
+      for (k = bi - 2; k >= 1; k--) if (L[k] ~ ENVIRON["IC_QUE"]) { que = 1; break }
+      r = L[bi]; qbox = 0
+      if (n == 1 && index(r, P) == 1) { r = substr(r, length(P) + 1); qbox = (rtrim(r) ~ ENVIRON["IC_QBOX"]) }
       if (ENVIRON["IC_M"] == "rows") {
         hint = hint1
         more = (ismore(L[bi - 1]) || ismore(L[bj]))
@@ -2935,7 +2951,7 @@ __mux_box_scan() {
         exit
       }
       if (ENVIRON["IC_M"] == "text") printf "%s", btext
-      else printf "%d %d %d %d", n, row, has, dlg
+      else printf "%d %d %d %d %d %d", n, row, has, dlg, que, qbox
     }'
 }
 
@@ -2983,7 +2999,7 @@ __mux_dialog_scan() {
       print d }'
 }
 
-# __mux_inputbox_state <backend words...>: empty, placeholder, draft, dialog or unsure.
+# __mux_inputbox_state <backend words...>: empty, placeholder, draft, dialog, queued or unsure.
 # One box line with the cursor right after the prompt (tmux: col 2 of that
 # row, 0-based; screen: col 3, 1-based) is empty or, with text, a suggested
 # placeholder; anything else in a box is a draft. No box or no cursor is
@@ -2991,9 +3007,12 @@ __mux_dialog_scan() {
 # prompt reads o+0xa0, a rule NULs) and a CJK character can split a row, so
 # screen never compares rows. dialog (the Send line above the box, or
 # a dialog footer with no box, see SMART_COMPACT_DIALOG_FOOTER_LINES): a dialog is open;
-# every caller treats it like unsure and types nothing (#96).
+# every caller treats it like unsure and types nothing (#96). queued (after
+# dialog): a SMART_COMPACT_QUEUED_RE line above the box, or the box's one row
+# is the queued hint with the cursor right after the prompt; nothing may be
+# typed, no CR either (#101).
 __mux_inputbox_state() {
-  local __scr __cur __box __n __row __has __x __y='' __mode='' __f __i __at_prompt=0 __dlg=0
+  local __scr __cur __box __n __row __has __x __y='' __mode='' __f __i __at_prompt=0 __dlg=0 __que=0 __qbox=0
   case "${1:-}" in
     tmux)
       [ -n "${2:-}" ] && [ -n "${3:-}" ] || { printf unsure; return 0; }
@@ -3032,13 +3051,15 @@ __mux_inputbox_state() {
   case "$__x" in ''|*[!0-9]*) printf unsure; return 0 ;; esac
   [ "$__dlg" = 1 ] && { printf dialog; return 0; }
   [ -n "$__box" ] || { printf unsure; return 0; }
-  read -r __n __row __has __dlg <<< "$__box"
+  read -r __n __row __has __dlg __que __qbox <<< "$__box"
   [ "$__dlg" = 1 ] && { printf dialog; return 0; }
+  [ "$__que" = 1 ] && { printf queued; return 0; }
   if [ "$1" = tmux ]; then
     [ "$__x" = 2 ] && [ "$__y" = "$__row" ] && __at_prompt=1
   else
     [ "$__x" = 3 ] && __at_prompt=1
   fi
+  [ "$__qbox" = 1 ] && [ "$__at_prompt" = 1 ] && { printf queued; return 0; }
   if [ "$__n" = 1 ] && [ "$__at_prompt" = 1 ]; then
     if [ "$__has" = 1 ]; then printf placeholder; else printf empty; fi
   else

@@ -1246,6 +1246,32 @@ out="$(FAKE_SCREEN="$T/none" ibs '(3,20)' 'screen 123.x 2')"
 out="$(ibs '2 4' '')"
 [ "$out" = unsure ] && pass box-no-backend "no backend words -> unsure" || bad box-no-backend "got" "$out"
 
+# A queued message (#101): Claude Code 2.1.346 draws `⎿  Queued · ctrl+x ctrl+s to send now` above
+# the box, and an empty box reads `Press up to edit queued messages` with the cursor at column 2.
+# Nothing may be typed then: the state is queued, not placeholder (or draft).
+QL='  ⎿  Queued · ctrl+x ctrl+s to send now' QB='Press up to edit queued messages'
+tfix "${HIST[@]}" '❯ during-hook' "$QL" '' '✻ Puttering… (5s)' '  ⎿  Tip: x' '' "$RULE" "❯${NB}$QB" "$RULE" '  ? for shortcuts'
+out="$(ibs '2 10 0' 'tmux /tmp/s %3')"
+[ "$out" = queued ] && pass box-tmux-queued "Queued line above, the box shows the queued hint at col 2 -> queued" || bad box-tmux-queued "got" "$out"
+tfix "${HIST[@]}" '❯ during-hook' "$QL" '' "$RULE" "❯${NB}fix the bug" "$RULE" '  ? for shortcuts'
+out="$(ibs '13 7 0' 'tmux /tmp/s %3')"
+[ "$out" = queued ] && pass box-tmux-queued-draft "Queued line above a draft (the restored prompt) -> queued" || bad box-tmux-queued-draft "got" "$out"
+tfix "${HIST[@]}" '' "$RULE" "❯${NB}$QB" "$RULE" '  ? for shortcuts'
+out="$(ibs '2 5 0' 'tmux /tmp/s %3')"
+[ "$out" = queued ] && pass box-tmux-queued-hint-only "no Queued line in sight, the box shows the queued hint at col 2 -> queued" || bad box-tmux-queued-hint-only "got" "$out"
+out="$(ibs '34 5 0' 'tmux /tmp/s %3')"
+[ "$out" = draft ] && pass box-tmux-queued-hint-typed "the same words with the cursor after them (typed) -> draft" || bad box-tmux-queued-hint-typed "got" "$out"
+tfix "${HIST[@]}" '● it says ⎿ Queued · in the docs' '  Queued · ctrl+x' '' "$RULE" "❯${NB}" "$RULE" '  ? for shortcuts'
+out="$(ibs '2 7 0' 'tmux /tmp/s %3')"
+[ "$out" = empty ] && pass box-tmux-queued-lookalike "Queued not at the start of a ⎿ line -> empty" || bad box-tmux-queued-lookalike "got" "$out"
+# screen's hardcopy keeps one byte: ⎿ -> \xbf, · -> \xb7
+sfix "$SH  \xbf  Queued \xb7 ctrl+x ctrl+s to send now\n\n$SR\no\xa0Press up to edit queued messages\n$SR\n"
+out="$(ibs '(3,20)/(80,24)+1024' 'screen 123.x 2')"
+[ "$out" = queued ] && pass box-screen-queued "hardcopy Queued line and the queued hint, cursor col 3 -> queued" || bad box-screen-queued "got" "$out"
+sfix "$SH  \xbf  Queued \xb7 ctrl+x ctrl+s to send now\n\n$SR\no\xa0fix\n$SR\n"
+out="$(ibs '(7,20)/(80,24)+1024' 'screen 123.x 2')"
+[ "$out" = queued ] && pass box-screen-queued-draft "hardcopy Queued line above a draft -> queued" || bad box-screen-queued-draft "got" "$out"
+
 # ---- sending ----
 : > "$FAKE_LOG"
 sc '__mux_send tmux /tmp/s %3 "/compact $SMART_COMPACT_PLANNED_COMPACT_TEXT"'; rc=$?

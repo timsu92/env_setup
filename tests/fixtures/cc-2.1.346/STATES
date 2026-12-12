@@ -1,4 +1,4 @@
-# State of each capture that is not an open dialog, as __mux_inputbox_state reads it (checked by hand against the capture: a draft left after Esc, an empty box after Ctrl+S/Enter/Ctrl+U, the restored blocked prompt, …). e9c-3f-after-1 is a placeholder because the box shows 'Press up to edit queued messages' with the cursor at column 2 (queued messages: #101). dialog346-O3-overflow-top is unsure because the top rule reads 'History 2/6' (history search).
+# State of each capture that is not an open dialog, as __mux_inputbox_state reads it (checked by hand against the capture: a draft left after Esc, an empty box after Ctrl+S/Enter/Ctrl+U, the restored blocked prompt, …). e9c-3f-after-1 is queued: the box shows 'Press up to edit queued messages' with the cursor at column 2 and a '⎿  Queued · …' line is above it (#101). dialog346-O3-overflow-top is unsure because the top rule reads 'History 2/6' (history search).
 dialog346-A1-typed-before draft
 dialog346-A8-esc empty
 dialog346-A9-pop draft
@@ -79,7 +79,7 @@ e10-e11-1e-slash empty
 e9c-1d-after-esc empty
 e9c-2e-after-esc empty
 e9c-2f empty
-e9c-3f-after-1 placeholder
+e9c-3f-after-1 queued
 e9c-3g empty
 e9c-3h empty
 e9c-4d-esc empty

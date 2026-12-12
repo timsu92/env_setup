@@ -35,4 +35,21 @@ for f in "$FIX"/*.txt; do
   else wantflags=''; fi
   if [ "$got$flags" = "$want$wantflags" ]; then pass "cap-$n" "$want$wantflags"; else bad "cap-$n" "$want$wantflags" "$got$flags"; fi
 done
+
+# Queued messages (#101), from e9c-3f-after-1 (a prompt typed during PostCompact: `⎿  Queued · …`
+# above the spinner, `❯ Press up to edit queued messages` in the box, cursor 2,27): the same screen
+# with the box edited the way the other states would show it (a deleted Queued line moves the box
+# up one row).
+# qcap <name> <want> <cursor x y> <sed script on the capture>
+qcap() {
+  local got
+  grep -v '^cursor=' "$FIX/e9c-3f-after-1.txt" | sed "$4" > "$FAKE_SCREEN"
+  got="$(FAKE_CURSOR="$3 0" bash -c '. "$1"; __mux_inputbox_state tmux S %1' _ "$LIB")"
+  if [ "$got" = "$2" ]; then pass "qcap-$1" "$2"; else bad "qcap-$1" "$2" "$got"; fi
+}
+B=$'\xe2\x9d\xaf\xc2\xa0'
+qcap draft queued '13 27' "s/^${B}Press up to edit queued messages\$/${B}fix the bug/"
+qcap hint-only queued '2 26' '/Queued · ctrl+x ctrl+s to send now$/d'
+qcap gone empty '2 26' "/Queued · ctrl+x ctrl+s to send now\$/d; s/^${B}Press up to edit queued messages\$/${B}/"
+qcap typed draft '34 26' '/Queued · ctrl+x ctrl+s to send now$/d'
 exit $fail

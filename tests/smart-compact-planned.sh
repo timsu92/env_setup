@@ -1664,6 +1664,15 @@ skarm skip-window-reset-arms skip=1 skip_key=KEY1 skip_win=5h skip_resets=$((R5 
 ck "skip-window-reset-arms-pause-text" "$(txt SMART_COMPACT_PAUSE_TEXT)" "$(ctx)"
 skarm skip-window-7d-reset-arms skip=1 skip_key=KEY1 skip_win=7d skip_resets=$((R7 - 604800)) "phase=armed skip=0"
 skarm skip-account-changed-arms skip=1 skip_key=KEY9 skip_win=5h skip_resets=$R5 "phase=armed skip=0 skip_key="
+# the helper's current with no usage data (`none - 0 0 0 0`, cswap's usage missing for a moment) knows nothing: the
+# skip holds and stays, as suppress does (the budget is unknown then, so nothing arms either)
+printf 'none - 0 0 0 0\n' > "$T/current"
+skarm skip-window-helper-none-keeps skip=1 skip_key=KEY1 skip_win=5h skip_resets=$R5 "phase=standby skip=1 skip_key=KEY1 skip_win=5h skip_resets=$R5"
+# the helper's tolerance (the 10th field of current) decides what is the same window, like suppress
+printf 'usage KEY1 50 %s 20 %s 97 99 120 5\n' $R5 $R7 > "$T/current"
+skarm skip-window-helper-tol-holds skip=1 skip_key=KEY1 skip_win=5h skip_resets=$((R5 - 5)) "phase=standby skip=1"
+printf 'usage KEY1 50 %s 20 %s 97 99 120 3\n' $R5 $R7 > "$T/current"
+skarm skip-window-helper-tol-3-ends skip=1 skip_key=KEY1 skip_win=5h skip_resets=$((R5 - 5)) "phase=armed skip=0"
 # a completion that would not arm keeps a skip that holds
 seed 6 1; ledger 1 2
 set_state phase=standby skip=1 skip_key=KEY1 skip_win=5h skip_resets=$R5

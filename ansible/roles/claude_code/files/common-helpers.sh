@@ -1481,20 +1481,24 @@ __skip_clear() {
   IC_skip=0 IC_skip_key='' IC_skip_win='' IC_skip_resets=0
 }
 
-# __skip_holds <key> <r5> <r7>: on the IC_* variables the caller just read, 0 while the window's skip
-# still holds for the account <key> whose 5h and 7d windows reset at <r5> and <r7>: same account, and
-# the reset of the window it was given in (skip_win) within 3 s of skip_resets (the helper's
-# tolerance). 1 when there is no skip, or it was given for another account or window. What cannot be
-# compared holds: no account recorded with the skip, nothing known of now (an empty <key>), no
-# window recorded (only the account counts then), or no reset known for that window.
+# __skip_holds <key> <r5> <r7> [<tol>]: on the IC_* variables the caller just read, 0 while the window's
+# skip still holds for the account <key> whose 5h and 7d windows reset at <r5> and <r7>: same account,
+# and the reset of the window it was given in (skip_win) within <tol> seconds of skip_resets (the
+# helper's tolerance from its `current` line, 3 without one). 1 when there is no skip, or it was given
+# for another account or window. What cannot be compared holds, like suppress (__suppress_holds): no
+# account recorded with the skip, nothing known of now (an empty <key>, or `-`, the helper's `current`
+# with no usage data), no window recorded (only the account counts then), or no reset known for that
+# window. So one helper call without data does not end the user's skip. A skip recorded with no
+# account at all (neither the helper nor __obs_now knew one) holds until SessionStart or resume.
 __skip_holds() {
-  local r
+  local r t="${4:-3}"
   [ "${IC_skip:-0}" = 1 ] || return 1
-  [ -n "${IC_skip_key:-}" ] && [ -n "${1:-}" ] || return 0
+  [ -n "${IC_skip_key:-}" ] && [ -n "${1:-}" ] && [ "$1" != - ] || return 0
   [ "$1" = "$IC_skip_key" ] || return 1
   case "${IC_skip_win:-}" in 5h) r="${2:-}" ;; 7d) r="${3:-}" ;; *) return 0 ;; esac
   [[ "$r" =~ ^[0-9]+$ ]] || return 0
-  [ $(( r - IC_skip_resets )) -le 3 ] && [ $(( IC_skip_resets - r )) -le 3 ]
+  [[ "$t" =~ ^[0-9]+$ ]] || t=3
+  [ $(( r - IC_skip_resets )) -le "$t" ] && [ $(( IC_skip_resets - r )) -le "$t" ]
 }
 
 # __session_skips <session dir>: 0 when that session skipped this window (/smart-compact-skip) and the skip

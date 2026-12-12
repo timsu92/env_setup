@@ -642,7 +642,7 @@ __inject() {
 
 __on_post_tool_use() {
   local sub=0 pend='' ledger hist='' pdir done latest record=0 completion=0 d0 res sw
-  local seen changed=0 acc budget n bwin backend key r5 r7 text='' kind='' ready pobs
+  local seen changed=0 acc budget n bwin backend key r5 r7 tol='' text='' kind='' ready pobs
   [ -n "$(__field agent_id)" ] && sub=1
   __state_read "$SDIR"
   # The agent called a tool after it stopped: it is working again.
@@ -755,7 +755,7 @@ __on_post_tool_use() {
     n="${budget%% *}" bwin="${budget#* }"
     case "$n" in ''|*[!0-9]*) n='' ;; esac
     key='' r5='' r7=''
-    case "$CUR" in error:*|'') ;; *) read -r _ key _ r5 _ r7 _ <<< "$CUR" ;; esac
+    case "$CUR" in error:*|'') ;; *) read -r _ key _ r5 _ r7 _ _ _ tol _ <<< "$CUR" ;; esac
     backend="$(__mux_backend)"
     # Arming (standby to armed, below) needs a context that has reached
     # SMART_COMPACT_MIN_CONTEXT: below it a compact saves too little, and the
@@ -781,7 +781,7 @@ __on_post_tool_use() {
       # The window's skip (/smart-compact-skip): no arming while it holds for the account and the
       # windows of now (the helper's current, as suppress); once they changed it is dropped and this
       # completion is evaluated as usual. Nothing known of now holds.
-      if [ "$IC_skip" = 1 ] && ! __skip_holds "$key" "$r5" "$r7"; then __skip_clear; fi
+      if [ "$IC_skip" = 1 ] && ! __skip_holds "$key" "$r5" "$r7" "$tol"; then __skip_clear; fi
       if [ "$IC_suppress" = 1 ]; then
         if [ -n "$IC_suppress_key" ]; then
           __suppress_holds "$IC_suppress_key" "$IC_suppress_win" "$IC_suppress_resets"

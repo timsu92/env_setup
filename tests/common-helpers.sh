@@ -649,6 +649,22 @@ done <<'ROWS'
 1 K - 0 K 100 900 0
 1 K - 0 L 100 900 1
 ROWS
+# a key of `-` is the helper's `current` with no usage data (`none - 0 0 0 0`): nothing known, the skip holds, as
+# suppress does; a fourth argument is the helper's tolerance (its `current` line), 3 s without one
+# rows: <skip_resets> <key> <r5> <tol> <want rc>
+while read -r sres key r5 tol want; do
+  [ "$tol" = - ] && tol=''
+  out="$(sc "IC_skip=1 IC_skip_key=K IC_skip_win=5h IC_skip_resets=$sres; __skip_holds '$key' '$r5' 900 '$tol'; echo \$?")"
+  [ "$out" = "$want" ] && pass "skip-holds-tol [$sres | $key $r5 tol=$tol]" "rc $want" || bad "skip-holds-tol [$sres | $key $r5 tol=$tol]" "rc $want" "got $out"
+done <<'ROWS'
+100 - 0 - 0
+100 - 0 3 0
+100 K 105 5 0
+100 K 106 5 1
+100 K 95 5 0
+100 K 104 - 1
+100 K 101 0 1
+ROWS
 # __skip_clear: the skip and its window are gone (what resume, #97, calls)
 out="$(sc "IC_skip=1 IC_skip_key=K IC_skip_win=5h IC_skip_resets=9 IC_suppress=1; __skip_clear; echo \"\$IC_skip [\$IC_skip_key] [\$IC_skip_win] \$IC_skip_resets \$IC_suppress\"")"
 [ "$out" = "0 [] [] 0 1" ] && pass skip-clear "__skip_clear empties skip and its window, nothing else" || bad skip-clear "got" "$out"

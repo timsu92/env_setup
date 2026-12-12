@@ -62,6 +62,19 @@ rec "$P2" "$LS" sdk-ts busy sidSdk2
 scan
 ck scan-sdk-excluded "|0" "$SCAN_OUT|$SCAN_RC" "sdk-cli and sdk-ts are not listed"
 
+# Claude Code 2.1.336 records a kind: when it is there, only interactive is listed
+# (no kind at all is the older record, listed as above)
+kind_recs() {
+  fresh; live; K1=$LP; live; K2=$LP; live; K3=$LP; live; K4=$LP
+  rec "$K1" "$(pstart "$K1")" cli busy sidKi ',"kind":"interactive"'
+  rec "$K2" "$(pstart "$K2")" cli busy sidKb ',"kind":"bg"'
+  rec "$K3" "$(pstart "$K3")" cli busy sidKd ',"kind":"daemon"'
+  rec "$K4" "$(pstart "$K4")" cli busy sidKw ',"kind":"daemon-worker"'
+}
+kind_recs
+scan
+ck scan-kind-interactive-only "$(want_line "$K1" sidKi busy - "fix bug" user /home/u/proj)|0" "$SCAN_OUT|$SCAN_RC" "kind interactive is listed, bg, daemon and daemon-worker are not"
+
 fresh; live; P1=$LP; live; P2=$LP; live; P3=$LP
 rec "$P1" "$(pstart "$P1")" cli busy sidNum
 # the same live session, under names that are not <number>.json
@@ -157,6 +170,9 @@ parity scan-nojq-empty-fields "no jq: empty fields, tab in the name, CJK" full
 fresh; live; rec "$LP" "$LS" cli busy sidA
 a="$(ic_nojq __sessions_scan 2>/dev/null)"
 ck scan-nojq-alive-value "$(want_line "$LP" sidA busy - "fix bug" user /home/u/proj)" "$a" "the python path itself gives the full line (not only the same as jq)"
+kind_recs
+a="$(ic_nojq __sessions_scan 2>/dev/null)"
+ck scan-nojq-kind-interactive-only "$(want_line "$K1" sidKi busy - "fix bug" user /home/u/proj)" "$a" "no jq: kind interactive is listed, bg, daemon and daemon-worker are not"
 # neither jq nor python: nothing, rc 0
 NOPY="$T/nopy"; mkdir -p "$NOPY"
 for b in bash sleep cat dirname; do ln -sf "$(command -v "$b")" "$NOPY/$b"; done

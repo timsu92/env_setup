@@ -1291,7 +1291,8 @@ __session_roll() {
 # compact (phase `paused`) instead of compacting. It is used up when the flow leaves `paused`
 # (__phase_set), and dropped on SessionStart or when the account or window changes; `pause_obs`
 # is "<account key> <5h reset> <7d reset>" the flag belongs to, to tell that change: recorded when
-# it is set in standby or armed, else at the first budget evaluation back in standby.
+# it is set in standby or armed, else when the flow it was given in ends in standby (__phase_set,
+# the forced flow's __hw_write), else at the first budget evaluation back in standby.
 # `user_compact` is 1 while this flow runs a compact the user started from `paused` (their own
 # /compact or Claude Code's auto-compact): it switches like the flow's own, but sends no 繼續.
 # `mux` is not part of either flow: it is where this session's keys can be sent
@@ -1356,13 +1357,16 @@ __state_write() {
 # Only standby clears pc_pid and held; a caller that leaves `waiting` for another phase clears them
 # itself, and one that enters `waiting` with its own pid writes IC_pc_pid=$$ after this call.
 # Leaving `paused` uses the pause flag up; standby keeps it otherwise (a pause given in standby or
-# during a compact waits for the next planned switch), but ends user_compact.
+# during a compact waits for the next planned switch), but ends user_compact. A kept flag that has
+# no pause_obs yet (given during a compact) takes the account and windows of now (__obs_now): this
+# flow's own switch is behind it, any later change drops it.
 __phase_set() {
   [ "${IC_phase:-standby}" != paused ] || [ "$1" = paused ] || IC_pause=0 IC_pause_obs=''
   IC_phase="$1"
   IC_phase_at="$(date +%s)"
   IC_pending_inject=''
   if [ "$1" = standby ]; then
+    [ "${IC_pause:-0}" != 1 ] || [ -n "${IC_pause_obs:-}" ] || IC_pause_obs="$(__obs_now)"
     IC_skip=0 IC_user_compact=0
     IC_kind=''
     IC_stop_pending=0 IC_interrupted=0 IC_pc_pid=0 IC_held=0   # nothing the forced flow carried survives standby
@@ -1370,6 +1374,55 @@ __phase_set() {
     IC_kind=planned
   fi
   return 0
+}
+
+# __obs_key: the key (helper's rule: <email>-<organizationUuid or personal>,
+# [^A-Za-z0-9._@+-] -> _) of the account in the config file the statusline's
+# __oauth_email reads, same lookup order. Nothing when unknown.
+__obs_key() {
+  local home cfg py
+  home="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
+  if [ -f "$home/.config.json" ]; then
+    cfg="$home/.config.json"
+  else
+    cfg="${CLAUDE_CONFIG_DIR:-$HOME}/.claude.json"
+  fi
+  [ -f "$cfg" ] || return 0
+  if command -v jq >/dev/null 2>&1; then
+    jq -r 'def clean: tostring | gsub("[^A-Za-z0-9._@+-]"; "_");
+      (.oauthAccount // {}) as $a
+      | if ($a.emailAddress // "") == "" then empty
+        else "\($a.emailAddress | clean)-\(if ($a.organizationUuid // "") == "" then "personal" else ($a.organizationUuid | clean) end)" end' \
+      "$cfg" 2>/dev/null
+  else
+    py="$(__json_parser)" || return 0
+    [ -n "$py" ] || return 0
+    IC_CFG="$cfg" "$py" - <<'PYEOF' 2>/dev/null
+import json, os, re
+def clean(x):
+    return re.sub(r'[^A-Za-z0-9._@+-]', '_', str(x))
+try:
+    with open(os.environ['IC_CFG'], encoding='utf-8') as f:
+        a = json.load(f).get('oauthAccount') or {}
+    e, o = a.get('emailAddress') or '', a.get('organizationUuid') or ''
+    if e:
+        print('%s-%s' % (clean(e), clean(o) if o else 'personal'), end='')
+except Exception:
+    pass
+PYEOF
+  fi
+}
+
+# __obs_now: "<key> <r5> <r7>" of the active account without asking cswap: the key from
+# __obs_key and the two resets from the statusline's usage hint for it; nothing when either is
+# missing. The pause flag is tied to this (pause_obs).
+__obs_now() {
+  local key r5='' r7='' _x
+  key="$(__obs_key)"
+  [[ "$key" =~ ^[A-Za-z0-9._@+-]+$ ]] || return 0
+  { read -r _x r5 _x r7 _x < "${HWAP_HINT_DIR:-/tmp/claude-$(id -u)}/usage-$key"; } 2>/dev/null
+  [[ "$r5" =~ ^[0-9]+$ && "$r7" =~ ^[0-9]+$ ]] || return 0
+  printf '%s %s %s' "$key" "$r5" "$r7"
 }
 
 # __lock <file>: a fresh fd per call (bash picks one >= 10), kept in

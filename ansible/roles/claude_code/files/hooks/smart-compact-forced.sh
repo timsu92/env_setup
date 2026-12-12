@@ -114,6 +114,8 @@ __hw_write() {
     # Standby clears skip like every return to standby (__phase_set): a skip
     # given while this flow ran does not outlive it.
     IC_phase=standby IC_kind='' IC_phase_at="$HW_phase_at" IC_skip=0
+    # a pause flag given while this flow ran takes the account and windows of now (see __phase_set)
+    [ "$IC_pause" != 1 ] || [ -n "$IC_pause_obs" ] || IC_pause_obs="$(__obs_now)"
     IC_stop_pending=0 IC_interrupted=0 IC_pc_pid=0 IC_held=0
   else
     return 0

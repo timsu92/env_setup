@@ -1657,6 +1657,28 @@ sed -i 's/^ledger_done=.*/ledger_done=0/' "$SDIR/smart-compact-state"   # (the s
 ptu Bash '{"command":"task-done docs/plan.md 2 abc -- true"}'
 st_all "pause-flag-obs-recorded-then-dropped" "phase=armed pause=0 pause_obs="
 cfg a@x.com
+# a flag given during a compact (to-compact) is for the next planned switch: it takes the account and
+# windows of the moment this flow ends in standby (after its own switch), so a change before any later
+# completion still drops it
+cfg a@x.com
+pcmd phase=to-compact kind=planned
+sed -i 's/^phase=to-compact$/phase=continuing/' "$SDIR/smart-compact-state"   # (compacted, switched, 繼續 typed)
+SEND_CWD="$R" send UserPromptSubmit --arg prompt "繼續"
+st_all "pause-flag-later-flow-end" "phase=standby pause=1"
+ck "pause-flag-later-flow-end-obs" "$OBS_A" "$(st pause_obs)"
+cfg b@x.com; seed 20 1; ledger 1 2
+ptu Bash '{"command":"task-done docs/plan.md 2 abc -- true"}'
+st_all "pause-flag-later-changed-before-completion" "phase=armed pause=0 pause_obs="
+cfg a@x.com
+# the same for a flag given during the forced flow: its end (here its stopping timeout) records it
+set_state phase=stopping kind=forced phase_at=$(( $(date +%s) - 200 )) pause=1 pause_obs=
+send Stop --arg last_assistant_message "x" --argjson background_tasks '[]' --argjson session_crons '[]'
+st_all "pause-flag-forced-end" "phase=standby pause=1"
+ck "pause-flag-forced-end-obs" "$OBS_A" "$(st pause_obs)"
+cfg b@x.com; seed 20 1; ledger 1 2
+ptu Bash '{"command":"task-done docs/plan.md 2 abc -- true"}'
+st_all "pause-flag-forced-changed-before-completion" "phase=armed pause=0 pause_obs="
+cfg a@x.com
 # armed + pause, then the forced flow takes the flow over and switches the account: back in standby
 # the flag is for the old account, so the next completion drops it instead of pausing the new window
 export FAKE_SCREEN="$T/screen-empty" FAKE_CURSOR="2 1 0"

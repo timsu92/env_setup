@@ -443,43 +443,6 @@ __get_cur() {
   return 0
 }
 
-# __obs_key: the key (helper's rule: <email>-<organizationUuid or personal>,
-# [^A-Za-z0-9._@+-] -> _) of the account in the config file the statusline's
-# __oauth_email reads, same lookup order. Nothing when unknown.
-__obs_key() {
-  local home cfg py
-  home="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
-  if [ -f "$home/.config.json" ]; then
-    cfg="$home/.config.json"
-  else
-    cfg="${CLAUDE_CONFIG_DIR:-$HOME}/.claude.json"
-  fi
-  [ -f "$cfg" ] || return 0
-  if command -v jq >/dev/null 2>&1; then
-    jq -r 'def clean: tostring | gsub("[^A-Za-z0-9._@+-]"; "_");
-      (.oauthAccount // {}) as $a
-      | if ($a.emailAddress // "") == "" then empty
-        else "\($a.emailAddress | clean)-\(if ($a.organizationUuid // "") == "" then "personal" else ($a.organizationUuid | clean) end)" end' \
-      "$cfg" 2>/dev/null
-  else
-    py="$(__py)"
-    [ -n "$py" ] || return 0
-    IC_CFG="$cfg" "$py" - <<'PYEOF' 2>/dev/null
-import json, os, re
-def clean(x):
-    return re.sub(r'[^A-Za-z0-9._@+-]', '_', str(x))
-try:
-    with open(os.environ['IC_CFG'], encoding='utf-8') as f:
-        a = json.load(f).get('oauthAccount') or {}
-    e, o = a.get('emailAddress') or '', a.get('organizationUuid') or ''
-    if e:
-        print('%s-%s' % (clean(e), clean(o) if o else 'personal'), end='')
-except Exception:
-    pass
-PYEOF
-  fi
-}
-
 # __cheap_obs [nohelper]: OBS = "<key> <r5> <r7>" without asking cswap: the key from
 # __obs_key and the resets from its statusline usage hint. When either is
 # missing, the helper's `current` key and resets instead (not with nohelper,
@@ -487,19 +450,16 @@ PYEOF
 OBS=''
 __cheap_obs() {
   local key r5='' r7='' _x
-  key="$(__obs_key)"
-  if [[ "$key" =~ ^[A-Za-z0-9._@+-]+$ ]]; then
-    { read -r _x r5 _x r7 _x < "${HWAP_HINT_DIR:-/tmp/claude-$(id -u)}/usage-$key"; } 2>/dev/null
-  fi
-  if ! [[ "$r5" =~ ^[0-9]+$ && "$r7" =~ ^[0-9]+$ ]]; then
-    OBS=''
+  OBS="$(__obs_now)"
+  if [ -z "$OBS" ]; then
     [ "${1:-}" != nohelper ] || return 0
     __get_cur
     case "$CUR" in error:*|'') return 0 ;; esac
     read -r _x key _x r5 _x r7 _x <<< "$CUR"
     [ -n "$key" ] && [ "$key" != - ] || return 0
+    OBS="$key $r5 $r7"
   fi
-  OBS="$key $r5 $r7"
+  return 0
 }
 
 # __obs_same <obs> <obs>: 0 when two "<key> <r5> <r7>" observations name the same account and the

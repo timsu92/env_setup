@@ -671,7 +671,7 @@ pid   project  name  status                     context  cache    mux     compac
 7. **帳號或窗口換了**：主 agent 的 tool call 與使用者的 prompt 在 `paused` 時，拿 `~/.claude.json` 的帳號與 statusline 的用量 hint 算出目前的帳號與兩個窗口的 reset 時間 (不呼叫 cswap)，跟進入 `armed` 時記下的 `cheap_obs` 比。帳號不同，或任一個 reset 差超過 3 秒，就回到 `standby`，旗標用掉，因為那份預算已經不算數。兩邊有一邊不知道時不比。subagent 的 tool call 不看，跟 `armed` 的重新評估一樣
 8. **`SessionStart`**：`startup`、`resume`、`clear` 時回到 `standby`，清掉 pause 旗標，跟其他 phase 一樣
 
-**pause 旗標什麼時候不見**：從 `paused` 離開時 (上面的 5 到 8，以及 `/smart-compact-standby`) 用掉。在 `standby` 或 `armed` 時下的旗標記下 `pause_obs`，等到 `standby` 裡下一次 task 完成要算預算時，目前的帳號或任一個窗口的 reset 跟它不同就丟掉，這一次照常進入 `armed`。所以 `armed` 時下了 pause，之後強制流程接手並切了帳號，或窗口 reset 讓 `armed` 取消回到 `standby`，那個旗標都不會拿去暫停新窗口的計畫切換。在 `to-compact` 之後的 phase 與強制流程的 phase 下的旗標一開始沒有 `pause_obs`，不會因為這次流程自己切帳號而丟掉，因為旗標是要留給下一次的，它在回到 `standby` 後第一次算預算時記下當時的帳號與窗口，之後換了一樣丟掉。回到 `standby` 本身不清它。
+**pause 旗標什麼時候不見**：從 `paused` 離開時 (上面的 5 到 8，以及 `/smart-compact-standby`) 用掉。在 `standby` 或 `armed` 時下的旗標記下 `pause_obs`，等到 `standby` 裡下一次 task 完成要算預算時，目前的帳號或任一個窗口的 reset 跟它不同就丟掉，這一次照常進入 `armed`。所以 `armed` 時下了 pause，之後強制流程接手並切了帳號，或窗口 reset 讓 `armed` 取消回到 `standby`，那個旗標都不會拿去暫停新窗口的計畫切換。在 `to-compact` 之後的 phase 與強制流程的 phase 下的旗標一開始沒有 `pause_obs`，不會因為這次流程自己切帳號而丟掉，因為旗標是要留給下一次的。它在那次流程回到 `standby` 的那一刻 (計畫流程的「繼續」送達、逾時、被接手，或強制流程結束) 記下當時的帳號與窗口，所以之後換了一樣丟掉，不必等到下一次 task 完成。那一刻讀不到 hint 時才改在第一次算預算時記下。回到 `standby` 本身不清它。
 
 **`stopped` 時 pause 與 `idle_prompt` 同時到**：`idle_prompt` 看完輸入框之後、拿鎖之前，pause 先把 phase 改成 `paused`，`idle_prompt` 在鎖底下重讀發現不是 `stopped` 就什麼都不送 (測試列 `race-pause-vs-idle`)。反過來 `idle_prompt` 先送出 `/compact`，phase 已經是 `to-compact`，pause 只設旗標，這次照常 compact。
 

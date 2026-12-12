@@ -321,15 +321,15 @@ __gate() {
   # last `switch` answer. The gate prints nothing on stderr in this mode.
   # The round board (see "the round board" below) makes the switch one decision for every
   # session of the machine. A "switch <num>" answer first starts a round (the board, when there
-  # is none; but when the board this lap read before the answer is gone or replaced, the round the
-  # answer belongs to is over, nothing is started and the helper is asked again), and with defer
-  # that is all: the return is 5. Otherwise, while __round_waiting
-  # names a session (it has to compact first) or another session holds the right to switch (a
-  # `switching` line younger than SMART_COMPACT_SWITCH_CLAIM_TTL_SEC), nothing is switched: the
-  # gate sleeps SMART_COMPACT_ROUND_POLL_SEC (abort_fn first, no hold file) and asks the helper
-  # afresh, except that while the list stays non-empty the last "switch" answer is kept and the
-  # helper is asked again only every SMART_COMPACT_ROUND_ASK_SEC (the roll call runs every poll),
-  # or at once when the board's failed list has taken in the account that answer names.
+  # is none; but when the round the answer belongs to is over, because the board this lap read
+  # before the answer is gone or replaced, or a board was deleted since, nothing is started and the
+  # helper is asked again), and with defer that is all: the return is 5. Otherwise, while
+  # __round_waiting names a session (it has to compact first) or another session holds the right
+  # to switch (a `switching` line younger than SMART_COMPACT_SWITCH_CLAIM_TTL_SEC), nothing is
+  # switched: the gate sleeps SMART_COMPACT_ROUND_POLL_SEC (abort_fn first, no hold file) and asks
+  # the helper afresh, except that while the list stays non-empty the last "switch" answer is kept
+  # and the helper is asked again only every SMART_COMPACT_ROUND_ASK_SEC (the roll call runs every
+  # poll), or at once when the board's failed list has taken in the account that answer names.
   # While the list is not empty every lap also calls __round_nudge, which types /compact into the
   # idle sessions whose cache is still hot, so that they have compacted by the time the list is empty.
   # With the list empty the gate takes the right to switch (__round_claim, under the board's
@@ -366,12 +366,14 @@ __gate() {
   [ -n "$fv" ] || fv=__gate_failed
   __clear_hold_until
   while :; do
-    local result now wait_s target failed board claimed waiting crc detail line seen src
+    local result now wait_s target failed board claimed waiting crc detail line seen seen_ended joined src
     # What failed is this call's list plus the round's, when a round is on (read without the
     # lock: a stale answer only costs one more helper question). With no board it is the list
     # of this call alone, as it always was.
+    # (the round this lap's answer belongs to, for __round_start below: the ended marker first, then
+    # the board, so that a board deleted between the two reads changes one or the other)
+    seen_ended="$(__round_ended_read)"
     __round_read
-    # (the board this lap's answer belongs to, for __round_start below)
     seen=''
     [ "$RB_exists" = 0 ] || seen="$RB_id"
     failed="${!fv}"
@@ -453,14 +455,15 @@ __gate() {
         # takes over, and it is what makes the other sessions' switch points hold back. When
         # it cannot be made (no lock, no write) there is no board and the gate switches as it
         # always did.
-        # The answer belongs to the board this lap read (seen). When that round has ended meanwhile
-        # (another session switched and deleted the board, after the helper answered or while this gate
-        # kept the answer through its wait), the answer is stale: a new board made from it would wait
-        # for every session that needs a compact, for an account that may already be the active one.
+        # The answer belongs to the round this lap looked at (seen, seen_ended). When that round has
+        # ended meanwhile (another session switched and deleted the board, after the helper answered or
+        # while this gate kept the answer through its wait, or a whole round came and went while there
+        # was no board to see), the answer is stale: a new board made from it would wait for every
+        # session that needs a compact, for an account that may already be the active one.
         # __round_start then makes nothing (2) and the helper is asked again (#82).
         board=0 claimed=0
         now=$(date +%s)
-        __round_start "$now" "$seen"; src=$?
+        __round_start "$now" "$seen" "$seen_ended"; src=$?
         [ "$src" != 2 ] || continue
         [ "$src" != 0 ] || board=1
         if [ "$defer" = 1 ]; then
@@ -468,7 +471,7 @@ __gate() {
           return 5
         fi
         if [ "$board" = 1 ]; then
-          seen="$RB_id"
+          joined="$RB_id"
           # This gate cannot start a forced compact for its session (the forced flow, which can,
           # passes defer), so the round must not wait for it: mark it skipped. A session that
           # is compacting or compacted keeps that mark. In planned mode the session has just
@@ -485,11 +488,11 @@ __gate() {
           scan_id="$RB_id"
           # The mark reads the board again (unless the session id is unusable: then RB_* stay as
           # __round_start left them): when it is gone (RB_id empty) or another took its place since
-          # __round_start (seen is the board that call left), the round ended meanwhile, so ask
+          # __round_start (joined is the board that call left), the round ended meanwhile, so ask
           # again, as for a claim that finds the board gone. Waiting on would keep the answer for
           # no board at all (an empty scan_id), and the next lap, finding no board, would take it
           # for the board it waited on and make a new one from the stale answer (#82).
-          [ -n "$scan_id" ] && [ "$scan_id" = "$seen" ] || continue
+          [ -n "$scan_id" ] && [ "$scan_id" = "$joined" ] || continue
           detail="$(__round_waiting_detail "$now")"
           waiting=''
           while IFS= read -r line; do waiting+="${line%%$'\t'*}"$'\n'; done <<< "$detail"
@@ -1521,16 +1524,20 @@ __round_newgen() {
   RB_id="$RB_gen"
 }
 
-# __round_start <now> [<seen id>]: under the lock, creates the board when there is none (a board that is
-# there is left as it is). 0 when a board exists afterwards, 1 when it could not be created
-# (the lock or the write failed). <seen id> is the RB_id of the board the caller looked at before it
-# decided to start (empty: there was none): when that board is no longer the one there (it is gone,
-# or another took its place), the round it saw is over and nothing is made or left as it is: 2.
+# __round_start <now> [<seen id> [<seen ended>]]: under the lock, creates the board when there is none
+# (a board that is there is left as it is). 0 when a board exists afterwards, 1 when it could not be
+# created (the lock or the write failed). The other two are what the caller looked at before it decided
+# to start: <seen id> the RB_id of the board (empty: there was none), <seen ended> the ended marker
+# (__round_ended_read, read before the board). When that board is no longer the one there (it is gone,
+# or another took its place), or the marker has changed (a board was deleted since, which also catches a
+# round that was made and deleted with no board at either end), the round the caller saw is over and
+# nothing is made or left as it is: 2.
 __round_start() {
   local rc=0
   __round_lock || return 1
   __round_read
-  if [ -n "${2:-}" ] && { [ "$RB_exists" = 0 ] || [ "$RB_id" != "$2" ]; }; then
+  if { [ -n "${2:-}" ] && { [ "$RB_exists" = 0 ] || [ "$RB_id" != "$2" ]; }; } \
+      || { [ "$#" -ge 3 ] && [ "$(__round_ended_read)" != "$3" ]; }; then
     rc=2
   elif [ "$RB_exists" = 0 ]; then
     RB_started="${1:-0}"
@@ -1629,11 +1636,34 @@ __round_list_read() {
   printf '%s' "$out"
 }
 
+# The ended marker, <base>/smart-compact-round.ended: one line, a name no other delete has (made like a
+# board's gen), written each time a board is deleted. A gate reads it at the top of each lap, before the
+# board: a round that is made and deleted again while the gate waits for the helper leaves no board at
+# either end, and only the changed marker tells (see __round_start).
+__round_ended_file() { printf '%s/smart-compact-round.ended' "${IC_TMP_BASE:-/tmp/claude-$(id -u)}"; }
+# __round_ended_read: prints the ended marker (nothing when there is none or it cannot be read). No lock.
+__round_ended_read() {
+  local m=''
+  { read -r m < "$(__round_ended_file)"; } 2>/dev/null || true
+  printf '%s' "$m"
+}
+# __round_delete: deletes the board and the list files, and writes a new ended marker first (a temp file,
+# then mv, as for the board; a marker that cannot be written does not stop the delete). The caller holds
+# the lock. Every delete of a board goes through here.
+__round_delete() {
+  local f tmp
+  f="$(__round_ended_file)"
+  if [ ! -d "$f" ] && tmp="$(mktemp "$f.XXXXXX" 2>/dev/null)"; then
+    { printf '%s\n' "$$-$RANDOM$RANDOM-${EPOCHREALTIME:-$SECONDS}" > "$tmp" && mv -f "$tmp" "$f"; } 2>/dev/null || rm -f "$tmp" 2>/dev/null
+  fi
+  rm -f "$(__round_file)" 2>/dev/null
+  __round_list_clear
+}
+
 # __round_clear: under the lock, deletes the board (and the list files).
 __round_clear() {
   __round_lock || return 1
-  rm -f "$(__round_file)" 2>/dev/null
-  __round_list_clear
+  __round_delete
   __round_unlock
 }
 
@@ -1689,8 +1719,7 @@ __round_clear_if() {
         && [ $(( now - RB_switching_at )) -lt "$SMART_COMPACT_SWITCH_CLAIM_TTL_SEC" ]; then
       rc=1
     else
-      rm -f "$(__round_file)" 2>/dev/null
-      __round_list_clear
+      __round_delete
     fi
   fi
   __round_unlock
@@ -1717,8 +1746,7 @@ __round_leave() {
     RB_sessions="${keep%$'\n'}"
     if [ "$RB_id" = "${2:-}" ] && [ -z "$RB_sessions" ] \
         && { [ -z "$RB_switching_sid" ] || [ $(( now - RB_switching_at )) -ge "$SMART_COMPACT_SWITCH_CLAIM_TTL_SEC" ]; }; then
-      rm -f "$(__round_file)" 2>/dev/null
-      __round_list_clear
+      __round_delete
     else
       __round_write || true
     fi

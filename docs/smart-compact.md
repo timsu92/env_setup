@@ -114,7 +114,12 @@ hook 不能執行 slash command，所以 smart compact 用 tmux 的 `send-keys` 
 
 ### statusline 的第二行說 gate 在等什麼，第三行說流程的 phase 與這一輪在等誰
 
-- **第二行的 context `<已用>/<窗口> (<百分比>%)`**：百分比直接用 Claude Code 給的 `context_window.used_percentage`，2.1.336 起是對 auto-compact 窗口的比例 (關掉 auto-compact 時是對完整窗口)，所以看得出離 auto-compact 還有多遠。Claude Code 不給窗口本身，`<窗口>` 由 statusline 推算，讓它跟百分比用同一個分母：有 `CLAUDE_CODE_AUTO_COMPACT_WINDOW` 就用它；設了 `DISABLE_AUTO_COMPACT`/`DISABLE_COMPACT`，或輸入沒有 `used_percentage` (舊版) 時用 `context_window_size`；百分比在 5 到 99 之間時用「已用 × 100 / 百分比」估計，而 `~/.claude/settings.json` 設的 `autoCompactWindow` (先看 `modelSettings.<model id>`，再看最上層) 或完整窗口四捨五入後得到同一個百分比時，就改用那個整數；百分比小於 5 或等於 100 時估不準，用設定的值，沒有就用完整窗口。窗口不超過 `context_window_size`。managed、專案層的設定與 `--autocompact` 不讀
+- **第二行的 context `<已用>/<窗口> (<百分比>%)`**：百分比直接用 Claude Code 給的 `context_window.used_percentage`，2.1.336 起是對 auto-compact 窗口的比例 (關掉 auto-compact 時是對完整窗口)，所以看得出離 auto-compact 還有多遠。Claude Code 不給窗口本身，所以 `<窗口>` 由 statusline 推算，讓它跟百分比用同一個分母，依序是：
+  - auto-compact 關掉時 (`DISABLE_COMPACT` 或 `DISABLE_AUTO_COMPACT` 有值，或 `~/.claude/settings.json` 的 `autoCompactEnabled` 是 `false`) 用 `context_window_size`，因為這時百分比一律是對完整窗口，就算設了 `CLAUDE_CODE_AUTO_COMPACT_WINDOW` 也一樣。輸入沒有 `used_percentage` (舊版) 時也用 `context_window_size`
+  - 設了 `CLAUDE_CODE_AUTO_COMPACT_WINDOW` 就用它
+  - 百分比在 1 到 99 之間時用「已用 × 100 / 百分比」估計，而設定的 `autoCompactWindow` 或完整窗口四捨五入後得到同一個百分比時，就改用那個整數。設定的值先看 `modelSettings.<model key>`，再看最上層，model key 依序試 `model.id` 原樣、去掉結尾的 `[...]` (例如 `[1m]`)、再去掉結尾的 `-YYYYMMDD` 日期
+  - 百分比是 0 或 100 (Claude Code 會把超過的壓在 100) 時估不出來，用設定的值，沒有就用完整窗口
+  - 窗口不超過 `context_window_size`。managed、專案層的設定與 `--autocompact` 不讀
 - **第二行的 `⏸  Paused, resuming in <時間>`**：helper 判斷帳號都用完 (`wait`) 時顯示，時間是最早 reset 的帳號加上 120 秒緩衝。gate 正在等的時候也會把預計恢復的時間寫進全機共用的 `/tmp/claude-<uid>/hwap-hold-until`，helper 已經說 `ok` 但緩衝還沒過完時，就從這個檔讀時間
 - **第二行的 `⏸  Paused: waiting for N sessions to compact: <清單>`**：這個 session 自己不在 `waiting`，但它的 gate 因為登記板而暫停時顯示，取代 `resuming in`。清單最多列 3 個 session，每個是專案名稱，使用者取過名稱時接 ` (<名稱>)`，那個 session 卡在對話框時再接 `: <waitingFor>`，超過 3 個時最後接 `, +N more`。只有 1 個時是 `waiting for 1 session to compact`。這一輪有切換失敗的帳號時整段後面接 ` · switch failed: n,n`。資料來自自己的名單檔
 - **第三行**：有可讀的 ledger 時格式是 `📋 <剩幾個 task> left · budget <預算> [<phase>]`，後面可能接 ` skip`、` suppressed`、` · no auto-compact: no tmux/screen` (預算 ≤ 4 而且沒有 tmux/screen)、` · input box check failed`。預算 ≤ 4 時整行變成橘色粗體。沒有 ledger 時只在 phase 不是 `standby` 時顯示 `[<phase>]` 與旗標。`standby` 不加 phase 標籤，`waiting` 只在下面兩種情況加標籤：

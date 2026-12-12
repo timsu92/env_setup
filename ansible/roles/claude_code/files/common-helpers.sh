@@ -2558,10 +2558,17 @@ __mux_backend() {
 # indented run of them is draft text, not a rule. Prints "<box lines>
 # <0-based line of the first one> <1 if text>", or nothing when there is
 # no such box. The line above the prompt may be a border with a name in it
-# (see istop). With a third argument `text`, prints the box's text instead
-# (prompt prefix and every space removed). Byte-based (LC_ALL=C).
+# (see istop). Either border may carry the overflow marker
+# (SMART_COMPACT_BOX_MORE_RE, see ismore). With a third argument `text`,
+# prints the box's text instead (prompt prefix and every space removed). With
+# `rows`, prints "<hint> <more> <pasted>" (1 or 0 each: the stash hint on the
+# line right above the top border, the overflow marker on a border, a pasted
+# text placeholder in a row) and then the box's rows, one per line: the prompt
+# prefix or the 2-space continuation indent and trailing spaces dropped.
+# Byte-based (LC_ALL=C).
 __mux_box_scan() {
-  IC_P="$1" IC_R="$2" IC_M="${3:-}" LC_ALL=C awk '
+  IC_P="$1" IC_R="$2" IC_M="${3:-}" IC_HINT="$SMART_COMPACT_STASH_HINT_RE" IC_MORE="$SMART_COMPACT_BOX_MORE_RE" \
+    IC_PASTED="$SMART_COMPACT_PASTED_RE" LC_ALL=C awk '
     function isrule(s,    t, n) { t = s; sub(/ +$/, "", t); n = 0
       while (index(t, R) == 1) { t = substr(t, length(R) + 1); n++ }
       return t == "" && n >= 8 }
@@ -2573,20 +2580,38 @@ __mux_box_scan() {
       while (index(t, R) == 1) { t = substr(t, length(R) + 1); n++ }
       return n >= 8 && substr(t, 1, 1) == " " && length(t) >= length(R) + 2 \
         && substr(t, length(t) - length(R)) == " " R }
+    # A border that shows "↑ N more" / "↓ N more": >= 8 rules, then the marker somewhere.
+    function ismore(s,    t, n) { t = s; n = 0
+      while (index(t, R) == 1) { t = substr(t, length(R) + 1); n++ }
+      return n >= 8 && t ~ ENVIRON["IC_MORE"] }
+    function rtrim(s) { sub(/ +$/, "", s); return s }
     BEGIN { P = ENVIRON["IC_P"]; R = ENVIRON["IC_R"] }
     { L[NR] = $0 }
     END {
       found = 0
       for (i = 1; i <= NR; i++) {
-        if (index(L[i], P) != 1 || i < 2 || !istop(L[i - 1])) continue
-        for (j = i + 1; j <= NR && !isrule(L[j]); j++) ;
+        if (index(L[i], P) != 1 || i < 2 || !(istop(L[i - 1]) || ismore(L[i - 1]))) continue
+        for (j = i + 1; j <= NR && !isrule(L[j]) && !ismore(L[j]); j++) ;
         if (j > NR) continue
         text = substr(L[i], length(P) + 1)
         for (k = i + 1; k < j; k++) text = text L[k]
         gsub(/ /, "", text)
         n = j - i; row = i - 1; has = (text != ""); btext = text; found = 1
+        bi = i; bj = j
       }
       if (!found) exit
+      if (ENVIRON["IC_M"] == "rows") {
+        hint = (bi >= 3 && L[bi - 2] ~ ENVIRON["IC_HINT"])
+        more = (ismore(L[bi - 1]) || ismore(L[bj]))
+        pasted = 0; rows = rtrim(substr(L[bi], length(P) + 1))
+        for (k = bi + 1; k < bj; k++) {
+          r = L[k]; if (substr(r, 1, 2) == "  ") r = substr(r, 3)
+          rows = rows "\n" rtrim(r)
+        }
+        pasted = (rows ~ ENVIRON["IC_PASTED"])
+        printf "%d %d %d\n%s\n", hint, more, pasted, rows
+        exit
+      }
       if (ENVIRON["IC_M"] == "text") printf "%s", btext
       else printf "%d %d %d", n, row, has
     }'
@@ -2602,6 +2627,26 @@ __mux_box_text() {
   __t="$(printf '%s\n' "$__scr" | __mux_box_scan $'\xe2\x9d\xaf\xc2\xa0' $'\xe2\x94\x80' text)"
   [ -n "$__t" ] || return 1
   printf '%s' "$__t"
+}
+
+# __mux_box_read <tmux socket> <pane>: one capture of the pane through
+# __mux_box_scan's `rows`: "<hint> <more> <pasted>" and then the rows. tmux
+# only (screen's hardcopy keeps one byte per character). Fails when there is
+# no box.
+__mux_box_read() {
+  local __scr __t
+  __scr="$(tmux -S "$1" capture-pane -p -t "$2" 2>/dev/null)" || return 1
+  __t="$(printf '%s\n' "$__scr" | __mux_box_scan $'\xe2\x9d\xaf\xc2\xa0' $'\xe2\x94\x80' rows)"
+  [ -n "$__t" ] || return 1
+  printf '%s\n' "$__t"
+}
+
+# __mux_pane_width <tmux socket> <pane>: the pane's width in columns.
+__mux_pane_width() {
+  local __w
+  __w="$(tmux -S "$1" display-message -p -t "$2" '#{pane_width}' 2>/dev/null)" || return 1
+  case "$__w" in ''|*[!0-9]*) return 1 ;; esac
+  printf '%s' "$__w"
 }
 
 # __mux_inputbox_state <backend words...>: empty, placeholder, draft or unsure.

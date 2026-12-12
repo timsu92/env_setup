@@ -53,4 +53,39 @@ u unwrap-newline          10 "ab${NL}cd"                 '!fail'
 u unwrap-empty-row        10 "ab${NL}${NL}cd"            '!fail'
 u unwrap-pasted           40 '[Pasted text #1 +5 lines]' '!fail'
 u unwrap-pasted-in-text   40 'see [Pasted text #2 +12 lines] ok' '!fail'
+
+# ---- the box's rows, the stash hint, overflow and pasted text: __mux_box_read, __mux_pane_width ----
+T="$(mktemp -d)"; trap 'rm -rf "$ISO" "$T"' EXIT
+export FAKE_SCREEN="$T/scr" FAKE_LOG="$T/log"
+RULE='────────────────────' NB=$'\xc2\xa0'
+scr() { printf '%s\n' "$@" > "$FAKE_SCREEN"; }
+# b <name> <want>: __mux_box_read on the screen set up before (header line then rows)
+b() {
+  local got
+  got="$(bash -c '. "$1"; __mux_box_read S %1' _ "$LIB")" || got="rc=$?"
+  if [ "$got" = "$2" ]; then pass "$1" "$(printf '%q' "$2")"; else bad "$1" "$(printf '%q' "$2")" "$(printf '%q' "$got")"; fi
+}
+scr '● older output' '' "$RULE" "❯${NB}fix the bug in   " '   main.c  ' "$RULE" '  ? for shortcuts'
+b rows-plain "0 0 0${NL}fix the bug in${NL} main.c"
+scr '● git stash pop worked' "$RULE" "❯${NB}hello" "$RULE"
+b rows-hint "1 0 0${NL}hello"
+scr '● git stash pop worked' '' "$RULE" "❯${NB}hello" "$RULE"
+b rows-hint-elsewhere "0 0 0${NL}hello"
+scr '' "$RULE" "❯${NB}line 7" '  line 8' "${RULE} ↓ 3 more ─" '  ? for shortcuts'
+b rows-more-bottom "0 1 0${NL}line 7${NL}line 8"
+scr '' "${RULE} ↑ 12 more ─" "❯${NB}line 13" "$RULE"
+b rows-more-top "0 1 0${NL}line 13"
+scr '' "${RULE} ↑ 2 more · ↓ 4 more ─" "❯${NB}x" "$RULE"
+b rows-more-both "0 1 0${NL}x"
+scr '' "$RULE" "❯${NB}see [Pasted text #1 +20 lines] ok" "$RULE"
+b rows-pasted "0 0 1${NL}see [Pasted text #1 +20 lines] ok"
+scr '' "$RULE" "❯${NB}" "$RULE"
+b rows-empty "0 0 0"
+scr 'no box here'
+b rows-no-box "rc=1"
+got="$(FAKE_PANE_WIDTH=87 bash -c '. "$1"; __mux_pane_width S %1' _ "$LIB")"
+ck_w="$(grep -c 'display-message -p -t %1 #{pane_width}' "$FAKE_LOG")"
+[ "$got/$ck_w" = "87/1" ] && pass pane-width "tmux #{pane_width}" || bad pane-width "87/1" "$got/$ck_w"
+FAKE_FAIL_CURSOR=1 bash -c '. "$1"; __mux_pane_width S %1' _ "$LIB" >/dev/null \
+  && bad pane-width-fail "fails" "succeeded" || pass pane-width-fail "tmux fails -> fails"
 exit $fail

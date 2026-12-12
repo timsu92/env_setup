@@ -159,6 +159,17 @@ Claude Code 2.1.346 實測 (使用者 2026-12-12 遇到後在 Docker 重現)：�
 - **已暫存的提示**：框上方的橫線之上、靠右的一行，字是 `draft stashed`，跟其他提示用 ` · ` 連在一起 (例如 `ctrl+r to search history · draft stashed`)
 - **內容超出畫面**：框的上下橫線裡出現 `↑ N more` 或 `↓ N more` (例如 `─── ↑ 31 more ───`)
 
+### 2.1.346 重驗的結果 (2026-12-12)
+
+spike 在 2.1.346 重驗了這份 spec 依據的 2.1.336 實測，被擋下的 prompt 放回框裡、被擋下的 slash command 不放回、Ctrl+S 暫存的時機、框的幾何、再貼一次展開、PostCompact 期間排隊的訊息、screen 的貼上都沒變。不一樣的地方：
+
+- **一次送太多鍵會被忽略**：一次 `send-keys` 送 64 個以上的鍵 (例如 79 個 Ctrl+U) 整批被忽略，61 到 63 個還有效。所以連按 Ctrl+U 要分批，每批最多 40 個
+- **`[Pasted text …]` 的門檻**：貼上的內容有 3 個換行 (4 行，或 3 行加結尾換行) 就變成 placeholder，單行超過 800 字顯示成 `[Pasted text #N]` (沒有 `+M lines`)
+- **中文換行**：96 格的寬度放得下 48 個中文字，寬字元不會被拆到兩行，所以排版時一個中文字放不下就整個移到下一行
+- **對話框的字串**：AskUserQuestion 的標題是 `Ask · <標題>`，「其他答案」的選項是 `Type something else`，底部是 `tab to amend · esc to cancel`
+
+**對話框開著時送 `/compact`** (使用者 2026-12-12 問的)：框是空的時打 `/compact` 再按 Enter，它會排在對話框上方，等對話框被回答或按 Esc 之後才執行 (Esc 後馬上 compact，選 1 則等工具跑完、回合結束)。但空框時的 Enter 在 Bash 的權限對話框是排進佇列，打的字在 AskUserQuestion 卻會進到「Type something else」變成答案，而框裡有草稿時要先清掉才打得進 `/compact`。現在的規則維持「對話框開著就不碰輸入框」，要不要改成排進佇列由使用者決定
+
 ### 被擋下的 prompt：放回、比對、相同才送
 
 - 強制流程擋下 prompt 時，Claude Code 立刻把整段 prompt 放回框裡，框裡原本有字時接在後面另起一行 (實測)。所以被擋下的 prompt 在框裡就是一份草稿，照上一節暫存、compact，原文已經存在 `smart-compact-prompt`

@@ -446,8 +446,6 @@ __on_prompt() {
     kind=skip
   elif [ "$first" = /smart-compact-exempt ] || [[ "$prompt" == *'<!-- smart-compact:exempt -->'* ]]; then
     kind=exempt
-  elif [ "$first" = /smart-compact-standby ] || [[ "$prompt" == *'<!-- smart-compact:standby -->'* ]]; then
-    kind=standby
   elif [ "$prompt" = "$SMART_COMPACT_CONTINUE_TEXT" ]; then
     kind=continue
   fi
@@ -466,9 +464,6 @@ __on_prompt() {
     exempt)
       # not the user speaking, and not about this flow: only the round's board hears of it (below)
       ;;
-    standby)
-      case "$IC_phase" in armed|stopped|paused) __phase_set standby ;; esac
-      IC_skip=0 IC_suppress=0 IC_suppress_key='' IC_suppress_win='' IC_suppress_resets=0 ;;
     continue)
       # Our own keyed 繼續 ends the flow. The same word typed in any other
       # phase is an ordinary prompt.

@@ -304,22 +304,17 @@ st_all "skip-standby" "phase=standby skip=1"
 set_state phase=armed
 send UserPromptSubmit --arg prompt "/smart-compact-skip"
 st_all "skip-armed" "phase=armed skip=1"
-for ph in armed stopped; do
-  for body in '/smart-compact-standby' 'x <!-- smart-compact:standby -->'; do
-    set_state phase=$ph skip=1 suppress=1 suppress_key=K suppress_win=5h suppress_resets=5
-    send UserPromptSubmit --arg prompt "$body"
-    st_all "standby-cmd-$ph [$body]" "phase=standby skip=0 suppress=0 suppress_key= suppress_win= suppress_resets=0"
-  done
+# /smart-compact-standby is gone (/smart-compact-resume replaced it, #97): its name and its marker
+# are ordinary prompts now (stopped pauses, armed stays, the flags stay, dirty counts it)
+for body in '/smart-compact-standby' 'x <!-- smart-compact:standby -->'; do
+  set_state phase=stopped skip=1 suppress=1 suppress_key=K dirty=0
+  send UserPromptSubmit --arg prompt "$body"
+  st_all "standby-cmd-gone-stopped [$body]" "phase=paused skip=1 suppress=1 suppress_key=K dirty=1"
+  no_stdout "standby-cmd-gone-stopped-quiet [$body]"
+  set_state phase=armed skip=1 suppress=1 dirty=0
+  send UserPromptSubmit --arg prompt "$body"
+  st_all "standby-cmd-gone-armed [$body]" "phase=armed skip=1 suppress=1 dirty=1"
 done
-set_state phase=waiting skip=1 suppress=1
-send UserPromptSubmit --arg prompt "/smart-compact-standby"
-st_all "standby-cmd-waiting" "phase=waiting skip=0 suppress=0"
-set_state phase=standby skip=1 suppress=1
-send UserPromptSubmit --arg prompt "/smart-compact-standby"
-st_all "standby-cmd-standby" "phase=standby skip=0 suppress=0"
-set_state phase=armed
-send UserPromptSubmit --arg prompt "/smart-compact-standby"
-no_stdout "standby-cmd-quiet"
 
 # The old command names (before smart compact) are plain prompts now: no skill is
 # deployed for them, so the hook must treat them like any other prompt. phase_at is
@@ -1823,11 +1818,6 @@ done
 set_state phase=paused kind=planned pause=1
 send SessionStart --arg source compact
 st_all "ss-pause-compact-unchanged" "phase=paused pause=1"
-
-# /smart-compact-standby in paused: back to standby, the flag used up
-set_state phase=paused kind=planned pause=1 skip=1 suppress=1
-send UserPromptSubmit --arg prompt "/smart-compact-standby"
-st_all "standby-cmd-paused" "phase=standby pause=0 skip=0 suppress=0"
 
 unset TMUX TMUX_PANE
 

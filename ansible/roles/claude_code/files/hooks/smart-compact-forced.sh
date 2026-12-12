@@ -196,168 +196,37 @@ __hw_deliver_stop() {
 # start, only after this hook won the state lock.
 
 # __hw_draft_plan <backend words...>: how the box gets empty before /compact,
-# in HW_PLAN: none (it is empty or a placeholder), stash (a draft and no stash
-# hint: Ctrl+S) or retype (a draft and the hint: Ctrl+S would overwrite the
-# user's own stash, so the text is backed up, cleared with Ctrl+U and typed
-# back after /compact; only for a single line the screen gives back for sure,
-# see __box_unwrap). A hinted draft that cannot be read whole (overflow,
-# pasted text, more than one line) is waited out: the box is checked again
-# every SMART_COMPACT_BOX_POLL_SEC until it leaves that state, for as long as
-# claude lives. The box's rows go in HW_DRAFT_ROWS, HW_DRAFT_READABLE says
-# whether they are the whole text, HW_DRAFT_TEXT holds the text to type back.
-# An open dialog (__mux_inputbox_state's dialog) is waited out the same way.
-# 1: the flow cannot start (unsure box, no rows, screen with a draft (#99),
-# claude gone).
+# in HW_PLAN and the HW_DRAFT_* (__box_plan, common-helpers.sh). What
+# __box_plan cannot decide yet (a hinted draft that cannot be read whole, an
+# open dialog) is waited out: the box is checked again every
+# SMART_COMPACT_BOX_POLL_SEC until it leaves that state, for as long as claude
+# lives. 1: the flow cannot start (unsure box, no rows, screen with a draft
+# (#99), claude gone).
 __hw_draft_plan() {
-  local box head rows hint more pasted w again=0
-  HW_PLAN=none HW_DRAFT_ROWS='' HW_DRAFT_READABLE=0 HW_DRAFT_TEXT='' HW_DRAFT_N=0
+  local rc
   while :; do
-    box="$(__mux_inputbox_state "$@")"
-    case "$box" in
-      empty|placeholder) HW_PLAN=none; return 0 ;;
-      draft) ;;
-      # An open dialog would take Ctrl+S (stash, then the focus) and drop typed text: wait it out.
-      dialog) __proc_claude_alive || return 1; sleep "$SMART_COMPACT_BOX_POLL_SEC"; continue ;;
-      *) return 1 ;;
-    esac
-    [ "$1" = tmux ] || return 1
-    rows="$(__mux_box_read "$2" "$3")" || return 1
-    head="${rows%%$'\n'*}"
-    case "$rows" in *$'\n'*) rows="${rows#*$'\n'}" ;; *) rows='' ;; esac
-    read -r hint more pasted <<< "$head"
-    # The box changed between the two captures (it reads empty now): look again, a few times.
-    if [ -z "${rows//[$'\n ']/}" ]; then
-      ((++again < 3)) && continue
-      return 1
-    fi
-    HW_DRAFT_ROWS="$rows" HW_DRAFT_N="$(printf '%s\n' "$rows" | wc -l)"
-    if [ "$hint" != 1 ]; then
-      HW_PLAN=stash HW_DRAFT_READABLE=1
-      [ "$more" = 0 ] && [ "$pasted" = 0 ] || HW_DRAFT_READABLE=0
-      return 0
-    fi
-    if [ "$more" = 0 ] && [ "$pasted" = 0 ] && w="$(__mux_pane_width "$2" "$3")" \
-      && HW_DRAFT_TEXT="$(printf '%s' "$rows" | __box_unwrap $((w - 4)))"; then
-      HW_PLAN=retype HW_DRAFT_READABLE=1
-      return 0
-    fi
+    __box_plan "$@"; rc=$?
+    [ "$rc" = 2 ] || return "$rc"
     __proc_claude_alive || return 1
     sleep "$SMART_COMPACT_BOX_POLL_SEC"
   done
 }
 
-# __hw_box_cleared <backend words...>: waits up to 1 s for the box to read
-# empty (or a placeholder: nothing typed).
-__hw_box_cleared() {
-  local i
-  for i in 1 2 3 4 5 6 7 8 9 10; do
-    case "$(__mux_inputbox_state "$@")" in empty|placeholder) return 0 ;; esac
-    sleep 0.1
-  done
-  return 1
-}
-
-# __hw_box_rows <backend words...>: the box's rows now (no header), or fails.
-__hw_box_rows() {
-  local r
-  r="$(__mux_box_read "$2" "$3")" || return 1
-  case "$r" in *$'\n'*) printf '%s' "${r#*$'\n'}" ;; esac
-}
-
 # __hw_draft_write: HW_DRAFT from HW_PLAN and the HW_DRAFT_* (none: no file).
-__hw_draft_write() {
-  local tmp
-  rm -f "$HW_DRAFT" 2>/dev/null
-  [ "$HW_PLAN" != none ] || return 0
-  tmp="$(mktemp "$HW_DRAFT.XXXXXX" 2>/dev/null)" \
-    && { printf 'mode=%s\nreadable=%s\n%s\n' "$HW_PLAN" "$HW_DRAFT_READABLE" "$HW_DRAFT_ROWS" > "$tmp" \
-      && mv -f "$tmp" "$HW_DRAFT" || rm -f "$tmp"; } 2>/dev/null
-}
-
-# __hw_send_keys <backend words...> <key...>: the keys in send-keys calls of
-# at most 40 (2.1.346 ignores a whole send-keys of 64 keys or more).
-__hw_send_keys() {
-  local -a bw=("$1" "$2" "$3") k
-  shift 3
-  while [ "$#" -gt 0 ]; do
-    k=("${@:1:40}")
-    __mux_key "${bw[@]}" "${k[@]}" || return 1
-    shift "${#k[@]}"
-  done
-}
-
-# __hw_rows_below <backend words...>: how many box rows are below the cursor's
-# row (0 when it cannot be told).
-__hw_rows_below() {
-  local scr cur y n row
-  scr="$(tmux -S "$2" capture-pane -p -t "$3" 2>/dev/null)" || { echo 0; return; }
-  read -r _ cur _ <<< "$(tmux -S "$2" display-message -p -t "$3" '#{cursor_x} #{cursor_y} #{pane_in_mode}' 2>/dev/null)"
-  read -r n row _ <<< "$(printf '%s\n' "$scr" | __mux_box_scan $'\xe2\x9d\xaf\xc2\xa0' $'\xe2\x94\x80')"
-  case "$cur$n$row" in ''|*[!0-9]*) echo 0; return ;; esac
-  y=$((row + n - 1 - cur))
-  [ "$y" -ge 0 ] && [ "$y" -lt "$n" ] || y=0
-  echo "$y"
-}
-
-# __hw_clear <backend words...>: empties a box holding HW_DRAFT_ROWS. Ctrl+U
-# deletes only what is before the cursor in its line, so the cursor goes to
-# the last row first (one Down per row below it, never more: Down on the last
-# row recalls history) and to the end of it (Ctrl+E), then 2N-1 Ctrl+U for N
-# rows. That clears the rows from the last one up, so a round that stops short
-# leaves the first rows of the draft. Whether Down and Ctrl+E move by visual row
-# is not measured, so the box is read again after each round, and another round
-# goes out only when what is left is exactly the first rows of the draft (empty
-# rows at the end aside) and there is less of it than before. Anything else
-# (text the user typed meanwhile, a tail left mid-row) stops here: nothing the
-# draft did not have is ever cleared. 1 when it does not get empty.
-__hw_clear() {
-  local i k n below now left prevlen=-1 draft
-  local -a keys
-  draft=$'\n'"$HW_DRAFT_ROWS"$'\n'
-  for ((i = 0; i < 4; i++)); do
-    now="$(__hw_box_rows "$@")" || return 1
-    [ -n "${now//[$'\n ']/}" ] || return 0
-    if [ "$i" -gt 0 ]; then
-      left="$now"
-      while [[ "$left" == *$'\n' ]] || [[ "$left" =~ $'\n'' *'$ ]]; do left="${left%$'\n'*}"; done
-      [ "${draft:0:${#left}+2}" = $'\n'"$left"$'\n' ] || return 1
-      [ "${#left}" -lt "$prevlen" ] || return 1
-      prevlen=${#left}
-    else
-      prevlen=${#now}
-    fi
-    n="$(printf '%s\n' "$now" | wc -l)"
-    below="$(__hw_rows_below "$@")"
-    keys=()
-    for ((k = 0; k < below; k++)); do keys+=(Down); done
-    keys+=(C-e)
-    for ((k = 1; k < 2 * n; k++)); do keys+=(C-u); done
-    __hw_send_keys "$@" "${keys[@]}" || return 1
-    __hw_box_cleared "$@" && return 0
-  done
-  return 1
-}
+__hw_draft_write() { __box_draft_write "$HW_DRAFT"; }
 
 # __hw_act <backend words...>: empties the box as HW_PLAN says and types
-# /compact. 1 when the box did not get empty or /compact could not be typed,
-# with the draft left where the user finds it: a stash that went out is popped
-# back by a second Ctrl+S on the empty box, a retype that cleared some of the
-# text types the backup back in (unless the box still shows it as it was).
-# Before a retype clears anything, the box is read again: the user may have
-# typed since __hw_draft_plan looked. Changed rows are planned again (which can
-# wait, or turn into a stash or nothing to clear) and HW_DRAFT is rewritten, so
-# what goes back is what is there now. Ctrl+U only deletes up to the cursor,
-# so Ctrl+E (end of line) goes first.
+# /compact (__box_stash_send, __box_retype_send). 1 when the box did not get
+# empty or /compact could not be typed, with the draft left where the user
+# finds it. Before a retype clears anything, the box is read again: the user
+# may have typed since __hw_draft_plan looked. Changed rows are planned again
+# (which can wait, or turn into a stash or nothing to clear) and HW_DRAFT is
+# rewritten, so what goes back is what is there now.
 __hw_act() {
-  local compact="/compact $SMART_COMPACT_FORCED_COMPACT_TEXT" i keys=() now try
+  local compact="/compact $SMART_COMPACT_FORCED_COMPACT_TEXT" now try
   case "$HW_PLAN" in
     none) __mux_send "$@" "$compact" ;;
-    stash)
-      __mux_key "$@" C-s || return 1
-      __hw_box_cleared "$@" || return 1
-      __mux_send "$@" "$compact" && return 0
-      __mux_key "$@" C-s
-      return 1 ;;
+    stash) __box_stash_send "$compact" "$@" || return 1 ;;
     retype)
       for ((try = 0; ; try++)); do
         now="$(__hw_box_rows "$@")" || return 1
@@ -367,14 +236,7 @@ __hw_act() {
         __hw_draft_write
         [ "$HW_PLAN" = retype ] || { __hw_act "$@"; return; }
       done
-      if ! __hw_clear "$@"; then
-        now="$(__hw_box_rows "$@")" && [ "$now" = "$HW_DRAFT_ROWS" ] && return 1
-        __mux_type "$@" "$HW_DRAFT_TEXT"
-        return 1
-      fi
-      if ! __mux_send "$@" "$compact"; then __mux_type "$@" "$HW_DRAFT_TEXT"; return 1; fi
-      # Typed back at once, not after PreCompact: PostCompact compares it.
-      __mux_type "$@" "$HW_DRAFT_TEXT" || true ;;
+      __box_retype_send "$compact" "$@" || return 1 ;;
     *) return 1 ;;
   esac
 }

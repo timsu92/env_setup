@@ -3106,6 +3106,188 @@ __mux_key() {
   tmux -S "$__s" send-keys -t "$__p" "$@" >/dev/null 2>&1
 }
 
+# ---- clearing a draft out of the input box before /compact (#96, #100) ----
+# Shared by the forced flow (its own box, smart-compact-forced.sh) and
+# __round_nudge (another session's box). Claude Code's Ctrl+S is a one-slot
+# stash: it moves the box's text there and puts it back after the next submit
+# (an idle /compact: after the compact and PostCompact are over), and pressed
+# on an empty box it pops the stash instead, so a caller sends it at most once
+# per compact, after it has won its lock. These work on the caller's
+# HW_PLAN, HW_DRAFT_ROWS, HW_DRAFT_READABLE, HW_DRAFT_TEXT and HW_DRAFT_N (a
+# caller that is not the forced flow makes them local). tmux only past the
+# box state: screen's hardcopy keeps one byte per character (#99).
+
+# __box_plan <backend words...>: one look at the box, the decision in HW_PLAN:
+# none (empty or a placeholder), stash (a draft and no stash hint: Ctrl+S) or
+# retype (a draft and the hint: Ctrl+S would overwrite the user's own stash,
+# so the text is backed up, cleared with Ctrl+U and typed back after
+# /compact; only for a single line the screen gives back for sure, see
+# __box_unwrap). The box's rows go in HW_DRAFT_ROWS (HW_DRAFT_N of them),
+# HW_DRAFT_READABLE says whether they are the whole text (no overflow marker,
+# no pasted text placeholder), HW_DRAFT_TEXT holds the text to type back.
+# 0: decided. 2: not now (a dialog is open, or a hinted draft cannot be read
+# whole: overflow, pasted text, more than one line), the caller waits or looks
+# again later. 1: no (unsure box, no rows, a draft on screen).
+__box_plan() {
+  local head rows hint more pasted w again
+  HW_PLAN=none HW_DRAFT_ROWS='' HW_DRAFT_READABLE=0 HW_DRAFT_TEXT='' HW_DRAFT_N=0
+  for ((again = 0; again < 3; again++)); do
+    case "$(__mux_inputbox_state "$@")" in
+      empty|placeholder) HW_PLAN=none; return 0 ;;
+      draft) ;;
+      # An open dialog would take Ctrl+S (stash, then the focus) and drop typed text.
+      dialog) return 2 ;;
+      *) return 1 ;;
+    esac
+    [ "$1" = tmux ] || return 1
+    rows="$(__mux_box_read "$2" "$3")" || return 1
+    head="${rows%%$'\n'*}"
+    case "$rows" in *$'\n'*) rows="${rows#*$'\n'}" ;; *) rows='' ;; esac
+    read -r hint more pasted <<< "$head"
+    # The box changed between the two captures (it reads empty now): look again, a few times.
+    [ -n "${rows//[$'\n ']/}" ] || continue
+    HW_DRAFT_ROWS="$rows" HW_DRAFT_N="$(printf '%s\n' "$rows" | wc -l)"
+    if [ "$hint" != 1 ]; then
+      HW_PLAN=stash HW_DRAFT_READABLE=1
+      [ "$more" = 0 ] && [ "$pasted" = 0 ] || HW_DRAFT_READABLE=0
+      return 0
+    fi
+    if [ "$more" = 0 ] && [ "$pasted" = 0 ] && w="$(__mux_pane_width "$2" "$3")" \
+      && HW_DRAFT_TEXT="$(printf '%s' "$rows" | __box_unwrap $((w - 4)))"; then
+      HW_PLAN=retype HW_DRAFT_READABLE=1
+      return 0
+    fi
+    return 2
+  done
+  return 1
+}
+
+# __box_draft_write <file>: <file> from HW_PLAN and the HW_DRAFT_*: `mode=`,
+# `readable=`, then the rows (none: no file). Written whole or not at all.
+__box_draft_write() {
+  local tmp
+  rm -f "$1" 2>/dev/null
+  [ "$HW_PLAN" != none ] || return 0
+  tmp="$(mktemp "$1.XXXXXX" 2>/dev/null)" \
+    && { printf 'mode=%s\nreadable=%s\n%s\n' "$HW_PLAN" "$HW_DRAFT_READABLE" "$HW_DRAFT_ROWS" > "$tmp" \
+      && mv -f "$tmp" "$1" || rm -f "$tmp"; } 2>/dev/null
+}
+
+# __hw_box_cleared <backend words...>: waits up to 1 s for the box to read
+# empty (or a placeholder: nothing typed).
+__hw_box_cleared() {
+  local i
+  for i in 1 2 3 4 5 6 7 8 9 10; do
+    case "$(__mux_inputbox_state "$@")" in empty|placeholder) return 0 ;; esac
+    sleep 0.1
+  done
+  return 1
+}
+
+# __hw_box_rows <backend words...>: the box's rows now (no header), or fails.
+__hw_box_rows() {
+  local r
+  r="$(__mux_box_read "$2" "$3")" || return 1
+  case "$r" in *$'\n'*) printf '%s' "${r#*$'\n'}" ;; esac
+}
+
+# __hw_send_keys <backend words...> <key...>: the keys in send-keys calls of
+# at most 40 (2.1.346 ignores a whole send-keys of 64 keys or more).
+__hw_send_keys() {
+  local -a bw=("$1" "$2" "$3") k
+  shift 3
+  while [ "$#" -gt 0 ]; do
+    k=("${@:1:40}")
+    __mux_key "${bw[@]}" "${k[@]}" || return 1
+    shift "${#k[@]}"
+  done
+}
+
+# __hw_rows_below <backend words...>: how many box rows are below the cursor's
+# row (0 when it cannot be told).
+__hw_rows_below() {
+  local scr cur y n row
+  scr="$(tmux -S "$2" capture-pane -p -t "$3" 2>/dev/null)" || { echo 0; return; }
+  read -r _ cur _ <<< "$(tmux -S "$2" display-message -p -t "$3" '#{cursor_x} #{cursor_y} #{pane_in_mode}' 2>/dev/null)"
+  read -r n row _ <<< "$(printf '%s\n' "$scr" | __mux_box_scan $'\xe2\x9d\xaf\xc2\xa0' $'\xe2\x94\x80')"
+  case "$cur$n$row" in ''|*[!0-9]*) echo 0; return ;; esac
+  y=$((row + n - 1 - cur))
+  [ "$y" -ge 0 ] && [ "$y" -lt "$n" ] || y=0
+  echo "$y"
+}
+
+# __hw_clear <backend words...>: empties a box holding HW_DRAFT_ROWS. Ctrl+U
+# deletes only what is before the cursor in its line, so the cursor goes to
+# the last row first (one Down per row below it, never more: Down on the last
+# row recalls history) and to the end of it (Ctrl+E), then 2N-1 Ctrl+U for N
+# rows. That clears the rows from the last one up, so a round that stops short
+# leaves the first rows of the draft. Whether Down and Ctrl+E move by visual row
+# is not measured, so the box is read again after each round, and another round
+# goes out only when what is left is exactly the first rows of the draft (empty
+# rows at the end aside) and there is less of it than before. Anything else
+# (text the user typed meanwhile, a tail left mid-row) stops here: nothing the
+# draft did not have is ever cleared. 1 when it does not get empty.
+__hw_clear() {
+  local i k n below now left prevlen=-1 draft
+  local -a keys
+  draft=$'\n'"$HW_DRAFT_ROWS"$'\n'
+  for ((i = 0; i < 4; i++)); do
+    now="$(__hw_box_rows "$@")" || return 1
+    [ -n "${now//[$'\n ']/}" ] || return 0
+    if [ "$i" -gt 0 ]; then
+      left="$now"
+      while [[ "$left" == *$'\n' ]] || [[ "$left" =~ $'\n'' *'$ ]]; do left="${left%$'\n'*}"; done
+      [ "${draft:0:${#left}+2}" = $'\n'"$left"$'\n' ] || return 1
+      [ "${#left}" -lt "$prevlen" ] || return 1
+      prevlen=${#left}
+    else
+      prevlen=${#now}
+    fi
+    n="$(printf '%s\n' "$now" | wc -l)"
+    below="$(__hw_rows_below "$@")"
+    keys=()
+    for ((k = 0; k < below; k++)); do keys+=(Down); done
+    keys+=(C-e)
+    for ((k = 1; k < 2 * n; k++)); do keys+=(C-u); done
+    __hw_send_keys "$@" "${keys[@]}" || return 1
+    __hw_box_cleared "$@" && return 0
+  done
+  return 1
+}
+
+# __box_stash_send <text> <backend words...>: one Ctrl+S, then <text> (and a
+# CR) once the box reads empty within 1 s. 1: Ctrl+S could not be sent or the
+# box did not get empty (a dialog that came up, the user typing): nothing is
+# typed. 2: <text> could not be typed, and a second Ctrl+S on the empty box
+# pops the stash back.
+__box_stash_send() {
+  local t="$1"
+  shift
+  __mux_key "$@" C-s || return 1
+  __hw_box_cleared "$@" || return 1
+  __mux_send "$@" "$t" && return 0
+  __mux_key "$@" C-s
+  return 2
+}
+
+# __box_retype_send <text> <backend words...>: for a box the caller has just
+# read as HW_DRAFT_ROWS: clears it (__hw_clear), types <text> (and a CR) and
+# types HW_DRAFT_TEXT back at once, not after PreCompact. 1: the box did not
+# get empty, and what was cleared of the draft is typed back (unless the box
+# still shows it as it was). 2: <text> could not be typed, and the draft is
+# typed back.
+__box_retype_send() {
+  local t="$1" now
+  shift
+  if ! __hw_clear "$@"; then
+    now="$(__hw_box_rows "$@")" && [ "$now" = "$HW_DRAFT_ROWS" ] && return 1
+    __mux_type "$@" "$HW_DRAFT_TEXT"
+    return 1
+  fi
+  if ! __mux_send "$@" "$t"; then __mux_type "$@" "$HW_DRAFT_TEXT"; return 2; fi
+  __mux_type "$@" "$HW_DRAFT_TEXT" || true
+}
+
 # ---- the input box's text, laid out the way Claude Code wraps it (#96) ----
 # Claude Code 2.1.336 (spike, 100-column pane): column 0 of the first box row
 # is ❯, column 1 U+00A0, the text starts at column 2; continuation rows start

@@ -23,7 +23,7 @@
 - **計畫流程**：`hooks/smart-compact-planned.sh`
 - **強制流程**：`hooks/smart-compact-forced.sh`
 - **共用函式庫**：`common-helpers.sh`，放常數、文字、狀態檔讀寫、鎖、逾時規則、gate、context 判斷、輸入框檢查與送鍵
-- **helper**：`hwap-helper.sh`，唯一判斷「哪個帳號能用」的地方，只讀 `cswap list --json`，從不切換。gate 問它的預設模式 (回 `ok`、`switch <n>`、`wait <resume> <reset>`、`unmanaged` 或 `error:*`)，計畫流程問 `current` (目前帳號的用量與門檻)、`accounts` (每個帳號一行)、`planned` (compact 後要不要換到明顯更好的帳號)
+- **helper**：`hwap-helper.sh`，唯一判斷「哪個帳號能用」的地方，只讀 `cswap list --json`，從不切換。gate 問它的預設模式 (回 `ok`、`switch <n>`、`wait <resume> <reset>`、`unmanaged` 或 `error:*`)，計畫流程問 `current` (目前帳號的用量與門檻)、`accounts` (每個帳號一行，方案到期的帳號跟預設模式一樣算不可用)、`planned` (compact 後要不要換到明顯更好的帳號)
 - **註冊的事件**：`PreToolUse`、`PostToolUse`、`UserPromptSubmit`、`Stop`、`Notification`、`PreCompact`、`PostCompact`、`SessionStart`，其中 `PreToolUse`、`UserPromptSubmit`、`PostCompact` 的 timeout 是 691200 秒 (約 8 天)，因為它們可能要等帳號 reset。`SubagentStart`、`SubagentStop` 沒有註冊 (見 `tasks/smart-compact.yml`)
 
 spec B 寫的是「兩支 hook 合併成一支、一個狀態機」，程式碼實際上是一個 entry 加兩個平行的流程程序，共用一個狀態檔與一把鎖 (B3 的執行紀錄記載這是使用者 2026-12-04 的決定)。
@@ -57,6 +57,7 @@ spec B 寫的是「兩支 hook 合併成一支、一個狀態機」，程式碼�
 - **ledger**：superpowers 執行 plan 時寫的 `.superpowers/sdd/<plan>/progress.md`，每完成一個 task 多一行 `Task N: complete`。計畫流程只有在 tool 的 `tool_input` 提到 `progress.md` 或 `task-done` 時才去找它
 - **歷史**：每個 repo 一個 `/tmp/claude-<uid>/<repo key>/smart-compact-history`，每完成一個 task 記一行用量，每個帳號留最新 20 行。兩次紀錄之間的百分比增加量除以完成的 task 數，就是每個 task 的消耗。中間有使用者說話或 compact (`dirty`)、換了帳號、窗口 reset 或換了 ledger 時，這一行只當新的基準
 - **預算**：取最近 5 筆消耗的平均，算出到 gate 門檻之前還能做幾個 task，兩個窗口取較小的。目前帳號沒有紀錄時，借用其他帳號的紀錄並依方案倍數換算，再沒有就是未知 (`?`)
+- **方案倍數**：helper 從 cswap 每個帳號的設定檔讀 `oauthAccount` 的 tier，換算成相對 Pro 的 5 小時與 7 天倍數。先看 `seatTier`：`team_standard` 兩個窗口都是 1.25，`team_tier_1` (Team Premium) 兩個窗口都是 6.25。其他 `seatTier` 不認得就往下讀 `userRateLimitTier` (`default_claude_max_5x` 是 5、`default_claude_max_20x` 是 20)，再讀 `organizationRateLimitTier` (`default_claude_ai` 是 1，max 的兩種同上)，都不認得就是未知 (例如只有 `default_raven`)。Team 的 7 天倍數是估計值，因為帳號 5 的歷史紀錄 5 小時對 7 天約 1 : 6.1，使用者觀察約 1 : 4.9，而且缺 Pro 的對照
 
 ### hook 靠打字進輸入框來 compact 與送「繼續」
 
@@ -71,15 +72,15 @@ hook 不能執行 slash command，所以 smart compact 用 tmux 的 `send-keys` 
 
 ### 點名從 Claude Code 的 session 紀錄算出這一輪還要等誰
 
-- **session 紀錄**：Claude Code 替每個執行中的 session 寫一個 `~/.claude/sessions/<pid>.json`，smart compact 從中讀 `pid`、`sessionId`、`status`、`waitingFor`、`name`、`nameSource`、`cwd`、`procStart`、`entrypoint`。這是沒有公開文件的格式，讀取集中在 `__sessions_scan`，讀不懂的檔案隔 0.1 秒再讀一次，還是不懂就跳過。這一節與後面故事裡關於 Claude Code 本身的說法 (各欄位的意思、`/btw`、對話框的按鍵、當掉時留下的紀錄)，都是 spec C 在 2026-12-03 從 Claude Code 2.1.335 的程式碼查到的，這個 repo 只能依此假設，沒有辦法驗證
+- **session 紀錄**：Claude Code 替每個執行中的 session 寫一個 `~/.claude/sessions/<pid>.json`，smart compact 從中讀 `pid`、`sessionId`、`status`、`waitingFor`、`name`、`nameSource`、`cwd`、`procStart`、`entrypoint`、`kind`。這是沒有公開文件的格式，讀取集中在 `__sessions_scan`，讀不懂的檔案隔 0.1 秒再讀一次，還是不懂就跳過。這一節與後面故事裡關於 Claude Code 本身的說法 (各欄位的意思、`/btw`、對話框的按鍵、當掉時留下的紀錄)，都是 spec C 在 2026-12-03 從 Claude Code 2.1.335 的程式碼查到的 (`kind` 是後來從 2.1.336 查到的)，這個 repo 只能依此假設，沒有辦法驗證
 - **點名**：每次要知道「還要等誰」時重新算，結果不存在登記板上。一個 session 要被等，條件是以下全部成立，而且它在登記板上不是 `compacted`、`exempt`、`skipped`，也不是自己：
   - 活著：pid 存在，而且 `/proc/<pid>/stat` 的第 22 欄等於紀錄的 `procStart`。紀錄沒有 `procStart` 的一律算死掉
-  - 是互動的 CLI：`entrypoint` 是 `cli`。依 spec C 的記載，SDK 是 `sdk-*`、`claude -p` 是 `sdk-cli`，兩者都不算
+  - 是互動的 CLI：`entrypoint` 是 `cli`。依 spec C 的記載，SDK 是 `sdk-*`、`claude -p` 是 `sdk-cli`，兩者都不算。紀錄有 `kind` 時 (2.1.336 起) 還要是 `interactive`，`bg`、`daemon`、`daemon-worker` 都不算，沒有 `kind` 的舊紀錄照舊
   - `status` 是 `busy` (只有 subagent 在跑也算)、`waiting` (卡在對話框)，或是 `idle`/`shell` 而 cache 還熱
   - 有送鍵目標：那個 session 的狀態檔記了 `mux`
   - context ≥ 200000：從 `~/.claude/projects/*/<sessionId>.jsonl` 算，算法同故事 6
 - **一律要等的 `compacting`**：登記板上標成 `compacting` 不到 900 秒的 session，不論點名結果都要等，連已經死掉的也一樣。自己例外，所以一個 session 從不等自己的 `compacting` (測試列 `waiting-excludes-self-compacting`)。這份名單由 `__round_waiting_detail` 算出，gate 的人數與 statusline 的清單都來自同一次計算
-- **cache 熱度**：熱到「主對話最後一筆 api-request 與最後一筆 away_summary 兩者較晚的時間」加 3600 秒。api-request 指 `type` 為 `api-request`、`querySource` 為 `repl_main_thread` 的紀錄。兩種都沒有時改用主對話最後一筆 assistant 紀錄的時間，再沒有就算冷的。spec C 記載 `/btw` 會刷新 cache 卻不留紀錄，若是如此，算出來可能偏冷，最壞只是少 compact 一個 session
+- **cache 熱度**：熱到「主對話最後一筆 api-request 與最後一筆 away_summary 兩者較晚的時間」加 3600 秒。api-request 指 `type` 為 `api-request`、`querySource` 為 `repl_main_thread`，或以 `repl_main_thread:` 開頭的紀錄 (設了 `outputStyle` 時值是 `repl_main_thread:outputStyle:<名稱>`)，而 `repl_main_thread_x` 這類只是前綴相同的不算。兩種都沒有時改用主對話最後一筆 assistant 紀錄的時間，再沒有就算冷的。spec C 記載 `/btw` 會刷新 cache 卻不留紀錄，若是如此，算出來可能偏冷，最壞只是少 compact 一個 session
 - **送鍵目標 `mux`**：計畫流程在每次 `SessionStart` (包括 compact 之後的那一次) 把 `__mux_backend` 的結果寫進狀態檔，例如 `tmux /tmp/tmux-1000/default %3`。別的 session 用 `sessionId` 找到這個狀態檔，就知道能不能替它送鍵、送到哪裡。Claude Code 的紀錄只記 tmux，所以不用它
 
 ### 登記板記下一輪的進度，只有拿到切換權的 gate 能切帳號

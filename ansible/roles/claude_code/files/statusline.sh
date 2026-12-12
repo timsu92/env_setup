@@ -285,15 +285,74 @@ __tokens_remaining() {
   if [ "$r" -lt 0 ]; then r=0; fi
   printf '%d' "$r"
 }
-# The percentage of the full window (context_window_size), so it matches the
-# used/size figures it is shown with. Not context_window.used_percentage: since
-# Claude Code 2.1.336 that one is of the auto-compact window (before, it was of
-# context_window_size, which this gives as well). 0 when the size is unknown.
+# The context percentage: context_window.used_percentage, which since Claude Code
+# 2.1.336 is of the auto-compact window (of context_window_size when auto-compact
+# is off). Input without it (older versions, or early in a session) gets
+# used * 100 / context_window_size, 0 when the size is unknown.
 __tokens_pct_int() {
-  local u t
+  local p u t
+  p="$(__field 'context_window.used_percentage')"
+  if [ -n "$p" ]; then __norm_int "$p"; return; fi
   u="$(__norm_int "$(__tokens_used)")"
   t="$(__norm_int "$(__tokens_total)")"
   if [ "$t" -gt 0 ]; then printf '%d' $((u * 100 / t)); else printf '0'; fi
+}
+# __token_count <value>: a token count from a setting or env value, as an integer:
+# 600000, "600000", "600k" or "1M" ("1.5M" too). Empty for anything else ("auto").
+__token_count() {
+  printf '%s' "$1" | awk '{
+    v = tolower($0)
+    if (v ~ /^[0-9]+(\.[0-9]+)?[km]?$/) {
+      m = 1; if (v ~ /k$/) m = 1000; if (v ~ /m$/) m = 1000000
+      sub(/[km]$/, "", v); printf "%d", v * m
+    }
+  }'
+}
+# The auto-compact window configured in the user settings
+# (${CLAUDE_CONFIG_DIR:-~/.claude}/settings.json): modelSettings.<model id>.autoCompactWindow
+# (where /autocompact saves it), else the top-level autoCompactWindow. Empty when
+# neither is set. Managed and project settings and the --autocompact flag are not read.
+__configured_window() {
+  local f id v=""
+  f="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/settings.json"
+  [ -r "$f" ] || return 0
+  id="$(__field 'model.id')"
+  local cfg; cfg="$(cat "$f" 2>/dev/null)"
+  [ -z "$id" ] || v="$(INPUT_JSON="$cfg" __field "modelSettings.$id.autoCompactWindow")"
+  [ -n "$v" ] || v="$(INPUT_JSON="$cfg" __field 'autoCompactWindow')"
+  __token_count "$v"
+}
+# __ctx_window <used> <size> <pct>: the window the context percentage is of, so
+# the used/window figures match it. Claude Code sends no field for it, so:
+#   1. CLAUDE_CODE_AUTO_COMPACT_WINDOW when set (it wins in Claude Code too)
+#   2. the size when auto-compact is off (DISABLE_AUTO_COMPACT or DISABLE_COMPACT)
+#      or when the input has no used_percentage (pct empty: it is of the size then)
+#   3. with a pct of 5..99: used * 100 / pct, which only approximates the window
+#      (the pct is rounded), so the configured window, or else the size, is taken
+#      instead when it rounds to the same pct
+#   4. otherwise (pct below 5 or 100: no usable estimate) the configured window,
+#      else the size
+# Never more than the size.
+__ctx_window() {
+  local u="$1" t="$2" p="$3" w="" c
+  if [ -n "${CLAUDE_CODE_AUTO_COMPACT_WINDOW:-}" ]; then
+    w="$(__token_count "$CLAUDE_CODE_AUTO_COMPACT_WINDOW")"
+  elif [ -n "${DISABLE_AUTO_COMPACT:-}" ] || [ -n "${DISABLE_COMPACT:-}" ] || [ -z "$p" ]; then
+    w="$t"
+  else
+    p="$(__norm_int "$p")"
+    c="$(__configured_window)"
+    if [ "$p" -ge 5 ] && [ "$p" -le 99 ]; then
+      if [ -n "$c" ] && [ "$c" -gt 0 ] && [ $(( (u * 200 + c) / (2 * c) )) -eq "$p" ]; then w="$c"
+      elif [ "$t" -gt 0 ] && [ $(( (u * 200 + t) / (2 * t) )) -eq "$p" ]; then w="$t"
+      else w=$(( (u * 100 + p / 2) / p )); fi
+    else
+      w="${c:-$t}"
+    fi
+  fi
+  [ -n "$w" ] || w="$t"
+  if [ "$t" -gt 0 ] && [ "$w" -gt "$t" ]; then w="$t"; fi
+  printf '%d' "$w"
 }
 __tick() {
   if [ -n "${STATUSLINE_CLOCK_OVERRIDE:-}" ]; then
@@ -752,8 +811,8 @@ fi
 __repeat_char ' ' 1
 __repeat_char ' ' 1
 __emit '2;38;2;211;134;155' ' '
-__u="$(__tokens_used)"
-__t="$(__tokens_total)"
+__u="$(__norm_int "$(__tokens_used)")"
+__t="$(__ctx_window "$__u" "$(__norm_int "$(__tokens_total)")" "$(__field 'context_window.used_percentage')")"
 __p="$(__tokens_pct_int)"
 __uf="$(__fmt_token_compact "$__u")"
 __tf="$(__fmt_token_compact "$__t")"

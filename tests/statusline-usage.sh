@@ -78,7 +78,7 @@ render() {
       "$s5" "${S_R5:-$((NOW+7200))}" "$s7" "${S_R7:-$((NOW+259200))}")"
   [ -n "${NO_RL:-}" ] && rl=""
   [ -z "${CTX:-}" ] || rl="$rl,\"context_window\":$CTX"
-  RAW="$(printf '{"session_id":"%s","transcript_path":"%s","model":{"display_name":"M"},"workspace":{"current_dir":"%s"}%s}' \
+  RAW="$(printf '{"session_id":"%s","transcript_path":"%s","model":{"id":"claude-opus-5-5","display_name":"M"},"workspace":{"current_dir":"%s"}%s}' \
       "$sid" "$tp" "$T/cwd" "$rl" |
     env IC_TMP_BASE="$IC_TMP_BASE" CLAUDE_CONFIG_DIR="$T/cfg" XDG_DATA_HOME="$T/xdg" STATUSLINE_COLS=200 PATH="$p" HWAP_HINT_DIR="${HINT_DIR_OVERRIDE:-$HD}" \
         STUB_JSON="$jf" STUB_COUNT="$T/calls" STUB_FAIL="$failflag" "$BASH_BIN" "$STATUSLINE" 2>/dev/null)"
@@ -97,13 +97,61 @@ expect_rate() { # mode label expected
 for mode in jq python; do
   cswap_json 10 20 30 > "$T/c-fresh.json"
 
-  # context: since Claude Code 2.1.336 used_percentage is of the auto-compact window, not of
-  # context_window_size; the percentage shown next to used/size is of the size itself
-  CTX='{"total_input_tokens":120000,"context_window_size":1000000,"used_percentage":15}' render $mode 40 50 idle "$T/c-fresh.json"
-  [ "$CTXT" = "120k/1M (12%)" ] && check $mode "context: pct is of the full window, not of used_percentage" 1 || check $mode "context: pct is of the full window, not of used_percentage" 0 "got '$CTXT'"
+  # context: since Claude Code 2.1.336 used_percentage is of the auto-compact window (of
+  # context_window_size when auto-compact is off). The shown pct is used_percentage, and the
+  # window beside it is the same denominator.
+  # ctx_row <label> <want> <context_window json> [settings.json content]; env set by the caller
+  ctx_row() {
+    rm -f "$T/cfg/settings.json"; [ -z "${4:-}" ] || printf '%s\n' "$4" > "$T/cfg/settings.json"
+    CTX="$3" render $mode 40 50 idle "$T/c-fresh.json"
+    rm -f "$T/cfg/settings.json"
+    [ "$CTXT" = "$2" ] && check $mode "context: $1" 1 || check $mode "context: $1" 0 "got '$CTXT' want '$2'"
+  }
+  ctx_row "auto-compact on, 600k configured for the model" "300k/600k (50%)" \
+    '{"total_input_tokens":300000,"context_window_size":1000000,"used_percentage":50}' \
+    '{"modelSettings":{"claude-opus-5-5":{"autoCompactWindow":600000}}}'
+  ctx_row "top-level autoCompactWindow when the model has none" "100k/600k (17%)" \
+    '{"total_input_tokens":100000,"context_window_size":1000000,"used_percentage":17}' \
+    '{"autoCompactWindow":"600k","modelSettings":{"other-model":{"autoCompactWindow":800000}}}'
+  ctx_row "nothing configured: estimated from used_percentage" "200k/400k (50%)" \
+    '{"total_input_tokens":200000,"context_window_size":1000000,"used_percentage":50}'
+  ctx_row "configured window that does not fit used_percentage: the estimate" "200k/400k (50%)" \
+    '{"total_input_tokens":200000,"context_window_size":1000000,"used_percentage":50}' \
+    '{"modelSettings":{"claude-opus-5-5":{"autoCompactWindow":600000}}}'
+  ctx_row "estimate off by rounding snaps to the configured window" "100k/600k (17%)" \
+    '{"total_input_tokens":100000,"context_window_size":1000000,"used_percentage":17}' \
+    '{"modelSettings":{"claude-opus-5-5":{"autoCompactWindow":600000}}}'
+  ctx_row "auto-compact off in settings: the estimate snaps to the full window" "325k/1M (33%)" \
+    '{"total_input_tokens":325000,"context_window_size":1000000,"used_percentage":33}'
+  CLAUDE_CODE_AUTO_COMPACT_WINDOW=500000 ctx_row "CLAUDE_CODE_AUTO_COMPACT_WINDOW wins over settings and the estimate" "100k/500k (25%)" \
+    '{"total_input_tokens":100000,"context_window_size":1000000,"used_percentage":25}' \
+    '{"modelSettings":{"claude-opus-5-5":{"autoCompactWindow":600000}}}'
+  # off: the pct is of the size; at 3% there is no estimate, so the configured window must not be taken
+  DISABLE_AUTO_COMPACT=1 ctx_row "auto-compact off (DISABLE_AUTO_COMPACT): the full window" "30k/1M (3%)" \
+    '{"total_input_tokens":30000,"context_window_size":1000000,"used_percentage":3}' \
+    '{"modelSettings":{"claude-opus-5-5":{"autoCompactWindow":600000}}}'
+  DISABLE_COMPACT=1 ctx_row "auto-compact off (DISABLE_COMPACT): the full window" "30k/1M (3%)" \
+    '{"total_input_tokens":30000,"context_window_size":1000000,"used_percentage":3}' \
+    '{"autoCompactWindow":600000}'
+  ctx_row "no used_percentage (older input): pct and window of the size" "120k/1M (12%)" \
+    '{"total_input_tokens":120000,"context_window_size":1000000}' \
+    '{"modelSettings":{"claude-opus-5-5":{"autoCompactWindow":600000}}}'
+  ctx_row "used_percentage null (early in a session): of the size" "0/1M (0%)" \
+    '{"total_input_tokens":0,"context_window_size":1000000,"used_percentage":null}'
+  ctx_row "pct 0: no estimate, the configured window" "1k/600k (0%)" \
+    '{"total_input_tokens":1000,"context_window_size":1000000,"used_percentage":0}' \
+    '{"modelSettings":{"claude-opus-5-5":{"autoCompactWindow":600000}}}'
+  ctx_row "pct 0 and nothing configured: the full window" "1k/1M (0%)" \
+    '{"total_input_tokens":1000,"context_window_size":1000000,"used_percentage":0}'
+  ctx_row "pct 100 (clamped): no estimate, the configured window" "700k/600k (100%)" \
+    '{"total_input_tokens":700000,"context_window_size":1000000,"used_percentage":100}' \
+    '{"modelSettings":{"claude-opus-5-5":{"autoCompactWindow":600000}}}'
+  ctx_row "configured window over the size is capped" "5k/200k (3%)" \
+    '{"total_input_tokens":5000,"context_window_size":200000,"used_percentage":3}' \
+    '{"modelSettings":{"claude-opus-5-5":{"autoCompactWindow":600000}}}'
   # input from before 2.1.336, where used_percentage was of the size: the same figure
-  CTX='{"total_input_tokens":50000,"context_window_size":200000,"used_percentage":25}' render $mode 40 50 idle "$T/c-fresh.json"
-  [ "$CTXT" = "50k/200k (25%)" ] && check $mode "context: input from before 2.1.336 reads the same" 1 || check $mode "context: input from before 2.1.336 reads the same" 0 "got '$CTXT'"
+  ctx_row "input from before 2.1.336 reads the same" "50k/200k (25%)" \
+    '{"total_input_tokens":50000,"context_window_size":200000,"used_percentage":25}'
 
   rm -f "$CACHE"
   render $mode 41 51 running "$T/c-fresh.json"

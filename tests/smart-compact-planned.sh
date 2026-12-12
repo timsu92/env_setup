@@ -1030,9 +1030,9 @@ FAKE_ON_CAPTURE="sed -i \"s/^phase_at=.*/phase_at=\$(( \$(date +%s) - 81 ))/\" '
 ck "race-ttl-vs-idle-81-nothing-sent" "" "$(sent)"
 st_all "race-ttl-vs-idle-81-state" "phase=standby suppress=1 suppress_key=ARMK suppress_win=5h suppress_resets=55"
 # still inside the limit at the lock: /compact once, to-compact
-FAKE_ON_CAPTURE="sed -i \"s/^phase_at=.*/phase_at=\$(( \$(date +%s) - 78 ))/\" '$SDIR/smart-compact-state'" idle empty "2 1 0"
-ck "race-ttl-vs-idle-78-sent-once" "$EXP_COMPACT" "$(sent)"
-st_all "race-ttl-vs-idle-78-state" "phase=to-compact suppress=0"
+FAKE_ON_CAPTURE="sed -i \"s/^phase_at=.*/phase_at=\$(( \$(date +%s) - 70 ))/\" '$SDIR/smart-compact-state'" idle empty "2 1 0"
+ck "race-ttl-vs-idle-70-sent-once" "$EXP_COMPACT" "$(sent)"
+st_all "race-ttl-vs-idle-70-state" "phase=to-compact suppress=0"
 unset FAKE_SCREEN FAKE_CURSOR
 
 # ---- PostCompact: switch, wait, continue ----

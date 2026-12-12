@@ -67,10 +67,12 @@ b() {
 }
 scr '● older output' '' "$RULE" "❯${NB}fix the bug in   " '   main.c  ' "$RULE" '  ? for shortcuts'
 b rows-plain "0 0 0${NL}fix the bug in${NL} main.c"
-scr '● git stash pop worked' "$RULE" "❯${NB}hello" "$RULE"
+scr '  draft stashed · ctrl+s to restore' "$RULE" "❯${NB}hello" "$RULE"
 b rows-hint "1 0 0${NL}hello"
-scr '● git stash pop worked' '' "$RULE" "❯${NB}hello" "$RULE"
+scr '  draft stashed' '' "$RULE" "❯${NB}hello" "$RULE"
 b rows-hint-elsewhere "0 0 0${NL}hello"
+scr '● run git stash pop first' "$RULE" "❯${NB}hello" "$RULE"
+b rows-hint-git-stash "0 0 0${NL}hello"
 scr '' "$RULE" "❯${NB}line 7" '  line 8' "${RULE} ↓ 3 more ─" '  ? for shortcuts'
 b rows-more-bottom "0 1 0${NL}line 7${NL}line 8"
 scr '' "${RULE} ↑ 12 more ─" "❯${NB}line 13" "$RULE"

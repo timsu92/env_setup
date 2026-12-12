@@ -72,6 +72,11 @@ SDIR="$(__session_dir "$(__field transcript_path)" "$(__field session_id)")"
 HW_STATE="$SDIR/smart-compact-state"
 HW_LOCK="$SDIR/smart-compact-state.lock"
 HW_PROMPT="$SDIR/smart-compact-prompt"
+# The draft this flow cleared out of the input box before its /compact (#96):
+# `mode=stash` (Ctrl+S, Claude Code puts it back) or `mode=retype` (cleared with
+# Ctrl+U and typed back right after /compact), `readable=1|0` (whether the rows
+# below are the whole text), then the box's rows as they were.
+HW_DRAFT="$SDIR/smart-compact-draft"
 
 __stamp_turn() {
   [ -n "$SDIR" ] || return 0
@@ -131,7 +136,7 @@ __hw_phase() {
   [ "$1" = waiting ] || HW_held=0
   if [ "$1" = idle ]; then
     HW_stop_pending=0 HW_interrupted=0 HW_pc_pid=''
-    rm -f "$HW_PROMPT" 2>/dev/null
+    rm -f "$HW_PROMPT" "$HW_DRAFT" 2>/dev/null
   fi
   return 0
 }
@@ -181,6 +186,109 @@ __hw_deliver_stop() {
   __emit_context "$1" "$SMART_COMPACT_STOP_TEXT"
 }
 
+# ---- a draft in the input box (#96) ----
+# Claude Code's Ctrl+S is a one-slot stash: it moves the box's text there,
+# and puts it back after the next submit (an idle /compact: after the compact
+# and PostCompact are over; a /compact queued while busy: at once). Pressed
+# on an empty box it pops the stash instead, so it goes out at most once per
+# start, only after this hook won the state lock.
+
+# __hw_draft_plan <backend words...>: how the box gets empty before /compact,
+# in HW_PLAN: none (it is empty or a placeholder), stash (a draft and no stash
+# hint: Ctrl+S) or retype (a draft and the hint: Ctrl+S would overwrite the
+# user's own stash, so the text is backed up, cleared with Ctrl+U and typed
+# back after /compact; only for a single line the screen gives back for sure,
+# see __box_unwrap). A hinted draft that cannot be read whole (overflow,
+# pasted text, more than one line) is waited out: the box is checked again
+# every SMART_COMPACT_BOX_POLL_SEC until it leaves that state, for as long as
+# claude lives. The box's rows go in HW_DRAFT_ROWS, HW_DRAFT_READABLE says
+# whether they are the whole text, HW_DRAFT_TEXT holds the text to type back.
+# 1: the flow cannot start (unsure box, which includes an open dialog, no
+# rows, screen with a draft (#99), claude gone).
+__hw_draft_plan() {
+  local box head rows hint more pasted w again=0
+  HW_PLAN=none HW_DRAFT_ROWS='' HW_DRAFT_READABLE=0 HW_DRAFT_TEXT='' HW_DRAFT_N=0
+  while :; do
+    box="$(__mux_inputbox_state "$@")"
+    case "$box" in
+      empty|placeholder) HW_PLAN=none; return 0 ;;
+      draft) ;;
+      *) return 1 ;;
+    esac
+    [ "$1" = tmux ] || return 1
+    rows="$(__mux_box_read "$2" "$3")" || return 1
+    head="${rows%%$'\n'*}"
+    case "$rows" in *$'\n'*) rows="${rows#*$'\n'}" ;; *) rows='' ;; esac
+    read -r hint more pasted <<< "$head"
+    # The box changed between the two captures (it reads empty now): look again, a few times.
+    if [ -z "${rows//[$'\n ']/}" ]; then
+      ((++again < 3)) && continue
+      return 1
+    fi
+    HW_DRAFT_ROWS="$rows" HW_DRAFT_N="$(printf '%s\n' "$rows" | wc -l)"
+    if [ "$hint" != 1 ]; then
+      HW_PLAN=stash HW_DRAFT_READABLE=1
+      [ "$more" = 0 ] && [ "$pasted" = 0 ] || HW_DRAFT_READABLE=0
+      return 0
+    fi
+    if [ "$more" = 0 ] && [ "$pasted" = 0 ] && w="$(__mux_pane_width "$2" "$3")" \
+      && HW_DRAFT_TEXT="$(printf '%s' "$rows" | __box_unwrap $((w - 4)))"; then
+      HW_PLAN=retype HW_DRAFT_READABLE=1
+      return 0
+    fi
+    __proc_claude_alive || return 1
+    sleep "$SMART_COMPACT_BOX_POLL_SEC"
+  done
+}
+
+# __hw_box_cleared <backend words...>: waits up to 1 s for the box to read
+# empty (or a placeholder: nothing typed).
+__hw_box_cleared() {
+  local i
+  for i in 1 2 3 4 5 6 7 8 9 10; do
+    case "$(__mux_inputbox_state "$@")" in empty|placeholder) return 0 ;; esac
+    sleep 0.1
+  done
+  return 1
+}
+
+# __hw_box_rows <backend words...>: the box's rows now (no header), or fails.
+__hw_box_rows() {
+  local r
+  r="$(__mux_box_read "$2" "$3")" || return 1
+  case "$r" in *$'\n'*) printf '%s' "${r#*$'\n'}" ;; esac
+}
+
+# __hw_act <backend words...>: empties the box as HW_PLAN says and types
+# /compact. 1 when the box did not get empty or /compact could not be typed,
+# with the draft left where the user finds it: a stash that went out is popped
+# back by a second Ctrl+S on the empty box, a retype that cleared some of the
+# text types the backup back in (unless the box still shows it as it was).
+__hw_act() {
+  local compact="/compact $SMART_COMPACT_FORCED_COMPACT_TEXT" i keys=() now
+  case "$HW_PLAN" in
+    none) __mux_send "$@" "$compact" ;;
+    stash)
+      __mux_key "$@" C-s || return 1
+      __hw_box_cleared "$@" || return 1
+      __mux_send "$@" "$compact" && return 0
+      __mux_key "$@" C-s
+      return 1 ;;
+    retype)
+      for ((i = 1; i < 2 * HW_DRAFT_N; i++)); do keys+=(C-u); done
+      __mux_key "$@" "${keys[@]}" || return 1
+      if ! __hw_box_cleared "$@"; then
+        now="$(__hw_box_rows "$@")" && [ "$now" = "$HW_DRAFT_ROWS" ] && return 1
+        __mux_type "$@" "$HW_DRAFT_TEXT"
+        return 1
+      fi
+      if ! __mux_send "$@" "$compact"; then __mux_type "$@" "$HW_DRAFT_TEXT"; return 1; fi
+      # Typed back at once, not after PreCompact: PostCompact compares it.
+      __mux_type "$@" "$HW_DRAFT_TEXT" || true ;;
+    *) return 1 ;;
+  esac
+}
+
 # __hw_start <main|sub|prompt|handback>: starts the compact-before-switch
 # flow (queued). 0 when it started here, 2 when another hook started it a
 # moment ago (the caller treats the event as one arriving while queued), 1
@@ -193,7 +301,8 @@ __hw_deliver_stop() {
 # does; an unreadable transcript counts as reached), a multiplexer, the phase
 # in standby, armed or stopped and not this flow's (any later phase means the
 # planned flow's own compact is under way or just done, and its PostCompact
-# chooses the account), an input box with nothing typed. The context check
+# chooses the account), an input box that is or can be made empty
+# (__hw_draft_plan, __hw_act: a draft is stashed or cleared first). The context check
 # comes first and is not repeated after the planned flow's phase is upgraded,
 # so a context below the threshold leaves that phase as it was.
 # From armed or stopped the planned flow's phase is upgraded in the same
@@ -202,7 +311,7 @@ __hw_deliver_stop() {
 # re-arm until that window resets, and skip=0 like any takeover. A /compact
 # that cannot be sent puts back what this write changed.
 __hw_start() {
-  local kind="$1" backend box tmp
+  local kind="$1" backend tmp
   local -a bw
   local o_phase o_kind o_at o_skip o_sup o_skey o_swin o_sres o_pend o_sp o_int o_pc
   [ -n "$SDIR" ] || return 1
@@ -215,8 +324,7 @@ __hw_start() {
     case "$IC_phase" in standby|armed|stopped) ;; *) return 1 ;; esac
   fi
   read -r -a bw <<< "$backend"
-  box="$(__mux_inputbox_state "${bw[@]}")"
-  case "$box" in empty|placeholder) ;; *) return 1 ;; esac
+  __hw_draft_plan "${bw[@]}" || return 1
 
   __lock "$HW_LOCK" || return 1
   __state_read "$SDIR"
@@ -242,14 +350,20 @@ __hw_start() {
       tmp="$(mktemp "$HW_PROMPT.XXXXXX" 2>/dev/null)" \
         && { printf '%s' "$(__field prompt)" > "$tmp" && mv -f "$tmp" "$HW_PROMPT" || rm -f "$tmp"; } 2>/dev/null ;;
   esac
+  rm -f "$HW_DRAFT" 2>/dev/null
+  if [ "$HW_PLAN" != none ]; then
+    tmp="$(mktemp "$HW_DRAFT.XXXXXX" 2>/dev/null)" \
+      && { printf 'mode=%s\nreadable=%s\n%s\n' "$HW_PLAN" "$HW_DRAFT_READABLE" "$HW_DRAFT_ROWS" > "$tmp" \
+        && mv -f "$tmp" "$HW_DRAFT" || rm -f "$tmp"; } 2>/dev/null
+  fi
   if ! __state_write "$SDIR"; then
-    rm -f "$HW_PROMPT" 2>/dev/null
+    rm -f "$HW_PROMPT" "$HW_DRAFT" 2>/dev/null
     __unlock
     return 1
   fi
   __unlock
 
-  if ! __mux_send "${bw[@]}" "/compact $SMART_COMPACT_FORCED_COMPACT_TEXT"; then
+  if ! __hw_act "${bw[@]}"; then
     # No compact is coming: put the phase and what the upgrade set back, but
     # only while the file still holds the queued this call wrote.
     if __lock "$HW_LOCK"; then
@@ -265,7 +379,7 @@ __hw_start() {
       fi
       __unlock
     fi
-    rm -f "$HW_PROMPT" 2>/dev/null
+    rm -f "$HW_PROMPT" "$HW_DRAFT" 2>/dev/null
     return 1
   fi
   case "$kind" in
@@ -411,7 +525,7 @@ __on_precompact() {
 __on_session_start() {
   case "$(__field source)" in startup|resume|clear) ;; *) return 0 ;; esac
   [ -n "$SDIR" ] || return 0
-  rm -f "$HW_PROMPT" 2>/dev/null
+  rm -f "$HW_PROMPT" "$HW_DRAFT" 2>/dev/null
   [ -e "$HW_STATE" ] || return 0
   __lock "$HW_LOCK" || return 0
   __hw_read

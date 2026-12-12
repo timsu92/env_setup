@@ -37,8 +37,9 @@ SMART_COMPACT_CACHE_TTL_SEC=3600
 # a multibyte character must stand on its own or in an alternation, never in a
 # bracket). #102 confirms each of them against a real Claude Code.
 # The "stashed" hint Claude Code shows on the line right above the box while
-# its one-slot Ctrl+S stash holds something. The exact text is not known yet.
-SMART_COMPACT_STASH_HINT_RE='[Ss]tash'
+# its one-slot Ctrl+S stash holds something: two strings found in the 2.1.336
+# binary, not yet seen on screen (where and how they are drawn is #102's).
+SMART_COMPACT_STASH_HINT_RE='(stashed · ctrl\+s to restore|draft stashed)'
 # The box's text is taller than the box: Claude Code's string is
 # `↑ N more` / `↓ N more` (joined by " · "), taken to sit on a border line.
 SMART_COMPACT_BOX_MORE_RE='(↑|↓) [0-9]+ more'
@@ -2733,6 +2734,24 @@ __mux_cr() {
     screen) screen -S "$2" -p "$3" -X stuff $'\r' >/dev/null 2>&1 ;;
     *) return 1 ;;
   esac
+}
+
+# __mux_type <backend words...> <text>: types <text> into the input box without
+# submitting it. tmux and a single line only: a newline typed this way would be
+# an Enter, so a text with one fails (multi-line paste and screen: #99).
+__mux_type() {
+  [ "${1:-}" = tmux ] || return 1
+  case "$4" in *$'\n'*|'') return 1 ;; esac
+  tmux -S "$2" send-keys -l -t "$3" "$4" >/dev/null 2>&1
+}
+
+# __mux_key <backend words...> <key...>: sends named keys (C-s, C-u) to the
+# pane, all in one call. tmux only.
+__mux_key() {
+  [ "${1:-}" = tmux ] || return 1
+  local __s="$2" __p="$3"
+  shift 3
+  tmux -S "$__s" send-keys -t "$__p" "$@" >/dev/null 2>&1
 }
 
 # ---- the input box's text, laid out the way Claude Code wraps it (#96) ----

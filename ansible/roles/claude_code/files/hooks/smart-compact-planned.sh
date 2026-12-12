@@ -244,31 +244,53 @@ __json_block() {
   printf '{"decision":"block","reason":"%s"}\n' "$t"
 }
 
-# __type_back <text>: puts <text> back into the input box (no CR), once the hook has ended (this
-# flow, then the entry smart-compact.sh, which may still be running the forced flow) and the box is
-# empty or shows a placeholder. A hook still running after SMART_COMPACT_TYPE_BACK_WAIT_SEC (a long
-# one, or a pid reused) means giving up rather than typing into a box it may still hold. Text that
-# was not typed back for any reason is left in <session dir>/smart-compact-typeback. Claude Code clears a blocked slash command from the box and
-# does not put it back. Runs in the background, detached from the hook's output, and gives up when
-# the box holds a draft (the user is typing again) or stays unreadable for
-# SMART_COMPACT_TYPE_BACK_TRIES looks, 0.2 s apart. One line only: a newline would submit it
-# (more lines are #99's paste). Nothing without a multiplexer.
+# __type_back <text>: puts <text> back into the input box (no CR): Claude Code clears a blocked
+# slash command from the box and does not put it back. Runs in the background, detached from the
+# hook's output, once the hook has ended (this flow, then the entry smart-compact.sh, which may still
+# be running the forced flow) and only on an empty box or a placeholder. It gives up on a hook still
+# running after SMART_COMPACT_TYPE_BACK_WAIT_SEC (a long one, or a pid reused), on a draft (the user
+# is typing again), on a box unreadable for SMART_COMPACT_TYPE_BACK_TRIES looks 0.2 s apart, and when
+# a later command's type-back replaced it. Text not typed back, a missing multiplexer included, is
+# left in <session dir>/smart-compact-typeback (__typeback_save). One line only: a newline would
+# submit it (more lines are #99's paste).
 SMART_COMPACT_TYPE_BACK_TRIES="${SMART_COMPACT_TYPE_BACK_TRIES:-50}"
 SMART_COMPACT_TYPE_BACK_WAIT_SEC="${SMART_COMPACT_TYPE_BACK_WAIT_SEC:-30}"
+
+# __typeback_save <text> [<token>]: leaves <text> in <session dir>/smart-compact-typeback for the
+# user, readable by them only (0600: it is what they typed). With <token>, only while that is still
+# the newest type-back (smart-compact-typeback.token), so a typer that a later command replaced does
+# not overwrite what that one left.
+__typeback_save() {
+  (
+    umask 077
+    if [ -n "${2:-}" ]; then
+      [ "$(cat "$SDIR/smart-compact-typeback.token" 2>/dev/null)" = "$2" ] || exit 0
+    fi
+    mkdir -p "$SDIR" 2>/dev/null || exit 0
+    f="$(mktemp "$SDIR/smart-compact-typeback.XXXXXX" 2>/dev/null)" || exit 0
+    printf '%s' "$1" > "$f" && mv -f "$f" "$SDIR/smart-compact-typeback" || rm -f "$f"
+  ) 2>/dev/null
+}
+
 __type_back() {
-  local text="$1" backend flow=$$ entry="$__ENTRY_PID"
+  local text="$1" backend flow=$$ entry="$__ENTRY_PID" token
   local -a bw
+  # This command's type-back replaces any earlier one: a new token, and no stale recovery file.
+  token="$$.$RANDOM.$(date +%s%N)"
+  ( umask 077; mkdir -p "$SDIR" && printf '%s' "$token" > "$SDIR/smart-compact-typeback.token" ) 2>/dev/null
+  rm -f "$SDIR/smart-compact-typeback" 2>/dev/null
   backend="$(__mux_backend)"
   if [ -z "$backend" ]; then
-    echo "smart-compact: no tmux/screen, so the text after the command was not put back into the input box" >&2
+    echo "smart-compact: no tmux/screen, so the text after the command was not put back into the input box (kept in smart-compact-typeback)" >&2
+    __typeback_save "$text"
     return 0
   fi
   read -r -a bw <<< "$backend"
-  rm -f "$SDIR/smart-compact-typeback" 2>/dev/null
   (
     trap - EXIT TERM HUP
     __RC_FILE=''
-    keep() { printf '%s' "$text" > "$SDIR/smart-compact-typeback" 2>/dev/null; builtin exit 0; }
+    keep() { __typeback_save "$text" "$token"; builtin exit 0; }
+    current() { [ "$(cat "$SDIR/smart-compact-typeback.token" 2>/dev/null)" = "$token" ]; }
     # The hook has to be over first: Claude Code may not take keys into the box while it runs.
     hook_over=0
     for ((i = 0; i < SMART_COMPACT_TYPE_BACK_WAIT_SEC * 20; i++)); do
@@ -277,6 +299,7 @@ __type_back() {
     done
     [ "$hook_over" = 1 ] || keep
     for ((i = 0; i < SMART_COMPACT_TYPE_BACK_TRIES; i++)); do
+      current || builtin exit 0   # a later command took over
       case "$(__mux_inputbox_state "${bw[@]}")" in
         empty|placeholder) __mux_type "${bw[@]}" "$text" || keep; builtin exit 0 ;;
         draft) keep ;;

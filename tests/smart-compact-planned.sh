@@ -1459,6 +1459,8 @@ cfg a@x.com
 export FAKE_SCREEN="$T/screen-empty" FAKE_CURSOR="2 1 0"
 # pcmd <state...>: /smart-compact-pause from that state, through the entry (both flows run)
 pcmd() { set_state "$@"; : > "$FAKE_LOG"; SEND_CWD="$R" send UserPromptSubmit --arg prompt "${PCMD:-/smart-compact-pause}"; }
+# pcmd_keep <state...>: the same, keeping the files next to the state (set_state starts the dir afresh)
+pcmd_keep() { printf '%s\n' phase=standby phase_at="$(date +%s)" "$@" > "$SDIR/smart-compact-state"; : > "$FAKE_LOG"; SEND_CWD="$R" send UserPromptSubmit --arg prompt "${PCMD:-/smart-compact-pause}"; }
 pcmd phase=standby dirty=2
 st_all "pause-cmd-standby" "phase=standby pause=1 dirty=2"
 ck "pause-cmd-standby-obs" "$OBS_A" "$(st pause_obs)"
@@ -1549,6 +1551,22 @@ kill "$EPID"; wait "$EPID" 2>/dev/null
 PCMD='/smart-compact-pause later' TMUX_PANE='' pcmd phase=standby
 typer_gone
 ck "pause-cmd-text-no-backend" "|phase=standby pause=1" "$(grep ' send-keys ' "$FAKE_LOG")|phase=$(st phase) pause=$(st pause)"
+ck "pause-cmd-text-no-backend-kept" "later" "$(cat "$SDIR/smart-compact-typeback" 2>/dev/null)"
+# a stale recovery file from an earlier command is replaced, and the file is the user's only (0600)
+printf 'old text' > "$SDIR/smart-compact-typeback"; chmod 644 "$SDIR/smart-compact-typeback"
+PCMD='/smart-compact-pause newer text' TMUX_PANE='' pcmd_keep phase=standby
+ck "pause-cmd-text-no-backend-replaces" "newer text|600" "$(cat "$SDIR/smart-compact-typeback" 2>/dev/null)|$(stat -c %a "$SDIR/smart-compact-typeback" 2>/dev/null)"
+# two quick commands: the first one's typer (still waiting for its hook, then giving up at the cap)
+# must not overwrite what the second one left, nor type anything
+sleep 300 & EPID=$!; KILLS+=("$EPID")
+set_state phase=standby; : > "$FAKE_LOG"
+jq -n --arg tp "$TP" --arg cwd "$R" '{session_id: "sess1", transcript_path: $tp, cwd: $cwd, hook_event_name: "UserPromptSubmit", prompt: "/smart-compact-pause first"}' \
+  | SMART_COMPACT_TYPE_BACK_WAIT_SEC=1 SMART_COMPACT_ENTRY_PID=$EPID "$BASH" "$T/hooks/smart-compact-planned.sh" > "$T/out" 2> "$T/err"
+jq -n --arg tp "$TP" --arg cwd "$R" '{session_id: "sess1", transcript_path: $tp, cwd: $cwd, hook_event_name: "UserPromptSubmit", prompt: "/smart-compact-pause second"}' \
+  | TMUX_PANE='' "$BASH" "$T/hooks/smart-compact-planned.sh" > "$T/out" 2> "$T/err"
+typer_gone
+ck "pause-cmd-text-old-typer-yields" "second|" "$(cat "$SDIR/smart-compact-typeback" 2>/dev/null)|$(grep ' send-keys ' "$FAKE_LOG")"
+kill "$EPID"; wait "$EPID" 2>/dev/null
 unset FAKE_SCREEN FAKE_CURSOR
 
 # ---- leaving paused ----

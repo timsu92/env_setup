@@ -71,6 +71,10 @@
 # so this adds no delay to the slower flow, and it reaps each flow right away
 # so its PID cannot be reused before its status is read.
 #
+# The planned flow gets this script's pid in SMART_COMPACT_ENTRY_PID: what it leaves running in the
+# background after the hook (the type-back of /smart-compact-pause) waits for this script, the hook
+# Claude Code waits for, to end.
+#
 # Only bash builtins and cat, mktemp, rm, jq/python3 are used here.
 set -u
 
@@ -187,7 +191,7 @@ esac
 if [ -n "$SIG_PENDING" ]; then exit 143; fi
 
 if [ "$RUN_PLANNED" = 1 ]; then
-  SMART_COMPACT_RC_FILE="$TMP/rc-planned" "$BASH" "$DIR/smart-compact-planned.sh" < "$TMP/in" > "$TMP/out-planned" &
+  SMART_COMPACT_RC_FILE="$TMP/rc-planned" SMART_COMPACT_ENTRY_PID=$$ "$BASH" "$DIR/smart-compact-planned.sh" < "$TMP/in" > "$TMP/out-planned" &
   PID_PLANNED=$!
 fi
 if [ "$RUN_FORCED" = 1 ]; then

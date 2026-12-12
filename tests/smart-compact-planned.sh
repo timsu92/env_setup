@@ -1521,6 +1521,18 @@ PCMD=$'/smart-compact-pause first\nsecond' pcmd phase=standby
 typer_gone
 ck "pause-cmd-multiline-not-typed" "" "$(grep ' send-keys ' "$FAKE_LOG")"
 st_all "pause-cmd-multiline-state" "phase=standby pause=1"
+# the typer waits for the registered hook (the entry, which may still run the forced flow) to end, not
+# only for the planned flow: here the planned flow runs on its own with a stand-in entry pid that
+# lives on after it. Nothing is typed while the stand-in lives, the text lands once it has ended.
+sleep 300 & EPID=$!; KILLS+=("$EPID")
+set_state phase=standby; : > "$FAKE_LOG"
+jq -n --arg tp "$TP" --arg cwd "$R" '{session_id: "sess1", transcript_path: $tp, cwd: $cwd, hook_event_name: "UserPromptSubmit", prompt: "/smart-compact-pause later"}' \
+  | SMART_COMPACT_ENTRY_PID=$EPID "$BASH" "$T/hooks/smart-compact-planned.sh" > "$T/out" 2> "$T/err"
+sleep 1.5
+ck "pause-cmd-text-waits-for-entry" "" "$(grep ' send-keys ' "$FAKE_LOG")"
+kill "$EPID"; wait "$EPID" 2>/dev/null
+typer_gone
+ck "pause-cmd-text-after-entry" "tmux -S $SOCK send-keys -l -t %3 later" "$(grep ' send-keys ' "$FAKE_LOG")"
 # no tmux/screen: nothing can be typed, the command still works
 PCMD='/smart-compact-pause later' TMUX_PANE='' pcmd phase=standby
 typer_gone

@@ -35,6 +35,9 @@ __RC_FILE="${SMART_COMPACT_RC_FILE-}" __RC_EXITING=0 __RC_CODE=
 unset SMART_COMPACT_RC_FILE
 exit() { local rc=$?; __RC_CODE="${1:-$rc}"; __RC_EXITING=1; builtin exit "$__RC_CODE"; }
 [ -z "$__RC_FILE" ] || trap '[ "$__RC_EXITING" = 0 ] || { printf "%s\n" "$__RC_CODE" > "$__RC_FILE"; } 2>/dev/null' EXIT
+# The entry's pid (smart-compact.sh, the registered hook), empty when this runs on its own.
+__ENTRY_PID="${SMART_COMPACT_ENTRY_PID-}"
+unset SMART_COMPACT_ENTRY_PID
 
 # Relative to this script (~/.claude/hooks/), so a moved ~/.claude keeps working.
 LIB="$(dirname "${BASH_SOURCE[0]}")/../common-helpers.sh"
@@ -241,15 +244,16 @@ __json_block() {
   printf '{"decision":"block","reason":"%s"}\n' "$t"
 }
 
-# __type_back <text>: puts <text> back into the input box (no CR), once this flow has ended and the
-# box is empty or shows a placeholder: Claude Code clears a blocked slash command from the box and
+# __type_back <text>: puts <text> back into the input box (no CR), once the hook has ended (this
+# flow, then the entry smart-compact.sh, which may still be running the forced flow; at most 30 s
+# for both, so a reused pid cannot keep it forever) and the box is empty or shows a placeholder: Claude Code clears a blocked slash command from the box and
 # does not put it back. Runs in the background, detached from the hook's output, and gives up when
 # the box holds a draft (the user is typing again) or stays unreadable for
 # SMART_COMPACT_TYPE_BACK_TRIES looks, 0.2 s apart. One line only: a newline would submit it
 # (more lines are #99's paste). Nothing without a multiplexer.
 SMART_COMPACT_TYPE_BACK_TRIES="${SMART_COMPACT_TYPE_BACK_TRIES:-50}"
 __type_back() {
-  local text="$1" backend flow=$$
+  local text="$1" backend flow=$$ entry="$__ENTRY_PID"
   local -a bw
   backend="$(__mux_backend)"
   if [ -z "$backend" ]; then
@@ -261,7 +265,10 @@ __type_back() {
     trap - EXIT TERM HUP
     __RC_FILE=''
     # The hook has to be over first: Claude Code may not take keys into the box while it runs.
-    while kill -0 "$flow" 2>/dev/null; do sleep 0.05; done
+    for ((i = 0; i < 600; i++)); do
+      kill -0 "$flow" 2>/dev/null || { [ -n "$entry" ] && kill -0 "$entry" 2>/dev/null; } || break
+      sleep 0.05
+    done
     for ((i = 0; i < SMART_COMPACT_TYPE_BACK_TRIES; i++)); do
       case "$(__mux_inputbox_state "${bw[@]}")" in
         empty|placeholder) __mux_type "${bw[@]}" "$text"; builtin exit 0 ;;

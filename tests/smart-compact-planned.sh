@@ -1152,6 +1152,32 @@ ck "pick-switch-joins-round-abort-switched" "" "$(switched)"
 ck "pick-switch-joins-round-abort-sent" "" "$(sent)"
 ck "pick-switch-joins-round-abort-left" "0|1" "$BOARD_MARK"
 
+# the same wait, but the user's prompt arrives (UserPromptSubmit while waiting: in a turn that auto-compacted,
+# Claude Code fires it at Enter, during PostCompact; #101). The session has compacted, so the round has no
+# reason to wait for it: its `compacted` line stays (no __round_leave), the hook ends at once, nothing is
+# switched or sent, and the flow is back in standby.
+pchist 20 10; pc_cur $R5
+printf '1 KEY1 1 1 50 %s 20 %s 1 1\n2 KEY2 0 1 10 %s 20 %s 1 1\n3 KEY3 0 1 10 %s 20 %s 1 1\n' $R5 $R7 $R5 $R7 $R5 $R7 > "$T/accounts"
+echo 'switch 3' > "$T/planned"
+rm -f "$IC_TMP_BASE/smart-compact-round"
+export SMART_COMPACT_ROUND_POLL_SEC=30
+export STUB_SIDE='[ "$1" = planned ] && [ ! -e "$IC_TMP_BASE/smart-compact-round" ] && printf "started %s\nsession other compacting %s\n" "$(date +%s)" "$(date +%s)" > "$IC_TMP_BASE/smart-compact-round"; "'"$T"'/apply-switch"'
+pc_bg; until_ok 5 in_sleep
+UPS_START=$(date +%s%N)
+jq -n --arg tp "$TP" --arg cwd "$T/cwd" \
+  '{session_id: "sess1", transcript_path: $tp, cwd: $cwd, hook_event_name: "UserPromptSubmit", prompt: "look at this first"}' \
+  | "$T/hooks/smart-compact.sh" > "$T/ups-out" 2>/dev/null; UPS_RC=$?
+pc_wait 5
+UPS_MS=$(( ($(date +%s%N) - UPS_START) / 1000000 ))
+unset STUB_SIDE SMART_COMPACT_ROUND_POLL_SEC
+BOARD_MARK="$(sed -n 's/^session sess1 \([a-z]*\) .*/\1/p' "$IC_TMP_BASE/smart-compact-round" 2>/dev/null)|$(grep -c '^session other ' "$IC_TMP_BASE/smart-compact-round" 2>/dev/null)"
+rm -f "$IC_TMP_BASE/smart-compact-round" "$IC_TMP_BASE"/smart-compact-round-list.*
+: > "$T/accounts"; : > "$T/planned"
+ck "waiting-prompt-keeps-compacted" "compacted|1" "$BOARD_MARK"
+ck "waiting-prompt-hook-ended" "ended (ups rc=0 out=)" "$([ "$RC" != timeout ] && [ "$UPS_MS" -lt 5000 ] && echo ended || echo "still running ($RC, ${UPS_MS}ms)") (ups rc=$UPS_RC out=$(cat "$T/ups-out"))"
+ck "waiting-prompt-nothing-sent" "|" "$(switched)|$(sent)"
+st_all "waiting-prompt-standby" "phase=standby pc_pid=0"
+
 # the same wait, ended by a kill (what `smart-compact unhold` sends): the list file goes with the hook
 pchist 20 10; pc_cur $R5
 printf '1 KEY1 1 1 50 %s 20 %s 1 1\n2 KEY2 0 1 10 %s 20 %s 1 1\n3 KEY3 0 1 10 %s 20 %s 1 1\n' $R5 $R7 $R5 $R7 $R5 $R7 > "$T/accounts"

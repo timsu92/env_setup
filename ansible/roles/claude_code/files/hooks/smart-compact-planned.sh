@@ -354,8 +354,20 @@ __on_pause_cmd() {
   return 0
 }
 
+# __release_waiting <pid>: the planned flow's PostCompact that waits (its pc_pid) is let go the way
+# `smart-compact unhold` does it: SIGTERM, only to a live smart-compact-planned process (a pid given
+# to another program since is left alone). Its handler (__on_signal) puts the flow back in standby
+# with suppress and sends nothing, and it does not leave the round (#101). 1 when there was nothing
+# to signal.
+__release_waiting() {
+  local cmd
+  [ "${1:-0}" -gt 0 ] 2>/dev/null && [ "$1" != $$ ] || return 1
+  cmd="$({ tr '\0' ' ' < "/proc/$1/cmdline"; } 2>/dev/null)"
+  case "$cmd" in *smart-compact-planned*) kill -TERM "$1" 2>/dev/null ;; *) return 1 ;; esac
+}
+
 __on_prompt() {
-  local prompt first kind=other seen
+  local prompt first kind=other seen pc=0
   prompt="$(__field prompt)"
   # A background agent's hand-back or a background shell's completion notice
   # is not the user speaking.
@@ -410,6 +422,7 @@ __on_prompt() {
     __phase_set standby
   fi
   if __planned_owns; then seen="$IC_phase"; else seen=standby; fi
+  [ "$seen" != waiting ] || pc="${IC_pc_pid:-0}"
   __state_write "$SDIR"
   __unlock
   # /smart-compact-exempt: this session is not waited for in the round that is on. Marked after the state lock
@@ -422,7 +435,13 @@ __on_prompt() {
   # stays: it is a text a subagent call queued, delivered on the main agent's
   # next PostToolUse. The pause text, which a prompt may have made the agent
   # forget, is sent again on each completed task by the completion branch.
+  # waiting is given up too, but through its PostCompact (__release_waiting): this prompt comes during
+  # PostCompact only in a turn that auto-compacted (Claude Code fires UserPromptSubmit at Enter then;
+  # after a /compact it waits for the hook to end), and the session has compacted, so it stays
+  # `compacted` on the round's board instead of leaving the round, and the hook ends at once instead of
+  # at its next look (#101). With no live PostCompact to signal, the takeover is the plain one.
   if [ "$kind" = other ] && [ "$seen" != standby ] && [ "$seen" != armed ] && [ "$seen" != paused ]; then
+    if [ "$seen" = waiting ] && __release_waiting "$pc"; then return 0; fi
     __ic_takeover nonstandby || true
   fi
 }

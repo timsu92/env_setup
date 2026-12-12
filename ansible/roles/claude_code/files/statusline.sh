@@ -903,7 +903,8 @@ if [ -n "$__ic_sdir" ] && declare -F __state_read >/dev/null && declare -F __bud
   else
     __ic_warn=0
     __ic_text=""
-    if [ "$__ic_phase" != standby ]; then
+    # (standby shows nothing, except a pause flag waiting for the next planned switch)
+    if [ "$__ic_phase" != standby ] || [ "$IC_pause" = 1 ]; then
       __ic_text="$__ic_label$__ic_flags$__ic_boxfail"
       __ic_text="${__ic_text# }"
     fi

@@ -153,6 +153,8 @@ new_session; state phase=armed pause=1 skip=1 "ledger=$LEDGER"; hist 3.3
 render; line3_is "pause flag while armed" '📋 2 left · budget 9 [armed] pause skip'
 new_session; state phase=standby pause=1 "ledger=$LEDGER"; hist 3.3
 render; line3_is "pause flag in standby" '📋 2 left · budget 9 pause'
+new_session; state phase=standby pause=1
+render; line3_is "pause flag in standby, no ledger" 'pause'
 new_session; state phase=compacting kind=forced "phase_at=$((NOW-5))" pause=1
 render; line3_is "pause flag during a forced compact" '[compacting] pause'
 new_session; state phase=stopped kind=planned "phase_at=$((NOW-81))" "ledger=$LEDGER"; hist 3.3

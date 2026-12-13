@@ -129,6 +129,9 @@ SMART_COMPACT_RESUME_REPLY_STOPPED='smart compact：已恢復，一分鐘內沒�
 SMART_COMPACT_RESUME_REPLY_ARMED='smart compact：已取消暫停，agent 做完這個 task 停下後會自動 compact'
 SMART_COMPACT_RESUME_REPLY_STANDBY='smart compact：已清掉暫停、skip 與 suppress，下一次計畫切換照常進行'
 SMART_COMPACT_RESUME_REPLY_LATER='smart compact：已清掉暫停、skip 與 suppress，這次的流程照常進行'
+# ... and when text typed after it went back into the box where the resume would lead to stopped or armed:
+# the text keeps idle_prompt from coming, so that resume does nothing (#107).
+SMART_COMPACT_RESUME_REPLY_TEXT='smart compact：指令後面帶了文字，所以這次 resume 沒有生效，要恢復請單獨送出 /smart-compact-resume'
 
 # ---- the forced switch flow (hooks/smart-compact-forced.sh) ----
 # A stopping phase older than this means the queued /compact never ran.
@@ -3479,7 +3482,7 @@ __typeback_save() {
 # HW_DRAFT_READABLE says whether they are the whole text (no overflow marker,
 # no pasted text placeholder), HW_DRAFT_TEXT holds the text to type back.
 # 0: decided. 2: not now (a dialog is open, or a hinted draft cannot be read
-# whole: overflow, pasted text, rows a narrower pane could have wrapped), the caller waits or looks
+# whole: overflow, pasted text), the caller waits or looks
 # again later. 1: no (unsure box, no rows, a draft on screen).
 __box_plan() {
   local head rows hint more pasted w again
@@ -3941,12 +3944,12 @@ __box_render() {
 # cannot be told. A row break is a hard cut when the row has no space and is
 # full (or one cell short with a wide character next), else a wrap at a dropped
 # space, which needs the next word not to have fitted on the row; a break that
-# is neither is a typed newline, kept as one (#99), but only when no narrower
-# pane explains it: with M the widest row's cells (M < width), when any row
-# break read as a newline would also be a wrap or a hard cut at width M, the
-# rows may be another width's layout with one newline fewer, so rc 1 (the
-# caller waits, as #96 did for any newline), however sure the other breaks are. A `[Pasted text …]` placeholder is not
-# the text. The answer laid out again must give the same rows. A full row that
+# is neither is a typed newline, kept as one (#99). All three are judged at
+# this width only: rows another (narrower) width laid out read their wraps as
+# newlines, which is taken (#107) rather than waiting, so a first row that is
+# the widest (`fix the bug` / `thanks`) is read too. A `[Pasted text …]`
+# placeholder is not the text. The answer laid out again must give the same
+# rows. A full row that
 # holds a space, where joining it to the next row with no space (one word
 # wider than a row, cut where it stands) lays out to the same rows, cannot be
 # told apart: it is read as a cut when the characters on both sides of the
@@ -3969,18 +3972,12 @@ __box_unwrap() {
       if (n == 0) exit 1
       pj = R[1]; for (k = 2; k <= n; k++) pj = pj " " R[k]
       if (pj ~ ENVIRON["IC_PASTED"]) exit 1
-      mx = 0; amb = 0
-      for (k = 1; k <= n; k++) { C[k] = cells(R[k]); if (C[k] > mx) mx = C[k] }
       for (k = 1; k < n; k++) {
-        c = C[k]; full = c == w || (c == w - 1 && firstwide(R[k + 1]))
+        c = cells(R[k]); full = c == w || (c == w - 1 && firstwide(R[k + 1]))
         if (index(R[k], " ") == 0 && full) S[k] = ""
         else if (c + 1 + cells(firstword(R[k + 1])) > w) { S[k] = " "; if (full) FW[k] = 1 }
-        else {
-          S[k] = "\n"
-          if ((index(R[k], " ") == 0 && c == mx) || c + 1 + cells(firstword(R[k + 1])) > mx) amb = 1
-        }
+        else S[k] = "\n"
       }
-      if (amb && mx < w) exit 1
       # (#102) a full row with a space read as a wrap: when the row below can also be the rest of one
       # word wider than a row, cut right there, both texts give these rows. Not refused (spec, the
       # user'"'"'s 2026-12-13 decision): a wide character on both sides of the break makes it a cut

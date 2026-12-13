@@ -1834,11 +1834,100 @@ st_all "resume-cmd-not-first-word" "phase=paused dirty=3"
 no_stdout "resume-cmd-not-first-word-quiet"
 RCMD='/smart-compact-resumex' rcmd phase=standby dirty=2
 st_all "resume-cmd-other-word" "phase=standby dirty=3"
-# text after the command goes back into the box, as for pause
-RCMD='/smart-compact-resume  then the docs ' rcmd phase=standby
+# text after the command (#107): typed back into the box as for pause. Where the resume would lead to
+# a state that waits for idle_prompt (stopped: from paused, from stopped, from a standby that would stop;
+# armed), the text in the box keeps that idle_prompt from coming, so the resume does nothing: phase,
+# phase_at and the flags stay, the answer says why. Elsewhere it resumes as without text.
+RS_TEXT="$(txt SMART_COMPACT_RESUME_REPLY_TEXT)"
+ck "resume-text-reply-one-line" "1 0 new" "$([ -n "$RS_TEXT" ] && echo 1 || echo 0) $(printf '%s' "$RS_TEXT" | tr -cd '\n' | wc -c | tr -d ' ') $(printf '%s\n' "$RS_STOPPED" "$RS_ARMED" "$RS_STANDBY" "$RS_LATER" | grep -qxF -- "$RS_TEXT" && echo old || echo new)"
+# rtext <name> <state...>: the resume with text from that state; the state must stay as written
+# shellcheck disable=SC2086  # $FLAGS: several key=value words on purpose
+rtext() {
+  local name="$1"; shift
+  RCMD='/smart-compact-resume  then the docs ' rcmd "$@"
+  typer_gone
+  local exp='' a
+  for a in "$@"; do case "$a" in *' '*) ;; *) exp+="$a " ;; esac; done   # (cheap_obs has blanks: not compared)
+  st_all "$name" "${exp% }"
+  ck "$name-block" "rc=0 $(blk "$RS_TEXT")" "rc=$RC $(outj)"
+  ck "$name-typed-back" "tmux -S $SOCK send-keys -l -t %3 then the docs " "$(grep ' send-keys ' "$FAKE_LOG")"
+}
+seed 20
+OLD_AT=$(( $(date +%s) - 50 ))
+rtext resume-cmd-text-paused phase=paused kind=planned phase_at=$OLD_AT cheap_obs="$OBS_A" armed_key=KEY1 $FLAGS
+rtext resume-cmd-text-stopped phase=stopped kind=planned phase_at=$OLD_AT armed_key=KEY1 armed_win=5h armed_resets=$R5 $FLAGS
+# (budget 2, context reached, tmux: without text this standby would stop, see resume-cmd-standby-stopped)
+rtext resume-cmd-text-standby-would-stop phase=standby phase_at=$OLD_AT $FLAGS
+# another hook makes the phase standby between the reading before the lock and the lock (paused with the same
+# account before, so no budget was read): the resume reads again for that standby, which would stop, so the text
+# still makes it do nothing. The change is injected right after the reading saw paused: at its __obs_same (an awk
+# wrapper first on PATH that rewrites the state once, then runs the real awk).
+mkdir -p "$T/awkbin"
+printf '#!/bin/bash\ncase "$*" in *"x = a - b"*) [ -e "%s" ] && { rm -f "%s"; printf "%%s\\n" phase=standby phase_at=%s dirty=0 %s > "%s"; } ;; esac\nexec %s "$@"\n' \
+  "$T/inject" "$T/inject" "$OLD_AT" "$FLAGS" "$SDIR/smart-compact-state" "$(command -v awk)" > "$T/awkbin/awk"
+chmod +x "$T/awkbin/awk"
+set_state phase=paused kind=planned phase_at=$OLD_AT cheap_obs="$OBS_A" armed_key=KEY1 $FLAGS
+: > "$FAKE_LOG"; : > "$T/inject"
+PATH="$T/awkbin:$PATH" SEND_CWD="$R" send UserPromptSubmit --arg prompt '/smart-compact-resume  then the docs '
+ck "resume-cmd-text-standby-raced-injected" "yes" "$([ ! -e "$T/inject" ] && echo yes || echo no)"
 typer_gone
+st_all "resume-cmd-text-standby-raced" "phase=standby phase_at=$OLD_AT $FLAGS"
+ck "resume-cmd-text-standby-raced-block" "$(blk "$RS_TEXT")" "$(outj)"
+# the same race without text: the resume is as before #107, no second reading (no helper call), the standby stays
+# standby and the flags go
+set_state phase=paused kind=planned phase_at=$OLD_AT cheap_obs="$OBS_A" armed_key=KEY1 $FLAGS
+: > "$FAKE_LOG"; : > "$T/inject"
+PATH="$T/awkbin:$PATH" SEND_CWD="$R" send UserPromptSubmit --arg prompt '/smart-compact-resume'
+ck "resume-cmd-standby-raced-injected" "yes" "$([ ! -e "$T/inject" ] && echo yes || echo no)"
+st_all "resume-cmd-standby-raced" "phase=standby $CLEARED"
+ck "resume-cmd-standby-raced-block" "$(blk "$RS_STANDBY")|0" "$(outj)|$(grep -c '^helper ' "$FAKE_LOG")"
+rtext resume-cmd-text-armed phase=armed kind=planned phase_at=$OLD_AT armed_key=KEY1 $FLAGS
+# paused whose account changed: it would recompute as standby, and that standby would stop
+cfg b@x.com
+rtext resume-cmd-text-paused-obs-changed phase=paused kind=planned phase_at=$OLD_AT cheap_obs="$OBS_A" armed_key=OLD $FLAGS
+cfg a@x.com
+# the standby would stop as seen before the lock, but under the lock the account has changed: it stays
+# standby, so the resume takes effect (the decision is the lock's)
+export STUB_SIDE="[ \"\$1\" = accounts ] && printf '50 $((R5 + 18000)) 20 $R7\\n' > \"\$HWAP_HINT_DIR/usage-a@x.com-org1\""
+RCMD='/smart-compact-resume then the docs' rcmd phase=standby $FLAGS
+unset STUB_SIDE
+typer_gone
+st_all "resume-cmd-text-standby-changed-under-lock" "phase=standby $CLEARED"
+ck "resume-cmd-text-standby-changed-under-lock-block" "rc=0 $(blk "$RS_STANDBY")" "rc=$RC $(outj)"
+cfg a@x.com
+# paused whose account changed, recomputed as a standby that does not stop (budget over 2): the resume takes effect
+seed 6; cfg b@x.com
+RCMD='/smart-compact-resume then the docs' rcmd phase=paused kind=planned cheap_obs="$OBS_A" armed_key=OLD $FLAGS
+typer_gone
+st_all "resume-cmd-text-paused-obs-changed-stays" "phase=standby kind= $CLEARED"
+ck "resume-cmd-text-paused-obs-changed-stays-block" "rc=0 $(blk "$RS_STANDBY")" "rc=$RC $(outj)"
+cfg a@x.com; seed 20
+# where it resumes as without text: the flags go, the usual answer, the text is typed back
+seed 6
+RCMD='/smart-compact-resume  then the docs ' rcmd phase=standby $FLAGS
+typer_gone
+st_all "resume-cmd-text-standby-stays" "phase=standby $CLEARED"
+ck "resume-cmd-text-standby-stays-block" "rc=0 $(blk "$RS_STANDBY")" "rc=$RC $(outj)"
 ck "resume-cmd-text-typed-back" "tmux -S $SOCK send-keys -l -t %3 then the docs " "$(grep ' send-keys ' "$FAKE_LOG")"
 seed 20
+for ph in to-compact waiting; do
+  RCMD='/smart-compact-resume then the docs' rcmd phase=$ph kind=planned $FLAGS
+  typer_gone
+  st_all "resume-cmd-text-$ph" "phase=$ph kind=planned $CLEARED"
+  ck "resume-cmd-text-$ph-block" "rc=0 $(blk "$RS_LATER")" "rc=$RC $(outj)"
+done
+RCMD='/smart-compact-resume then the docs' rcmd phase=queued kind=forced interrupted=1 $FLAGS
+typer_gone
+st_all "resume-cmd-text-forced-queued" "phase=queued kind=forced $CLEARED"
+ck "resume-cmd-text-forced-queued-block" "rc=0 $(blk "$RS_LATER")" "rc=$RC $(outj)"
+# text on a line of its own counts too; blanks and newlines alone are no text
+RCMD=$'/smart-compact-resume\nthen the docs' rcmd phase=stopped kind=planned phase_at=$OLD_AT armed_key=KEY1 $FLAGS
+typer_gone
+st_all "resume-cmd-text-next-line" "phase=stopped phase_at=$OLD_AT $FLAGS"
+ck "resume-cmd-text-next-line-block" "rc=0 $(blk "$RS_TEXT")" "rc=$RC $(outj)"
+RCMD=$'/smart-compact-resume  \n\n' rcmd phase=paused kind=planned cheap_obs="$OBS_A" $FLAGS
+st_all "resume-cmd-blank-rest" "phase=stopped kind=planned $CLEARED"
+ck "resume-cmd-blank-rest-block" "rc=0 $(blk "$RS_STOPPED")" "rc=$RC $(outj)"
 unset FAKE_SCREEN FAKE_CURSOR
 
 # ---- /smart-compact-skip: handled by the hook and blocked, for the rest of the window (#98) ----

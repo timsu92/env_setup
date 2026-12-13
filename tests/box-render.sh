@@ -63,10 +63,14 @@ CJK_ROWS="a${C47}${NL}中文字 then some english words 混合的中文句子，
 r render-346-cjk-run         96 "$CJK_IN"                  "$CJK_ROWS"
 # A full row that holds a space, when the row below starts a word that, joined to the row's last
 # word, is wider than a row: a wrap at a space there and a cut inside that one long word lay out to
-# the same rows, so the text cannot be told (it was not readable before #102 either)
-u unwrap-346-cjk-run         96 "$CJK_ROWS"                '!fail'
-u unwrap-long-word-cut-or-wrap 10 "ab cdefghi${NL}jklmnop"   '!fail'
-u unwrap-long-word-ambiguous 10 "ab cdefghi${NL}jklmnopqrs" '!fail'
+# the same rows. Read anyway (spec, the user's 2026-12-13 decision): with a wide character on both
+# sides of the break it is a cut (no space, a CJK run), anything else a space
+u unwrap-346-cjk-run         96 "$CJK_ROWS"                "$CJK_IN"
+u unwrap-long-word-cut-or-wrap 10 "ab cdefghi${NL}jklmnop"   'ab cdefghi jklmnop'
+u unwrap-long-word-ambiguous 10 "ab cdefghi${NL}jklmnopqrs" 'ab cdefghi jklmnopqrs'
+C37="$(printf '中%.0s' $(seq 37))" C23="$(printf '文%.0s' $(seq 23))"
+u unwrap-english-then-cjk-run 96 "fix the bug in parser ${C37}${NL}${C23}" "fix the bug in parser ${C37}${C23}"
+u unwrap-wide-then-ascii     10 "ab 中文字${NL}defgh"        'ab 中文字 defgh'
 u unwrap-full-row-short-next 10 "ab cdefghi${NL}jk"         'ab cdefghi jk'
 u unwrap-long-word-from-row-start 10 "abcdefghij${NL}klm"   'abcdefghijklm'
 u unwrap-one-row          10 'hello'                     'hello'

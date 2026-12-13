@@ -3930,9 +3930,10 @@ __box_render() {
 # rows may be another width's layout with one newline fewer, so rc 1 (the
 # caller waits, as #96 did for any newline), however sure the other breaks are. A `[Pasted text …]` placeholder is not
 # the text. The answer laid out again must give the same rows. A full row that
-# holds a space and is read as a wrap is rc 1 too when joining it to the next
-# row with no space (one word wider than a row, cut where it stands) lays out
-# to the same rows (#102). Three cases read
+# holds a space, where joining it to the next row with no space (one word
+# wider than a row, cut where it stands) lays out to the same rows, cannot be
+# told apart: it is read as a cut when the characters on both sides of the
+# break are wide (a CJK run), else as a space (#102, spec: never refused). Three cases read
 # wrong and lay out to the same rows: a space typed right at a full row's edge
 # (read as a hard cut), extra spaces at a break (read as one) and a newline
 # typed where a wrap could also be (read as a wrap, so a space).
@@ -3940,6 +3941,7 @@ __box_unwrap() {
   IC_TXT="$(cat; printf x)" IC_W="$1" IC_PASTED="$SMART_COMPACT_PASTED_RE" LC_ALL=C awk "$__BOX_AWK_U8"'
     function cells(s,   n, i, c) { n = u8split(s); c = 0; for (i = 1; i <= n; i++) c += WD[i]; return c }
     function firstwide(s) { return u8split(s) > 0 && WD[1] == 2 }
+    function lastwide(s,   n) { n = u8split(s); return n > 0 && WD[n] == 2 }
     function firstword(s) { sub(/ .*/, "", s); return s }
     # joined(<k>): the rows joined by S[], with break <k> (0: none) joined with no space
     function joined(cut,   i, o) { o = R[1]; for (i = 1; i < n; i++) o = o (i == cut ? "" : S[i]) R[i + 1]; return o }
@@ -3962,11 +3964,15 @@ __box_unwrap() {
         }
       }
       if (amb && mx < w) exit 1
+      # (#102) a full row with a space read as a wrap: when the row below can also be the rest of one
+      # word wider than a row, cut right there, both texts give these rows. Not refused (spec, the
+      # user'"'"'s 2026-12-13 decision): a wide character on both sides of the break makes it a cut
+      # (no space, as in a CJK run), anything else stays a space
+      for (k = 1; k < n; k++) if (FW[k] && lastwide(R[k]) && firstwide(R[k + 1])) {
+        S[k] = ""; if (!same(joined(0))) S[k] = " "
+      }
       out = joined(0)
       if (!same(out)) exit 1
-      # (#102) a full row with a space read as a wrap: when the row below would also be the rest of
-      # one word wider than a row, cut right there, both texts give these rows
-      for (k = 1; k < n; k++) if (FW[k] && same(joined(k))) exit 1
       printf "%s", out
     }'
 }

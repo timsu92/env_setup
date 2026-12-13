@@ -6,7 +6,11 @@
 # rows wait on real time, so they are the ones run many times in parallel
 # under load. Usage: smart-compact-draft-restore.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib/draft-hook.sh"
-export SMART_COMPACT_RESTORE_WAIT_SEC=2
+# The follower's waits are long by default here (it stops as soon as the box changes, so a passing row does not
+# wait them out): a change on_back makes at a later look has to come before they run out, and on a loaded machine
+# a few looks can take longer than 2 s (#104). The rows whose draft never comes back wait 2 s (EXPIRE).
+export SMART_COMPACT_RESTORE_WAIT_SEC=30 SMART_COMPACT_RESTORE_GIVEUP_SEC=30
+EXPIRE=2
 LOG="$SDIR/smart-compact-restore.log"
 # fol <prompt|-> <draft rows|-> <state args...>: a forced compacting whose box was stashed
 # (the draft file says so, the model's stash holds what was in the box), PostCompact run.
@@ -20,19 +24,24 @@ fol() {
 }
 cc_pop() { mv "$CC/stash" "$CC/rows"; cc_draw; }
 # on_back <shell code>: what Claude Code does once the hook is over (cc_pop's put-back, a dialog, a queued
-# message), run by the box model at the follower's first look at the box (its first capture after it wrote
-# `restore follower started`; the hook itself captures nothing after it starts the follower). A row that played
-# it after the hook returned had to land inside the follower's SMART_COMPACT_RESTORE_WAIT_SEC (2 s here), which a
-# loaded machine can miss (#104). Set after stash_box (cc_reset clears it), before the hook runs.
+# message), run by the box model at the follower's third look at the box (its captures after it wrote
+# `restore follower started`; the hook itself captures nothing after it starts the follower): the first two looks
+# still find the box as the hook left it, so the follower has to wait for the change (a follower that took its
+# first look as final would then compare an empty box, and the row fails). A row that played
+# it after the hook returned had to land inside the follower's SMART_COMPACT_RESTORE_WAIT_SEC, which a loaded
+# machine can miss (#104). Set after stash_box (cc_reset clears it), before the hook runs.
 POP="mv '$CC/stash' '$CC/rows'; bash '$T/cc.sh' draw"
-# on_back <shell code> <n>: at the follower's nth look instead (default 1)
+# on_back <shell code> <n>: at the follower's nth look instead (default 3). on_back <shell code> go: at the first
+# look after the row has made $CC/go (a row that checks something on the waiting follower first)
 on_back() {
-  printf '%s\n' "grep -q 'restore follower started' '$LOG' 2>/dev/null || exit 0; n=\$(( \$(cat '$CC/looks' 2>/dev/null || echo 0) + 1 )); echo \$n > '$CC/looks'; [ \$n = ${2:-1} ] || exit 0; date +%s > '$CC/back-at'; $1" > "$CC/on-capture"
+  local when="[ \$n = ${2:-3} ]"
+  [ "${2:-}" != go ] || when="[ -e '$CC/go' ] && [ ! -e '$CC/backed' ] && : > '$CC/backed'"
+  printf '%s\n' "grep -q 'restore follower started' '$LOG' 2>/dev/null || exit 0; n=\$(( \$(cat '$CC/looks' 2>/dev/null || echo 0) + 1 )); echo \$n > '$CC/looks'; $when || exit 0; date +%s > '$CC/back-at'; $1" > "$CC/on-capture"
 }
-# fol_done: waits (up to 20 s) for the follower's last line
+# fol_done: waits (up to 30 s, a guard: a passing follower ends sooner) for the follower's last line
 fol_done() {
   local i
-  for ((i = 0; i < 200; i++)); do grep -q 'restore follower done' "$LOG" 2>/dev/null && return 0; sleep 0.1; done
+  for ((i = 0; i < 300; i++)); do grep -q 'restore follower done' "$LOG" 2>/dev/null && return 0; sleep 0.1; done
   echo "follower never finished: $(cat "$LOG" 2>/dev/null)"
 }
 log_has() { grep -qF "$1" "$LOG" && echo yes || echo "no: $(cat "$LOG" 2>/dev/null)"; }
@@ -41,9 +50,9 @@ stash_box() { cc_reset; printf '%s\n' "$@" > "$CC/stash"; }
 # the hook does not wait for its follower: when it returns, the follower is still waiting for the draft
 # (a follower that held the hook's output would make the hook end only with it; the wait is long here so
 # that a slow machine cannot run it out before the check)
-stash_box 'something else'; SMART_COMPACT_RESTORE_WAIT_SEC=30 fol - 'something else'
+stash_box 'something else'; on_back "$POP" go; fol - 'something else'
 ck fol-detached "follower still running when the hook returned" "$(grep -q 'restore follower done' "$LOG" && echo "follower done first (hook ${SEND_SEC}ms)" || echo 'follower still running when the hook returned')"
-sleep 0.3; cc_pop; fol_done
+: > "$CC/go"; fol_done
 ck fol-draft-restored "keys= back=yes box=something else" "keys=$(keys) back=$(log_has 'the draft is back') box=$(cc_rows)"
 
 stash_box 'something else more'; on_back "$POP"; fol - 'something else'; fol_done
@@ -63,11 +72,11 @@ fol 'fix the bug' 'fix the bug'; fol_done
 ck fol-prompt-cleared "keys= note=yes" "keys=$(keys) note=$(log_has 'not resubmitted (input box: empty)')"
 
 # never put back (the stash was overwritten): typed back, compared, CR
-stash_box 'fix the bug'; fol 'fix the bug' 'fix the bug'; fol_done
+stash_box 'fix the bug'; SMART_COMPACT_RESTORE_WAIT_SEC=$EXPIRE fol 'fix the bug' 'fix the bug'; fol_done
 ck fol-prompt-not-restored "fix the bug${NL}<CR>" "$(keys)"
 
 # (#99) never put back, more than one line: pasted back, compared, CR
-stash_box $'fix\nthe bug'; fol $'fix\nthe bug' $'fix\nthe bug'; fol_done
+stash_box $'fix\nthe bug'; SMART_COMPACT_RESTORE_WAIT_SEC=$EXPIRE fol $'fix\nthe bug' $'fix\nthe bug'; fol_done
 ck fol-prompt-multiline-not-restored "keys=<CR> pastes=1" "keys=$(keys) pastes=$(pastes)"
 # put back as its placeholder (a big paste in the prompt): pasted again, expanded, compared, CR
 stash_box 'see [Pasted text #2 +3 lines]'; cc_pasted 2 $'a\nb\nc\nd'; on_back "$POP"
@@ -78,21 +87,22 @@ ck fol-prompt-pasted-restored "keys=<CR> pastes=1 sent=see a${NL}b${NL}c${NL}d${
 cc_screen
 stash_box 'fix the bug'; on_back "$POP"; (unset TMUX TMUX_PANE; export STY="$$.x" WINDOW=0; fol 'fix the bug' 'fix the bug'); fol_done
 ck fol-screen-prompt-left "stuff= box=fix the bug note=yes" "stuff=$(grep -c -e ' -X stuff ' -e ' -X paste ' "$FAKE_LOG" | sed 's/^0$//') box=$(cc_rows) note=$(log_has 'left in the input box, not resubmitted (screen')"
-stash_box 'something'; (unset TMUX TMUX_PANE; export STY="$$.x" WINDOW=0; fol $'fix\nthe bug' 'something'); fol_done
+stash_box 'something'; (unset TMUX TMUX_PANE; export STY="$$.x" WINDOW=0 SMART_COMPACT_RESTORE_WAIT_SEC=$EXPIRE; fol $'fix\nthe bug' 'something'); fol_done
 ck fol-screen-prompt-pasted "box=fix${NL}the bug sent= note=yes" "box=$(cc_rows) sent=$(cat "$CC/submitted" 2>/dev/null) note=$(log_has 'put back into the input box, not resubmitted (screen')"
 stash_box 'something'; on_back "$POP"; (unset TMUX TMUX_PANE; export STY="$$.x" WINDOW=0; fol - 'something'); fol_done
 ck fol-screen-draft-back "stuff= note=yes" "stuff=$(grep -c ' -X stuff ' "$FAKE_LOG" | sed 's/^0$//') note=$(log_has 'a draft is back in the input box')"
 cc_noscreen
 
 # 繼續: only into an empty box
-stash_box 'something else'; fol - 'something else' interrupted=1; fol_done
+stash_box 'something else'; SMART_COMPACT_RESTORE_WAIT_SEC=$EXPIRE fol - 'something else' interrupted=1; fol_done
 ck fol-continue-empty "keys=繼續${NL}<CR> note=yes" "keys=$(keys) note=$(log_has 'did not come back')"
 stash_box 'something else'; on_back "$POP"; fol - 'something else' interrupted=1; fol_done
 ck fol-continue-draft "keys= note=yes" "keys=$(keys) note=$(log_has '繼續 not sent (input box: draft)')"
 
 # a dialog takes the input area instead of the draft coming back: nothing typed
-stash_box 'fix the bug'; on_back "printf 'Do you want to proceed?\\n  1. Yes\\n' > '$FAKE_SCREEN_DIR/%3'"
-fol 'fix the bug' 'fix the bug'; fol_done
+# (at the first look, the one the follower always takes; then it waits the dialog out, EXPIRE s)
+stash_box 'fix the bug'; on_back "printf 'Do you want to proceed?\\n  1. Yes\\n' > '$FAKE_SCREEN_DIR/%3'" 1
+SMART_COMPACT_RESTORE_WAIT_SEC=$EXPIRE fol 'fix the bug' 'fix the bug'; fol_done
 ck fol-dialog "keys= note=yes" "keys=$(keys) note=$(log_has 'not resubmitted (input box: dialog)')"
 # the box cannot be found at all: nothing typed
 stash_box 'fix the bug'; on_back "printf 'something else entirely\\n' > '$FAKE_SCREEN_DIR/%3'"
@@ -123,19 +133,16 @@ stash_box 'something else'; on_back "$POP"; fol_claude - 'something else' interr
 ck fol-claude-found-waits "keys= back=yes" "keys=$(keys) back=$(log_has 'the draft is back')"
 claude_gone
 # claude ends while the follower waits: nothing typed (no 繼續 into the empty box)
-# (SMART_COMPACT_RESTORE_WAIT_SEC=30 in these two: the follower must still be waiting when claude ends, and a 2 s wait
-# can run out first on a loaded machine; it stops within a look of claude's end either way)
-stash_box 'something else'; SMART_COMPACT_RESTORE_WAIT_SEC=30 fol_claude - 'something else' interrupted=1; sleep 0.3; claude_gone; fol_done
+stash_box 'something else'; fol_claude - 'something else' interrupted=1; sleep 0.3; claude_gone; fol_done
 ck fol-claude-gone-no-keys "" "$(keys)"
-stash_box 'fix the bug'; SMART_COMPACT_RESTORE_WAIT_SEC=30 fol_claude 'fix the bug' 'fix the bug'; sleep 0.3; claude_gone; fol_done
+stash_box 'fix the bug'; fol_claude 'fix the bug' 'fix the bug'; sleep 0.3; claude_gone; fol_done
 ck fol-claude-gone-prompt-not-typed "" "$(keys)"
 # the follower runs in a process group of its own and ignores SIGHUP
-# (a 30 s wait, as in fol-detached: the follower must still be waiting when it gets the HUP and the draft)
-stash_box 'something else'; SMART_COMPACT_RESTORE_WAIT_SEC=30 fol - 'something else'
+stash_box 'something else'; on_back "$POP" go; fol - 'something else'
 for ((i = 0; i < 200; i++)); do grep -q 'restore follower started (pid' "$LOG" 2>/dev/null && break; sleep 0.1; done
 fpid="$(sed -n 's/.*restore follower started (pid \([0-9]*\)).*/\1/p' "$LOG" | tail -n1)"
 fpg="$([ -n "$fpid" ] && ps -o pgid= -p "$fpid" 2>/dev/null | tr -d ' ')" mypg="$(ps -o pgid= -p $$ | tr -d ' ')"
-[ -n "$fpid" ] && kill -HUP "$fpid" 2>/dev/null; sleep 0.2; cc_pop; fol_done
+[ -n "$fpid" ] && kill -HUP "$fpid" 2>/dev/null; sleep 0.2; : > "$CC/go"; fol_done
 ck fol-own-group-ignores-hup "own-group=yes alive-after-hup=yes" "own-group=$([ -n "$fpg" ] && [ "$fpg" != "$mypg" ] && echo yes || echo "no ($fpg vs $mypg)") alive-after-hup=$(log_has 'the draft is back')"
 # a stash whose rows were not the whole text (readable=0): no long wait for a compare that cannot match
 stash_box 'line 7' 'line 8'; reset; hw_state phase=compacting
@@ -149,7 +156,7 @@ ck fol-unreadable-stops-early "fast=yes note=yes" "fast=$([ -s "$CC/back-at" ] &
 # no stash, but the box shows only part of the prompt (overflow): a follower waits it out, then compares
 cc_reset 'line 7' 'line 8'; printf '↑ 6 more' > "$CC/more"; cc_draw
 reset; hw_state phase=compacting; printf '%s' $'line 7\nline 8' > "$SDIR/smart-compact-prompt"
-on_back "rm -f '$CC/more'; bash '$T/cc.sh' draw" 2
+on_back "rm -f '$CC/more'; bash '$T/cc.sh' draw"
 send PostCompact --arg trigger manual
 ck fol-more-waits "keys= rc=0" "keys=$(keys) rc=$RC"
 fol_done

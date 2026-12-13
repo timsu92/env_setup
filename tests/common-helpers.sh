@@ -1853,4 +1853,46 @@ for pp in jq python3; do
   for e in $left; do kill "${e%%:*}" 2>/dev/null; done
 done
 
+# ---- __stopped_ttl: stopped's timeout from Claude Code's idle_prompt threshold (closing review of #92) ----
+# The spec: messageIdleNotifThresholdMs (default 60000) plus 20 s. Claude Code 2.1.346 reads it from its global config,
+# <CLAUDE_CONFIG_DIR or ~>/.claude.json (the e2e scenario idle-after-block sets it there and measures it). Seconds are
+# rounded up; a value that is missing or not a non-negative number falls back to 80 (SMART_COMPACT_STOPPED_TTL_SEC).
+ck() { if [ "$2" = "$3" ]; then pass "$1" "$4"; else bad "$1" "$4" "want '$2', got '$3'"; fi; }
+STL="$T/stl"; mkdir -p "$STL"
+while IFS='|' read -r name json want; do
+  [ "$json" = MISSING ] && rm -f "$STL/.claude.json" || printf '%s\n' "$json" > "$STL/.claude.json"
+  got="$(CLAUDE_CONFIG_DIR="$STL" ic __stopped_ttl 2>&1)"
+  ck "stopped-ttl-$name" "$want" "$got" "~/.claude.json $json: stopped times out after $want s"
+  got="$(CLAUDE_CONFIG_DIR="$STL" PATH="$CTX_NOJQ" "$CTX_NOJQ/bash" -c 'set -u; . "$1"; __stopped_ttl' _ "$T/common-helpers.sh" 2>&1)"
+  ck "stopped-ttl-nojq-$name" "$want" "$got" "no jq (python 3): $json gives $want s as well"
+done <<'ROWS'
+default|{"theme":"dark"}|80
+missing-file|MISSING|80
+set-30s|{"messageIdleNotifThresholdMs":30000}|50
+set-90s|{"messageIdleNotifThresholdMs":90000}|110
+round-up|{"messageIdleNotifThresholdMs":1500}|22
+zero|{"messageIdleNotifThresholdMs":0}|20
+fraction|{"messageIdleNotifThresholdMs":2500.5}|23
+negative|{"messageIdleNotifThresholdMs":-5}|80
+string|{"messageIdleNotifThresholdMs":"30000"}|80
+null|{"messageIdleNotifThresholdMs":null}|80
+boolean|{"messageIdleNotifThresholdMs":true}|80
+nested|{"projects":{"x":{"messageIdleNotifThresholdMs":1000}}}|80
+broken|{"messageIdleNotifThresholdMs":30000|80
+not-object|[1,2]|80
+ROWS
+printf '{"messageIdleNotifThresholdMs":30000}\n' > "$STL/.claude.json"
+got="$(CLAUDE_CONFIG_DIR="$STL" PATH="$CTX_NOPY" "$CTX_NOPY/bash" -c 'set -u; . "$1"; __stopped_ttl' _ "$T/common-helpers.sh" 2>&1)"
+ck stopped-ttl-no-parser 80 "$got" "neither jq nor python: 80, nothing on stderr"
+mkdir -p "$STL/home"; printf '{"messageIdleNotifThresholdMs":10000}\n' > "$STL/home/.claude.json"
+got="$(env -u CLAUDE_CONFIG_DIR HOME="$STL/home" bash -c 'set -u; . "$1"; __stopped_ttl' _ "$T/common-helpers.sh" 2>&1)"
+ck stopped-ttl-home 30 "$got" "no CLAUDE_CONFIG_DIR: ~/.claude.json is read"
+# the planned flow's timeout rule uses it: stopped 51 s old with a 30 s threshold has expired, 49 s old has not
+printf '{"messageIdleNotifThresholdMs":30000}\n' > "$STL/.claude.json"
+for age in 49 51; do
+  got="$(CLAUDE_CONFIG_DIR="$STL" bash -c 'set -u; . "$1"; IC_kind=planned IC_phase=stopped IC_phase_at=$(( 1000 - $2 )) IC_armed_key=k IC_armed_win=5h IC_armed_resets=1; __phase_ttl_check 1000; echo "$? $IC_phase"' _ "$T/common-helpers.sh" "$age" 2>&1)"
+  ck "stopped-ttl-check-$age" "$([ "$age" = 51 ] && echo '0 standby' || echo '1 stopped')" "$got" "a 30 s threshold: stopped $age s old $([ "$age" = 51 ] && echo has || echo has not) expired (50 s)"
+done
+rm -rf "$STL"
+
 exit $fail

@@ -25,8 +25,11 @@ SMART_COMPACT_ROUND_ASK_SEC="${SMART_COMPACT_ROUND_ASK_SEC:-120}"
 # `accounts` confirmation (a `cswap list`, up to 30 + 5 as well), with room to spare.
 SMART_COMPACT_SWITCH_CLAIM_TTL_SEC="${SMART_COMPACT_SWITCH_CLAIM_TTL_SEC:-120}"
 # stopped waits for idle_prompt, which Claude Code sends once per turn after the user has not
-# typed for messageIdleNotifThresholdMs (60000 by default): one that has not come 20 s after that
-# is not coming, and the session reads as standby again (nudgeable, see __round_nudge).
+# typed for messageIdleNotifThresholdMs (60000 by default, read from Claude Code's global config,
+# see __stopped_ttl): one that has not come SMART_COMPACT_IDLE_GRACE_SEC after that is not coming,
+# and the session reads as standby again (nudgeable, see __round_nudge). SMART_COMPACT_STOPPED_TTL_SEC
+# is that timeout with the default threshold, used when the setting cannot be read.
+SMART_COMPACT_IDLE_GRACE_SEC=20
 SMART_COMPACT_STOPPED_TTL_SEC=80
 # Both flows start a compact only when the context has reached this many tokens
 # (see __context_ready).
@@ -2662,11 +2665,51 @@ __forced_owns() {
   case "${IC_phase:-standby}" in queued|stopping|compacting|waiting) return 0 ;; *) return 1 ;; esac
 }
 
+# __stopped_ttl: prints stopped's timeout in seconds: Claude Code's messageIdleNotifThresholdMs
+# (rounded up to seconds) plus SMART_COMPACT_IDLE_GRACE_SEC. Claude Code keeps the setting in its
+# global config, the file __obs_key reads (<CLAUDE_CONFIG_DIR or ~/.claude>/.config.json when it
+# exists, else <CLAUDE_CONFIG_DIR or ~>/.claude.json; 2.1.346 measured, the e2e scenario
+# idle-after-block). A file or value that cannot be read, or one that is not a non-negative number,
+# gives SMART_COMPACT_STOPPED_TTL_SEC (the 60000 default plus the grace). Prints nothing else.
+__stopped_ttl() {
+  local home cfg py v=''
+  home="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
+  if [ -f "$home/.config.json" ]; then
+    cfg="$home/.config.json"
+  else
+    cfg="${CLAUDE_CONFIG_DIR:-$HOME}/.claude.json"
+  fi
+  if [ -f "$cfg" ] && [ -r "$cfg" ] && py="$(__json_parser)"; then
+    if [ -z "$py" ]; then
+      v="$(jq -r 'if type == "object" then .messageIdleNotifThresholdMs else null end
+        | if type == "number" and . >= 0 then (. / 1000 | ceil) else empty end' "$cfg" 2>/dev/null)"
+    else
+      v="$(IC_CFG="$cfg" "$py" - <<'PYEOF' 2>/dev/null
+import json, math, os
+try:
+    with open(os.environ['IC_CFG'], encoding='utf-8') as f:
+        d = json.load(f)
+    m = d.get('messageIdleNotifThresholdMs') if isinstance(d, dict) else None
+    if isinstance(m, (int, float)) and not isinstance(m, bool) and m >= 0:
+        print(int(math.ceil(m / 1000.0)), end='')
+except Exception:
+    pass
+PYEOF
+)"
+    fi
+  fi
+  case "$v" in
+    ''|*[!0-9]*) printf '%s' "$SMART_COMPACT_STOPPED_TTL_SEC" ;;
+    *) printf '%s' $((10#$v + SMART_COMPACT_IDLE_GRACE_SEC)) ;;
+  esac
+}
+
 # __phase_ttl_check <now>: works on the IC_* variables the caller just read
 # (the caller holds the lock and writes afterwards). A phase that outlived
 # its timeout goes back to standby with suppress=1 for the window it was
 # armed on; armed_* is copied rather than asking the helper because the
-# helper must not run under the lock. Returns 0 when it expired one. A phase
+# helper must not run under the lock. stopped's timeout follows Claude Code's idle_prompt
+# threshold (__stopped_ttl). Returns 0 when it expired one. A phase
 # the forced flow owns is never expired here (it runs its own timeouts).
 __phase_ttl_check() {
   local ttl
@@ -2674,7 +2717,7 @@ __phase_ttl_check() {
   case "$IC_phase" in
     to-compact|continuing) ttl="$SMART_COMPACT_SENT_TTL_SEC" ;;
     compacting) ttl="$SMART_COMPACT_COMPACT_TTL_SEC" ;;
-    stopped) ttl="$SMART_COMPACT_STOPPED_TTL_SEC" ;;
+    stopped) ttl="$(__stopped_ttl)" ;;
     *) return 1 ;;
   esac
   [ $(( $1 - IC_phase_at )) -gt "$ttl" ] || return 1
@@ -3499,6 +3542,10 @@ __typeback_save() {
 # __mux_put). The box's rows go in HW_DRAFT_ROWS (HW_DRAFT_N of them),
 # HW_DRAFT_READABLE says whether they are the whole text (no overflow marker,
 # no pasted text placeholder), HW_DRAFT_TEXT holds the text to type back.
+# On screen (#99, closing review of #92) a draft with no stash hint is a
+# stash with no rows (HW_DRAFT_READABLE=0: nothing is compared later, Claude
+# Code puts the draft back by itself) and one under the hint is 2, as it can
+# be neither stashed nor read back.
 # 0: decided. 2: not now (a dialog is open, or a hinted draft cannot be read
 # whole: overflow, pasted text, screen), the caller waits or looks
 # again later. 1: no (unsure box, no rows, no box head on screen).
@@ -3513,6 +3560,13 @@ __box_plan() {
       dialog) return 2 ;;
       *) return 1 ;;
     esac
+    if [ "$1" = screen ]; then
+      head="$(__mux_box_head_screen "$2" "$3")" || return 1
+      read -r hint more pasted <<< "$head"
+      [ "$hint" = 1 ] && return 2
+      HW_PLAN=stash
+      return 0
+    fi
     [ "$1" = tmux ] || return 1
     rows="$(__mux_box_read "$2" "$3")" || return 1
     head="${rows%%$'\n'*}"
@@ -3542,10 +3596,6 @@ __box_plan() {
 # `round=<id> at=<epoch>` line comes before the rows, so that session's
 # PostCompact can tell this round's draft from a stale one
 # (__hw_foreign_draft). HW_PLAN retype-pending (a retype whose /compact went
-# On screen (#99, closing review of #92) a draft with no stash hint is a
-# stash with no rows (HW_DRAFT_READABLE=0: nothing is compared later, Claude
-# Code puts the draft back by itself) and one under the hint is 2, as it can
-# be neither stashed nor read back.
 # in without its CR, so the cleared draft is not back in the box yet) adds a
 # `text=<HW_DRAFT_TEXT>` line after that, the text to type back, with `\` as
 # `\\` and a newline as `\n` (#99: a retyped draft can have more lines). A stamped
@@ -3560,13 +3610,6 @@ __box_draft_write() {
     textl="${HW_DRAFT_TEXT//\\/\\\\}"; textl="text=${textl//$'\n'/\\n}"$'\n'
   fi
   [ -z "${2:-}" ] || [ -z "${BOX_SAVED_PATH:-}" ] || savedl="saved=$BOX_SAVED_PATH"$'\n'
-    if [ "$1" = screen ]; then
-      head="$(__mux_box_head_screen "$2" "$3")" || return 1
-      read -r hint more pasted <<< "$head"
-      [ "$hint" = 1 ] && return 2
-      HW_PLAN=stash
-      return 0
-    fi
   tmp="$(mktemp "$1.XXXXXX" 2>/dev/null)" \
     && { printf 'mode=%s\nreadable=%s\n%s%s%s%s\n' "$HW_PLAN" "$HW_DRAFT_READABLE" "$stamp" "$textl" "$savedl" "$HW_DRAFT_ROWS" > "$tmp" \
       && mv -f "$tmp" "$1" || rm -f "$tmp"; } 2>/dev/null

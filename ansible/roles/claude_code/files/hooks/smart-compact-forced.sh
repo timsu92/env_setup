@@ -572,15 +572,17 @@ __hw_note() { echo "smart-compact: account switched after compact; $1" >&2; }
 # differs), so a box Claude Code or the user is still changing is not
 # compared halfway. HW_CMP: same, differs, empty (or a placeholder),
 # unreadable (overflow or pasted text: not the whole text), dialog (one is
-# open: no key may go in) or unsure.
+# open: no key may go in), queued (a message the user sent waits in Claude
+# Code's queue: no key either, #101) or unsure.
 __hw_box_compare() {
-  local want="$4" prev='' cur='' head hint more pasted i
+  local want="$4" prev='' cur='' head hint more pasted i box
   HW_CMP=differs HW_CMP_MORE=0 HW_CMP_ROWS=
   for ((i = 0; i < 5; i++)); do
-    case "$(__mux_inputbox_state "$1" "$2" "$3")" in
+    box="$(__mux_inputbox_state "$1" "$2" "$3")"
+    case "$box" in
       empty|placeholder) HW_CMP=empty; return 0 ;;
       draft) ;;
-      dialog) HW_CMP=dialog; return 0 ;;
+      dialog|queued) HW_CMP="$box"; return 0 ;;
       *) HW_CMP=unsure; return 0 ;;
     esac
     cur="$(__mux_box_read "$2" "$3")" || { HW_CMP=unsure; return 0; }
@@ -596,6 +598,28 @@ __hw_box_compare() {
   if [ "$more" != 0 ] || [ "$pasted" != 0 ]; then HW_CMP=unreadable
   elif [ "$cur" = "$want" ]; then HW_CMP=same
   fi
+}
+
+# __hw_queued_note: the note for a queued message (#101): Claude Code sends
+# it once the hook is over, so nothing of this flow goes in, whatever it was
+# going to be.
+__hw_queued_note() {
+  if [ "$HW_had_prompt" = 1 ]; then __hw_note "the blocked prompt was not resubmitted (input box: queued)"
+  elif [ "$HW_was_interrupted" = 1 ]; then __hw_note "繼續 not sent (input box: queued)"
+  else __hw_note "the draft was not checked (input box: queued)"
+  fi
+}
+
+# __hw_still <empty|draft> <backend words...>: one more look at the box right
+# before a key goes in, after the capture that chose the key (a message can
+# get queued, or a dialog open, in between, #101): 0 when it still reads
+# <empty> (or a placeholder) or <draft>, else 1 with the state in HW_STILL.
+__hw_still() {
+  local want="$1"
+  shift
+  HW_STILL="$(__mux_inputbox_state "$@")"
+  case "$want:$HW_STILL" in empty:empty|empty:placeholder|draft:draft) return 0 ;; esac
+  return 1
 }
 
 # __hw_expand <backend words...> <rows>: after __hw_box_compare read the box as
@@ -615,6 +639,8 @@ __hw_expand() {
     m="$(__pasted_expect "${PASTED_PARTS[i]}")" || return 0
     [ "${ph[i]#* }" = "$m" ] || return 0
   done
+  # (one more look before pasting: a message queued since the comparison gets nothing, #101)
+  __hw_still draft "$@" || { HW_CMP="$HW_STILL"; return 0; }
   for ((i = 0; i < ${#PASTED_PARTS[@]}; i++)); do
     __mux_paste "$1" "$2" "$3" "${PASTED_PARTS[i]}" || return 0
   done
@@ -643,7 +669,9 @@ __hw_expand() {
 # as the box shows it once every placeholder is expanded (__pasted_split), and
 # its placeholders in the box are expanded first (__hw_expand).
 # A draft gets no key: it is only compared, in a note. 繼續 goes out only
-# when the main agent was interrupted and the box is empty.
+# when the main agent was interrupted and the box is empty. A queued message
+# stops everything (__hw_queued_note), and every key is preceded by one more
+# look at the box (__hw_still).
 # screen (#99): a blocked prompt cannot be compared, so it never gets a CR
 # (__hw_after_screen_prompt).
 __hw_after() {
@@ -657,6 +685,7 @@ __hw_after() {
       case "$(__mux_inputbox_state "$@")" in
         draft) restored=1; break ;;
         empty|placeholder|dialog) ;;
+        queued) __hw_queued_note; return 0 ;;
         *) __hw_note "the input box could not be read after the compact (draft not checked)"; return 0 ;;
       esac
       [ "$(date +%s)" -lt "$end" ] && __proc_claude_alive || break
@@ -672,10 +701,11 @@ __hw_after() {
   fi
   # A stash whose rows were not the whole text: nothing to compare, say what is there.
   if [ "$HW_had_prompt" != 1 ] && [ -n "$HW_draft_mode" ] && [ "$HW_draft_readable" != 1 ]; then
-    case "$(__mux_inputbox_state "$@")" in
+    HW_CMP="$(__mux_inputbox_state "$@")"
+    case "$HW_CMP" in
       draft) HW_CMP=same ;;
       empty|placeholder) HW_CMP=empty ;;
-      dialog) HW_CMP=dialog ;;
+      dialog|queued) ;;
       *) HW_CMP=unsure ;;
     esac
     __hw_after_draft "$@"
@@ -706,13 +736,20 @@ __hw_after() {
   fi
   if [ "$HW_had_prompt" = 1 ]; then
     if [ "$HW_CMP" = empty ] && { [ "$how" = restore ] && [ "$restored" = 0 ] || [ "${HW_prompt:0:1}" = / ]; }; then
-      if __mux_put "$@" "$PASTED_TEXT"; then
+      if ! __hw_still empty "$@"; then
+        __hw_note "the blocked prompt was not resubmitted (input box: $HW_STILL)"; return 0
+      elif __mux_put "$@" "$PASTED_TEXT"; then
         __hw_box_compare "$@" "$want"
       else
         __hw_note "the blocked prompt was not put back (the keys or the paste failed)"; return 0
       fi
     fi
-    if [ "$HW_CMP" = same ]; then __mux_cr "$@" || true; return 0; fi
+    if [ "$HW_CMP" = same ]; then
+      if __hw_still draft "$@"; then __mux_cr "$@" || true
+      else __hw_note "the blocked prompt was not resubmitted (input box: $HW_STILL)"
+      fi
+      return 0
+    fi
     __hw_note "the blocked prompt was not resubmitted (input box: $HW_CMP)"
     return 0
   fi
@@ -734,7 +771,9 @@ __hw_after_screen_prompt() {
     empty|placeholder)
       if { [ "$how" = restore ] && [ "$restored" = 0 ]; } || [ "${HW_prompt:0:1}" = / ]; then
         __pasted_split "$HW_prompt"
-        if __mux_put "$@" "$PASTED_TEXT"; then
+        if ! __hw_still empty "$@"; then
+          __hw_note "the blocked prompt was not resubmitted (input box: $HW_STILL)"
+        elif __mux_put "$@" "$PASTED_TEXT"; then
           __hw_note "the blocked prompt was put back into the input box, not resubmitted (screen: the box cannot be compared)"
         else
           __hw_note "the blocked prompt was not put back (the keys or the paste failed)"
@@ -758,10 +797,14 @@ __hw_after_draft() {
     esac
   fi
   [ "$HW_was_interrupted" = 1 ] || return 0
-  if [ "$HW_CMP" = empty ]; then
+  if [ "$HW_CMP" = empty ] && __hw_still empty "$@"; then
     __mux_send "$@" "$SMART_COMPACT_CONTINUE_TEXT" || true
   else
-    __hw_note "繼續 not sent (input box: draft)"
+    case "$HW_CMP" in
+      empty) __hw_note "繼續 not sent (input box: $HW_STILL)" ;;
+      dialog|queued|unsure) __hw_note "繼續 not sent (input box: $HW_CMP)" ;;
+      *) __hw_note "繼續 not sent (input box: draft)" ;;
+    esac
   fi
 }
 
@@ -799,14 +842,20 @@ __hw_spawn_after() {
 # after this flow is back in standby, where both are an ordinary prompt that
 # only bumps dirty. It treats 繼續 as its own only in continuing, which it
 # cannot be in after this flow's compact.
+# A message the user queued meanwhile (#101) goes out once this hook is over:
+# nothing is typed, no CR, and no follower is left to type after it.
 __hw_resume() {
   local box
+  box="$(__mux_inputbox_state "$@")"
+  if [ "$box" = queued ]; then __hw_queued_note; return 0; fi
   if [ "$HW_draft_mode" = stash ]; then __hw_spawn_after restore "$@"; return 0; fi
   if [ "$HW_had_prompt" = 1 ] || [ -n "$HW_draft_mode" ]; then __hw_after now "$@"; return 0; fi
-  box="$(__mux_inputbox_state "$@")"
   [ "$HW_was_interrupted" = 1 ] || return 0
   case "$box" in
-    empty|placeholder) __mux_send "$@" "$SMART_COMPACT_CONTINUE_TEXT" || true ;;
+    empty|placeholder)
+      if __hw_still empty "$@"; then __mux_send "$@" "$SMART_COMPACT_CONTINUE_TEXT" || true
+      else __hw_note "繼續 not sent (input box: $HW_STILL)"
+      fi ;;
     *) __hw_note "繼續 not sent (input box: $box)" ;;
   esac
 }

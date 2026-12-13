@@ -18,7 +18,10 @@
 # the user types right after C-u), dialog (a permission dialog is open, drawn
 # the way Claude Code 2.1.346 does: above the box with a "Send or clear your
 # message to answer" line when the box holds text, in place of the whole input
-# area when it is empty), on-capture (a script run before each capture,
+# area when it is empty), queued (a message the user sent is queued, the file
+# holds its text: drawn above the box with Claude Code 2.1.346's `⎿  Queued ·`
+# line, and an empty box shows `Press up to edit queued messages`, cursor at
+# column 2; #101), on-capture (a script run before each capture,
 # with $CC/ncap counting captures). A key sent while dialog is set is logged to
 # $CC/violations. cc_draw writes the screen and the cursor
 # into $FAKE_SCREEN_DIR for pane $CC_PANE (default %3).
@@ -43,6 +46,7 @@ RULE='────────────────────────�
 draw() {
   local -a rows=() lines=('● output'); local r y x last
   [ -s "$CC/rows" ] && mapfile -t rows < "$CC/rows"
+  [ -e "$CC/queued" ] && lines+=("❯ $(cat "$CC/queued")" '  ⎿  Queued · ctrl+x ctrl+s to send now')
   if [ -e "$CC/dialog" ] && [ "${#rows[@]}" = 0 ]; then
     lines+=(' Bash command' ' Do you want to proceed?' ' ❯ 1. Yes' '   2. No' ' tab to amend · esc to cancel')
     printf '%s\n' "${lines[@]}" > "$FAKE_SCREEN_DIR/${CC_PANE:-%3}"; printf '1 6 0\n' > "$FAKE_SCREEN_DIR/${CC_PANE:-%3}.cursor"; return
@@ -53,7 +57,9 @@ draw() {
     if [ -e "$CC/hint" ]; then lines+=("$(cat "$CC/hint")"); else lines+=(''); fi
   elif [ -e "$CC/hint" ]; then lines+=("$(cat "$CC/hint")"); else lines+=(''); fi
   lines+=("$RULE")
-  if [ "${#rows[@]}" = 0 ]; then lines+=("❯$NB"); y=$((${#lines[@]} - 1)); x=2
+  if [ "${#rows[@]}" = 0 ]; then
+    if [ -e "$CC/queued" ]; then lines+=("❯${NB}Press up to edit queued messages"); else lines+=("❯$NB"); fi
+    y=$((${#lines[@]} - 1)); x=2
   else
     lines+=("❯$NB${rows[0]}")
     for r in "${rows[@]:1}"; do lines+=("  $r"); done
@@ -68,7 +74,9 @@ draw() {
   printf '%s\n' "${lines[@]}" > "$FAKE_SCREEN_DIR/${CC_PANE:-%3}"
   printf '%s %s 0\n' "$x" "$y" > "$FAKE_SCREEN_DIR/${CC_PANE:-%3}.cursor"
   if [ -e "$CC/screen-mode" ]; then
-    sed -e "s/❯$NB/o$(printf '\xa0')/" -e 's/─/\x00/g' "$FAKE_SCREEN_DIR/${CC_PANE:-%3}" > "$CC/hardcopy"
+    # (and the queued line's ⎿ and · as their low bytes, #101)
+    sed -e "s/❯$NB/o$(printf '\xa0')/" -e 's/─/\x00/g' -e "s/⎿/$(printf '\xbf')/" -e "s/Queued ·/Queued $(printf '\xb7')/" \
+      "$FAKE_SCREEN_DIR/${CC_PANE:-%3}" > "$CC/hardcopy"
     printf '(%s,%s) 100x30\n' $((x + 1)) $((y + 1)) > "$CC/screen-cursor"
   fi
 }

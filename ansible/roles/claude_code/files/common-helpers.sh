@@ -72,6 +72,18 @@ SMART_COMPACT_DIALOG_HINT_RE='do you want to proceed\?|tab to amend|esc to cance
 # dialog's footer) and only when there is no box, so the same words in the
 # output or in a draft do not count.
 SMART_COMPACT_DIALOG_FOOTER_LINES=3
+# A message the user sent while a hook (PostCompact) or a turn runs waits in Claude Code's queue
+# (#101, spike E6/E11): `  ⎿  Queued · ctrl+x ctrl+s to send now` above the box (under the queued
+# text, any number of rows above the box: a spinner, a tip, a todo list or a dialog can be in
+# between, so every line above the box is looked at), and an empty box shows
+# `Press up to edit queued messages` with the cursor at column 2. Nothing may be typed then, or it
+# piles onto that message. A tool result whose first line starts with `Queued` is drawn under the
+# same `  ⎿  `, so the whole line must be Claude Code's: SMART_COMPACT_QUEUED_RE and then nothing,
+# or SMART_COMPACT_QUEUED_HINT or the start of it (a narrow pane cuts or wraps it; not measured,
+# 2.1.346 at 100 columns shows it whole). \xbf and \xb7 are what screen's hardcopy keeps of ⎿ and ·.
+SMART_COMPACT_QUEUED_RE=$'^ *(⎿|\xbf) +Queued'
+SMART_COMPACT_QUEUED_HINT=' · ctrl+x ctrl+s to send now'
+SMART_COMPACT_QUEUED_BOX_RE='^Press up to edit queued messages *$'
 # A big paste shows as `[Pasted text #N +M lines]` (spike E4), not as its text,
 # a single line over 800 characters as `[Pasted text #N]` (2.1.346, see __pasted_find).
 SMART_COMPACT_PASTED_RE='\[Pasted text #[0-9]+( \+[0-9]+ lines)?\]'
@@ -244,7 +256,7 @@ __run_cswap() {
   else
     "$cswap" "$@" </dev/null >/dev/null 2>&1 & __SLEEP_PID=$!
   fi
-  wait "$__SLEEP_PID" || rc=$?
+  __wait_child "$__SLEEP_PID" || rc=$?
   # Only when it ran under timeout: 124 is timeout's own code after TERM, 137
   # is GNU timeout -k after it had to KILL, 143 is what BusyBox timeout exits
   # with after TERM (the same three as the helper's cswap list).
@@ -252,6 +264,32 @@ __run_cswap() {
     __CSWAP_TIMED_OUT=1
   fi
   return "$rc"
+}
+
+# __wait_child <pid>: waits for a child started in the background, like `wait`, except while
+# __HOLD_SIGNALS is 1: a trap that ran meanwhile (and deferred itself, see __release_signals) cut the
+# wait short, so it waits again for the child's own status.
+__wait_child() {
+  local rc r2
+  wait "$1"; rc=$?
+  if [ "$rc" -gt 128 ] && [ "${__HOLD_SIGNALS:-0}" = 1 ]; then
+    while kill -0 "$1" 2>/dev/null; do wait "$1"; rc=$?; done
+    # (bash keeps an ended child's status: asked again it gives the child's own, 127 when it has none)
+    wait "$1"; r2=$?
+    [ "$r2" = 127 ] || rc=$r2
+  fi
+  return "$rc"
+}
+
+# __HOLD_SIGNALS is 1 while __gate runs `cswap switch`, confirms it and does the board's bookkeeping
+# for it: a flow whose trap honours it (the planned flow, see its __on_signal) only remembers a signal
+# then, so a prompt or an unhold does not cut a switch halfway (#101). __release_signals ends that and
+# calls the flow's __ON_SIGNALS_RELEASED (a function name, empty for none), which acts on what it remembered.
+__HOLD_SIGNALS=0 __ON_SIGNALS_RELEASED=''
+__release_signals() {
+  __HOLD_SIGNALS=0
+  [ -z "$__ON_SIGNALS_RELEASED" ] || "$__ON_SIGNALS_RELEASED"
+  return 0
 }
 
 __helper_run() {
@@ -277,7 +315,7 @@ __helper_run() {
   exec {wfd}>"$tmp" {rfd}<"$tmp"
   rm -f "$tmp"
   "$__HWAP_HELPER" "$@" >&"$wfd" & __SLEEP_PID=$!
-  wait "$__SLEEP_PID" || rc=$?
+  __wait_child "$__SLEEP_PID" || rc=$?
   __HELPER_OUT="$(cat <&"$rfd")"
   exec {wfd}>&- {rfd}<&-
   return "$rc"
@@ -644,11 +682,12 @@ __gate() {
           echo "smart-compact: switching to account $target did not take effect" >&2
           __failed_add "$fv" "$target"
           [ "$board" = 0 ] || __round_release "$me" "$target"
-        elif __switch_to "$target"; then
+        elif __HOLD_SIGNALS=1; __switch_to "$target"; then
           last_target="$target"
           # The round is over (this also gives the right to switch back), unless a newer round has
           # replaced the one this call took part in.
           [ "$board" = 0 ] || __round_clear_if "$RB_id" "$me"
+          __release_signals
           # The planned switch is one account: done, whatever the query says now.
           [ "$pl" = 0 ] || return 0
         else
@@ -658,6 +697,7 @@ __gate() {
           __failed_add "$fv" "$target"
           # The failure stays on the board for the rest of the round.
           [ "$board" = 0 ] || __round_release "$me" "$target"
+          __release_signals
         fi
         continue
         ;;
@@ -1455,9 +1495,11 @@ __session_roll() {
 # the other flow owns is read as standby: see __planned_owns.
 # `pc_pid` is the pid of the PostCompact hook that waits in `waiting` (either flow), 0 for none: the
 # forced flow's timeout reads it (a dead pid means the wait is over) and `smart-compact unhold`
-# signals it. `held` is 1 when that waiting is a hold of a compact that belongs to neither flow
-# (the user's `/compact`, Claude Code's auto-compact, another session's) while a round is on, so a
-# reader can tell it from the forced flow's own `waiting`; it is only ever 1 with kind=forced.
+# signals it. `pc_start` is that process's start time (__proc_start), written with it by the
+# planned flow, so a pid reused by another process is not signalled (0: not known). `held` is 1
+# when that waiting is a hold of a compact that belongs to neither flow (the user's `/compact`,
+# Claude Code's auto-compact, another session's) while a round is on, so a reader can tell it from
+# the forced flow's own `waiting`; it is only ever 1 with kind=forced.
 # `pause` is the flag /smart-compact-pause sets in any phase: the planned flow stops before its
 # compact (phase `paused`) instead of compacting. It is used up when the flow leaves `paused`
 # (__phase_set), and dropped on SessionStart or when the account or window changes; `pause_obs`
@@ -1476,8 +1518,8 @@ __session_roll() {
 # planned flow on every SessionStart, so that another session can find it from
 # this one's sessionId (see __session_dir).
 
-__IC_STATE_KEYS="phase kind phase_at skip skip_key skip_win skip_resets pause pause_obs user_compact suppress suppress_key suppress_win suppress_resets dirty ledger ledger_done last_record_ledger armed_key armed_win armed_resets cheap_obs inputbox_fail pending_inject stop_pending interrupted pc_pid held mux"
-__IC_STATE_NUMERIC=" phase_at skip skip_resets pause user_compact suppress suppress_resets dirty ledger_done armed_resets inputbox_fail stop_pending interrupted pc_pid held "
+__IC_STATE_KEYS="phase kind phase_at skip skip_key skip_win skip_resets pause pause_obs user_compact suppress suppress_key suppress_win suppress_resets dirty ledger ledger_done last_record_ledger armed_key armed_win armed_resets cheap_obs inputbox_fail pending_inject stop_pending interrupted pc_pid pc_start held mux"
+__IC_STATE_NUMERIC=" phase_at skip skip_resets pause user_compact suppress suppress_resets dirty ledger_done armed_resets inputbox_fail stop_pending interrupted pc_pid pc_start held "
 
 # Sets every IC_<key> (defaults for anything missing or malformed). Parsed
 # line by line, never sourced: values may hold spaces and are not trusted.
@@ -1485,7 +1527,7 @@ __state_read() {
   local __k __line __v
   IC_phase=standby IC_kind='' IC_phase_at=0 IC_skip=0 IC_skip_key='' IC_skip_win='' IC_skip_resets=0 IC_pause=0 IC_pause_obs='' IC_user_compact=0 IC_suppress=0 IC_suppress_key='' IC_suppress_win=''
   IC_suppress_resets=0 IC_dirty=0 IC_ledger='' IC_ledger_done=0 IC_last_record_ledger='' IC_armed_key='' IC_armed_win='' IC_armed_resets=0
-  IC_cheap_obs='' IC_inputbox_fail=0 IC_pending_inject='' IC_stop_pending=0 IC_interrupted=0 IC_pc_pid=0 IC_held=0 IC_mux=''
+  IC_cheap_obs='' IC_inputbox_fail=0 IC_pending_inject='' IC_stop_pending=0 IC_interrupted=0 IC_pc_pid=0 IC_pc_start=0 IC_held=0 IC_mux=''
   [ -n "${1:-}" ] && [ -r "$1/smart-compact-state" ] || return 0
   while IFS= read -r __line || [ -n "$__line" ]; do
     case "$__line" in *=*) ;; *) continue ;; esac
@@ -1586,7 +1628,7 @@ __phase_set() {
     [ "${IC_pause:-0}" != 1 ] || [ -n "${IC_pause_obs:-}" ] || IC_pause_obs="$(__obs_now)"
     IC_user_compact=0
     IC_kind=''
-    IC_stop_pending=0 IC_interrupted=0 IC_pc_pid=0 IC_held=0   # nothing the forced flow carried survives standby
+    IC_stop_pending=0 IC_interrupted=0 IC_pc_pid=0 IC_pc_start=0 IC_held=0   # nothing the forced flow carried survives standby
   elif [ -z "${IC_kind:-}" ]; then
     IC_kind=planned
   fi
@@ -3039,10 +3081,15 @@ __mux_backend() {
 # prefix or the 2-space continuation indent and trailing spaces dropped.
 # The stats line has a fourth field: 1 when the first line above the top rule
 # that is neither blank nor the stash hint is a dialog's
-# SMART_COMPACT_DIALOG_SEND_RE line. Byte-based (LC_ALL=C).
+# SMART_COMPACT_DIALOG_SEND_RE line, a fifth: 1 when any line above the top
+# rule is Claude Code's queued line (SMART_COMPACT_QUEUED_RE), and a sixth: 1 when the
+# box is one row reading SMART_COMPACT_QUEUED_BOX_RE (its cursor decides,
+# __mux_inputbox_state). Byte-based (LC_ALL=C).
 __mux_box_scan() {
   IC_P="$1" IC_R="$2" IC_M="${3:-}" IC_HINT="$SMART_COMPACT_STASH_HINT_RE" IC_MORE="$SMART_COMPACT_BOX_MORE_RE" \
-    IC_PASTED="$SMART_COMPACT_PASTED_RE" IC_SEND="$SMART_COMPACT_DIALOG_SEND_RE" LC_ALL=C awk '
+    IC_PASTED="$SMART_COMPACT_PASTED_RE" IC_SEND="$SMART_COMPACT_DIALOG_SEND_RE" \
+    IC_QUE="$SMART_COMPACT_QUEUED_RE" IC_QH="$SMART_COMPACT_QUEUED_HINT" IC_QH2="${SMART_COMPACT_QUEUED_HINT/·/$'\xb7'}" \
+    IC_QBOX="$SMART_COMPACT_QUEUED_BOX_RE" LC_ALL=C awk '
     function isrule(s,    t, n) { t = s; sub(/ +$/, "", t); n = 0
       while (index(t, R) == 1) { t = substr(t, length(R) + 1); n++ }
       return t == "" && n >= 8 }
@@ -3059,6 +3106,10 @@ __mux_box_scan() {
       while (index(t, R) == 1) { t = substr(t, length(R) + 1); n++ }
       return n >= 3 && substr(t, 1, 1) == " " && t ~ ENVIRON["IC_MORE"] }
     function rtrim(s) { sub(/ +$/, "", s); return s }
+    # Claude Code'"'"'s queued line: the head, then nothing or the start of the hint (see SMART_COMPACT_QUEUED_HINT).
+    function isqueued(s,    t) { if (s !~ ENVIRON["IC_QUE"]) return 0
+      t = s; sub(ENVIRON["IC_QUE"], "", t); t = rtrim(t)
+      return t == "" || index(ENVIRON["IC_QH"], t) == 1 || index(ENVIRON["IC_QH2"], t) == 1 }
     BEGIN { P = ENVIRON["IC_P"]; R = ENVIRON["IC_R"] }
     { L[NR] = $0 }
     END {
@@ -3090,6 +3141,10 @@ __mux_box_scan() {
         if (k == bi - 2 && L[k] ~ ENVIRON["IC_HINT"]) { hint1 = 1; continue }
         dlg = (L[k] ~ ENVIRON["IC_SEND"]); break
       }
+      que = 0
+      for (k = bi - 2; k >= 1; k--) if (isqueued(L[k])) { que = 1; break }
+      r = L[bi]; qbox = 0
+      if (n == 1 && index(r, P) == 1) { r = substr(r, length(P) + 1); qbox = (rtrim(r) ~ ENVIRON["IC_QBOX"]) }
       if (ENVIRON["IC_M"] == "rows") {
         hint = hint1
         more = (ismore(L[bi - 1]) || ismore(L[bj]))
@@ -3105,7 +3160,7 @@ __mux_box_scan() {
         exit
       }
       if (ENVIRON["IC_M"] == "text") printf "%s", btext
-      else printf "%d %d %d %d", n, row, has, dlg
+      else printf "%d %d %d %d %d %d", n, row, has, dlg, que, qbox
     }'
 }
 
@@ -3153,7 +3208,7 @@ __mux_dialog_scan() {
       print d }'
 }
 
-# __mux_inputbox_state <backend words...>: empty, placeholder, draft, dialog or unsure.
+# __mux_inputbox_state <backend words...>: empty, placeholder, draft, dialog, queued or unsure.
 # One box line with the cursor right after the prompt (tmux: col 2 of that
 # row, 0-based; screen: col 3, 1-based) is empty or, with text, a suggested
 # placeholder; anything else in a box is a draft. No box or no cursor is
@@ -3161,9 +3216,12 @@ __mux_dialog_scan() {
 # prompt reads o+0xa0, a rule NULs) and a CJK character can split a row, so
 # screen never compares rows. dialog (the Send line above the box, or
 # a dialog footer with no box, see SMART_COMPACT_DIALOG_FOOTER_LINES): a dialog is open;
-# every caller treats it like unsure and types nothing (#96).
+# every caller treats it like unsure and types nothing (#96). queued (after
+# dialog): a SMART_COMPACT_QUEUED_RE line above the box, or the box's one row
+# is the queued hint with the cursor right after the prompt; nothing may be
+# typed, no CR either (#101).
 __mux_inputbox_state() {
-  local __scr __cur __box __n __row __has __x __y='' __mode='' __f __i __at_prompt=0 __dlg=0
+  local __scr __cur __box __n __row __has __x __y='' __mode='' __f __i __at_prompt=0 __dlg=0 __que=0 __qbox=0
   case "${1:-}" in
     tmux)
       [ -n "${2:-}" ] && [ -n "${3:-}" ] || { printf unsure; return 0; }
@@ -3202,13 +3260,15 @@ __mux_inputbox_state() {
   case "$__x" in ''|*[!0-9]*) printf unsure; return 0 ;; esac
   [ "$__dlg" = 1 ] && { printf dialog; return 0; }
   [ -n "$__box" ] || { printf unsure; return 0; }
-  read -r __n __row __has __dlg <<< "$__box"
+  read -r __n __row __has __dlg __que __qbox <<< "$__box"
   [ "$__dlg" = 1 ] && { printf dialog; return 0; }
+  [ "$__que" = 1 ] && { printf queued; return 0; }
   if [ "$1" = tmux ]; then
     [ "$__x" = 2 ] && [ "$__y" = "$__row" ] && __at_prompt=1
   else
     [ "$__x" = 3 ] && __at_prompt=1
   fi
+  [ "$__qbox" = 1 ] && [ "$__at_prompt" = 1 ] && { printf queued; return 0; }
   if [ "$__n" = 1 ] && [ "$__at_prompt" = 1 ]; then
     if [ "$__has" = 1 ]; then printf placeholder; else printf empty; fi
   else

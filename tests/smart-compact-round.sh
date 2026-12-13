@@ -1450,6 +1450,14 @@ ck nudge-draft-dialog "|started $NOW|yes|" "$(k5 | tr '\n' '|')|$(bd)|$(in_waiti
 mdraft; : > "$CC/dialog"; cc_draw
 mnudge "$NOW"
 ck nudge-dialog-empty-box "|started $NOW|yes|" "$(k5 | tr '\n' '|')|$(bd)|$(in_waiting "$NOW")|$(cat "$CC/violations" 2>/dev/null)" "a dialog took sidB's whole input area (empty box): no key this lap, no mark, still waited for"
+# a message the user queued in sidB (#101): /compact (or Ctrl+S) would pile onto it, so no key this lap and no mark,
+# and sidB is still waited for (its queued message starts a turn of its own)
+mdraft; echo during-hook > "$CC/queued"; cc_draw
+mnudge "$NOW"
+ck nudge-queued-empty-box "|started $NOW|yes" "$(k5 | tr '\n' '|')|$(bd)|$(in_waiting "$NOW")" "sidB's box shows 'Press up to edit queued messages' under a Queued line: no key this lap, no mark, still waited for"
+mdraft 'hello'; echo during-hook > "$CC/queued"; cc_draw
+mnudge "$NOW"
+ck nudge-queued-draft "|started $NOW|yes|hello" "$(k5 | tr '\n' '|')|$(bd)|$(in_waiting "$NOW")|$(cc_rows)" "a Queued line above sidB's draft: no Ctrl+S, no key this lap, no mark, the draft stays"
 # tmux cannot send at all: neither Ctrl+S nor /compact went in, so nothing is recorded and the next lap tries again
 nfresh; board "started $NOW"
 printf '%s\n❯%shello\n%s\n' "$RULE" "$NB" "$RULE" > "$FAKE_SCREEN_DIR/%5"; echo "8 1 0" > "$FAKE_SCREEN_DIR/%5.cursor"

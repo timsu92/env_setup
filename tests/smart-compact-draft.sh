@@ -186,6 +186,11 @@ printf '[ "$1" = 3 ] && kill %s\n' "$GONE" > "$CC/on-capture"
 IC_CLAUDE_PID=$GONE send PreToolUse --arg tool_name Bash
 wait "$GONE" 2>/dev/null
 ck start-dialog-claude-gone "keys= switched=cswap switch 2 box=half typed violations=" "keys=$(keys) switched=$(switched) box=$(cc_rows) violations=$(cat "$CC/violations" 2>/dev/null)"
+# a queued message (#101): /compact would only queue behind it, and waiting in this PreToolUse would hold
+# the turn whose end sends it, so the flow does not start: direct switch, nothing typed
+reset; cc_reset; echo during-turn > "$CC/queued"; cc_draw; seq_set "switch 2" "switch 2" "switch 2"
+send PreToolUse --arg tool_name Bash
+ck start-queued-direct-switch "keys= switched=cswap switch 2 state=" "keys=$(keys) switched=$(switched) state=$(hw phase)"
 
 # ---- screen (#99): the box model behind the fake screen (hardcopy, cursor, stuff and paste) ----
 # skeys: what went to the screen window, one line each: a stuffed text (^S as C-s, a CR as <CR>), a paste
@@ -229,6 +234,18 @@ ck pc-screen-slash-one-line "keys=paste s box=/review it sent=" "keys=$(skeys) b
 cc_reset; reset; hw_state phase=compacting; printf 'fix it' > "$SDIR/smart-compact-prompt"
 on_screen send PostCompact --arg trigger manual
 ck pc-screen-prompt-cleared "keys= note=yes" "keys=$(skeys) note=$(grep -q 'not resubmitted (input box: empty)' "$T/err" && echo yes || cat "$T/err")"
+# a queued message on screen (#101; the hardcopy keeps ⎿ and · as \xbf and \xb7): nothing put back
+cc_reset; echo during-hook > "$CC/queued"; cc_draw; reset; hw_state phase=compacting; printf '/review it' > "$SDIR/smart-compact-prompt"
+on_screen send PostCompact --arg trigger manual
+ck pc-screen-queued "keys= note=yes" "keys=$(skeys) note=$(grep -q 'not resubmitted (input box: queued)' "$T/err" && echo yes || cat "$T/err")"
+# queued after the look that chose to put the slash command back (capture 2), before the put (the last look, 3)
+cc_reset; reset; hw_state phase=compacting; printf '/review it' > "$SDIR/smart-compact-prompt"
+printf '[ "$1" -ge 3 ] && [ ! -e "%s" ] && { echo during-hook > "%s"; bash "%s" draw; }; true\n' "$CC/queued" "$CC/queued" "$T/cc.sh" > "$CC/on-capture"
+on_screen send PostCompact --arg trigger manual
+ck pc-screen-queued-race "keys= note=yes" "keys=$(skeys) note=$(grep -q 'not resubmitted (input box: queued)' "$T/err" && echo yes || cat "$T/err")"
+cc_reset; reset; hw_state phase=compacting; printf '/review it' > "$SDIR/smart-compact-prompt"
+on_screen send PostCompact --arg trigger manual
+ck pc-screen-queued-race-control "keys=paste s captures=3" "keys=$(skeys) captures=$(cat "$CC/ncap")"
 cc_noscreen
 
 # ---- PostCompact without a stash: the box already holds what it will hold ----
@@ -316,5 +333,48 @@ kill "$FOLLOWER_CLAUDE"; wait "$FOLLOWER_CLAUDE" 2>/dev/null; sleep 0.5
 # no draft, no prompt: 繼續 into an empty box as before
 cc_reset; pc - interrupted=1
 ck pc-plain-continue "繼續${NL}<CR>" "$(keys)"
+
+# ---- a queued message (#101): the user sent something during PostCompact ----
+# Claude Code sends it once the hook is over, so whatever this flow typed would pile onto it.
+# q_on: a queued message in the model (drawn above the box)
+q_on() { echo 'during-hook' > "$CC/queued"; cc_draw; }
+cc_reset 'fix the bug'; q_on; pc 'fix the bug'
+ck pc-queued-prompt "keys= note=yes" "keys=$(keys) note=$(err_has 'not resubmitted (input box: queued)')"
+cc_reset; q_on; pc 'fix the bug'
+ck pc-queued-prompt-empty "keys= note=yes" "keys=$(keys) note=$(err_has 'not resubmitted (input box: queued)')"
+cc_reset; q_on; pc '/review the diff'
+ck pc-queued-slash-not-typed "keys= note=yes" "keys=$(keys) note=$(err_has 'not resubmitted (input box: queued)')"
+cc_reset; q_on; pc - interrupted=1
+ck pc-queued-no-continue "keys= note=yes" "keys=$(keys) note=$(err_has '繼續 not sent (input box: queued)')"
+cc_reset 'fix the bug'; q_on
+reset; hw_state phase=compacting interrupted=1; printf 'mode=retype\nreadable=1\nfix the bug\n' > "$SDIR/smart-compact-draft"
+send PostCompact --arg trigger manual
+ck pc-queued-retype "keys= note=yes" "keys=$(keys) note=$(err_has '繼續 not sent (input box: queued)')"
+# a stash: no follower is left behind to press Enter once the queued message has gone out
+cc_reset; printf '%s\n' 'fix the bug' > "$CC/stash"; q_on
+reset; hw_state phase=compacting; printf 'fix the bug' > "$SDIR/smart-compact-prompt"; printf 'mode=stash\nreadable=1\nfix the bug\n' > "$SDIR/smart-compact-draft"
+send PostCompact --arg trigger manual
+ck pc-queued-stash-no-follower "keys= note=yes follower=no" "keys=$(keys) note=$(err_has 'not resubmitted (input box: queued)') follower=$(grep -q 'follower started' "$SDIR/smart-compact-restore.log" 2>/dev/null && echo yes || echo no)"
+# the race (spec #92 Testing Decisions): the message is queued after the capture that decided, before
+# the key goes in. One more look right before the key catches it.
+# q_at <n>: the queued message appears at the n-th capture from now
+q_at() { printf '[ "$1" -ge %s ] && [ ! -e "%s" ] && { echo during-hook > "%s"; bash "%s" draw; }; true\n' "$1" "$CC/queued" "$CC/queued" "$T/cc.sh" > "$CC/on-capture"; }
+# capture 1 decides, the comparison reads the box (state, rows) until two reads agree (2-5), 6 is the last look
+cc_reset 'fix the bug'; q_at 6; pc 'fix the bug'
+ck pc-queued-race-cr "keys= note=yes" "keys=$(keys) note=$(err_has 'not resubmitted (input box: queued)')"
+cc_reset; q_at 2; pc - interrupted=1
+ck pc-queued-race-continue "keys= note=yes" "keys=$(keys) note=$(err_has '繼續 not sent (input box: queued)')"
+# a blocked slash command is typed back into the empty box: the last look before typing it (capture 3, after
+# the first look and the comparison's one read of the empty box) sees the queued message, nothing typed
+cc_reset; q_at 3; pc '/review the diff'
+ck pc-queued-race-typed-back "keys= note=yes" "keys=$(keys) note=$(err_has 'not resubmitted (input box: queued)')"
+# the same with a multi-line slash command, which goes back as one bracketed paste (#99): no paste either
+cc_reset; q_at 3; pc $'/review\nthe diff'
+ck pc-queued-race-multiline-put "keys= pastes=0 note=yes" "keys=$(keys) pastes=$(pastes) note=$(err_has 'not resubmitted (input box: queued)')"
+# (the same rows with nothing queued: the keys go in after that many captures, so the rows above hit the last look)
+cc_reset 'fix the bug'; pc 'fix the bug'
+ck pc-queued-race-cr-control "<CR> captures=6" "$(keys) captures=$(cat "$CC/ncap")"
+cc_reset; pc - interrupted=1
+ck pc-queued-race-continue-control "繼續${NL}<CR> captures=2" "$(keys) captures=$(cat "$CC/ncap")"
 
 exit $fail

@@ -11,6 +11,8 @@
 # $FAKE_ON_SEND, when set, is run before `-X stuff` and `-X paste` answer, as
 # `bash -c "$FAKE_ON_SEND" fake-screen <stuff|paste> <its arguments>`; for paste
 # $FAKE_SEND_CONTENT_FILE holds what is pasted. Its exit status is ignored.
+# $FAKE_ON_CAPTURE, when set, is run with bash before `-X hardcopy` copies the file, like the fake
+# tmux's capture-pane (#101).
 # FAKE_FAIL_SCREEN_CMD=<subcommand> makes that -X subcommand fail (exit 1, nothing kept).
 # (Real screen also turns each LF of a paste into a CR; the kept bytes are the file's.)
 [ -n "${FAKE_LOG:-}" ] && printf 'screen %s\n' "$*" >> "$FAKE_LOG"
@@ -42,7 +44,10 @@ for ((n = 0; n < ${#args[@]}; n++)); do
       cp "$f" "$FAKE_BUFFER_DIR/screen-paste.$k"
       [ -n "${FAKE_ON_SEND:-}" ] && FAKE_SEND_CONTENT_FILE="$f" bash -c "$FAKE_ON_SEND" fake-screen paste "${args[@]:n+1}"
       exit 0 ;;
-    *) if [ "${shift_next:-}" = 1 ]; then [ -r "${FAKE_SCREEN:-}" ] && cp "$FAKE_SCREEN" "$a"; exit 0; fi ;;
+    *) if [ "${shift_next:-}" = 1 ]; then
+         [ -n "${FAKE_ON_CAPTURE:-}" ] && bash -c "$FAKE_ON_CAPTURE"
+         [ -r "${FAKE_SCREEN:-}" ] && cp "$FAKE_SCREEN" "$a"; exit 0
+       fi ;;
   esac
   prev="$a"
 done

@@ -257,6 +257,13 @@ printf '1\tL\t1\tKEY1\t10\t1\t10\t1\t0\t-\t1\t0\t0\t0\t0\t0\t0\n' > "$HIST"   # 
 set_state phase=continuing armed_key=ARMK armed_win=5h armed_resets=777
 send UserPromptSubmit --arg prompt "x"
 st_all "takeover-budget-7d" "suppress_key=KEY1 suppress_win=7d suppress_resets=$((NOW + 90000))"
+# the budget's window goes only over the standby this takeover wrote: an event that changed the state between
+# the takeover's lock and the helper's answer (here: during `current`) keeps what it wrote, and the window
+# written under the first lock (armed_*) stays
+printf '1\tL\t1\tKEY1\t10\t1\t10\t1\t0\t10\t-\t0\t0\t0\t0\t0\t0\n' > "$HIST"
+set_state phase=continuing armed_key=ARMK armed_win=7d armed_resets=777
+STUB_SIDE='[ "$1" = current ] && printf "phase=armed\nkind=planned\n" >> "'"$SDIR"'/smart-compact-state"; true' send UserPromptSubmit --arg prompt "x"
+st_all "takeover-window-not-over-newer" "phase=armed suppress=1 suppress_key=ARMK suppress_win=7d suppress_resets=777"
 rm -f "$HIST"
 set_state phase=continuing armed_key=ARMK armed_win=7d armed_resets=777
 send UserPromptSubmit --arg prompt "x"
@@ -940,6 +947,11 @@ seed 20
 idle draft "7 1 0" inputbox_fail=0
 ck "idle-draft-nothing-sent" "" "$(sent)"
 st_all "idle-draft-paused" "phase=paused kind=planned suppress=0 inputbox_fail=0"
+# a queued message (#101) is the user speaking too: paused, nothing sent (the box was read fine)
+printf '%s\n%s\n%s\n❯%sPress up to edit queued messages\n%s\n' '❯ during-hook' '  ⎿  Queued · ctrl+x ctrl+s to send now' "$RULE" "$NB" "$RULE" > "$T/screen-queued"
+idle queued "2 3 0" inputbox_fail=0
+ck "idle-queued-nothing-sent" "" "$(sent)"
+st_all "idle-queued-paused" "phase=paused kind=planned suppress=0 inputbox_fail=0"
 # unsure (cursor query fails / no box): takeover with inputbox_fail=1
 export FAKE_FAIL_CURSOR=1
 idle empty "2 1 0"
@@ -1146,6 +1158,84 @@ ck "pick-switch-joins-round-abort-rc" "0" "$RC"
 ck "pick-switch-joins-round-abort-switched" "" "$(switched)"
 ck "pick-switch-joins-round-abort-sent" "" "$(sent)"
 ck "pick-switch-joins-round-abort-left" "0|1" "$BOARD_MARK"
+
+# the same wait, but the user's prompt arrives (UserPromptSubmit while waiting: in a turn that auto-compacted,
+# Claude Code fires it at Enter, during PostCompact; #101). The session has compacted, so the round has no
+# reason to wait for it: its `compacted` line stays (no __round_leave), the hook ends at once, nothing is
+# switched or sent, and the flow is back in standby.
+pchist 20 10; pc_cur $R5
+printf '1 KEY1 1 1 50 %s 20 %s 1 1\n2 KEY2 0 1 10 %s 20 %s 1 1\n3 KEY3 0 1 10 %s 20 %s 1 1\n' $R5 $R7 $R5 $R7 $R5 $R7 > "$T/accounts"
+echo 'switch 3' > "$T/planned"
+rm -f "$IC_TMP_BASE/smart-compact-round"
+export SMART_COMPACT_ROUND_POLL_SEC=30
+export STUB_SIDE='[ "$1" = planned ] && [ ! -e "$IC_TMP_BASE/smart-compact-round" ] && printf "started %s\nsession other compacting %s\n" "$(date +%s)" "$(date +%s)" > "$IC_TMP_BASE/smart-compact-round"; "'"$T"'/apply-switch"'
+pc_bg; until_ok 5 in_sleep
+UPS_START=$(date +%s%N)
+jq -n --arg tp "$TP" --arg cwd "$T/cwd" \
+  '{session_id: "sess1", transcript_path: $tp, cwd: $cwd, hook_event_name: "UserPromptSubmit", prompt: "look at this first"}' \
+  | "$T/hooks/smart-compact.sh" > "$T/ups-out" 2>/dev/null; UPS_RC=$?
+pc_wait 5
+UPS_MS=$(( ($(date +%s%N) - UPS_START) / 1000000 ))
+unset STUB_SIDE SMART_COMPACT_ROUND_POLL_SEC
+BOARD_MARK="$(sed -n 's/^session sess1 \([a-z]*\) .*/\1/p' "$IC_TMP_BASE/smart-compact-round" 2>/dev/null)|$(grep -c '^session other ' "$IC_TMP_BASE/smart-compact-round" 2>/dev/null)"
+rm -f "$IC_TMP_BASE/smart-compact-round" "$IC_TMP_BASE"/smart-compact-round-list.*
+: > "$T/accounts"; : > "$T/planned"
+# (guard rows: -keeps-compacted, -nothing-sent and -standby pass on the hook before #101 too, there the
+# 30 s poll keeps the old hook from leaving the round within the row; -hook-ended and the short-poll row
+# below are the ones that tell)
+ck "waiting-prompt-keeps-compacted" "compacted|1" "$BOARD_MARK"
+ck "waiting-prompt-hook-ended" "ended (ups rc=0 out=)" "$([ "$RC" != timeout ] && [ "$UPS_MS" -lt 5000 ] && echo ended || echo "still running ($RC, ${UPS_MS}ms)") (ups rc=$UPS_RC out=$(cat "$T/ups-out"))"
+ck "waiting-prompt-nothing-sent" "|" "$(switched)|$(sent)"
+st_all "waiting-prompt-standby" "phase=standby pc_pid=0"
+# (the same with a 1 s poll: a hook that only noticed the takeover at its next look would leave the round by
+# then; the prompt's SIGTERM gets there first, so the line stays)
+pchist 20 10; pc_cur $R5
+printf '1 KEY1 1 1 50 %s 20 %s 1 1\n2 KEY2 0 1 10 %s 20 %s 1 1\n3 KEY3 0 1 10 %s 20 %s 1 1\n' $R5 $R7 $R5 $R7 $R5 $R7 > "$T/accounts"
+echo 'switch 3' > "$T/planned"
+rm -f "$IC_TMP_BASE/smart-compact-round"
+export SMART_COMPACT_ROUND_POLL_SEC=1
+export STUB_SIDE='[ "$1" = planned ] && [ ! -e "$IC_TMP_BASE/smart-compact-round" ] && printf "started %s\nsession other compacting %s\n" "$(date +%s)" "$(date +%s)" > "$IC_TMP_BASE/smart-compact-round"; "'"$T"'/apply-switch"'
+pc_bg; until_ok 5 in_sleep
+jq -n --arg tp "$TP" --arg cwd "$T/cwd" \
+  '{session_id: "sess1", transcript_path: $tp, cwd: $cwd, hook_event_name: "UserPromptSubmit", prompt: "look at this first"}' \
+  | "$T/hooks/smart-compact.sh" > "$T/ups-out" 2>/dev/null
+pc_wait 5; sleep 1.5
+unset STUB_SIDE SMART_COMPACT_ROUND_POLL_SEC
+BOARD_MARK="$(sed -n 's/^session sess1 \([a-z]*\) .*/\1/p' "$IC_TMP_BASE/smart-compact-round" 2>/dev/null)|$(grep -c '^session other ' "$IC_TMP_BASE/smart-compact-round" 2>/dev/null)"
+rm -f "$IC_TMP_BASE/smart-compact-round" "$IC_TMP_BASE"/smart-compact-round-list.*
+: > "$T/accounts"; : > "$T/planned"
+ck "waiting-prompt-keeps-compacted-short-poll" "compacted|1|" "$BOARD_MARK|$(sent)"
+# the prompt arrives while `cswap switch` runs: the switch is not cut halfway (the signal waits until the
+# switch and its board bookkeeping are done), then the hook ends in standby without a key
+pchist 20 10; pc_cur $R5
+printf '1 KEY1 1 1 50 %s 20 %s 1 1\n2 KEY2 0 1 10 %s 20 %s 1 1\n' $R5 $R7 $R5 $R7 > "$T/accounts"
+echo 'switch 2' > "$T/planned"
+rm -f "$IC_TMP_BASE/smart-compact-round"
+export STUB_SIDE="\"$T/apply-switch\"" STUB_SWITCH_SLEEP=2
+pc_bg; until_ok 5 switched
+jq -n --arg tp "$TP" --arg cwd "$T/cwd" \
+  '{session_id: "sess1", transcript_path: $tp, cwd: $cwd, hook_event_name: "UserPromptSubmit", prompt: "look at this first"}' \
+  | "$T/hooks/smart-compact.sh" > "$T/ups-out" 2>/dev/null
+pc_wait 8
+unset STUB_SIDE STUB_SWITCH_SLEEP
+ACTIVE="$(awk '$3 == 1 { print $1 }' "$T/accounts")"
+BOARD_AFTER="$(absent "$IC_TMP_BASE/smart-compact-round")"
+rm -f "$IC_TMP_BASE/smart-compact-round" "$IC_TMP_BASE"/smart-compact-round-list.*
+: > "$T/accounts"; : > "$T/planned"
+ck "waiting-prompt-during-switch" "active=2 board=absent rc=1 sent=" "active=$ACTIVE board=$BOARD_AFTER rc=$RC sent=$(sent)"
+st_all "waiting-prompt-during-switch-state" "phase=standby suppress=1 pc_pid=0"
+# pc_pid is no live smart-compact-planned PostCompact of this waiting (gone, another program, or a
+# smart-compact-planned process that started at another time than the one recorded): nothing is signalled,
+# the takeover is the plain one
+sleep 0 & DEAD=$!; wait "$DEAD"
+bash -c 'exec -a smart-compact-planned-other sleep 60' & OTHER=$!; KILLS+=("$OTHER")
+for v in "dead:$DEAD:0" "foreign:$CLEAN_PID:0" "other-start:$OTHER:1"; do
+  IFS=: read -r name pid start <<< "$v"
+  set_state phase=waiting kind=planned pc_pid="$pid" pc_start="$start" armed_key=K armed_win=5h armed_resets=7
+  send UserPromptSubmit --arg prompt "look at this first"
+  st_all "waiting-prompt-pid-$name" "phase=standby suppress=1 pc_pid=0"
+done
+ck "waiting-prompt-pid-not-signalled" "alive|alive" "$(kill -0 "$CLEAN_PID" 2>/dev/null && echo alive)|$(kill -0 "$OTHER" 2>/dev/null && echo alive)"
 
 # the same wait, ended by a kill (what `smart-compact unhold` sends): the list file goes with the hook
 pchist 20 10; pc_cur $R5
@@ -1418,6 +1508,63 @@ st_all "pc-unsure-state" "phase=standby suppress=1 inputbox_fail=1"
 FAKE_SCREEN="$T/screen-empty"
 pc_bg inputbox_fail=1; pc_wait 5
 st_all "pc-empty-resets-inputbox-fail" "phase=continuing inputbox_fail=0"
+
+# a queued message (#101): the user sent something during PostCompact. Claude Code sends it once the hook
+# is over, so 繼續 would pile onto it: the user took over (standby, suppress), nothing sent, and the box was
+# read fine (no inputbox_fail)
+QL='  ⎿  Queued · ctrl+x ctrl+s to send now'
+printf '%s\n%s\n%s\n❯%sPress up to edit queued messages\n%s\n' '❯ during-hook' "$QL" "$RULE" "$NB" "$RULE" > "$T/screen-queued"
+printf '%s\n%s\n%s\n❯%s\n%s\n' '❯ an earlier prompt' '' "$RULE" "$NB" "$RULE" > "$T/screen-empty3"
+FAKE_SCREEN="$T/screen-queued" FAKE_CURSOR="2 3 0"
+pc_bg; pc_wait 5
+ck "pc-queued-nothing-sent" "" "$(sent)"
+st_all "pc-queued-state" "phase=standby suppress=1 inputbox_fail=0"
+# the race: the message gets queued after the box check that chose 繼續 (capture 1), before the key goes in.
+# The last look right before the key (capture 2) sees it: the same takeover, nothing sent.
+cp "$T/screen-empty3" "$T/screen-live"; FAKE_SCREEN="$T/screen-live"; rm -f "$T/ncap"
+export FAKE_ON_CAPTURE="n=\$(( \$(cat '$T/ncap' 2>/dev/null || echo 0) + 1 )); echo \$n > '$T/ncap'; [ \$n -ge 2 ] && cp '$T/screen-queued' '$T/screen-live'; true"
+pc_bg; pc_wait 5
+ck "pc-queued-race-nothing-sent" "" "$(sent)"
+st_all "pc-queued-race-state" "phase=standby suppress=1 inputbox_fail=0"
+# (with nothing queued the same run sends 繼續 after two captures, so the row above hit the last look)
+cp "$T/screen-empty3" "$T/screen-live"; rm -f "$T/ncap"
+export FAKE_ON_CAPTURE="n=\$(( \$(cat '$T/ncap' 2>/dev/null || echo 0) + 1 )); echo \$n > '$T/ncap'; true"
+pc_bg; pc_wait 5
+ck "pc-queued-race-control" "$EXP_CONT|2" "$(sent)|$(cat "$T/ncap")"
+# the last look finds no box (unsure): the same takeover as the first look's unsure, with inputbox_fail
+cp "$T/screen-empty3" "$T/screen-live"; rm -f "$T/ncap"
+export FAKE_ON_CAPTURE="n=\$(( \$(cat '$T/ncap' 2>/dev/null || echo 0) + 1 )); echo \$n > '$T/ncap'; [ \$n -ge 2 ] && cp '$T/screen-none' '$T/screen-live'; true"
+pc_bg; pc_wait 5
+ck "pc-last-look-unsure-nothing-sent" "" "$(sent)"
+st_all "pc-last-look-unsure-state" "phase=standby suppress=1 inputbox_fail=1"
+# the user's prompt arrives after the flow wrote continuing, before 繼續 (here: during the last look). Its
+# UserPromptSubmit takes the session over, and 繼續 goes out only while continuing is still the flow's own
+# (read under the lock it is sent under): nothing sent
+cp "$T/screen-empty3" "$T/screen-live"; rm -f "$T/ncap"
+jq -n --arg tp "$TP" --arg cwd "$T/cwd" \
+  '{session_id: "sess1", transcript_path: $tp, cwd: $cwd, hook_event_name: "UserPromptSubmit", prompt: "look at this first"}' > "$T/ups.json"
+export FAKE_ON_CAPTURE="n=\$(( \$(cat '$T/ncap' 2>/dev/null || echo 0) + 1 )); echo \$n > '$T/ncap'; [ \$n = 2 ] && '$T/hooks/smart-compact.sh' < '$T/ups.json' > /dev/null 2>&1; true"
+pc_bg; pc_wait 5
+ck "pc-continuing-prompt-race-nothing-sent" "" "$(sent)"
+st_all "pc-continuing-prompt-race-state" "phase=standby suppress=1"
+# the same race run in parallel, with barriers (review rounds 2 and 3): PostCompact has written continuing and
+# stops at its last look (B1 waits for $T/go). The prompt hook runs alongside. The moment it asks the stub
+# helper for `current` (before its lock, after it, wherever), the stub opens B1 and waits for PostCompact to
+# end, so PostCompact takes the lock during that query. The takeover must already be on the file by then
+# (written under the prompt hook's first lock, before any helper): PostCompact finds standby under its lock
+# and sends nothing.
+cp "$T/screen-empty3" "$T/screen-live"; rm -f "$T/ncap" "$T/go" "$T/at-last-look"
+export FAKE_ON_CAPTURE="n=\$(( \$(cat '$T/ncap' 2>/dev/null || echo 0) + 1 )); echo \$n > '$T/ncap'; if [ \$n = 2 ]; then touch '$T/at-last-look'; for i in \$(seq 100); do [ -e '$T/go' ] && break; sleep 0.1; done; fi; true"
+pc_bg; echo "$HPID" > "$T/hpid"
+until_ok 5 test -e "$T/at-last-look"
+STUB_SIDE='[ "$1" = current ] && [ ! -e "'"$T"'/go" ] && { touch "'"$T"'/go"; p=$(cat "'"$T"'/hpid"); for i in $(seq 50); do kill -0 "$p" 2>/dev/null || break; sleep 0.1; done; }; true' \
+  "$T/hooks/smart-compact.sh" < "$T/ups.json" > /dev/null 2>&1
+touch "$T/go"
+pc_wait 8
+ck "pc-continuing-prompt-parallel-nothing-sent" "" "$(sent)"
+st_all "pc-continuing-prompt-parallel-state" "phase=standby suppress=1"
+unset FAKE_ON_CAPTURE
+FAKE_SCREEN="$T/screen-empty" FAKE_CURSOR="2 1 0"
 
 # b4-loop-guard: a planned compact that came back with `stay` and sent 繼續, then the next completed
 # task with the budget still at 2. The context is now 120000 (after the boundary), so the flow stays in

@@ -88,6 +88,16 @@ stash_box 'fix the bug'; fol 'fix the bug' 'fix the bug'; sleep 0.3
 printf 'something else entirely\n' > "$FAKE_SCREEN_DIR/%3"; fol_done
 ck fol-unsure "keys= note=yes" "keys=$(keys) note=$(log_has 'could not be read')"
 
+# a queued message (#101): the user sent something meanwhile, so nothing goes in after it
+# with the draft back: no CR
+stash_box 'fix the bug'; fol 'fix the bug' 'fix the bug'; sleep 0.3; echo during-hook > "$CC/queued"; cc_pop; fol_done
+ck fol-queued-prompt "keys= note=yes" "keys=$(keys) note=$(log_has 'not resubmitted (input box: queued)')"
+# before the draft is back: the follower stops at once, nothing typed back, no 繼續
+stash_box 'fix the bug'; fol 'fix the bug' 'fix the bug'; sleep 0.3; echo during-hook > "$CC/queued"; cc_draw; fol_done
+ck fol-queued-prompt-not-back "keys= note=yes" "keys=$(keys) note=$(log_has 'not resubmitted (input box: queued)')"
+stash_box 'something else'; fol - 'something else' interrupted=1; sleep 0.3; echo during-hook > "$CC/queued"; cc_draw; fol_done
+ck fol-queued-no-continue "keys= note=yes" "keys=$(keys) note=$(log_has '繼續 not sent (input box: queued)')"
+
 # ---- review fixes ----
 # fol_claude <state args...>: fol, but the hook runs under a stand-in claude (no IC_CLAUDE_PID): the
 # follower must find claude by itself, before its parent hook is gone

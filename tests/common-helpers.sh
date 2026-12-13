@@ -549,9 +549,9 @@ seq_set ok
   && pass stamp-no-transcript "no transcript_path -> nothing written" || bad stamp-no-transcript "wrote" "$(find "$IC_TMP_BASE" -name 'turn_*')"
 
 # ---- state file ----
-KEYS="phase kind phase_at skip skip_key skip_win skip_resets pause pause_obs user_compact suppress suppress_key suppress_win suppress_resets dirty ledger ledger_done last_record_ledger armed_key armed_win armed_resets cheap_obs inputbox_fail pending_inject stop_pending interrupted pc_pid held mux"
+KEYS="phase kind phase_at skip skip_key skip_win skip_resets pause pause_obs user_compact suppress suppress_key suppress_win suppress_resets dirty ledger ledger_done last_record_ledger armed_key armed_win armed_resets cheap_obs inputbox_fail pending_inject stop_pending interrupted pc_pid pc_start held mux"
 DUMP='for k in '"$KEYS"'; do n=IC_$k; printf "%s=%s\n" "$k" "${!n}"; done'
-DEFAULTS="$(printf '%s\n' phase=standby kind= phase_at=0 skip=0 skip_key= skip_win= skip_resets=0 pause=0 pause_obs= user_compact=0 suppress=0 suppress_key= suppress_win= suppress_resets=0 dirty=0 ledger= ledger_done=0 last_record_ledger= armed_key= armed_win= armed_resets=0 cheap_obs= inputbox_fail=0 pending_inject= stop_pending=0 interrupted=0 pc_pid=0 held=0 mux=)"
+DEFAULTS="$(printf '%s\n' phase=standby kind= phase_at=0 skip=0 skip_key= skip_win= skip_resets=0 pause=0 pause_obs= user_compact=0 suppress=0 suppress_key= suppress_win= suppress_resets=0 dirty=0 ledger= ledger_done=0 last_record_ledger= armed_key= armed_win= armed_resets=0 cheap_obs= inputbox_fail=0 pending_inject= stop_pending=0 interrupted=0 pc_pid=0 pc_start=0 held=0 mux=)"
 # sc '<script>': the script runs in a fresh bash with the library sourced under set -u
 sc() { bash -c 'set -u; . "$1"; shift; eval "$1"' _ "$T/common-helpers.sh" "$1"; }
 
@@ -561,16 +561,16 @@ out="$(sc "IC_phase=armed IC_dirty=7 IC_cheap_obs=old; __state_read '$T/sess/mis
 out="$(sc "__state_read ''; $DUMP" 2>&1)"
 [ "$out" = "$DEFAULTS" ] && pass state-no-dir "empty session dir -> defaults" || bad state-no-dir "got" "$out"
 
-sc "IC_phase=to-compact IC_phase_at=1700000000 IC_skip=1 IC_skip_key=kk1 IC_skip_win=7d IC_skip_resets=1700000700 IC_pause=1 IC_pause_obs='k 1 2' IC_user_compact=1 IC_suppress=1 IC_suppress_key=sk IC_suppress_win=5h IC_suppress_resets=1700000500 IC_dirty=3 IC_ledger=/a/b/ledger.md IC_ledger_done=4 IC_last_record_ledger=/a/c/progress.md IC_armed_key=ak IC_armed_win=7d IC_armed_resets=1700009999 IC_cheap_obs='3 4  5=x' IC_inputbox_fail=2 IC_pending_inject='繼續 now' IC_kind=forced IC_stop_pending=1 IC_interrupted=1 IC_pc_pid=4242 IC_held=1 IC_mux='tmux /s/sock %3'; __state_write '$SD'"
+sc "IC_phase=to-compact IC_phase_at=1700000000 IC_skip=1 IC_skip_key=kk1 IC_skip_win=7d IC_skip_resets=1700000700 IC_pause=1 IC_pause_obs='k 1 2' IC_user_compact=1 IC_suppress=1 IC_suppress_key=sk IC_suppress_win=5h IC_suppress_resets=1700000500 IC_dirty=3 IC_ledger=/a/b/ledger.md IC_ledger_done=4 IC_last_record_ledger=/a/c/progress.md IC_armed_key=ak IC_armed_win=7d IC_armed_resets=1700009999 IC_cheap_obs='3 4  5=x' IC_inputbox_fail=2 IC_pending_inject='繼續 now' IC_kind=forced IC_stop_pending=1 IC_interrupted=1 IC_pc_pid=4242 IC_pc_start=987654 IC_held=1 IC_mux='tmux /s/sock %3'; __state_write '$SD'"
 [ -f "$SD/smart-compact-state" ] && [ "$(ls -A "$SD" | wc -l)" = 1 ] && pass state-write "mkdir -p, one file, no temp left behind" || bad state-write "dir" "$(ls -A "$SD" 2>&1)"
-want="$(printf '%s\n' phase=to-compact kind=forced phase_at=1700000000 skip=1 skip_key=kk1 skip_win=7d skip_resets=1700000700 pause=1 'pause_obs=k 1 2' user_compact=1 suppress=1 suppress_key=sk suppress_win=5h suppress_resets=1700000500 dirty=3 ledger=/a/b/ledger.md ledger_done=4 last_record_ledger=/a/c/progress.md armed_key=ak armed_win=7d armed_resets=1700009999 'cheap_obs=3 4  5=x' inputbox_fail=2 'pending_inject=繼續 now' stop_pending=1 interrupted=1 pc_pid=4242 held=1 'mux=tmux /s/sock %3')"
+want="$(printf '%s\n' phase=to-compact kind=forced phase_at=1700000000 skip=1 skip_key=kk1 skip_win=7d skip_resets=1700000700 pause=1 'pause_obs=k 1 2' user_compact=1 suppress=1 suppress_key=sk suppress_win=5h suppress_resets=1700000500 dirty=3 ledger=/a/b/ledger.md ledger_done=4 last_record_ledger=/a/c/progress.md armed_key=ak armed_win=7d armed_resets=1700009999 'cheap_obs=3 4  5=x' inputbox_fail=2 'pending_inject=繼續 now' stop_pending=1 interrupted=1 pc_pid=4242 pc_start=987654 held=1 'mux=tmux /s/sock %3')"
 [ "$(sc "__state_read '$SD'; $DUMP")" = "$want" ] && pass state-roundtrip "every key survives write -> read (spaces, '=' and CJK in values)" || bad state-roundtrip "got" "$(sc "__state_read '$SD'; $DUMP")"
 [ "$(cat "$SD/smart-compact-state")" = "$want" ] && pass state-format "plain key=value lines" || bad state-format "file" "$(cat "$SD/smart-compact-state")"
 
 mkdir -p "$T/g"
 printf 'phase=bogus\n\nphase_at\n=x\nskip=1\ndirty=abc\nsuppress_key=kk\nunknown=zz\nsuppress_resets=-5\nlinewithout\nledger_done=x1\narmed_win=7d\ncheap_obs=a=b c\narme' > "$T/g/smart-compact-state"
 out="$(sc "__state_read '$T/g'; $DUMP" 2>&1)"
-want="$(printf '%s\n' phase=standby kind= phase_at=0 skip=1 skip_key= skip_win= skip_resets=0 pause=0 pause_obs= user_compact=0 suppress=0 suppress_key=kk suppress_win= suppress_resets=0 dirty=0 ledger= ledger_done=0 last_record_ledger= armed_key= armed_win=7d armed_resets=0 'cheap_obs=a=b c' inputbox_fail=0 pending_inject= stop_pending=0 interrupted=0 pc_pid=0 held=0 mux=)"
+want="$(printf '%s\n' phase=standby kind= phase_at=0 skip=1 skip_key= skip_win= skip_resets=0 pause=0 pause_obs= user_compact=0 suppress=0 suppress_key=kk suppress_win= suppress_resets=0 dirty=0 ledger= ledger_done=0 last_record_ledger= armed_key= armed_win=7d armed_resets=0 'cheap_obs=a=b c' inputbox_fail=0 pending_inject= stop_pending=0 interrupted=0 pc_pid=0 pc_start=0 held=0 mux=)"
 [ "$out" = "$want" ] && pass state-garbage "bogus phase, '=x', no-'=', non-numbers, unknown key, truncated tail -> defaults, rest kept, no output" || bad state-garbage "got" "$out"
 : > "$T/g/smart-compact-state"
 [ "$(sc "__state_read '$T/g'; $DUMP" 2>&1)" = "$DEFAULTS" ] && pass state-empty "empty file -> defaults" || bad state-empty "got" "$(sc "__state_read '$T/g'; $DUMP" 2>&1)"
@@ -1290,6 +1290,40 @@ out="$(FAKE_SCREEN="$T/none" ibs '(3,20)' 'screen 123.x 2')"
 [ "$out" = unsure ] && pass box-screen-no-hardcopy "hardcopy never written -> unsure (after polling)" || bad box-screen-no-hardcopy "got" "$out"
 out="$(ibs '2 4' '')"
 [ "$out" = unsure ] && pass box-no-backend "no backend words -> unsure" || bad box-no-backend "got" "$out"
+
+# A queued message (#101): Claude Code 2.1.346 draws `⎿  Queued · ctrl+x ctrl+s to send now` above
+# the box, and an empty box reads `Press up to edit queued messages` with the cursor at column 2.
+# Nothing may be typed then: the state is queued, not placeholder (or draft).
+QL='  ⎿  Queued · ctrl+x ctrl+s to send now' QB='Press up to edit queued messages'
+tfix "${HIST[@]}" '❯ during-hook' "$QL" '' '✻ Puttering… (5s)' '  ⎿  Tip: x' '' "$RULE" "❯${NB}$QB" "$RULE" '  ? for shortcuts'
+out="$(ibs '2 10 0' 'tmux /tmp/s %3')"
+[ "$out" = queued ] && pass box-tmux-queued "Queued line above, the box shows the queued hint at col 2 -> queued" || bad box-tmux-queued "got" "$out"
+tfix "${HIST[@]}" '❯ during-hook' "$QL" '' "$RULE" "❯${NB}fix the bug" "$RULE" '  ? for shortcuts'
+out="$(ibs '13 7 0' 'tmux /tmp/s %3')"
+[ "$out" = queued ] && pass box-tmux-queued-draft "Queued line above a draft (the restored prompt) -> queued" || bad box-tmux-queued-draft "got" "$out"
+tfix "${HIST[@]}" '' "$RULE" "❯${NB}$QB" "$RULE" '  ? for shortcuts'
+out="$(ibs '2 5 0' 'tmux /tmp/s %3')"
+[ "$out" = queued ] && pass box-tmux-queued-hint-only "no Queued line in sight, the box shows the queued hint at col 2 -> queued" || bad box-tmux-queued-hint-only "got" "$out"
+out="$(ibs '34 5 0' 'tmux /tmp/s %3')"
+[ "$out" = draft ] && pass box-tmux-queued-hint-typed "the same words with the cursor after them (typed) -> draft" || bad box-tmux-queued-hint-typed "got" "$out"
+tfix "${HIST[@]}" '● it says ⎿ Queued · in the docs' '  Queued · ctrl+x' '' "$RULE" "❯${NB}" "$RULE" '  ? for shortcuts'
+out="$(ibs '2 7 0' 'tmux /tmp/s %3')"
+[ "$out" = empty ] && pass box-tmux-queued-lookalike "Queued not at the start of a ⎿ line -> empty" || bad box-tmux-queued-lookalike "got" "$out"
+# a tool result whose first line starts with `Queued · ` is drawn the same way, `  ⎿  ` and all: only
+# Claude Code's own line (`Queued · ctrl+x ctrl+s to send now`, or that cut short by a narrow pane) counts
+tfix "${HIST[@]}" '● Bash(cat notes.txt)' '  ⎿  Queued · send later' '' "$RULE" "❯${NB}" "$RULE" '  ? for shortcuts'
+out="$(ibs '2 7 0' 'tmux /tmp/s %3')"
+[ "$out" = empty ] && pass box-tmux-queued-tool-output "a tool result 'Queued · send later' under ⎿, empty box -> empty" || bad box-tmux-queued-tool-output "got" "$out"
+tfix "${HIST[@]}" '❯ during-hook' '  ⎿  Queued · ctrl+x' '' "$RULE" "❯${NB}fix" "$RULE" '  ? for shortcuts'
+out="$(ibs '5 7 0' 'tmux /tmp/s %3')"
+[ "$out" = queued ] && pass box-tmux-queued-narrow "the Queued line cut short (narrow pane) above a draft -> queued" || bad box-tmux-queued-narrow "got" "$out"
+# screen's hardcopy keeps one byte: ⎿ -> \xbf, · -> \xb7
+sfix "$SH  \xbf  Queued \xb7 ctrl+x ctrl+s to send now\n\n$SR\no\xa0Press up to edit queued messages\n$SR\n"
+out="$(ibs '(3,20)/(80,24)+1024' 'screen 123.x 2')"
+[ "$out" = queued ] && pass box-screen-queued "hardcopy Queued line and the queued hint, cursor col 3 -> queued" || bad box-screen-queued "got" "$out"
+sfix "$SH  \xbf  Queued \xb7 ctrl+x ctrl+s to send now\n\n$SR\no\xa0fix\n$SR\n"
+out="$(ibs '(7,20)/(80,24)+1024' 'screen 123.x 2')"
+[ "$out" = queued ] && pass box-screen-queued-draft "hardcopy Queued line above a draft -> queued" || bad box-screen-queued-draft "got" "$out"
 
 # ---- sending ----
 : > "$FAKE_LOG"

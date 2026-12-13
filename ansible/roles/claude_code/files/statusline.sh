@@ -865,11 +865,18 @@ if [ -n "$__ic_sdir" ] && declare -F __state_read >/dev/null && declare -F __bud
     elif [ -n "$__rd_failed" ]; then __ic_label="[switch failed: $__rd_failed]"; fi
   fi
   # The flags after the phase, the same with or without a ledger: pause (a
-  # /smart-compact-pause not used yet: paused itself is the label), skip and
-  # suppressed go right after the label, the failed input box check at the end.
+  # /smart-compact-pause not used yet: paused itself is the label), skip (this
+  # window's /smart-compact-skip, only while it holds for the account and the
+  # usage hint of now, __skip_holds) and suppressed go right after the label,
+  # the failed input box check at the end.
   __ic_flags=""
   [ "$IC_pause" != 1 ] || [ "$__ic_phase" = paused ] || __ic_flags+=" pause"
-  [ "$IC_skip" != 1 ] || __ic_flags+=" skip"
+  __ic_skip=0
+  if [ "$IC_skip" = 1 ] && declare -F __skip_holds >/dev/null; then
+    read -r __ic_sk __ic_s5 __ic_s7 _ <<< "$(__obs_now)"
+    ! __skip_holds "${__ic_sk:-}" "${__ic_s5:-}" "${__ic_s7:-}" || __ic_skip=1
+  fi
+  [ "$__ic_skip" != 1 ] || __ic_flags+=" skip"
   [ "$IC_suppress" != 1 ] || __ic_flags+=" suppressed"
   __ic_boxfail=""
   [ "$IC_inputbox_fail" != 1 ] || __ic_boxfail=" · input box check failed"
@@ -903,8 +910,9 @@ if [ -n "$__ic_sdir" ] && declare -F __state_read >/dev/null && declare -F __bud
   else
     __ic_warn=0
     __ic_text=""
-    # (standby shows nothing, except a pause flag waiting for the next planned switch)
-    if [ "$__ic_phase" != standby ] || [ "$IC_pause" = 1 ]; then
+    # (standby shows nothing, except a pause flag waiting for the next planned switch and the
+    # window's skip, which lives in standby)
+    if [ "$__ic_phase" != standby ] || [ "$IC_pause" = 1 ] || [ "$__ic_skip" = 1 ]; then
       __ic_text="$__ic_label$__ic_flags$__ic_boxfail"
       __ic_text="${__ic_text# }"
     fi

@@ -21,7 +21,7 @@
 # area when it is empty), on-capture (a script run before each capture,
 # with $CC/ncap counting captures). A key sent while dialog is set is logged to
 # $CC/violations. cc_draw writes the screen and the cursor
-# into $FAKE_SCREEN_DIR for pane %3.
+# into $FAKE_SCREEN_DIR for pane $CC_PANE (default %3).
 # Pastes (#99, spike E4/E5/E11, Claude Code 2.1.346): `paste-buffer -p` (or a
 # screen register paste whose bytes are wrapped in ESC[200~ … ESC[201~) is one
 # bracketed paste, inserted at the end of the box without a submit; without
@@ -45,7 +45,7 @@ draw() {
   [ -s "$CC/rows" ] && mapfile -t rows < "$CC/rows"
   if [ -e "$CC/dialog" ] && [ "${#rows[@]}" = 0 ]; then
     lines+=(' Bash command' ' Do you want to proceed?' ' ❯ 1. Yes' '   2. No' ' tab to amend · esc to cancel')
-    printf '%s\n' "${lines[@]}" > "$FAKE_SCREEN_DIR/%3"; printf '1 6 0\n' > "$FAKE_SCREEN_DIR/%3.cursor"; return
+    printf '%s\n' "${lines[@]}" > "$FAKE_SCREEN_DIR/${CC_PANE:-%3}"; printf '1 6 0\n' > "$FAKE_SCREEN_DIR/${CC_PANE:-%3}.cursor"; return
   fi
   if [ -e "$CC/dialog" ]; then
     # (as in the 2.1.346 captures: the Send line, then a blank line, or the stash hint when there is one)
@@ -65,10 +65,10 @@ draw() {
   if [ -e "$CC/more" ]; then lines+=("$RULE $(cat "$CC/more") ─"); else lines+=("$RULE"); fi
   # (a bash match, not a grep: draw runs on every key and capture)
   if [[ "${rows[*]}" == *'[Pasted text #'* ]]; then lines+=('  paste again to expand'); else lines+=('  ? for shortcuts'); fi
-  printf '%s\n' "${lines[@]}" > "$FAKE_SCREEN_DIR/%3"
-  printf '%s %s 0\n' "$x" "$y" > "$FAKE_SCREEN_DIR/%3.cursor"
+  printf '%s\n' "${lines[@]}" > "$FAKE_SCREEN_DIR/${CC_PANE:-%3}"
+  printf '%s %s 0\n' "$x" "$y" > "$FAKE_SCREEN_DIR/${CC_PANE:-%3}.cursor"
   if [ -e "$CC/screen-mode" ]; then
-    sed -e "s/❯$NB/o$(printf '\xa0')/" -e 's/─/\x00/g' "$FAKE_SCREEN_DIR/%3" > "$CC/hardcopy"
+    sed -e "s/❯$NB/o$(printf '\xa0')/" -e 's/─/\x00/g' "$FAKE_SCREEN_DIR/${CC_PANE:-%3}" > "$CC/hardcopy"
     printf '(%s,%s) 100x30\n' $((x + 1)) $((y + 1)) > "$CC/screen-cursor"
   fi
 }

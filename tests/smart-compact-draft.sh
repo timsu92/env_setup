@@ -26,6 +26,36 @@ ck start-draft-stash-not-empty-switch "cswap switch 2" "$(switched)"
 ck start-draft-stash-not-empty-state "standby <none>" "$(hw phase) $(draft_file)"
 ck start-draft-stash-not-empty-box "something else" "$(cc_rows)"
 
+# /compact goes in but its CR does not (#100 review): no second Ctrl+S (it would stash /compact over the draft), direct
+# switch, and the draft's rows are kept with a note
+reset; cc_reset 'something else'; echo 2 > "$T/crs"; seq_set "switch 2" "switch 2" "switch 2"
+FAKE_FAIL_CR="$T/crs" send PreToolUse --arg tool_name Bash
+ck start-draft-cr-fails-keys "C-s${NL}/compact${NL}<CR>${NL}<CR>" "$(keys)"
+ck start-draft-cr-fails-kept "stash=something else|mode=stash${NL}readable=1${NL}something else|cswap switch 2|1" "stash=$(cc_stash)|$(draft_file)|$(switched)|$(grep -c 'Enter did not go through' "$T/err")"
+
+# a retype (stash hint) whose /compact goes in without its CR: the cleared draft is not typed after it, its text is kept
+# in a 0600 copy of its own, named in the note, which neither going idle nor SessionStart deletes
+savedf() { ls "$SDIR"/smart-compact-draft-saved.* 2>/dev/null; }
+reset; cc_reset 'fix the bug'; echo '  draft stashed · ctrl+s to restore' > "$CC/hint"; cc_draw; echo 2 > "$T/crs"; seq_set "switch 2" "switch 2" "switch 2"
+FAKE_FAIL_CR="$T/crs" send PreToolUse --arg tool_name Bash
+ck start-draft-hint-cr-fails-keys "C-e C-u${NL}/compact${NL}<CR>${NL}<CR>" "$(keys)"
+f="$(savedf)"
+ck start-draft-hint-cr-fails-kept "fix the bug 600|yes" "$(cat "$f" 2>/dev/null) $(stat -c %a "$f" 2>/dev/null)|$([ -n "$f" ] && grep -qF "Enter did not go through; the draft was not typed back and is kept in $f" "$T/err" && echo yes || echo no)"
+send SessionStart --arg source startup
+hw_state phase=stopping phase_at=1; send Stop
+ck start-draft-hint-cr-fails-survives "fix the bug" "$(cat "$f" 2>/dev/null)"
+# the same, and the copy cannot be written either: the note says so, and does not send the user to the stash
+mkdir -p "$T/mkbin"
+printf '#!/bin/bash\ncase "$*" in *smart-compact-draft-saved*) exit 1 ;; esac\nexec /usr/bin/mktemp "$@"\n' > "$T/mkbin/mktemp"; chmod +x "$T/mkbin/mktemp"
+reset; cc_reset 'fix the bug'; echo '  draft stashed · ctrl+s to restore' > "$CC/hint"; cc_draw; echo 2 > "$T/crs"; seq_set "switch 2" "switch 2" "switch 2"
+PATH="$T/mkbin:$PATH" FAKE_FAIL_CR="$T/crs" send PreToolUse --arg tool_name Bash
+ck start-draft-hint-cr-fails-unsaved "no copy|1|0" "$([ -n "$(savedf)" ] && echo copy || echo no copy)|$(grep -c 'its copy could not be saved' "$T/err")|$(grep -c "Claude Code's stash" "$T/err")"
+# the /compact goes through but the draft cannot be typed back after it: a copy and the same kind of note
+reset; cc_reset 'fix the bug'; echo '  draft stashed · ctrl+s to restore' > "$CC/hint"; cc_draw; seq_set "switch 2"
+FAKE_FAIL_LIT='fix the bug' send PreToolUse --arg tool_name Bash
+f="$(savedf)"
+ck start-draft-hint-typeback-fails "queued|fix the bug 600|yes" "$(hw phase)|$(cat "$f" 2>/dev/null) $(stat -c %a "$f" 2>/dev/null)|$([ -n "$f" ] && grep -qF "could not be typed back into the input box; it is kept in $f" "$T/err" && echo yes || echo no)"
+
 # the user types between the rows being saved and Ctrl+S: the longer draft is stashed, the saved rows are the old ones
 reset; cc_reset 'something else'; printf ' more' > "$CC/before-cs"; seq_set "switch 2"
 send PreToolUse --arg tool_name Bash
@@ -122,9 +152,9 @@ ck start-draft-hint-retype-multiline-file "mode=retype${NL}readable=1${NL}ab${NL
 cc_reset 'ab' 'cd'; echo 'draft stashed' > "$CC/hint"; cc_draw
 wait_rows start-draft-hint-wait-ambiguous-newline 4 "echo 'abcd' > '$CC/rows'" "C-e C-u${NL}/compact${NL}<CR>${NL}abcd"
 # four lines: the paste shows as a placeholder, so it is pasted a second time, which expands it
-reset; cc_reset l1 'l2 x' l3 l4; echo 'draft stashed' > "$CC/hint"; cc_draw; seq_set "switch 2"
+reset; cc_reset a 'l2 xyz' l3 l4; echo 'draft stashed' > "$CC/hint"; cc_draw; seq_set "switch 2"
 send PreToolUse --arg tool_name Bash
-ck start-draft-hint-retype-four-lines "pastes=2 box=l1${NL}l2 x${NL}l3${NL}l4 buffers=" "pastes=$(pastes) box=$(cc_rows) buffers=$(ls "$FAKE_BUFFER_DIR")"
+ck start-draft-hint-retype-four-lines "pastes=2 box=a${NL}l2 xyz${NL}l3${NL}l4 buffers=" "pastes=$(pastes) box=$(cc_rows) buffers=$(ls "$FAKE_BUFFER_DIR")"
 # claude goes away while it waits: no flow, direct switch
 reset; cc_reset 'see [Pasted text #1 +20 lines]'; echo 'draft stashed' > "$CC/hint"; cc_draw; seq_set "switch 2" "switch 2" "switch 2"
 env -i sleep 3600 & GONE=$!
@@ -170,7 +200,8 @@ cc_screen
 # the rows are not compared afterwards (the hardcopy keeps one byte per character)
 reset; cc_reset 'something else'; seq_set "switch 2"
 on_screen send PreToolUse --arg tool_name Bash
-ck start-screen-draft-stash "keys=C-s${NL}/compact${NL}<CR> stash=something else state=queued" "keys=$(skeys) stash=$(cc_stash) state=$(hw phase)"
+# (/compact goes in through the register like any typed text, __box_submit's __mux_type, then a stuffed CR)
+ck start-screen-draft-stash "keys=C-s${NL}paste s${NL}<CR> stash=something else state=queued sent=/compact $COMPACT" "keys=$(skeys) stash=$(cc_stash) state=$(hw phase) sent=$(head -n1 "$CC/submitted" 2>/dev/null)"
 ck start-screen-draft-stash-file "mode=stash${NL}readable=0" "$(draft_file | head -n2)"
 # a stash hint on screen: the text cannot be read back for sure, so the hook waits (here until claude is gone)
 reset; cc_reset 'something else'; echo 'draft stashed' > "$CC/hint"; cc_draw; seq_set "switch 2" "switch 2" "switch 2"
@@ -189,7 +220,7 @@ rm -f "$FAKE_BUFFER_DIR"/screen-*
 on_screen send PostCompact --arg trigger manual
 ck pc-screen-slash-pasted "keys=paste s msgwait=1 box=/review${NL}the diff sent= note=yes" "keys=$(skeys) msgwait=$(grep -c -- '-X msgwait 0$' "$FAKE_LOG") box=$(cc_rows) sent=$(cat "$CC/submitted" 2>/dev/null) note=$(grep -q 'put back into the input box, not resubmitted (screen' "$T/err" && echo yes || cat "$T/err")"
 ck pc-screen-slash-markers "$(printf '\033[200~/review\nthe diff\033[201~')" "$(cat "$FAKE_BUFFER_DIR/screen-paste.1" 2>/dev/null)"
-ck pc-screen-slash-msgwait-first "msgwait readreg paste" "$(grep -o -e '-X msgwait' -e '-X readreg' -e '-X paste' "$FAKE_LOG" | sed 's/-X //' | paste -sd' ')"
+ck pc-screen-slash-msgwait-first "msgwait readreg paste msgwait" "$(grep -o -e '-X msgwait' -e '-X readreg' -e '-X paste' "$FAKE_LOG" | sed 's/-X //' | paste -sd' ')"
 # a one-line slash command: typed back through the register, no Enter
 cc_reset; reset; hw_state phase=compacting; printf '/review it' > "$SDIR/smart-compact-prompt"
 on_screen send PostCompact --arg trigger manual

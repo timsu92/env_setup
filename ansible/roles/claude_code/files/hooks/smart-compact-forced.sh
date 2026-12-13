@@ -192,6 +192,26 @@ __hw_deliver_stop() {
   __emit_context "$1" "$SMART_COMPACT_STOP_TEXT"
 }
 
+# __hw_prompt_queued: a prompt that finds this flow's phase queued (closing review of #92). Its
+# UserPromptSubmit fires at Enter while a turn runs (#102), so the message is queued in Claude Code too, and
+# one the user sent after __hw_last_look's capture but before /compact was typed went in ahead of the
+# /compact without any look seeing it: ahead=1, under the lock, like a message __hw_start saw (see
+# __on_stop). One sent after the /compact is behind it, and ahead=1 then only keeps queued through the
+# next Stop instead of moving on to stopping: the /compact runs while queued all the same (__on_precompact).
+# A stop request waiting for the main agent (stop_pending, __hw_deliver_stop) goes out in the same write.
+# In any other phase only the stop request is delivered.
+__hw_prompt_queued() {
+  local changed=0 emit=0
+  [ "$HW_phase" = queued ] || { __hw_deliver_stop UserPromptSubmit; return 0; }
+  __lock "$HW_LOCK" || return 0
+  __hw_read
+  if [ "$HW_phase" = queued ] && [ "$HW_ahead" != 1 ]; then HW_ahead=1 changed=1; fi
+  if [ "$HW_stop_pending" = 1 ] && [ -z "$(__field agent_id)" ]; then HW_stop_pending=0 HW_interrupted=1 changed=1 emit=1; fi
+  [ "$changed" = 0 ] || __hw_write
+  __unlock
+  [ "$emit" = 0 ] || __emit_context UserPromptSubmit "$SMART_COMPACT_STOP_TEXT"
+}
+
 # ---- a draft in the input box (#96) ----
 # Claude Code's Ctrl+S is a one-slot stash: it moves the box's text there,
 # and puts it back after the next submit (an idle /compact: after the compact
@@ -446,7 +466,8 @@ __hw_planned_compact_pending() {
 # __hw_gate <kind> <event>: the gate, compacting before a switch when it can.
 # Sets HW_STARTED=1 when the flow started here. When another hook started it
 # a moment ago, the event passes like one arriving while queued (a waiting
-# stop request goes out with it). When the flow cannot start because the
+# stop request goes out with it, and a prompt records ahead=1, see
+# __hw_prompt_queued). When the flow cannot start because the
 # planned flow's own compact is lined up or running (__hw_planned_compact_pending),
 # the event passes too, with nothing switched, typed or written: a direct
 # switch here would come before that compact is done, so it would run on the
@@ -466,7 +487,10 @@ __hw_gate() {
         __hw_start "$1"; rc=$?
         case "$rc" in
           0) HW_STARTED=1; return 0 ;;
-          2) __hw_read; __hw_deliver_stop "$2"; return 0 ;;
+          2)
+            __hw_read
+            if [ "$2" = UserPromptSubmit ]; then __hw_prompt_queued; else __hw_deliver_stop "$2"; fi
+            return 0 ;;
           1) ! __hw_planned_compact_pending "$1" || return 0 ;;
         esac ;;
       *) exit 1 ;;
@@ -508,7 +532,7 @@ __on_prompt() {
   [ -z "$(__sc_command "$(__field prompt)")" ] || return 0
   case "$HW_phase" in
     queued|stopping|compacting)
-      __hw_deliver_stop UserPromptSubmit
+      __hw_prompt_queued
       __stamp_turn turn_start
       return 0 ;;
   esac

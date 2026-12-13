@@ -53,7 +53,7 @@ spec B 寫的是「兩支 hook 合併成一支、一個狀態機」，程式碼�
 - **dirty**：使用者送出的 prompt 與 compact 的次數，讓下一筆用量紀錄重新當成基準
 - **pending_inject**：subagent 的 tool call 觸發的注入 (`pause` 或 `cancel`)，留給主 agent 下一次 `PostToolUse` 帶出
 - **stop_pending、interrupted**：強制流程專用。`stop_pending=1` 表示停下指示還沒送到主 agent，`interrupted=1` 表示主 agent 確實被打斷了 (compact 後要送「繼續」)
-- **ahead**：強制流程專用。`ahead=1` 表示流程啟動時框上方已經有使用者排隊的訊息，`/compact` 排在它後面，所以下一個 `Stop` 只是那則訊息之前的回合結束，phase 留在 `queued` (故事 2 的〈有排隊的訊息時照常排 `/compact`〉)
+- **ahead**：強制流程專用。`ahead=1` 表示流程啟動時框上方已經有使用者排隊的訊息 (或 `queued` 時使用者又送出了訊息)，`/compact` 排在它後面，所以下一個 `Stop` 只是那則訊息之前的回合結束，phase 留在 `queued` (故事 2 的〈有排隊的訊息時照常排 `/compact`〉)
 - **pc_pid**：正在 `waiting` 的 `PostCompact` 程序。spec B 時只有強制流程寫它，spec C 之後計畫流程的 `PostCompact` 也寫 (給 `smart-compact unhold` 用)
 - **inputbox_fail**：最近一次輸入框檢查無法判斷 (`unsure`)
 
@@ -204,7 +204,7 @@ compact 後的 context 大約還有 83k 到 133k (system prompt、tool 定義、
 1. **gate 發現要切換**：主 agent 下一次 `PreToolUse` 時，強制流程呼叫 gate，並要求它先別切 (`defer`)。helper 回 `switch <n>`，gate 回傳 5
 2. **檢查能不能先 compact**：全部成立才啟動流程。context 達到 200000 (故事 6)、找得到 tmux/screen、計畫流程的 phase 是 `standby`、`armed`、`stopped` 或 `paused`、輸入框是 `empty` 或 `placeholder`，或者框裡的草稿能先移開 (見下面〈框裡有草稿時先暫存再 compact〉)。框上方有使用者排隊的訊息時也一樣啟動 (見下面〈有排隊的訊息時照常排 `/compact`〉)。任一項不成立就再呼叫一次不帶 `defer` 的 gate，當場 `cswap switch`，沒有 compact 也沒有流程。有別的 session 要 compact 時這裡不當場切，而是把自己記成 `skipped` 並暫停到它們 compact 完 (故事 10 的 C)
 3. **`standby` → `queued`**：持鎖寫入 `phase=queued kind=forced interrupted=1`，然後打入 `/compact ` 加上 `SMART_COMPACT_FORCED_COMPACT_TEXT`。Claude Code 會把這個 `/compact` 排隊，等這個回合結束才執行，不會插在兩個 tool call 之間 (2026-11-19 的 spike 實測)。這個 `PreToolUse` 印出 `additionalContext`，內容是 `SMART_COMPACT_STOP_TEXT`，也就是「帳號用量已到上限…這個工具呼叫或這則訊息處理完就立刻停下，不要再呼叫任何工具…背景的 subagent 與 shell 可以繼續跑…compact 之後系統會叫你繼續」。這個 tool call 本身照常執行，不會被擋。第三行顯示 `[queued]`
-4. **`queued` 期間一律放行**：之後的 `PreToolUse`、`UserPromptSubmit` 不跑 gate，也不再送第二次 `/compact`。`queued` 沒有逾時，因為一個很長的 tool call 可以讓這個回合拖很久
+4. **`queued` 期間一律放行**：之後的 `PreToolUse`、`UserPromptSubmit` 不跑 gate，也不再送第二次 `/compact`。`UserPromptSubmit` 另外記下 `ahead=1` (見下面〈有排隊的訊息時照常排 `/compact`〉)。`queued` 沒有逾時，因為一個很長的 tool call 可以讓這個回合拖很久
 5. **主 agent 結束這個回合，`queued` → `stopping`**：`Stop` 事件時，強制流程不看標記，直接改成 `stopping`，第三行顯示 `[stopping]`。它也寫下 `turn_stop`，給 statusline 算回合時間。啟動時有排隊的訊息 (`ahead=1`) 時例外，見下面〈有排隊的訊息時照常排 `/compact`〉
 6. **compact 開始，`stopping` → `compacting`**：排隊的 `/compact` 約 0.1 秒後執行，`PreCompact` 把 phase 改成 `compacting`。`trigger` 是 `manual` 或 `auto` 都算數，因為不管是誰發起的，compact 的效果一樣
 7. **compact 完，`compacting` → `waiting`**：`PostCompact` 記下自己的 PID 到 `pc_pid`，再呼叫一次 gate，這次不帶 `defer`，所以 helper 說 `switch <n>` 就當場切換並確認。全部帳號都用完時就在這裡等 (第二行出現 `⏸  Paused`)。挑帳號用的是 gate 的規則 (分數最高的可用帳號，不看資料新舊)，不是計畫流程的 `planned` 查詢。有別的 session 還要 compact 時，這裡先等它們 (故事 10)，gate 放行之後如果還有一輪在進行，也先擋到那一輪結束才做步驟 8 (故事 14)
@@ -238,7 +238,7 @@ compact 完、帳號可用之後，`PostCompact` 依移開的方式收尾：
 
 - **佇列的實測** (2.1.346，#102)：回合結束後，排在前面的訊息單獨送成一輪，下一輪才執行排在後面的 `/compact`，它被當成 slash command，`PreCompact` 與 `PostCompact` 都照常觸發，不會跟訊息併成同一個 prompt。`PostCompact` 正在跑時排進去的也一樣。`/compact` 本身不觸發 `UserPromptSubmit`。但兩則一般文字排在一起時會併成一輪，所以「繼續」與重送的 prompt 在有排隊的訊息時仍然不送。另外，tool 還在跑時排進去的訊息，2.1.346 會跟那個 tool 的結果一起交給正在跑的回合 (`The user sent a new message while you were working: …`)，不另外成為一輪 (#106 的 e2e `busy-queued-ahead` 實測)，`/compact` 一樣在回合結束後才執行
 - **判斷框的方式**：只在這一步把框上方的 `Queued` 行當成不存在 (`BOX_QUEUED_OK=1`)，框裡是 `Press up to edit queued messages` 而游標在提示符號後面時當成 `empty`，框裡有草稿時照上一節先暫存或清空。其他地方 (送「繼續」、重送 prompt、nudge) 照舊把它當成 `queued`
-- **`ahead=1`**：排在前面的訊息會先跑一輪，所以啟動時寫入 `ahead=1`。下一個 `Stop` 是那則訊息之前的回合結束，phase 留在 `queued` 並把 `ahead` 清成 0，那則訊息的回合結束時的 `Stop` 才進入 `stopping`。`stopping` 有 120 秒的逾時，如果第一個 `Stop` 就進入 `stopping`，那則訊息的回合跑得久一點就會逾時，流程回到 `standby` 而再打一次 `/compact`。啟動時看過框之後、打 `/compact` 之前才排進去的訊息，由打字前最後一眼 (`__hw_last_look`) 認出來，`/compact` 送出後補寫 `ahead=1`。兩者之間剛好有 `Stop` 把 phase 改成 `stopping` 時，改回 `queued` 並把 `ahead` 當成已經用掉 (測試列 `start-late-queued-*`)。`queued` 沒有逾時，而排在前面的訊息被併進正在跑的回合，或者是不會產生回合的指令時，沒有第二個 `Stop`，`/compact` 在 `queued` 時就開始，`PreCompact` 照樣認得
+- **`ahead=1`**：排在前面的訊息會先跑一輪，所以啟動時寫入 `ahead=1`。下一個 `Stop` 是那則訊息之前的回合結束，phase 留在 `queued` 並把 `ahead` 清成 0，那則訊息的回合結束時的 `Stop` 才進入 `stopping`。`stopping` 有 120 秒的逾時，如果第一個 `Stop` 就進入 `stopping`，那則訊息的回合跑得久一點就會逾時，流程回到 `standby` 而再打一次 `/compact`。啟動時看過框之後、打 `/compact` 之前才排進去的訊息，由打字前最後一眼 (`__hw_last_look`) 認出來，`/compact` 送出後補寫 `ahead=1`。兩者之間剛好有 `Stop` 把 phase 改成 `stopping` 時，改回 `queued` 並把 `ahead` 當成已經用掉 (測試列 `start-late-queued-*`)。最後一眼截完畫面之後、`/compact` 打進去之前才送出的訊息，畫面上看不到，但回合中送出的訊息在按 Enter 時就觸發 `UserPromptSubmit` (#102)，所以 `UserPromptSubmit` 看到 phase 是 `queued` 時就在鎖底下寫入 `ahead=1` (測試列 `start-late-prompt-*`)。`/compact` 打進去之後才送出的訊息排在它後面，這時寫的 `ahead=1` 只讓 phase 多留在 `queued` 一個 `Stop`，而 `/compact` 在 `queued` 時開始一樣認得，所以不用分辨是哪一種。`queued` 沒有逾時，而排在前面的訊息被併進正在跑的回合，或者是不會產生回合的指令時，沒有第二個 `Stop`，`/compact` 在 `queued` 時就開始，`PreCompact` 照樣認得
 - **排隊的是觸發流程的 prompt 自己**：回合進行中送出的 prompt 在按 Enter 時就觸發 `UserPromptSubmit`，hook 執行時框上方畫的就是這則 prompt。處理方式一樣，`/compact` 排在後面，這則 prompt 照下一節存下並擋下，Claude Code 把它從佇列拿掉、放回框裡 (2.1.346，#106 的 e2e `busy-prompt` 實測)。差別是這時還有一個回合在跑，所以也設 `stop_pending=1`，主 agent 下一次 tool 事件時帶出停下指示 (跟 subagent 觸發的流程一樣，送到時 `interrupted=1`)。切完帳號後照下一節送回被擋下的 prompt，不另外送「繼續」
 - **流程還是不能啟動時**：例如框裡的草稿暫存不了，照不能啟動的規則直接切帳號
 

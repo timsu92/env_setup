@@ -5,8 +5,10 @@
 #            empty box it pops the stash back
 #   C-u      clears the last row, or removes an empty last row (N rows: 2N-1)
 #   -l text  appends to the last row; a CR submits the box (logged to
-#            $CC/submitted); a submitted /compact pops the stash at once
-#            when $CC/busy exists (queued while busy)
+#            $CC/submitted); a /compact submitted while $CC/busy exists is
+#            queued behind the turn (drawn as the queued knob below) and
+#            pops the stash at once, the stash hint ($CC/hint) going with it
+#            until the next Ctrl+S stashes something (#102, Claude Code 2.1.346)
 # The box is $CC/rows (one row per line), the stash $CC/stash. Knobs (files in
 # $CC): hint (a line drawn right above the top border), more (text added to the
 # bottom border), cursor-off (the cursor sits this many characters before the
@@ -163,8 +165,15 @@ if [ "$lit" = 1 ]; then
   [ -e "$CC/dialog" ] && echo "typed while a dialog is open: $t" >> "$CC/violations"
   if [ "$t" = $'\r' ]; then
     cat "$CC/rows" >> "$CC/submitted" 2>/dev/null; echo '<CR>' >> "$CC/submitted"; rm -f "$CC/cursor-row" "$CC/cursor-col"
-    if head -n1 "$CC/rows" 2>/dev/null | grep -q '^/compact' && [ -e "$CC/busy" ] && [ -e "$CC/stash" ]; then
-      mv "$CC/stash" "$CC/rows"
+    if head -n1 "$CC/rows" 2>/dev/null | grep -q '^/compact' && [ -e "$CC/busy" ]; then
+      # (queued behind the turn and drawn as a queued message; a stash comes back at once and the
+      # stash hint goes with it until the next Ctrl+S, #102)
+      head -n1 "$CC/rows" > "$CC/queued"
+      if [ -e "$CC/stash" ]; then
+        mv "$CC/stash" "$CC/rows"; [ -e "$CC/hint" ] && mv "$CC/hint" "$CC/hint-off"
+      else
+        : > "$CC/rows"
+      fi
     else
       : > "$CC/rows"
     fi
@@ -188,7 +197,7 @@ for k in "${keys[@]}"; do
       [ -e "$CC/cs-noop" ] && continue
       [ -e "$CC/before-cs" ] && { append "$(cat "$CC/before-cs")"; rm -f "$CC/before-cs"; rows=(); mapfile -t rows < "$CC/rows"; }
       rm -f "$CC/cursor-row" "$CC/cursor-col"; moved=0
-      if [ "${#rows[@]}" -gt 0 ]; then printf '%s\n' "${rows[@]}" > "$CC/stash"; rows=()
+      if [ "${#rows[@]}" -gt 0 ]; then printf '%s\n' "${rows[@]}" > "$CC/stash"; rows=(); [ -e "$CC/hint-off" ] && mv "$CC/hint-off" "$CC/hint"
       elif [ -e "$CC/stash" ]; then mapfile -t rows < "$CC/stash"; rm -f "$CC/stash"; fi
       printf '%s\n' "${rows[@]}" > "$CC/rows"; [ "${#rows[@]}" -gt 0 ] || : > "$CC/rows"
       continue ;;

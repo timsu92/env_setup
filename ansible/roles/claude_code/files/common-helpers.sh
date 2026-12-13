@@ -3699,7 +3699,9 @@ __box_stash_send() {
 
 # __box_retype_send <text> <backend words...>: for a box the caller has just
 # read as HW_DRAFT_ROWS: clears it (__hw_clear), types <text> (and a CR,
-# __box_submit) and types HW_DRAFT_TEXT back at once, not after PreCompact.
+# __box_submit) and types HW_DRAFT_TEXT back at once, not after PreCompact,
+# once a stash Claude Code put back meanwhile is stashed again
+# (__box_settle_stash; when that fails the draft is only kept, rc 0).
 # 1: the box did not get empty, and what was cleared of the draft is typed
 # back (unless the box still shows it as it was). 2: <text> did not go in,
 # and the draft is typed back. 3: <text> went in but its CR did not: nothing
@@ -3717,11 +3719,55 @@ __box_retype_send() {
     return 1
   fi
   __box_submit "$t" "$@"; rc=$?
+  if [ "$rc" = 0 ] && ! __box_settle_stash "$@"; then
+    __box_save
+    return 0
+  fi
   case "$rc" in
     0|2) __box_type_back "$@" ;;
     *) __box_save ;;
   esac
   return "$rc"
+}
+
+# __box_settle_stash <backend words...>: right after the CR of a /compact that
+# a running turn queues, Claude Code 2.1.346 puts the user's own stash back
+# into the empty box (#102: about 16 ms later), so a draft typed back would be
+# joined to it and the stash emptied. For up to 0.5 s: a box holding text
+# while the stash hint is gone is that stash coming back, and one Ctrl+S puts
+# it back into the stash. 0 when the box can take the draft (empty, or the
+# stash hint still there), 1 when the restored stash did not go back into the
+# stash (the box is left as it is and the caller keeps the draft's copy).
+__box_settle_stash() {
+  local i
+  for ((i = 0; i < 5; i++)); do
+    sleep 0.1
+    __box_stash_look "$2" "$3" || continue
+    [ "$BOX_HINT" = 1 ] || [ "$BOX_EMPTY" = 1 ] && continue
+    __mux_key "$@" C-s || return 1
+    # (the box then shows the queued /compact's "Press up to edit queued messages", which
+    # __mux_inputbox_state reads as queued, so emptiness is read here: no text, the hint back)
+    for ((i = 0; i < 10; i++)); do
+      sleep 0.1
+      __box_stash_look "$2" "$3" && [ "$BOX_HINT" = 1 ] && [ "$BOX_EMPTY" = 1 ] && return 0
+    done
+    return 1
+  done
+  return 0
+}
+
+# __box_stash_look <socket> <pane>: BOX_HINT (1: the stash hint is shown) and
+# BOX_EMPTY (1: no text in the box, its queued-message line counting as none)
+# from __mux_box_read; 1 when the box cannot be read.
+__box_stash_look() {
+  local b head
+  b="$(__mux_box_read "$1" "$2")" || return 1
+  head="${b%%$'\n'*}"
+  read -r BOX_HINT _ <<< "$head"
+  case "$b" in *$'\n'*) b="${b#*$'\n'}" ;; *) b='' ;; esac
+  BOX_EMPTY=0
+  { [ -z "$b" ] || [[ "$b" =~ $SMART_COMPACT_QUEUED_BOX_RE ]]; } && BOX_EMPTY=1
+  return 0
 }
 
 # __box_type_back <backend words...>: puts HW_DRAFT_TEXT back into the box

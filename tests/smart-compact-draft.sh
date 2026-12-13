@@ -93,6 +93,18 @@ ck start-draft-hint-retype-box "box=fix the bug submitted=/compact $COMPACT" "bo
 reset; cc_reset hello world again; echo 'draft stashed' > "$CC/hint"; cc_draw; seq_set "switch 2"
 FAKE_PANE_WIDTH=14 send PreToolUse --arg tool_name Bash
 ck start-draft-hint-retype-wrapped "C-e C-u C-u C-u C-u C-u${NL}/compact${NL}<CR>${NL}hello world again" "$(keys)"
+# (#102) a turn is running: the queued /compact makes Claude Code put the user's own stash back into the
+# empty box at once (2.1.346 in smart-compact-e2e.sh: about 16 ms after the CR, before a paste of the
+# draft got there), so the hook puts it back into the stash with one Ctrl+S before the draft goes back
+reset; cc_reset 'fix the bug'; echo 'draft stashed' > "$CC/hint"; echo 'my own stash' > "$CC/stash"; : > "$CC/busy"; cc_draw; seq_set "switch 2"
+send PreToolUse --arg tool_name Bash
+ck start-draft-hint-retype-busy-restash "keys=C-e C-u${NL}/compact${NL}<CR>${NL}C-s${NL}fix the bug box=fix the bug stash=my own stash state=queued" \
+  "keys=$(keys) box=$(cc_rows) stash=$(cc_stash) state=$(hw phase)"
+# the same with nothing put back (Claude Code did not restore it, or the turn is over): no Ctrl+S
+reset; cc_reset 'fix the bug'; echo 'draft stashed' > "$CC/hint"; echo 'my own stash' > "$CC/stash"; cc_draw; seq_set "switch 2"
+send PreToolUse --arg tool_name Bash
+ck start-draft-hint-retype-idle-no-restash "keys=C-e C-u${NL}/compact${NL}<CR>${NL}fix the bug box=fix the bug stash=my own stash" \
+  "keys=$(keys) box=$(cc_rows) stash=$(cc_stash)"
 # Ctrl+U does nothing: the box still shows the draft as it was, nothing typed back, direct switch
 reset; cc_reset 'fix the bug'; echo 'draft stashed' > "$CC/hint"; : > "$CC/cu-noop"; cc_draw; seq_set "switch 2" "switch 2" "switch 2"
 send PreToolUse --arg tool_name Bash

@@ -1,0 +1,225 @@
+# The scenarios of smart-compact-e2e.sh, run inside the container: `bash scenarios.sh <name>`
+# (or `list`). Each one starts from a fresh container, so a scenario sets up everything itself.
+# Rows are `PASS [scenario] what` / `FAIL [scenario] what -> got`, measurements `NOTE [scenario] …`.
+source /repo/tests/roles/claude_code/smart-compact-e2e/lib.sh
+SCEN="${1:-}"
+L_REPO=/repo/ansible/roles/claude_code/files
+
+# The text of a common-helpers.sh variable (the hook's own strings, so rows follow them)
+H() { bash -c '. "$1"; printf %s "${!2}"' _ "$CL/common-helpers.sh" "$1"; }
+screen_has() { cap | grep -q "$1"; }
+turns_have() { turns | grep -qF "$1"; }
+turns_lack() { ! turns | grep -qF "$1"; }
+# A turn that makes the transcript look big enough for the forced flow (__context_ready)
+big_context() { ctl "{\"input_tokens\":210000${1:+,$1}}"; turn "warm up" >/dev/null; }
+# The 5-hour window crosses the gate's threshold: the gate's helper now says `switch 2`
+threshold() { e2e_usage 97; }
+# requests_since <n>: main-loop requests the mock got after line <n> of its log
+nreq() { wc -l < "$E/requests.log"; }
+
+# ---- forced flow, Ctrl+S stash (story 2) ----
+s_forced_draft() {
+  e2e_setup; e2e_launch
+  big_context '"tool_when":"RUNTOOL","tool_cmd":"sleep 2","delay":3'
+  submit "RUNTOOL please"; sleep 1
+  lit "my draft text"; sleep 0.5
+  threshold
+  wait_event 40 PostCompact 1 || bad "$SCEN" "PostCompact" "none in 40 s"
+  e2e_wait 20 _restore_done || true
+  ok "the forced flow compacted once (queued /compact ran after the turn)" test "$(compacts)" = 1
+  ok "the account was switched once, after the compact" test "$(switched)" = 1
+  ok "the draft is back in the box as it was" box_is "my draft text"
+  ok "the draft was never submitted" turns_lack "my draft text"
+  ok "the follower compared it (restore log)" bash -c 'grep -q "the draft is back in the input box" <(cat /tmp/claude-$(id -u)/*/*/smart-compact-restore.log)'
+  ok "no 繼續 into the draft" turns_lack '"繼續"'
+}
+_restore_done() { restore_log | grep -q 'restore follower done'; }
+
+# ---- blocked prompts (story 2: put back, compared, resubmitted) ----
+_blocked() {  # <how to type the prompt> <want resubmitted text as JSON string>
+  e2e_setup; e2e_launch
+  big_context
+  threshold
+  eval "$1"; sleep 0.5
+  snap before
+  local n; n="$(nevents UserPromptSubmit)"
+  key Enter
+  wait_event 40 PostCompact 1 || bad "$SCEN" "PostCompact" "none in 40 s"
+  wait_event 20 UserPromptSubmit $((n + 2)) || true
+  e2e_wait 10 idle
+  ok "the prompt was blocked: compacted once before anything reached the model" test "$(compacts)" = 1
+  ok "the account was switched once" test "$(switched)" = 1
+  eq "the prompt was resubmitted once, exactly as typed" "$2" "$(turns | tail -n +2)"
+  ok "the box is empty afterwards" box_empty
+}
+s_blocked_multiline() {
+  _blocked 'lit "first line of the prompt"; key M-Enter; lit "second line"; key M-Enter; lit "third"' \
+    '"first line of the prompt\nsecond line\nthird"'
+}
+CJK_P="a$(printf '中%.0s' $(seq 48))文字 then some english words 混合的中文句子，標點符號也算寬字元。再來一段很長的中文讓它換行換行換行換行換行換行換行換行換行換行換行換行換行換行換行換行換行。"
+s_blocked_cjk() {
+  _blocked 'lit "$CJK_P"' "$(jq -n --arg p "$CJK_P" '$p')"
+  # #96's layout function against what Claude Code drew (before the Enter)
+  local want got
+  want="$(printf %s "$CJK_P" | bash -c '. "$1"; __box_render 96' _ "$CL/common-helpers.sh")"
+  got="$(python3 - "$E/snap-before.txt" <<'PY'
+import sys
+L = open(sys.argv[1], encoding="utf-8").read().split("\n")
+r = [i for i, l in enumerate(L) if l.startswith("──")]
+print("\n".join(l[2:].rstrip() for l in L[r[-2] + 1:r[-1]]))
+PY
+)"
+  eq "__box_render 96 lays the CJK prompt out as Claude Code drew it" "$got" "$want"
+}
+s_blocked_paste() {
+  _blocked 'lit "before "; paste $'"'"'p1\np2\np3\np4\np5'"'"'; sleep 0.4; lit " after"' '"before p1\np2\np3\np4\np5 after"'
+  local p; p="$(events UserPromptSubmit .prompt | sed -n 2p)"
+  note "the blocking hook got: $p"
+}
+
+# ---- /smart-compact-pause: blocked by the hook, extra text typed back (story 20) ----
+s_pause_typeback() {
+  e2e_setup; e2e_launch
+  turn "warm up"
+  lit "/smart-compact-p"; sleep 1
+  ok "the frontmatter-only skill is offered in the / menu with its description" screen_has "/smart-compact-pause .*先不要 compact"
+  key C-u; sleep 0.3; key Escape; sleep 0.3
+  local n; n="$(nreq)"
+  lit "/smart-compact-pause extra words"; sleep 0.4; key Enter
+  e2e_wait 5 box_is "extra words"
+  ok "the text after the command is typed back into the box" box_is "extra words"
+  eq "UserPromptSubmit fired with the raw line" '"/smart-compact-pause extra words"' "$(events UserPromptSubmit .prompt | tail -n1)"
+  sleep 1
+  eq "no request reached the model" 0 "$(( $(nreq) - n ))"
+  ok "the pause flag is set" bash -c 'grep -qx "pause=1" <(cat /tmp/claude-$(id -u)/*/*/smart-compact-state)'
+  local reason; reason="$(H SMART_COMPACT_PAUSE_REPLY_STANDBY)"
+  if cap | grep -qF "$reason"; then
+    pass "$SCEN" "the reason is shown to the user on one line"
+  else
+    note "the reason ($reason) is not on screen; transcript notice: $(grep -o 'UserPromptSubmit operation blocked by hook[^"]*' "$E/debug.txt" | head -n1)"
+  fi
+  snap after
+}
+s_pause_typeback_multiline() {
+  e2e_setup; e2e_launch
+  turn "warm up"
+  lit "/smart-compact-pause line one"; key M-Enter; lit "line two"; sleep 0.4; key Enter
+  e2e_wait 6 box_is $'line one\nline two'
+  ok "two typed lines come back as two lines (tmux paste)" box_is $'line one\nline two'
+  key C-u C-u C-u; sleep 0.4
+  lit "/smart-compact-pause "; paste $'m1\nm2\nm3\nm4'; sleep 0.4; key Enter
+  e2e_wait 8 box_is $'m1\nm2\nm3\nm4'
+  ok "a 4-line paste after the command comes back expanded" box_is $'m1\nm2\nm3\nm4'
+  eq "a paste after a slash command reaches the hook inline (no <pasted_content>)" \
+    '"/smart-compact-pause m1\nm2\nm3\nm4"' "$(events UserPromptSubmit .prompt | tail -n1)"
+  ok "nothing reached the model but the warm-up" test "$(turns | wc -l)" = 1
+}
+
+# ---- GNU screen ----
+s_screen_paste() {
+  e2e_setup; e2e_launch screen
+  ok "SessionStart says screen mode" screen_has "smart-compact: screen mode"
+  turn "warm up"
+  lit "/smart-compact-pause 第一行中文"; key M-Enter; lit 'second $HOME ^S line'; key M-Enter; lit "第三行"; sleep 0.4
+  local t0; t0=$(date +%s%N); key Enter
+  e2e_wait 8 box_is $'第一行中文\nsecond $HOME ^S line\n第三行'
+  ok "three lines with CJK, \$ and ^ come back as typed (readreg + paste)" box_is $'第一行中文\nsecond $HOME ^S line\n第三行'
+  note "back in the box $(( ($(date +%s%N) - t0) / 1000000 )) ms after Enter"
+  ok "nothing reached the model but the warm-up" test "$(turns | wc -l)" = 1
+}
+s_screen_forced_draft() {
+  e2e_setup; e2e_launch screen
+  big_context '"tool_when":"RUNTOOL","tool_cmd":"sleep 2","delay":3'
+  submit "RUNTOOL please"; sleep 1
+  lit "screen draft"; sleep 0.5
+  threshold
+  wait_event 40 PostCompact 1 || bad "$SCEN" "PostCompact" "none in 40 s"
+  e2e_wait 20 _restore_done || true
+  ok "compacted once (stuff ^S, then /compact)" test "$(compacts)" = 1
+  ok "switched once" test "$(switched)" = 1
+  ok "the draft is back in the box" box_is "screen draft"
+  ok "the draft was never submitted" turns_lack "screen draft"
+}
+
+# ---- the user's own stash: clear with Ctrl+U, /compact, type back at once ----
+_hint_retype() {  # <how to type the draft> <want box, evaluated after the setup>
+  e2e_setup; e2e_launch
+  big_context '"tool_when":"RUNTOOL","tool_cmd":"sleep 2","delay":4'
+  submit "RUNTOOL please"; sleep 0.8
+  lit "my own stash"; sleep 0.3; key C-s; sleep 0.4
+  eval "$1"; sleep 0.5
+  ok "the user's own stash shows the draft stashed hint" screen_has "draft stashed"
+  snap before
+  threshold
+  wait_event 40 PostCompact 1 || bad "$SCEN" "PostCompact" "none in 40 s"
+  sleep 3; e2e_wait 10 idle
+  ok "compacted once" test "$(compacts)" = 1
+  ok "switched once" test "$(switched)" = 1
+  eq "the draft typed back right after /compact is in the box, not submitted, not cleared" "$(eval "$2")" "$(box)"
+  ok "the user's own stash is still stashed" screen_has "draft stashed"
+  ok "the stash never reached the model" turns_lack "my own stash"
+  ok "the draft never reached the model" turns_lack "retype"
+}
+s_hint_retype() { _hint_retype 'lit "the draft to retype"' 'echo "the draft to retype"'; }
+s_hint_retype_wrapped() {
+  # a wrapped first line and a second line, the cursor moved up into the first one: Down (by screen
+  # row) and Ctrl+E (to the end of the line) take it to the end before Ctrl+U; the draft goes back
+  # as a paste, which Claude Code's stash coming back would beat without the Ctrl+S that restashes it
+  _hint_retype 'lit "$(printf "retype%.0s " $(seq 1 30))end"; key M-Enter; lit "second line"; key Up Up' \
+    'printf "%s\n%s" "$(printf %s "$(printf "retype%.0s " $(seq 1 30))end" | bash -c ". \"\$1\"; __box_render 96" _ "$CL/common-helpers.sh")" "second line"'
+}
+
+# ---- an open dialog: no Ctrl+S, no /compact until it is gone (spec, dialog section) ----
+s_dialog_draft() {
+  e2e_setup
+  jq '.permissions.allow = ["Bash(sleep:*)"]' "$CL/settings.json" > "$E/s.json" && mv "$E/s.json" "$CL/settings.json"
+  e2e_launch
+  big_context '"tool_when":"DIALOG","tool_cmd":"touch /tmp/e2e-dialog","delay":1'
+  submit "DIALOG please"
+  e2e_wait 15 screen_has "Do you want to proceed" \
+    || bad "$SCEN" "dialog" "never opened"
+  threshold
+  lit "late prompt"; sleep 0.4; key Enter; sleep 1   # queued above the dialog; UserPromptSubmit fires now
+  lit "a draft"; sleep 6
+  ok "while the dialog is open: no switch" test "$(switched)" = 0
+  ok "while the dialog is open: no /compact" test "$(compacts)" = 0
+  ok "while the dialog is open: the draft stays in the box (no Ctrl+S)" box_is "a draft"
+  ok "while the dialog is open: it is still open" screen_has "Do you want to proceed"
+  key Escape
+  wait_event 40 PostCompact 1 || bad "$SCEN" "PostCompact" "none in 40 s"
+  sleep 3; e2e_wait 10 idle
+  ok "after Esc: compacted once and switched once" test "$(compacts)/$(switched)" = 1/1
+  eq "the blocked prompt came back under the stashed draft: the box differs, nothing resubmitted" $'a draft\nlate prompt' "$(box)"
+  ok "the blocked prompt never reached the model" turns_lack "late prompt"
+}
+
+# ---- a prompt sent while a turn runs: UserPromptSubmit at Enter, the hook sees it queued ----
+s_busy_prompt() {
+  e2e_setup; e2e_launch
+  big_context '"tool_when":"RUNTOOL","tool_cmd":"sleep 8","delay":0'
+  submit "RUNTOOL please"; sleep 2.5
+  threshold
+  submit "busy prompt"
+  wait_event 30 Stop 2; sleep 2; e2e_wait 10 idle
+  # (the hook reads the box as queued: Claude Code shows "Press up to edit queued messages" there
+  # while it runs, and the queued rule switches at once instead of compacting)
+  ok "the prompt was not blocked: delivered to the model mid-turn" turns_have "busy prompt"
+  ok "switched at once" test "$(switched)" = 1
+  ok "no compact (the queued rule of the spec)" test "$(compacts)" = 0
+}
+
+# ---- measurements ----
+s_probe_long_line() {
+  e2e_setup; e2e_launch
+  lit "$(printf 'x%.0s' $(seq 801))"; sleep 0.8
+  if box | grep -q '\[Pasted text'; then note "send-keys -l of 801 characters became a placeholder: $(box)"
+  else note "send-keys -l of 801 characters went in as text ($(box | tr -d '\n' | wc -c) characters in the box)"; fi
+  pass "$SCEN" "measured"
+}
+
+case "$SCEN" in
+  list) declare -F | sed -n 's/^declare -f s_//p' | tr _ - ;;
+  '') echo "usage: scenarios.sh <name>|list" >&2; exit 2 ;;
+  *) f="s_${SCEN//-/_}"; declare -F "$f" >/dev/null || { echo "no scenario $SCEN" >&2; exit 2; }
+     "$f"; e2e_teardown ;;
+esac

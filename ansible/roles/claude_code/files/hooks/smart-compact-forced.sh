@@ -116,9 +116,8 @@ __hw_write() {
     IC_phase="$HW_phase" IC_kind=forced IC_phase_at="$HW_phase_at"
     IC_stop_pending="$HW_stop_pending" IC_interrupted="$HW_interrupted" IC_pc_pid="${HW_pc_pid:-0}" IC_held="$HW_held"
   elif [ "$IC_kind" = forced ]; then
-    # Standby clears skip like every return to standby (__phase_set): a skip
-    # given while this flow ran does not outlive it.
-    IC_phase=standby IC_kind='' IC_phase_at="$HW_phase_at" IC_skip=0
+    # (the window's skip, /smart-compact-skip, is not this flow's: it stays)
+    IC_phase=standby IC_kind='' IC_phase_at="$HW_phase_at"
     # a pause flag given while this flow ran takes the account and windows of now (see __phase_set)
     [ "$IC_pause" != 1 ] || [ -n "$IC_pause_obs" ] || IC_pause_obs="$(__obs_now)"
     IC_stop_pending=0 IC_interrupted=0 IC_pc_pid=0 IC_held=0
@@ -398,12 +397,12 @@ __hw_act() {
 # From armed, stopped or paused the planned flow's phase is upgraded in the same
 # write: queued with kind=forced, and suppress=1 for the window it was armed
 # on (armed_* copied, like a phase timeout), so the planned flow does not
-# re-arm until that window resets, and skip=0 like any takeover. A /compact
+# re-arm until that window resets. The window's skip is not touched. A /compact
 # that cannot be sent puts back what this write changed.
 __hw_start() {
   local kind="$1" backend tmp
   local -a bw
-  local o_phase o_kind o_at o_skip o_sup o_skey o_swin o_sres o_pend o_sp o_int o_pc o_pause o_pobs
+  local o_phase o_kind o_at o_sup o_skey o_swin o_sres o_pend o_sp o_int o_pc o_pause o_pobs
   [ -n "$SDIR" ] || return 1
   __context_ready "$(__field transcript_path)" || return 1
   backend="$(__mux_backend)"
@@ -420,7 +419,7 @@ __hw_start() {
   __state_read "$SDIR"
   if __forced_owns; then __unlock; return 2; fi
   case "$IC_phase" in standby|armed|stopped|paused) ;; *) __unlock; return 1 ;; esac
-  o_phase="$IC_phase" o_kind="$IC_kind" o_at="$IC_phase_at" o_pend="$IC_pending_inject" o_skip="$IC_skip"
+  o_phase="$IC_phase" o_kind="$IC_kind" o_at="$IC_phase_at" o_pend="$IC_pending_inject"
   o_pause="$IC_pause" o_pobs="$IC_pause_obs"
   o_sup="$IC_suppress" o_skey="$IC_suppress_key" o_swin="$IC_suppress_win" o_sres="$IC_suppress_resets"
   o_sp="$IC_stop_pending" o_int="$IC_interrupted" o_pc="$IC_pc_pid"
@@ -430,10 +429,9 @@ __hw_start() {
   case "$o_phase" in
     armed|stopped|paused)
       # The upgrade is the takeover of the planned flow (back to standby in the
-      # old design), so skip is cleared like there. Leaving paused uses the
-      # pause flag up (__phase_set); one carried in armed or stopped stays for
-      # the next planned switch, this flow does not look at it.
-      IC_skip=0
+      # old design). Leaving paused uses the pause flag up (__phase_set); one
+      # carried in armed or stopped stays for the next planned switch, this flow
+      # does not look at it.
       IC_suppress=1 IC_suppress_key="$IC_armed_key" IC_suppress_win="$IC_armed_win" IC_suppress_resets="$IC_armed_resets" ;;
   esac
   case "$kind" in
@@ -458,10 +456,8 @@ __hw_start() {
       __state_read "$SDIR"
       if [ "$IC_kind" = forced ] && [ "$IC_phase" = queued ]; then
         IC_phase="$o_phase" IC_kind="$o_kind" IC_phase_at="$o_at" IC_pending_inject="$o_pend"
-        # skip=0 is what the upgrade wrote: a skip the planned flow wrote since
-        # (its /smart-compact-skip) is the user's newer word and stays.
-        case "$o_phase" in armed|stopped|paused) [ "$IC_skip" != 0 ] || IC_skip="$o_skip" ;; esac
-        # the same for a pause flag the upgrade used up (a /smart-compact-pause since stays)
+        # a pause flag the upgrade used up comes back (a /smart-compact-pause since is the user's
+        # newer word and stays)
         [ "$IC_pause" != 0 ] || IC_pause="$o_pause" IC_pause_obs="$o_pobs"
         IC_suppress="$o_sup" IC_suppress_key="$o_skey" IC_suppress_win="$o_swin" IC_suppress_resets="$o_sres"
         IC_stop_pending="$o_sp" IC_interrupted="$o_int" IC_pc_pid="$o_pc"
@@ -556,7 +552,7 @@ __on_pre_tool_use() {
 __on_prompt() {
   local kind=prompt
   __hw_step
-  # A command the planned flow handles and blocks (/smart-compact-pause, -resume): no turn runs, so there is
+  # A command the planned flow handles and blocks (/smart-compact-pause, -resume, -skip): no turn runs, so there is
   # no gate to pass, no stop request to carry and no turn to stamp, and this flow prints nothing
   # (any output of its own would replace the planned flow's block, see smart-compact.sh).
   [ -z "$(__sc_command "$(__field prompt)")" ] || return 0

@@ -973,6 +973,8 @@ pstate() {
   printf '%s\n' "phase=$ph" "phase_at=$(date +%s)" dirty=0 skip=0 suppress=0 'mux=tmux /s %1' "$@" > "$IC_TMP_BASE/-x/$sid/smart-compact-state"
 }
 keys() { grep -c ' send-keys ' "$FAKE_LOG"; }
+# sfield <sid> <key>: the last value of that key in the session's state file
+sfield() { sed -n "s/^$2=//p" "$IC_TMP_BASE/-x/$1/smart-compact-state" | tail -n1; }
 # hook_rcs <seconds> <pid>...: waits up to that long for each background hook, then sets HRCS to their exit
 # codes, space separated ("running" for one that did not end)
 hook_rcs() {
@@ -1036,8 +1038,8 @@ hook_rcs 15 "$APID" "$BPID"
 ck planned-round-joins-existing-done "0 0|1|absent|2|" "$HRCS|$(switched)|$(has_board)|$(conts)|$(cat "$T/e-sidA" "$T/e-sidB")" "sidB compacted: both hooks end within 15 s, one cswap switch, the board is gone, both got the follow-up key"
 hooks_kill
 
-# a session the user interrupted (standby, suppress) or skipped is still on the list
-for kind in 'suppress=1' 'skip=1'; do
+# a session the user interrupted (standby, suppress) is still on the list
+for kind in 'suppress=1'; do
   pc_start
   pstate sidB standby "$kind"
   sleep 2
@@ -1047,6 +1049,29 @@ for kind in 'suppress=1' 'skip=1'; do
   ck "planned-round-${kind%=1}-then-switches" "0|1|" "$HRCS|$(switched)|$(cat "$T/e-sidA")" "sidB compacted: sidA's hook switches once and ends"
   hooks_kill
 done
+
+# /smart-compact-skip (#98), through the hooks: a session that skips the window is not waited for, whoever started
+# the round, and one that skips while it waits in the round leaves it
+pc_start
+send sidB UserPromptSubmit --arg prompt "/smart-compact-skip"
+hook_rcs 10 "$APID"
+ck planned-round-skip-not-waited "0|1|absent|1|1" "$HRCS|$(switched)|$(has_board)|$(conts)|$(sfield sidB skip)" "sidA waits for sidB (busy); sidB's user types /smart-compact-skip: sidA's PostCompact switches once, the board is gone, sidA gets its follow-up key"
+hooks_kill
+pc_start
+send sidA UserPromptSubmit --arg prompt "/smart-compact-skip"
+hook_rcs 10 "$APID"
+ck planned-round-skip-while-waiting "0|0|0|absent|standby|1|1" "$HRCS|$(switched)|$(conts)|$(has_board)|$(sfield sidA phase)|$(sfield sidA skip)|$(sfield sidA suppress)" "sidA waits in the round for sidB; sidA's user types /smart-compact-skip: sidA's PostCompact ends with no switch and no key, sidA has left the round (it was the only line: the board is gone), sidA is in standby with skip and suppress"
+hooks_kill
+# the forced flow is not skipped: sidB skipped the window, yet at the limit its own gate pulls it in, its compact is
+# typed and its PreCompact is on the board
+gfresh; sim sidA 300000; sim sidB 300000; pstate sidB standby
+send sidB UserPromptSubmit --arg prompt "/smart-compact-skip"
+echo sw2 > "$HMODE_FILE"
+send sidB PreToolUse --arg tool_name Bash
+f1="$(compacts)|$(has_board)|$(sfield sidB phase)|$(sfield sidB kind)"
+send sidB PreCompact --arg trigger manual
+ck skip-forced-still-runs "1|present|queued|forced|compacting|1" "$f1|$(bd | sed -n 's/^session sidB \([a-z]*\) .*/\1/p')|$(sfield sidB skip)" "sidB skipped, then its account is used up: its PreToolUse types /compact (forced, queued), the round is on, its PreCompact marks it compacting on the board, the skip stays"
+hooks_kill
 
 # the planned flow's armed and stopped start no round, though planned says `switch 2` and a session needs a compact
 gfresh; echo 'switch 2' > "$PLANNED_FILE"; sim sidA 300000; sim sidB 300000
@@ -1495,6 +1520,42 @@ ck nudge-phase-stopping-expired "1|session sidB sent $NOW" "$(sent %5)|$(bsb)" "
 nfresh; board "started $NOW"; bstate sidB "phase=paused" "kind=planned" "phase_at=$((NOW - 7200))"
 nudge "$NOW"
 ck nudge-phase-paused "0|started $NOW" "$(sent %5)|$(bd)" "sidB is paused (two hours ago: paused has no timeout): the user said not to compact, nothing is sent"
+# /smart-compact-skip (#98): for the window it was given in, the roll call does not list the session and no /compact
+# goes to it, whoever waits; the window is told from the account the statusline reads and its usage hint
+SK_R5=$((NOW + 9000)) SK_R7=$((NOW + 90000))
+printf '{"oauthAccount":{"emailAddress":"a@x.com","organizationUuid":"org1"}}\n' > "$CLAUDE_CONFIG_DIR/.claude.json"
+printf '50 %s 20 %s\n' $SK_R5 $SK_R7 > "$HWAP_HINT_DIR/usage-a@x.com-org1"
+# rows: <name> <skip fields> <want sent> <want waited for>
+while read -r name fields want_sent want_wait; do
+  nfresh; board "started $NOW"
+  # shellcheck disable=SC2086  # the fields, split on purpose
+  bstate sidB phase=standby ${fields//|/ }
+  nudge "$NOW"
+  ck "nudge-$name" "$want_sent|$want_wait" "$(sent %5)|$(in_waiting "$NOW")" "sidB idle and hot, ${fields//|/ }: $want_sent /compact sent, waited for: $want_wait"
+done <<ROWS
+skip-this-window skip=1|skip_key=a@x.com-org1|skip_win=5h|skip_resets=$SK_R5 0 no
+skip-this-7d-window skip=1|skip_key=a@x.com-org1|skip_win=7d|skip_resets=$SK_R7 0 no
+skip-no-window skip=1 0 no
+skip-old-window skip=1|skip_key=a@x.com-org1|skip_win=5h|skip_resets=$((SK_R5 - 18000)) 1 yes
+skip-other-account skip=1|skip_key=b@x.com-org1|skip_win=5h|skip_resets=$SK_R5 1 yes
+skip-flag-off skip=0|skip_key=a@x.com-org1|skip_win=5h|skip_resets=$SK_R5 1 yes
+ROWS
+# the target records its skip after the pick and before the key (the fake tmux's capture-pane, the box check, runs in
+# between): the pick is looked at once more under the board's lock, so nothing is sent and nothing is recorded
+nfresh; board "started $NOW"
+FAKE_ON_CAPTURE="printf '%s\n' skip=1 skip_key=a@x.com-org1 skip_win=5h skip_resets=$SK_R5 >> '$IC_TMP_BASE/-x/sidB/smart-compact-state'" nudge "$NOW"
+ck nudge-skip-after-pick "0|started $NOW" "$(sent %5)|$(bd)" "sidB skips between the pick and the key: no /compact, no sent on the board"
+# a busy session that skipped is not on the list either, so it holds no idle session back
+# selfw: the list as sidA (the caller) sees it, sorted, space separated
+selfw() { SMART_COMPACT_SELF=sidA icx "__round_waiting $NOW" 2>/dev/null | sort | tr '\n' ' ' | sed 's/ $//'; }
+nfresh; sim sidC 300000 busy %6; bstate sidC phase=standby skip=1 skip_key=a@x.com-org1 skip_win=5h skip_resets=$SK_R5; board "started $NOW"
+ck waiting-skip-busy-not-listed "sidB" "$(selfw)" "sidB idle and sidC busy, both need a compact, sidC skipped this window: only sidB is listed"
+nudge "$NOW"
+ck nudge-skip-busy-does-not-hold "1" "$(sent %5)" "sidC (busy, skipped) holds nothing back: sidB is sent"
+# the forced flow is not skipped: a skipped session whose own compact is on the board as compacting is waited for
+nfresh; board "started $NOW" "session sidB compacting $((NOW - 10))"; bstate sidB phase=compacting kind=forced phase_at=$NOW skip=1 skip_key=a@x.com-org1 skip_win=5h skip_resets=$SK_R5
+ck waiting-skip-own-compact-counted "sidB" "$(selfw)" "sidB skipped the window but its forced compact is on the board (compacting 10 s ago): the round waits for it to finish"
+rm -f "$CLAUDE_CONFIG_DIR/.claude.json" "$HWAP_HINT_DIR/usage-a@x.com-org1"
 
 # a session id with a space in it cannot be put on the board: it gets no key
 nfresh busy; board "started $NOW"; sim "sid B" 300000 idle %5
@@ -1720,41 +1781,14 @@ FAKE_ON_CAPTURE="printf 'started %s\ngen ok9b\n' $NOW > '$BOARD'" SMART_COMPACT_
 ck nudge-id-replaced-before-send "0|gen ok9b" "$(sent %5)|$(grep '^gen ' "$BOARD")" "__round_nudge for round ok9: the board turns into ok9b between the box check and the lock: no key, no mark on the new board"
 unset FAKE_SCREEN_DIR
 
-# ---- /smart-compact-exempt: a session leaves this round by its own word (the planned flow's UserPromptSubmit) ----
-# sfield <sid> <key>: the last value of that key in the session's state file; sstate <sid>: the whole file
-sfield() { sed -n "s/^$2=//p" "$IC_TMP_BASE/-x/$1/smart-compact-state" | tail -n1; }
+# ---- /smart-compact-exempt is gone (#98): the prompt is an ordinary one and marks nothing on the board ----
 # as_waiting <self> <now>: the sorted list __round_waiting prints for that caller, space separated
 # ebd: a board the hook's gate leaves alone (a checked line that is not due: the gate would end a round the helper no longer asks for)
 ebd() { board "started $NOW" "gen ex" "checked $NOW"; }
 as_waiting() { local w; w="$(SMART_COMPACT_SELF="$1" icx "__round_waiting $2" 2>/dev/null | sort | tr '\n' ' ')"; printf '%s' "${w% }"; }
 gfresh; NOW=$(date +%s); sim sidA 300000; sim sidB 300000; ebd
-w0="$(as_waiting sidB "$NOW")"
 send sidA UserPromptSubmit --arg prompt "/smart-compact-exempt"
-line="$(bd | grep '^session sidA ')"; ep="${line##* }"
-ck exempt-skill-marks "sidA|session sidA exempt|yes|" "$w0|${line% *}|$([ "${ep:-0}" -ge "$NOW" ] 2>/dev/null && echo yes)|$(as_waiting sidB "$NOW")" "the board is on and sidA is on sidB's list: /smart-compact-exempt as sidA's prompt puts 'session sidA exempt <epoch>' on the board and the list has no sidA"
-gfresh; NOW=$(date +%s); sim sidA 300000; sim sidB 300000; ebd
-send sidA UserPromptSubmit --arg prompt "$(printf '<!-- smart-compact:exempt -->\n\nThe user ran /smart-compact-exempt. Reply with one sentence.')"
-ck exempt-skill-marker "exempt|" "$(bd | sed -n 's/^session sidA \([a-z]*\) .*/\1/p')|$(as_waiting sidB "$NOW")" "the prompt is the skill's expanded text (the marker comment): the same, sidA is exempt and not on the list"
-
-gfresh; sim sidA 300000; sim sidB 300000
-pstate sidA standby
-send sidA UserPromptSubmit --arg prompt "/smart-compact-exempt"
-ck exempt-skill-no-board "absent|standby|0|0|1" "$(has_board)|$(sfield sidA phase)|$(sfield sidA skip)|$(sfield sidA suppress)|$(sfield sidA dirty)" "no board: the prompt makes none, and sidA's state is as it was (standby, no skip, no suppress) but for dirty (it counts the prompt)"
-
-# the user is not speaking: the exemption does not take a stopped flow over, and does not touch skip or suppress
-gfresh; NOW=$(date +%s); sim sidA 300000; sim sidB 300000; ebd
-pstate sidA stopped skip=1 suppress=1 suppress_key=K
-send sidA UserPromptSubmit --arg prompt "/smart-compact-exempt"
-ck exempt-skill-stopped "stopped|1|1|K|session sidA exempt" "$(sfield sidA phase)|$(sfield sidA skip)|$(sfield sidA suppress)|$(sfield sidA suppress_key)|$(bd | grep '^session sidA' | cut -d' ' -f1-3)" "sidA's planned flow is stopped (skip and suppress set): /smart-compact-exempt leaves phase, skip and suppress as they were (it is not the user interrupting), and sidA is exempt on the board"
-
-# a gate that waits for sidC ends its wait one lap after sidC exempts itself
-gfresh; echo sw2 > "$HMODE_FILE"; NOW=$(date +%s); sim sidC 300000
-gate_bg ex sidA
-sleep 2
-w1="$(wait_rc ex 0)|$(switched)"
-send sidC UserPromptSubmit --arg prompt "/smart-compact-exempt"
-ck exempt-skill-ends-wait "running|0|0|1|absent" "$w1|$(wait_rc ex 4)|$(switched)|$(has_board)" "a gate waits for sidC (no switch after 2 s); sidC exempts itself: within two laps the gate returns 0, switches once and the round ends"
-gate_kill
+ck exempt-cmd-gone "|sidA|" "$(bd | grep '^session sidA ')|$(as_waiting sidB "$NOW")|$(cat "$T/o-sidA")" "/smart-compact-exempt as sidA's prompt: no mark on the board, sidB's list still has sidA, nothing printed"
 
 ck helper-not-under-lock "" "$(cat "$VIOL" 2>/dev/null)" "no helper call arrived while the board's lock was held"
 

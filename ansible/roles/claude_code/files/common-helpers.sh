@@ -104,6 +104,11 @@ SMART_COMPACT_PAUSE_REPLY_STANDBY='smart compact：下一次計畫切換會暫�
 SMART_COMPACT_PAUSE_REPLY_ARMED='smart compact：agent 做完這個 task 停下後會暫停，不會自動 compact'
 SMART_COMPACT_PAUSE_REPLY_PAUSED='smart compact：已暫停在 compact 之前，自己 /compact 時照常切帳號'
 SMART_COMPACT_PAUSE_REPLY_LATER='smart compact：這次 compact 照常進行，下一次計畫切換會暫停在 compact 之前'
+# What /smart-compact-skip answers (the block reason, shown to the user only), by where the flow is.
+SMART_COMPACT_SKIP_REPLY='smart compact：這個窗口不再計畫切換，一輪也不等這個 session，強制切換照舊'
+SMART_COMPACT_SKIP_REPLY_ARMED='smart compact：暫停取消了，agent 不會停下來 compact，這個窗口不再計畫切換'
+SMART_COMPACT_SKIP_REPLY_STOPPED='smart compact：這次的 compact 取消了，這個窗口不再計畫切換，一輪也不等這個 session'
+SMART_COMPACT_SKIP_REPLY_TAKEOVER='smart compact：這個窗口不再計畫切換，已經開始的 compact 照常完成，之後不換帳號也不送「繼續」，強制切換照舊，一輪也不等這個 session'
 # What /smart-compact-resume answers, by where it leaves the flow: stopped (the next idle_prompt, which
 # Claude Code sends after a blocked command as after a turn, types /compact), armed (the agent still
 # stops first), standby (nothing to start now), or a later phase of this flow or the forced flow's.
@@ -1458,6 +1463,11 @@ __session_roll() {
 # is "<account key> <5h reset> <7d reset>" the flag belongs to, to tell that change: recorded when
 # it is set in standby or armed, else when the flow it was given in ends in standby (__phase_set,
 # the forced flow's __hw_write), else at the first budget evaluation back in standby.
+# `skip` is 1 after /smart-compact-skip: the planned flow does not arm in this window, and the roll
+# call and the nudges of a round leave this session out (__session_skips), whoever started the round;
+# the forced flow does not look at it. `skip_key`, `skip_win` and `skip_resets` are the account and
+# the window it was given in, the same key as suppress_*: it ends when they change (__skip_holds),
+# and on SessionStart; returning to standby keeps it (#98). __skip_clear drops it.
 # `user_compact` is 1 while this flow runs a compact the user started from `paused` (their own
 # /compact or Claude Code's auto-compact): it switches like the flow's own, but sends no 繼續.
 # `mux` is not part of either flow: it is where this session's keys can be sent
@@ -1465,14 +1475,14 @@ __session_roll() {
 # planned flow on every SessionStart, so that another session can find it from
 # this one's sessionId (see __session_dir).
 
-__IC_STATE_KEYS="phase kind phase_at skip pause pause_obs user_compact suppress suppress_key suppress_win suppress_resets dirty ledger ledger_done last_record_ledger armed_key armed_win armed_resets cheap_obs inputbox_fail pending_inject stop_pending interrupted pc_pid held mux"
-__IC_STATE_NUMERIC=" phase_at skip pause user_compact suppress suppress_resets dirty ledger_done armed_resets inputbox_fail stop_pending interrupted pc_pid held "
+__IC_STATE_KEYS="phase kind phase_at skip skip_key skip_win skip_resets pause pause_obs user_compact suppress suppress_key suppress_win suppress_resets dirty ledger ledger_done last_record_ledger armed_key armed_win armed_resets cheap_obs inputbox_fail pending_inject stop_pending interrupted pc_pid held mux"
+__IC_STATE_NUMERIC=" phase_at skip skip_resets pause user_compact suppress suppress_resets dirty ledger_done armed_resets inputbox_fail stop_pending interrupted pc_pid held "
 
 # Sets every IC_<key> (defaults for anything missing or malformed). Parsed
 # line by line, never sourced: values may hold spaces and are not trusted.
 __state_read() {
   local __k __line __v
-  IC_phase=standby IC_kind='' IC_phase_at=0 IC_skip=0 IC_pause=0 IC_pause_obs='' IC_user_compact=0 IC_suppress=0 IC_suppress_key='' IC_suppress_win=''
+  IC_phase=standby IC_kind='' IC_phase_at=0 IC_skip=0 IC_skip_key='' IC_skip_win='' IC_skip_resets=0 IC_pause=0 IC_pause_obs='' IC_user_compact=0 IC_suppress=0 IC_suppress_key='' IC_suppress_win=''
   IC_suppress_resets=0 IC_dirty=0 IC_ledger='' IC_ledger_done=0 IC_last_record_ledger='' IC_armed_key='' IC_armed_win='' IC_armed_resets=0
   IC_cheap_obs='' IC_inputbox_fail=0 IC_pending_inject='' IC_stop_pending=0 IC_interrupted=0 IC_pc_pid=0 IC_held=0 IC_mux=''
   [ -n "${1:-}" ] && [ -r "$1/smart-compact-state" ] || return 0
@@ -1515,6 +1525,47 @@ __state_write() {
   done > "$__tmp" 2>/dev/null && mv -f "$__tmp" "$1/smart-compact-state" 2>/dev/null || { rm -f "$__tmp" 2>/dev/null; return 1; }
 }
 
+# __skip_clear: drops the window's skip (/smart-compact-skip) from the IC_* variables; the caller holds
+# the lock and writes. SessionStart and an expired window call it, and so does resume (#97).
+__skip_clear() {
+  IC_skip=0 IC_skip_key='' IC_skip_win='' IC_skip_resets=0
+}
+
+# __skip_holds <key> <r5> <r7> [<tol>]: on the IC_* variables the caller just read, 0 while the window's
+# skip still holds for the account <key> whose 5h and 7d windows reset at <r5> and <r7>: same account,
+# and the reset of the window it was given in (skip_win) within <tol> seconds of skip_resets (the
+# helper's tolerance from its `current` line, 3 without one). 1 when there is no skip, or it was given
+# for another account or window. What cannot be compared holds, like suppress (__suppress_holds): no
+# account recorded with the skip, nothing known of now (an empty <key>, or `-`, the helper's `current`
+# with no usage data), no window recorded (only the account counts then), or no reset known for that
+# window. So one helper call without data does not end the user's skip. A skip recorded with no
+# account at all (neither the helper nor __obs_now knew one) holds until SessionStart or resume.
+__skip_holds() {
+  local r t="${4:-3}"
+  [ "${IC_skip:-0}" = 1 ] || return 1
+  [ -n "${IC_skip_key:-}" ] && [ -n "${1:-}" ] && [ "$1" != - ] || return 0
+  [ "$1" = "$IC_skip_key" ] || return 1
+  case "${IC_skip_win:-}" in 5h) r="${2:-}" ;; 7d) r="${3:-}" ;; *) return 0 ;; esac
+  [[ "$r" =~ ^[0-9]+$ ]] || return 0
+  [[ "$t" =~ ^[0-9]+$ ]] || t=3
+  [ $(( r - IC_skip_resets )) -le "$t" ] && [ $(( IC_skip_resets - r )) -le "$t" ]
+}
+
+# __session_skips <session dir>: 0 when that session skipped this window (/smart-compact-skip) and the skip
+# still holds for the account and windows of now as the statusline sees them (__obs_now: the account is
+# the machine's, so another session's view of it is this one's), by __skip_holds' rule (nothing known of
+# now holds). The roll call and the nudges of a round leave such a session out. Reads the state without
+# a lock, in a subshell (the caller's IC_* stay), and prints nothing.
+__session_skips() {
+  [ -n "${1:-}" ] || return 1
+  (
+    __state_read "$1"
+    [ "$IC_skip" = 1 ] || exit 1
+    read -r __k __r5 __r7 _ <<< "$(__obs_now)"
+    __skip_holds "${__k:-}" "${__r5:-}" "${__r7:-}"
+  )
+}
+
 # __phase_set <new>: only changes the IC_* variables; the caller writes.
 # Standby clears kind and the forced flow's fields; any other phase sets
 # kind=planned when it is empty (the forced flow sets kind=forced itself).
@@ -1524,7 +1575,7 @@ __state_write() {
 # Leaving `paused` uses the pause flag up; standby keeps it otherwise (a pause given in standby or
 # during a compact waits for the next planned switch), but ends user_compact. A kept flag that has
 # no pause_obs yet (given during a compact) takes the account and windows of now (__obs_now): this
-# flow's own switch is behind it, any later change drops it.
+# flow's own switch is behind it, any later change drops it. The window's skip is not touched.
 __phase_set() {
   [ "${IC_phase:-standby}" != paused ] || [ "$1" = paused ] || IC_pause=0 IC_pause_obs=''
   IC_phase="$1"
@@ -1532,7 +1583,7 @@ __phase_set() {
   IC_pending_inject=''
   if [ "$1" = standby ]; then
     [ "${IC_pause:-0}" != 1 ] || [ -n "${IC_pause_obs:-}" ] || IC_pause_obs="$(__obs_now)"
-    IC_skip=0 IC_user_compact=0
+    IC_user_compact=0
     IC_kind=''
     IC_stop_pending=0 IC_interrupted=0 IC_pc_pid=0 IC_held=0   # nothing the forced flow carried survives standby
   elif [ -z "${IC_kind:-}" ]; then
@@ -2131,7 +2182,8 @@ __round_release() {
 #     roll call lists them at all: the wait ends when the session turns `compacted`, or at the
 #     timeout, which is what keeps it finite
 #   - the sessions the roll call lists (alive, interactive) that need a compact and are not
-#     `compacted`, `exempt` or `skipped` on the board
+#     `compacted`, `exempt` or `skipped` on the board, and did not skip this window
+#     (/smart-compact-skip, __session_skips; its own compact still counts by the first part)
 # each named once, and never this session (__round_self: its own compact is the forced
 # flow's business, and its `compacted` may not be written yet when its PostCompact asks).
 # An unreadable sessions directory means an empty roll call, so only the first part is left.
@@ -2171,6 +2223,8 @@ __round_waiting_detail() {
     case "${state%% *}" in compacted|exempt|skipped) continue ;; esac
     roll="$(__session_roll "$pid" "$sid" "$status" "$now" </dev/null 2>/dev/null)"
     IFS=$'\t' read -r tp ctx hot mux need <<< "$roll"
+    # (a session that skipped this window is not waited for, whoever started the round)
+    [ "$need" != yes ] || ! __session_skips "$(__session_dir "$tp" "$sid")" || continue
     case "$need" in
       yes)
         [ "$ns" = user ] || name=-
@@ -2251,6 +2305,7 @@ __round_nudge_held() {
 #   - the board has nothing against it (__round_nudge_open: not compacted, exempt or skipped, no
 #     `compacting` younger than SMART_COMPACT_COMPACT_TTL_SEC and no `sent` younger than
 #     SMART_COMPACT_SENT_TTL_SEC)
+#   - it did not skip this window (/smart-compact-skip, __session_skips)
 #   - its phase as the statusline shows it (__phase_display: a phase that has outlived its
 #     timeout reads as standby, which an idle session never expires itself, because it runs no
 #     hook) is standby or armed. Any other phase means a compact of its own is lined up
@@ -2300,7 +2355,7 @@ __round_nudge() {
   local now="${1:-0}" $__RB_VARS
   local self scan pid sid status wf name ns cwd roll tp ctx hot mux need ph dir box i want got act ok
   local detail="${2:-}" have_detail=0 held='' want_id="${3:-}"
-  local -a pick_sid=() pick_mux=() mw=()
+  local -a pick_sid=() pick_mux=() pick_dir=() mw=()
   [ "$#" -lt 2 ] || have_detail=1
   want="$(printf '%s' "/compact $SMART_COMPACT_NUDGE_COMPACT_TEXT" | LC_ALL=C tr -d ' \t\r\n')"
   case "$now" in ''|*[!0-9]*) now=0 ;; esac
@@ -2320,6 +2375,7 @@ __round_nudge() {
     [ "$need" = yes ] || continue
     dir="$(__session_dir "$tp" "$sid")"
     [ -n "$dir" ] || continue
+    ! __session_skips "$dir" || continue
     ph="$(__phase_display "$dir" "$now" </dev/null 2>/dev/null)"
     case "$ph" in standby|armed) ;; *) continue ;; esac
     # (a cache that is nearly cold cannot wait; any other waits for the busy sessions, worked out once)
@@ -2331,7 +2387,7 @@ __round_nudge() {
       fi
       [ "$held" = 0 ] || continue
     fi
-    pick_sid+=("$sid") pick_mux+=("$mux")
+    pick_sid+=("$sid") pick_mux+=("$mux") pick_dir+=("$dir")
   done 3<<< "$scan"
   for i in "${!pick_sid[@]}"; do
     sid="${pick_sid[i]}"
@@ -2354,7 +2410,8 @@ __round_nudge() {
     # (a board that another round has replaced since is not the round this nudge is for: it ends the loop like a board
     # that is gone)
     if [ "$RB_exists" = 1 ] && [ -n "$want_id" ] && [ "$RB_id" != "$want_id" ]; then RB_exists=0; fi
-    if [ "$RB_exists" = 1 ] && __round_nudge_open "$sid" "$now"; then
+    # (a skip the session recorded since the pick, /smart-compact-skip: nothing sent, nothing recorded)
+    if [ "$RB_exists" = 1 ] && __round_nudge_open "$sid" "$now" && ! __session_skips "${pick_dir[i]}"; then
       ok=1
       case "$act" in
         skip) __round_put "$sid" skipped "$now" ;;
@@ -2778,7 +2835,7 @@ __is_handback() {
 __sc_command() {
   local __f
   read -r __f _ <<< "${1:-}"
-  case "$__f" in /smart-compact-pause) printf pause ;; /smart-compact-resume) printf resume ;; esac
+  case "$__f" in /smart-compact-pause) printf pause ;; /smart-compact-resume) printf resume ;; /smart-compact-skip) printf skip ;; esac
   return 0
 }
 

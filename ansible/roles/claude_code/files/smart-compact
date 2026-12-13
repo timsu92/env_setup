@@ -29,7 +29,7 @@
 #   compacting      it is compacting now (the round waits)
 #   /compact sent   a /compact was typed into it (the round waits)
 #   compacted       it has compacted (the round does not wait for it any more)
-#   exempt          the round does not wait for it (smart-compact exempt, /smart-compact-exempt)
+#   exempt          the round does not wait for it (smart-compact exempt)
 #   skipped         the round does not wait for it: it did not take part, and `skipped: input draft`
 #                   when a draft is in its input box
 #   -               it takes no part (the compact column says why)

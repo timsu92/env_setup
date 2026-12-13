@@ -44,7 +44,7 @@ spec B 寫的是「兩支 hook 合併成一支、一個狀態機」，程式碼�
   - `waiting`：compact 完，正在挑帳號或等帳號可用 (兩種流程共用)
   - `continuing`：計畫流程已經打入「繼續」，等它送達
 - **kind**：這個 phase 屬於哪種流程，`planned` 或 `forced`，`standby` 時是空的。計畫流程把 `kind=forced` 的 phase 一律看成 `standby`，強制流程也只認 `kind=forced` 而且 phase 是 `queued`、`stopping`、`compacting`、`waiting` 的狀態 (`__planned_owns`、`__forced_owns`)。強制流程在自己的程式裡把 `standby` 叫做 `idle`
-- **skip**：使用者用 `/smart-compact-skip` 要求這次計畫切換不要自動 compact。任何回到 `standby` 的轉換都會清掉它，`/smart-compact-resume` 也清掉
+- **skip、skip_key、skip_win、skip_resets**：使用者用 `/smart-compact-skip` 取消這個窗口的計畫切換 (故事 4)，連同當時的帳號、窗口與它的 reset 時間記下來，鍵跟 suppress 一樣。帳號與那個窗口的 reset 時間沒變時 (`__skip_holds`)，計畫流程不進入 `armed`，一輪的點名也不列它、不 nudge 它。窗口或帳號換了就失效，`SessionStart` 與 `/smart-compact-resume` 也清掉它 (`__skip_clear`)，回到 `standby` 不會清它
 - **pause、pause_obs**：使用者用 `/smart-compact-pause` 設的旗標，計畫流程到 compact 之前改成進入 `paused`。流程離開 `paused` 時用掉，`SessionStart` 與 `/smart-compact-resume` 也清掉，回到 `standby` 不會清它。`pause_obs` 是旗標對應的帳號與兩個窗口的 reset 時間 (`<帳號> <5h reset> <7d reset>`)，之後不一樣了就丟掉旗標 (故事 20)
 - **user_compact**：使用者在 `paused` 時自己 compact (或 auto-compact) 的那一次流程，切完帳號不送「繼續」
 - **suppress**：計畫流程被接手或逾時後設的抑制旗標，連同 `suppress_key`/`suppress_win`/`suppress_resets` 記下當時的帳號與窗口。只要目前的帳號與那個窗口的 reset 時間沒變 (誤差在 helper 的 3 秒容許內)，計畫流程就不再進入 `armed`，帳號換了或窗口 reset 了才解除
@@ -90,7 +90,7 @@ hook 不能執行 slash command，所以 smart compact 用 tmux 的 `send-keys` 
 ### 點名從 Claude Code 的 session 紀錄算出這一輪還要等誰
 
 - **session 紀錄**：Claude Code 替每個執行中的 session 寫一個 `~/.claude/sessions/<pid>.json`，smart compact 從中讀 `pid`、`sessionId`、`status`、`waitingFor`、`name`、`nameSource`、`cwd`、`procStart`、`entrypoint`、`kind`。這是沒有公開文件的格式，讀取集中在 `__sessions_scan`，讀不懂的檔案隔 0.1 秒再讀一次，還是不懂就跳過。這一節與後面故事裡關於 Claude Code 本身的說法 (各欄位的意思、`/btw`、對話框的按鍵、當掉時留下的紀錄)，都是 spec C 在 2026-12-03 從 Claude Code 2.1.335 的程式碼查到的 (`kind` 是後來從 2.1.336 查到的)，這個 repo 只能依此假設，沒有辦法驗證
-- **點名**：每次要知道「還要等誰」時重新算，結果不存在登記板上。一個 session 要被等，條件是以下全部成立，而且它在登記板上不是 `compacted`、`exempt`、`skipped`，也不是自己：
+- **點名**：每次要知道「還要等誰」時重新算，結果不存在登記板上。一個 session 要被等，條件是以下全部成立，而且它在登記板上不是 `compacted`、`exempt`、`skipped`，沒有在這個窗口下 `/smart-compact-skip`，也不是自己：
   - 活著：pid 存在，而且 `/proc/<pid>/stat` 的第 22 欄等於紀錄的 `procStart`。紀錄沒有 `procStart` 的一律算死掉
   - 是互動的 CLI：`entrypoint` 是 `cli`。依 spec C 的記載，SDK 是 `sdk-*`、`claude -p` 是 `sdk-cli`，兩者都不算。紀錄有 `kind` 時 (2.1.336 起) 還要是 `interactive`，`bg`、`daemon`、`daemon-worker` 都不算，沒有 `kind` 的舊紀錄照舊
   - `status` 是 `busy` (只有 subagent 在跑也算)、`waiting` (卡在對話框)，或是 `idle`/`shell` 而 cache 還熱
@@ -124,14 +124,14 @@ hook 不能執行 slash command，所以 smart compact 用 tmux 的 `send-keys` 
 - **名單檔**：`/tmp/claude-<uid>/smart-compact-round-list.<sessionId>`，在等名單的 gate 每一圈 (15 秒) 寫一次自己 session 的檔。第一行是 `<epoch> <登記板的 gen>`，之後每一行是一個還要等的 session (`sessionId`、專案、名稱、`status`、`waitingFor`)。只給 statusline 讀，`gen` 對不上或超過 35 秒 (兩圈加 5 秒) 沒更新就不算，這個判斷集中在 `__round_list_read`。名單檔跟登記板一樣用 `mktemp` 建立，權限是 0600，因為裡面有 sessionId、名稱與對話框的原因
 - **`held`**：狀態檔的新欄位。一輪進行中，一個不屬於任何流程的 compact (使用者的 `/compact`、auto-compact、別的 session 送的) 結束時，強制流程把 phase 設成 `waiting`、`kind=forced`、`held=1`，`pc_pid` 是擋住它的 `PostCompact` hook (故事 14)。計畫流程自己的 `waiting` 現在也記 `pc_pid`，讓 `smart-compact unhold` 找得到要送訊號的程序
 
-### 使用者在任何終端機用 `smart-compact` 指令介入一輪，在 session 裡只能豁免自己
+### 使用者在任何終端機用 `smart-compact` 指令介入一輪，在 session 裡用 `/smart-compact-skip` 讓每一輪都不等自己
 
 - **`smart-compact`**：role 部署到 `~/.local/bin/smart-compact`，在任何終端機都能用，它不送鍵給任何 session
   - `status`：列出這台機器上的 session 與這一輪的登記板 (故事 18)
   - `exempt <session>`：豁免，也就是「這一輪別等它」
   - `unhold <session>`：讓被擋住的 session「別再等了」，對擋住它的 hook 送 SIGTERM
   - `<session>` 可以是使用者用 `/rename` 取的名稱、專案名稱 (目錄的最後一段)、claude 的 pid 或 sessionId。對不到任何 session 時印 `smart-compact: no session matches <session>`，對到好幾個時列出候選，兩種都以 2 結束
-- **`/smart-compact-exempt`**：在被等的那個 session 裡豁免自己。跟 `/smart-compact-skip` 一樣是 `disable-model-invocation: true` 的 skill，hook 認得指令名稱或 `<!-- smart-compact:exempt -->` 標記
+- **`/smart-compact-skip`**：在 session 裡下，這個窗口內每一輪都不等這個 session、不 nudge 它，計畫切換也取消 (故事 4、18)。以前在 session 裡豁免自己的 `/smart-compact-exempt` 只作用在當下一輪，已經由它取代而拿掉
 - **zsh completion**：`~/.config/zsh/interactive/97-smart-compact-completion.zsh`，補全三個子指令，`exempt` 後面補這一輪還在等的 session，`unhold` 後面補被擋住的 session
 
 ### statusline 的第二行說 gate 在等什麼，第三行說流程的 phase 與這一輪在等誰
@@ -144,7 +144,7 @@ hook 不能執行 slash command，所以 smart compact 用 tmux 的 `send-keys` 
   - 窗口不超過 `context_window_size`。managed、專案層的設定與 `--autocompact` 不讀
 - **第二行的 `⏸  Paused, resuming in <時間>`**：helper 判斷帳號都用完 (`wait`) 時顯示，時間是最早 reset 的帳號加上 120 秒緩衝。gate 正在等的時候也會把預計恢復的時間寫進全機共用的 `/tmp/claude-<uid>/hwap-hold-until`，helper 已經說 `ok` 但緩衝還沒過完時，就從這個檔讀時間
 - **第二行的 `⏸  Paused: waiting for N sessions to compact: <清單>`**：這個 session 自己不在 `waiting`，但它的 gate 因為登記板而暫停時顯示，取代 `resuming in`。清單最多列 3 個 session，每個是專案名稱，使用者取過名稱時接 ` (<名稱>)`，那個 session 卡在對話框時再接 `: <waitingFor>`，超過 3 個時最後接 `, +N more`。只有 1 個時是 `waiting for 1 session to compact`。這一輪有切換失敗的帳號時整段後面接 ` · switch failed: n,n`。資料來自自己的名單檔
-- **第三行**：有可讀的 ledger 時格式是 `📋 <剩幾個 task> left · budget <預算> [<phase>]`，後面可能接 ` pause` (還沒用到的 pause 旗標，`paused` 時不顯示)、` skip`、` suppressed`、` · no auto-compact: no tmux/screen` (預算 ≤ 4 而且沒有 tmux/screen)、` · input box check failed`。預算 ≤ 4 時整行變成橘色粗體。沒有 ledger 時只在 phase 不是 `standby` 時顯示 `[<phase>]` 與旗標。`standby` 不加 phase 標籤，`waiting` 只在下面兩種情況加標籤：
+- **第三行**：有可讀的 ledger 時格式是 `📋 <剩幾個 task> left · budget <預算> [<phase>]`，後面可能接 ` pause` (還沒用到的 pause 旗標，`paused` 時不顯示)、` skip` (這個窗口的 skip，只在它對 statusline 讀的帳號與 hint 還有效時顯示)、` suppressed`、` · no auto-compact: no tmux/screen` (預算 ≤ 4 而且沒有 tmux/screen)、` · input box check failed`。預算 ≤ 4 時整行變成橘色粗體。沒有 ledger 時只在 phase 不是 `standby`，或有 pause 旗標、有效的 skip 時顯示 `[<phase>]` 與旗標。`standby` 不加 phase 標籤，`waiting` 只在下面兩種情況加標籤：
   - 這個 session 的 gate 正在等其他 session compact：`[waiting for N sessions to compact: <清單>]`，清單格式同第二行，有切換失敗的帳號時後面接 ` · switch failed: n,n`
   - 名單已經空了 (或 gate 這時沒在等名單)，而這一輪有切換失敗的帳號：`[switch failed: n,n]`
 - **逾時的 phase**：直接顯示成 `standby`，不必等 hook 下次執行
@@ -238,7 +238,7 @@ compact 完、帳號可用之後，把存下的原文照 Claude Code 的換行�
 1. **升級的觸發**：`armed` 時通常是主 agent 的下一個 `PreToolUse`。`stopped` 時主 agent 已經不呼叫 tool，所以只可能是使用者的 prompt 或 handback (`UserPromptSubmit`)
 2. **升級在同一次寫入完成**：強制流程的啟動條件 (故事 2 步驟 2) 允許計畫流程的 `armed`、`stopped` 與 `paused` (故事 20)。持鎖重讀確認之後，同一次寫入把 phase 改成 `queued`、`kind=forced`，並且：
    - 設 `suppress=1`，`suppress_*` 從 `armed_*` 複製，所以流程結束後計畫流程不會在同一個帳號、同一個窗口上馬上又進入 `armed`
-   - `skip` 清成 0，跟其他接手一樣
+   - `skip` 不動，因為它是這個窗口的，不屬於哪一次流程 (#98 之前這裡會清成 0)
    - 清掉 `pending_inject`，因為還沒送出的暫停或取消指示跟馬上要送的停下指示互相矛盾
 3. **停下指示取代暫停指示**：主 agent 的 `PreToolUse` 觸發時，輸出 `SMART_COMPACT_STOP_TEXT`，agent 不必再把 task 做完，也不必寫 `[[STOP_FOR_COMPACT]]`。計畫流程的 `Stop` 看到的 phase 屬於強制流程 (讀成 `standby`)，所以有沒有標記都不動作。使用者的 prompt 觸發時照故事 2 擋下並保存。從 `stopped` 由使用者 prompt 升級時，計畫流程的 `UserPromptSubmit` 同時也會接手 (故事 4)，兩個流程誰先拿到鎖結果都一樣
 4. **之後同故事 2**：`queued` → `stopping` → `compacting` → `waiting` → `standby`，切帳號由 gate 決定。結束時 phase 是 `standby` 而 `suppress=1`。換到新帳號之後 suppress 不再成立，下一次 task 完成時就會解除。有別的 session 時，切換同樣要等這一輪的名單清空 (故事 10)
@@ -247,7 +247,7 @@ compact 完、帳號可用之後，把存下的原文照 Claude Code 的換行�
 
 ### 不能升級時直接切帳號，計畫流程維持原狀
 
-- **打不進 `/compact`**：送鍵失敗時，把升級改過的欄位放回原值 (只在檔案仍是這次寫入的 `queued` 時)，然後直接切帳號。如果這期間使用者下了 `/smart-compact-skip`，那個 skip 會保留
+- **打不進 `/compact`**：送鍵失敗時，把升級改過的欄位放回原值 (只在檔案仍是這次寫入的 `queued` 時)，然後直接切帳號。強制流程從不改 `skip`，這期間使用者下的 `/smart-compact-skip` 也就保留下來
 - **context 不到 200000**：不升級，直接切帳號，計畫流程留在 `armed` 或 `stopped`。換到新帳號之後，`armed` 的重新評估多半會算出預算 > 4，於是回到 `standby` 並注入取消指示 (測試列 `up-below-threshold-*`)
 - **計畫流程已經在 `to-compact` 或 `compacting`**：它自己的 compact 已經在排隊或進行中，所以強制流程不啟動，也不切帳號，這個事件直接放行 (不擋 prompt、不注入停下指示、不打字)。這時切帳號會搶在這次 compact 完成之前，compact 就跑在新帳號上，而帳號用完時計畫流程的 `PostCompact` 在 `planned` 查詢之後的 gate 本來就會切。計畫流程是在 `idle_prompt` 打入 `/compact` 的，所以不需要停下指示，正在跑的 turn 結束後 compact 就會執行。phase 逾時之後 (`to-compact` 超過 120 秒、`compacting` 超過 900 秒，跟 statusline 用同一條規則) 不再放行，gate 照常直接切帳號。主 agent 在 `compacting` 時呼叫 tool 也不放行，因為 compact 進行中主 agent 不會呼叫 tool，這代表 compact 失敗了，`PostCompact` 不會來 (測試列 `ic-to-compact-*`、`ic-compacting-*`)
 - **計畫流程已經在 `waiting`、`continuing`**：它自己的 compact 剛結束，`PostCompact` 會自己挑帳號，所以強制流程不啟動，gate 直接切換。這時切的帳號可能跟計畫流程 `planned` 查詢挑的不同，最壞是多切一次
@@ -275,7 +275,14 @@ handback (`<agent-message `、`<task-notification>`) 不是使用者說話，計
 ### 三個使用者指令只作用在計畫切換
 
 - **`/smart-compact-pause`**：先不要 compact。在任何 phase 都設 pause 旗標，`stopped` 時立刻進入 `paused`，`armed` 時等 agent 停下才進入，`standby` 時留到下一次計畫切換，`to-compact` 之後的 phase 只設旗標，這次的 compact 照常進行。細節見故事 20
-- **`/smart-compact-skip`**：在任何 phase 都設 `skip=1`，第三行多出 ` skip`。它不取消暫停指示，agent 仍會做完 task 並停下，只是 `stopped` 時的 `idle_prompt` 不做任何事。之後的結果是使用者送 prompt 而進入 `paused`，或是 80 秒後 `stopped` 逾時而回到 `standby` 並設 suppress。skip 在任何回到 `standby` 的轉換都會清掉，包括強制流程結束時。在 `standby` 時預先下的 skip 會留到下一次計畫切換，因為進入 `armed` 不會清它。spec #92 之後它會換成真正的 skip (#98)
+- **`/smart-compact-skip`**：取消這個窗口的計畫切換，強制切換照舊。跟 pause 一樣由 hook 處理並 block，模型看不到也不跑回合，`dirty` 不加，指令後面多打的文字照故事 20 步驟 3 打回框裡，強制流程看到它什麼都不做。hook 記下 `skip=1` 與這個窗口，也就是 suppress 用的帳號與窗口鍵：helper 的 `current` 加上預算依據的窗口。算不出窗口時，流程進行中用 `armed_*`，否則用 statusline 讀的帳號與 hint 的 5 小時窗口，讓 skip 一樣會結束。依當下的 phase：
+  - `standby`：只記下 skip，理由是 `SMART_COMPACT_SKIP_REPLY`
+  - `armed`：回到 `standby`，主 agent 下一次的 `PostToolUse` 注入取消指示 (`SMART_COMPACT_CANCEL_TEXT`)，agent 不會停下 (`_ARMED`)
+  - `stopped`、`paused`：回到 `standby`，不設 suppress，從 `paused` 離開時 pause 旗標用掉 (`_STOPPED`)
+  - `to-compact`、`compacting`、`waiting`、`continuing`：照上面使用者在那個 phase 說話的規則接手，回到 `standby` 並設 suppress，`waiting` 時也離開那一輪 (故事 9)，因為使用者要的就是這個窗口別再管它。這時 compact 可能已經在跑或已經完成，所以理由 (`_TAKEOVER`) 只說這個窗口不再計畫切換，這次不換帳號也不送「繼續」，強制切換照舊，不說 compact 取消了
+  - 強制流程的 phase：只記下 skip，這次強制切換照常進行 (`SMART_COMPACT_SKIP_REPLY`)
+- **skip 的窗口內**：計畫流程完成 task 時不進入 `armed`，點名不列它，`__round_nudge` 也不送它，不論一輪是誰發起的 (故事 18)。強制切換照舊，它自己的 gate 照樣把它拉進強制切換，它的 `PreCompact` 照樣在登記板上記 `compacting`，這一輪也等它 compact 完
+- **skip 結束**：計畫流程自己的 `PostToolUse` 算預算時，目前的帳號或那個窗口的 reset 跟記下的不同 (helper 的容許誤差內算相同，跟 suppress 一樣)，就清掉 skip 照常判斷。別的 session 與 statusline 用 statusline 讀的帳號與 hint 判斷，所以失效的 skip 在那裡不算數，不必等它被清掉。`SessionStart` (`startup`、`resume`、`clear`) 與 `/smart-compact-resume` 也清掉它，回到 `standby` 不清。帳號或窗口不知道時當成還有效，helper 的 `current` 暫時沒有用量資料 (`none - 0 0 0 0`) 時也一樣，所以一次 helper 失敗不會清掉使用者的 skip。以前的 skip 只讓 `stopped` 時的 `idle_prompt` 不做事，這個行為已經由 `/smart-compact-pause` 接手
 - **`/smart-compact-resume`**：清掉 pause 旗標 (連同 `pause_obs`)、`skip` 與 suppress，然後依當下的 phase 馬上重算，讓暫停或讓開過的流程接著做：
   - `paused` → `stopped`，之後照常等 `idle_prompt` 送 `/compact`。帳號或窗口在 `paused` 期間換了的話 (故事 20 第 7 點的比對)，那個 `paused` 已經不算數，改成照下面 `standby` 的規則重算
   - `armed` 維持 `armed`，帶著的 pause 旗標取消，agent 停下後照常 compact
@@ -283,7 +290,9 @@ handback (`<agent-message `、`<task-notification>`) 不是使用者說話，計
   - `stopped` 維持 `stopped`，但 80 秒的逾時從 resume 重新算，因為 Claude Code 的 `idle_prompt` 計時也從被 block 的指令重新算 (見下面)，不重算的話進入 `stopped` 超過 20 秒後下的 resume 會在 `idle_prompt` 來之前就逾時
   - 其他 phase (`to-compact` 之後的 phase、強制流程的 phase) 只清旗標，phase 不變
 
-`/smart-compact-pause` 與 `/smart-compact-resume` 由 hook 處理並 block (故事 20 第 2、3 點)，模型看不到也不跑回合，`dirty` 也不加。resume 的理由依結果是 `SMART_COMPACT_RESUME_REPLY_STOPPED`、`_ARMED`、`_STANDBY`、`_LATER` 其中一個，指令後面多打的文字照 pause 的規則打回框裡。helper、預算與 transcript 只在可能進入 `stopped` 時讀，而且都在拿鎖之前，鎖底下重讀 phase 才決定。`/smart-compact-skip` 的 skill 設 `disable-model-invocation: true`，hook 認得 `prompt` 的第一個字是指令名稱，或內含 `<!-- smart-compact:skip -->` 標記，處理完之後模型照樣讀 skill 回一句話。`/smart-compact-standby` 已經由 resume 取代並拿掉 (#97)，它的名稱與 `<!-- smart-compact:standby -->` 標記現在只是一般 prompt，舊的 `/ideal-compact-*` 也是。
+`/smart-compact-pause`、`/smart-compact-resume` 與 `/smart-compact-skip` 由 hook 處理並 block (故事 20 第 2、3 點)，模型看不到也不跑回合，`dirty` 也不加，它們的 skill 只剩名稱、中文說明與 `disable-model-invocation: true`，因為沒有 skill 的 slash command Claude Code 不認得，`UserPromptSubmit` 根本不會觸發。resume 的理由依結果是 `SMART_COMPACT_RESUME_REPLY_STOPPED`、`_ARMED`、`_STANDBY`、`_LATER` 其中一個，指令後面多打的文字照 pause 的規則打回框裡。helper、預算與 transcript 只在可能進入 `stopped` 時讀，而且都在拿鎖之前，鎖底下重讀 phase 才決定。`/smart-compact-standby` 已經由 resume 取代並拿掉 (#97)，`/smart-compact-exempt` 由 skip 取代並拿掉 (#98)，以前的 `<!-- smart-compact:… -->` 標記也不再辨識，它們現在都只是一般 prompt，舊的 `/ideal-compact-*` 也是。
+
+spec #92 只說 skip 記下這個窗口，沒說算不出窗口時怎麼辦，也沒說 `SessionStart` 清不清它。實作時算不出窗口就依序退回 `armed_*` 與 statusline 讀的 5 小時窗口，因為只記帳號的 skip 會撐到帳號換了才結束，而 `SessionStart` 照 suppress 的規則清掉它。點名、nudge 與 statusline 在別的 session 判斷 skip 時不問 helper，只看 statusline 讀的帳號與 hint，所以 hint 沒有更新時可能晚一點才發現窗口換了。
 
 **resume 進入 `stopped` 之後由 `idle_prompt` compact**：指令被 block 時沒有模型回合，但 Claude Code 2.1.346 在被 block 的指令之後，一樣會在使用者 `messageIdleNotifThresholdMs` (預設 60000) 沒打字時發出 `idle_prompt` (#97 在 Docker 實測，計時從 block 重新算)。所以照 `stopped` 原本的規則等它，hook 不另外送鍵，80 秒的逾時也照舊。例外是指令後面多打的文字被打回框裡時，打字會讓 `idle_prompt` 不發出，就算發了，框裡是 `draft` 也會進入 `paused`，所以通常是 80 秒後 `stopped` 逾時回到 `standby` 並設 suppress，跟 `stopped` 時打了字又沒送出一樣。
 
@@ -440,7 +449,7 @@ compact 後的 context 本來就還有約 83k 到 133k，context 不到 200000 �
    - B 自己的計畫流程走到 `to-compact` 時，它的 `PreCompact` 把 B 記成 `compacting`，`PostCompact` 記成 `compacted`，接著它的 `__pick_switch` 也問 `planned`，得到 `switch` 就加入同一輪
    - 使用者在 B 手動 `/compact`，或 Claude Code 對 B auto-compact 時，B compact 完被擋住 (故事 14)，擋住它的 hook 也會替這一輪做決定
    - B 的帳號用量碰到門檻時，B 的 gate 得到 `switch`，照故事 10 的 B 進入強制切換，也就是說 A 等待的上限就是用量碰到門檻
-   - 使用者豁免 B (故事 18)
+   - 使用者豁免 B，或在 B 下 `/smart-compact-skip` (故事 18)
 6. **名單空了，誰先拿到切換權誰切**：可能是 A 的 gate 下一圈先發現名單空了，也可能是 B 的 hook 先發現。拿到切換權的那一個重問 helper、續期、`cswap switch`、刪掉登記板 (故事 15)。另一個發現登記板不見了就重問 helper，這時目前帳號已經是新帳號，`planned` 回 `stay`、gate 回 `ok`，不會再切。手上舊的 `switch 2` 不算數，見下面的〈舊答案不會開新的一輪〉
 7. **兩邊各自送後續的鍵**：A 回到故事 1 的步驟 10，打入「繼續」。B 如果是自己的計畫流程或強制流程 compact 的，也照各自的規則送「繼續」或重送被擋下的 prompt，手動 compact 或 auto-compact 則什麼都不送 (測試列 `planned-round-other-planned-joins`、`planned-round-other-forced-joins`、`planned-round-joins-existing-done`)
 
@@ -451,9 +460,9 @@ compact 後的 context 本來就還有約 83k 到 133k，context 不到 200000 �
 
 **還沒登記自己登記板就不見了也重問**：gate 剛加入登記板、還沒登記自己就發現登記板不見了，也是重問，而不是把答案留給「沒有登記板」，否則下一圈沒有登記板時會把它當成還在等的那一輪 (測試列 `gate-planned-round-gone-before-mark`、`gate-default-round-gone-before-mark`)
 
-**計畫切換中被打斷或 skip 的 session 仍在名單上**：B 如果是在 `stopped` 時被使用者打斷 (回到 `standby`、設 suppress)，或下過 `/smart-compact-skip`，點名照樣等它，因為這兩個旗標只代表 smart compact 不要主動 compact 它，切帳號仍然會讓它全價重讀 (測試列 `planned-round-suppress-still-waited`、`planned-round-skip-still-waited`)。
+**計畫切換中被打斷的 session 仍在名單上，skip 的不在**：B 如果是在 `stopped` 時被使用者打斷 (回到 `standby`、設 suppress)，點名照樣等它，因為 suppress 只代表 smart compact 不要主動 compact 它，切帳號仍然會讓它全價重讀 (測試列 `planned-round-suppress-still-waited`)。B 下過 `/smart-compact-skip` 的話，這個窗口內點名不等它，A 下一圈就切 (測試列 `planned-round-skip-not-waited`)，因為使用者要的就是這個窗口別管它，切帳號之後它全價重讀是使用者接受的代價。
 
-**使用者在 A 等待時說話**：A 的計畫流程照故事 4 接手 (回到 `standby` 並設 suppress)，A 的 gate 下一次檢查時發現 phase 不再是自己的 `waiting`，就在機器鎖底下把 A 那一行從登記板拿掉 (`__round_leave`)，登記板上沒有別的 session、也沒有還有效的切換權時連登記板一起刪 (只刪自己看到的 `gen`)。A 剛 compact 完，context 很小，所以點名不會再等它。claude 本身結束時也一樣。
+**使用者在 A 等待時說話**：A 的計畫流程照故事 4 接手 (回到 `standby` 並設 suppress)，A 的 gate 下一次檢查時發現 phase 不再是自己的 `waiting`，就在機器鎖底下把 A 那一行從登記板拿掉 (`__round_leave`)，登記板上沒有別的 session、也沒有還有效的切換權時連登記板一起刪 (只刪自己看到的 `gen`)。A 剛 compact 完，context 很小，所以點名不會再等它。claude 本身結束時也一樣，A 下 `/smart-compact-skip` 時也一樣，而且 A 不切帳號也不送「繼續」(測試列 `planned-round-skip-while-waiting`)。
 
 **statusline**：
 
@@ -503,7 +512,7 @@ compact 後的 context 本來就還有約 83k 到 133k，context 不到 200000 �
 1. **誰送**：每個在等名單的 gate 每一圈 (15 秒) 都呼叫 `__round_nudge`，包括 `PostCompact` 裡等其他 session 的 gate、因為登記板而暫停的 `PreToolUse` gate (故事 10 的 C)，以及被擋住的 hook 裡的 gate。名單空的時候不呼叫。強制切換開始的一輪，帶 `defer` 的那一步不送，所以要等到第一個不帶 `defer` 的 gate 開始等名單才有人送。另外，帳號可用的 gate 每 120 秒確認一次這一輪還要不要切 (故事 15，全機只有一個 gate 問)，`planned` 說 `switch` 時這個 gate 也照同樣的規則呼叫一次 `__round_nudge`。發起一輪的 session 被 unhold 之後 (故事 18)，可能沒有任何 gate 在等名單，閒置的 session 就靠這個 120 秒的確認才有人送
 2. **什麼時候送**：送了之後 D 會停著等使用者回來，所以不急的 D 要等名單上正在工作的 session 也開始 compact 了才送，以免 D 早早停下而別人還要做很久。cache 快冷掉的 D 等不了，馬上送：
    - **cache 快冷掉的立刻送**：D 的 cache 剩下的時間不超過 TTL 的 18% (1 小時是 10.8 分鐘，`SMART_COMPACT_NUDGE_SOON_PCT`)，等待中的 gate 下一圈就送，不管別人在不在工作。依據是 Claude Code 的 idleCompaction 在 cache 剩 10% 時自己 compact (用量接近上限時跳過)，gate 120 秒一次的確認約佔 3.3%，再留約 5% 餘裕
-   - **其餘的等正在工作的 session**：名單上每個 `status` 是 `busy` 的 session 在登記板上都已經是 `compacting` (不到 900 秒) 才送，`compacted`、`exempt`、`skipped` 的本來就不在名單上 (`__round_nudge_held`)。登記板上是 `sent` 或超過 900 秒的 `compacting` 都還算在工作。卡在對話框的 (`status` 是 `waiting`，故事 12) 與 phase 是 `paused` 的不算在內，因為它們不會自己 compact，算進來的話閒置 session 只能等到 cache 快冷掉
+   - **其餘的等正在工作的 session**：名單上每個 `status` 是 `busy` 的 session 在登記板上都已經是 `compacting` (不到 900 秒) 才送，`compacted`、`exempt`、`skipped` 的與在這個窗口下了 `/smart-compact-skip` 的本來就不在名單上 (`__round_nudge_held`)。登記板上是 `sent` 或超過 900 秒的 `compacting` 都還算在工作。卡在對話框的 (`status` 是 `waiting`，故事 12) 與 phase 是 `paused` 的不算在內，因為它們不會自己 compact，算進來的話閒置 session 只能等到 cache 快冷掉
    - **送鍵的 gate 自己的 session 也算**：名單從不列出自己，但自己是 `busy`、還需要 compact、登記板上沒有標記 (或只有 `sent`) 時一樣算在工作。等名單的 gate 都先把自己記成 `compacted` 或 `skipped`，所以只有帳號可用、正在工作的 session 做 120 秒確認時會碰到這種情況
    - 這取代了以前「一開始等就送」的規則。快冷掉的 session 不再等任何人，而 gate 在等名單或做 120 秒的確認時才會送。所以所有 session 都能參與的強制一輪裡，發起者 A 停下並 compact 完、在 `PostCompact` 開始等之前仍然沒有人送，這一點跟以前一樣
 3. **挑出要送的 session**，全部成立才送：
@@ -512,6 +521,7 @@ compact 後的 context 本來就還有約 83k 到 133k，context 不到 200000 �
    - 點名說它需要 compact，也就是 cache 還熱、context 夠大、有 `mux`。cache 已經冷掉 (超過 1 小時沒有請求) 的不在名單上，也不送，因為它切帳號後本來就要全價重讀，這時 compact 只會多花舊帳號的用量
    - 登記板上沒有它，或它是 `sent` 而已經超過 120 秒 (`SMART_COMPACT_SENT_TTL_SEC`)，或它是 `compacting` 而已經超過 900 秒 (`SMART_COMPACT_COMPACT_TTL_SEC`，它的 compact 沒有完成)
    - 它的 phase 照 statusline 的讀法 (`__phase_display`，逾時的算 `standby`) 是 `standby` 或 `armed`。其他 phase 代表它自己的 compact 已經排好、進行中或剛結束，再送一次會 compact 兩次，或搶走它的摘要指示與「繼續」。還沒逾時的 `stopped` 也不送，因為它大約 60 秒內會在 `idle_prompt` 自己送 `/compact`，而 `idle_prompt` 一直沒來的話，80 秒逾時之後就會被送。`paused` 也不送，因為使用者明確說了先不要，而 `paused` 沒有逾時 (故事 20)
+   - 它沒有在這個窗口下 `/smart-compact-skip` (`__session_skips`，故事 4)。挑完到送鍵之間它才下 skip 的話，送鍵前在機器鎖底下再看一次，就不送也不記 (測試列 `nudge-skip-after-pick`)
    - cache 快冷掉，或沒有正在工作的 session 擋著 (見步驟 2)
 4. **一個一個看輸入框再送**：每個候選先在鎖外檢查輸入框，再拿機器鎖重讀登記板，確認還沒人送，然後：
    - 框是 `empty` 或 `placeholder` 時，打入 `/compact ` 加 `SMART_COMPACT_NUDGE_COMPACT_TEXT`，送成功才記 `session D sent`。這段摘要指示說明這次 compact 是因為機器要切帳號、不是使用者要求的，並要求 compact 之後不要開始新工作，等使用者的下一個指令
@@ -538,7 +548,7 @@ compact 後的 context 本來就還有約 83k 到 133k，context 不到 200000 �
 - **不送鍵**：依 spec C 從 Claude Code 程式碼查到的行為，對話框會吃掉按鍵，Enter 會核准 tool，數字會直接選中選項 (例如存成永久的權限規則)。所以 `__round_nudge` 只挑 `idle`/`shell`，從不對 `waiting` 的 session 打字，cache 熱不熱都一樣
 - **仍然在名單上**：點名對 `waiting` 不看 cache 熱度，只要有 `mux`、context 夠大就要等。不過它不擋其他閒置 session 的 nudge，因為它不會自己 compact (故事 11 步驟 2)
 - **使用者回應對話框之後**：tool 照常執行。強制切換開始的一輪，E 的下一個 `PreToolUse` 會得到 `switch`，照故事 10 的 B 被拉進來。計畫切換開始的一輪，E 繼續工作，直到它以故事 9 步驟 5 的任一方式 compact
-- **使用者不想處理時**：在另一個終端機下 `smart-compact exempt <E>` (故事 18)，因為 E 停在對話框，打不了 `/smart-compact-exempt`
+- **使用者不想處理時**：在另一個終端機下 `smart-compact exempt <E>` (故事 18)，因為 E 停在對話框，打不了 `/smart-compact-skip`
 
 **statusline**：等待者看到的清單會在 E 後面接上原因，例如 `waiting for 1 session to compact: <E 的專案>: permission prompt`，使用者看到就知道要去 E 回應。`smart-compact status` 的 status 欄是 `waiting:<waitingFor>`。E 自己的 phase 與畫面都沒有變。
 
@@ -567,11 +577,12 @@ compact 後的 context 本來就還有約 83k 到 133k，context 不到 200000 �
 **離開名單的方式**：
 
 - **登記板上的標記**：compact 完 (`compacted`)、被豁免 (`exempt`)、它的 gate 不能啟動強制 compact 或送 `/compact` 時輸入框有草稿 (`skipped`)
+- **skip**：它在這個窗口下了 `/smart-compact-skip`。登記板上沒有標記，點名每次讀它的狀態檔判斷，但它自己的 `compacting` 照樣要等
 - **點名不再需要它**：死掉、pid 被重用、`status` 不再是那四種、閒置而 cache 冷掉、context 降到 200000 以下、失去 `mux`、找不到 transcript
 - **`compacting` 過期**：超過 900 秒之後只看點名，點名不需要它就離開
 - **自己離開**：計畫切換的等待者被使用者打斷或 claude 結束時，把自己那一行從登記板拿掉 (故事 9)
 
-`/smart-compact-skip` 與 suppress 都不會讓 session 離開名單 (故事 9)。
+suppress 不會讓 session 離開名單，`/smart-compact-skip` 會 (故事 9)。
 
 ## 14. 一輪進行中所有 compact 都在 `PostCompact` 擋到這一輪結束
 
@@ -636,7 +647,7 @@ compact 後的 context 本來就還有約 83k 到 133k，context 不到 200000 �
 - **計畫切換的等待者被打斷或 claude 結束**：把自己那一行拿掉，登記板上沒人也沒有有效的切換權時連登記板一起刪 (故事 9)
 - **名單檔**：在等名單的 gate 因為 abort 或 SIGTERM 結束時刪掉自己的名單檔，其他出口靠 35 秒的過期
 
-## 18. 使用者介入時，有人在等它就豁免，它在等別人就 unhold
+## 18. 使用者介入時，有人在等它就 skip 或豁免，它在等別人就 unhold
 
 ### `smart-compact status` 看得到這一輪在等誰、誰被擋住
 
@@ -661,16 +672,17 @@ pid   project  name  status                     context  cache    mux     compac
   - `-`：它不參與，原因看 compact 欄
   - 後面接 `,held`：它的 `PostCompact` 正在等 (phase 是 `waiting`，`pc_pid` 活著而且是 smart compact 的 hook)。不只 `held=1` 的外來 compact，在等名單的 `PostCompact` (上例的 api) 也算，這就是 unhold 能放開的對象
 
-### 有人在等它，就豁免它
+### 有人在等它，就在那個 session 下 skip，或從任何終端機豁免它
 
-- **`/smart-compact-exempt`**：在被等的 session 裡打。計畫流程的 `UserPromptSubmit` 認出它，在登記板上把自己記成 `exempt` (沒有登記板就什麼都不做)，skill 只回一句話確認，也說明沒有進行中的一輪時沒有影響 (skill 不知道有沒有一輪)。豁免不改 phase、skip、suppress，在 `stopped` 下了豁免的 session 仍會照計畫流程自己 compact。這個 skill 不看登記板上原本是什麼，已經是 `compacted` 的也改成 `exempt`，跟下面的 CLI 不同，不過兩者都不會被等，效果一樣。同一則 prompt 也會經過強制流程的 gate，這個 session 剛好要被拉進強制切換的話，prompt 可能被擋下並開始 compact，最後登記板上是 `compacted` 或 `exempt`，兩者都不會被等 (沒有測試列)
+- **`/smart-compact-skip`**：在被等的 session 裡打 (故事 4)。這個窗口內點名不列它，在等名單的 gate 下一圈 (最多 15 秒) 就不再等它 (測試列 `planned-round-skip-not-waited`)，它也不會被 nudge，不論一輪是誰發起的，之後的每一輪也一樣，直到窗口或帳號換了。它不在登記板上留標記，所以 round 欄是 `-`。跟以前的 `/smart-compact-exempt` 不同，它也取消這個窗口的計畫切換，作用到窗口結束而不只當下一輪。強制切換照舊，它的帳號用完時一樣被拉進強制切換，它自己 compact 時登記板記 `compacting`，這一輪也等它 compact 完 (測試列 `skip-forced-still-runs`、`waiting-skip-own-compact-counted`)
+- **沒有記下帳號的 skip**：下 skip 時 helper 與 statusline 讀的帳號都不知道 (或狀態檔是升級前留下的、只有 `skip=1`)，skip 就沒有帳號與窗口可比，一直有效到 `SessionStart` 或 resume 為止。這段期間每一輪都不等這個 session、不 nudge 它，計畫切換也一直不會進入 `armed`，statusline 第三行的 ` skip` 會一直在
 - **`smart-compact exempt <session>`**：在任何終端機打，適合卡在很長的 tool 裡、卡在對話框 (故事 12)，或人不在那個 session 前面的情況：
   - 沒有進行中的一輪時印 `smart-compact: no round is on`，以 1 結束。這個檢查在解析 `<session>` 之前，所以打錯名稱也不會被指出
   - `<session>` 對不到任何 session 時印 `smart-compact: no session matches <session>`，對到好幾個時列出候選 (`<專案> (<名稱>) pid <pid>`)，照著打 pid 就能指定。兩種都以 2 結束
   - 對到被擋住的 session 時豁免幫不上忙，所以 stderr 印出 `… has already compacted and is held until the round ends; smart-compact unhold <session> lets it go`，以 1 結束
   - 登記板上已經是 `compacted` 而沒被擋住時印 `… has already compacted; the round does not wait for it`，以 0 結束，登記板不變。spec 說不論原本是什麼都改成 `exempt`，程式碼不蓋掉 `compacted`
   - 其他情況 (`to compact`、`compacting`、`/compact sent`、`skipped` 或沒有記錄) 記成 `exempt`，印 `exempted <專案> (<名稱>) from this round`
-- **豁免之後**：在等名單的 gate 下一圈 (最多 15 秒) 點名時就不再等它 (測試列 `exempt-skill-ends-wait`)。豁免只算這一輪，下一輪重新點名。被豁免的 session 之後如果還是 compact 了，`PreCompact` 會把 `exempt` 改成 `compacting`，這一輪又要等它 compact 完，它的 `PostCompact` 也會被擋住
+- **豁免之後**：在等名單的 gate 下一圈 (最多 15 秒) 點名時就不再等它。豁免只算這一輪，下一輪重新點名。被豁免的 session 之後如果還是 compact 了，`PreCompact` 會把 `exempt` 改成 `compacting`，這一輪又要等它 compact 完，它的 `PostCompact` 也會被擋住
 
 ### 它在等別人，就用 `smart-compact unhold` 放開它
 
@@ -686,7 +698,7 @@ pid   project  name  status                     context  cache    mux     compac
 
 ### round 欄還在等 compact 的用 exempt，有 `,held` 的用 unhold
 
-- **statusline 寫著 `waiting for … to compact: X`，而你不想讓 X compact，或 X 一時回不來**：豁免 X
+- **statusline 寫著 `waiting for … to compact: X`，而你不想讓 X compact，或 X 一時回不來**：豁免 X，或在 X 裡下 `/smart-compact-skip` (這個窗口之後的每一輪也不等它)
 - **某個 session 已經 compact 完、被擋住了，而你想讓它先在舊帳號接著做**：unhold 它
 - **不確定時**：先 `smart-compact status`，round 欄是 `to compact`、`compacting`、`/compact sent` 的用 exempt，有 `,held` 的用 unhold
 - **zsh completion 也照這個分**：`smart-compact exempt <TAB>` 只補這一輪還在等的 session，`smart-compact unhold <TAB>` 只補被擋住的。補出來的字是使用者取的名稱、專案、pid、sessionId 中第一個只對到這個 session 的，四個都有歧義的不列
@@ -780,6 +792,7 @@ spec 只說「帳號或窗口換了」，沒有說怎麼發現，實作時用上
 - `SMART_COMPACT_NUDGE_COMPACT_TEXT`：替閒置 session 送的 `/compact` 後面的摘要指示 (故事 11)
 - `SMART_COMPACT_CONTINUE_TEXT`：compact 後送出的「繼續」。計畫流程靠這個字串完全相符來辨認自己送的訊息，所以改它時兩邊會一起改
 - `SMART_COMPACT_PAUSE_REPLY_STANDBY`、`_ARMED`、`_PAUSED`、`_LATER`：`/smart-compact-pause` 被 block 時給使用者看的一行說明，依當下的 phase 選一個 (故事 20)
+- `SMART_COMPACT_SKIP_REPLY`、`_ARMED`、`_STOPPED`、`_TAKEOVER`：`/smart-compact-skip` 被 block 時給使用者看的一行說明，依當下的 phase 選一個 (故事 4)
 
 辨認畫面用的樣式也在 `common-helpers.sh` 開頭，都是 awk 的 ERE，#102 的端到端測試會再確認：
 
@@ -792,7 +805,7 @@ spec 只說「帳號或窗口換了」，沒有說怎麼發現，實作時用上
 
 - hook 的 timeout 在 `tasks/smart-compact.yml` 的註冊參數裡 (`PreToolUse:691200` 等)
 - `idle_prompt` 的 60 秒是 Claude Code 的 `~/.claude.json` 裡的 `messageIdleNotifThresholdMs` (預設 60000，官方文件沒寫)，不在這個 role 裡。改了它的話 `SMART_COMPACT_STOPPED_TTL_SEC` 要跟著改，否則 `stopped` 會在 `idle_prompt` 來之前逾時
-- `SMART_COMPACT_TYPE_BACK_TRIES` (預設 50)：`/smart-compact-pause` 後面多打的文字打回框裡之前，最多看幾次框 (每次隔 0.2 秒)，讀的是 `${變數:-預設值}`
+- `SMART_COMPACT_TYPE_BACK_TRIES` (預設 50)：`/smart-compact-pause`、`/smart-compact-skip` 後面多打的文字打回框裡之前，最多看幾次框 (每次隔 0.2 秒)，讀的是 `${變數:-預設值}`
 - 測試可以用環境變數 `IC_TMP_BASE` 把所有 `/tmp/claude-<uid>` 底下的檔案 (包括登記板與名單檔) 搬到別處，用 `SMART_COMPACT_SESSIONS_DIR`、`SMART_COMPACT_PROJECTS_DIR` 換掉 Claude Code 的 session 紀錄與 transcript 目錄，用 `SMART_COMPACT_HISTORY_FILE` 換掉 `history.jsonl`
 - `SMART_COMPACT_ROUND_POLL_SEC`、`SMART_COMPACT_ROUND_ASK_SEC`、`SMART_COMPACT_SWITCH_CLAIM_TTL_SEC` 讀的是 `${變數:-預設值}`，讓測試可以縮短，所以使用者環境裡 export 了同名變數也會改變它們
 

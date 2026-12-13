@@ -36,7 +36,7 @@
 #                           planned output` on stderr. A block must not be
 #                           diluted. The forced flow blocks a prompt it saves for
 #                           its compact; the planned flow blocks only its own
-#                           commands (/smart-compact-pause, -resume), where the forced flow
+#                           commands (/smart-compact-pause, -resume, -skip), where the forced flow
 #                           prints nothing, so the two never block together
 #
 # Exit code: the forced flow's when it is not 0, else the planned flow's. With
@@ -72,7 +72,7 @@
 # so its PID cannot be reused before its status is read.
 #
 # The planned flow gets this script's pid in SMART_COMPACT_ENTRY_PID: what it leaves running in the
-# background after the hook (the type-back of /smart-compact-pause and -resume) waits for this script, the hook
+# background after the hook (the type-back of /smart-compact-pause, -resume and -skip) waits for this script, the hook
 # Claude Code waits for, to end.
 #
 # Only bash builtins and cat, mktemp, rm, jq/python3 are used here.

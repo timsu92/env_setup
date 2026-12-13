@@ -98,9 +98,25 @@ for ph in standby waiting; do
   [ "$(printf '%s\n' "$TXT" | wc -l)" = 2 ] && ok "no ledger: $ph prints nothing" || bad "no ledger: $ph prints nothing" "$TXT"
   [ "$(grep -c '^current$\|^accounts$' <<<"$CALLS")" = 0 ] && ok "no ledger: $ph, no helper call" || bad "no ledger: $ph, helper calls" "$CALLS"
 done
-new_session; state phase=standby skip=1 suppress=1 inputbox_fail=1
+new_session; state phase=standby suppress=1 inputbox_fail=1
 render
 [ "$(printf '%s\n' "$TXT" | wc -l)" = 2 ] && ok "no ledger: standby with flags prints nothing" || bad "no ledger: standby with flags prints nothing" "$TXT"
+# the window's skip (/smart-compact-skip, #98) lives in standby: it is shown there, with the other flags
+new_session; state phase=standby skip=1 suppress=1 inputbox_fail=1
+render; line3_is "no ledger: standby with a skip" 'skip suppressed · input box check failed'
+# only while it holds for the account the statusline reads and its usage hint (nothing known holds)
+SK_KEY=ic-test@example.invalid-personal SK_R5=$((NOW + 9000)) SK_R7=$((NOW + 90000))
+printf '50 %s 20 %s\n' $SK_R5 $SK_R7 > "$HWAP_HINT_DIR/usage-$SK_KEY"
+new_session; state phase=standby skip=1 skip_key=$SK_KEY skip_win=5h skip_resets=$SK_R5
+render; line3_is "skip for this window" 'skip'
+new_session; state phase=standby skip=1 skip_key=$SK_KEY skip_win=7d skip_resets=$SK_R7 "ledger=$LEDGER"; hist 3.3
+render; line3_is "skip for this 7d window, with a ledger" '📋 2 left · budget 9 skip'
+new_session; state phase=standby skip=1 skip_key=$SK_KEY skip_win=5h skip_resets=$((SK_R5 - 18000))
+render
+[ "$(printf '%s\n' "$TXT" | wc -l)" = 2 ] && ok "skip for an older window: nothing" || bad "skip for an older window: nothing" "$TXT"
+new_session; state phase=standby skip=1 skip_key=other@x-personal skip_win=5h skip_resets=$SK_R5 "ledger=$LEDGER"; hist 3.3
+render; line3_is "skip for another account: not shown" '📋 2 left · budget 9'
+rm -f "$HWAP_HINT_DIR/usage-$SK_KEY"
 
 # 3. A ledger path that is not readable counts as no ledger.
 new_session; state phase=armed "ledger=$T/ledger/missing.md"

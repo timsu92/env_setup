@@ -549,9 +549,9 @@ seq_set ok
   && pass stamp-no-transcript "no transcript_path -> nothing written" || bad stamp-no-transcript "wrote" "$(find "$IC_TMP_BASE" -name 'turn_*')"
 
 # ---- state file ----
-KEYS="phase kind phase_at skip pause pause_obs user_compact suppress suppress_key suppress_win suppress_resets dirty ledger ledger_done last_record_ledger armed_key armed_win armed_resets cheap_obs inputbox_fail pending_inject stop_pending interrupted pc_pid held mux"
+KEYS="phase kind phase_at skip skip_key skip_win skip_resets pause pause_obs user_compact suppress suppress_key suppress_win suppress_resets dirty ledger ledger_done last_record_ledger armed_key armed_win armed_resets cheap_obs inputbox_fail pending_inject stop_pending interrupted pc_pid held mux"
 DUMP='for k in '"$KEYS"'; do n=IC_$k; printf "%s=%s\n" "$k" "${!n}"; done'
-DEFAULTS="$(printf '%s\n' phase=standby kind= phase_at=0 skip=0 pause=0 pause_obs= user_compact=0 suppress=0 suppress_key= suppress_win= suppress_resets=0 dirty=0 ledger= ledger_done=0 last_record_ledger= armed_key= armed_win= armed_resets=0 cheap_obs= inputbox_fail=0 pending_inject= stop_pending=0 interrupted=0 pc_pid=0 held=0 mux=)"
+DEFAULTS="$(printf '%s\n' phase=standby kind= phase_at=0 skip=0 skip_key= skip_win= skip_resets=0 pause=0 pause_obs= user_compact=0 suppress=0 suppress_key= suppress_win= suppress_resets=0 dirty=0 ledger= ledger_done=0 last_record_ledger= armed_key= armed_win= armed_resets=0 cheap_obs= inputbox_fail=0 pending_inject= stop_pending=0 interrupted=0 pc_pid=0 held=0 mux=)"
 # sc '<script>': the script runs in a fresh bash with the library sourced under set -u
 sc() { bash -c 'set -u; . "$1"; shift; eval "$1"' _ "$T/common-helpers.sh" "$1"; }
 
@@ -561,16 +561,16 @@ out="$(sc "IC_phase=armed IC_dirty=7 IC_cheap_obs=old; __state_read '$T/sess/mis
 out="$(sc "__state_read ''; $DUMP" 2>&1)"
 [ "$out" = "$DEFAULTS" ] && pass state-no-dir "empty session dir -> defaults" || bad state-no-dir "got" "$out"
 
-sc "IC_phase=to-compact IC_phase_at=1700000000 IC_skip=1 IC_pause=1 IC_pause_obs='k 1 2' IC_user_compact=1 IC_suppress=1 IC_suppress_key=sk IC_suppress_win=5h IC_suppress_resets=1700000500 IC_dirty=3 IC_ledger=/a/b/ledger.md IC_ledger_done=4 IC_last_record_ledger=/a/c/progress.md IC_armed_key=ak IC_armed_win=7d IC_armed_resets=1700009999 IC_cheap_obs='3 4  5=x' IC_inputbox_fail=2 IC_pending_inject='繼續 now' IC_kind=forced IC_stop_pending=1 IC_interrupted=1 IC_pc_pid=4242 IC_held=1 IC_mux='tmux /s/sock %3'; __state_write '$SD'"
+sc "IC_phase=to-compact IC_phase_at=1700000000 IC_skip=1 IC_skip_key=kk1 IC_skip_win=7d IC_skip_resets=1700000700 IC_pause=1 IC_pause_obs='k 1 2' IC_user_compact=1 IC_suppress=1 IC_suppress_key=sk IC_suppress_win=5h IC_suppress_resets=1700000500 IC_dirty=3 IC_ledger=/a/b/ledger.md IC_ledger_done=4 IC_last_record_ledger=/a/c/progress.md IC_armed_key=ak IC_armed_win=7d IC_armed_resets=1700009999 IC_cheap_obs='3 4  5=x' IC_inputbox_fail=2 IC_pending_inject='繼續 now' IC_kind=forced IC_stop_pending=1 IC_interrupted=1 IC_pc_pid=4242 IC_held=1 IC_mux='tmux /s/sock %3'; __state_write '$SD'"
 [ -f "$SD/smart-compact-state" ] && [ "$(ls -A "$SD" | wc -l)" = 1 ] && pass state-write "mkdir -p, one file, no temp left behind" || bad state-write "dir" "$(ls -A "$SD" 2>&1)"
-want="$(printf '%s\n' phase=to-compact kind=forced phase_at=1700000000 skip=1 pause=1 'pause_obs=k 1 2' user_compact=1 suppress=1 suppress_key=sk suppress_win=5h suppress_resets=1700000500 dirty=3 ledger=/a/b/ledger.md ledger_done=4 last_record_ledger=/a/c/progress.md armed_key=ak armed_win=7d armed_resets=1700009999 'cheap_obs=3 4  5=x' inputbox_fail=2 'pending_inject=繼續 now' stop_pending=1 interrupted=1 pc_pid=4242 held=1 'mux=tmux /s/sock %3')"
+want="$(printf '%s\n' phase=to-compact kind=forced phase_at=1700000000 skip=1 skip_key=kk1 skip_win=7d skip_resets=1700000700 pause=1 'pause_obs=k 1 2' user_compact=1 suppress=1 suppress_key=sk suppress_win=5h suppress_resets=1700000500 dirty=3 ledger=/a/b/ledger.md ledger_done=4 last_record_ledger=/a/c/progress.md armed_key=ak armed_win=7d armed_resets=1700009999 'cheap_obs=3 4  5=x' inputbox_fail=2 'pending_inject=繼續 now' stop_pending=1 interrupted=1 pc_pid=4242 held=1 'mux=tmux /s/sock %3')"
 [ "$(sc "__state_read '$SD'; $DUMP")" = "$want" ] && pass state-roundtrip "every key survives write -> read (spaces, '=' and CJK in values)" || bad state-roundtrip "got" "$(sc "__state_read '$SD'; $DUMP")"
 [ "$(cat "$SD/smart-compact-state")" = "$want" ] && pass state-format "plain key=value lines" || bad state-format "file" "$(cat "$SD/smart-compact-state")"
 
 mkdir -p "$T/g"
 printf 'phase=bogus\n\nphase_at\n=x\nskip=1\ndirty=abc\nsuppress_key=kk\nunknown=zz\nsuppress_resets=-5\nlinewithout\nledger_done=x1\narmed_win=7d\ncheap_obs=a=b c\narme' > "$T/g/smart-compact-state"
 out="$(sc "__state_read '$T/g'; $DUMP" 2>&1)"
-want="$(printf '%s\n' phase=standby kind= phase_at=0 skip=1 pause=0 pause_obs= user_compact=0 suppress=0 suppress_key=kk suppress_win= suppress_resets=0 dirty=0 ledger= ledger_done=0 last_record_ledger= armed_key= armed_win=7d armed_resets=0 'cheap_obs=a=b c' inputbox_fail=0 pending_inject= stop_pending=0 interrupted=0 pc_pid=0 held=0 mux=)"
+want="$(printf '%s\n' phase=standby kind= phase_at=0 skip=1 skip_key= skip_win= skip_resets=0 pause=0 pause_obs= user_compact=0 suppress=0 suppress_key=kk suppress_win= suppress_resets=0 dirty=0 ledger= ledger_done=0 last_record_ledger= armed_key= armed_win=7d armed_resets=0 'cheap_obs=a=b c' inputbox_fail=0 pending_inject= stop_pending=0 interrupted=0 pc_pid=0 held=0 mux=)"
 [ "$out" = "$want" ] && pass state-garbage "bogus phase, '=x', no-'=', non-numbers, unknown key, truncated tail -> defaults, rest kept, no output" || bad state-garbage "got" "$out"
 : > "$T/g/smart-compact-state"
 [ "$(sc "__state_read '$T/g'; $DUMP" 2>&1)" = "$DEFAULTS" ] && pass state-empty "empty file -> defaults" || bad state-empty "got" "$(sc "__state_read '$T/g'; $DUMP" 2>&1)"
@@ -619,10 +619,55 @@ sc "IC_phase=armed IC_dirty=2; __state_write '$T/g'"
 rm -f "$T/g/smart-compact-state"
 
 # __phase_set
-out="$(sc "IC_phase=armed IC_skip=1 IC_pending_inject=x IC_phase_at=5; b=\$(date +%s); __phase_set standby; a=\$(date +%s); echo \"\$IC_phase \$IC_skip [\$IC_pending_inject] \$((IC_phase_at>=b && IC_phase_at<=a))\"")"
-[ "$out" = "standby 0 [] 1" ] && pass setphase-standby "standby clears skip and pending_inject, stamps phase_at" || bad setphase-standby "got" "$out"
+out="$(sc "IC_phase=armed IC_skip=1 IC_skip_key=K IC_skip_win=5h IC_skip_resets=9 IC_pending_inject=x IC_phase_at=5; b=\$(date +%s); __phase_set standby; a=\$(date +%s); echo \"\$IC_phase \$IC_skip \$IC_skip_key \$IC_skip_win \$IC_skip_resets [\$IC_pending_inject] \$((IC_phase_at>=b && IC_phase_at<=a))\"")"
+[ "$out" = "standby 1 K 5h 9 [] 1" ] && pass setphase-standby "standby keeps the window's skip (#98), clears pending_inject, stamps phase_at" || bad setphase-standby "got" "$out"
 out="$(sc "IC_phase=armed IC_skip=1 IC_pending_inject=x; __phase_set to-compact; echo \"\$IC_phase \$IC_skip [\$IC_pending_inject]\"")"
 [ "$out" = "to-compact 1 []" ] && pass setphase-other "other phase keeps skip, clears pending_inject" || bad setphase-other "got" "$out"
+
+# __skip_holds <key> <r5> <r7> (#98): on the IC_* just read, 0 while /smart-compact-skip still holds for the account and
+# window of now (the window's reset within 3 s of the recorded one), 1 when there is no skip or it is for another
+# account or window; what cannot be compared (nothing recorded, or nothing known of now) holds
+# rows: <skip> <skip_key> <skip_win> <skip_resets> <key> <r5> <r7> <want rc>
+while read -r sk skey swin sres key r5 r7 want; do
+  [ "$skey" = - ] && skey=''; [ "$swin" = - ] && swin=''; [ "$key" = - ] && key=''; [ "$r5" = - ] && r5=''; [ "$r7" = - ] && r7=''
+  out="$(sc "IC_skip=$sk IC_skip_key='$skey' IC_skip_win='$swin' IC_skip_resets=$sres; __skip_holds '$key' '$r5' '$r7'; echo \$?")"
+  [ "$out" = "$want" ] && pass "skip-holds [$sk $skey $swin $sres | $key $r5 $r7]" "rc $want" || bad "skip-holds [$sk $skey $swin $sres | $key $r5 $r7]" "rc $want" "got $out"
+done <<'ROWS'
+0 K 5h 100 K 100 900 1
+1 K 5h 100 K 100 900 0
+1 K 5h 100 K 103 900 0
+1 K 5h 100 K 97 900 0
+1 K 5h 100 K 104 900 1
+1 K 5h 100 K 96 900 1
+1 K 5h 100 K 18100 900 1
+1 K 7d 900 K 18100 900 0
+1 K 7d 900 K 100 1500 1
+1 K 5h 100 L 100 900 1
+1 - - 0 L 100 900 0
+1 K 5h 100 - - - 0
+1 K 5h 100 K - 900 0
+1 K - 0 K 100 900 0
+1 K - 0 L 100 900 1
+ROWS
+# a key of `-` is the helper's `current` with no usage data (`none - 0 0 0 0`): nothing known, the skip holds, as
+# suppress does; a fourth argument is the helper's tolerance (its `current` line), 3 s without one
+# rows: <skip_resets> <key> <r5> <tol> <want rc>
+while read -r sres key r5 tol want; do
+  [ "$tol" = - ] && tol=''
+  out="$(sc "IC_skip=1 IC_skip_key=K IC_skip_win=5h IC_skip_resets=$sres; __skip_holds '$key' '$r5' 900 '$tol'; echo \$?")"
+  [ "$out" = "$want" ] && pass "skip-holds-tol [$sres | $key $r5 tol=$tol]" "rc $want" || bad "skip-holds-tol [$sres | $key $r5 tol=$tol]" "rc $want" "got $out"
+done <<'ROWS'
+100 - 0 - 0
+100 - 0 3 0
+100 K 105 5 0
+100 K 106 5 1
+100 K 95 5 0
+100 K 104 - 1
+100 K 101 0 1
+ROWS
+# __skip_clear: the skip and its window are gone (what resume, #97, calls)
+out="$(sc "IC_skip=1 IC_skip_key=K IC_skip_win=5h IC_skip_resets=9 IC_suppress=1; __skip_clear; echo \"\$IC_skip [\$IC_skip_key] [\$IC_skip_win] \$IC_skip_resets \$IC_suppress\"")"
+[ "$out" = "0 [] [] 0 1" ] && pass skip-clear "__skip_clear empties skip and its window, nothing else" || bad skip-clear "got" "$out"
 
 # kind follows the owner rule: standby clears it, a phase set from an empty kind makes it planned
 out="$(sc "IC_phase=standby IC_kind=''; __phase_set armed; echo \"\$IC_phase [\$IC_kind]\"")"
@@ -675,7 +720,7 @@ ttl_run() {  # ttl_run <phase> <age> -> "rc phase suppress key/win/resets skip"
 for row in "to-compact 120" "continuing 120" "compacting 900" "stopped 80"; do
   set -- $row
   [ "$(ttl_run "$1" "$2")" = "1 $1 0 //0 1 2" ] && pass "ttl-$1-edge" "$2 s -> unchanged" || bad "ttl-$1-edge" "got" "$(ttl_run "$1" "$2")"
-  [ "$(ttl_run "$1" "$(($2 + 1))")" = "0 standby 1 AK/5h/1700004000 0 2" ] && pass "ttl-$1-expired" "$(($2 + 1)) s -> standby, suppress=1, armed_* copied, skip cleared" || bad "ttl-$1-expired" "got" "$(ttl_run "$1" "$(($2 + 1))")"
+  [ "$(ttl_run "$1" "$(($2 + 1))")" = "0 standby 1 AK/5h/1700004000 1 2" ] && pass "ttl-$1-expired" "$(($2 + 1)) s -> standby, suppress=1, armed_* copied, the window's skip kept (#98)" || bad "ttl-$1-expired" "got" "$(ttl_run "$1" "$(($2 + 1))")"
 done
 for ph in armed waiting standby paused; do
   [ "$(ttl_run "$ph" 864000)" = "1 $ph 0 //0 1 2" ] && pass "ttl-$ph-never" "10 days -> unchanged" || bad "ttl-$ph-never" "got" "$(ttl_run "$ph" 864000)"

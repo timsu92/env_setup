@@ -7,7 +7,9 @@ BASH_BIN="$(command -v bash)"
 UID_N="$(id -u)"
 T="$(mktemp -d)"
 HD="$T/hints"
-FAKE_EMAIL="statusline-test@example.invalid"
+# (the pid in it: the cache below sits at a fixed path outside $T, and copies of this test run in parallel would
+# otherwise write and delete each other's)
+FAKE_EMAIL="statusline-test-$$@example.invalid"
 CACHE="/tmp/claude-$UID_N/ratelimit-$FAKE_EMAIL"
 # The old ratelimit cache lived in /tmp/claude-<uid>/, which a fresh test container lacks:
 # make it so the cache rows below can write a cache, and remove it again if made here.
@@ -267,10 +269,18 @@ EOF
   case "$TXT" in *"Paused, resuming in"*) check $mode "pause segment still shown" 1 ;; *) check $mode "pause segment still shown" 0 "missing" ;; esac
 
   # spinner behaviour is unchanged by the shared stamp loader
+  # A whole frame followed by its space, compared as a string: a grep bracket
+  # expression of the frames matches any of their bytes outside a UTF-8 locale,
+  # so a broken one-byte frame passed when run as root in a bare container.
+  has_spinner_frame() {
+    local f
+    for f in ⠋ ⠙ ⠹ ⠸ ⠼ ⠴ ⠦ ⠧ ⠇ ⠏; do case "$1" in *"$f "*) return 0 ;; esac; done
+    return 1
+  }
   render $mode 40 50 idle "$T/c-fresh.json"
   case "$TXT" in *"🧊"*) check $mode "idle turn still shows the elapsed/idle segment" 1 ;; *) check $mode "idle turn still shows the elapsed/idle segment" 0 "no idle glyph" ;; esac
   render $mode 40 50 running "$T/c-fresh.json"
-  case "$TXT" in *"🧊"*) check $mode "running turn shows spinner, not idle segment" 0 "idle glyph present" ;; *) printf '%s' "$TXT" | sed -n 1p | grep -qE '[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏]' && check $mode "running turn shows spinner, not idle segment" 1 || check $mode "running turn shows spinner, not idle segment" 0 "no spinner glyph" ;; esac
+  case "$TXT" in *"🧊"*) check $mode "running turn shows spinner, not idle segment" 0 "idle glyph present" ;; *) has_spinner_frame "$(printf '%s' "$TXT" | sed -n 1p)" && check $mode "running turn shows spinner, not idle segment" 1 || check $mode "running turn shows spinner, not idle segment" 0 "no spinner glyph" ;; esac
 
   # ---- Task 3 rows (age and stale look) ----
   if [ -n "${STAGE3:-}" ]; then

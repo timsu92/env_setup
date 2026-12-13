@@ -631,9 +631,10 @@ if [ -n "$__sid" ]; then
     __now=$(date +%s)
     __elapsed_ms=$(( (__now - __ts_start) * 1000 ))
     if [ "$__elapsed_ms" -gt 5000 ]; then
-      __spin='⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏'
-      __idx=$(( __now % 10 ))
-      __frame="$(printf '%s' "$__spin" | awk -v i="$__idx" '{print substr($0, i+1, 1)}')"
+      # An array, not substr on a string: mawk (Ubuntu's awk) and a non-UTF-8
+      # locale count bytes, which cut a 3-byte frame down to one broken byte.
+      __spin=(⠋ ⠙ ⠹ ⠸ ⠼ ⠴ ⠦ ⠧ ⠇ ⠏)
+      __frame="${__spin[__now % 10]}"
       __emit '' "$__frame "
       __out="$(__dur_human "$__elapsed_ms")"
       __emit '' "$__out"

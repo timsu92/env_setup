@@ -1468,16 +1468,21 @@ nfresh; board "started $NOW"
 printf '%s\n❯%shello\n%s\n' "$RULE" "$NB" "$RULE" > "$FAKE_SCREEN_DIR/%5"; echo "8 1 0" > "$FAKE_SCREEN_DIR/%5.cursor"
 FAKE_ON_CAPTURE="printf 'started %s\nsession sidB compacting %s\n' $NOW $((NOW - 10)) > '$BOARD'" nudge "$NOW"
 ck nudge-draft-compacting-kept "0|session sidB compacting $((NOW - 10))" "$(keys5)|$(bsb)" "sidB turns compacting on the board after its draft was seen and before the lock is taken: the compacting mark stays, nothing is sent"
-# a stash hint above sidB's box: Ctrl+S would overwrite the user's own stash, so #96's retype rule applies: a single line
-# that reads back whole is cleared, /compact goes in and the text is typed straight back; anything else waits a lap
+# a stash hint above sidB's box: Ctrl+S would overwrite the user's own stash, so #96's retype rule applies: a draft
+# that reads back whole is cleared, /compact goes in and the text is put straight back; overflow or pasted text waits a lap
 HINT='  draft stashed · ctrl+s to restore'
 mdraft 'fix the bug'; echo "$HINT" > "$CC/hint"; echo 'mine' > "$CC/stash"; cc_draw
 mnudge "$NOW"
 ck nudge-draft-hint-retype "C-e C-u|/compact|<CR>|fix the bug|session sidB sent $NOW|yes|mine|fix the bug" "$(k5 | tr '\n' '|')$(bsb)|$(in_waiting "$NOW")|$(cc_stash)|$(cc_rows)" "a stash hint and a readable single line: no Ctrl+S, the line is cleared, /compact goes in, the line is typed back at once; sent, waited for, the user's stash untouched"
-for kind in more multiline pasted; do
+# more than one line (#107): read back with its newline even where a narrower pane could have wrapped the rows that way
+# (#99 waited a lap there), cleared, /compact goes in, the text is pasted back at once
+mdraft 'first line' 'x'; echo "$HINT" > "$CC/hint"; echo 'mine' > "$CC/stash"; cc_draw
+mnudge "$NOW"
+ck nudge-draft-hint-multiline "C-e C-u C-u C-u|/compact|<CR>|session sidB sent $NOW|yes|mine|first line
+x" "$(k5 | tr '\n' '|')$(bsb)|$(in_waiting "$NOW")|$(cc_stash)|$(cc_rows)" "a stash hint and a two-line draft whose first row is the widest: read back, cleared, /compact goes in, pasted back; sent, waited for, the user's stash untouched"
+for kind in more pasted; do
   case "$kind" in
     more) mdraft 'line 7' 'line 8'; echo '↓ 3 more' > "$CC/more" ;;
-    multiline) mdraft 'first line' 'x' ;;
     pasted) mdraft '[Pasted text #1 +5 lines]' ;;
   esac
   echo "$HINT" > "$CC/hint"; echo 'mine' > "$CC/stash"; cc_draw

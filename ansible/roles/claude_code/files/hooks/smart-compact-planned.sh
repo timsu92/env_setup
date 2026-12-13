@@ -258,21 +258,8 @@ __json_block() {
 SMART_COMPACT_TYPE_BACK_TRIES="${SMART_COMPACT_TYPE_BACK_TRIES:-50}"
 SMART_COMPACT_TYPE_BACK_WAIT_SEC="${SMART_COMPACT_TYPE_BACK_WAIT_SEC:-30}"
 
-# __typeback_save <text> [<token>]: leaves <text> in <session dir>/smart-compact-typeback for the
-# user, readable by them only (0600: it is what they typed). With <token>, only while that is still
-# the newest type-back (smart-compact-typeback.token), so a typer that a later command replaced does
-# not overwrite what that one left.
-__typeback_save() {
-  (
-    umask 077
-    if [ -n "${2:-}" ]; then
-      [ "$(cat "$SDIR/smart-compact-typeback.token" 2>/dev/null)" = "$2" ] || exit 0
-    fi
-    mkdir -p "$SDIR" 2>/dev/null || exit 0
-    f="$(mktemp "$SDIR/smart-compact-typeback.XXXXXX" 2>/dev/null)" || exit 0
-    printf '%s' "$1" > "$f" && mv -f "$f" "$SDIR/smart-compact-typeback" || rm -f "$f"
-  ) 2>/dev/null
-}
+# (__typeback_save is in common-helpers.sh: the forced flow and __round_nudge keep text there too)
+
 
 __type_back() {
   local text="$1" backend flow=$$ entry="$__ENTRY_PID" token

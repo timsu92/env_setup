@@ -2292,6 +2292,41 @@ __round_nudge_held() {
   return 1
 }
 
+# __round_nudge_unclaim <sessionId> <now> <rc> <prev> <id>: __round_nudge claimed the session with
+# `sent <now>` and then could not send: rc 1 (the box did not get empty) marks it skipped, as the
+# rule for a session that cannot take part says; any other puts back <prev> (its mark before the
+# claim, __round_mark_of's "<state> <epoch>", or none), so the next lap tries again. Only while the
+# board is still round <id> (the board the claim was written on) and holds that very claim: a
+# compacting the session's own PreCompact wrote meanwhile stays, and so does a board another round
+# put in its place. 1 when the board is gone or replaced (the caller's loop ends), else 0.
+__round_nudge_unclaim() {
+  local out='' s st e try
+  # (the lock is only ever held for a read or a write, so a failure is a passing one: it is
+  # tried a few times, because giving up leaves the claim standing for SMART_COMPACT_SENT_TTL_SEC)
+  for try in 1 2 3 4 5; do
+    __round_lock && break
+    [ "$try" -lt 5 ] || return 0
+    sleep 0.2
+  done
+  __round_read
+  if [ "$RB_exists" = 1 ] && [ -n "$5" ] && [ "$RB_id" != "$5" ]; then RB_exists=0; fi
+  if [ "$RB_exists" = 1 ] && [ "$(__round_mark_of "$1")" = "sent $2" ]; then
+    if [ "$3" = 1 ]; then
+      __round_put "$1" skipped "$2"
+    elif [ -n "$4" ]; then
+      __round_put "$1" "${4% *}" "${4##* }"
+    else
+      while read -r s st e; do
+        [ -n "$s" ] && [ "$s" != "$1" ] && out+="$s $st $e"$'\n'
+      done <<< "$RB_sessions"
+      RB_sessions="${out%$'\n'}"
+    fi
+    __round_write || true
+  fi
+  __round_unlock
+  [ "$RB_exists" = 1 ]
+}
+
 # __round_nudge <now> [<detail> [<id>]]: for the gate that waits for the round (and for a gate whose check of a
 # round it does not wait for gets `switch` from the planned query, see __gate), types `/compact <text>`
 # (SMART_COMPACT_NUDGE_COMPACT_TEXT) into every session that has to compact before the switch
@@ -2329,22 +2364,38 @@ __round_nudge_held() {
 # __mux_inputbox_state sleeps and retries (the lock may not be held for that), so a draft typed
 # after the look is the price: /compact then follows the draft, as the planned flow's key can.
 #   - empty or a placeholder: the nudge is typed
-#   - a draft: the session does not take part (the existing rule: a draft in the box means no
-#     part in the round), so it is marked `skipped` and the round stops waiting for it; its own
-#     later PreCompact still overwrites that with `compacting`. The one exception is on tmux a box
+#   - a draft (#100): it is cleared out of the way first, as the forced flow does (__box_plan and the
+#     rest of the "clearing a draft" helpers), and the round waits for the session as usual. With no
+#     stash hint, one Ctrl+S and /compact once the box reads empty (__box_stash_send); with the hint
+#     and a single line that reads back whole, the line is cleared, /compact typed and the line typed
+#     back at once (__box_retype_send), after a last look that the box still holds what was looked at.
+#     The rows are left as `smart-compact-draft` in that session's own directory, for its PostCompact
+#     to compare once the draft is back (__hw_hold_foreign in smart-compact-forced.sh: a note, no
+#     key). A box that does not get empty marks it `skipped` (the session cannot take part, and its
+#     own later PreCompact still overwrites that with `compacting`). A hinted draft that cannot be
+#     read whole (overflow, pasted text, more than one line) gets nothing this lap and no mark: the
+#     next lap looks again. Before any of that, on tmux a box
 #     that holds exactly this nudge (__mux_box_text, every space, tab, CR and LF removed on both
 #     sides, as __hw_resume compares): our own half-sent one (__mux_send types the text and the
 #     CR as two calls and the CR can be rejected), which gets only a CR (__mux_cr). On screen
-#     the box text cannot be compared, so a half-sent nudge there is a draft like any other
-#   - no box to be seen, or copy mode (unsure): nothing is done and nothing is marked, the next
-#     lap looks again
+#     the box text cannot be read and no Ctrl+S can be sent (#99), so a draft there, a half-sent
+#     nudge too, still marks the session `skipped`
+#   - a dialog (__mux_inputbox_state's dialog), no box to be seen, or copy mode (unsure): nothing is
+#     done and nothing is marked, the next lap looks again
 # Under the lock the board is read again and the pick is looked at once more
 # (__round_nudge_open): two waiters that picked the same session together send only once,
 # because the second sees the first one's `sent`; a session that has meanwhile turned
 # compacting, compacted or exempt keeps that mark; a board that has gone (the round is over)
 # gets no key and ends the loop. The key is typed under the lock (it does not sleep), and
 # `session <sid> sent <now>` is put on the board only when the send (or the CR) went through, so
-# a failed one is tried again on the next lap. A session that never turns `compacting` is sent
+# a failed one is tried again on the next lap. A draft is the exception: clearing it waits for the
+# box, which may not happen under the lock, so `sent <now>` is put on the board first as a claim
+# (the second waiter sees it and sends no Ctrl+S of its own) and the keys go out after the lock is
+# released. A box that did not get empty turns the claim into `skipped`, a key that failed or a box
+# that changed before the keys gives the earlier mark back (__round_nudge_unclaim), only while the
+# board still holds the claim. A /compact that went in without its CR (__box_submit's 3) keeps the
+# claim and the draft file and gets no Ctrl+S: a lap after SMART_COMPACT_SENT_TTL_SEC sees the
+# half-sent nudge and sends only the CR. A session that never turns `compacting` is sent
 # to again after SMART_COMPACT_SENT_TTL_SEC, and `sent` stays on the roll call's list meanwhile
 # (__round_waiting does not look at it). The status is not read again before the key: a session
 # that has just started working gets its /compact after its turn, which is what its own compact
@@ -2353,8 +2404,9 @@ __round_nudge_held() {
 __round_nudge() {
   # shellcheck disable=SC2086  # the board fields, split on purpose (__RB_VARS)
   local now="${1:-0}" $__RB_VARS
-  local self scan pid sid status wf name ns cwd roll tp ctx hot mux need ph dir box i want got act ok
+  local self scan pid sid status wf name ns cwd roll tp ctx hot mux need ph dir box i want got act ok claimed prev rc claim_id
   local detail="${2:-}" have_detail=0 held='' want_id="${3:-}"
+  local HW_PLAN HW_DRAFT_ROWS HW_DRAFT_READABLE HW_DRAFT_TEXT HW_DRAFT_N DF_mode DF_readable DF_rid DF_at DF_text DF_saved DF_rows BOX_SAVED_PATH
   local -a pick_sid=() pick_mux=() pick_dir=() mw=()
   [ "$#" -lt 2 ] || have_detail=1
   want="$(printf '%s' "/compact $SMART_COMPACT_NUDGE_COMPACT_TEXT" | LC_ALL=C tr -d ' \t\r\n')"
@@ -2400,8 +2452,17 @@ __round_nudge() {
         if [ "${mw[0]}" = tmux ] && got="$(__mux_box_text "${mw[1]}" "${mw[2]}" </dev/null 2>/dev/null)" \
             && [ "$got" = "$want" ]; then
           act=cr
-        else
+        elif [ "${mw[0]}" != tmux ]; then
           act=skip
+        else
+          # (#96's look at the box: anything it cannot decide now, a dialog or a hinted draft that
+          # cannot be read whole, waits for the next lap, with nothing sent and nothing marked)
+          __box_plan "${mw[@]}" </dev/null >/dev/null 2>&1 || continue
+          case "$HW_PLAN" in
+            none) ;;
+            stash|retype) act="$HW_PLAN" ;;
+            *) continue ;;
+          esac
         fi ;;
       *) continue ;;
     esac
@@ -2410,13 +2471,26 @@ __round_nudge() {
     # (a board that another round has replaced since is not the round this nudge is for: it ends the loop like a board
     # that is gone)
     if [ "$RB_exists" = 1 ] && [ -n "$want_id" ] && [ "$RB_id" != "$want_id" ]; then RB_exists=0; fi
+    claimed=0
     # (a skip the session recorded since the pick, /smart-compact-skip: nothing sent, nothing recorded)
     if [ "$RB_exists" = 1 ] && __round_nudge_open "$sid" "$now" && ! __session_skips "${pick_dir[i]}"; then
       ok=1
       case "$act" in
         skip) __round_put "$sid" skipped "$now" ;;
         cr)
-          if __mux_cr "${mw[@]}" </dev/null >/dev/null 2>&1; then __round_put "$sid" sent "$now"; else ok=0; fi ;;
+          if __mux_cr "${mw[@]}" </dev/null >/dev/null 2>&1; then
+            __round_put "$sid" sent "$now"
+            # (a half-sent nudge of a retype: the draft goes back right after the CR, as the retype does)
+            __box_pending_type_back "${pick_dir[i]}" "$RB_id" "${mw[@]}" </dev/null >/dev/null 2>&1
+          else
+            ok=0
+          fi ;;
+        stash|retype)
+          # (claimed with `sent` under the lock, so a second waiter sends no Ctrl+S of its own; the keys go out
+          # after the lock is released, because waiting for the box to empty sleeps)
+          prev="$(__round_mark_of "$sid")" claim_id="$RB_id"
+          __round_put "$sid" sent "$now"
+          claimed=1 ;;
         *)
           if __mux_send "${mw[@]}" "/compact $SMART_COMPACT_NUDGE_COMPACT_TEXT" </dev/null >/dev/null 2>&1; then
             __round_put "$sid" sent "$now"
@@ -2424,10 +2498,40 @@ __round_nudge() {
             ok=0
           fi ;;
       esac
-      [ "$ok" = 0 ] || __round_write || true
+      [ "$ok" = 0 ] || __round_write || claimed=0
     fi
     __round_unlock
     [ "$RB_exists" = 1 ] || return 0
+    [ "$claimed" = 1 ] || continue
+    BOX_SAVED_PATH=''
+    __box_draft_write "${pick_dir[i]}/smart-compact-draft" "$claim_id" "$now"
+    if [ "$act" = stash ]; then
+      __box_stash_send "/compact $SMART_COMPACT_NUDGE_COMPACT_TEXT" "${mw[@]}" </dev/null >/dev/null 2>&1; rc=$?
+    elif got="$(__hw_box_rows "${mw[@]}" </dev/null 2>/dev/null)" && [ "$got" = "$HW_DRAFT_ROWS" ]; then
+      BOX_SAVE_DIR="${pick_dir[i]}" __box_retype_send "/compact $SMART_COMPACT_NUDGE_COMPACT_TEXT" "${mw[@]}" </dev/null >/dev/null 2>&1; rc=$?
+    else
+      # (the box is not what was looked at any more, the user may be typing: the next lap looks again)
+      rc=4
+    fi
+    # (3: /compact is in the box but its CR did not go through. The claim stays: a lap after
+    # SMART_COMPACT_SENT_TTL_SEC finds the half-sent nudge and sends only the CR, and the draft file stays
+    # for the comparison once the draft comes back)
+    # (a retype whose CR is missing has the draft out of the box: the file says so and holds the text, for whoever
+    # sees the /compact go through, this loop's CR on a later lap or that session's PostCompact, to type it back)
+    if [ "$rc" = 3 ] && [ "$act" = retype ]; then
+      HW_PLAN=retype-pending
+      __box_draft_write "${pick_dir[i]}/smart-compact-draft" "$claim_id" "$now"
+    elif [ "$rc" = 0 ] && [ -n "$BOX_SAVED_PATH" ]; then
+      # (sent, but the draft could not be typed back after it: the file names the copy for that session's PostCompact)
+      __box_draft_write "${pick_dir[i]}/smart-compact-draft" "$claim_id" "$now"
+    fi
+    case "$rc" in 0|3) continue ;; esac
+    rm -f "${pick_dir[i]}/smart-compact-draft" 2>/dev/null
+    # (no compact is coming, so no PostCompact will name the copy of a draft that could not be typed back: the note
+    # goes into that session's restore log, where the forced flow's follower writes its notes too)
+    [ -z "$BOX_SAVED_PATH" ] || printf 'smart-compact: a nudge cleared the draft out of the input box and could not type it back; it is kept in %s\n' \
+      "$BOX_SAVED_PATH" >> "${pick_dir[i]}/smart-compact-restore.log" 2>/dev/null
+    __round_nudge_unclaim "$sid" "$now" "$rc" "$prev" "$claim_id" || return 0
   done
   return 0
 }
@@ -3168,6 +3272,341 @@ __mux_key() {
   local __s="$2" __p="$3"
   shift 3
   tmux -S "$__s" send-keys -t "$__p" "$@" >/dev/null 2>&1
+}
+
+# __typeback_save <text> [<token>] [<dir>]: leaves <text> in <dir>/smart-compact-typeback (<dir>
+# defaults to the running hook's SDIR) for the user, readable by them only (0600: it is what they
+# typed). With <token>, only while that is still the newest type-back
+# (smart-compact-typeback.token), so a typer that a later command replaced does not overwrite what
+# that one left. The planned flow's blocked command (#95); a draft cleared before /compact has its
+# own files (__draft_save), so neither replaces the other.
+__typeback_save() {
+  local d="${3:-${SDIR:-}}"
+  [ -n "$d" ] || return 0
+  (
+    umask 077
+    if [ -n "${2:-}" ]; then
+      [ "$(cat "$d/smart-compact-typeback.token" 2>/dev/null)" = "$2" ] || exit 0
+    fi
+    mkdir -p "$d" 2>/dev/null || exit 0
+    f="$(mktemp "$d/smart-compact-typeback.XXXXXX" 2>/dev/null)" || exit 0
+    printf '%s' "$1" > "$f" && mv -f "$f" "$d/smart-compact-typeback" || rm -f "$f"
+  ) 2>/dev/null
+}
+
+# ---- clearing a draft out of the input box before /compact (#96, #100) ----
+# Shared by the forced flow (its own box, smart-compact-forced.sh) and
+# __round_nudge (another session's box). Claude Code's Ctrl+S is a one-slot
+# stash: it moves the box's text there and puts it back after the next submit
+# (an idle /compact: after the compact and PostCompact are over), and pressed
+# on an empty box it pops the stash instead, so a caller sends it at most once
+# per compact, after it has won its lock. These work on the caller's
+# HW_PLAN, HW_DRAFT_ROWS, HW_DRAFT_READABLE, HW_DRAFT_TEXT and HW_DRAFT_N (a
+# caller that is not the forced flow makes them local). tmux only past the
+# box state: screen's hardcopy keeps one byte per character (#99).
+
+# __box_plan <backend words...>: one look at the box, the decision in HW_PLAN:
+# none (empty or a placeholder), stash (a draft and no stash hint: Ctrl+S) or
+# retype (a draft and the hint: Ctrl+S would overwrite the user's own stash,
+# so the text is backed up, cleared with Ctrl+U and typed back after
+# /compact; only for a single line the screen gives back for sure, see
+# __box_unwrap). The box's rows go in HW_DRAFT_ROWS (HW_DRAFT_N of them),
+# HW_DRAFT_READABLE says whether they are the whole text (no overflow marker,
+# no pasted text placeholder), HW_DRAFT_TEXT holds the text to type back.
+# 0: decided. 2: not now (a dialog is open, or a hinted draft cannot be read
+# whole: overflow, pasted text, more than one line), the caller waits or looks
+# again later. 1: no (unsure box, no rows, a draft on screen).
+__box_plan() {
+  local head rows hint more pasted w again
+  HW_PLAN=none HW_DRAFT_ROWS='' HW_DRAFT_READABLE=0 HW_DRAFT_TEXT='' HW_DRAFT_N=0
+  for ((again = 0; again < 3; again++)); do
+    case "$(__mux_inputbox_state "$@")" in
+      empty|placeholder) HW_PLAN=none; return 0 ;;
+      draft) ;;
+      # An open dialog would take Ctrl+S (stash, then the focus) and drop typed text.
+      dialog) return 2 ;;
+      *) return 1 ;;
+    esac
+    [ "$1" = tmux ] || return 1
+    rows="$(__mux_box_read "$2" "$3")" || return 1
+    head="${rows%%$'\n'*}"
+    case "$rows" in *$'\n'*) rows="${rows#*$'\n'}" ;; *) rows='' ;; esac
+    read -r hint more pasted <<< "$head"
+    # The box changed between the two captures (it reads empty now): look again, a few times.
+    [ -n "${rows//[$'\n ']/}" ] || continue
+    HW_DRAFT_ROWS="$rows" HW_DRAFT_N="$(printf '%s\n' "$rows" | wc -l)"
+    if [ "$hint" != 1 ]; then
+      HW_PLAN=stash HW_DRAFT_READABLE=1
+      [ "$more" = 0 ] && [ "$pasted" = 0 ] || HW_DRAFT_READABLE=0
+      return 0
+    fi
+    if [ "$more" = 0 ] && [ "$pasted" = 0 ] && w="$(__mux_pane_width "$2" "$3")" \
+      && HW_DRAFT_TEXT="$(printf '%s' "$rows" | __box_unwrap $((w - 4)))"; then
+      HW_PLAN=retype HW_DRAFT_READABLE=1
+      return 0
+    fi
+    return 2
+  done
+  return 1
+}
+
+# __box_draft_write <file> [<round id> <epoch>]: <file> from HW_PLAN and the
+# HW_DRAFT_*: `mode=`, `readable=`, then the rows (none: no file). With a
+# round id (a nudge's draft, written into another session's directory) a
+# `round=<id> at=<epoch>` line comes before the rows, so that session's
+# PostCompact can tell this round's draft from a stale one
+# (__hw_foreign_draft). HW_PLAN retype-pending (a retype whose /compact went
+# in without its CR, so the cleared draft is not back in the box yet) adds a
+# `text=<HW_DRAFT_TEXT>` line after that, the text to type back. A stamped
+# file whose draft has a saved copy (BOX_SAVED_PATH, __box_save) adds a
+# `saved=<path>` line too. Written whole or not at all, 0600.
+__box_draft_write() {
+  local tmp stamp='' textl='' savedl=''
+  rm -f "$1" 2>/dev/null
+  [ "$HW_PLAN" != none ] || return 0
+  [ -z "${2:-}" ] || stamp="round=$2 at=${3:-0}"$'\n'
+  [ "$HW_PLAN" != retype-pending ] || textl="text=$HW_DRAFT_TEXT"$'\n'
+  [ -z "${2:-}" ] || [ -z "${BOX_SAVED_PATH:-}" ] || savedl="saved=$BOX_SAVED_PATH"$'\n'
+  tmp="$(mktemp "$1.XXXXXX" 2>/dev/null)" \
+    && { printf 'mode=%s\nreadable=%s\n%s%s%s%s\n' "$HW_PLAN" "$HW_DRAFT_READABLE" "$stamp" "$textl" "$savedl" "$HW_DRAFT_ROWS" > "$tmp" \
+      && mv -f "$tmp" "$1" || rm -f "$tmp"; } 2>/dev/null
+}
+
+# __box_draft_read <file>: reads a file __box_draft_write wrote into DF_mode,
+# DF_readable, DF_rid and DF_at (empty without a stamp line), DF_text and
+# DF_saved (empty without their lines, which only a stamped file has) and
+# DF_rows. Fails when the file cannot be read.
+__box_draft_read() {
+  local l n=0 got=0
+  DF_mode='' DF_readable=0 DF_rid='' DF_at='' DF_text='' DF_saved='' DF_rows=''
+  [ -r "$1" ] || return 1
+  while IFS= read -r l || [ -n "$l" ]; do
+    n=$((n + 1))
+    case "$n" in
+      1) DF_mode="${l#mode=}"; continue ;;
+      2) DF_readable="${l#readable=}"; continue ;;
+    esac
+    if [ "$n" = 3 ] && [[ "$l" =~ ^round=([^[:space:]]+)\ at=([0-9]+)$ ]]; then
+      DF_rid="${BASH_REMATCH[1]}" DF_at="${BASH_REMATCH[2]}"; continue
+    fi
+    if [ "$n" -le 4 ] && [ "$got" = 0 ] && [ -n "$DF_rid" ] && [ "$DF_mode" = retype-pending ] && [ -z "$DF_text" ] && [[ "$l" == text=* ]]; then
+      DF_text="${l#text=}"; continue
+    fi
+    if [ "$n" -le 5 ] && [ "$got" = 0 ] && [ -n "$DF_rid" ] && [ -z "$DF_saved" ] && [[ "$l" == saved=* ]] \
+        && { [ "$DF_mode" = retype ] || [ "$DF_mode" = retype-pending ]; }; then
+      DF_saved="${l#saved=}"; continue
+    fi
+    if [ "$got" = 1 ]; then DF_rows+=$'\n'"$l"; else DF_rows="$l" got=1; fi
+  done < "$1"
+  # (as $(sed ...) read them: trailing empty rows dropped)
+  while [[ "$DF_rows" == *$'\n' ]]; do DF_rows="${DF_rows%$'\n'}"; done
+  return 0
+}
+
+# __hw_box_cleared <backend words...>: waits up to 1 s for the box to read
+# empty (or a placeholder: nothing typed).
+__hw_box_cleared() {
+  local i
+  for i in 1 2 3 4 5 6 7 8 9 10; do
+    case "$(__mux_inputbox_state "$@")" in empty|placeholder) return 0 ;; esac
+    sleep 0.1
+  done
+  return 1
+}
+
+# __hw_box_rows <backend words...>: the box's rows now (no header), or fails.
+__hw_box_rows() {
+  local r
+  r="$(__mux_box_read "$2" "$3")" || return 1
+  case "$r" in *$'\n'*) printf '%s' "${r#*$'\n'}" ;; esac
+}
+
+# __hw_send_keys <backend words...> <key...>: the keys in send-keys calls of
+# at most 40 (2.1.346 ignores a whole send-keys of 64 keys or more).
+__hw_send_keys() {
+  local -a bw=("$1" "$2" "$3") k
+  shift 3
+  while [ "$#" -gt 0 ]; do
+    k=("${@:1:40}")
+    __mux_key "${bw[@]}" "${k[@]}" || return 1
+    shift "${#k[@]}"
+  done
+}
+
+# __hw_rows_below <backend words...>: how many box rows are below the cursor's
+# row (0 when it cannot be told).
+__hw_rows_below() {
+  local scr cur y n row
+  scr="$(tmux -S "$2" capture-pane -p -t "$3" 2>/dev/null)" || { echo 0; return; }
+  read -r _ cur _ <<< "$(tmux -S "$2" display-message -p -t "$3" '#{cursor_x} #{cursor_y} #{pane_in_mode}' 2>/dev/null)"
+  read -r n row _ <<< "$(printf '%s\n' "$scr" | __mux_box_scan $'\xe2\x9d\xaf\xc2\xa0' $'\xe2\x94\x80')"
+  case "$cur$n$row" in ''|*[!0-9]*) echo 0; return ;; esac
+  y=$((row + n - 1 - cur))
+  [ "$y" -ge 0 ] && [ "$y" -lt "$n" ] || y=0
+  echo "$y"
+}
+
+# __hw_clear <backend words...>: empties a box holding HW_DRAFT_ROWS. Ctrl+U
+# deletes only what is before the cursor in its line, so the cursor goes to
+# the last row first (one Down per row below it, never more: Down on the last
+# row recalls history) and to the end of it (Ctrl+E), then 2N-1 Ctrl+U for N
+# rows. That clears the rows from the last one up, so a round that stops short
+# leaves the first rows of the draft. Whether Down and Ctrl+E move by visual row
+# is not measured, so the box is read again after each round, and another round
+# goes out only when what is left is exactly the first rows of the draft (empty
+# rows at the end aside) and there is less of it than before. Anything else
+# (text the user typed meanwhile, a tail left mid-row) stops here: nothing the
+# draft did not have is ever cleared. 1 when it does not get empty.
+__hw_clear() {
+  local i k n below now left prevlen=-1 draft
+  local -a keys
+  draft=$'\n'"$HW_DRAFT_ROWS"$'\n'
+  for ((i = 0; i < 4; i++)); do
+    now="$(__hw_box_rows "$@")" || return 1
+    [ -n "${now//[$'\n ']/}" ] || return 0
+    if [ "$i" -gt 0 ]; then
+      left="$now"
+      while [[ "$left" == *$'\n' ]] || [[ "$left" =~ $'\n'' *'$ ]]; do left="${left%$'\n'*}"; done
+      [ "${draft:0:${#left}+2}" = $'\n'"$left"$'\n' ] || return 1
+      [ "${#left}" -lt "$prevlen" ] || return 1
+      prevlen=${#left}
+    else
+      prevlen=${#now}
+    fi
+    n="$(printf '%s\n' "$now" | wc -l)"
+    below="$(__hw_rows_below "$@")"
+    keys=()
+    for ((k = 0; k < below; k++)); do keys+=(Down); done
+    keys+=(C-e)
+    for ((k = 1; k < 2 * n; k++)); do keys+=(C-u); done
+    __hw_send_keys "$@" "${keys[@]}" || return 1
+    __hw_box_cleared "$@" && return 0
+  done
+  return 1
+}
+
+# __box_submit <text> <backend words...>: types <text> into a box the caller
+# has just emptied and then a CR, as two calls (the CR can fail on its own,
+# like __mux_send's). 0: both went through. 2: <text> did not go in: the box
+# still reads empty (nothing of it is there). 3: <text> may be in the box but
+# the CR did not go through: the box is read again and, when it holds exactly
+# <text> (__mux_box_text, every space removed on both sides), the CR is tried
+# once more; still no CR (or a box that holds anything else) is 3 and nothing
+# else is sent, so the caller must not press Ctrl+S (it would stash <text>
+# over the draft) or type anything after it.
+__box_submit() {
+  local t="$1" want got
+  shift
+  if ! __mux_type "$@" "$t"; then
+    # (read for up to 1 s, not once: a box still redrawing must not pass for one without <text>)
+    __hw_box_cleared "$@" && return 2
+    return 3
+  fi
+  __mux_cr "$@" && return 0
+  want="$(printf '%s' "$t" | LC_ALL=C tr -d ' \t\r\n')"
+  got="$(__mux_box_text "$2" "$3")" && [ "$got" = "$want" ] && __mux_cr "$@" && return 0
+  return 3
+}
+
+# __box_stash_send <text> <backend words...>: one Ctrl+S, then <text> (and a
+# CR, __box_submit) once the box reads empty within 1 s. 1: the box did not
+# get empty (a dialog that came up, the user typing): nothing is typed. 2: a
+# key could not be sent and nothing of <text> is in the box: Ctrl+S (nothing
+# happened), or <text>, and then a second Ctrl+S on the empty box pops the
+# stash back. 3: <text> went in but its CR did not: the draft stays in the
+# stash, no second Ctrl+S (it would put <text> in the stash in its place), so
+# the caller keeps its copy of the rows.
+__box_stash_send() {
+  local t="$1" rc
+  shift
+  __mux_key "$@" C-s || return 2
+  __hw_box_cleared "$@" || return 1
+  __box_submit "$t" "$@"; rc=$?
+  [ "$rc" = 2 ] && __mux_key "$@" C-s
+  return "$rc"
+}
+
+# __box_retype_send <text> <backend words...>: for a box the caller has just
+# read as HW_DRAFT_ROWS: clears it (__hw_clear), types <text> (and a CR,
+# __box_submit) and types HW_DRAFT_TEXT back at once, not after PreCompact.
+# 1: the box did not get empty, and what was cleared of the draft is typed
+# back (unless the box still shows it as it was). 2: <text> did not go in,
+# and the draft is typed back. 3: <text> went in but its CR did not: nothing
+# is typed after it (the draft would join it). Whenever the cleared draft
+# is not typed back (rc 3, or a type-back that fails), its text is kept in a
+# copy of its own (__box_save, path in BOX_SAVED_PATH) in BOX_SAVE_DIR, the
+# directory of the session whose box this is (the running hook's SDIR when
+# unset), so it is never lost.
+__box_retype_send() {
+  local t="$1" now rc
+  shift
+  if ! __hw_clear "$@"; then
+    now="$(__hw_box_rows "$@")" && [ "$now" = "$HW_DRAFT_ROWS" ] && return 1
+    __box_type_back "$@"
+    return 1
+  fi
+  __box_submit "$t" "$@"; rc=$?
+  case "$rc" in
+    0|2) __box_type_back "$@" ;;
+    *) __box_save ;;
+  esac
+  return "$rc"
+}
+
+# __box_type_back <backend words...>: types HW_DRAFT_TEXT back into the box,
+# or keeps it (__box_save) when that fails.
+__box_type_back() {
+  __mux_type "$@" "$HW_DRAFT_TEXT" && return 0
+  __box_save
+  return 1
+}
+
+# __draft_save <text> [<dir>]: keeps <text> in a file of its own,
+# <dir>/smart-compact-draft-saved.<YYYYmmdd-HHMMSS>.<random> (<dir> defaults to
+# the running hook's SDIR), readable by the user only (0600), and prints its
+# path. One file per draft, so a later one never replaces an earlier one that
+# was not read yet, and #95's smart-compact-typeback is a different file.
+__draft_save() {
+  local d="${2:-${SDIR:-}}" f
+  [ -n "$d" ] || return 1
+  f="$(umask 077; mkdir -p "$d" 2>/dev/null && mktemp "$d/smart-compact-draft-saved.$(date +%Y%m%d-%H%M%S).XXXXXX" 2>/dev/null)" || return 1
+  printf '%s\n' "$1" > "$f" 2>/dev/null || { rm -f "$f"; return 1; }
+  printf '%s' "$f"
+}
+
+# __draft_saved_ok <path> <dir>: true when <path> is one of __draft_save's
+# copies in <dir>: its directory is exactly <dir> and its name is
+# smart-compact-draft-saved.<something> with no `/` and no `..` in it. A
+# `saved=` line read from a file is used (deleted, named) only then.
+__draft_saved_ok() {
+  local b="${1##*/}"
+  [ -n "$1" ] && [ -n "$2" ] && [ "${1%/*}" = "$2" ] || return 1
+  [[ "$b" == smart-compact-draft-saved.?* ]] && [[ "$b" != *..* ]] && [[ "${1#"$2"/}" != */* ]]
+}
+
+# __box_save: HW_DRAFT_TEXT kept with __draft_save in BOX_SAVE_DIR, the copy's
+# path in BOX_SAVED_PATH (the caller resets it and names it in its note).
+__box_save() {
+  BOX_SAVED_PATH="$(__draft_save "$HW_DRAFT_TEXT" "${BOX_SAVE_DIR:-}")"
+}
+
+# __box_pending_type_back <dir> <round id> <backend words...>: when <dir>'s
+# smart-compact-draft is a retype-pending of round <id> (__box_draft_write),
+# the /compact it was waiting for has just been submitted: its text is typed
+# back and the file becomes a plain retype, compared after the compact by
+# that session's PostCompact, which removes the saved copy (`saved=`) only
+# once it finds the draft in the box. A type-back that fails leaves the file
+# pending (that PostCompact tries again). 1 when there was nothing to do.
+__box_pending_type_back() {
+  local d="$1" rid="$2" f
+  shift 2
+  f="$d/smart-compact-draft"
+  __box_draft_read "$f" && [ "$DF_mode" = retype-pending ] && [ "$DF_rid" = "$rid" ] && [ -n "$DF_text" ] || return 1
+  __draft_saved_ok "$DF_saved" "$d" || DF_saved=''
+  __mux_type "$@" "$DF_text" || return 0
+  HW_PLAN=retype HW_DRAFT_READABLE="$DF_readable" HW_DRAFT_ROWS="$DF_rows" HW_DRAFT_TEXT="$DF_text" BOX_SAVED_PATH="$DF_saved"
+  __box_draft_write "$f" "$DF_rid" "$DF_at"
+  return 0
 }
 
 # ---- the input box's text, laid out the way Claude Code wraps it (#96) ----

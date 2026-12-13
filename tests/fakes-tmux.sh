@@ -115,4 +115,17 @@ cd "$TESTS_DIR"
 reset
 FAKE_ON_SEND="$REC" tmux load-buffer -b a "$T/in" 2>/dev/null; rc=$?
 ck no-bufdir "1" "$rc" "load-buffer with a script but no FAKE_BUFFER_DIR fails"
+# FAKE_FAIL_CR: a lone CR fails (and runs no script) while the counter file is above 0; other keys go through
+reset; echo 1 > "$T/crs"
+FAKE_FAIL_CR="$T/crs" FAKE_ON_SEND="$REC" tmux send-keys -l -t %1 hi; r1=$?
+FAKE_FAIL_CR="$T/crs" FAKE_ON_SEND="$REC" tmux send-keys -l -t %1 $'\r'; r2=$?
+FAKE_FAIL_CR="$T/crs" FAKE_ON_SEND="$REC" tmux send-keys -l -t %1 $'\r'; r3=$?
+ck fail-cr-count "0 1 0|0|2" "$r1 $r2 $r3|$(cat "$T/crs")|$(wc -l < "$REC_FILE")" "with 1 in the file: text goes through, the first CR fails without the script, the second goes through"
+reset
+FAKE_FAIL_LIT=hi FAKE_ON_SEND="$REC" tmux send-keys -l -t %1 hi; r1=$?
+FAKE_FAIL_LIT=hi FAKE_ON_SEND="$REC" tmux send-keys -l -t %1 ho; r2=$?
+ck fail-lit "1 0|1" "$r1 $r2|$(wc -l < "$REC_FILE")" "FAKE_FAIL_LIT=hi: typing exactly hi fails without the script, typing ho goes through"
+reset
+FAKE_FAIL_LIT=$'hi\nho' FAKE_ON_SEND="$REC" tmux send-keys -l -t %1 ho; r1=$?
+ck fail-lit-lines "1|0" "$r1|$(wc -l < "$REC_FILE")" "FAKE_FAIL_LIT with two lines: typing the second one fails too"
 exit $fail

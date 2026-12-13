@@ -530,7 +530,7 @@ __on_resume_cmd() {
 }
 
 __on_prompt() {
-  local prompt kind=other seen released=0
+  local prompt kind=other seen released=0 cont=0 w_at w_key w_win w_res
   prompt="$(__field prompt)"
   # A background agent's hand-back or a background shell's completion notice
   # is not the user speaking.
@@ -547,9 +547,6 @@ __on_prompt() {
   if [ "$prompt" = "$SMART_COMPACT_CONTINUE_TEXT" ]; then
     kind=continue
   fi
-  # (a takeover of continuing happens under the lock below; its window needs the helper, asked here)
-  TW_key='' TW_win='' TW_resets=0
-  if [ "$kind" = other ] && [ "$IC_phase" = continuing ] && __planned_owns; then __takeover_window; fi
   # The forced switch flow sends the same 繼續 (and resubmits a prompt it blocked) after its own
   # compact, by which time the phase is standby again: there both count as an
   # ordinary prompt, which only bumps dirty. The forced flow relies on that, so a
@@ -578,21 +575,34 @@ __on_prompt() {
   fi
   if __planned_owns; then seen="$IC_phase"; else seen=standby; fi
   if [ "$kind" = other ] && [ "$seen" = waiting ] && __release_waiting "$IC_pc_pid" "$IC_pc_start"; then released=1; fi
-  # continuing is taken over in this same lock too (suppress from armed_*, like __release_waiting): the
-  # PostCompact that wrote it sends 繼續 only while it still reads its own continuing under the lock, and a
-  # takeover after this lock (__ic_takeover asks the helper first) would leave it that window (#101). The
-  # window to suppress was read before the lock when the phase looked like continuing then; armed_* else.
+  # continuing is taken over in this same lock too, before any helper is asked (#101): the PostCompact
+  # that wrote it sends 繼續 only while it still reads its own continuing under the lock, so every moment
+  # between this prompt and that write is a window for 繼續 to go out on top of it. The suppress window is
+  # armed_* for now; the one the budget names (__takeover_window, which asks the helper) replaces it
+  # after the lock, below.
   if [ "$kind" = other ] && [ "$seen" = continuing ]; then
     __phase_set standby
-    if [ -n "$TW_win" ]; then
-      IC_suppress=1 IC_suppress_key="$TW_key" IC_suppress_win="$TW_win" IC_suppress_resets="${TW_resets:-0}"
-    else
-      IC_suppress=1 IC_suppress_key="$IC_armed_key" IC_suppress_win="$IC_armed_win" IC_suppress_resets="$IC_armed_resets"
-    fi
-    released=1
+    IC_suppress=1 IC_suppress_key="$IC_armed_key" IC_suppress_win="$IC_armed_win" IC_suppress_resets="$IC_armed_resets"
+    released=1 cont=1
+    w_at="$IC_phase_at" w_key="$IC_suppress_key" w_win="$IC_suppress_win" w_res="$IC_suppress_resets"
   fi
   __state_write "$SDIR"
   __unlock
+  # The second half of the continuing takeover: the budget's window, written only over the standby this
+  # takeover wrote (the same phase_at and suppress fields, nothing else changed them since). A helper
+  # error or an unknown budget keeps armed_*, as __ic_takeover does.
+  if [ "$cont" = 1 ]; then
+    __takeover_window
+    if [ -n "$TW_win" ] && __lock "$LOCK"; then
+      __state_read "$SDIR"
+      if [ "$IC_phase" = standby ] && [ "$IC_phase_at" = "$w_at" ] && [ "$IC_suppress" = 1 ] \
+          && [ "$IC_suppress_key" = "$w_key" ] && [ "$IC_suppress_win" = "$w_win" ] && [ "$IC_suppress_resets" = "$w_res" ]; then
+        IC_suppress_key="$TW_key" IC_suppress_win="$TW_win" IC_suppress_resets="${TW_resets:-0}"
+        __state_write "$SDIR"
+      fi
+      __unlock
+    fi
+  fi
   # Any other prompt while the flow runs takes it over, except while armed (the
   # user talking then does not cancel the flow) and paused (stopped became paused
   # above; the flow waits there for the user anyway). Every later phase

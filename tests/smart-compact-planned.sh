@@ -257,6 +257,13 @@ printf '1\tL\t1\tKEY1\t10\t1\t10\t1\t0\t-\t1\t0\t0\t0\t0\t0\t0\n' > "$HIST"   # 
 set_state phase=continuing armed_key=ARMK armed_win=5h armed_resets=777
 send UserPromptSubmit --arg prompt "x"
 st_all "takeover-budget-7d" "suppress_key=KEY1 suppress_win=7d suppress_resets=$((NOW + 90000))"
+# the budget's window goes only over the standby this takeover wrote: an event that changed the state between
+# the takeover's lock and the helper's answer (here: during `current`) keeps what it wrote, and the window
+# written under the first lock (armed_*) stays
+printf '1\tL\t1\tKEY1\t10\t1\t10\t1\t0\t10\t-\t0\t0\t0\t0\t0\t0\n' > "$HIST"
+set_state phase=continuing armed_key=ARMK armed_win=7d armed_resets=777
+STUB_SIDE='[ "$1" = current ] && printf "phase=armed\nkind=planned\n" >> "'"$SDIR"'/smart-compact-state"; true' send UserPromptSubmit --arg prompt "x"
+st_all "takeover-window-not-over-newer" "phase=armed suppress=1 suppress_key=ARMK suppress_win=7d suppress_resets=777"
 rm -f "$HIST"
 set_state phase=continuing armed_key=ARMK armed_win=7d armed_resets=777
 send UserPromptSubmit --arg prompt "x"
@@ -1540,17 +1547,17 @@ export FAKE_ON_CAPTURE="n=\$(( \$(cat '$T/ncap' 2>/dev/null || echo 0) + 1 )); e
 pc_bg; pc_wait 5
 ck "pc-continuing-prompt-race-nothing-sent" "" "$(sent)"
 st_all "pc-continuing-prompt-race-state" "phase=standby suppress=1"
-# the same race run in parallel, with barriers (review round 2): PostCompact has written continuing and stops
-# at its last look (B1 waits for $T/go). The prompt hook runs alongside; should it leave the takeover for after
-# its lock (a takeover that asks the helper first), the stub helper's `current` asked after that lock (the
-# prompt's dirty is on the file by then) opens B1 there and waits for PostCompact to end, so PostCompact takes
-# the lock in between. The takeover must be done inside the prompt
-# hook's own lock: PostCompact then finds standby under its lock and sends nothing.
+# the same race run in parallel, with barriers (review rounds 2 and 3): PostCompact has written continuing and
+# stops at its last look (B1 waits for $T/go). The prompt hook runs alongside. The moment it asks the stub
+# helper for `current` (before its lock, after it, wherever), the stub opens B1 and waits for PostCompact to
+# end, so PostCompact takes the lock during that query. The takeover must already be on the file by then
+# (written under the prompt hook's first lock, before any helper): PostCompact finds standby under its lock
+# and sends nothing.
 cp "$T/screen-empty3" "$T/screen-live"; rm -f "$T/ncap" "$T/go" "$T/at-last-look"
 export FAKE_ON_CAPTURE="n=\$(( \$(cat '$T/ncap' 2>/dev/null || echo 0) + 1 )); echo \$n > '$T/ncap'; if [ \$n = 2 ]; then touch '$T/at-last-look'; for i in \$(seq 100); do [ -e '$T/go' ] && break; sleep 0.1; done; fi; true"
 pc_bg; echo "$HPID" > "$T/hpid"
 until_ok 5 test -e "$T/at-last-look"
-STUB_SIDE='[ "$1" = current ] && [ ! -e "'"$T"'/go" ] && grep -qx "dirty=1" "'"$SDIR"'/smart-compact-state" && { touch "'"$T"'/go"; p=$(cat "'"$T"'/hpid"); for i in $(seq 50); do kill -0 "$p" 2>/dev/null || break; sleep 0.1; done; }; true' \
+STUB_SIDE='[ "$1" = current ] && [ ! -e "'"$T"'/go" ] && { touch "'"$T"'/go"; p=$(cat "'"$T"'/hpid"); for i in $(seq 50); do kill -0 "$p" 2>/dev/null || break; sleep 0.1; done; }; true' \
   "$T/hooks/smart-compact.sh" < "$T/ups.json" > /dev/null 2>&1
 touch "$T/go"
 pc_wait 8

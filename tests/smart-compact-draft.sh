@@ -459,4 +459,89 @@ ck pc-queued-race-cr-control "<CR> captures=6" "$(keys) captures=$(cat "$CC/ncap
 cc_reset; pc - interrupted=1
 ck pc-queued-race-continue-control "繼續${NL}<CR> captures=2" "$(keys) captures=$(cat "$CC/ncap")"
 
+# ---- a prompt while the hold of a foreign compact waits (#106, story 44) ----
+# A round is on and a compact of neither flow ends (Claude Code's auto-compact in a turn, during which
+# UserPromptSubmit fires at Enter): __hw_hold_foreign holds the PostCompact. A prompt then is kept and
+# blocked like the one that starts the forced flow, the hold goes on, and once it is over the prompt goes
+# back by the blocked prompt's rules: a CR only when the box holds it as it was, a slash command (which
+# Claude Code does not put back) or a multi-line one put back first, nothing into a queued box or a dialog.
+BOARDF="$IC_TMP_BASE/smart-compact-round"
+# hold_on: a board, sidA in standby, the PostCompact of an auto-compact held in the background (HPID)
+hold_on() {
+  reset; mkdir -p "$IC_TMP_BASE"; printf 'started %s\n' "$(date +%s)" > "$BOARDF"
+  jq -n --arg tp "$TP" '{session_id: "sess1", transcript_path: $tp, cwd: "/tmp", hook_event_name: "PostCompact", trigger: "auto"}' \
+    | SMART_COMPACT_ROUND_POLL_SEC=0.2 "$T/hooks/smart-compact.sh" >"$T/hout" 2>"$T/herr" & HPID=$!
+  local i; for ((i = 0; i < 50; i++)); do [ "$(hw held)" = 1 ] && break; sleep 0.1; done
+}
+# hold_off: the round ends (board deleted); waits up to 5 s for the held hook to end
+hold_off() {
+  rm -f "$BOARDF"
+  local i; for ((i = 0; i < 50; i++)); do kill -0 "$HPID" 2>/dev/null || break; sleep 0.1; done
+  kill -0 "$HPID" 2>/dev/null && HELD_END=running || HELD_END=done
+  wait "$HPID" 2>/dev/null
+}
+herr_has() { grep -qF "$1" "$T/herr" && echo yes || echo "no: $(cat "$T/herr")"; }
+# put_back <row...>: what Claude Code does with a blocked prompt (the model does not): the rows in the box
+put_back() { printf '%s\n' "$@" > "$CC/rows"; cc_draw; }
+
+cc_reset; hold_on
+send UserPromptSubmit --arg prompt 'fix the bug'
+ck hold-prompt-blocked "out={\"decision\":\"block\",\"reason\":\"$REASON\"} kept=fix the bug phase=waiting held=1 keys=" \
+  "out=$(out) kept=$(cat "$SDIR/smart-compact-prompt" 2>/dev/null) phase=$(hw phase) held=$(hw held) keys=$(keys)"
+put_back 'fix the bug'
+hold_off
+ck hold-prompt-resubmitted "end=done keys=<CR> sent=fix the bug phase=standby kept=" \
+  "end=$HELD_END keys=$(keys) sent=$(head -n1 "$CC/submitted" 2>/dev/null) phase=$(hw phase) kept=$(cat "$SDIR/smart-compact-prompt" 2>/dev/null)"
+# a multi-line prompt Claude Code put back as it was: one CR
+cc_reset; hold_on
+send UserPromptSubmit --arg prompt $'first line\nsecond line'
+put_back 'first line' 'second line'
+hold_off
+ck hold-prompt-multiline "keys=<CR> sent=first line${NL}second line${NL}<CR>" "keys=$(keys) sent=$(cat "$CC/submitted" 2>/dev/null)"
+# a multi-line slash command, which Claude Code does not put back: one bracketed paste, compared, a CR
+cc_reset; hold_on
+send UserPromptSubmit --arg prompt $'/review\nthe diff'
+hold_off
+ck hold-prompt-multiline-slash "pastes=1 keys=<CR> sent=/review${NL}the diff${NL}<CR>" "pastes=$(pastes) keys=$(keys) sent=$(cat "$CC/submitted" 2>/dev/null)"
+# the user cleared the put-back prompt meanwhile: nothing sent
+cc_reset; hold_on
+send UserPromptSubmit --arg prompt 'fix the bug'
+hold_off
+ck hold-prompt-cleared "keys= note=yes" "keys=$(keys) note=$(herr_has 'not resubmitted (input box: empty)')"
+# a queued message, or a dialog, when the hold is over: nothing sent
+cc_reset; hold_on
+send UserPromptSubmit --arg prompt 'fix the bug'
+put_back 'fix the bug'; echo 'later' > "$CC/queued"; cc_draw
+hold_off
+ck hold-prompt-queued "keys= note=yes" "keys=$(keys) note=$(herr_has 'not resubmitted (input box: queued)')"
+cc_reset; hold_on
+send UserPromptSubmit --arg prompt 'fix the bug'
+put_back 'fix the bug'; : > "$CC/dialog"; cc_draw
+hold_off
+ck hold-prompt-dialog "keys= violations= note=yes" "keys=$(keys) violations=$(cat "$CC/violations" 2>/dev/null) note=$(herr_has 'not resubmitted (input box: dialog)')"
+# queued after the comparison, right before the CR (the last look catches it)
+cc_reset; hold_on
+send UserPromptSubmit --arg prompt 'fix the bug'
+put_back 'fix the bug'; echo 0 > "$CC/ncap"
+printf '[ "$1" -ge 6 ] && [ ! -e "%s" ] && { echo later > "%s"; bash "%s" draw; }; true\n' "$CC/queued" "$CC/queued" "$T/cc.sh" > "$CC/on-capture"
+hold_off
+ck hold-prompt-queued-race "keys= note=yes" "keys=$(keys) note=$(herr_has 'not resubmitted (input box: queued)')"
+# a background agent's hand-back is not the user speaking: never blocked
+cc_reset; hold_on
+send UserPromptSubmit --arg prompt '<task-notification> done'
+ck hold-handback-not-blocked "out= kept=" "out=$(out) kept=$(cat "$SDIR/smart-compact-prompt" 2>/dev/null)"
+hold_off
+# unhold (SIGTERM to the held hook): the hold ends and nothing is sent, the prompt stays where Claude Code put it
+cc_reset; hold_on
+send UserPromptSubmit --arg prompt 'fix the bug'
+put_back 'fix the bug'
+kill -TERM "$(hw pc_pid)" 2>/dev/null
+for ((i = 0; i < 30; i++)); do kill -0 "$HPID" 2>/dev/null || break; sleep 0.1; done
+ck hold-prompt-unhold "keys= phase=standby box=fix the bug kept=" "keys=$(keys) phase=$(hw phase) box=$(cc_rows) kept=$(cat "$SDIR/smart-compact-prompt" 2>/dev/null)"
+hold_off
+# no hold (no board): a prompt in standby passes the gate as before
+cc_reset; reset
+send UserPromptSubmit --arg prompt 'fix the bug'
+ck no-hold-prompt-passes "out= kept=" "out=$(out) kept=$(cat "$SDIR/smart-compact-prompt" 2>/dev/null)"
+
 exit $fail

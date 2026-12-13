@@ -152,9 +152,9 @@ ck start-draft-hint-retype-multiline-file "mode=retype${NL}readable=1${NL}ab${NL
 cc_reset 'ab' 'cd'; echo 'draft stashed' > "$CC/hint"; cc_draw
 wait_rows start-draft-hint-wait-ambiguous-newline 4 "echo 'abcd' > '$CC/rows'" "C-e C-u${NL}/compact${NL}<CR>${NL}abcd"
 # four lines: the paste shows as a placeholder, so it is pasted a second time, which expands it
-reset; cc_reset a 'l2 xyz' l3 l4; echo 'draft stashed' > "$CC/hint"; cc_draw; seq_set "switch 2"
+reset; cc_reset a b c 'dd ee ff'; echo 'draft stashed' > "$CC/hint"; cc_draw; seq_set "switch 2"
 send PreToolUse --arg tool_name Bash
-ck start-draft-hint-retype-four-lines "pastes=2 box=a${NL}l2 xyz${NL}l3${NL}l4 buffers=" "pastes=$(pastes) box=$(cc_rows) buffers=$(ls "$FAKE_BUFFER_DIR")"
+ck start-draft-hint-retype-four-lines "pastes=2 box=a${NL}b${NL}c${NL}dd ee ff buffers=" "pastes=$(pastes) box=$(cc_rows) buffers=$(ls "$FAKE_BUFFER_DIR")"
 # claude goes away while it waits: no flow, direct switch
 reset; cc_reset 'see [Pasted text #1 +20 lines]'; echo 'draft stashed' > "$CC/hint"; cc_draw; seq_set "switch 2" "switch 2" "switch 2"
 env -i sleep 3600 & GONE=$!

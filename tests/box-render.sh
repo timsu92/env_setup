@@ -64,6 +64,10 @@ u unwrap-newline-narrower 10 "ab${NL}cd"                 '!fail'
 u unwrap-wrong-width      20 "hello${NL}world${NL}again" '!fail'
 u unwrap-narrower-mixed   10 "hello${NL}world${NL}x${NL}again" '!fail'
 u unwrap-empty-row-narrower 10 "ab${NL}${NL}cd"          '!fail'
+# (review round 2) one break that is surely a typed newline does not make the others sure: any break read
+# as a newline that a narrower pane would also wrap there makes the whole draft unreadable
+u unwrap-mixed-ambiguous  20 "abcde${NL}fghij${NL}z${NL}qq" '!fail'
+u unwrap-mixed-wrap-later 30 "short${NL}hello world foo${NL}bar" '!fail'
 u unwrap-newline-cjk      6  "中文字${NL}測試${NL}o"    "中文字測試${NL}o"
 u unwrap-pasted           40 '[Pasted text #1 +5 lines]' '!fail'
 u unwrap-pasted-in-text   40 'see [Pasted text #2 +12 lines] ok' '!fail'

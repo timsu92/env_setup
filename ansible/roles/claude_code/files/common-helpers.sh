@@ -3788,10 +3788,10 @@ __box_render() {
 # full (or one cell short with a wide character next), else a wrap at a dropped
 # space, which needs the next word not to have fitted on the row; a break that
 # is neither is a typed newline, kept as one (#99), but only when no narrower
-# pane explains the rows: with M the widest row's cells (M < width), when every
-# row break read as a newline would also be a wrap or a hard cut at width M,
-# the rows may be another width's layout of a single line, so rc 1 (the caller
-# waits, as #96 did for any newline). A `[Pasted text …]` placeholder is not
+# pane explains it: with M the widest row's cells (M < width), when any row
+# break read as a newline would also be a wrap or a hard cut at width M, the
+# rows may be another width's layout with one newline fewer, so rc 1 (the
+# caller waits, as #96 did for any newline), however sure the other breaks are. A `[Pasted text …]` placeholder is not
 # the text. The answer laid out again must give the same rows. Three cases read
 # wrong and lay out to the same rows: a space typed right at a full row's edge
 # (read as a hard cut), extra spaces at a break (read as one) and a newline
@@ -3807,18 +3807,18 @@ __box_unwrap() {
       if (n == 0) exit 1
       pj = R[1]; for (k = 2; k <= n; k++) pj = pj " " R[k]
       if (pj ~ ENVIRON["IC_PASTED"]) exit 1
-      out = R[1]; mx = 0; nls = 0; narrow = 1
+      out = R[1]; mx = 0; amb = 0
       for (k = 1; k <= n; k++) { C[k] = cells(R[k]); if (C[k] > mx) mx = C[k] }
       for (k = 1; k < n; k++) {
         c = C[k]
         if (index(R[k], " ") == 0 && (c == w || (c == w - 1 && firstwide(R[k + 1])))) out = out R[k + 1]
         else if (c + 1 + cells(firstword(R[k + 1])) > w) out = out " " R[k + 1]
         else {
-          out = out "\n" R[k + 1]; nls++
-          if (!((index(R[k], " ") == 0 && c == mx) || c + 1 + cells(firstword(R[k + 1])) > mx)) narrow = 0
+          out = out "\n" R[k + 1]
+          if ((index(R[k], " ") == 0 && c == mx) || c + 1 + cells(firstword(R[k + 1])) > mx) amb = 1
         }
       }
-      if (nls > 0 && mx < w && narrow) exit 1
+      if (amb && mx < w) exit 1
       if (layout(out, w) != n) exit 1
       for (k = 1; k <= n; k++) if (ROWS[k] != R[k]) exit 1
       printf "%s", out

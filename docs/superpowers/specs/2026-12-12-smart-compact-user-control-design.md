@@ -76,6 +76,10 @@ Spec issue：#92。
 40. 身為使用者，我希望剛用過 `/btw` 的 session 被當成 cache 還熱
 41. 身為使用 screen 的使用者，我希望能 compact 的情境跟 tmux 一樣，看不到框裡文字的部分寧可不送也不要送錯
 42. 身為使用中文輸入法的使用者，我希望文件寫明選字中剛好被送鍵時會發生什麼，這樣我知道那幾個字為什麼跑到後面
+43. 身為使用者，我希望強制流程啟動時就算框上方已經有我排隊的訊息，它也照常把 `/compact` 排在後面 compact，而不是直接切帳號讓 context 全價重讀
+44. 身為使用者，我希望強制流程在等別人 compact 時我送出的 prompt 被記下來，等 compact 與切帳號完成後再送出，就跟撞到上限時被擋下的 prompt 一樣
+45. 身為使用者，我希望 `/smart-compact-resume` 後面帶了文字、而這次 resume 會帶到需要 `idle_prompt` 的狀態時，它乾脆不生效並告訴我原因，而不是白做一次然後逾時
+46. 身為使用者，我希望暫存提示下的多行草稿就算第一行最長也讀得回來，程式不要因為較窄 pane 可能留下的排版就一直等我
 
 ## Implementation Decisions
 
@@ -117,6 +121,7 @@ Spec issue：#92。
   - `armed` 而帶著 pause → 取消 pause，維持 `armed`
   - `standby` 而預算 ≤ 2、context 夠大 → `stopped`
   - 其他 phase 只清旗標
+  - **後面帶了文字時** (使用者 2026-12-13 決定)：文字打回框裡之後 `idle_prompt` 就不會發出，所以這次 resume 會帶到需要 `idle_prompt` 的狀態時不生效，phase 與 pause、`pause_obs`、skip、suppress 都不變，文字照樣打回框裡，回覆說明「後面帶了文字，所以這次 resume 沒有生效」。需要 `idle_prompt` 的狀態是：結果會是 `stopped` (從 `paused`、`stopped`，或會進入 `stopped` 的 `standby`)，以及 `armed` (agent 停下後同樣要等 `idle_prompt`)。其他情況 (維持 `standby`、`to-compact` 之後的 phase、強制流程的 phase) 照常 resume，文字照樣打回
 - **resume 之後誰來 compact**：指令被 block 時沒有模型回合，`idle_prompt` 可能不會再發出。所以進入 `stopped` 的 resume 在 hook 結束後，由背景程序在框是 `empty` 或 `placeholder` 時打 `/compact`，跟 `idle_prompt` 的動作一樣。第二個 seam 確認 block 之後會不會發出 `idle_prompt`，會的話改回等它
 - **CLI 的 `smart-compact exempt` 維持原樣**，只作用在當下一輪。CLI 不加 skip 與 resume
 
@@ -183,6 +188,7 @@ spike 在 2.1.346 重驗了這份 spec 依據的 2.1.336 實測，被擋下的 p
 - **Claude Code 自己換行**：有空白時在最後一個空白處斷行，那個空白不帶到下一行，而沒有空白時排滿寬度硬切。畫面上分不出真的換行與自動換行，`capture-pane` 也截掉行尾空白
 - 所以不把畫面還原成原文，而是**把存下的原文用同樣的規則排版**，再跟畫面逐行比，每行只去掉左邊 2 格與行尾空白。使用者打在行尾的空白比對不出來，接受
 - 中文字佔兩格，排版規則以第二個 seam 量到的為準
+- **讀回框裡的文字** (備份草稿、打回時用)：在目前寬度下不是硬切也不是自動換行的斷行，當成使用者按的換行。較窄的 pane 留下的排版可能讓一個自動換行看起來像使用者的換行，這種歧義不因此不讀，一律當成換行 (使用者 2026-12-13 決定)。在目前寬度下本來就分不出的斷行照上面的規則當成空格
 - 只有 tmux 能比對 (screen 的 `hardcopy` 只輸出 ASCII)
 
 ### 多行貼回與 `[Pasted text …]`
@@ -201,6 +207,8 @@ spike 在 2.1.346 重驗了這份 spec 依據的 2.1.336 實測，被擋下的 p
 
 - `PostCompact` 期間使用者送出的 prompt 會排在框上方 (`⎿ Queued · …`，框裡顯示 `Press up to edit queued messages`)，等 hook 結束才送出 (實測)
 - 送「繼續」、重送 prompt、草稿還原比對之前，截取框上方幾行，看到排隊的訊息就不送，以免疊在一起
+- **強制流程啟動時框上方已經有排隊的訊息** (使用者 2026-12-13 決定)：照常送 `/compact`，讓它排在使用者的訊息後面，回合結束清佇列時再 compact。排隊的訊息只有一點點，跑完不會把 token 用到 100%。直接切帳號是最後手段，不拿來處理一般情況。做法以 #102 量到的佇列行為為準：排在後面的 `/compact` 會被當成 slash command 執行時才這樣做，會被跟使用者的訊息併成同一個 prompt 的話再決定
+- **強制流程等別人 compact 時收到 prompt** (使用者 2026-12-13 決定)：跟強制流程啟動時擋下 prompt 一樣，記下使用者輸入的內容並 block，等待照舊，compact 與切帳號完成後照〈被擋下的 prompt〉的規則送回 (送出前再看一次框，排隊的訊息或對話框出現時不送)
 - **計畫流程等其他 session 時收到 prompt** (auto-compact 的回合中，`UserPromptSubmit` 在按 Enter 時就觸發)：這個 session 在登記板上維持 `compacted`，不 `__round_leave`，hook 結束、不送鍵、回到 `standby`。它已經 compact 完，這一輪本來就不用再等它
 
 ### nudge 的時機
@@ -283,4 +291,8 @@ spike 在 2.1.346 重驗了這份 spec 依據的 2.1.336 實測，被擋下的 p
 | #100 | D6：nudge 遇到草稿也先暫存，這一輪照常等它 | #96 (D4) |
 | #101 | D7：送鍵前先看排隊的訊息 | #96 (D4) |
 | #102 | D9：真 Claude Code 的端到端 Docker 測試 | #97、#98、#99、#100、#101 |
-| #103 | D10：smart compact 的介紹影片 | #94 到 #102 (前置檢查可以先做) |
+| #106 | D11：強制流程遇到排隊的訊息照常 compact，等別人 compact 時收到的 prompt 記下來之後送回 | #102 (D9，佇列行為的實測) |
+| #107 | D12：resume 帶文字時在需要 `idle_prompt` 的狀態不生效，讀回草稿遇到較窄 pane 的歧義時直接讀 | 無 |
+| #103 | D10：smart compact 的介紹影片 | #94 到 #102、#106、#107 (前置檢查可以先做) |
+
+#106、#107 是使用者在 2026-12-13 看完實作中留下的待決事項後做的決定，spec 這次直接改寫對應的段落 (〈三個指令的分工〉的 resume、〈比對〉的讀回、〈送「繼續」或重送 prompt 前先看有沒有排隊的訊息〉、User Stories 43-46)，讓 review 時讀檔案就看得到最後的行為。

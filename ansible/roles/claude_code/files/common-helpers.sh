@@ -243,7 +243,7 @@ __run_cswap() {
   else
     "$cswap" "$@" </dev/null >/dev/null 2>&1 & __SLEEP_PID=$!
   fi
-  wait "$__SLEEP_PID" || rc=$?
+  __wait_child "$__SLEEP_PID" || rc=$?
   # Only when it ran under timeout: 124 is timeout's own code after TERM, 137
   # is GNU timeout -k after it had to KILL, 143 is what BusyBox timeout exits
   # with after TERM (the same three as the helper's cswap list).
@@ -251,6 +251,32 @@ __run_cswap() {
     __CSWAP_TIMED_OUT=1
   fi
   return "$rc"
+}
+
+# __wait_child <pid>: waits for a child started in the background, like `wait`, except while
+# __HOLD_SIGNALS is 1: a trap that ran meanwhile (and deferred itself, see __release_signals) cut the
+# wait short, so it waits again for the child's own status.
+__wait_child() {
+  local rc r2
+  wait "$1"; rc=$?
+  if [ "$rc" -gt 128 ] && [ "${__HOLD_SIGNALS:-0}" = 1 ]; then
+    while kill -0 "$1" 2>/dev/null; do wait "$1"; rc=$?; done
+    # (bash keeps an ended child's status: asked again it gives the child's own, 127 when it has none)
+    wait "$1"; r2=$?
+    [ "$r2" = 127 ] || rc=$r2
+  fi
+  return "$rc"
+}
+
+# __HOLD_SIGNALS is 1 while __gate runs `cswap switch`, confirms it and does the board's bookkeeping
+# for it: a flow whose trap honours it (the planned flow, see its __on_signal) only remembers a signal
+# then, so a prompt or an unhold does not cut a switch halfway (#101). __release_signals ends that and
+# calls the flow's __ON_SIGNALS_RELEASED (a function name, empty for none), which acts on what it remembered.
+__HOLD_SIGNALS=0 __ON_SIGNALS_RELEASED=''
+__release_signals() {
+  __HOLD_SIGNALS=0
+  [ -z "$__ON_SIGNALS_RELEASED" ] || "$__ON_SIGNALS_RELEASED"
+  return 0
 }
 
 __helper_run() {
@@ -276,7 +302,7 @@ __helper_run() {
   exec {wfd}>"$tmp" {rfd}<"$tmp"
   rm -f "$tmp"
   "$__HWAP_HELPER" "$@" >&"$wfd" & __SLEEP_PID=$!
-  wait "$__SLEEP_PID" || rc=$?
+  __wait_child "$__SLEEP_PID" || rc=$?
   __HELPER_OUT="$(cat <&"$rfd")"
   exec {wfd}>&- {rfd}<&-
   return "$rc"
@@ -643,11 +669,12 @@ __gate() {
           echo "smart-compact: switching to account $target did not take effect" >&2
           __failed_add "$fv" "$target"
           [ "$board" = 0 ] || __round_release "$me" "$target"
-        elif __switch_to "$target"; then
+        elif __HOLD_SIGNALS=1; __switch_to "$target"; then
           last_target="$target"
           # The round is over (this also gives the right to switch back), unless a newer round has
           # replaced the one this call took part in.
           [ "$board" = 0 ] || __round_clear_if "$RB_id" "$me"
+          __release_signals
           # The planned switch is one account: done, whatever the query says now.
           [ "$pl" = 0 ] || return 0
         else
@@ -657,6 +684,7 @@ __gate() {
           __failed_add "$fv" "$target"
           # The failure stays on the board for the rest of the round.
           [ "$board" = 0 ] || __round_release "$me" "$target"
+          __release_signals
         fi
         continue
         ;;
@@ -1454,7 +1482,8 @@ __session_roll() {
 # the other flow owns is read as standby: see __planned_owns.
 # `pc_pid` is the pid of the PostCompact hook that waits in `waiting` (either flow), 0 for none: the
 # forced flow's timeout reads it (a dead pid means the wait is over) and `smart-compact unhold`
-# signals it. `held` is 1 when that waiting is a hold of a compact that belongs to neither flow
+# signals it. `pc_start` is that process's start time (__proc_start), written with it by the planned
+# flow, so a pid reused by another process is not signalled (0: not known). `held` is 1 when that waiting is a hold of a compact that belongs to neither flow
 # (the user's `/compact`, Claude Code's auto-compact, another session's) while a round is on, so a
 # reader can tell it from the forced flow's own `waiting`; it is only ever 1 with kind=forced.
 # `pause` is the flag /smart-compact-pause sets in any phase: the planned flow stops before its
@@ -1470,8 +1499,8 @@ __session_roll() {
 # planned flow on every SessionStart, so that another session can find it from
 # this one's sessionId (see __session_dir).
 
-__IC_STATE_KEYS="phase kind phase_at skip pause pause_obs user_compact suppress suppress_key suppress_win suppress_resets dirty ledger ledger_done last_record_ledger armed_key armed_win armed_resets cheap_obs inputbox_fail pending_inject stop_pending interrupted pc_pid held mux"
-__IC_STATE_NUMERIC=" phase_at skip pause user_compact suppress suppress_resets dirty ledger_done armed_resets inputbox_fail stop_pending interrupted pc_pid held "
+__IC_STATE_KEYS="phase kind phase_at skip pause pause_obs user_compact suppress suppress_key suppress_win suppress_resets dirty ledger ledger_done last_record_ledger armed_key armed_win armed_resets cheap_obs inputbox_fail pending_inject stop_pending interrupted pc_pid pc_start held mux"
+__IC_STATE_NUMERIC=" phase_at skip pause user_compact suppress suppress_resets dirty ledger_done armed_resets inputbox_fail stop_pending interrupted pc_pid pc_start held "
 
 # Sets every IC_<key> (defaults for anything missing or malformed). Parsed
 # line by line, never sourced: values may hold spaces and are not trusted.
@@ -1479,7 +1508,7 @@ __state_read() {
   local __k __line __v
   IC_phase=standby IC_kind='' IC_phase_at=0 IC_skip=0 IC_pause=0 IC_pause_obs='' IC_user_compact=0 IC_suppress=0 IC_suppress_key='' IC_suppress_win=''
   IC_suppress_resets=0 IC_dirty=0 IC_ledger='' IC_ledger_done=0 IC_last_record_ledger='' IC_armed_key='' IC_armed_win='' IC_armed_resets=0
-  IC_cheap_obs='' IC_inputbox_fail=0 IC_pending_inject='' IC_stop_pending=0 IC_interrupted=0 IC_pc_pid=0 IC_held=0 IC_mux=''
+  IC_cheap_obs='' IC_inputbox_fail=0 IC_pending_inject='' IC_stop_pending=0 IC_interrupted=0 IC_pc_pid=0 IC_pc_start=0 IC_held=0 IC_mux=''
   [ -n "${1:-}" ] && [ -r "$1/smart-compact-state" ] || return 0
   while IFS= read -r __line || [ -n "$__line" ]; do
     case "$__line" in *=*) ;; *) continue ;; esac
@@ -1539,7 +1568,7 @@ __phase_set() {
     [ "${IC_pause:-0}" != 1 ] || [ -n "${IC_pause_obs:-}" ] || IC_pause_obs="$(__obs_now)"
     IC_skip=0 IC_user_compact=0
     IC_kind=''
-    IC_stop_pending=0 IC_interrupted=0 IC_pc_pid=0 IC_held=0   # nothing the forced flow carried survives standby
+    IC_stop_pending=0 IC_interrupted=0 IC_pc_pid=0 IC_pc_start=0 IC_held=0   # nothing the forced flow carried survives standby
   elif [ -z "${IC_kind:-}" ]; then
     IC_kind=planned
   fi

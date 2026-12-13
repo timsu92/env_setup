@@ -354,20 +354,30 @@ __on_pause_cmd() {
   return 0
 }
 
-# __release_waiting <pid>: the planned flow's PostCompact that waits (its pc_pid) is let go the way
-# `smart-compact unhold` does it: SIGTERM, only to a live smart-compact-planned process (a pid given
-# to another program since is left alone). Its handler (__on_signal) puts the flow back in standby
-# with suppress and sends nothing, and it does not leave the round (#101). 1 when there was nothing
-# to signal.
+# __release_waiting <pid> <start>: under the state lock, the planned flow's PostCompact that waits (its
+# pc_pid, started at pc_start) is let go the way `smart-compact unhold` does it: SIGTERM, only to a
+# live smart-compact-planned process with that start time (a pid given to another program since is
+# left alone; start 0 is not checked). The phase is taken over in the same lock (standby, suppress
+# from armed_* like __on_signal), so the PostCompact, which cannot take the lock meanwhile, never
+# reads `waiting` again: its handler finds standby and only exits, and a PostCompact that was about to
+# write `continuing` finds standby instead and sends nothing. The signal comes first, so the hook ends
+# before its gate's next look could see standby and leave the round: the session stays `compacted`
+# on the board (#101). A `cswap switch` that is running finishes first (__HOLD_SIGNALS). 1 when there
+# was nothing to signal (nothing changed).
 __release_waiting() {
   local cmd
   [ "${1:-0}" -gt 0 ] 2>/dev/null && [ "$1" != $$ ] || return 1
   cmd="$({ tr '\0' ' ' < "/proc/$1/cmdline"; } 2>/dev/null)"
-  case "$cmd" in *smart-compact-planned*) kill -TERM "$1" 2>/dev/null ;; *) return 1 ;; esac
+  case "$cmd" in *smart-compact-planned*) ;; *) return 1 ;; esac
+  [ "${2:-0}" = 0 ] || [ "$(__proc_start "$1")" = "$2" ] || return 1
+  kill -TERM "$1" 2>/dev/null || return 1
+  __phase_set standby
+  IC_suppress=1 IC_suppress_key="$IC_armed_key" IC_suppress_win="$IC_armed_win" IC_suppress_resets="$IC_armed_resets"
+  return 0
 }
 
 __on_prompt() {
-  local prompt first kind=other seen pc=0
+  local prompt first kind=other seen released=0
   prompt="$(__field prompt)"
   # A background agent's hand-back or a background shell's completion notice
   # is not the user speaking.
@@ -422,7 +432,7 @@ __on_prompt() {
     __phase_set standby
   fi
   if __planned_owns; then seen="$IC_phase"; else seen=standby; fi
-  [ "$seen" != waiting ] || pc="${IC_pc_pid:-0}"
+  if [ "$kind" = other ] && [ "$seen" = waiting ] && __release_waiting "$IC_pc_pid" "$IC_pc_start"; then released=1; fi
   __state_write "$SDIR"
   __unlock
   # /smart-compact-exempt: this session is not waited for in the round that is on. Marked after the state lock
@@ -435,13 +445,12 @@ __on_prompt() {
   # stays: it is a text a subagent call queued, delivered on the main agent's
   # next PostToolUse. The pause text, which a prompt may have made the agent
   # forget, is sent again on each completed task by the completion branch.
-  # waiting is given up too, but through its PostCompact (__release_waiting): this prompt comes during
-  # PostCompact only in a turn that auto-compacted (Claude Code fires UserPromptSubmit at Enter then;
-  # after a /compact it waits for the hook to end), and the session has compacted, so it stays
-  # `compacted` on the round's board instead of leaving the round, and the hook ends at once instead of
-  # at its next look (#101). With no live PostCompact to signal, the takeover is the plain one.
-  if [ "$kind" = other ] && [ "$seen" != standby ] && [ "$seen" != armed ] && [ "$seen" != paused ]; then
-    if [ "$seen" = waiting ] && __release_waiting "$pc"; then return 0; fi
+  # waiting was given up above already, together with its PostCompact (__release_waiting): this prompt
+  # comes during PostCompact only in a turn that auto-compacted (Claude Code fires UserPromptSubmit at
+  # Enter then; after a /compact it waits for the hook to end), and the session has compacted, so it
+  # stays `compacted` on the round's board instead of leaving the round, and the hook ends at once
+  # instead of at its next look (#101). With no live PostCompact to signal, the takeover is the plain one.
+  if [ "$kind" = other ] && [ "$released" = 0 ] && [ "$seen" != standby ] && [ "$seen" != armed ] && [ "$seen" != paused ]; then
     __ic_takeover nonstandby || true
   fi
 }
@@ -882,7 +891,8 @@ __on_notification() {
 # asking the helper here would delay the exit. A signal inside a lock section
 # is only remembered and replayed by __cs_unlock.
 __on_signal() {
-  if [ "$__IC_IN_CS" = 1 ]; then __IC_SIGNALED=1; return 0; fi
+  # (also while __gate runs a switch: acted on once it is done, __release_signals -> __cs_leave)
+  if [ "$__IC_IN_CS" = 1 ] || [ "${__HOLD_SIGNALS:-0}" = 1 ]; then __IC_SIGNALED=1; return 0; fi
   # From here on a second signal only sets the flag; this path exits anyway.
   __IC_SIGNALED=0 __IC_IN_CS=1
   [ -n "${__SLEEP_PID:-}" ] && kill "$__SLEEP_PID" 2>/dev/null
@@ -959,11 +969,13 @@ __on_post_compact() {
   __state_read "$SDIR"
   [ "$IC_phase" = compacting ] && __planned_owns || return 0
   trap __on_signal TERM HUP
+  __ON_SIGNALS_RELEASED=__cs_leave   # a signal held during a switch (__HOLD_SIGNALS) is acted on once it is done
   __cs_lock || return 0
   __state_read "$SDIR"
   if [ "$IC_phase" != compacting ] || ! __planned_owns; then __cs_unlock; return 0; fi
   __phase_set waiting
   IC_pc_pid=$$   # the pid `smart-compact unhold` signals (cleared when this waiting ends: standby, or continuing below)
+  IC_pc_start="$(__proc_start $$)"; IC_pc_start="${IC_pc_start:-0}"
   __state_write "$SDIR"
   __cs_unlock
   __pick_switch || true
@@ -1016,17 +1028,26 @@ __on_post_compact() {
     return 0
   fi
   __phase_set continuing
-  IC_pc_pid=0   # no longer waiting: nothing for `smart-compact unhold` to signal
+  IC_pc_pid=0 IC_pc_start=0   # no longer waiting: nothing for `smart-compact unhold` to signal
   __state_write "$SDIR"
   # The lock is released but signals stay deferred through the send, so the
   # text and its CR go out as a unit; a signal meanwhile is replayed after.
   __unlock
   # One more look right before the key: a message queued (or a draft typed) since the check above
-  # gets nothing on top of it, and the flow gives the session back (#101).
-  case "$(__mux_inputbox_state "${bw[@]}")" in
-    empty|placeholder) __mux_send "${bw[@]}" "$SMART_COMPACT_CONTINUE_TEXT" || true ;;
-    *) __cs_leave; __ic_takeover continuing || true; return 0 ;;
+  # gets nothing on top of it, and the flow gives the session back (#101), with inputbox_fail when
+  # the box cannot be read any more, like the first look.
+  box="$(__mux_inputbox_state "${bw[@]}")"
+  case "$box" in
+    empty|placeholder) ;;
+    draft|queued) __cs_leave; __ic_takeover continuing || true; return 0 ;;
+    *) __cs_leave; __ic_takeover continuing 1 || true; return 0 ;;
   esac
+  # 繼續 goes out under the lock, only while `continuing` is still this flow's: a prompt that came
+  # since (its UserPromptSubmit took the session over) gets nothing on top of it.
+  __lock "$LOCK" || { __cs_leave; return 0; }
+  __state_read "$SDIR"
+  if [ "$IC_phase" = continuing ] && __planned_owns; then __mux_send "${bw[@]}" "$SMART_COMPACT_CONTINUE_TEXT" || true; fi
+  __unlock
   __cs_leave
 }
 

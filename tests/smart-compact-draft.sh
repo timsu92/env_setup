@@ -249,6 +249,10 @@ cc_reset 'fix the bug'; q_at 6; pc 'fix the bug'
 ck pc-queued-race-cr "keys= note=yes" "keys=$(keys) note=$(err_has 'not resubmitted (input box: queued)')"
 cc_reset; q_at 2; pc - interrupted=1
 ck pc-queued-race-continue "keys= note=yes" "keys=$(keys) note=$(err_has '繼續 not sent (input box: queued)')"
+# a blocked slash command is typed back into the empty box: the last look before typing it (capture 3, after
+# the first look and the comparison's one read of the empty box) sees the queued message, nothing typed
+cc_reset; q_at 3; pc '/review the diff'
+ck pc-queued-race-typed-back "keys= note=yes" "keys=$(keys) note=$(err_has 'not resubmitted (input box: queued)')"
 # (the same rows with nothing queued: the keys go in after that many captures, so the rows above hit the last look)
 cc_reset 'fix the bug'; pc 'fix the bug'
 ck pc-queued-race-cr-control "<CR> captures=6" "$(keys) captures=$(cat "$CC/ncap")"

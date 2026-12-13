@@ -75,7 +75,9 @@ hw_state() { state_file forced "$@"; }
 ic_state() { state_file planned "$@"; }
 # (the round board too: a gate that starts one leaves it behind, and a PostCompact now holds for as long as it is
 # there, so a row must not inherit the board of an earlier one)
-reset() { rm -rf "$SDIR"; mkdir -p "$SDIR"; : > "$FAKE_LOG"; : > "$STUB_SEQ"; rm -f "$IC_TMP_BASE/smart-compact-round" "$IC_TMP_BASE/smart-compact-round.lock"; }
+# NOW is taken again at every reset: a row's phase_at=$((NOW - age)) is compared with the clock when its
+# hook runs, and under load the whole file takes longer than the shortest TTL (stopped, 80 s) (#104)
+reset() { NOW=$(date +%s); rm -rf "$SDIR"; mkdir -p "$SDIR"; : > "$FAKE_LOG"; : > "$STUB_SEQ"; rm -f "$IC_TMP_BASE/smart-compact-round" "$IC_TMP_BASE/smart-compact-round.lock"; }
 ic() { sed -n "s/^$1=//p" "$SDIR/smart-compact-state" 2>/dev/null | tail -n1; }
 hw() { ic "$@"; }
 # send <event> [jq --arg pairs]: runs the hook; RC, stdout in $T/out, stderr in $T/err
@@ -599,7 +601,11 @@ ck "old-files-postcompact-untouched" "$sum0" "$(old_sum)"
 # another hook starts the flow inside the same window: this event passes
 # like one arriving while queued (a user prompt is not blocked, starts a turn
 # and carries a waiting stop request)
-race_hw="printf '%s\\n' phase=queued kind=forced phase_at=$(date +%s) stop_pending=1 > '$SDIR/smart-compact-state'"
+# (under the state lock, as the other hook's __hw_start writes it: the entry runs the planned flow next to the forced
+# one, and an unlocked write can land inside the planned flow's locked read and write of the same file, which then
+# puts the old phase back, #104)
+printf '%s\n' "printf '%s\\n' phase=queued kind=forced phase_at=\$(date +%s) stop_pending=1 > '$SDIR/smart-compact-state'" > "$T/race-hw.sh"
+race_hw="flock '$SDIR/smart-compact-state.lock' bash '$T/race-hw.sh'"
 reset; box empty "2 1 0"; seq_set "switch 2"
 FAKE_ON_CAPTURE="$race_hw" send UserPromptSubmit --arg prompt "hello"
 ck "race-prompt-out" "$(ctx UserPromptSubmit)" "$(out)"
@@ -731,13 +737,20 @@ BOARD="$IC_TMP_BASE/smart-compact-round"
 export SMART_COMPACT_ROUND_POLL_SEC=1
 rb_mark() { grep -c "^session sess1 $1 [0-9][0-9]*\$" "$BOARD" 2>/dev/null; }
 rb_lines() { grep -c '^session ' "$BOARD" 2>/dev/null; }
-# send_held <event> [jq args]: `send` in the background, given a second to start holding (RC is the hook's)
-send_held() { ( send "$@"; exit "$RC" ) & HP=$!; KILLS+=("$HP"); sleep 1; }
+# send_held <event> [jq args]: `send` in the background, until it holds (RC is the hook's): the hook marks the board,
+# then writes phase=waiting and holds. Waited for (20 s at most), not a fixed second: under load it takes longer
+send_held() {
+  local i
+  ( send "$@"; exit "$RC" ) & HP=$!; KILLS+=("$HP")
+  for ((i = 0; i < 200; i++)); do [ "$(hw phase)" = waiting ] && break; sleep 0.1; done
+}
 # let_go: the round ends (the board is deleted), the held hook ends, RC is its code
-# (bounded: a hook that does not end fails the row, with RC running, instead of hanging the suite)
+# (bounded: a hook that does not end fails the row, with RC running, instead of hanging the suite).
+# The delete goes through the library, under the board's lock, as every delete there does: a plain rm can land
+# between the held hook's locked read and its write (its gate stamping `checked`), which puts the board back (#104)
 let_go() {
   local i
-  rm -f "$BOARD"
+  bash -c '. "$1"; __round_clear' _ "$T/common-helpers.sh"
   for ((i = 0; i < 100; i++)); do kill -0 "$HP" 2>/dev/null || break; sleep 0.1; done
   if kill -0 "$HP" 2>/dev/null; then kill "$HP" 2>/dev/null; RC=running; else wait "$HP"; RC=$?; fi
 }

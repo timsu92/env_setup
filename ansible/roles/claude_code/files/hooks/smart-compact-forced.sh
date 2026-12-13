@@ -77,6 +77,9 @@ HW_PROMPT="$SDIR/smart-compact-prompt"
 # Ctrl+U and typed back right after /compact), `readable=1|0` (whether the rows
 # below are the whole text), then the box's rows as they were.
 HW_DRAFT="$SDIR/smart-compact-draft"
+# The UserPromptSubmit hook that blocked a prompt while __hw_hold_foreign waited (#106): `<pid> <start>`
+# of the entry hooks/smart-compact.sh that runs it (see __hw_hold_prompt).
+HW_PROMPT_HOOK="$SDIR/smart-compact-prompt-hook"
 
 __stamp_turn() {
   [ -n "$SDIR" ] || return 0
@@ -94,13 +97,13 @@ __stamp_turn() {
 
 # __hw_read: HW_* from the file (idle when it is missing or not this flow's).
 __hw_read() {
-  HW_phase=idle HW_phase_at=0 HW_stop_pending=0 HW_interrupted=0 HW_pc_pid='' HW_held=0
+  HW_phase=idle HW_phase_at=0 HW_stop_pending=0 HW_interrupted=0 HW_pc_pid='' HW_held=0 HW_ahead=0
   [ -n "$SDIR" ] && [ -r "$HW_STATE" ] || return 0
   __state_read "$SDIR"
   __forced_owns || return 0
   HW_phase="$IC_phase" HW_phase_at="$IC_phase_at" HW_stop_pending="$IC_stop_pending" HW_interrupted="$IC_interrupted"
   [ "$IC_pc_pid" = 0 ] || HW_pc_pid="$IC_pc_pid"
-  HW_held="$IC_held"
+  HW_held="$IC_held" HW_ahead="$IC_ahead"
   return 0
 }
 
@@ -114,13 +117,13 @@ __hw_write() {
   __state_read "$SDIR"
   if [ "$HW_phase" != idle ]; then
     IC_phase="$HW_phase" IC_kind=forced IC_phase_at="$HW_phase_at"
-    IC_stop_pending="$HW_stop_pending" IC_interrupted="$HW_interrupted" IC_pc_pid="${HW_pc_pid:-0}" IC_held="$HW_held"
+    IC_stop_pending="$HW_stop_pending" IC_interrupted="$HW_interrupted" IC_pc_pid="${HW_pc_pid:-0}" IC_held="$HW_held" IC_ahead="$HW_ahead"
   elif [ "$IC_kind" = forced ]; then
     # (the window's skip, /smart-compact-skip, is not this flow's: it stays)
     IC_phase=standby IC_kind='' IC_phase_at="$HW_phase_at"
     # a pause flag given while this flow ran takes the account and windows of now (see __phase_set)
     [ "$IC_pause" != 1 ] || [ -n "$IC_pause_obs" ] || IC_pause_obs="$(__obs_now)"
-    IC_stop_pending=0 IC_interrupted=0 IC_pc_pid=0 IC_held=0
+    IC_stop_pending=0 IC_interrupted=0 IC_pc_pid=0 IC_held=0 IC_ahead=0
   else
     return 0
   fi
@@ -131,13 +134,15 @@ __hw_write() {
 # Back to idle forgets everything the flow carried, the blocked prompt too.
 # held (a waiting that holds a compact of neither flow, see __hw_hold_foreign) belongs to
 # one `waiting`, so any other phase clears it; the caller that holds sets it after this call.
+# ahead (a message queued before this flow's /compact, #106) belongs to `queued` the same way.
 __hw_phase() {
   HW_phase="$1"
   HW_phase_at="$(date +%s)"
   [ "$1" = waiting ] || HW_held=0
+  [ "$1" = queued ] || HW_ahead=0
   if [ "$1" = idle ]; then
     HW_stop_pending=0 HW_interrupted=0 HW_pc_pid=''
-    rm -f "$HW_PROMPT" "$HW_DRAFT" 2>/dev/null
+    rm -f "$HW_PROMPT" "$HW_DRAFT" "$HW_PROMPT_HOOK" 2>/dev/null
   fi
   return 0
 }
@@ -153,7 +158,7 @@ __hw_expired() {
 # and lets an expired phase go back to idle. Leaves the state in HW_*. Only a
 # phase of this flow can expire, so the lock is taken only for one.
 __hw_step() {
-  HW_phase=idle HW_stop_pending=0 HW_interrupted=0 HW_held=0
+  HW_phase=idle HW_stop_pending=0 HW_interrupted=0 HW_held=0 HW_ahead=0
   [ -n "$SDIR" ] && [ -e "$HW_STATE" ] || return 0
   __hw_read
   [ "$HW_phase" != idle ] || return 0
@@ -240,10 +245,13 @@ __hw_draft_write() { __box_draft_write "$HW_DRAFT"; }
 # may have typed since __hw_draft_plan looked. Changed rows are planned again
 # (which can wait, or turn into a stash or nothing to clear) and HW_DRAFT is
 # rewritten, so what goes back is what is there now.
+# Right before /compact is typed, one last look (__hw_last_look) notes a message the user queued since
+# __hw_start looked (#106).
 __hw_act() {
   local compact="/compact $SMART_COMPACT_FORCED_COMPACT_TEXT" now try
+  local BOX_BEFORE_SUBMIT=__hw_last_look
   case "$HW_PLAN" in
-    none) __mux_send "$@" "$compact" ;;
+    none) __hw_last_look "$@"; __mux_send "$@" "$compact" ;;
     stash) __box_stash_send "$compact" "$@" ;;
     retype)
       for ((try = 0; ; try++)); do
@@ -257,6 +265,32 @@ __hw_act() {
       __box_retype_send "$compact" "$@" ;;
     *) return 1 ;;
   esac
+}
+
+# __hw_last_look <backend words...>: HW_LATE_QUEUED=1 when the box reads queued right now (the
+# queued message counted, unlike BOX_QUEUED_OK's reading), else 0.
+HW_LATE_QUEUED=0
+__hw_last_look() {
+  HW_LATE_QUEUED=0
+  [ "$(BOX_QUEUED_OK=0 __mux_inputbox_state "$@")" != queued ] || HW_LATE_QUEUED=1
+  return 0
+}
+
+# __hw_late_ahead: a message queued between __hw_start's look and the /compact (HW_LATE_QUEUED from
+# the last look, #106): the /compact went in behind it, so the phase gets ahead=1 after all. The write
+# comes after the /compact so that the look stays right before it; a Stop that came in between (the
+# turn before that message ended) already moved queued on to stopping, which goes back to queued with
+# ahead used up, as that Stop would have left it. Only while this flow's phase is still one of them.
+__hw_late_ahead() {
+  __lock "$HW_LOCK" || return 0
+  __state_read "$SDIR"
+  if [ "$IC_kind" = forced ]; then
+    case "$IC_phase" in
+      queued) IC_ahead=1; __state_write "$SDIR" ;;
+      stopping) IC_phase=queued IC_phase_at="$(date +%s)" IC_ahead=0; __state_write "$SDIR" ;;
+    esac
+  fi
+  __unlock
 }
 
 # __hw_start <main|sub|prompt|handback>: starts the compact-before-switch
@@ -280,8 +314,18 @@ __hw_act() {
 # on (armed_* copied, like a phase timeout), so the planned flow does not
 # re-arm until that window resets. The window's skip is not touched. A /compact
 # that cannot be sent puts back what this write changed.
+# A message the user queued (#106, story 43) does not stop the start: the
+# /compact is typed and queued behind it (BOX_QUEUED_OK, see
+# __mux_inputbox_state: #102 measured that it then runs as a slash command of
+# its own once that message's turn is over, never merged into it), and a draft
+# under it is moved out as usual. The phase records ahead=1 (see __on_stop).
+# When the queued message is the prompt that triggers the flow (sent while a
+# turn runs, so UserPromptSubmit fires at Enter), it is blocked and kept like
+# any, and that turn gets the stop request with the main agent's next tool
+# event (stop_pending), as a subagent's start does.
 __hw_start() {
-  local kind="$1" backend tmp rc
+  local kind="$1" backend tmp rc queued=0
+  local BOX_QUEUED_OK=1
   local -a bw
   local o_phase o_kind o_at o_sup o_skey o_swin o_sres o_pend o_sp o_int o_pc o_pause o_pobs
   [ -n "$SDIR" ] || return 1
@@ -295,6 +339,7 @@ __hw_start() {
   fi
   read -r -a bw <<< "$backend"
   __hw_draft_plan "${bw[@]}" || return 1
+  [ "$(BOX_QUEUED_OK=0 __mux_inputbox_state "${bw[@]}")" = queued ] && queued=1
 
   __lock "$HW_LOCK" || return 1
   __state_read "$SDIR"
@@ -306,7 +351,7 @@ __hw_start() {
   o_sp="$IC_stop_pending" o_int="$IC_interrupted" o_pc="$IC_pc_pid"
   IC_kind=forced
   __phase_set queued
-  IC_stop_pending=0 IC_interrupted=0 IC_pc_pid=0
+  IC_stop_pending=0 IC_interrupted=0 IC_pc_pid=0 IC_ahead="$queued"
   case "$o_phase" in
     armed|stopped|paused)
       # The upgrade is the takeover of the planned flow (back to standby in the
@@ -319,6 +364,7 @@ __hw_start() {
     main|handback) IC_interrupted=1 ;;
     sub) IC_stop_pending=1 ;;
     prompt)
+      [ "$queued" = 0 ] || IC_stop_pending=1
       tmp="$(mktemp "$HW_PROMPT.XXXXXX" 2>/dev/null)" \
         && { printf '%s' "$(__field prompt)" > "$tmp" && mv -f "$tmp" "$HW_PROMPT" || rm -f "$tmp"; } 2>/dev/null ;;
   esac
@@ -352,7 +398,7 @@ __hw_start() {
         # newer word and stays)
         [ "$IC_pause" != 0 ] || IC_pause="$o_pause" IC_pause_obs="$o_pobs"
         IC_suppress="$o_sup" IC_suppress_key="$o_skey" IC_suppress_win="$o_swin" IC_suppress_resets="$o_sres"
-        IC_stop_pending="$o_sp" IC_interrupted="$o_int" IC_pc_pid="$o_pc"
+        IC_stop_pending="$o_sp" IC_interrupted="$o_int" IC_pc_pid="$o_pc" IC_ahead=0
         __state_write "$SDIR"
       fi
       __unlock
@@ -371,6 +417,7 @@ __hw_start() {
     fi
     return 1
   fi
+  [ "$queued" = 1 ] || [ "$HW_LATE_QUEUED" != 1 ] || __hw_late_ahead
   case "$kind" in
     main) __emit_context PreToolUse "$SMART_COMPACT_STOP_TEXT" ;;
     handback) __emit_context UserPromptSubmit "$SMART_COMPACT_STOP_TEXT" ;;
@@ -468,6 +515,8 @@ __on_prompt() {
   # Both flows use __is_handback, so they agree on which prompts are the user
   # speaking.
   __is_handback "$(__field prompt)" && kind=handback
+  # The hold of a foreign compact (#106): the user's prompt is kept and blocked, no gate, no turn.
+  if [ "$HW_phase" = waiting ] && [ "$HW_held" = 1 ] && [ "$kind" = prompt ] && __hw_hold_prompt; then return 0; fi
   __hw_gate "$kind" UserPromptSubmit
   # A blocked prompt starts no turn.
   [ "$HW_STARTED" = 1 ] && [ "$kind" = prompt ] && return 0
@@ -484,13 +533,18 @@ __on_post_tool_use() {
   case "$HW_phase" in queued|stopping) __hw_deliver_stop PostToolUse ;; esac
 }
 
+# A message the user had queued when the flow started (ahead=1, #106) runs as a turn of its own
+# before the queued /compact: the first Stop ends the turn before it, so the phase stays queued
+# (queued has no timeout, stopping's would run during that turn) and the next Stop moves on.
 __on_stop() {
   __stamp_turn turn_stop
   __hw_step
   [ "$HW_phase" = queued ] || return 0
   __lock "$HW_LOCK" || return 0
   __hw_read
-  [ "$HW_phase" = queued ] && { __hw_phase stopping; __hw_write; }
+  if [ "$HW_phase" = queued ] && [ "$HW_ahead" = 1 ]; then HW_ahead=0; __hw_write
+  elif [ "$HW_phase" = queued ]; then __hw_phase stopping; __hw_write
+  fi
   __unlock
 }
 
@@ -518,7 +572,7 @@ __on_precompact() {
 __on_session_start() {
   case "$(__field source)" in startup|resume|clear) ;; *) return 0 ;; esac
   [ -n "$SDIR" ] || return 0
-  rm -f "$HW_PROMPT" "$HW_DRAFT" 2>/dev/null
+  rm -f "$HW_PROMPT" "$HW_DRAFT" "$HW_PROMPT_HOOK" 2>/dev/null
   [ -e "$HW_STATE" ] || return 0
   __lock "$HW_LOCK" || return 0
   __hw_read
@@ -883,10 +937,16 @@ HW_HOLD_FAILED=''
 # (__hw_on_signal) and a waiting for the statusline to show. held tells this waiting from the
 # forced flow's own. Then __round_hold waits for the round (and takes part in it, see there).
 # Whatever ends the hold (the round is over, claude is gone, a signal), the session goes back to
-# standby and NOTHING is sent: the compact was not this flow's to follow up, and the user's own
-# next word is what continues the session. No board: nothing at all happens, the hook is what it
-# always was (nothing is read or written).
+# standby and NOTHING of this flow's own is sent: the compact was not this flow's to follow up, and
+# the user's own next word is what continues the session. That word may come while the hold waits
+# (an auto-compact in a turn: UserPromptSubmit fires at Enter): it is kept and blocked
+# (__hw_hold_prompt, #106) and, once the round is over and claude still runs, goes back by the
+# blocked prompt's rules (__hw_foreign_after). The prompt and the nudge's draft are read in the same
+# lock that goes back to standby (which deletes both files), so a prompt blocked a moment later is
+# not lost: it finds standby and passes the gate. No board: nothing at all happens, the hook is
+# what it always was (nothing is read or written).
 __hw_hold_foreign() {
+  local go=0
   [ -n "$SDIR" ] || return 0
   if ! __round_exists; then __hw_foreign_draft; return 0; fi
   trap __hw_on_signal TERM HUP
@@ -902,47 +962,101 @@ __hw_hold_foreign() {
   # (the state lock is not held while waiting, and the board's lock is only held inside the gates)
   __round_hold __hw_wait_ok HW_HOLD_FAILED || true
   __SLEEP_PID=
-  # (before going idle, which deletes HW_DRAFT)
-  ! __hw_wait_ok || __hw_foreign_draft
   __hw_cs_lock || return 0
   __hw_read
-  if [ "$HW_phase" = waiting ]; then __hw_phase idle; __hw_write; fi
+  if [ "$HW_phase" = waiting ]; then
+    # (before going idle, which deletes HW_PROMPT and HW_DRAFT)
+    if __proc_claude_alive; then
+      go=1 HW_had_prompt=0 HW_prompt='' HW_prompt_hook=''
+      if [ -r "$HW_PROMPT" ]; then
+        HW_had_prompt=1; HW_prompt="$(cat "$HW_PROMPT" 2>/dev/null)"
+        HW_prompt_hook="$(cat "$HW_PROMPT_HOOK" 2>/dev/null)"
+      fi
+      # (only a nudge's file counts, see __hw_foreign_draft)
+      __box_draft_read "$HW_DRAFT" || DF_rid=''
+    fi
+    __hw_phase idle
+    __hw_write
+  fi
   __unlock
+  # Signals stay deferred through the send, so text and CR go out as a unit.
+  [ "$go" = 0 ] || __hw_foreign_after
   __hw_cs_leave
+}
+
+# __hw_hold_prompt: a prompt while __hw_hold_foreign holds (#106, story 44), like the one that starts
+# the forced flow: kept in HW_PROMPT and blocked. Only while that hold is still on (waiting, held=1),
+# checked and written under the lock the held hook reads the file in, so the prompt is either found
+# there or, the hold over, passes the gate (1: nothing written, nothing printed).
+# Claude Code takes the block, and puts the prompt back into the box, only once this whole hook is
+# over: the entry hooks/smart-compact.sh, this flow's parent, which waits for the planned flow too.
+# The hold can end before that, so the entry's pid and start time go into HW_PROMPT_HOOK with the
+# prompt, and __hw_foreign_after waits for it (nothing is written when the parent is not the entry,
+# a flow run on its own).
+__hw_hold_prompt() {
+  local tmp hook=''
+  case "$({ tr '\0' ' ' < "/proc/$PPID/cmdline"; } 2>/dev/null)" in
+    *smart-compact.sh*) hook="$PPID $(__proc_start "$PPID")" ;;
+  esac
+  __lock "$HW_LOCK" || return 1
+  __hw_read
+  if [ "$HW_phase" != waiting ] || [ "$HW_held" != 1 ]; then __unlock; return 1; fi
+  tmp="$(mktemp "$HW_PROMPT.XXXXXX" 2>/dev/null)" \
+    && { printf '%s' "$(__field prompt)" > "$tmp" && mv -f "$tmp" "$HW_PROMPT" || { rm -f "$tmp"; false; }; } 2>/dev/null \
+    || { __unlock; return 1; }
+  rm -f "$HW_PROMPT_HOOK" 2>/dev/null
+  if [ -n "$hook" ]; then
+    tmp="$(mktemp "$HW_PROMPT_HOOK.XXXXXX" 2>/dev/null)" \
+      && { printf '%s\n' "$hook" > "$tmp" && mv -f "$tmp" "$HW_PROMPT_HOOK" || rm -f "$tmp"; } 2>/dev/null
+  fi
+  __unlock
+  __emit_block
 }
 
 # __hw_foreign_draft: after a compact that is not this flow's, the draft another session's nudge
 # cleared out of the box (HW_DRAFT, see __round_nudge) is compared as __hw_resume compares the forced
-# flow's own: a stash by the follower once Claude Code puts it back, a typed-back draft at once. Only
-# a note (stderr or smart-compact-restore.log), never a key: no prompt was blocked and the agent was
-# not interrupted, so no 繼續 either. Only a nudge's file counts: its third line is
+# flow's own (__hw_foreign_after). Only a nudge's file counts: its third line is
 # `round=<id> at=<epoch>` (__box_draft_write). A file without it is the forced flow's own and is left
-# alone. A nudge's file is used once and deleted, and it is stale (deleted, not compared) when the
-# board now is another round than <id>, or when <epoch> is SMART_COMPACT_COMPACT_TTL_SEC or more ago
-# (a nudge whose session never compacted then). tmux only (a nudge clears no draft on screen).
+# alone. A nudge's file is used once and deleted.
 __hw_foreign_draft() {
+  __box_draft_read "$HW_DRAFT" || return 0
+  [ -n "$DF_rid" ] || return 0
+  rm -f "$HW_DRAFT" 2>/dev/null
+  HW_had_prompt=0 HW_prompt=''
+  __hw_foreign_after
+}
+
+# __hw_foreign_after: what goes back into the box after a compact that is not this flow's, on the DF_*
+# of a nudge's draft file (__box_draft_read; DF_rid empty: none) and HW_had_prompt/HW_prompt (a prompt
+# blocked while the hold waited, __hw_hold_prompt). The draft: a stash by the follower once Claude
+# Code puts it back, a typed-back draft at once, a note (stderr or smart-compact-restore.log) and
+# never a key. It is stale (not compared) when the board now is another round than <id>, or when
+# <epoch> is SMART_COMPACT_COMPACT_TTL_SEC or more ago (a nudge whose session never compacted then).
+# tmux only (a nudge clears no draft on screen). The prompt goes back by the blocked prompt's rules
+# (__hw_resume, __hw_after: a CR only when the box holds it as it was, put back first when Claude Code
+# did not, nothing into a queued box or a dialog, no CR on screen). The agent was not interrupted, so
+# no 繼續.
+__hw_foreign_after() {
   # shellcheck disable=SC2086  # the board fields, split on purpose (__RB_VARS)
   local backend box $__RB_VARS
   local -a bw
-  __box_draft_read "$HW_DRAFT" || return 0
-  [ -n "$DF_rid" ] || return 0
-  HW_had_prompt=0 HW_prompt='' HW_was_interrupted=0
-  HW_draft_mode="$DF_mode" HW_draft_readable="$DF_readable" HW_draft_rows="$DF_rows"
-  rm -f "$HW_DRAFT" 2>/dev/null
-  # (a copy is only ever one of __draft_save's files in this session's directory: anything else is not touched)
-  __draft_saved_ok "$DF_saved" "$SDIR" || DF_saved=''
-  __round_read
-  if { [ "$RB_exists" = 1 ] && [ "$RB_id" != "$DF_rid" ]; } || [ $(( $(date +%s) - DF_at )) -ge "$SMART_COMPACT_COMPACT_TTL_SEC" ]; then
-    # (stale: not compared, but a draft that was taken out of the box and never put back still has its copy)
-    if [ "$DF_mode" = retype-pending ] || [ -n "$DF_saved" ]; then __hw_saved_keep "the type-back of an older nudge was never done"; fi
-    return 0
-  fi
-  case "$HW_draft_mode" in stash|retype|retype-pending) ;; *) return 0 ;; esac
+  HW_was_interrupted=0 HW_draft_mode='' HW_draft_readable=0 HW_draft_rows=''
   backend="$(__mux_backend)"
   read -r -a bw <<< "$backend"
-  if [ "${bw[0]:-}" != tmux ]; then
-    if [ "$DF_mode" = retype-pending ] || [ -n "$DF_saved" ]; then __hw_saved_keep "no tmux"; fi
-    return 0
+  if [ -n "$DF_rid" ]; then
+    # (a copy is only ever one of __draft_save's files in this session's directory: anything else is not touched)
+    __draft_saved_ok "$DF_saved" "$SDIR" || DF_saved=''
+    __round_read
+    if { [ "$RB_exists" = 1 ] && [ "$RB_id" != "$DF_rid" ]; } || [ $(( $(date +%s) - DF_at )) -ge "$SMART_COMPACT_COMPACT_TTL_SEC" ]; then
+      # (stale: not compared, but a draft that was taken out of the box and never put back still has its copy)
+      if [ "$DF_mode" = retype-pending ] || [ -n "$DF_saved" ]; then __hw_saved_keep "the type-back of an older nudge was never done"; fi
+    elif [ "$DF_mode" != stash ] && [ "$DF_mode" != retype ] && [ "$DF_mode" != retype-pending ]; then
+      :
+    elif [ "${bw[0]:-}" != tmux ]; then
+      if [ "$DF_mode" = retype-pending ] || [ -n "$DF_saved" ]; then __hw_saved_keep "no tmux"; fi
+    else
+      HW_draft_mode="$DF_mode" HW_draft_readable="$DF_readable" HW_draft_rows="$DF_rows"
+    fi
   fi
   if [ "$HW_draft_mode" = retype-pending ]; then
     # (the nudge cleared the draft and its /compact went in without a CR; that /compact has run now, so the draft
@@ -950,17 +1064,45 @@ __hw_foreign_draft() {
     box="$(__mux_inputbox_state "${bw[@]}")"
     case "$box" in
       empty|placeholder)
-        if ! __mux_put "${bw[@]}" "$DF_text"; then __hw_saved_keep "unsure"; return 0; fi
-        HW_draft_mode=retype ;;
-      *) __hw_saved_keep "$box"; return 0 ;;
+        if __mux_put "${bw[@]}" "$DF_text"; then HW_draft_mode=retype; else __hw_saved_keep "unsure"; HW_draft_mode=''; fi ;;
+      *) __hw_saved_keep "$box"; HW_draft_mode='' ;;
     esac
+    [ -n "$HW_draft_mode" ] || DF_saved=''
   fi
+  [ "$HW_had_prompt" != 1 ] || __hw_prompt_hook_wait "${bw[@]}" || HW_had_prompt=0
+  [ -n "$HW_draft_mode" ] || [ "$HW_had_prompt" = 1 ] || return 0
+  [ -n "$backend" ] || return 0
   HW_CMP=''
   __hw_resume "${bw[@]}"
   # (a typed-back draft is compared at once: found as it was, its copy is not needed any more)
-  if [ -n "$DF_saved" ]; then
+  if [ -n "$HW_draft_mode" ] && [ -n "$DF_saved" ]; then
     if [ "$HW_draft_mode" = retype ] && [ "$HW_CMP" = same ]; then rm -f "$DF_saved"; else __hw_saved_keep "${HW_CMP:-unsure}"; fi
   fi
+}
+
+# __hw_prompt_hook_wait <backend words...>: before the blocked prompt is compared, the UserPromptSubmit
+# hook that blocked it (HW_prompt_hook, `<pid> <start>`, see __hw_hold_prompt) must be over: until then
+# Claude Code still shows the prompt as queued and has not put it back. Waits up to
+# SMART_COMPACT_PROMPT_HOOK_WAIT_SEC for that process (a pid now another process's, by its start time,
+# counts as over), then up to 1 s more for a box that still reads queued to be redrawn. 1 (with a
+# note, nothing sent) when the hook has not ended by then. Nothing recorded: 0 at once.
+__hw_prompt_hook_wait() {
+  local pid start end i
+  read -r pid start _ <<< "${HW_prompt_hook:-}"
+  case "$pid" in ''|*[!0-9]*) return 0 ;; esac
+  end=$(( $(date +%s) + SMART_COMPACT_PROMPT_HOOK_WAIT_SEC ))
+  while kill -0 "$pid" 2>/dev/null && [ "$(__proc_start "$pid")" = "$start" ]; do
+    if [ "$(date +%s)" -ge "$end" ]; then
+      __hw_note "the blocked prompt was not resubmitted (its UserPromptSubmit hook did not end)"
+      return 1
+    fi
+    sleep 0.1
+  done
+  for ((i = 0; i < 10; i++)); do
+    [ "$(__mux_inputbox_state "$@")" = queued ] || break
+    sleep 0.1
+  done
+  return 0
 }
 
 # __hw_saved_keep <why>: a cleared draft that is not back in the box as it was keeps its copy: the one the

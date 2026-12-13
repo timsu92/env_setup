@@ -194,22 +194,57 @@ s_dialog_draft() {
 }
 
 # ---- a prompt sent while a turn runs: UserPromptSubmit at Enter, the hook sees it queued ----
-# This checks the hooks' behaviour as it is now, which is the OLD rule: a queued message at the
-# forced flow's start makes it switch at once, with no compact. The spec has since changed (story 43
-# and its queued-message section: send /compact anyway, queued behind the message), which #106
-# implements; this scenario changes with it.
+# (#106, story 43) The box reads queued (Claude Code draws the prompt as queued while its hook runs), and
+# the forced flow queues its /compact behind it all the same instead of switching at once. The prompt is
+# blocked and kept, the running turn gets the stop request with its next tool event, the /compact runs
+# once that turn is over, and after the switch the prompt goes back by the blocked prompt's rules.
+# first_line <text>: the line of requests.log where <text> first shows up (0: never)
+first_line() { grep -n -m1 -F "$1" "$E/requests.log" 2>/dev/null | cut -d: -f1 || true; }
+compact_line() { grep -n -m1 'TEXT ONLY' "$E/requests.log" 2>/dev/null | cut -d: -f1 || true; }
 s_busy_prompt() {
   e2e_setup; e2e_launch
   big_context '"tool_when":"RUNTOOL","tool_cmd":"sleep 8","delay":0'
   submit "RUNTOOL please"; sleep 2.5
   threshold
-  submit "busy prompt"
-  wait_event 30 Stop 2; sleep 2; e2e_wait 10 idle
-  # (the hook reads the box as queued: Claude Code shows "Press up to edit queued messages" there
-  # while it runs, and the old queued rule switches at once instead of compacting)
-  ok "the prompt was not blocked: delivered to the model mid-turn" turns_have "busy prompt"
-  ok "switched at once (old behaviour, #106 changes it)" test "$(switched)" = 1
-  ok "no compact (old behaviour, #106 changes it)" test "$(compacts)" = 0
+  local n; n="$(nevents UserPromptSubmit)"
+  submit "busy prompt"; sleep 1.5
+  snap blocked
+  note "1.5 s after the busy prompt's Enter the box holds: $(box | paste -sd'|')"
+  wait_event 60 PostCompact 1 || bad "$SCEN" "PostCompact" "none in 60 s"
+  wait_event 20 UserPromptSubmit $((n + 2)) || true
+  sleep 2; e2e_wait 20 idle
+  snap after
+  ok "compacted once (the /compact queued behind the prompt ran after the turn)" test "$(compacts)" = 1
+  ok "switched once" test "$(switched)" = 1
+  ok "the hook got the prompt twice: blocked at Enter, then resubmitted" test "$(events UserPromptSubmit .prompt | grep -cxF '"busy prompt"')" = 2
+  eq "the prompt reached the model once, as the last turn" '"busy prompt"' "$(turns | grep -F 'busy prompt')"
+  ok "the prompt reached the model only after the compact" test "$(first_line 'busy prompt')" -gt "$(compact_line)"
+  ok "the box is empty afterwards" box_empty
+}
+# (#106) a message the user queued before the flow starts, then the prompt that starts it: the queued message
+# reaches the model first, the /compact after it (not merged into it), then the blocked prompt goes back.
+# (2.1.346 hands a message queued during a tool call to the running turn with that tool's result, as "The user
+# sent a new message while you were working: …", not as a turn of its own: the first run of this scenario saw it)
+s_busy_queued_ahead() {
+  e2e_setup; e2e_launch
+  big_context '"tool_when":"RUNTOOL","tool_cmd":"sleep 10","delay":0'
+  submit "RUNTOOL please"; sleep 2.5
+  submit "queued first"; sleep 1
+  threshold
+  submit "trigger prompt"; sleep 1.5
+  snap blocked
+  note "after the trigger prompt's Enter: $(cap | grep -E 'Queued|queued first|trigger prompt' | paste -sd'|')"
+  wait_event 80 PostCompact 1 || bad "$SCEN" "PostCompact" "none in 80 s"
+  sleep 3; e2e_wait 20 idle
+  snap after
+  ok "compacted once and switched once" test "$(compacts)/$(switched)" = 1/1
+  note "the queued message reached the model as: $(turns | grep -F 'queued first' | cut -c1-80)"
+  ok "the queued message reached the model once" test "$(turns | grep -cF 'queued first')" = 1
+  eq "the blocked prompt was the last turn, once" '"trigger prompt"' "$(turns | grep -F 'trigger prompt')"
+  eq "...and the last turn of all" '"trigger prompt"' "$(turns | tail -n1)"
+  ok "the queued message went before the compact" test "$(first_line 'queued first')" -lt "$(compact_line)"
+  ok "the trigger prompt went after it" test "$(first_line 'trigger prompt')" -gt "$(compact_line)"
+  ok "the box is empty afterwards" box_empty
 }
 
 # ---- a box taller than the screen: `↑ N more` / `↓ N more` on its borders ----

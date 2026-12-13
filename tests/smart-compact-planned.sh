@@ -1035,7 +1035,7 @@ FAKE_ON_CAPTURE="$T/pause-now" idle empty "2 1 0"
 ck "race-pause-vs-idle-nothing-sent" "" "$(sent)"
 st_all "race-pause-vs-idle-state" "phase=paused kind=planned pause=1 suppress=0"
 ck "race-pause-vs-idle-pause-ran" "$(jq -cn --arg r "$(bash -c '. "$1"; printf %s "$SMART_COMPACT_PAUSE_REPLY_PAUSED"' _ "$T/common-helpers.sh")" '{decision: "block", reason: $r}')" "$(jq -c . "$T/pause-now.out" 2>&1)"
-# stopped's 80 s run out between idle_prompt's box check and its lock (the injection moves phase_at
+# stopped's 80 s (the default threshold: the tests' config sets none) run out between idle_prompt's box check and its lock (the injection moves phase_at
 # back, as if the clock had crossed the limit there): the locked re-read applies the timeout, so the
 # session is not both back in standby (where another session may nudge it) and sent its own /compact
 FAKE_ON_CAPTURE="sed -i \"s/^phase_at=.*/phase_at=\$(( \$(date +%s) - 81 ))/\" '$SDIR/smart-compact-state'" idle empty "2 1 0" armed_key=ARMK armed_win=5h armed_resets=55
@@ -1786,7 +1786,7 @@ mv "$T/current.keep" "$T/current"
 rcmd phase=stopped kind=planned $FLAGS
 st_all "resume-cmd-stopped" "phase=stopped kind=planned $CLEARED"
 ck "resume-cmd-stopped-block" "rc=0 $(blk "$RS_STOPPED")" "rc=$RC $(outj)"
-# resume restarts stopped's 80 s: Claude Code's idle_prompt timer starts again at the blocked command,
+# resume restarts stopped's 80 s (the default threshold): Claude Code's idle_prompt timer starts again at the blocked command,
 # so a stopped entered 50 s ago must not expire before that idle_prompt (60 s after the command)
 rcmd phase=stopped kind=planned phase_at=$(( $(date +%s) - 50 )) armed_key=KEY1 armed_win=5h armed_resets=$R5
 ck "resume-cmd-stopped-timer-restarted" "stopped|yes" "$(st phase)|$([ $(( $(date +%s) - $(st phase_at) )) -le 5 ] && echo yes || echo no)"

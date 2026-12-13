@@ -25,8 +25,11 @@ SMART_COMPACT_ROUND_ASK_SEC="${SMART_COMPACT_ROUND_ASK_SEC:-120}"
 # `accounts` confirmation (a `cswap list`, up to 30 + 5 as well), with room to spare.
 SMART_COMPACT_SWITCH_CLAIM_TTL_SEC="${SMART_COMPACT_SWITCH_CLAIM_TTL_SEC:-120}"
 # stopped waits for idle_prompt, which Claude Code sends once per turn after the user has not
-# typed for messageIdleNotifThresholdMs (60000 by default): one that has not come 20 s after that
-# is not coming, and the session reads as standby again (nudgeable, see __round_nudge).
+# typed for messageIdleNotifThresholdMs (60000 by default, read from Claude Code's global config,
+# see __stopped_ttl): one that has not come SMART_COMPACT_IDLE_GRACE_SEC after that is not coming,
+# and the session reads as standby again (nudgeable, see __round_nudge). SMART_COMPACT_STOPPED_TTL_SEC
+# is that timeout with the default threshold, used when the setting cannot be read.
+SMART_COMPACT_IDLE_GRACE_SEC=20
 SMART_COMPACT_STOPPED_TTL_SEC=80
 # Both flows start a compact only when the context has reached this many tokens
 # (see __context_ready).
@@ -129,7 +132,7 @@ SMART_COMPACT_SKIP_REPLY_TAKEOVER='smart compact：這個窗口不再計畫切�
 # What /smart-compact-resume answers, by where it leaves the flow: stopped (the next idle_prompt, which
 # Claude Code sends after a blocked command as after a turn, types /compact), armed (the agent still
 # stops first), standby (nothing to start now), or a later phase of this flow or the forced flow's.
-SMART_COMPACT_RESUME_REPLY_STOPPED='smart compact：已恢復，一分鐘內沒有打字就會自動 compact'
+SMART_COMPACT_RESUME_REPLY_STOPPED='smart compact：已恢復，接下來一段時間沒有打字就會自動 compact'
 SMART_COMPACT_RESUME_REPLY_ARMED='smart compact：已取消暫停，agent 做完這個 task 停下後會自動 compact'
 SMART_COMPACT_RESUME_REPLY_STANDBY='smart compact：已清掉暫停、skip 與 suppress，下一次計畫切換照常進行'
 SMART_COMPACT_RESUME_REPLY_LATER='smart compact：已清掉暫停、skip 與 suppress，這次的流程照常進行'
@@ -2421,19 +2424,24 @@ __round_nudge_unclaim() {
 #   - a draft (#100): it is cleared out of the way first, as the forced flow does (__box_plan and the
 #     rest of the "clearing a draft" helpers), and the round waits for the session as usual. With no
 #     stash hint, one Ctrl+S and /compact once the box reads empty (__box_stash_send); with the hint
-#     and a single line that reads back whole, the line is cleared, /compact typed and the line typed
-#     back at once (__box_retype_send), after a last look that the box still holds what was looked at.
+#     and a draft that reads back whole (one line or more, __box_unwrap), the box is cleared, /compact
+#     typed and the text put back at once, typed or, with more than one line, pasted
+#     (__box_retype_send), after a last look that the box still holds what was looked at.
 #     The rows are left as `smart-compact-draft` in that session's own directory, for its PostCompact
 #     to compare once the draft is back (__hw_hold_foreign in smart-compact-forced.sh: a note, no
 #     key). A box that does not get empty marks it `skipped` (the session cannot take part, and its
 #     own later PreCompact still overwrites that with `compacting`). A hinted draft that cannot be
-#     read whole (overflow, pasted text, more than one line) gets nothing this lap and no mark: the
-#     next lap looks again. Before any of that, on tmux a box
+#     read whole (overflow, pasted text) gets nothing this lap and no mark: the next lap looks again.
+#     On screen the box text cannot be read (#99), but its state and the stash hint can: a draft with
+#     no hint is stashed the same way, with no rows in the file (readable=0, nothing is compared,
+#     Claude Code puts it back by itself), and one under the hint waits for the next lap like an
+#     unreadable one (closing review of #92). Before any of that, on tmux a box
 #     that holds exactly this nudge (__mux_box_text, every space, tab, CR and LF removed on both
 #     sides, as __hw_resume compares): our own half-sent one (__mux_send types the text and the
-#     CR as two calls and the CR can be rejected), which gets only a CR (__mux_cr). On screen
-#     the box text cannot be read and no Ctrl+S can be sent (#99), so a draft there, a half-sent
-#     nudge too, still marks the session `skipped`
+#     CR as two calls and the CR can be rejected), which gets only a CR (__mux_cr). On screen a
+#     half-sent nudge cannot be told from a draft: with no hint it is stashed and a new /compact
+#     typed (Claude Code then puts the half-sent text back into the box, where it waits unsent), and
+#     a half-sent one of a stash (under the hint its own Ctrl+S left) waits for the user
 #   - a dialog (__mux_inputbox_state's dialog), no box to be seen, or copy mode (unsure): nothing is
 #     done and nothing is marked, the next lap looks again
 # Under the lock the board is read again and the pick is looked at once more
@@ -2506,11 +2514,10 @@ __round_nudge() {
         if [ "${mw[0]}" = tmux ] && got="$(__mux_box_text "${mw[1]}" "${mw[2]}" </dev/null 2>/dev/null)" \
             && [ "$got" = "$want" ]; then
           act=cr
-        elif [ "${mw[0]}" != tmux ]; then
-          act=skip
         else
           # (#96's look at the box: anything it cannot decide now, a dialog or a hinted draft that
-          # cannot be read whole, waits for the next lap, with nothing sent and nothing marked)
+          # cannot be read whole, waits for the next lap, with nothing sent and nothing marked. On screen
+          # a draft with no stash hint is stashed, one under the hint waits, see __box_plan)
           __box_plan "${mw[@]}" </dev/null >/dev/null 2>&1 || continue
           case "$HW_PLAN" in
             none) ;;
@@ -2530,7 +2537,6 @@ __round_nudge() {
     if [ "$RB_exists" = 1 ] && __round_nudge_open "$sid" "$now" && ! __session_skips "${pick_dir[i]}"; then
       ok=1
       case "$act" in
-        skip) __round_put "$sid" skipped "$now" ;;
         cr)
           if __mux_cr "${mw[@]}" </dev/null >/dev/null 2>&1; then
             __round_put "$sid" sent "$now"
@@ -2659,11 +2665,45 @@ __forced_owns() {
   case "${IC_phase:-standby}" in queued|stopping|compacting|waiting) return 0 ;; *) return 1 ;; esac
 }
 
+# __stopped_ttl: prints stopped's timeout in seconds: Claude Code's messageIdleNotifThresholdMs
+# (rounded up to seconds) plus SMART_COMPACT_IDLE_GRACE_SEC. Claude Code reads the setting from its
+# global config, <CLAUDE_CONFIG_DIR or ~>/.claude.json (2.1.346 measured, the e2e scenario
+# idle-after-block), and only that file is read: a legacy .config.json next to it (which __obs_key
+# prefers for the account) does not hide it. A file or value that cannot be read, or one that is not a non-negative number,
+# gives SMART_COMPACT_STOPPED_TTL_SEC (the 60000 default plus the grace). Prints nothing else.
+__stopped_ttl() {
+  local cfg="${CLAUDE_CONFIG_DIR:-$HOME}/.claude.json" py v=''
+  if [ -f "$cfg" ] && [ -r "$cfg" ] && py="$(__json_parser)"; then
+    if [ -z "$py" ]; then
+      v="$(jq -r 'if type == "object" then .messageIdleNotifThresholdMs else null end
+        | if type == "number" and . >= 0 then (. / 1000 | ceil) else empty end' "$cfg" 2>/dev/null)"
+    else
+      v="$(IC_CFG="$cfg" "$py" - <<'PYEOF' 2>/dev/null
+import json, math, os
+try:
+    with open(os.environ['IC_CFG'], encoding='utf-8') as f:
+        d = json.load(f)
+    m = d.get('messageIdleNotifThresholdMs') if isinstance(d, dict) else None
+    if isinstance(m, (int, float)) and not isinstance(m, bool) and m >= 0:
+        print(int(math.ceil(m / 1000.0)), end='')
+except Exception:
+    pass
+PYEOF
+)"
+    fi
+  fi
+  case "$v" in
+    ''|*[!0-9]*) printf '%s' "$SMART_COMPACT_STOPPED_TTL_SEC" ;;
+    *) printf '%s' $((10#$v + SMART_COMPACT_IDLE_GRACE_SEC)) ;;
+  esac
+}
+
 # __phase_ttl_check <now>: works on the IC_* variables the caller just read
 # (the caller holds the lock and writes afterwards). A phase that outlived
 # its timeout goes back to standby with suppress=1 for the window it was
 # armed on; armed_* is copied rather than asking the helper because the
-# helper must not run under the lock. Returns 0 when it expired one. A phase
+# helper must not run under the lock. stopped's timeout follows Claude Code's idle_prompt
+# threshold (__stopped_ttl). Returns 0 when it expired one. A phase
 # the forced flow owns is never expired here (it runs its own timeouts).
 __phase_ttl_check() {
   local ttl
@@ -2671,7 +2711,7 @@ __phase_ttl_check() {
   case "$IC_phase" in
     to-compact|continuing) ttl="$SMART_COMPACT_SENT_TTL_SEC" ;;
     compacting) ttl="$SMART_COMPACT_COMPACT_TTL_SEC" ;;
-    stopped) ttl="$SMART_COMPACT_STOPPED_TTL_SEC" ;;
+    stopped) ttl="$(__stopped_ttl)" ;;
     *) return 1 ;;
   esac
   [ $(( $1 - IC_phase_at )) -gt "$ttl" ] || return 1
@@ -3484,8 +3524,9 @@ __typeback_save() {
 # on an empty box it pops the stash instead, so a caller sends it at most once
 # per compact, after it has won its lock. These work on the caller's
 # HW_PLAN, HW_DRAFT_ROWS, HW_DRAFT_READABLE, HW_DRAFT_TEXT and HW_DRAFT_N (a
-# caller that is not the forced flow makes them local). tmux only past the
-# box state: screen's hardcopy keeps one byte per character (#99).
+# caller that is not the forced flow makes them local). On screen the
+# hardcopy keeps one byte per character (#99), so only the box state and the
+# ASCII stash hint are read there: never the rows.
 
 # __box_plan <backend words...>: one look at the box, the decision in HW_PLAN:
 # none (empty or a placeholder), stash (a draft and no stash hint: Ctrl+S) or
@@ -3495,9 +3536,13 @@ __typeback_save() {
 # __mux_put). The box's rows go in HW_DRAFT_ROWS (HW_DRAFT_N of them),
 # HW_DRAFT_READABLE says whether they are the whole text (no overflow marker,
 # no pasted text placeholder), HW_DRAFT_TEXT holds the text to type back.
+# On screen (#99, closing review of #92) a draft with no stash hint is a
+# stash with no rows (HW_DRAFT_READABLE=0: nothing is compared later, Claude
+# Code puts the draft back by itself) and one under the hint is 2, as it can
+# be neither stashed nor read back.
 # 0: decided. 2: not now (a dialog is open, or a hinted draft cannot be read
-# whole: overflow, pasted text), the caller waits or looks
-# again later. 1: no (unsure box, no rows, a draft on screen).
+# whole: overflow, pasted text, screen), the caller waits or looks
+# again later. 1: no (unsure box, no rows, no box head on screen).
 __box_plan() {
   local head rows hint more pasted w again
   HW_PLAN=none HW_DRAFT_ROWS='' HW_DRAFT_READABLE=0 HW_DRAFT_TEXT='' HW_DRAFT_N=0
@@ -3509,6 +3554,13 @@ __box_plan() {
       dialog) return 2 ;;
       *) return 1 ;;
     esac
+    if [ "$1" = screen ]; then
+      head="$(__mux_box_head_screen "$2" "$3")" || return 1
+      read -r hint more pasted <<< "$head"
+      [ "$hint" = 1 ] && return 2
+      HW_PLAN=stash
+      return 0
+    fi
     [ "$1" = tmux ] || return 1
     rows="$(__mux_box_read "$2" "$3")" || return 1
     head="${rows%%$'\n'*}"

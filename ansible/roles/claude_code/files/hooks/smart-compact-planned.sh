@@ -490,11 +490,11 @@ __resume_preread() {
 #   standby -> stopped when a completion now would arm (budget <= SMART_COMPACT_ARM_TASKS, a
 #              multiplexer, a context that reached SMART_COMPACT_MIN_CONTEXT), armed on this account
 #              and window like an arming; else it stays standby
-#   stopped -> stopped, its timer started again (SMART_COMPACT_STOPPED_TTL_SEC from now)
+#   stopped -> stopped, its timer started again (__stopped_ttl from now)
 #   any other phase, and a phase of the forced flow: only the flags
 # A standby that would stop stays standby when the account or a window changed between the budget's
 # reading and the lock. stopped is then left to idle_prompt as after a turn: Claude Code sends one
-# after a blocked command too (spike on 2.1.346, #97), restarting its timer there, so nothing is typed
+# after a blocked command too (spike on 2.1.346, #97; e2e idle-after-block), restarting its timer there, so nothing is typed
 # here. The helper, the budget and the transcript
 # are read before the lock, only when the phase may stop. dirty is not counted (no turn runs). Text
 # typed after the command goes back into the input box (__type_back), and then no idle_prompt comes
@@ -558,7 +558,7 @@ __on_resume_cmd() {
   if __planned_owns; then
     case "$IC_phase" in
       # (stopped's timer starts again: Claude Code's idle_prompt timer restarts at the blocked command,
-      # so the 80 s from the first entry into stopped could run out before that idle_prompt comes)
+      # so the timeout from the first entry into stopped, __stopped_ttl, could run out before that idle_prompt comes)
       stopped) __phase_set stopped; reply="$SMART_COMPACT_RESUME_REPLY_STOPPED" ;;
       armed) reply="$SMART_COMPACT_RESUME_REPLY_ARMED" ;;
       standby)

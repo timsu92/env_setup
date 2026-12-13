@@ -292,6 +292,36 @@ esac
 ONSEND
 FAKE_ON_SEND="bash '$T/onsend-stop.sh' \"\$@\"" send PreToolUse --arg tool_name Bash
 ck start-late-queued-stop-between "stop=yes state=queued ahead=0" "stop=$([ -e "$CC/stop-once" ] && echo yes || echo no) state=$(hw phase) ahead=$(hw ahead)"
+# (closing review, codex P2) the user sends a prompt after the last look's capture is over and before /compact is
+# typed: no capture sees it, but its UserPromptSubmit (fired at Enter, #102) finds the phase queued and records ahead=1
+# under the lock, so the first Stop (the turn before that prompt) does not move on to stopping
+reset; cc_reset; seq_set "switch 2"
+cat > "$T/onsend-ups.sh" <<ONSEND
+case "\$*" in *'/compact '*)
+  [ -e '$CC/ups-once' ] || { : > '$CC/ups-once'
+    jq -n --arg tp '$TP' '{session_id: "sess1", transcript_path: \$tp, cwd: "/tmp", hook_event_name: "UserPromptSubmit", prompt: "one more thing"}' \
+      | '$T/hooks/smart-compact.sh' > '$CC/ups-out' 2>/dev/null; } ;;
+esac
+bash '$T/cc.sh' send "\$@"
+ONSEND
+FAKE_ON_SEND="bash '$T/onsend-ups.sh' \"\$@\"" send PreToolUse --arg tool_name Bash
+ck start-late-prompt-ahead "ups=yes out= keys=/compact${NL}<CR> state=queued ahead=1" \
+  "ups=$([ -e "$CC/ups-once" ] && echo yes || echo no) out=$(cat "$CC/ups-out" 2>/dev/null) keys=$(keys) state=$(hw phase) ahead=$(hw ahead)"
+send Stop
+ck start-late-prompt-first-stop "queued 0" "$(hw phase) $(hw ahead)"
+# a prompt while queued with a stop request waiting (the busy-prompt start): one locked write does both, the stop
+# request goes out (interrupted=1) and ahead=1
+reset; hw_state phase=queued ahead=0 stop_pending=1
+send UserPromptSubmit --arg prompt 'one more thing'
+ck queued-prompt-ahead-stop-delivered "stop_pending=0 interrupted=1 ahead=1" "stop_pending=$(hw stop_pending) interrupted=$(hw interrupted) ahead=$(hw ahead)"
+# stopping: the turn before the /compact is over, a prompt now is behind it and records nothing
+reset; hw_state phase=stopping ahead=0
+send UserPromptSubmit --arg prompt 'one more thing'
+ck stopping-prompt-no-ahead "stopping 0" "$(hw phase) $(hw ahead)"
+# a smart compact command while queued is no message for the queue (the hook blocks it, no turn)
+reset; hw_state phase=queued ahead=0
+send UserPromptSubmit --arg prompt '/smart-compact-pause'
+ck queued-command-no-ahead "queued 0" "$(hw phase) $(hw ahead)"
 # the flow cannot start for another reason (Ctrl+S does not empty the box): the direct switch, as before
 reset; cc_reset 'half typed'; echo during-turn > "$CC/queued"; : > "$CC/cs-noop"; cc_draw; seq_set "switch 2" "switch 2" "switch 2"
 send PreToolUse --arg tool_name Bash

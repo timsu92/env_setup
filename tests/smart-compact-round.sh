@@ -346,6 +346,8 @@ else
   done < <(grep '^cswap switch ' "$FAKE_LOG" 2>/dev/null)
 fi
 case "${1:-}" in
+  # `current`: $STUB_CURRENT_LINE when a row sets it (a resume's budget), else the gate's answer below
+  current) [ -n "${STUB_CURRENT_LINE:-}" ] && { printf '%s\n' "$STUB_CURRENT_LINE"; exit 0; } ;;
   accounts)
     for n in 1 2 3; do a=0; [ "$n" = "$active" ] && a=1; printf '%s k%s %s 1 0 0 0 0 - -\n' "$n" "$n" "$a"; done
     exit 0 ;;
@@ -1524,6 +1526,58 @@ SMART_COMPACT_SELF=sidA icx "__round_nudge $NOW" 2>/dev/null & n2=$!
 wait "$n1" "$n2"
 unset FAKE_ON_CAPTURE
 ck nudge-two-waiters-one-send "1|session sidB sent $NOW" "$(sent %5)|$(bsb)" "two waiters (both sidA) pick sidB at the same time, both looking at its box before either sends: it gets one /compact, not two"
+
+# /smart-compact-resume (#97) in sidB while sidA's nudge decides: whatever the order, sidB gets one /compact.
+# bcompacts: every /compact that went to sidB's pane %5 (the nudge's and sidB's own idle_prompt's)
+bcompacts() { grep -c 'send-keys -l -t %5 /compact' "$FAKE_LOG"; }
+# bfield <key>: a key of sidB's state (the last line wins)
+bfield() { sed -n "s/^$1=//p" "$IC_TMP_BASE/-x/sidB/smart-compact-state" | tail -n1; }
+# bsend <event> [jq args]: sidB's own hook (its pane is %5)
+bsend() { TMUX_PANE=%5 send sidB "$@"; }
+# once_inject <snippet>: a FAKE_ON_CAPTURE that runs <snippet> at the first capture only (the snippet's
+# own hook captures too, which must not run it again)
+once_inject() {
+  rm -f "$T/inject-once"
+  cat > "$T/inject" <<INJ
+#!/usr/bin/env bash
+[ -e "$T/inject-once" ] && exit 0
+: > "$T/inject-once"
+$1
+INJ
+  chmod +x "$T/inject"
+}
+RESUME_B="jq -n --arg tp '$T/projects/-x/sidB.jsonl' '{session_id: \"sidB\", transcript_path: \$tp, cwd: \"/tmp\", hook_event_name: \"UserPromptSubmit\", prompt: \"/smart-compact-resume\"}' | TMUX_PANE=%5 '$T/hooks/smart-compact.sh' > '$T/o-resume' 2>/dev/null"
+# paused -> stopped before the nudge looks at sidB: stopped is not picked (its idle_prompt is coming)
+nfresh; board "started $NOW"; bstate sidB "phase=paused" "kind=planned" "phase_at=$NOW"
+bsend UserPromptSubmit --arg prompt /smart-compact-resume
+nudge "$NOW"
+ck race-resume-paused-before-nudge "0|stopped" "$(bcompacts)|$(bfield phase)" "sidB resumes (paused -> stopped) before the nudge reads its phase: the nudge sends nothing"
+bsend Notification --arg notification_type idle_prompt
+ck race-resume-paused-before-nudge-idle "1|to-compact" "$(bcompacts)|$(bfield phase)" "then sidB's own idle_prompt types the one /compact"
+# the nudge has read sidB as paused (not picked) and works on its other pick, sidC: the resume lands at
+# sidC's box check, so sidB is stopped by the time the nudge sends to sidC, and gets nothing from it
+nfresh; sim sidC 300000 idle %6; cp "$T/screen-empty" "$FAKE_SCREEN_DIR/%6"; echo "2 1 0" > "$FAKE_SCREEN_DIR/%6.cursor"
+board "started $NOW"; bstate sidB "phase=paused" "kind=planned" "phase_at=$NOW"
+once_inject "$RESUME_B"
+FAKE_ON_CAPTURE="$T/inject" nudge "$NOW"
+ck race-resume-paused-during-nudge "0|1|stopped|$(icx 'printf %s "$SMART_COMPACT_RESUME_REPLY_STOPPED"')" "$(bcompacts)|$(sent %6)|$(bfield phase)|$(jq -r .reason "$T/o-resume" 2>&1)" "sidB resumes while the nudge decides (at sidC's box check): sidC is sent, sidB nothing"
+bsend Notification --arg notification_type idle_prompt
+ck race-resume-paused-during-nudge-idle "1|to-compact" "$(bcompacts)|$(bfield phase)" "then sidB's own idle_prompt types the one /compact"
+# standby -> stopped after the nudge picked sidB (sidB's real resume, at sidB's box check: budget 2 from
+# a `current` line and a history entry, a context of 300000, pane %5): the nudge's /compact goes out, and
+# sidB's PreCompact takes its stopped over (standby), so the idle_prompt that would follow the block
+# types nothing
+nfresh; board "started $NOW"
+R5B=$((NOW + 9000)) R7B=$((NOW + 90000))
+export STUB_CURRENT_LINE="usage KEY1 50 $R5B 20 $R7B 97 99 120 3"
+printf '1\tL\t1\tKEY1\t10\t%s\t10\t%s\t0\t20\t-\t1\t10\t%s\t1\t10\t%s\n' $R5B $R7B $R5B $R7B > "$IC_TMP_BASE/-x/smart-compact-history"
+once_inject "$RESUME_B"
+FAKE_ON_CAPTURE="$T/inject" nudge "$NOW"
+unset STUB_CURRENT_LINE
+ck race-resume-standby-during-nudge "1|stopped|KEY1|$(icx 'printf %s "$SMART_COMPACT_RESUME_REPLY_STOPPED"')" "$(bcompacts)|$(bfield phase)|$(bfield armed_key)|$(jq -r .reason "$T/o-resume" 2>&1)" "sidB's resume turns its standby into stopped after the nudge picked it: the nudge's /compact is sent"
+bsend PreCompact --arg trigger manual
+bsend Notification --arg notification_type idle_prompt
+ck race-resume-standby-during-nudge-idle "1|standby" "$(bcompacts)|$(bfield phase)" "sidB's PreCompact takes the stopped over and its idle_prompt sends nothing: one /compact in all"
 
 # when to nudge (#94): an idle session whose cache is still well hot waits until every busy session on the list has
 # started compacting (or is done), so it does not stop for good while the others still work. sidC (pane %6) is busy.

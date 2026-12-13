@@ -44,8 +44,8 @@ spec B 寫的是「兩支 hook 合併成一支、一個狀態機」，程式碼�
   - `waiting`：compact 完，正在挑帳號或等帳號可用 (兩種流程共用)
   - `continuing`：計畫流程已經打入「繼續」，等它送達
 - **kind**：這個 phase 屬於哪種流程，`planned` 或 `forced`，`standby` 時是空的。計畫流程把 `kind=forced` 的 phase 一律看成 `standby`，強制流程也只認 `kind=forced` 而且 phase 是 `queued`、`stopping`、`compacting`、`waiting` 的狀態 (`__planned_owns`、`__forced_owns`)。強制流程在自己的程式裡把 `standby` 叫做 `idle`
-- **skip**：使用者用 `/smart-compact-skip` 要求這次計畫切換不要自動 compact。任何回到 `standby` 的轉換都會清掉它
-- **pause、pause_obs**：使用者用 `/smart-compact-pause` 設的旗標，計畫流程到 compact 之前改成進入 `paused`。流程離開 `paused` 時用掉，`SessionStart` 也清掉，回到 `standby` 不會清它。`pause_obs` 是旗標對應的帳號與兩個窗口的 reset 時間 (`<帳號> <5h reset> <7d reset>`)，之後不一樣了就丟掉旗標 (故事 20)
+- **skip**：使用者用 `/smart-compact-skip` 要求這次計畫切換不要自動 compact。任何回到 `standby` 的轉換都會清掉它，`/smart-compact-resume` 也清掉
+- **pause、pause_obs**：使用者用 `/smart-compact-pause` 設的旗標，計畫流程到 compact 之前改成進入 `paused`。流程離開 `paused` 時用掉，`SessionStart` 與 `/smart-compact-resume` 也清掉，回到 `standby` 不會清它。`pause_obs` 是旗標對應的帳號與兩個窗口的 reset 時間 (`<帳號> <5h reset> <7d reset>`)，之後不一樣了就丟掉旗標 (故事 20)
 - **user_compact**：使用者在 `paused` 時自己 compact (或 auto-compact) 的那一次流程，切完帳號不送「繼續」
 - **suppress**：計畫流程被接手或逾時後設的抑制旗標，連同 `suppress_key`/`suppress_win`/`suppress_resets` 記下當時的帳號與窗口。只要目前的帳號與那個窗口的 reset 時間沒變 (誤差在 helper 的 3 秒容許內)，計畫流程就不再進入 `armed`，帳號換了或窗口 reset 了才解除
 - **armed_key、armed_win、armed_resets**：進入 `armed` 時記下的帳號、預算依據的窗口與它的 reset 時間，之後設 suppress 時常從這裡複製
@@ -276,9 +276,18 @@ handback (`<agent-message `、`<task-notification>`) 不是使用者說話，計
 
 - **`/smart-compact-pause`**：先不要 compact。在任何 phase 都設 pause 旗標，`stopped` 時立刻進入 `paused`，`armed` 時等 agent 停下才進入，`standby` 時留到下一次計畫切換，`to-compact` 之後的 phase 只設旗標，這次的 compact 照常進行。細節見故事 20
 - **`/smart-compact-skip`**：在任何 phase 都設 `skip=1`，第三行多出 ` skip`。它不取消暫停指示，agent 仍會做完 task 並停下，只是 `stopped` 時的 `idle_prompt` 不做任何事。之後的結果是使用者送 prompt 而進入 `paused`，或是 80 秒後 `stopped` 逾時而回到 `standby` 並設 suppress。skip 在任何回到 `standby` 的轉換都會清掉，包括強制流程結束時。在 `standby` 時預先下的 skip 會留到下一次計畫切換，因為進入 `armed` 不會清它。spec #92 之後它會換成真正的 skip (#98)
-- **`/smart-compact-standby`**：`armed`、`stopped` 或 `paused` 時回到 `standby`，同時清掉 `skip` 與 suppress，從 `paused` 回去時 pause 旗標也用掉。其他 phase 只清這兩個旗標，phase 不變。hook 不另外注入取消指示，而是由 skill 的內容告訴模型暫停已經取消。因為 suppress 也清了，下一個 task 完成時預算仍 ≤ 2 就會再進入 `armed`
+- **`/smart-compact-resume`**：清掉 pause 旗標 (連同 `pause_obs`)、`skip` 與 suppress，然後依當下的 phase 馬上重算，讓暫停或讓開過的流程接著做：
+  - `paused` → `stopped`，之後照常等 `idle_prompt` 送 `/compact`。帳號或窗口在 `paused` 期間換了的話 (故事 20 第 7 點的比對)，那個 `paused` 已經不算數，改成照下面 `standby` 的規則重算
+  - `armed` 維持 `armed`，帶著的 pause 旗標取消，agent 停下後照常 compact
+  - `standby` 而這時完成一個 task 就會進入 `armed` (預算 ≤ 2、在 tmux 或 screen 裡、context 達到 `SMART_COMPACT_MIN_CONTEXT`) 時直接進入 `stopped`，跟進入 `armed` 一樣記下 `armed_key`、`armed_win`、`armed_resets` 與 `cheap_obs`，不用等下一個 task 完成。條件不成立就維持 `standby`，helper 失敗而不知道預算時也一樣。預算是拿鎖之前讀的，鎖底下再看一次帳號與兩個窗口的 reset (跟 `cheap_obs` 一樣的比對)，這段時間別的 session 切了帳號或窗口 reset 了，那份預算就不算數，維持 `standby`。鎖底下讀不到帳號或用量 hint 而拿鎖之前讀得到時 (例如切到一個還沒有 hint 的帳號) 也當成換了
+  - `stopped` 維持 `stopped`，但 80 秒的逾時從 resume 重新算，因為 Claude Code 的 `idle_prompt` 計時也從被 block 的指令重新算 (見下面)，不重算的話進入 `stopped` 超過 20 秒後下的 resume 會在 `idle_prompt` 來之前就逾時
+  - 其他 phase (`to-compact` 之後的 phase、強制流程的 phase) 只清旗標，phase 不變
 
-`/smart-compact-pause` 由 hook 處理並 block (故事 20)，模型看不到也不跑回合。另外兩個指令的 skill 都設 `disable-model-invocation: true`，hook 認得 `prompt` 的第一個字是指令名稱，或內含 `<!-- smart-compact:skip -->`、`<!-- smart-compact:standby -->` 標記，處理完之後模型照樣讀 skill 回一句話。舊的 `/ideal-compact-*` 現在只是一般 prompt。
+`/smart-compact-pause` 與 `/smart-compact-resume` 由 hook 處理並 block (故事 20 第 2、3 點)，模型看不到也不跑回合，`dirty` 也不加。resume 的理由依結果是 `SMART_COMPACT_RESUME_REPLY_STOPPED`、`_ARMED`、`_STANDBY`、`_LATER` 其中一個，指令後面多打的文字照 pause 的規則打回框裡。helper、預算與 transcript 只在可能進入 `stopped` 時讀，而且都在拿鎖之前，鎖底下重讀 phase 才決定。`/smart-compact-skip` 的 skill 設 `disable-model-invocation: true`，hook 認得 `prompt` 的第一個字是指令名稱，或內含 `<!-- smart-compact:skip -->` 標記，處理完之後模型照樣讀 skill 回一句話。`/smart-compact-standby` 已經由 resume 取代並拿掉 (#97)，它的名稱與 `<!-- smart-compact:standby -->` 標記現在只是一般 prompt，舊的 `/ideal-compact-*` 也是。
+
+**resume 進入 `stopped` 之後由 `idle_prompt` compact**：指令被 block 時沒有模型回合，但 Claude Code 2.1.346 在被 block 的指令之後，一樣會在使用者 `messageIdleNotifThresholdMs` (預設 60000) 沒打字時發出 `idle_prompt` (#97 在 Docker 實測，計時從 block 重新算)。所以照 `stopped` 原本的規則等它，hook 不另外送鍵，80 秒的逾時也照舊。例外是指令後面多打的文字被打回框裡時，打字會讓 `idle_prompt` 不發出，就算發了，框裡是 `draft` 也會進入 `paused`，所以通常是 80 秒後 `stopped` 逾時回到 `standby` 並設 suppress，跟 `stopped` 時打了字又沒送出一樣。
+
+**resume 與別的 session 的 nudge 同時發生**：nudge 只送給 phase 讀成 `standby` 或 `armed` 的 session，`paused` 與還沒逾時的 `stopped` 都不送。所以 resume 把 `paused` 改成 `stopped` 不論落在 nudge 判斷之前或之中，nudge 都不送，`/compact` 只由這個 session 自己的 `idle_prompt` 送一次 (測試列 `race-resume-paused-before-nudge`、`race-resume-paused-during-nudge`)。`standby` 進入 `stopped` 剛好落在 nudge 選中它之後、送鍵之前時，nudge 的 `/compact` 照樣送出，而這個 session 的 `PreCompact` 看到不是自己送的 compact 就接手回到 `standby`，之後的 `idle_prompt` 什麼都不送，所以也只有一次 (`race-resume-standby-during-nudge`)。這要靠 nudge 的 `/compact` 比 `idle_prompt` 早到，而 nudge 打進閒置 session 的 `/compact` 會馬上執行，`idle_prompt` 則要等使用者一分鐘沒打字才發。
 
 ### 強制切換放行使用者的 prompt，但流程照樣進行
 
@@ -696,7 +705,7 @@ pid   project  name  status                     context  cache    mux     compac
 
 情境是 session 跑在 tmux 裡，計畫流程已經要求 agent 做完這個 task 就停 (`armed`)。使用者剛好回來，想跟 agent 多聊幾句再讓它 compact，或是框裡打著一段還沒送出的話。
 
-**phase 變化**：`armed` → `stopped` → `paused` → (使用者 `/compact`) `compacting` → `waiting` → `standby`。帳號或窗口換了、`SessionStart` 時 `paused` → `standby`，帳號到門檻時 `paused` → `queued` (照故事 3)
+**phase 變化**：`armed` → `stopped` → `paused` → (使用者 `/compact`) `compacting` → `waiting` → `standby`。帳號或窗口換了、`SessionStart` 時 `paused` → `standby`，帳號到門檻時 `paused` → `queued` (照故事 3)，`/smart-compact-resume` 時 `paused` → `stopped`
 
 1. **進入 `paused` 的三種方式**：
    - `stopped` 時使用者送出一般 prompt (故事 4)
@@ -717,14 +726,15 @@ pid   project  name  status                     context  cache    mux     compac
 6. **帳號到門檻**：強制流程的啟動條件 (故事 2 步驟 2) 也允許 `paused`，升級跟 `stopped` 一樣 (故事 3)，設 suppress，pause 旗標用掉。被擋下的 prompt 照故事 2 保存
 7. **帳號或窗口換了**：主 agent 的 tool call 與使用者的 prompt 在 `paused` 時，拿 `~/.claude.json` 的帳號與 statusline 的用量 hint 算出目前的帳號與兩個窗口的 reset 時間 (不呼叫 cswap)，跟進入 `armed` 時記下的 `cheap_obs` 比。帳號不同，或任一個 reset 差超過 3 秒，就回到 `standby`，旗標用掉，因為那份預算已經不算數。兩邊有一邊不知道時不比。subagent 的 tool call 不看，跟 `armed` 的重新評估一樣
 8. **`SessionStart`**：`startup`、`resume`、`clear` 時回到 `standby`，清掉 pause 旗標，跟其他 phase 一樣
+9. **`/smart-compact-resume`**：回到 `stopped`，pause 旗標用掉，之後跟故事 1 一樣等 `idle_prompt` 送 `/compact` (故事 4)。帳號或窗口換了的話照第 7 點回到 `standby`，再照 `standby` 的規則重算
 
-**pause 旗標什麼時候不見**：從 `paused` 離開時 (上面的 5 到 8，以及 `/smart-compact-standby`) 用掉。在 `standby` 或 `armed` 時下的旗標記下 `pause_obs`，等到 `standby` 裡下一次 task 完成要算預算時，目前的帳號或任一個窗口的 reset 跟它不同就丟掉，這一次照常進入 `armed`。所以 `armed` 時下了 pause，之後強制流程接手並切了帳號，或窗口 reset 讓 `armed` 取消回到 `standby`，那個旗標都不會拿去暫停新窗口的計畫切換。在 `to-compact` 之後的 phase 與強制流程的 phase 下的旗標一開始沒有 `pause_obs`，不會因為這次流程自己切帳號而丟掉，因為旗標是要留給下一次的。它在那次流程回到 `standby` 的那一刻 (計畫流程的「繼續」送達、逾時、被接手，或強制流程結束) 記下當時的帳號與窗口，所以之後換了一樣丟掉，不必等到下一次 task 完成。那一刻讀不到 hint 時才改在第一次算預算時記下。回到 `standby` 本身不清它。
+**pause 旗標什麼時候不見**：從 `paused` 離開時 (上面的 5 到 9) 用掉，`/smart-compact-resume` 在任何 phase 都清掉它。在 `standby` 或 `armed` 時下的旗標記下 `pause_obs`，等到 `standby` 裡下一次 task 完成要算預算時，目前的帳號或任一個窗口的 reset 跟它不同就丟掉，這一次照常進入 `armed`。所以 `armed` 時下了 pause，之後強制流程接手並切了帳號，或窗口 reset 讓 `armed` 取消回到 `standby`，那個旗標都不會拿去暫停新窗口的計畫切換。在 `to-compact` 之後的 phase 與強制流程的 phase 下的旗標一開始沒有 `pause_obs`，不會因為這次流程自己切帳號而丟掉，因為旗標是要留給下一次的。它在那次流程回到 `standby` 的那一刻 (計畫流程的「繼續」送達、逾時、被接手，或強制流程結束) 記下當時的帳號與窗口，所以之後換了一樣丟掉，不必等到下一次 task 完成。那一刻讀不到 hint 時才改在第一次算預算時記下。回到 `standby` 本身不清它。
 
 **`stopped` 時 pause 與 `idle_prompt` 同時到**：`idle_prompt` 看完輸入框之後、拿鎖之前，pause 先把 phase 改成 `paused`，`idle_prompt` 在鎖底下重讀發現不是 `stopped` 就什麼都不送 (測試列 `race-pause-vs-idle`)。反過來 `idle_prompt` 先送出 `/compact`，phase 已經是 `to-compact`，pause 只設旗標，這次照常 compact。
 
 **statusline**：第三行是 `[paused]`，有 ledger 時是 `📋 … budget … [paused]`。還沒用到的 pause 旗標在標籤後面顯示成 ` pause`，例如 `[armed] pause`，`standby` 而有 ledger 時是 `📋 … budget … pause`，沒有 ledger 時只有 `pause`。`paused` 時不另外顯示 ` pause`。
 
-spec #92 的〈`paused`〉說 `/smart-compact-resume` 從 `paused` 回到 `stopped`，那是 #97 的範圍，這裡還沒有。`/smart-compact-standby` 在 spec 裡沒有提到 `paused`，實作時讓它也能從 `paused` 回到 `standby`，否則下了 pause 之後沒有指令可以取消。spec 只說「帳號或窗口換了」，沒有說怎麼發現，實作時用上面第 7 點的便宜比對，所以只在有 hook 事件時才發現，使用者不在場時 statusline 會一直顯示 `[paused]`，直到下一個事件。
+spec 只說「帳號或窗口換了」，沒有說怎麼發現，實作時用上面第 7 點的便宜比對，所以只在有 hook 事件時才發現，使用者不在場時 statusline 會一直顯示 `[paused]`，直到下一個事件。
 
 ## 調整行為的常數集中在 `common-helpers.sh` 與 `hwap-helper.sh` 的開頭
 

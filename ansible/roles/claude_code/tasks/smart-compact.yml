@@ -60,12 +60,13 @@
   loop:
     - smart-compact-exempt
     - smart-compact-pause
+    - smart-compact-resume
     - smart-compact-skip
-    - smart-compact-standby
 
-# smart-compact-pause is only a name, a description and disable-model-invocation: the hook handles
-# and blocks the command itself (no model turn), but Claude Code does not recognise a slash command
-# without a skill, and then UserPromptSubmit never fires for it.
+# smart-compact-pause and smart-compact-resume are only a name, a description and
+# disable-model-invocation: the hook handles and blocks the command itself (no model turn), but
+# Claude Code does not recognise a slash command without a skill, and then UserPromptSubmit never
+# fires for it.
 - name: Deploy smart compact skills
   ansible.builtin.copy:
     src: "skills/{{ item }}/SKILL.md"
@@ -76,8 +77,8 @@
   loop:
     - smart-compact-exempt
     - smart-compact-pause
+    - smart-compact-resume
     - smart-compact-skip
-    - smart-compact-standby
 
 # Both skills were renamed from ideal-compact-*, and a deployed copy would keep
 # the old slash commands alive even though the hook no longer recognises them.
@@ -88,6 +89,13 @@
   loop:
     - ideal-compact-skip
     - ideal-compact-standby
+
+# /smart-compact-resume replaced /smart-compact-standby (#97): a deployed copy would keep offering a
+# command the hook no longer handles, which would then reach the model as an ordinary prompt.
+- name: Remove the replaced smart-compact-standby skill
+  ansible.builtin.file:
+    path: "{{ claude_code_skills_dir }}/smart-compact-standby"
+    state: absent
 
 # The two hooks that smart-compact.sh replaced. Their registrations go first so
 # that settings.json never points at a script that is already gone, and a

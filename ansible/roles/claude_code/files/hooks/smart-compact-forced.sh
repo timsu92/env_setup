@@ -556,7 +556,7 @@ __on_pre_tool_use() {
 __on_prompt() {
   local kind=prompt
   __hw_step
-  # A command the planned flow handles and blocks (/smart-compact-pause): no turn runs, so there is
+  # A command the planned flow handles and blocks (/smart-compact-pause, -resume): no turn runs, so there is
   # no gate to pass, no stop request to carry and no turn to stamp, and this flow prints nothing
   # (any output of its own would replace the planned flow's block, see smart-compact.sh).
   [ -z "$(__sc_command "$(__field prompt)")" ] || return 0

@@ -319,7 +319,7 @@ __type_back() {
 # counted: a blocked prompt is no turn and uses nothing. Text typed after the command goes back
 # into the input box (__type_back).
 __on_pause_cmd() {
-  local prompt="$1" obs reply rest
+  local prompt="$1" obs reply
   __cheap_obs nohelper
   obs="$OBS"
   __lock "$LOCK" || return 0
@@ -341,9 +341,16 @@ __on_pause_cmd() {
   __state_write "$SDIR"
   __unlock
   __json_block "$reply"
-  # The text after the command word, without the blanks and newlines around it.
-  rest="${prompt#"${prompt%%[![:space:]]*}"}"
-  rest="${rest#/smart-compact-pause}"
+  __cmd_rest_back "$prompt" /smart-compact-pause
+  return 0
+}
+
+# __cmd_rest_back <prompt> <command>: the text after the command word, without the blanks and newlines
+# around it, goes back into the input box (__type_back); nothing when there is none.
+__cmd_rest_back() {
+  local rest
+  rest="${1#"${1%%[![:space:]]*}"}"
+  rest="${rest#"$2"}"
   rest="${rest#"${rest%%[![:space:]]*}"}"
   rest="${rest%"${rest##*[!$'\n']}"}"
   [ -n "$rest" ] || return 0
@@ -354,13 +361,99 @@ __on_pause_cmd() {
   return 0
 }
 
+# /smart-compact-resume (__sc_command): clears pause, skip and suppress in any phase, then recomputes
+# from the phase, and blocks the prompt with a one-line answer:
+#   paused  -> stopped, unless the account or a window changed since the flow armed (__obs_same):
+#              that paused is over, and the resume goes on as from standby
+#   armed   -> stays armed (a pause given there is cancelled: the agent stops, the flow compacts)
+#   standby -> stopped when a completion now would arm (budget <= SMART_COMPACT_ARM_TASKS, a
+#              multiplexer, a context that reached SMART_COMPACT_MIN_CONTEXT), armed on this account
+#              and window like an arming; else it stays standby
+#   stopped -> stopped, its timer started again (SMART_COMPACT_STOPPED_TTL_SEC from now)
+#   any other phase, and a phase of the forced flow: only the flags
+# A standby that would stop stays standby when the account or a window changed between the budget's
+# reading and the lock. stopped is then left to idle_prompt as after a turn: Claude Code sends one
+# after a blocked command too (spike on 2.1.346, #97), restarting its timer there, so nothing is typed
+# here. The helper, the budget and the transcript
+# are read before the lock, only when the phase may stop. dirty is not counted (no turn runs). Text
+# typed after the command goes back into the input box (__type_back).
+__on_resume_cmd() {
+  local prompt="$1" reply seen ready=0 pobs='' nobs acc='' budget n='' bwin='' key='' r5='' r7='' backend hist
+  __cheap_obs nohelper
+  pobs="$OBS"   # (__obs_now alone, before the helper and the budget: what the lock compares against)
+  __state_read "$SDIR"
+  seen="$IC_phase"
+  __planned_owns || seen=forced
+  if [ "$seen" = paused ] && ! __obs_same "$OBS" "$IC_cheap_obs"; then seen=standby; fi
+  if [ "$seen" = standby ]; then
+    backend="$(__mux_backend)"
+    __get_cur
+    case "$CUR" in error:*|'') ;; *)
+      [ -x "$__HWAP_HELPER" ] && acc="$("$__HWAP_HELPER" accounts 2>/dev/null)"
+      hist="$(__hist_path)"
+      budget="$(__budget_tasks "$hist" "$CUR" "$acc")"
+      n="${budget%% *}" bwin="${budget#* }"
+      read -r _ key _ r5 _ r7 _ <<< "$CUR" ;;
+    esac
+    case "$n" in ''|*[!0-9]*) n='' ;; esac
+    if [ -n "$n" ] && [ "$n" -le "$SMART_COMPACT_ARM_TASKS" ] && [ -n "$backend" ] && __context_ready "$TPATH"; then
+      ready=1
+      [ -n "$OBS" ] || __cheap_obs
+    fi
+  fi
+  __lock "$LOCK" || return 0
+  __state_read "$SDIR"
+  IC_pause=0 IC_pause_obs='' IC_skip=0
+  IC_suppress=0 IC_suppress_key='' IC_suppress_win='' IC_suppress_resets=0
+  reply="$SMART_COMPACT_RESUME_REPLY_LATER"
+  if __planned_owns && [ "$IC_phase" = paused ]; then
+    if __obs_same "$OBS" "$IC_cheap_obs"; then __phase_set stopped; else __phase_set standby; fi
+  fi
+  # The account and windows the budget was read for (OBS, before the lock) must still be the ones of
+  # now: another session may have switched the account, or a window reset, meanwhile, and then the
+  # budget no longer counts. __obs_now only reads files, so it may run under the lock; it is compared
+  # with its own reading at the start, before the helper and the budget (pobs). Unlike __obs_same's other callers this fails closed:
+  # a reading that is gone under the lock (an account with no usage hint yet) when there was one
+  # before is a change too. With no reading before the lock (no config or hint at all) there is
+  # nothing to compare.
+  if [ "$ready" = 1 ] && [ -n "$pobs" ]; then
+    nobs="$(__obs_now)"
+    if [ -z "$nobs" ] || ! __obs_same "$pobs" "$nobs"; then ready=0; fi
+  fi
+  if __planned_owns; then
+    case "$IC_phase" in
+      # (stopped's timer starts again: Claude Code's idle_prompt timer restarts at the blocked command,
+      # so the 80 s from the first entry into stopped could run out before that idle_prompt comes)
+      stopped) __phase_set stopped; reply="$SMART_COMPACT_RESUME_REPLY_STOPPED" ;;
+      armed) reply="$SMART_COMPACT_RESUME_REPLY_ARMED" ;;
+      standby)
+        reply="$SMART_COMPACT_RESUME_REPLY_STANDBY"
+        if [ "$ready" = 1 ]; then
+          __phase_set stopped
+          IC_armed_key="$key" IC_armed_win="$bwin"
+          if [ "$bwin" = 7d ]; then IC_armed_resets="$r7"; else IC_armed_resets="$r5"; fi
+          IC_cheap_obs="$OBS"
+          reply="$SMART_COMPACT_RESUME_REPLY_STOPPED"
+        fi ;;
+    esac
+  fi
+  __state_write "$SDIR"
+  __unlock
+  __json_block "$reply"
+  __cmd_rest_back "$prompt" /smart-compact-resume
+  return 0
+}
+
 __on_prompt() {
   local prompt first kind=other seen
   prompt="$(__field prompt)"
   # A background agent's hand-back or a background shell's completion notice
   # is not the user speaking.
   __is_handback "$prompt" && return 0
-  if [ "$(__sc_command "$prompt")" = pause ]; then __on_pause_cmd "$prompt"; return 0; fi
+  case "$(__sc_command "$prompt")" in
+    pause) __on_pause_cmd "$prompt"; return 0 ;;
+    resume) __on_resume_cmd "$prompt"; return 0 ;;
+  esac
   # paused ends when the account or a window changed since the flow armed (__obs_same): looked
   # at here, before the lock, only while paused
   __state_read "$SDIR"
@@ -370,8 +463,6 @@ __on_prompt() {
     kind=skip
   elif [ "$first" = /smart-compact-exempt ] || [[ "$prompt" == *'<!-- smart-compact:exempt -->'* ]]; then
     kind=exempt
-  elif [ "$first" = /smart-compact-standby ] || [[ "$prompt" == *'<!-- smart-compact:standby -->'* ]]; then
-    kind=standby
   elif [ "$prompt" = "$SMART_COMPACT_CONTINUE_TEXT" ]; then
     kind=continue
   fi
@@ -390,9 +481,6 @@ __on_prompt() {
     exempt)
       # not the user speaking, and not about this flow: only the round's board hears of it (below)
       ;;
-    standby)
-      case "$IC_phase" in armed|stopped|paused) __phase_set standby ;; esac
-      IC_skip=0 IC_suppress=0 IC_suppress_key='' IC_suppress_win='' IC_suppress_resets=0 ;;
     continue)
       # Our own keyed 繼續 ends the flow. The same word typed in any other
       # phase is an ordinary prompt.

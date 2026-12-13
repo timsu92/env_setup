@@ -34,7 +34,7 @@ paths() { # mode -> PATH
 same_nums() { awk -v a="$1" -v b="$2" 'BEGIN{
   n=split(a,x," "); m=split(b,y," "); if(n!=m) exit 1
   if(x[1]!=y[1]) exit 1
-  if(x[1]=="usage" && n>=7 && x[7]!=y[7]) exit 1
+  if((x[1]=="usage" || x[1]=="lastgood") && n>=7 && x[7]!=y[7]) exit 1
   for(i=2;i<=n;i++) if((x[i]+0)!=(y[i]+0)) exit 1
   exit 0 }'; }
 
@@ -114,22 +114,22 @@ EOF
  {"number":2,"active":false,"usageStatus":"ok","disabled":false,"usage":{"fiveHour":{"pct":0.0},"sevenDay":{"pct":10.0,"resetsAt":"$R7"}},"usageAgeSeconds":5}
 ]}
 EOF
-  run_case "token_expired with lastGoodUsage" "$T/lg.json" $mode --with-usage 'ok' "lastgood 412 12.0 $E5 34.0 $E7"
+  run_case "token_expired with lastGoodUsage" "$T/lg.json" $mode --with-usage 'ok' "lastgood 412 12.0 $E5 34.0 $E7 - 0 0"
   # the default mode must not change
   out="$(STUB_JSON="$T/lg.json" PATH="$(paths $mode)" "$BASH_BIN" "$HELPER")"
   [ "$out" = ok ] && pass $mode "lastGoodUsage: default mode still one token" || bad $mode "lastGoodUsage: default mode" "out='$out'"
 
   # foreign_credential and unavailable take the same path
   sed 's/token_expired/foreign_credential/' "$T/lg.json" > "$T/lg-foreign.json"
-  run_case "foreign_credential with lastGoodUsage" "$T/lg-foreign.json" $mode --with-usage 'ok' "lastgood 412 12.0 $E5 34.0 $E7"
+  run_case "foreign_credential with lastGoodUsage" "$T/lg-foreign.json" $mode --with-usage 'ok' "lastgood 412 12.0 $E5 34.0 $E7 - 0 0"
   sed 's/token_expired/unavailable/' "$T/lg.json" > "$T/lg-unavail.json"
-  run_case "unavailable with lastGoodUsage" "$T/lg-unavail.json" $mode --with-usage 'ok' "lastgood 412 12.0 $E5 34.0 $E7"
+  run_case "unavailable with lastGoodUsage" "$T/lg-unavail.json" $mode --with-usage 'ok' "lastgood 412 12.0 $E5 34.0 $E7 - 0 0"
 
   # a window without resetsAt gives 0
   cat > "$T/lg-noreset.json" <<EOF
 {"accounts":[{"number":1,"active":true,"usageStatus":"token_expired","usage":null,"lastGoodUsage":{"fiveHour":{"pct":0.0},"sevenDay":{"pct":34.0,"resetsAt":"$R7"}},"lastGoodAgeSeconds":9}]}
 EOF
-  run_case "lastGoodUsage window without resetsAt" "$T/lg-noreset.json" $mode --with-usage 'ok' "lastgood 9 0.0 0 34.0 $E7"
+  run_case "lastGoodUsage window without resetsAt" "$T/lg-noreset.json" $mode --with-usage 'ok' "lastgood 9 0.0 0 34.0 $E7 - 0 0"
 
   # nothing usable to show
   echo '{"accounts":[{"number":1,"active":true,"usageStatus":"token_expired","usage":null}]}' > "$T/lg-none.json"
@@ -157,7 +157,17 @@ EOF
   run_case "stdin resets 0 0" "$T/ok.json" $mode "--with-usage --stdin-resets 0 0" 'ok' "usage 31 6.0 $E5 77.0 $E7 $K 0 0"
   run_case "garbage stdin reset treated as 0" "$T/ok.json" $mode "--with-usage --stdin-resets abc $E7" 'ok' "usage 31 6.0 $E5 77.0 $E7 $K 0 1"
   run_case "no cswap resetsAt: 0 vs 0 is no match" "$T/noreset.json" $mode "--with-usage --stdin-resets 0 $E7" 'ok' "usage 5 0.0 0 77.0 $E7 $K 0 1"
-  run_case "lastgood unchanged with flag" "$T/lg.json" $mode "--with-usage --stdin-resets $E5 $E7" 'ok' "lastgood 412 12.0 $E5 34.0 $E7"
+  # lastgood carries the key and the flags too (#72), but a window counts only
+  # while its lastGoodUsage reset has not passed: lg.json's resets are long past.
+  run_case "lastgood: key and flags, past resets never match" "$T/lg.json" $mode "--with-usage --stdin-resets $E5 $E7" 'ok' "lastgood 412 12.0 $E5 34.0 $E7 - 0 0"
+  F5="$(date -u -d '+2 hours' +%FT%T.000000+00:00)"; F7="$(date -u -d '+3 days' +%FT%T.000000+00:00)"
+  FE5="$(date -u -d "$F5" +%s)"; FE7="$(date -u -d "$F7" +%s)"
+  cat > "$T/lg-fut.json" <<EOF
+{"accounts":[{"number":1,"email":"hwaptest@example.invalid","organizationUuid":"","active":true,"usageStatus":"token_expired","usage":null,"lastGoodUsage":{"fiveHour":{"pct":50.0,"resetsAt":"$F5"},"sevenDay":{"pct":10.0,"resetsAt":"$F7"}},"lastGoodAgeSeconds":30}]}
+EOF
+  run_case "lastgood: future resets equal stdin" "$T/lg-fut.json" $mode "--with-usage --stdin-resets $FE5 $FE7" 'ok' "lastgood 30 50.0 $FE5 10.0 $FE7 $K 1 1"
+  run_case "lastgood: 5h off by 3 s matches, 7d off by 4 s does not" "$T/lg-fut.json" $mode "--with-usage --stdin-resets $((FE5+3)) $((FE7+4))" 'ok' "lastgood 30 50.0 $FE5 10.0 $FE7 $K 1 0"
+  run_case "lastgood: stdin resets 0 0" "$T/lg-fut.json" $mode "--with-usage --stdin-resets 0 0" 'ok' "lastgood 30 50.0 $FE5 10.0 $FE7 $K 0 0"
   run_case "usage none unchanged with flag" "$T/relogin.json" $mode "--with-usage --stdin-resets $E5 $E7" 'ok' "usage none"
 
   # key: organisation appended, odd characters become _, no email gives -

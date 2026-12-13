@@ -506,9 +506,10 @@ __load_turn_stamps() {
 
 # Writes the hint file the hook reads through hwap-helper.sh (see there for the
 # format and the matching rule): Claude Code's own numbers for the account in
-# use, one file per account (<key> from the helper's usage line). Only a window
-# whose flag (<m5>/<m7>, set by the helper when the stdin reset equals cswap's
-# for the active account) is 1 is written; the other window keeps what the file
+# use, one file per account (<key> from the helper's usage or lastgood line).
+# Only a window whose flag (<m5>/<m7>, set by the helper when the stdin reset
+# equals cswap's for the active account, for lastgood its not yet passed
+# lastGoodUsage reset) is 1 is written; the other window keeps what the file
 # already holds (a missing or malformed file counts as 0 0 0 0), and with
 # neither flag set the file is left alone. The numbers are the __stdin_* copies
 # taken before the display source selection. Atomic, and never a failure.
@@ -668,7 +669,10 @@ __usage_stale=0
 read -r __u_tag __u_age __u_p5 __u_r5 __u_p7 __u_r7 __u_key __u_m5 __u_m7 <<< "$__hwap_usage"
 if [ "$__turn_running" = 1 ]; then
   # Mid-turn Claude Code's numbers are on screen, and are also handed to the hook.
-  if [ "${__u_tag:-}" = usage ]; then __write_usage_hint "${__u_key:-}" "${__u_m5:-0}" "${__u_m7:-0}"; fi
+  # "lastgood" too (#72): the helper flags its windows only against a
+  # lastGoodUsage reset that has not passed, so a switch's frozen stdin of the
+  # previous account (other resets) is never written for this one.
+  if [ "${__u_tag:-}" = usage ] || [ "${__u_tag:-}" = lastgood ]; then __write_usage_hint "${__u_key:-}" "${__u_m5:-0}" "${__u_m7:-0}"; fi
 else
   if { [ "${__u_tag:-}" = usage ] || [ "${__u_tag:-}" = lastgood ]; } && [[ "${__u_age:-}" =~ ^[0-9]+$ ]]; then
     __usage_age="$__u_age"

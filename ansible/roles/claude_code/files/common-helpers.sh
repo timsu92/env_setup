@@ -3921,7 +3921,7 @@ __box_unwrap() {
 # same text again while the placeholder is in the box expands it in place (one
 # copy). A blocked prompt that held such a paste comes back to the box as its
 # placeholder, while the hook got the text inside `<pasted_content id="…">`
-# wrappers (spike E1b): `\n\n<pasted_content id="X">\n<text>\n</pasted_content id="X">\n`.
+# wrappers (spike E1b, see __pasted_split for the exact shape).
 
 # __pasted_find < rows: one line "N M" per placeholder in the box's rows, in
 # order (M is - for `[Pasted text #N]`). The rows are joined by a space, so a
@@ -3949,7 +3949,12 @@ __pasted_expect() {
 # __pasted_split <prompt>: PASTED_TEXT, the prompt as the box shows it with
 # every placeholder expanded (each wrapper replaced by its text), and
 # PASTED_PARTS, the pasted texts in order. A wrapper without its closing tag is
-# left as it is.
+# left as it is. Claude Code 2.1.346 (#102) writes each placeholder as
+# `\n\n<open>\n<text>\n<close>\n` and one more `\n` when text follows that
+# does not start with a newline, so a newline typed right after a paste reads
+# the same as none: it is taken as none, and such a box then differs. A paste
+# that ended in a newline loses it (`<text>\n<close>`): its placeholder's line
+# count no longer matches, so it is not pasted again (__hw_expand).
 __pasted_split() {
   local p="$1" pre rest id close body
   PASTED_TEXT='' PASTED_PARTS=()
@@ -3965,6 +3970,8 @@ __pasted_split() {
     body="${rest%%"$close"*}"
     rest="${rest#*"$close"}"
     pre="${pre%$'\n\n'}" body="${body#$'\n'}" body="${body%$'\n'}" rest="${rest#$'\n'}"
+    # (the one more newline Claude Code puts before text that follows, unless that is the next wrapper)
+    [[ "$rest" == $'\n\n<pasted_content id="'* ]] || rest="${rest#$'\n'}"
     PASTED_TEXT+="$pre$body"
     PASTED_PARTS+=("$body")
     p="$rest"

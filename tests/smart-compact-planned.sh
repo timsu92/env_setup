@@ -1858,6 +1858,21 @@ rtext resume-cmd-text-paused phase=paused kind=planned phase_at=$OLD_AT cheap_ob
 rtext resume-cmd-text-stopped phase=stopped kind=planned phase_at=$OLD_AT armed_key=KEY1 armed_win=5h armed_resets=$R5 $FLAGS
 # (budget 2, context reached, tmux: without text this standby would stop, see resume-cmd-standby-stopped)
 rtext resume-cmd-text-standby-would-stop phase=standby phase_at=$OLD_AT $FLAGS
+# another hook makes the phase standby between the reading before the lock and the lock (paused with the same
+# account before, so no budget was read): the resume reads again for that standby, which would stop, so the text
+# still makes it do nothing. The change is injected right after the reading saw paused: at its __obs_same (an awk
+# wrapper first on PATH that rewrites the state once, then runs the real awk).
+mkdir -p "$T/awkbin"
+printf '#!/bin/bash\ncase "$*" in *"x = a - b"*) [ -e "%s" ] && { rm -f "%s"; printf "%%s\\n" phase=standby phase_at=%s dirty=0 %s > "%s"; } ;; esac\nexec %s "$@"\n' \
+  "$T/inject" "$T/inject" "$OLD_AT" "$FLAGS" "$SDIR/smart-compact-state" "$(command -v awk)" > "$T/awkbin/awk"
+chmod +x "$T/awkbin/awk"
+set_state phase=paused kind=planned phase_at=$OLD_AT cheap_obs="$OBS_A" armed_key=KEY1 $FLAGS
+: > "$FAKE_LOG"; : > "$T/inject"
+PATH="$T/awkbin:$PATH" SEND_CWD="$R" send UserPromptSubmit --arg prompt '/smart-compact-resume  then the docs '
+ck "resume-cmd-text-standby-raced-injected" "yes" "$([ ! -e "$T/inject" ] && echo yes || echo no)"
+typer_gone
+st_all "resume-cmd-text-standby-raced" "phase=standby phase_at=$OLD_AT $FLAGS"
+ck "resume-cmd-text-standby-raced-block" "$(blk "$RS_TEXT")" "$(outj)"
 rtext resume-cmd-text-armed phase=armed kind=planned phase_at=$OLD_AT armed_key=KEY1 $FLAGS
 # paused whose account changed: it would recompute as standby, and that standby would stop
 cfg b@x.com
@@ -1872,6 +1887,13 @@ typer_gone
 st_all "resume-cmd-text-standby-changed-under-lock" "phase=standby $CLEARED"
 ck "resume-cmd-text-standby-changed-under-lock-block" "rc=0 $(blk "$RS_STANDBY")" "rc=$RC $(outj)"
 cfg a@x.com
+# paused whose account changed, recomputed as a standby that does not stop (budget over 2): the resume takes effect
+seed 6; cfg b@x.com
+RCMD='/smart-compact-resume then the docs' rcmd phase=paused kind=planned cheap_obs="$OBS_A" armed_key=OLD $FLAGS
+typer_gone
+st_all "resume-cmd-text-paused-obs-changed-stays" "phase=standby kind= $CLEARED"
+ck "resume-cmd-text-paused-obs-changed-stays-block" "rc=0 $(blk "$RS_STANDBY")" "rc=$RC $(outj)"
+cfg a@x.com; seed 20
 # where it resumes as without text: the flags go, the usual answer, the text is typed back
 seed 6
 RCMD='/smart-compact-resume  then the docs ' rcmd phase=standby $FLAGS

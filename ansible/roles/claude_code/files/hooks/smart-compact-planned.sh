@@ -343,14 +343,22 @@ __on_pause_cmd() {
   return 0
 }
 
-# __cmd_rest_back <prompt> <command>: the text after the command word, without the blanks and newlines
-# around it, goes back into the input box (__type_back); nothing when there is none.
-__cmd_rest_back() {
+# __cmd_rest <prompt> <command>: prints the text after the command word, without the blanks and
+# newlines around it (nothing when there is none).
+__cmd_rest() {
   local rest
   rest="${1#"${1%%[![:space:]]*}"}"
   rest="${rest#"$2"}"
   rest="${rest#"${rest%%[![:space:]]*}"}"
   rest="${rest%"${rest##*[!$'\n']}"}"
+  printf '%s' "$rest"
+}
+
+# __cmd_rest_back <prompt> <command>: the text after the command word (__cmd_rest) goes back into the
+# input box (__type_back); nothing when there is none.
+__cmd_rest_back() {
+  local rest
+  rest="$(__cmd_rest "$1" "$2")"
   [ -n "$rest" ] || return 0
   __type_back "$rest"
   return 0
@@ -460,9 +468,13 @@ __on_skip_cmd() {
 # after a blocked command too (spike on 2.1.346, #97), restarting its timer there, so nothing is typed
 # here. The helper, the budget and the transcript
 # are read before the lock, only when the phase may stop. dirty is not counted (no turn runs). Text
-# typed after the command goes back into the input box (__type_back).
+# typed after the command goes back into the input box (__type_back), and then no idle_prompt comes
+# (typing keeps it away, and a box with a draft pauses a stopped): where the resume would end in
+# stopped or armed (decided under the lock, as below) it does nothing then, the state is left as it
+# was and the answer is SMART_COMPACT_RESUME_REPLY_TEXT (#107). Elsewhere text changes nothing.
 __on_resume_cmd() {
   local prompt="$1" reply seen ready=0 pobs='' nobs acc='' budget n='' bwin='' key='' r5='' r7='' backend hist
+  local text=0 goes
   __cheap_obs nohelper
   pobs="$OBS"   # (__obs_now alone, before the helper and the budget: what the lock compares against)
   __state_read "$SDIR"
@@ -485,15 +497,9 @@ __on_resume_cmd() {
       [ -n "$OBS" ] || __cheap_obs
     fi
   fi
+  [ -z "$(__cmd_rest "$prompt" /smart-compact-resume)" ] || text=1
   __lock "$LOCK" || return 0
   __state_read "$SDIR"
-  IC_pause=0 IC_pause_obs=''
-  __skip_clear
-  IC_suppress=0 IC_suppress_key='' IC_suppress_win='' IC_suppress_resets=0
-  reply="$SMART_COMPACT_RESUME_REPLY_LATER"
-  if __planned_owns && [ "$IC_phase" = paused ]; then
-    if __obs_same "$OBS" "$IC_cheap_obs"; then __phase_set stopped; else __phase_set standby; fi
-  fi
   # The account and windows the budget was read for (OBS, before the lock) must still be the ones of
   # now: another session may have switched the account, or a window reset, meanwhile, and then the
   # budget no longer counts. __obs_now only reads files, so it may run under the lock; it is compared
@@ -504,6 +510,31 @@ __on_resume_cmd() {
   if [ "$ready" = 1 ] && [ -n "$pobs" ]; then
     nobs="$(__obs_now)"
     if [ -z "$nobs" ] || ! __obs_same "$pobs" "$nobs"; then ready=0; fi
+  fi
+  # where this resume leads (the phase under the lock): paused goes on as stopped, or as standby when
+  # the account or a window changed; a standby stops when ready
+  goes=other
+  if __planned_owns; then
+    goes="$IC_phase"
+    if [ "$goes" = paused ]; then
+      if __obs_same "$OBS" "$IC_cheap_obs"; then goes=stopped; else goes=standby; fi
+    fi
+    if [ "$goes" = standby ] && [ "$ready" = 1 ]; then goes=stopped; fi
+  fi
+  if [ "$text" = 1 ]; then
+    case "$goes" in stopped|armed)
+      __unlock
+      __json_block "$SMART_COMPACT_RESUME_REPLY_TEXT"
+      __cmd_rest_back "$prompt" /smart-compact-resume
+      return 0 ;;
+    esac
+  fi
+  IC_pause=0 IC_pause_obs=''
+  __skip_clear
+  IC_suppress=0 IC_suppress_key='' IC_suppress_win='' IC_suppress_resets=0
+  reply="$SMART_COMPACT_RESUME_REPLY_LATER"
+  if __planned_owns && [ "$IC_phase" = paused ]; then
+    if __obs_same "$OBS" "$IC_cheap_obs"; then __phase_set stopped; else __phase_set standby; fi
   fi
   if __planned_owns; then
     case "$IC_phase" in

@@ -223,9 +223,11 @@ ck pc-screen-prompt-left "keys= note=yes box=fix the bug" "keys=$(skeys) note=$(
 cc_reset; reset; hw_state phase=compacting; printf '%s' $'/review\nthe diff' > "$SDIR/smart-compact-prompt"
 rm -f "$FAKE_BUFFER_DIR"/screen-*
 on_screen send PostCompact --arg trigger manual
-ck pc-screen-slash-pasted "keys=paste s msgwait=1 box=/review${NL}the diff sent= note=yes" "keys=$(skeys) msgwait=$(grep -c -- '-X msgwait 0$' "$FAKE_LOG") box=$(cc_rows) sent=$(cat "$CC/submitted" 2>/dev/null) note=$(grep -q 'put back into the input box, not resubmitted (screen' "$T/err" && echo yes || cat "$T/err")"
+# (the msgwait 0 / 5 pair around each `-Q info`, #102, is left out: pastes_mw lists the rest in order)
+pastes_mw() { grep -o -e '-X msgwait [0-9]*$' -e '-Q info$' -e '-X readreg' -e '-X paste' "$FAKE_LOG" | sed 's/^-[XQ] //' | paste -sd' ' | sed 's/msgwait 0 info msgwait 5 *//g; s/ *$//'; }
+ck pc-screen-slash-pasted "keys=paste s msgwait=1 box=/review${NL}the diff sent= note=yes" "keys=$(skeys) msgwait=$(pastes_mw | grep -o 'msgwait 0' | wc -l) box=$(cc_rows) sent=$(cat "$CC/submitted" 2>/dev/null) note=$(grep -q 'put back into the input box, not resubmitted (screen' "$T/err" && echo yes || cat "$T/err")"
 ck pc-screen-slash-markers "$(printf '\033[200~/review\nthe diff\033[201~')" "$(cat "$FAKE_BUFFER_DIR/screen-paste.1" 2>/dev/null)"
-ck pc-screen-slash-msgwait-first "msgwait readreg paste msgwait" "$(grep -o -e '-X msgwait' -e '-X readreg' -e '-X paste' "$FAKE_LOG" | sed 's/-X //' | paste -sd' ')"
+ck pc-screen-slash-msgwait-first "msgwait 0 readreg paste msgwait 5" "$(pastes_mw)"
 # a one-line slash command: typed back through the register, no Enter
 cc_reset; reset; hw_state phase=compacting; printf '/review it' > "$SDIR/smart-compact-prompt"
 on_screen send PostCompact --arg trigger manual

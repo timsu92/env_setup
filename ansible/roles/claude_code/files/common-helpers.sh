@@ -3221,7 +3221,7 @@ __mux_dialog_scan() {
 # is the queued hint with the cursor right after the prompt; nothing may be
 # typed, no CR either (#101).
 __mux_inputbox_state() {
-  local __scr __cur __box __n __row __has __x __y='' __mode='' __f __i __at_prompt=0 __dlg=0 __que=0 __qbox=0
+  local __scr __cur __box __n __row __has __x __y='' __mode='' __f __i __at_prompt=0 __dlg=0 __que=0 __qbox=0 __rc=0
   case "${1:-}" in
     tmux)
       [ -n "${2:-}" ] && [ -n "${3:-}" ] || { printf unsure; return 0; }
@@ -3252,7 +3252,16 @@ __mux_inputbox_state() {
       rm -f "$__f"
       # The cursor is read after the hardcopy (up to ~1 s later): a keystroke
       # in between moves it off column 3, which reads as draft (abandon).
-      __cur="$(screen -S "$2" -p "$3" -Q info 2>/dev/null)" || { printf unsure; return 0; }
+      # screen 4.09 shows the answer as a message and stops updating the
+      # window (its output and the keys typed into it) for msgwait, 5 s by
+      # default (#102: a Ctrl+S right after this landed seconds late), so
+      # msgwait is 0 around the query, then screen's default 5 again, which
+      # resets a msgwait the user set (screen cannot tell its value), like
+      # __mux_put does.
+      screen -S "$2" -p "$3" -X msgwait 0 >/dev/null 2>&1
+      __cur="$(screen -S "$2" -p "$3" -Q info 2>/dev/null)"; __rc=$?
+      screen -S "$2" -p "$3" -X msgwait 5 >/dev/null 2>&1
+      [ "$__rc" = 0 ] || { printf unsure; return 0; }
       __x="$(printf '%s' "$__cur" | sed -n '1s/^(\([0-9]*\),[0-9]*).*/\1/p')"
       ;;
     *) printf unsure; return 0 ;;

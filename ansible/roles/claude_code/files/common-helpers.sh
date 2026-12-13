@@ -3134,11 +3134,14 @@ __mux_box_scan() {
       # `ctrl+r to search history · draft stashed`, `ctrl+y to paste deleted
       # text`). The first other line decides whether a dialog is open: the
       # 2.1.346 order is the Send line, a blank line or a hint line, the rule.
+      # The line right above the rule is Claude Code'"'"'s notification row and is
+      # skipped whatever it holds (#102: `tmux focus-events off · …`, drawn
+      # left-aligned for a while under a tmux without focus-events).
       hint1 = 0; dlg = 0
       for (k = bi - 2; k >= 1; k--) {
         if (L[k] ~ /^ *$/) continue
         if (L[k] ~ /^          /) { if (L[k] ~ ENVIRON["IC_HINT"]) hint1 = 1; continue }
-        if (k == bi - 2 && L[k] ~ ENVIRON["IC_HINT"]) { hint1 = 1; continue }
+        if (k == bi - 2) { if (L[k] ~ ENVIRON["IC_HINT"]) hint1 = 1; continue }
         dlg = (L[k] ~ ENVIRON["IC_SEND"]); break
       }
       que = 0

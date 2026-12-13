@@ -156,6 +156,17 @@ scr "$RULE" '  Ask · Color' '  Which color?' '    1. Red' '    3. Type somethin
 st state-346-ask-with-draft "15 9 0" dialog
 scr '  Which color?' '  enter to select · esc to cancel'
 st state-346-ask-empty-box "1 1 0" dialog
+# (#102) the line right above the box's top rule is Claude Code's notification row, whatever it
+# holds: under tmux without focus-events it reads `tmux focus-events off · …` for a while, left-aligned
+# (real 2.1.346 screens from smart-compact-e2e.sh)
+TFE="  tmux focus-events off · add 'set -g focus-events on' to ~/.tmux.conf and reattach for focus tra…"
+D346=(' Do you want to proceed?' '   1. Yes' '   2. Yes, and always allow access to /tmp from this project' '   3. Yes, and switch to auto mode · auto mode handles these prompts for you' '   4. No' '')
+scr "${D346[@]}" '  Send or clear your message to answer · ctrl+s to stash' "$TFE" "$RULE" "❯${NB}late prompt" "$RULE" '  ⏸ manual mode on'
+st state-346-dialog-draft-tmux-notice "13 9 0" dialog
+scr '❯ late prompt' '  ⎿  Queued · ctrl+x ctrl+s to send now' '' "${D346[@]}" '  You can answer in a moment' "$TFE" "$RULE" "❯${NB}Press up to edit queued messages" "$RULE" '  ⏸ manual mode on · esc to interrupt · ← for agents'
+st state-346-dialog-queued-tmux-notice "2 12 0" dialog
+scr '● output' '' "$TFE" "$RULE" "❯${NB}" "$RULE" '  ⏸ manual mode on · ? for shortcuts'
+st state-346-tmux-notice-empty "2 4 0" empty
 # review fixes: the dialog is anchored to the line right above the box's top rule (with a box), or
 # to the footer (without one), not to anywhere in the last lines
 scr '● the spec says: Send or clear your message to answer' '' "$RULE" "❯${NB}" "$RULE" '  ? for shortcuts'

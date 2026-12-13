@@ -84,7 +84,7 @@ hook 不能執行 slash command，所以 smart compact 用 tmux 的 `send-keys` 
 
 **有排隊的訊息時不碰輸入框**：hook (例如 `PostCompact`) 或回合還在跑的時候，使用者送出的訊息會排進佇列，Claude Code 2.1.346 在框上方顯示那則訊息，下面接一行 `⎿  Queued · ctrl+x ctrl+s to send now`，框是空的時框裡顯示 `Press up to edit queued messages`，游標在第 2 格 (spike E6、E11)。等 hook 結束它才送出，所以這時程式打的「繼續」、重送的 prompt 或按的 Enter 都會跟它疊在一起。下面兩種情況判斷成 `queued` (對話框同時開著時算 `dialog`)：
 
-- **框上方有 `Queued` 行**：框的上橫線之上任何一行以 `⎿` 開頭 (前面可以有空白)，接著是 `Queued · `。中間可能隔著 spinner、提示、todo 清單或對話框，所以框上方看得到的每一行都看。screen 的 `hardcopy` 只留一個位元組，`⎿` 與 `·` 分別是 `\xbf` 與 `\xb7`，也認得
+- **框上方有 `Queued` 行**：框的上橫線之上有一行整行是 Claude Code 畫的 `⎿  Queued · ctrl+x ctrl+s to send now` (前面可以有空白)。pane 太窄時後面的提示可能被截掉或換到下一行，所以只到 `Queued` 或提示的前一段為止也算 (沒有實測)。工具輸出的第一行剛好是 `Queued · …` 時也畫在 `⎿` 後面，例如 `⎿  Queued · send later`，這種不算，因為整行要對得上。中間可能隔著 spinner、提示、todo 清單或對話框，所以框上方看得到的每一行都看。screen 的 `hardcopy` 只留一個位元組，`⎿` 與 `·` 分別是 `\xbf` 與 `\xb7`，也認得
 - **框裡是佇列的提示**：框只有一行 `Press up to edit queued messages`，游標在提示符號後面。以前這個畫面會被當成 `placeholder` 而打字進去，使用者自己打了同樣的字時游標在字的後面，所以還是 `draft`
 
 送「繼續」、重送被擋下的 prompt、還原比對後按 Enter 之前都先看有沒有排隊的訊息，有就什麼都不送。決定要送之後到真的送鍵之間，訊息也可能剛好排進去，所以送鍵前再截一次畫面，這時才出現 `queued` (或框不再是要送的樣子) 也不送。強制流程啟動時遇到 `queued` 直接切帳號 (故事 2)，計畫流程在 `idle_prompt` 遇到它跟遇到草稿一樣進入 `paused` (故事 4)，nudge 這一圈不送。
@@ -277,7 +277,7 @@ compact 完、帳號可用之後，把存下的原文照 Claude Code 的換行�
 - **`paused` 時說話**：維持 `paused`，只讓 `dirty` 加 1。流程本來就在等使用者，agent 照常回應。帳號或窗口換了的例外見故事 20
 - **`to-compact` 時說話**：接手，回到 `standby` 並設 suppress。已經送出的 `/compact` 可能照樣執行，但 `PreCompact` 時 phase 已經是 `standby`，只讓 `dirty` 加 1，`PostCompact` 也不動作，所以不切帳號、不送「繼續」
 - **`compacting` 時說話**：同上，接手，`PostCompact` 什麼都不做
-- **`waiting` 時說話**：接手，而且立刻結束 `PostCompact`。這只會發生在 auto-compact 的回合裡，因為 Claude Code 這時在按 Enter 時就觸發 `UserPromptSubmit`，而手動 `/compact` 之後打的字會排進佇列，等 hook 結束才送出 (spike E6)。計畫流程的 `UserPromptSubmit` 對記在 `pc_pid` 的 `PostCompact` 送 SIGTERM，跟 `smart-compact unhold` 一樣，所以 phase 回到 `standby` 並設 suppress，hook 立刻結束，不送任何東西。如果 `planned` 查詢的切換已經做了，帳號就留在新帳號上。正在一輪裡等其他 session 時說話，這個 session 在登記板上維持 `compacted`，不離開那一輪，因為它已經 compact 完，這一輪本來就不用再等它 (故事 9)。`pc_pid` 不是活著的 `smart-compact-planned` 程序時照舊接手，`PostCompact` 下一次檢查時發現 phase 不再是自己的 `waiting` 就結束
+- **`waiting` 時說話**：接手，而且立刻結束 `PostCompact`。這只會發生在 auto-compact 的回合裡，因為 Claude Code 這時在按 Enter 時就觸發 `UserPromptSubmit`，而手動 `/compact` 之後打的字會排進佇列，等 hook 結束才送出 (spike E6)。計畫流程的 `UserPromptSubmit` 在狀態檔的鎖底下對記在 `pc_pid` 的 `PostCompact` 送 SIGTERM (跟 `smart-compact unhold` 一樣，畫面上也會多一行 PostCompact hook error)，同一次寫入把 phase 改回 `standby` 並設 suppress，hook 立刻結束，不送任何東西。送 signal 前先比對 `pc_start` 記下的啟動時間，pid 被別的程序重複使用時不送。`PostCompact` 拿不到鎖，所以不會再讀到 `waiting`，正要寫入 `continuing` 的也只會讀到 `standby` 而不送「繼續」，而「繼續」本身也是在鎖底下確認 phase 還是自己的 `continuing` 才送。`cswap switch` 正在跑時，signal 等切換與登記板的收尾做完才處理，所以帳號不會切到一半。如果 `planned` 查詢的切換已經做了，帳號就留在新帳號上。正在一輪裡等其他 session 時說話，這個 session 在登記板上維持 `compacted`，不離開那一輪，因為它已經 compact 完，這一輪本來就不用再等它 (故事 9)。`pc_pid` 不是活著的 `smart-compact-planned` 程序時照舊接手，`PostCompact` 下一次檢查時發現 phase 不再是自己的 `waiting` 就結束
 - **`waiting` 而框上方有排隊的訊息**：手動 `/compact` 之後使用者打的字排在佇列裡，`PostCompact` 要送「繼續」時看到 `queued` 就當成使用者接手 (回到 `standby` 並設 suppress，不設 `inputbox_fail`)，不送「繼續」，那則訊息在 hook 結束時送出。送「繼續」之前再看一次框，這時才排進去的也一樣不送 (測試列 `pc-queued-*`)
 - **`continuing` 時說話**：使用者的 prompt 不是 `繼續` 本身，所以算接手，回到 `standby` 並設 suppress。使用者自己打 `繼續` 也只在 `continuing` 時才會被當成系統的訊息
 - **使用者自己 `/compact`，或 Claude Code 的 auto-compact**：計畫流程在 `to-compact`、`paused` 以外的非 `standby` phase 遇到 `PreCompact` 就接手。`to-compact` 時的 `manual` compact 一律當成自己送的，因為 hook 分不出是誰打的。`paused` 時不論 `manual` 或 `auto` 都當成流程自己的 compact，照常切帳號但不送「繼續」(故事 20)
@@ -303,7 +303,7 @@ handback (`<agent-message `、`<task-notification>`) 不是使用者說話，計
 
 ### 結束等待的方法是 kill
 
-正在等帳號的 `PostCompact` 收到 SIGTERM 或 SIGHUP (entry 會轉給還活著的流程) 時立刻結束，以 1 退出，不送任何東西。計畫流程回到 `standby` 並設 suppress，強制流程回到 `standby`。gate 的 `PreToolUse`/`UserPromptSubmit` 被 kill 時則什麼都不寫。`smart-compact unhold` 送的就是這個 SIGTERM，不必自己找 pid (故事 18)。
+正在等帳號的 `PostCompact` 收到 SIGTERM 或 SIGHUP (entry 會轉給還活著的流程) 時立刻結束，以 1 退出 (Claude Code 會多顯示一行 PostCompact hook error)，不送任何東西。計畫流程的 `cswap switch` 正在跑時例外，signal 等切換與登記板的收尾做完才處理。計畫流程回到 `standby` 並設 suppress，強制流程回到 `standby`。gate 的 `PreToolUse`/`UserPromptSubmit` 被 kill 時則什麼都不寫。`smart-compact unhold` 送的就是這個 SIGTERM，不必自己找 pid (故事 18)。
 
 ## 5. subagent 只觸發 tool 事件，能啟動流程與進入 `armed`，但不能讓流程停下
 
@@ -456,7 +456,7 @@ compact 後的 context 本來就還有約 83k 到 133k，context 不到 200000 �
 
 **計畫切換中被打斷或 skip 的 session 仍在名單上**：B 如果是在 `stopped` 時被使用者打斷 (回到 `standby`、設 suppress)，或下過 `/smart-compact-skip`，點名照樣等它，因為這兩個旗標只代表 smart compact 不要主動 compact 它，切帳號仍然會讓它全價重讀 (測試列 `planned-round-suppress-still-waited`、`planned-round-skip-still-waited`)。
 
-**使用者在 A 等待時說話**：A 的 `UserPromptSubmit` 照故事 4 對 A 的 `PostCompact` 送 SIGTERM，A 回到 `standby` 並設 suppress，hook 立刻結束，不送任何鍵。A 那一行在登記板上維持 `compacted`，不 `__round_leave`，因為 A 已經 compact 完，這一輪不用再等它，而這一輪切帳號時 A 跟著換 (測試列 `waiting-prompt-*`)。A 的 phase 被其他方式改掉時 (例如 `SessionStart`)，或 claude 本身結束時，A 的 gate 下一次檢查時發現 phase 不再是自己的 `waiting`，就在機器鎖底下把 A 那一行從登記板拿掉 (`__round_leave`)，登記板上沒有別的 session、也沒有還有效的切換權時連登記板一起刪 (只刪自己看到的 `gen`)。A 剛 compact 完，context 很小，所以點名不會再等它。
+**使用者在 A 等待時說話**：A 的 `UserPromptSubmit` 照故事 4 對 A 的 `PostCompact` 送 SIGTERM，A 回到 `standby` 並設 suppress，hook 立刻結束，不送任何鍵。正在 `cswap switch` 時，切換做完 (也清掉登記板) 才結束 (測試列 `waiting-prompt-during-switch`)。A 那一行在登記板上維持 `compacted`，不 `__round_leave`，因為 A 已經 compact 完，這一輪不用再等它，而這一輪切帳號時 A 跟著換 (測試列 `waiting-prompt-*`)。A 的 phase 被其他方式改掉時 (例如 `SessionStart`)，或 claude 本身結束時，A 的 gate 下一次檢查時發現 phase 不再是自己的 `waiting`，就在機器鎖底下把 A 那一行從登記板拿掉 (`__round_leave`)，登記板上沒有別的 session、也沒有還有效的切換權時連登記板一起刪 (只刪自己看到的 `gen`)。A 剛 compact 完，context 很小，所以點名不會再等它。
 
 **statusline**：
 

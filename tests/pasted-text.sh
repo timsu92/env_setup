@@ -58,7 +58,20 @@ s split-two           $'a \n\n<pasted_content id="x">\n1\n2\n3\n4\n</pasted_cont
                       $'a 1\n2\n3\n4 and 5\n6\n7\n8'              $'1\n2\n3\n4|5\n6\n7\n8'
 s split-at-start      $'<pasted_content id="z">\nq1\nq2\nq3\nq4\n</pasted_content id="z">\n' \
                       $'q1\nq2\nq3\nq4'                           $'q1\nq2\nq3\nq4'
-s split-unclosed      $'x \n\n<pasted_content id="u">\nno end'    $'x \n\n<pasted_content id="u">\nno end' ''
+# (#102) prompts Claude Code 2.1.346 handed a blocking hook (smart-compact-e2e.sh): a wrapper is
+# `\n\n<open>\n<text>\n<close>\n`, plus one more `\n` when text follows that does not already start
+# with one. So a newline typed right after a paste reads the same as none (taken as none: the box then
+# differs and nothing is resubmitted), and every paste of a session has the same id.
+W() { printf '\n\n<pasted_content id="cac5">\n%s\n</pasted_content id="cac5">\n' "$1"; }
+P5=$'p1\np2\np3\np4\np5' Q4=$'q1\nq2\nq3\nq4'
+s split-346-end       "x $(W "$P5")${NL}"                         "x $P5"                     "$P5"
+s split-346-middle    "before $(W "$P5")${NL}${NL} after"         "before $P5 after"          "$P5"
+s split-346-start     "$(W "$P5")${NL}${NL} y"                    "$P5 y"                     "$P5"
+s split-346-no-space  "a$(W "$P5")${NL}${NL}b"                    "a${P5}b"                   "$P5"
+s split-346-two       "a $(W "$P5")${NL}$(W "$Q4")${NL}${NL}b"    "a ${P5}${Q4}b"             "$P5|$Q4"
+s split-346-nl-after  "a $(W "$P5")${NL}${NL}z"                   "a ${P5}z"                  "$P5"
+s split-nl-before     "a${NL}$(W "$P5")${NL}${NL}b"               "a${NL}${P5}b"              "$P5"
+s split-unclosed     $'x \n\n<pasted_content id="u">\nno end'    $'x \n\n<pasted_content id="u">\nno end' ''
 s split-other-close   $'x <pasted_content id="u">\n1\n</pasted_content id="v">' $'x <pasted_content id="u">\n1\n</pasted_content id="v">' ''
 
 # the stats line of __mux_box_scan: a placeholder split over two rows is still pasted text

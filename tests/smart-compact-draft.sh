@@ -93,6 +93,42 @@ ck start-draft-hint-retype-box "box=fix the bug submitted=/compact $COMPACT" "bo
 reset; cc_reset hello world again; echo 'draft stashed' > "$CC/hint"; cc_draw; seq_set "switch 2"
 FAKE_PANE_WIDTH=14 send PreToolUse --arg tool_name Bash
 ck start-draft-hint-retype-wrapped "C-e C-u C-u C-u C-u C-u${NL}/compact${NL}<CR>${NL}hello world again" "$(keys)"
+# (#102) a turn is running: the queued /compact makes Claude Code put the user's own stash back into the
+# empty box at once (2.1.346 in smart-compact-e2e.sh: about 16 ms after the CR, before a paste of the
+# draft got there), so the hook puts it back into the stash with one Ctrl+S before the draft goes back
+reset; cc_reset 'fix the bug'; echo 'draft stashed' > "$CC/hint"; echo 'my own stash' > "$CC/stash"; : > "$CC/busy"; cc_draw; seq_set "switch 2"
+send PreToolUse --arg tool_name Bash
+ck start-draft-hint-retype-busy-restash "keys=C-e C-u${NL}/compact${NL}<CR>${NL}C-s${NL}fix the bug box=fix the bug stash=my own stash state=queued" \
+  "keys=$(keys) box=$(cc_rows) stash=$(cc_stash) state=$(hw phase)"
+# the same with nothing put back (Claude Code did not restore it, or the turn is over): no Ctrl+S
+reset; cc_reset 'fix the bug'; echo 'draft stashed' > "$CC/hint"; echo 'my own stash' > "$CC/stash"; cc_draw; seq_set "switch 2"
+send PreToolUse --arg tool_name Bash
+ck start-draft-hint-retype-idle-no-restash "keys=C-e C-u${NL}/compact${NL}<CR>${NL}fix the bug box=fix the bug stash=my own stash" \
+  "keys=$(keys) box=$(cc_rows) stash=$(cc_stash)"
+# (review round 1) the user types right after the CR: with the stash hint still shown that text is
+# theirs, so no Ctrl+S and no draft after it: the draft is kept in its copy and named on stderr
+# after_cr <rows> [hint line]: right after the /compact's CR the box holds <rows> (and the hint line, if given)
+after_cr() {
+  printf '%s\n' "$1" > "$CC/acr-rows"; rm -f "$CC/acr-hint"; [ -z "${2:-}" ] || printf '%s\n' "$2" > "$CC/acr-hint"
+  cat > "$CC/on-capture" <<ACR
+grep -q '^/compact' "$CC/submitted" 2>/dev/null && [ ! -e "$CC/acr" ] || exit 0
+: > "$CC/acr"; cp "$CC/acr-rows" "$CC/rows"; [ -e "$CC/acr-hint" ] && cp "$CC/acr-hint" "$CC/hint"
+bash "$T/cc.sh" draw
+ACR
+}
+reset; cc_reset 'fix the bug'; echo 'draft stashed' > "$CC/hint"; echo 'my own stash' > "$CC/stash"; cc_draw; seq_set "switch 2"
+after_cr 'user typed'
+send PreToolUse --arg tool_name Bash
+f="$(savedf)"
+ck start-draft-hint-retype-user-typed "keys=C-e C-u${NL}/compact${NL}<CR> box=user typed stash=my own stash saved=fix the bug note=yes" \
+  "keys=$(keys) box=$(cc_rows) stash=$(cc_stash) saved=$(cat "$f" 2>/dev/null) note=$([ -n "$f" ] && grep -qF "it is kept in $f" "$T/err" && echo yes || echo no)"
+# the same while a notification row hides the hint: the hint being gone is not taken for the stash coming back
+reset; cc_reset 'fix the bug'; echo 'draft stashed' > "$CC/hint"; echo 'my own stash' > "$CC/stash"; cc_draw; seq_set "switch 2"
+after_cr 'user typed' "  tmux focus-events off · add 'set -g focus-events on' to ~/.tmux.conf and reattach for focus tra…"
+send PreToolUse --arg tool_name Bash
+f="$(savedf)"
+ck start-draft-hint-retype-notice-user-typed "keys=C-e C-u${NL}/compact${NL}<CR> box=user typed stash=my own stash saved=fix the bug" \
+  "keys=$(keys) box=$(cc_rows) stash=$(cc_stash) saved=$(cat "$f" 2>/dev/null)"
 # Ctrl+U does nothing: the box still shows the draft as it was, nothing typed back, direct switch
 reset; cc_reset 'fix the bug'; echo 'draft stashed' > "$CC/hint"; : > "$CC/cu-noop"; cc_draw; seq_set "switch 2" "switch 2" "switch 2"
 send PreToolUse --arg tool_name Bash
@@ -229,9 +265,11 @@ ck pc-screen-prompt-left "keys= note=yes box=fix the bug" "keys=$(skeys) note=$(
 cc_reset; reset; hw_state phase=compacting; printf '%s' $'/review\nthe diff' > "$SDIR/smart-compact-prompt"
 rm -f "$FAKE_BUFFER_DIR"/screen-*
 on_screen send PostCompact --arg trigger manual
-ck pc-screen-slash-pasted "keys=paste s msgwait=1 box=/review${NL}the diff sent= note=yes" "keys=$(skeys) msgwait=$(grep -c -- '-X msgwait 0$' "$FAKE_LOG") box=$(cc_rows) sent=$(cat "$CC/submitted" 2>/dev/null) note=$(grep -q 'put back into the input box, not resubmitted (screen' "$T/err" && echo yes || cat "$T/err")"
+# (the msgwait 0 / 5 pair around each `-Q info`, #102, is left out: pastes_mw lists the rest in order)
+pastes_mw() { grep -o -e '-X msgwait [0-9]*$' -e '-Q info$' -e '-X readreg' -e '-X paste' "$FAKE_LOG" | sed 's/^-[XQ] //' | paste -sd' ' | sed 's/msgwait 0 info msgwait 5 *//g; s/ *$//'; }
+ck pc-screen-slash-pasted "keys=paste s msgwait=1 box=/review${NL}the diff sent= note=yes" "keys=$(skeys) msgwait=$(pastes_mw | grep -o 'msgwait 0' | wc -l) box=$(cc_rows) sent=$(cat "$CC/submitted" 2>/dev/null) note=$(grep -q 'put back into the input box, not resubmitted (screen' "$T/err" && echo yes || cat "$T/err")"
 ck pc-screen-slash-markers "$(printf '\033[200~/review\nthe diff\033[201~')" "$(cat "$FAKE_BUFFER_DIR/screen-paste.1" 2>/dev/null)"
-ck pc-screen-slash-msgwait-first "msgwait readreg paste msgwait" "$(grep -o -e '-X msgwait' -e '-X readreg' -e '-X paste' "$FAKE_LOG" | sed 's/-X //' | paste -sd' ')"
+ck pc-screen-slash-msgwait-first "msgwait 0 readreg paste msgwait 5" "$(pastes_mw)"
 # a one-line slash command: typed back through the register, no Enter
 cc_reset; reset; hw_state phase=compacting; printf '/review it' > "$SDIR/smart-compact-prompt"
 on_screen send PostCompact --arg trigger manual

@@ -1900,6 +1900,29 @@ ck nudge-ok-check-board-replaced-before-check "0|1|gen ok10b|checked" "$(cat "$T
 nfresh; board "started $NOW" "gen ok9"
 FAKE_ON_CAPTURE="printf 'started %s\ngen ok9b\n' $NOW > '$BOARD'" SMART_COMPACT_SELF=sidA icx "__round_nudge $NOW \"\$(__round_waiting_detail $NOW)\" ok9" 2>/dev/null
 ck nudge-id-replaced-before-send "0|gen ok9b" "$(sent %5)|$(grep '^gen ' "$BOARD")" "__round_nudge for round ok9: the board turns into ok9b between the box check and the lock: no key, no mark on the new board"
+# #90: a gate with no SMART_COMPACT_SELF does not read the board again when it marks itself, so a board deleted (or
+# replaced) between __round_start and the roll call leaves the gate with a non-empty list for a round that is over.
+# No /compact may go out on that lap: __round_nudge gets the id and finds the board gone or another round.
+export T90="$T/i90-once"
+# the roll call, once: first does $I90_ACT (delete the board, or put another round in its place), then counts as usual
+I90_PRE='eval "$(declare -f __round_waiting_detail | sed "1s/^__round_waiting_detail/__wd0/")"; __round_waiting_detail() { [ -e "$T90" ] || { : > "$T90"; eval "$I90_ACT"; }; __wd0 "$@"; }'
+# the control: nothing happens to the board, and the idle hot sidB gets its /compact
+nfresh; rm -f "$T90"; echo once2 > "$HMODE_FILE"
+I90_ACT=':' GATE_PRE="$I90_PRE" gate_bg i90none ""
+ck nudge-no-self-board-control "1" "$(sent_within %5 20)" "no SMART_COMPACT_SELF, the board left alone: the waiting gate types /compact into sidB"
+gate_kill
+for act in clear replace; do
+  case "$act" in
+    clear) I90_ACT='__round_clear' ;;
+    replace) I90_ACT='printf "started %s\ngen i90b\n" "$(date +%s)" > "$(__round_file)"' ;;
+  esac
+  nfresh; rm -f "$T90"; echo once2 > "$HMODE_FILE"
+  I90_ACT="$I90_ACT" GATE_PRE="$I90_PRE" gate_bg "i90$act" ""
+  rc="$(wait_rc "i90$act" 20)"
+  ck "nudge-no-self-board-$act" "0|0|0" "$rc|$(sent %5)|$(switched)" "no SMART_COMPACT_SELF, the helper says switch once and ok after; the board is gone ($act) by the time the roll call counts sidB: no /compact goes out for the round that is over, nothing is switched, the gate returns 0"
+  gate_kill
+done
+unset T90 I90_ACT I90_PRE
 unset FAKE_SCREEN_DIR
 
 # ---- /smart-compact-exempt is gone (#98): the prompt is an ordinary one and marks nothing on the board ----

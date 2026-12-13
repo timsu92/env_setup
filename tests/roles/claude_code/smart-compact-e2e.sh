@@ -41,7 +41,13 @@ docker build -q --build-arg CC_VERSION="$CC_VERSION" -t "$IMAGE" "$HERE/smart-co
   || { cat "$WORK/build.log" >&2; exit 2; }
 
 if [ "${#WANT[@]}" = 0 ]; then
-  mapfile -t WANT < <(docker run --rm --network none -v "$REPO":/repo:ro "$IMAGE" bash /repo/tests/roles/claude_code/smart-compact-e2e/scenarios.sh list)
+  # (synchronous, so a failed listing is seen: an empty list would otherwise pass with no scenario run)
+  if ! docker run --rm --network none -v "$REPO":/repo:ro "$IMAGE" \
+      bash /repo/tests/roles/claude_code/smart-compact-e2e/scenarios.sh list > "$WORK/list" 2>&1; then
+    echo "FAIL listing the scenarios:" >&2; cat "$WORK/list" >&2; exit 1
+  fi
+  mapfile -t WANT < "$WORK/list"
+  [ "${#WANT[@]}" -gt 0 ] || { echo "FAIL no scenario listed" >&2; exit 1; }
 fi
 
 # one <scenario>: its own container, the log in $WORK/<scenario>.log, the container's screens
@@ -65,13 +71,13 @@ wait
 failed=0
 for s in "${WANT[@]}"; do
   log="$WORK/$s.log"
-  if grep -q '^PASS' "$log" && ! grep -q '^FAIL' "$log"; then
-    echo "PASS $s ($(grep -c '^PASS' "$log") rows)"
+  if grep -aq '^PASS' "$log" && ! grep -aq '^FAIL' "$log"; then
+    echo "PASS $s ($(grep -ac '^PASS' "$log") rows)"
   else
     echo "FAIL $s"; failed=1
-    grep '^FAIL' "$log" | sed 's/^/    /'
-    grep -v -e '^PASS' -e '^FAIL' -e '^NOTE' "$log" | head -20 | sed 's/^/    | /'
+    grep -a '^FAIL' "$log" | sed 's/^/    /'
+    grep -av -e '^PASS' -e '^FAIL' -e '^NOTE' "$log" | head -20 | sed 's/^/    | /'
   fi
-  grep '^NOTE' "$log" | sed 's/^/    /'
+  grep -a '^NOTE' "$log" | sed 's/^/    /'
 done
 exit $failed

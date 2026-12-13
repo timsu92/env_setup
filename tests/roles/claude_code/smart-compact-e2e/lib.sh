@@ -121,8 +121,8 @@ e2e_teardown() {
 ctl() { printf '%s\n' "$1" > "$E/ctl.json"; }
 key() { tmux send-keys -t "$PANE" "$@"; }
 lit() { tmux send-keys -t "$PANE" -l "$1"; }
-# paste <text>: one bracketed paste, the way a terminal pastes
-paste() { printf '%s' "$1" > "$E/paste.tmp"; tmux load-buffer -b e2e "$E/paste.tmp" && tmux paste-buffer -p -d -b e2e -t "$PANE"; }
+# tpaste <text>: one bracketed paste, the way a terminal pastes (not named paste: that is coreutils')
+tpaste() { printf '%s' "$1" > "$E/paste.tmp"; tmux load-buffer -b e2e "$E/paste.tmp" && tmux paste-buffer -p -d -b e2e -t "$PANE"; }
 # submit <text>: typed and Enter
 submit() { lit "$1"; sleep 0.3; key Enter; }
 

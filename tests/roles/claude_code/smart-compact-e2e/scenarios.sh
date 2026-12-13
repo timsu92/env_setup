@@ -72,7 +72,7 @@ PY
   eq "__box_render 96 lays the CJK prompt out as Claude Code drew it" "$got" "$want"
 }
 s_blocked_paste() {
-  _blocked 'lit "before "; paste $'"'"'p1\np2\np3\np4\np5'"'"'; sleep 0.4; lit " after"' '"before p1\np2\np3\np4\np5 after"'
+  _blocked 'lit "before "; tpaste $'"'"'p1\np2\np3\np4\np5'"'"'; sleep 0.4; lit " after"' '"before p1\np2\np3\np4\np5 after"'
   local p; p="$(events UserPromptSubmit .prompt | sed -n 2p)"
   note "the blocking hook got: $p"
 }
@@ -107,7 +107,7 @@ s_pause_typeback_multiline() {
   e2e_wait 6 box_is $'line one\nline two'
   ok "two typed lines come back as two lines (tmux paste)" box_is $'line one\nline two'
   key C-u C-u C-u; sleep 0.4
-  lit "/smart-compact-pause "; paste $'m1\nm2\nm3\nm4'; sleep 0.4; key Enter
+  lit "/smart-compact-pause "; tpaste $'m1\nm2\nm3\nm4'; sleep 0.4; key Enter
   e2e_wait 8 box_is $'m1\nm2\nm3\nm4'
   ok "a 4-line paste after the command comes back expanded" box_is $'m1\nm2\nm3\nm4'
   eq "a paste after a slash command reaches the hook inline (no <pasted_content>)" \
@@ -194,6 +194,10 @@ s_dialog_draft() {
 }
 
 # ---- a prompt sent while a turn runs: UserPromptSubmit at Enter, the hook sees it queued ----
+# This checks the hooks' behaviour as it is now, which is the OLD rule: a queued message at the
+# forced flow's start makes it switch at once, with no compact. The spec has since changed (story 43
+# and its queued-message section: send /compact anyway, queued behind the message), which #106
+# implements; this scenario changes with it.
 s_busy_prompt() {
   e2e_setup; e2e_launch
   big_context '"tool_when":"RUNTOOL","tool_cmd":"sleep 8","delay":0'
@@ -202,10 +206,49 @@ s_busy_prompt() {
   submit "busy prompt"
   wait_event 30 Stop 2; sleep 2; e2e_wait 10 idle
   # (the hook reads the box as queued: Claude Code shows "Press up to edit queued messages" there
-  # while it runs, and the queued rule switches at once instead of compacting)
+  # while it runs, and the old queued rule switches at once instead of compacting)
   ok "the prompt was not blocked: delivered to the model mid-turn" turns_have "busy prompt"
-  ok "switched at once" test "$(switched)" = 1
-  ok "no compact (the queued rule of the spec)" test "$(compacts)" = 0
+  ok "switched at once (old behaviour, #106 changes it)" test "$(switched)" = 1
+  ok "no compact (old behaviour, #106 changes it)" test "$(compacts)" = 0
+}
+
+# ---- a box taller than the screen: `↑ N more` / `↓ N more` on its borders ----
+# _mux <function> [args]: one of common-helpers.sh's readers on the real pane
+_mux() { bash -c 'source "$1"; shift; "$@"' _ "$CL/common-helpers.sh" "$@"; }
+_sock() { tmux display -p '#{socket_path}'; }
+_pane() { tmux display -p -t "$PANE" '#{pane_id}'; }
+_type_lines() { local i; for i in $(seq 1 "$1"); do lit "line $i"; [ "$i" -lt "$1" ] && key M-Enter; done; sleep 0.8; }
+s_probe_overflow() {
+  e2e_setup; e2e_launch
+  _type_lines 40
+  snap bottom
+  local top; top="$(cap | grep -E '^─+ ↑ [0-9]+ more ─' | head -n1)"
+  ok "the top border reads '─── ↑ 30 more ───'" test "$(sed -E 's/^(─+) (↑ [0-9]+ more) ─+$/\1 \2/' <<<"$top")" = "─── ↑ 30 more"
+  eq "the hooks read it as a draft" draft "$(_mux __mux_inputbox_state tmux "$(_sock)" "$(_pane)")"
+  eq "__mux_box_read: no hint, overflow, no paste; the rows shown" "0 1 0|line 31" "$(_mux __mux_box_read "$(_sock)" "$(_pane)" | head -n2 | paste -sd'|')"
+  local i; for i in $(seq 1 25); do key Up; done; sleep 0.6
+  snap middle
+  ok "scrolled up: '↑ 9 more' on the top border, '↓ 21 more' on the bottom one" \
+    bash -c 'grep -qE "^─+ ↑ 9 more ─" "$1" && grep -qE "^─+ ↓ 21 more ─" "$1"' _ "$E/snap-middle.txt"
+  eq "scrolled up: still read as a draft that is not whole" "draft 0 1 0" \
+    "$(_mux __mux_inputbox_state tmux "$(_sock)" "$(_pane)") $(_mux __mux_box_read "$(_sock)" "$(_pane)" | head -n1)"
+  note "bottom: $(grep -E '↑|↓' "$E/snap-bottom.txt" | sed -E 's/ ─+$//' | paste -sd'|')  middle: $(grep -E '↑|↓' "$E/snap-middle.txt" | sed -E 's/ ─+$//' | paste -sd'|')"
+}
+# the forced flow meets a draft taller than the screen: stashed anyway (not readable whole, so not
+# compared), compacted, the draft comes back
+s_forced_overflow_draft() {
+  e2e_setup; e2e_launch
+  big_context '"tool_when":"RUNTOOL","tool_cmd":"sleep 2","delay":10'
+  submit "RUNTOOL please"; sleep 1
+  _type_lines 40
+  ok "the draft overflows the box" screen_has "↑ 30 more"
+  threshold
+  wait_event 40 PostCompact 1 || bad "$SCEN" "PostCompact" "none in 40 s"
+  e2e_wait 20 _restore_done || true
+  ok "compacted once and switched once" test "$(compacts)/$(switched)" = 1/1
+  ok "the draft is back (its last rows on screen)" screen_has "line 40"
+  ok "the restore log says it came back, not compared" bash -c 'grep -q "not compared: it was not readable whole" <(cat /tmp/claude-$(id -u)/*/*/smart-compact-restore.log)'
+  ok "the draft was never submitted" turns_lack "line 40"
 }
 
 # ---- measurements ----

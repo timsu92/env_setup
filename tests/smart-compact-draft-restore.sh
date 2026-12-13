@@ -19,6 +19,16 @@ fol() {
   t0=$(date +%s%N); send PostCompact --arg trigger manual; SEND_SEC=$(( ($(date +%s%N) - t0) / 1000000 ))
 }
 cc_pop() { mv "$CC/stash" "$CC/rows"; cc_draw; }
+# on_back <shell code>: what Claude Code does once the hook is over (cc_pop's put-back, a dialog, a queued
+# message), run by the box model at the follower's first look at the box (its first capture after it wrote
+# `restore follower started`; the hook itself captures nothing after it starts the follower). A row that played
+# it after the hook returned had to land inside the follower's SMART_COMPACT_RESTORE_WAIT_SEC (2 s here), which a
+# loaded machine can miss (#104). Set after stash_box (cc_reset clears it), before the hook runs.
+POP="mv '$CC/stash' '$CC/rows'; bash '$T/cc.sh' draw"
+# on_back <shell code> <n>: at the follower's nth look instead (default 1)
+on_back() {
+  printf '%s\n' "grep -q 'restore follower started' '$LOG' 2>/dev/null || exit 0; n=\$(( \$(cat '$CC/looks' 2>/dev/null || echo 0) + 1 )); echo \$n > '$CC/looks'; [ \$n = ${2:-1} ] || exit 0; date +%s > '$CC/back-at'; $1" > "$CC/on-capture"
+}
 # fol_done: waits (up to 20 s) for the follower's last line
 fol_done() {
   local i
@@ -36,19 +46,20 @@ ck fol-detached "follower still running when the hook returned" "$(grep -q 'rest
 sleep 0.3; cc_pop; fol_done
 ck fol-draft-restored "keys= back=yes box=something else" "keys=$(keys) back=$(log_has 'the draft is back') box=$(cc_rows)"
 
-stash_box 'something else more'; fol - 'something else'; sleep 0.3; cc_pop; fol_done
+stash_box 'something else more'; on_back "$POP"; fol - 'something else'; fol_done
 ck fol-draft-differs "keys= note=yes" "keys=$(keys) note=$(log_has 'not the draft as it was (input box: differs)')"
 
-stash_box 'fix the bug'; fol 'fix the bug' 'fix the bug'; sleep 0.3; cc_pop; fol_done
+stash_box 'fix the bug'; on_back "$POP"; fol 'fix the bug' 'fix the bug'; fol_done
 ck fol-prompt-restored "<CR>" "$(keys)"
 
-stash_box 'half typed' 'fix the bug'; fol 'fix the bug' 'half typed'; sleep 0.3; cc_pop; fol_done
+stash_box 'half typed' 'fix the bug'; on_back "$POP"; fol 'fix the bug' 'half typed'; fol_done
 ck fol-prompt-differs "keys= note=yes" "keys=$(keys) note=$(log_has 'not resubmitted (input box: differs)')"
 
 # put back, then cleared by the user before the comparison: nothing is typed back
 stash_box 'fix the bug'
-printf '%s\n' "if [ -s '$CC/rows' ] && [ -e '$CC/seen' ]; then : > '$CC/rows'; bash '$T/cc.sh' draw; fi; [ -s '$CC/rows' ] && touch '$CC/seen'; true" > "$CC/on-capture"
-fol 'fix the bug' 'fix the bug'; sleep 0.3; cc_pop; fol_done
+on_back "$POP"; mv "$CC/on-capture" "$CC/pop.sh"
+printf '%s\n' "bash '$CC/pop.sh'; if [ -s '$CC/rows' ] && [ -e '$CC/seen' ]; then : > '$CC/rows'; bash '$T/cc.sh' draw; fi; [ -s '$CC/rows' ] && touch '$CC/seen'; true" > "$CC/on-capture"
+fol 'fix the bug' 'fix the bug'; fol_done
 ck fol-prompt-cleared "keys= note=yes" "keys=$(keys) note=$(log_has 'not resubmitted (input box: empty)')"
 
 # never put back (the stash was overwritten): typed back, compared, CR
@@ -59,43 +70,43 @@ ck fol-prompt-not-restored "fix the bug${NL}<CR>" "$(keys)"
 stash_box $'fix\nthe bug'; fol $'fix\nthe bug' $'fix\nthe bug'; fol_done
 ck fol-prompt-multiline-not-restored "keys=<CR> pastes=1" "keys=$(keys) pastes=$(pastes)"
 # put back as its placeholder (a big paste in the prompt): pasted again, expanded, compared, CR
-stash_box 'see [Pasted text #2 +3 lines]'; cc_pasted 2 $'a\nb\nc\nd'
-fol $'see \n\n<pasted_content id="k">\na\nb\nc\nd\n</pasted_content id="k">\n' 'see [Pasted text #2 +3 lines]'; sleep 0.3; cc_pop; fol_done
+stash_box 'see [Pasted text #2 +3 lines]'; cc_pasted 2 $'a\nb\nc\nd'; on_back "$POP"
+fol $'see \n\n<pasted_content id="k">\na\nb\nc\nd\n</pasted_content id="k">\n' 'see [Pasted text #2 +3 lines]'; fol_done
 ck fol-prompt-pasted-restored "keys=<CR> pastes=1 sent=see a${NL}b${NL}c${NL}d${NL}<CR>" "keys=$(keys) pastes=$(pastes) sent=$(cat "$CC/submitted" 2>/dev/null)"
 
 # (#99) screen: the stash comes back with the blocked prompt: left there, no Enter; never back: pasted, no Enter
 cc_screen
-stash_box 'fix the bug'; (unset TMUX TMUX_PANE; export STY="$$.x" WINDOW=0; fol 'fix the bug' 'fix the bug'); sleep 0.3; cc_pop; fol_done
+stash_box 'fix the bug'; on_back "$POP"; (unset TMUX TMUX_PANE; export STY="$$.x" WINDOW=0; fol 'fix the bug' 'fix the bug'); fol_done
 ck fol-screen-prompt-left "stuff= box=fix the bug note=yes" "stuff=$(grep -c -e ' -X stuff ' -e ' -X paste ' "$FAKE_LOG" | sed 's/^0$//') box=$(cc_rows) note=$(log_has 'left in the input box, not resubmitted (screen')"
 stash_box 'something'; (unset TMUX TMUX_PANE; export STY="$$.x" WINDOW=0; fol $'fix\nthe bug' 'something'); fol_done
 ck fol-screen-prompt-pasted "box=fix${NL}the bug sent= note=yes" "box=$(cc_rows) sent=$(cat "$CC/submitted" 2>/dev/null) note=$(log_has 'put back into the input box, not resubmitted (screen')"
-stash_box 'something'; (unset TMUX TMUX_PANE; export STY="$$.x" WINDOW=0; fol - 'something'); sleep 0.3; cc_pop; fol_done
+stash_box 'something'; on_back "$POP"; (unset TMUX TMUX_PANE; export STY="$$.x" WINDOW=0; fol - 'something'); fol_done
 ck fol-screen-draft-back "stuff= note=yes" "stuff=$(grep -c ' -X stuff ' "$FAKE_LOG" | sed 's/^0$//') note=$(log_has 'a draft is back in the input box')"
 cc_noscreen
 
 # 繼續: only into an empty box
 stash_box 'something else'; fol - 'something else' interrupted=1; fol_done
 ck fol-continue-empty "keys=繼續${NL}<CR> note=yes" "keys=$(keys) note=$(log_has 'did not come back')"
-stash_box 'something else'; fol - 'something else' interrupted=1; sleep 0.3; cc_pop; fol_done
+stash_box 'something else'; on_back "$POP"; fol - 'something else' interrupted=1; fol_done
 ck fol-continue-draft "keys= note=yes" "keys=$(keys) note=$(log_has '繼續 not sent (input box: draft)')"
 
 # a dialog takes the input area instead of the draft coming back: nothing typed
-stash_box 'fix the bug'; fol 'fix the bug' 'fix the bug'; sleep 0.3
-printf 'Do you want to proceed?\n  1. Yes\n' > "$FAKE_SCREEN_DIR/%3"; fol_done
+stash_box 'fix the bug'; on_back "printf 'Do you want to proceed?\\n  1. Yes\\n' > '$FAKE_SCREEN_DIR/%3'"
+fol 'fix the bug' 'fix the bug'; fol_done
 ck fol-dialog "keys= note=yes" "keys=$(keys) note=$(log_has 'not resubmitted (input box: dialog)')"
 # the box cannot be found at all: nothing typed
-stash_box 'fix the bug'; fol 'fix the bug' 'fix the bug'; sleep 0.3
-printf 'something else entirely\n' > "$FAKE_SCREEN_DIR/%3"; fol_done
+stash_box 'fix the bug'; on_back "printf 'something else entirely\\n' > '$FAKE_SCREEN_DIR/%3'"
+fol 'fix the bug' 'fix the bug'; fol_done
 ck fol-unsure "keys= note=yes" "keys=$(keys) note=$(log_has 'could not be read')"
 
 # a queued message (#101): the user sent something meanwhile, so nothing goes in after it
 # with the draft back: no CR
-stash_box 'fix the bug'; fol 'fix the bug' 'fix the bug'; sleep 0.3; echo during-hook > "$CC/queued"; cc_pop; fol_done
+stash_box 'fix the bug'; on_back "echo during-hook > '$CC/queued'; $POP"; fol 'fix the bug' 'fix the bug'; fol_done
 ck fol-queued-prompt "keys= note=yes" "keys=$(keys) note=$(log_has 'not resubmitted (input box: queued)')"
 # before the draft is back: the follower stops at once, nothing typed back, no 繼續
-stash_box 'fix the bug'; fol 'fix the bug' 'fix the bug'; sleep 0.3; echo during-hook > "$CC/queued"; cc_draw; fol_done
+stash_box 'fix the bug'; on_back "echo during-hook > '$CC/queued'; bash '$T/cc.sh' draw"; fol 'fix the bug' 'fix the bug'; fol_done
 ck fol-queued-prompt-not-back "keys= note=yes" "keys=$(keys) note=$(log_has 'not resubmitted (input box: queued)')"
-stash_box 'something else'; fol - 'something else' interrupted=1; sleep 0.3; echo during-hook > "$CC/queued"; cc_draw; fol_done
+stash_box 'something else'; on_back "echo during-hook > '$CC/queued'; bash '$T/cc.sh' draw"; fol - 'something else' interrupted=1; fol_done
 ck fol-queued-no-continue "keys= note=yes" "keys=$(keys) note=$(log_has '繼續 not sent (input box: queued)')"
 
 # ---- review fixes ----
@@ -108,16 +119,20 @@ fol_claude() {
   [ "$d" = - ] || printf 'mode=stash\nreadable=1\n%s\n' "$d" > "$SDIR/smart-compact-draft"
   send_as_claude PostCompact --arg trigger manual
 }
-stash_box 'something else'; fol_claude - 'something else' interrupted=1; sleep 0.5; cc_pop; fol_done
+stash_box 'something else'; on_back "$POP"; fol_claude - 'something else' interrupted=1; fol_done
 ck fol-claude-found-waits "keys= back=yes" "keys=$(keys) back=$(log_has 'the draft is back')"
 claude_gone
 # claude ends while the follower waits: nothing typed (no 繼續 into the empty box)
-stash_box 'something else'; fol_claude - 'something else' interrupted=1; sleep 0.3; claude_gone; fol_done
+# (SMART_COMPACT_RESTORE_WAIT_SEC=30 in these two: the follower must still be waiting when claude ends, and a 2 s wait
+# can run out first on a loaded machine; it stops within a look of claude's end either way)
+stash_box 'something else'; SMART_COMPACT_RESTORE_WAIT_SEC=30 fol_claude - 'something else' interrupted=1; sleep 0.3; claude_gone; fol_done
 ck fol-claude-gone-no-keys "" "$(keys)"
-stash_box 'fix the bug'; fol_claude 'fix the bug' 'fix the bug'; sleep 0.3; claude_gone; fol_done
+stash_box 'fix the bug'; SMART_COMPACT_RESTORE_WAIT_SEC=30 fol_claude 'fix the bug' 'fix the bug'; sleep 0.3; claude_gone; fol_done
 ck fol-claude-gone-prompt-not-typed "" "$(keys)"
 # the follower runs in a process group of its own and ignores SIGHUP
-stash_box 'something else'; fol - 'something else'; sleep 0.2
+# (a 30 s wait, as in fol-detached: the follower must still be waiting when it gets the HUP and the draft)
+stash_box 'something else'; SMART_COMPACT_RESTORE_WAIT_SEC=30 fol - 'something else'
+for ((i = 0; i < 200; i++)); do grep -q 'restore follower started (pid' "$LOG" 2>/dev/null && break; sleep 0.1; done
 fpid="$(sed -n 's/.*restore follower started (pid \([0-9]*\)).*/\1/p' "$LOG" | tail -n1)"
 fpg="$([ -n "$fpid" ] && ps -o pgid= -p "$fpid" 2>/dev/null | tr -d ' ')" mypg="$(ps -o pgid= -p $$ | tr -d ' ')"
 [ -n "$fpid" ] && kill -HUP "$fpid" 2>/dev/null; sleep 0.2; cc_pop; fol_done
@@ -125,15 +140,19 @@ ck fol-own-group-ignores-hup "own-group=yes alive-after-hup=yes" "own-group=$([ 
 # a stash whose rows were not the whole text (readable=0): no long wait for a compare that cannot match
 stash_box 'line 7' 'line 8'; reset; hw_state phase=compacting
 printf 'mode=stash\nreadable=0\nline 7\nline 8\n' > "$SDIR/smart-compact-draft"
-t0=$(date +%s); send PostCompact --arg trigger manual; sleep 0.3; cc_pop; printf '↓ 3 more' > "$CC/more"; cc_draw; fol_done
-ck fol-unreadable-stops-early "fast=yes note=yes" "fast=$([ $(( $(date +%s) - t0 )) -le 4 ] && echo yes || echo no) note=$(log_has 'not compared')"
+# (timed from the follower's look that finds the draft back, not from before the hook: the hook's own run is not the
+# wait this row is about, and on a loaded machine it alone can take the 4 s)
+on_back "mv '$CC/stash' '$CC/rows'; printf '↓ 3 more' > '$CC/more'; bash '$T/cc.sh' draw"
+send PostCompact --arg trigger manual; fol_done
+ck fol-unreadable-stops-early "fast=yes note=yes" "fast=$([ -s "$CC/back-at" ] && [ $(( $(date +%s) - $(cat "$CC/back-at") )) -le 4 ] && echo yes || echo no) note=$(log_has 'not compared')"
 
 # no stash, but the box shows only part of the prompt (overflow): a follower waits it out, then compares
 cc_reset 'line 7' 'line 8'; printf '↑ 6 more' > "$CC/more"; cc_draw
 reset; hw_state phase=compacting; printf '%s' $'line 7\nline 8' > "$SDIR/smart-compact-prompt"
+on_back "rm -f '$CC/more'; bash '$T/cc.sh' draw" 2
 send PostCompact --arg trigger manual
 ck fol-more-waits "keys= rc=0" "keys=$(keys) rc=$RC"
-sleep 0.5; rm -f "$CC/more"; cc_draw; fol_done
+fol_done
 ck fol-more-then-cr "<CR>" "$(keys)"
 
 # ---- a draft another session's nudge cleared out of the box (#100) ----
@@ -141,6 +160,9 @@ ck fol-more-then-cr "<CR>" "$(keys)"
 # so PostCompact holds while the round's board is there and compares the draft once it is over: a note, no key.
 BOARD="$IC_TMP_BASE/smart-compact-round"
 export SMART_COMPACT_ROUND_POLL_SEC=1
+# board_clear: ends the round under the board's lock, as every delete in the library does: a plain rm can land between
+# the held hook's locked read and its write (its gate stamping `checked`), which puts the board back (#104)
+board_clear() { bash -c '. "$1"; __round_clear' _ "$T/common-helpers.sh"; }
 # nudged <mode> <board|-> <rows...>: standby, a nudge's draft file (stamped with the board's round, an older board's
 # id being its started, and now), PostCompact in the background (HP). STAMP overrides the stamp line, STATE the state.
 nudged() {
@@ -152,57 +174,57 @@ nudged() {
   { printf 'mode=%s\nreadable=1\n%s\n' "$mode" "${STAMP:-round=$t at=$t}"; printf '%s\n' "$@"; } > "$SDIR/smart-compact-draft"
   ( send PostCompact --arg trigger manual; cp "$T/err" "$T/err-held" ) & HP=$!
 }
-# hook_end <seconds>: waits for the held hook, prints done or running
+# hook_end <seconds>: waits for the held hook, prints done or running (30: a guard against a hang, the hook ends sooner)
 hook_end() {
   local i
   for ((i = 0; i < $1 * 10; i++)); do kill -0 "$HP" 2>/dev/null || break; sleep 0.1; done
   if kill -0 "$HP" 2>/dev/null; then echo running; else echo done; fi
 }
-stash_box 'something else'; nudged stash board 'something else'; sleep 1.5
+stash_box 'something else'; on_back "$POP"; nudged stash board 'something else'; sleep 1.5
 w1="$(hook_end 0) $(cat "$LOG" 2>/dev/null | grep -c 'restore follower started')"
-rm -f "$BOARD"; w2="$(hook_end 10)"; cc_pop; fol_done
+board_clear; w2="$(hook_end 30)"; fol_done
 ck nudged-stash-held-then-compared "running 0|done|keys= back=yes draft=<none>" "$w1|$w2|keys=$(keys) back=$(log_has 'the draft is back') draft=$(draft_file)" "a nudge stashed the draft: PostCompact holds while the board is there with no follower yet; the round ends, the hook ends, the draft comes back and is compared in a note, no key, the draft file is used up"
-stash_box 'something else'; nudged stash - 'something else'; w2="$(hook_end 10)"; sleep 0.3; cc_pop; fol_done
+stash_box 'something else'; on_back "$POP"; nudged stash - 'something else'; w2="$(hook_end 30)"; fol_done
 ck nudged-stash-no-board "done|keys= back=yes" "$w2|keys=$(keys) back=$(log_has 'the draft is back')" "the round was over before the nudged session compacted: no hold, the draft is still compared once it is back"
-cc_reset 'fix the bug'; nudged retype board 'fix the bug'; sleep 1.5; rm -f "$BOARD"; w2="$(hook_end 10)"
+cc_reset 'fix the bug'; nudged retype board 'fix the bug'; sleep 1.5; board_clear; w2="$(hook_end 30)"
 ck nudged-retype-compared "done|keys= note=yes" "$w2|keys=$(keys) note=$(grep -q 'the draft is back in the input box' "$T/err-held" && echo yes || echo no)" "the nudge cleared and typed the draft back (stash hint): once the round is over PostCompact compares it at once, a note on stderr, no key"
-stash_box 'something else'; nudged stash board 'something else'; sleep 1.5; rm -f "$BOARD"; hook_end 10 >/dev/null; sleep 0.3
-printf 'something else more\n' > "$CC/rows"; rm -f "$CC/stash"; cc_draw; fol_done
+stash_box 'something else'; on_back "printf 'something else more\\n' > '$CC/rows'; rm -f '$CC/stash'; bash '$T/cc.sh' draw"
+nudged stash board 'something else'; sleep 1.5; board_clear; hook_end 30 >/dev/null; fol_done
 ck nudged-stash-differs "keys= note=yes" "keys=$(keys) note=$(log_has 'not the draft as it was (input box: differs)')" "the box after the compact is not the draft the nudge saved (the user typed between the look and Ctrl+S): a note, no key"
 # stale or not a nudge's (#100 review): another round's draft, a stamp 900 s old or more, and a file with no stamp (the
 # forced flow's own) are not compared; the first two are deleted, the forced flow's file is left alone
-stash_box 'something else'; STAMP='round=g0 at=1' nudged stash board 'something else'; sleep 1.5; rm -f "$BOARD"; hook_end 10 >/dev/null
+stash_box 'something else'; STAMP='round=g0 at=1' nudged stash board 'something else'; sleep 1.5; board_clear; hook_end 30 >/dev/null
 sleep 0.3; cc_pop; sleep 0.5
 ck nudged-other-round "keys= follower=0 draft=<none>" "keys=$(keys) follower=$(cat "$LOG" 2>/dev/null | grep -c 'follower started') draft=$(draft_file)" "a draft file stamped with another round: no follower, no key, the file is deleted"
-stash_box 'something else'; STAMP="round=x at=$(( $(date +%s) - 900 ))" nudged stash - 'something else'; hook_end 10 >/dev/null
+stash_box 'something else'; STAMP="round=x at=$(( $(date +%s) - 900 ))" nudged stash - 'something else'; hook_end 30 >/dev/null
 sleep 0.3; cc_pop; sleep 0.5
 ck nudged-old-stamp "keys= follower=0 draft=<none>" "keys=$(keys) follower=$(cat "$LOG" 2>/dev/null | grep -c 'follower started') draft=$(draft_file)" "no board and the stamp is 900 s old (a nudge whose session never compacted then): no follower, the file is deleted"
-stash_box 'something else'; nudged stash - 'something else'; sed -i 3d "$SDIR/smart-compact-draft"; hook_end 10 >/dev/null
+stash_box 'something else'; nudged stash - 'something else'; sed -i 3d "$SDIR/smart-compact-draft"; hook_end 30 >/dev/null
 ck nudged-unstamped-kept "keys= follower=0 mode=stash" "keys=$(keys) follower=$(cat "$LOG" 2>/dev/null | grep -c 'follower started') mode=$(head -n1 "$SDIR/smart-compact-draft" 2>/dev/null | sed 's/^mode=//')" "a draft file with no stamp is the forced flow's own: a foreign compact leaves it alone"
 # the hold exits early (the phase is not standby: the planned flow is armed): the draft is still compared
-stash_box 'something else'; STATE=$'phase=armed\nkind=planned' nudged stash board 'something else'; hook_end 10 >/dev/null; sleep 0.3; cc_pop; fol_done
+stash_box 'something else'; on_back "$POP"; STATE=$'phase=armed\nkind=planned' nudged stash board 'something else'; hook_end 30 >/dev/null; fol_done
 ck nudged-early-exit-compared "keys= back=yes" "keys=$(keys) back=$(log_has 'the draft is back')" "the PostCompact does not hold (the phase is armed, not standby): the nudge's draft is compared all the same"
 # a retype whose /compact went in without its CR (#100 review): the nudge left the text and a copy of its own, the compact
 # has run since, so PostCompact types the draft back into the empty box, compares it and only then drops the copy; a box
 # that holds something else keeps the copy and the note names it
 CP="$SDIR/smart-compact-draft-saved.20261212-000000.abcdef"
 copy() { mkdir -p "$SDIR"; printf '%s\n' "$1" > "$CP"; chmod 600 "$CP"; }
-cc_reset; nudged retype-pending board 'text=fix the bug' "saved=$CP" 'fix the bug'; copy 'fix the bug'; sleep 1.5; rm -f "$BOARD"; w2="$(hook_end 10)"
+cc_reset; nudged retype-pending board 'text=fix the bug' "saved=$CP" 'fix the bug'; copy 'fix the bug'; sleep 1.5; board_clear; w2="$(hook_end 30)"
 ck nudged-pending-typed-back "done|keys=fix the bug|box=fix the bug|copy=no|note=yes" "$w2|keys=$(keys)|box=$(cc_rows)|copy=$([ -e "$CP" ] && echo yes || echo no)|note=$(grep -q 'the draft is back in the input box' "$T/err-held" && echo yes || echo no)" "the held PostCompact ends with the round: the draft is typed back, no CR, found as it was, and only then the copy is removed"
-cc_reset 'something new'; nudged retype-pending board 'text=fix the bug' "saved=$CP" 'fix the bug'; copy 'fix the bug'; sleep 1.5; rm -f "$BOARD"; w2="$(hook_end 10)"
+cc_reset 'something new'; nudged retype-pending board 'text=fix the bug' "saved=$CP" 'fix the bug'; copy 'fix the bug'; sleep 1.5; board_clear; w2="$(hook_end 30)"
 ck nudged-pending-box-busy "done|keys=|copy=fix the bug|note=yes" "$w2|keys=$(keys)|copy=$(cat "$CP" 2>/dev/null)|note=$(grep -qF "kept in $CP" "$T/err-held" && echo yes || echo no)" "the box holds something new: nothing is typed, the copy stays and the note names that very file"
 # the nudge typed the draft back after its CR (a plain retype naming its copy): the copy goes only when the box shows the draft
-cc_reset 'fix the bug'; nudged retype board "saved=$CP" 'fix the bug'; copy 'fix the bug'; sleep 1.5; rm -f "$BOARD"; hook_end 10 >/dev/null
+cc_reset 'fix the bug'; nudged retype board "saved=$CP" 'fix the bug'; copy 'fix the bug'; sleep 1.5; board_clear; hook_end 30 >/dev/null
 ck nudged-retype-saved-dropped "keys=|copy=no" "keys=$(keys)|copy=$([ -e "$CP" ] && echo yes || echo no)" "the draft is in the box as it was: no key, the copy is removed"
-cc_reset '/compact fix the bug'; nudged retype board "saved=$CP" 'fix the bug'; copy 'fix the bug'; sleep 1.5; rm -f "$BOARD"; hook_end 10 >/dev/null
+cc_reset '/compact fix the bug'; nudged retype board "saved=$CP" 'fix the bug'; copy 'fix the bug'; sleep 1.5; board_clear; hook_end 30 >/dev/null
 ck nudged-retype-saved-kept "keys=|copy=fix the bug|note=yes" "keys=$(keys)|copy=$(cat "$CP" 2>/dev/null)|note=$(grep -qF "kept in $CP" "$T/err-held" && echo yes || echo no)" "the box holds the draft joined to something else: no key, the copy stays and the note names it"
 # no copy named and an older one already there: a new file of its own, never skipped, #95's smart-compact-typeback untouched
 cc_reset 'something new'; nudged retype-pending board 'text=fix the bug' 'fix the bug'; copy 'older draft'; printf 'blocked command' > "$SDIR/smart-compact-typeback"
-sleep 1.5; rm -f "$BOARD"; hook_end 10 >/dev/null
+sleep 1.5; board_clear; hook_end 30 >/dev/null
 newf="$(ls "$SDIR"/smart-compact-draft-saved.* 2>/dev/null | grep -vF "$CP")"
 ck nudged-saved-new-file "older draft|fix the bug 600|blocked command|note=yes" "$(cat "$CP")|$(cat "$newf" 2>/dev/null) $(stat -c %a "$newf" 2>/dev/null)|$(cat "$SDIR/smart-compact-typeback")|note=$([ -n "$newf" ] && grep -qF "kept in $newf" "$T/err-held" && echo yes || echo no)" "an older copy is there: the older copy keeps its text, the draft gets a new 0600 file named in the note, and smart-compact-typeback is not touched"
 # a stale pending (another round): not typed back, but the note names the copy
-cc_reset; STAMP='round=g0 at=1' nudged retype-pending board 'text=fix the bug' "saved=$CP" 'fix the bug'; copy 'fix the bug'; sleep 1.5; rm -f "$BOARD"; hook_end 10 >/dev/null
+cc_reset; STAMP='round=g0 at=1' nudged retype-pending board 'text=fix the bug' "saved=$CP" 'fix the bug'; copy 'fix the bug'; sleep 1.5; board_clear; hook_end 30 >/dev/null
 ck nudged-pending-stale-noted "keys=|copy=fix the bug|note=yes" "keys=$(keys)|copy=$(cat "$CP" 2>/dev/null)|note=$(grep -qF "kept in $CP" "$T/err-held" && echo yes || echo no)" "a pending type-back of another round: nothing typed, the copy stays and a note names it"
 # a saved= line that is not one of the copies in this session's directory is never deleted or used (#100 review)
 n=0
@@ -211,7 +233,7 @@ for bad in '../victim' "$SDIR/../smart-compact-draft-saved.v" "$SDIR/sub/smart-c
   cc_reset 'fix the bug'; nudged retype board "saved=$bad" 'fix the bug'
   victim="$bad"; case "$victim" in /*) ;; *) victim="$SDIR/$bad" ;; esac
   mkdir -p "${victim%/*}"; echo keep > "$victim"
-  sleep 1.5; rm -f "$BOARD"; hook_end 10 >/dev/null
+  sleep 1.5; board_clear; hook_end 30 >/dev/null
   ck "nudged-saved-tampered-$n" "keep|keys=" "$(cat "$victim" 2>/dev/null)|keys=$(keys)" "saved=$bad and the draft back as it was: that file is not deleted, no key"
 done
 rm -f "$BOARD"

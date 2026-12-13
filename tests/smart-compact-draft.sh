@@ -222,11 +222,51 @@ printf '[ "$1" = 3 ] && kill %s\n' "$GONE" > "$CC/on-capture"
 IC_CLAUDE_PID=$GONE send PreToolUse --arg tool_name Bash
 wait "$GONE" 2>/dev/null
 ck start-dialog-claude-gone "keys= switched=cswap switch 2 box=half typed violations=" "keys=$(keys) switched=$(switched) box=$(cc_rows) violations=$(cat "$CC/violations" 2>/dev/null)"
-# a queued message (#101): /compact would only queue behind it, and waiting in this PreToolUse would hold
-# the turn whose end sends it, so the flow does not start: direct switch, nothing typed
-reset; cc_reset; echo during-turn > "$CC/queued"; cc_draw; seq_set "switch 2" "switch 2" "switch 2"
+# ---- a queued message at the start (#106, story 43): /compact is queued behind it, no direct switch ----
+# #102 measured that a /compact queued behind the user's message runs as a slash command of its own once that
+# message's turn is over, so the flow starts as with an empty box. ahead=1: the next Stop is the turn before
+# that message, so the phase stays queued through it (no stopping timeout while the message's turn runs).
+reset; cc_reset; echo during-turn > "$CC/queued"; : > "$CC/busy"; cc_draw; seq_set "switch 2"
 send PreToolUse --arg tool_name Bash
-ck start-queued-direct-switch "keys= switched=cswap switch 2 state=" "keys=$(keys) switched=$(switched) state=$(hw phase)"
+ck start-queued-compact "keys=/compact${NL}<CR> switched= state=queued ahead=1 interrupted=1" \
+  "keys=$(keys) switched=$(switched) state=$(hw phase) ahead=$(hw ahead) interrupted=$(hw interrupted)"
+ck start-queued-compact-out "{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"additionalContext\":\"$STOP\"}}" "$(out)"
+ck start-queued-compact-submitted "/compact $COMPACT" "$(head -n1 "$CC/submitted" 2>/dev/null)"
+# a draft in the box under the queued message: the draft rules do not change (Ctrl+S, then /compact)
+reset; cc_reset 'half typed'; echo during-turn > "$CC/queued"; : > "$CC/busy"; cc_draw; seq_set "switch 2"
+send PreToolUse --arg tool_name Bash
+ck start-queued-draft-stash "keys=C-s${NL}/compact${NL}<CR> switched= state=queued ahead=1 file=mode=stash" \
+  "keys=$(keys) switched=$(switched) state=$(hw phase) ahead=$(hw ahead) file=$(head -n1 "$SDIR/smart-compact-draft" 2>/dev/null)"
+# the queued message is the prompt that triggers the flow (sent while the turn runs: UserPromptSubmit fires at Enter,
+# with the prompt drawn as queued): handled the same way, blocked and kept, and the turn still running gets the stop
+# request with the main agent's next tool event (stop_pending)
+reset; cc_reset; echo 'fix the bug' > "$CC/queued"; : > "$CC/busy"; cc_draw; seq_set "switch 2"
+send UserPromptSubmit --arg prompt 'fix the bug'
+ck start-queued-own-prompt "keys=/compact${NL}<CR> switched= state=queued ahead=1 stop_pending=1 interrupted=0 kept=fix the bug" \
+  "keys=$(keys) switched=$(switched) state=$(hw phase) ahead=$(hw ahead) stop_pending=$(hw stop_pending) interrupted=$(hw interrupted) kept=$(cat "$SDIR/smart-compact-prompt" 2>/dev/null)"
+ck start-queued-own-prompt-out "{\"decision\":\"block\",\"reason\":\"$REASON\"}" "$(out)"
+# an idle prompt (nothing queued) is blocked as before, with no stop request and no ahead
+reset; cc_reset; seq_set "switch 2"
+send UserPromptSubmit --arg prompt 'fix the bug'
+ck start-idle-prompt-no-ahead "keys=/compact${NL}<CR> ahead=0 stop_pending=0" "keys=$(keys) ahead=$(hw ahead) stop_pending=$(hw stop_pending)"
+# ahead: the first Stop leaves queued (ahead used up), the next one moves on to stopping
+reset; hw_state phase=queued ahead=1 interrupted=1
+send Stop
+ck queued-ahead-first-stop "queued 0 1" "$(hw phase) $(hw ahead) $(hw interrupted)"
+send Stop
+ck queued-ahead-second-stop "stopping 0" "$(hw phase) $(hw ahead)"
+# the queued message was a command with no turn (no second Stop): the /compact runs while still queued
+reset; hw_state phase=queued ahead=0 interrupted=1
+send PreCompact --arg trigger manual
+ck queued-ahead-precompact "compacting 0" "$(hw phase) $(hw ahead)"
+# the stop request queued for the busy prompt goes out with the main agent's next tool call
+reset; hw_state phase=queued ahead=1 stop_pending=1
+send PreToolUse --arg tool_name Bash
+ck start-queued-own-prompt-stop-delivered "stop_pending=0 interrupted=1 ahead=1" "stop_pending=$(hw stop_pending) interrupted=$(hw interrupted) ahead=$(hw ahead)"
+# the flow cannot start for another reason (Ctrl+S does not empty the box): the direct switch, as before
+reset; cc_reset 'half typed'; echo during-turn > "$CC/queued"; : > "$CC/cs-noop"; cc_draw; seq_set "switch 2" "switch 2" "switch 2"
+send PreToolUse --arg tool_name Bash
+ck start-queued-cannot-start "keys=C-s switched=cswap switch 2 state=standby ahead=0" "keys=$(keys) switched=$(switched) state=$(hw phase) ahead=$(hw ahead)"
 
 # ---- screen (#99): the box model behind the fake screen (hardcopy, cursor, stuff and paste) ----
 # skeys: what went to the screen window, one line each: a stuffed text (^S as C-s, a CR as <CR>), a paste
@@ -244,6 +284,10 @@ on_screen send PreToolUse --arg tool_name Bash
 # (/compact goes in through the register like any typed text, __box_submit's __mux_type, then a stuffed CR)
 ck start-screen-draft-stash "keys=C-s${NL}paste s${NL}<CR> stash=something else state=queued sent=/compact $COMPACT" "keys=$(skeys) stash=$(cc_stash) state=$(hw phase) sent=$(head -n1 "$CC/submitted" 2>/dev/null)"
 ck start-screen-draft-stash-file "mode=stash${NL}readable=0" "$(draft_file | head -n2)"
+# a queued message on screen (#106; the hardcopy keeps ⎿ and · as \xbf and \xb7): /compact is stuffed behind it
+reset; cc_reset; echo during-turn > "$CC/queued"; : > "$CC/busy"; cc_draw; seq_set "switch 2"
+on_screen send PreToolUse --arg tool_name Bash
+ck start-screen-queued-compact "keys=/compact${NL}<CR> switched= state=queued ahead=1" "keys=$(skeys) switched=$(switched) state=$(hw phase) ahead=$(hw ahead)"
 # a stash hint on screen: the text cannot be read back for sure, so the hook waits (here until claude is gone)
 reset; cc_reset 'something else'; echo 'draft stashed' > "$CC/hint"; cc_draw; seq_set "switch 2" "switch 2" "switch 2"
 env -i sleep 3600 & GONE=$!

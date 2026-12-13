@@ -94,13 +94,13 @@ __stamp_turn() {
 
 # __hw_read: HW_* from the file (idle when it is missing or not this flow's).
 __hw_read() {
-  HW_phase=idle HW_phase_at=0 HW_stop_pending=0 HW_interrupted=0 HW_pc_pid='' HW_held=0
+  HW_phase=idle HW_phase_at=0 HW_stop_pending=0 HW_interrupted=0 HW_pc_pid='' HW_held=0 HW_ahead=0
   [ -n "$SDIR" ] && [ -r "$HW_STATE" ] || return 0
   __state_read "$SDIR"
   __forced_owns || return 0
   HW_phase="$IC_phase" HW_phase_at="$IC_phase_at" HW_stop_pending="$IC_stop_pending" HW_interrupted="$IC_interrupted"
   [ "$IC_pc_pid" = 0 ] || HW_pc_pid="$IC_pc_pid"
-  HW_held="$IC_held"
+  HW_held="$IC_held" HW_ahead="$IC_ahead"
   return 0
 }
 
@@ -114,13 +114,13 @@ __hw_write() {
   __state_read "$SDIR"
   if [ "$HW_phase" != idle ]; then
     IC_phase="$HW_phase" IC_kind=forced IC_phase_at="$HW_phase_at"
-    IC_stop_pending="$HW_stop_pending" IC_interrupted="$HW_interrupted" IC_pc_pid="${HW_pc_pid:-0}" IC_held="$HW_held"
+    IC_stop_pending="$HW_stop_pending" IC_interrupted="$HW_interrupted" IC_pc_pid="${HW_pc_pid:-0}" IC_held="$HW_held" IC_ahead="$HW_ahead"
   elif [ "$IC_kind" = forced ]; then
     # (the window's skip, /smart-compact-skip, is not this flow's: it stays)
     IC_phase=standby IC_kind='' IC_phase_at="$HW_phase_at"
     # a pause flag given while this flow ran takes the account and windows of now (see __phase_set)
     [ "$IC_pause" != 1 ] || [ -n "$IC_pause_obs" ] || IC_pause_obs="$(__obs_now)"
-    IC_stop_pending=0 IC_interrupted=0 IC_pc_pid=0 IC_held=0
+    IC_stop_pending=0 IC_interrupted=0 IC_pc_pid=0 IC_held=0 IC_ahead=0
   else
     return 0
   fi
@@ -131,10 +131,12 @@ __hw_write() {
 # Back to idle forgets everything the flow carried, the blocked prompt too.
 # held (a waiting that holds a compact of neither flow, see __hw_hold_foreign) belongs to
 # one `waiting`, so any other phase clears it; the caller that holds sets it after this call.
+# ahead (a message queued before this flow's /compact, #106) belongs to `queued` the same way.
 __hw_phase() {
   HW_phase="$1"
   HW_phase_at="$(date +%s)"
   [ "$1" = waiting ] || HW_held=0
+  [ "$1" = queued ] || HW_ahead=0
   if [ "$1" = idle ]; then
     HW_stop_pending=0 HW_interrupted=0 HW_pc_pid=''
     rm -f "$HW_PROMPT" "$HW_DRAFT" 2>/dev/null
@@ -153,7 +155,7 @@ __hw_expired() {
 # and lets an expired phase go back to idle. Leaves the state in HW_*. Only a
 # phase of this flow can expire, so the lock is taken only for one.
 __hw_step() {
-  HW_phase=idle HW_stop_pending=0 HW_interrupted=0 HW_held=0
+  HW_phase=idle HW_stop_pending=0 HW_interrupted=0 HW_held=0 HW_ahead=0
   [ -n "$SDIR" ] && [ -e "$HW_STATE" ] || return 0
   __hw_read
   [ "$HW_phase" != idle ] || return 0
@@ -280,8 +282,18 @@ __hw_act() {
 # on (armed_* copied, like a phase timeout), so the planned flow does not
 # re-arm until that window resets. The window's skip is not touched. A /compact
 # that cannot be sent puts back what this write changed.
+# A message the user queued (#106, story 43) does not stop the start: the
+# /compact is typed and queued behind it (BOX_QUEUED_OK, see
+# __mux_inputbox_state: #102 measured that it then runs as a slash command of
+# its own once that message's turn is over, never merged into it), and a draft
+# under it is moved out as usual. The phase records ahead=1 (see __on_stop).
+# When the queued message is the prompt that triggers the flow (sent while a
+# turn runs, so UserPromptSubmit fires at Enter), it is blocked and kept like
+# any, and that turn gets the stop request with the main agent's next tool
+# event (stop_pending), as a subagent's start does.
 __hw_start() {
-  local kind="$1" backend tmp rc
+  local kind="$1" backend tmp rc queued=0
+  local BOX_QUEUED_OK=1
   local -a bw
   local o_phase o_kind o_at o_sup o_skey o_swin o_sres o_pend o_sp o_int o_pc o_pause o_pobs
   [ -n "$SDIR" ] || return 1
@@ -295,6 +307,7 @@ __hw_start() {
   fi
   read -r -a bw <<< "$backend"
   __hw_draft_plan "${bw[@]}" || return 1
+  [ "$(BOX_QUEUED_OK=0 __mux_inputbox_state "${bw[@]}")" = queued ] && queued=1
 
   __lock "$HW_LOCK" || return 1
   __state_read "$SDIR"
@@ -306,7 +319,7 @@ __hw_start() {
   o_sp="$IC_stop_pending" o_int="$IC_interrupted" o_pc="$IC_pc_pid"
   IC_kind=forced
   __phase_set queued
-  IC_stop_pending=0 IC_interrupted=0 IC_pc_pid=0
+  IC_stop_pending=0 IC_interrupted=0 IC_pc_pid=0 IC_ahead="$queued"
   case "$o_phase" in
     armed|stopped|paused)
       # The upgrade is the takeover of the planned flow (back to standby in the
@@ -319,6 +332,7 @@ __hw_start() {
     main|handback) IC_interrupted=1 ;;
     sub) IC_stop_pending=1 ;;
     prompt)
+      [ "$queued" = 0 ] || IC_stop_pending=1
       tmp="$(mktemp "$HW_PROMPT.XXXXXX" 2>/dev/null)" \
         && { printf '%s' "$(__field prompt)" > "$tmp" && mv -f "$tmp" "$HW_PROMPT" || rm -f "$tmp"; } 2>/dev/null ;;
   esac
@@ -352,7 +366,7 @@ __hw_start() {
         # newer word and stays)
         [ "$IC_pause" != 0 ] || IC_pause="$o_pause" IC_pause_obs="$o_pobs"
         IC_suppress="$o_sup" IC_suppress_key="$o_skey" IC_suppress_win="$o_swin" IC_suppress_resets="$o_sres"
-        IC_stop_pending="$o_sp" IC_interrupted="$o_int" IC_pc_pid="$o_pc"
+        IC_stop_pending="$o_sp" IC_interrupted="$o_int" IC_pc_pid="$o_pc" IC_ahead=0
         __state_write "$SDIR"
       fi
       __unlock
@@ -484,13 +498,18 @@ __on_post_tool_use() {
   case "$HW_phase" in queued|stopping) __hw_deliver_stop PostToolUse ;; esac
 }
 
+# A message the user had queued when the flow started (ahead=1, #106) runs as a turn of its own
+# before the queued /compact: the first Stop ends the turn before it, so the phase stays queued
+# (queued has no timeout, stopping's would run during that turn) and the next Stop moves on.
 __on_stop() {
   __stamp_turn turn_stop
   __hw_step
   [ "$HW_phase" = queued ] || return 0
   __lock "$HW_LOCK" || return 0
   __hw_read
-  [ "$HW_phase" = queued ] && { __hw_phase stopping; __hw_write; }
+  if [ "$HW_phase" = queued ] && [ "$HW_ahead" = 1 ]; then HW_ahead=0; __hw_write
+  elif [ "$HW_phase" = queued ]; then __hw_phase stopping; __hw_write
+  fi
   __unlock
 }
 

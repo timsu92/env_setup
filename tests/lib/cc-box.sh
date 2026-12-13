@@ -24,7 +24,7 @@
 # column 2; #101), on-capture (a script run before each capture,
 # with $CC/ncap counting captures). A key sent while dialog is set is logged to
 # $CC/violations. cc_draw writes the screen and the cursor
-# into $FAKE_SCREEN_DIR for pane %3.
+# into $FAKE_SCREEN_DIR for pane $CC_PANE (default %3).
 CC="$T/cc"; mkdir -p "$CC" "$T/screens"
 export CC FAKE_SCREEN_DIR="$T/screens"
 cat > "$T/cc.sh" <<'CCEOF'
@@ -36,7 +36,7 @@ draw() {
   [ -e "$CC/queued" ] && lines+=("❯ $(cat "$CC/queued")" '  ⎿  Queued · ctrl+x ctrl+s to send now')
   if [ -e "$CC/dialog" ] && [ "${#rows[@]}" = 0 ]; then
     lines+=(' Bash command' ' Do you want to proceed?' ' ❯ 1. Yes' '   2. No' ' tab to amend · esc to cancel')
-    printf '%s\n' "${lines[@]}" > "$FAKE_SCREEN_DIR/%3"; printf '1 6 0\n' > "$FAKE_SCREEN_DIR/%3.cursor"; return
+    printf '%s\n' "${lines[@]}" > "$FAKE_SCREEN_DIR/${CC_PANE:-%3}"; printf '1 6 0\n' > "$FAKE_SCREEN_DIR/${CC_PANE:-%3}.cursor"; return
   fi
   if [ -e "$CC/dialog" ]; then
     # (as in the 2.1.346 captures: the Send line, then a blank line, or the stash hint when there is one)
@@ -57,8 +57,8 @@ draw() {
   fi
   if [ -e "$CC/more" ]; then lines+=("$RULE $(cat "$CC/more") ─"); else lines+=("$RULE"); fi
   lines+=('  ? for shortcuts')
-  printf '%s\n' "${lines[@]}" > "$FAKE_SCREEN_DIR/%3"
-  printf '%s %s 0\n' "$x" "$y" > "$FAKE_SCREEN_DIR/%3.cursor"
+  printf '%s\n' "${lines[@]}" > "$FAKE_SCREEN_DIR/${CC_PANE:-%3}"
+  printf '%s %s 0\n' "$x" "$y" > "$FAKE_SCREEN_DIR/${CC_PANE:-%3}.cursor"
 }
 append() {  # text: appended to the last row
   local -a rows=()

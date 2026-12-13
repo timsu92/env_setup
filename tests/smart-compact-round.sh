@@ -346,6 +346,8 @@ else
   done < <(grep '^cswap switch ' "$FAKE_LOG" 2>/dev/null)
 fi
 case "${1:-}" in
+  # `current`: $STUB_CURRENT_LINE when a row sets it (a resume's budget), else the gate's answer below
+  current) [ -n "${STUB_CURRENT_LINE:-}" ] && { printf '%s\n' "$STUB_CURRENT_LINE"; exit 0; } ;;
   accounts)
     for n in 1 2 3; do a=0; [ "$n" = "$active" ] && a=1; printf '%s k%s %s 1 0 0 0 0 - -\n' "$n" "$n" "$a"; done
     exit 0 ;;
@@ -971,6 +973,8 @@ pstate() {
   printf '%s\n' "phase=$ph" "phase_at=$(date +%s)" dirty=0 skip=0 suppress=0 'mux=tmux /s %1' "$@" > "$IC_TMP_BASE/-x/$sid/smart-compact-state"
 }
 keys() { grep -c ' send-keys ' "$FAKE_LOG"; }
+# sfield <sid> <key>: the last value of that key in the session's state file
+sfield() { sed -n "s/^$2=//p" "$IC_TMP_BASE/-x/$1/smart-compact-state" | tail -n1; }
 # hook_rcs <seconds> <pid>...: waits up to that long for each background hook, then sets HRCS to their exit
 # codes, space separated ("running" for one that did not end)
 hook_rcs() {
@@ -1034,8 +1038,8 @@ hook_rcs 15 "$APID" "$BPID"
 ck planned-round-joins-existing-done "0 0|1|absent|2|" "$HRCS|$(switched)|$(has_board)|$(conts)|$(cat "$T/e-sidA" "$T/e-sidB")" "sidB compacted: both hooks end within 15 s, one cswap switch, the board is gone, both got the follow-up key"
 hooks_kill
 
-# a session the user interrupted (standby, suppress) or skipped is still on the list
-for kind in 'suppress=1' 'skip=1'; do
+# a session the user interrupted (standby, suppress) is still on the list
+for kind in 'suppress=1'; do
   pc_start
   pstate sidB standby "$kind"
   sleep 2
@@ -1045,6 +1049,29 @@ for kind in 'suppress=1' 'skip=1'; do
   ck "planned-round-${kind%=1}-then-switches" "0|1|" "$HRCS|$(switched)|$(cat "$T/e-sidA")" "sidB compacted: sidA's hook switches once and ends"
   hooks_kill
 done
+
+# /smart-compact-skip (#98), through the hooks: a session that skips the window is not waited for, whoever started
+# the round, and one that skips while it waits in the round leaves it
+pc_start
+send sidB UserPromptSubmit --arg prompt "/smart-compact-skip"
+hook_rcs 10 "$APID"
+ck planned-round-skip-not-waited "0|1|absent|1|1" "$HRCS|$(switched)|$(has_board)|$(conts)|$(sfield sidB skip)" "sidA waits for sidB (busy); sidB's user types /smart-compact-skip: sidA's PostCompact switches once, the board is gone, sidA gets its follow-up key"
+hooks_kill
+pc_start
+send sidA UserPromptSubmit --arg prompt "/smart-compact-skip"
+hook_rcs 10 "$APID"
+ck planned-round-skip-while-waiting "0|0|0|absent|standby|1|1" "$HRCS|$(switched)|$(conts)|$(has_board)|$(sfield sidA phase)|$(sfield sidA skip)|$(sfield sidA suppress)" "sidA waits in the round for sidB; sidA's user types /smart-compact-skip: sidA's PostCompact ends with no switch and no key, sidA has left the round (it was the only line: the board is gone), sidA is in standby with skip and suppress"
+hooks_kill
+# the forced flow is not skipped: sidB skipped the window, yet at the limit its own gate pulls it in, its compact is
+# typed and its PreCompact is on the board
+gfresh; sim sidA 300000; sim sidB 300000; pstate sidB standby
+send sidB UserPromptSubmit --arg prompt "/smart-compact-skip"
+echo sw2 > "$HMODE_FILE"
+send sidB PreToolUse --arg tool_name Bash
+f1="$(compacts)|$(has_board)|$(sfield sidB phase)|$(sfield sidB kind)"
+send sidB PreCompact --arg trigger manual
+ck skip-forced-still-runs "1|present|queued|forced|compacting|1" "$f1|$(bd | sed -n 's/^session sidB \([a-z]*\) .*/\1/p')|$(sfield sidB skip)" "sidB skipped, then its account is used up: its PreToolUse types /compact (forced, queued), the round is on, its PreCompact marks it compacting on the board, the skip stays"
+hooks_kill
 
 # the planned flow's armed and stopped start no round, though planned says `switch 2` and a session needs a compact
 gfresh; echo 'switch 2' > "$PLANNED_FILE"; sim sidA 300000; sim sidB 300000
@@ -1396,24 +1423,127 @@ nfresh idle 100000; board "started $NOW"
 nudge "$NOW"
 ck nudge-small-context "0|started $NOW" "$(sent %5)|$(bd)" "sidB's context is 100000, below the minimum: nothing is sent"
 
+# a draft in sidB's box (#100): the box model of tests/lib/cc-box.sh plays Claude Code in pane %5 (Ctrl+S stashes,
+# Ctrl+U clears, a CR submits); its hooks go only to the rows that call mnudge
+source "$TESTS_DIR/lib/cc-box.sh"
+export CC_PANE=%5
+CC_ON_SEND="$FAKE_ON_SEND" CC_ON_CAPTURE="$FAKE_ON_CAPTURE"
+unset FAKE_ON_SEND FAKE_ON_CAPTURE
+# mnudge <now>: nudge with the box model behind the fake tmux
+mnudge() { FAKE_ON_SEND="$CC_ON_SEND" FAKE_ON_CAPTURE="$CC_ON_CAPTURE" nudge "$@"; }
+# mdraft <row>...: nfresh, a board, and these rows in sidB's box
+mdraft() { nfresh; board "started $NOW"; cc_reset "$@"; }
+# k5: every key that went to %5, in order: C-s, C-e C-u…, a typed text (the nudge as /compact) or <CR>
+k5() {
+  grep ' send-keys .*-t %5 ' "$FAKE_LOG" | sed -e 's/^tmux -S [^ ]* send-keys -l -t %5 //' -e 's/^tmux -S [^ ]* send-keys -t %5 //' \
+    -e "s|^/compact $NTXT\$|/compact|" | sed "s/\r/<CR>/"
+}
+mdraft 'hello'
+mnudge "$NOW"
+ck nudge-draft-stash "C-s|/compact|<CR>|session sidB sent $NOW|yes|hello|" "$(k5 | tr '\n' '|')$(bsb)|$(in_waiting "$NOW")|$(cc_stash)|$(cc_rows)" "sidB's box holds a draft and no stash hint: one Ctrl+S, the box reads empty, /compact goes in, sent is on the board and the round waits for sidB; the draft is in Claude Code's stash"
+mdraft 'hello'; : > "$CC/cs-noop"
+mnudge "$NOW"
+ck nudge-draft-stash-not-empty "C-s|session sidB skipped $NOW|no|hello" "$(k5 | tr '\n' '|')$(bsb)|$(in_waiting "$NOW")|$(cc_rows)" "Ctrl+S leaves the box as it was: no /compact, sidB is skipped and not waited for, the draft is still in the box"
+mdraft 'hello'; : > "$CC/dialog"; cc_draw
+mnudge "$NOW"
+ck nudge-draft-dialog "|started $NOW|yes|" "$(k5 | tr '\n' '|')|$(bd)|$(in_waiting "$NOW")|$(cat "$CC/violations" 2>/dev/null)" "a permission dialog is open above sidB's draft: no key at all this lap, no mark, sidB is still waited for"
+mdraft; : > "$CC/dialog"; cc_draw
+mnudge "$NOW"
+ck nudge-dialog-empty-box "|started $NOW|yes|" "$(k5 | tr '\n' '|')|$(bd)|$(in_waiting "$NOW")|$(cat "$CC/violations" 2>/dev/null)" "a dialog took sidB's whole input area (empty box): no key this lap, no mark, still waited for"
+# a message the user queued in sidB (#101): /compact (or Ctrl+S) would pile onto it, so no key this lap and no mark,
+# and sidB is still waited for (its queued message starts a turn of its own)
+mdraft; echo during-hook > "$CC/queued"; cc_draw
+mnudge "$NOW"
+ck nudge-queued-empty-box "|started $NOW|yes" "$(k5 | tr '\n' '|')|$(bd)|$(in_waiting "$NOW")" "sidB's box shows 'Press up to edit queued messages' under a Queued line: no key this lap, no mark, still waited for"
+mdraft 'hello'; echo during-hook > "$CC/queued"; cc_draw
+mnudge "$NOW"
+ck nudge-queued-draft "|started $NOW|yes|hello" "$(k5 | tr '\n' '|')|$(bd)|$(in_waiting "$NOW")|$(cc_rows)" "a Queued line above sidB's draft: no Ctrl+S, no key this lap, no mark, the draft stays"
+# tmux cannot send at all: neither Ctrl+S nor /compact went in, so nothing is recorded and the next lap tries again
 nfresh; board "started $NOW"
 printf '%s\n❯%shello\n%s\n' "$RULE" "$NB" "$RULE" > "$FAKE_SCREEN_DIR/%5"; echo "8 1 0" > "$FAKE_SCREEN_DIR/%5.cursor"
-nudge "$NOW"
-ck nudge-draft "0|session sidB skipped $NOW|no" "$(keys5)|$(bsb)|$(in_waiting "$NOW")" "sidB's input box holds a draft: no key goes to %5, sidB is marked skipped now and the round does not wait for it"
+FAKE_FAIL_SEND_KEYS=1 nudge "$NOW"
+ck nudge-draft-keys-fail "1|0|started $NOW|yes" "$(grep -c 'send-keys -t %5 C-s' "$FAKE_LOG")|$(sent %5)|$(bd)|$(in_waiting "$NOW")" "send-keys fails for sidB's pane: Ctrl+S was tried once, no /compact, no mark (not skipped), sidB is still waited for"
 # the board says compacting by the time the lock is taken: the draft does not turn it into skipped
 nfresh; board "started $NOW"
 printf '%s\n❯%shello\n%s\n' "$RULE" "$NB" "$RULE" > "$FAKE_SCREEN_DIR/%5"; echo "8 1 0" > "$FAKE_SCREEN_DIR/%5.cursor"
 FAKE_ON_CAPTURE="printf 'started %s\nsession sidB compacting %s\n' $NOW $((NOW - 10)) > '$BOARD'" nudge "$NOW"
 ck nudge-draft-compacting-kept "0|session sidB compacting $((NOW - 10))" "$(keys5)|$(bsb)" "sidB turns compacting on the board after its draft was seen and before the lock is taken: the compacting mark stays, nothing is sent"
+# a stash hint above sidB's box: Ctrl+S would overwrite the user's own stash, so #96's retype rule applies: a single line
+# that reads back whole is cleared, /compact goes in and the text is typed straight back; anything else waits a lap
+HINT='  draft stashed · ctrl+s to restore'
+mdraft 'fix the bug'; echo "$HINT" > "$CC/hint"; echo 'mine' > "$CC/stash"; cc_draw
+mnudge "$NOW"
+ck nudge-draft-hint-retype "C-e C-u|/compact|<CR>|fix the bug|session sidB sent $NOW|yes|mine|fix the bug" "$(k5 | tr '\n' '|')$(bsb)|$(in_waiting "$NOW")|$(cc_stash)|$(cc_rows)" "a stash hint and a readable single line: no Ctrl+S, the line is cleared, /compact goes in, the line is typed back at once; sent, waited for, the user's stash untouched"
+for kind in more multiline pasted; do
+  case "$kind" in
+    more) mdraft 'line 7' 'line 8'; echo '↓ 3 more' > "$CC/more" ;;
+    multiline) mdraft 'first line' 'x' ;;
+    pasted) mdraft '[Pasted text #1 +5 lines]' ;;
+  esac
+  echo "$HINT" > "$CC/hint"; echo 'mine' > "$CC/stash"; cc_draw
+  mnudge "$NOW"
+  ck "nudge-draft-hint-$kind" "|started $NOW|yes|mine" "$(k5 | tr '\n' '|')|$(bd)|$(in_waiting "$NOW")|$(cc_stash)" "a stash hint and a draft that cannot be read whole ($kind): no key this lap, not skipped, still waited for, the user's stash untouched"
+done
+# the box changes after the look and before the keys (the user types): this lap sends nothing and gives the claim back
+mdraft 'fix the bug'; echo "$HINT" > "$CC/hint"; cc_draw
+# (once sidB is claimed on the board, that is between the look and the keys)
+printf '%s\n' "grep -q '^session sidB sent ' '$BOARD' && [ ! -e '$CC/typed' ] && { : > '$CC/typed'; printf 'fix the bug more\\n' > '$CC/rows'; bash '$T/cc.sh' draw; }; true" > "$CC/on-capture"
+mnudge "$NOW"
+ck nudge-draft-hint-changed "|started $NOW|yes|fix the bug more" "$(k5 | tr '\n' '|')|$(bd)|$(in_waiting "$NOW")|$(cc_rows)" "sidB's box gets more text between the look and the keys: no key, no mark (the claim is taken back), the box is as the user left it"
+# Ctrl+U clears nothing: the draft is still there as it was, nothing is typed back, sidB is skipped
+mdraft 'fix the bug'; echo "$HINT" > "$CC/hint"; : > "$CC/cu-noop"; cc_draw
+mnudge "$NOW"
+ck nudge-draft-hint-not-cleared "C-e C-u|session sidB skipped $NOW|no|fix the bug" "$(k5 | tr '\n' '|')$(bsb)|$(in_waiting "$NOW")|$(cc_rows)" "Ctrl+U does nothing: no /compact, nothing typed back, sidB is skipped and not waited for, the draft is still in the box"
+
+# /compact goes in but its CR does not (#100 review): no second Ctrl+S (it would stash /compact over the draft), the claim
+# and the draft file stay, so a later lap sends only the CR to the half-sent nudge and the draft can still be compared
+BDRAFT="$IC_TMP_BASE/-x/sidB/smart-compact-draft"
+mdraft 'hello'; echo 2 > "$T/crs"
+FAKE_FAIL_CR="$T/crs" mnudge "$NOW"
+ck nudge-draft-cr-fails "C-s|/compact|<CR>|<CR>|1|session sidB sent $NOW|hello|mode=stash" "$(k5 | tr '\n' '|')$(grep -c 'send-keys -t %5 C-s' "$FAKE_LOG")|$(bsb)|$(cc_stash)|$(head -n1 "$BDRAFT" 2>/dev/null)" "the CR fails twice (the first try and the one after the box is seen to hold exactly the nudge): one Ctrl+S only, sent stays, the draft stays in the stash and its file in sidB's directory"
+mdraft 'hello'; echo 1 > "$T/crs"
+FAKE_FAIL_CR="$T/crs" mnudge "$NOW"
+ck nudge-draft-cr-retried "1|1|session sidB sent $NOW|hello|" "$(grep -c 'send-keys -t %5 C-s' "$FAKE_LOG")|$(sent %5)|$(bsb)|$(cc_stash)|$(cc_rows)" "the first CR fails, the box holds exactly the nudge, the second CR goes through: one Ctrl+S, one /compact, sent, the box submitted"
+mdraft 'fix the bug'; echo "$HINT" > "$CC/hint"; cc_draw; echo 2 > "$T/crs"
+FAKE_FAIL_CR="$T/crs" mnudge "$NOW"
+# saved <draft file>: the saved copy the draft file names (its saved= line), its text and mode
+saved() { local f; f="$(sed -n 's/^saved=//p' "$1" 2>/dev/null)"; [ -n "$f" ] && echo "$(cat "$f" 2>/dev/null) $(stat -c %a "$f" 2>/dev/null)"; }
+ck nudge-draft-hint-cr-fails "C-e C-u|/compact|<CR>|<CR>|session sidB sent $NOW|mode=retype-pending|text=fix the bug|fix the bug 600|no typeback" "$(k5 | tr '\n' '|')$(bsb)|$(head -n1 "$BDRAFT" 2>/dev/null)|$(sed -n 4p "$BDRAFT" 2>/dev/null)|$(saved "$BDRAFT")|$([ -e "$IC_TMP_BASE/-x/sidB/smart-compact-typeback" ] && echo typeback || echo no typeback)" "retype and the CR fails: the draft is not typed after the half-sent /compact; sent stays, the draft file says the type-back is pending, holds the text and names a 0600 copy of its own in sidB's directory (not #95's smart-compact-typeback)"
+# a later lap (the claim has expired) sends the CR to the half-sent nudge, and the cleared draft goes back right after it;
+# the copy stays until sidB's PostCompact finds the draft in the box
+: > "$FAKE_LOG"
+mnudge "$((NOW + 121))"
+ck nudge-draft-hint-cr-later "<CR>|fix the bug|session sidB sent $((NOW + 121))|fix the bug|mode=retype|fix the bug 600" "$(k5 | tr '\n' '|')$(bsb)|$(cc_rows)|$(head -n1 "$BDRAFT" 2>/dev/null)|$(saved "$BDRAFT")" "121 s later the lap sees the half-sent nudge: one CR, then the draft typed back into the box; the file becomes a plain retype that still names the copy, and the copy is kept"
+# neither /compact nor the draft can be typed after the clear (#100 review): no compact is coming, so the copy of the
+# draft is named in sidB's restore log, the draft file goes and the claim is given back
+mdraft 'fix the bug'; echo "$HINT" > "$CC/hint"; cc_draw
+FAKE_FAIL_LIT="/compact $NTXT"$'\n''fix the bug' mnudge "$NOW"
+blog="$IC_TMP_BASE/-x/sidB/smart-compact-restore.log"
+bcopy="$(ls "$IC_TMP_BASE/-x/sidB"/smart-compact-draft-saved.* 2>/dev/null)"
+ck nudge-draft-hint-unsent-noted "started $NOW|no file|fix the bug 600|yes" "$(bd)|$([ -e "$BDRAFT" ] && echo file || echo no file)|$(cat "$bcopy" 2>/dev/null) $(stat -c %a "$bcopy" 2>/dev/null)|$([ -n "$bcopy" ] && grep -qF "kept in $bcopy" "$blog" 2>/dev/null && echo yes || echo no)" "the /compact text and the type-back both fail: no mark, no draft file, a 0600 copy of the draft, and sidB's restore log names that copy"
+
+# the claim is given back only while the board still holds it (#100 review): a board another round put in its place,
+# or a compacting that sidB's own PreCompact wrote meanwhile, is left as it is
+for kind in replaced replaced-same-line compacting; do
+  nfresh; board "started $NOW" "gen g1"; cc_reset 'hello'; : > "$CC/cs-noop"
+  case "$kind" in
+    replaced) nb="started $NOW\ngen g2\n" ;;
+    replaced-same-line) nb="started $NOW\ngen g2\nsession sidB sent $NOW\n" ;;
+    compacting) nb="started $NOW\ngen g1\nsession sidB compacting $((NOW - 1))\n" ;;
+  esac
+  FAKE_ON_SEND="$CC_ON_SEND; case \" \$* \" in *' C-s '*) printf '$nb' > '$BOARD' ;; esac" FAKE_ON_CAPTURE="$CC_ON_CAPTURE" nudge "$NOW"
+  ck "nudge-unclaim-$kind" "$(printf "$nb")" "$(cat "$BOARD")" "Ctrl+S does not empty the box, and at that moment the board becomes '$kind': the claim is not turned into skipped and the board is kept as it is"
+done
+
 # a nudge whose text went in but whose CR did not (__mux_send types the two in two calls): on tmux the box then
 # holds exactly the nudge, and only the CR is sent; any other draft is left alone
 half_sent() { printf '%s\n❯%s%s\n%s\n' "$RULE" "$NB" "$1" "$RULE" > "$FAKE_SCREEN_DIR/%5"; echo "8 1 0" > "$FAKE_SCREEN_DIR/%5.cursor"; }
 nfresh; board "started $NOW"; half_sent "/compact $NTXT"
 nudge "$NOW"
 ck nudge-half-sent-resubmitted "0|1|1|session sidB sent $NOW" "$(sent %5)|$(crs)|$(keys5)|$(bsb)" "sidB's box holds exactly the nudge (its CR was lost): one CR and nothing else goes to %5, no second /compact text, and sent is on the board"
-nfresh; board "started $NOW"; half_sent "/compact $NTXT but with something else after it"
-nudge "$NOW"
-ck nudge-other-draft-untouched "0|session sidB skipped $NOW|no" "$(keys5)|$(bsb)|$(in_waiting "$NOW")" "a different draft in sidB's box (it only starts like the nudge): no key goes to %5, it is a draft like any other (skipped, not waited for), no sent"
+mdraft "/compact $NTXT but with something else after it"
+mnudge "$NOW"
+ck nudge-other-draft-stashed "C-s|/compact|<CR>|session sidB sent $NOW" "$(k5 | tr '\n' '|')$(bsb)" "a different draft in sidB's box (it only starts like the nudge): no lone CR, it is stashed like any other draft and the nudge goes in"
 nfresh; board "started $NOW" "session sidB sent $((NOW - 30))"; half_sent "/compact $NTXT"
 nudge "$NOW"
 ck nudge-half-sent-fresh "0|session sidB sent $((NOW - 30))" "$(keys5)|$(bsb)" "the half-sent nudge is there but sent is 30 s old: no CR yet"
@@ -1493,6 +1623,42 @@ ck nudge-phase-stopping-expired "1|session sidB sent $NOW" "$(sent %5)|$(bsb)" "
 nfresh; board "started $NOW"; bstate sidB "phase=paused" "kind=planned" "phase_at=$((NOW - 7200))"
 nudge "$NOW"
 ck nudge-phase-paused "0|started $NOW" "$(sent %5)|$(bd)" "sidB is paused (two hours ago: paused has no timeout): the user said not to compact, nothing is sent"
+# /smart-compact-skip (#98): for the window it was given in, the roll call does not list the session and no /compact
+# goes to it, whoever waits; the window is told from the account the statusline reads and its usage hint
+SK_R5=$((NOW + 9000)) SK_R7=$((NOW + 90000))
+printf '{"oauthAccount":{"emailAddress":"a@x.com","organizationUuid":"org1"}}\n' > "$CLAUDE_CONFIG_DIR/.claude.json"
+printf '50 %s 20 %s\n' $SK_R5 $SK_R7 > "$HWAP_HINT_DIR/usage-a@x.com-org1"
+# rows: <name> <skip fields> <want sent> <want waited for>
+while read -r name fields want_sent want_wait; do
+  nfresh; board "started $NOW"
+  # shellcheck disable=SC2086  # the fields, split on purpose
+  bstate sidB phase=standby ${fields//|/ }
+  nudge "$NOW"
+  ck "nudge-$name" "$want_sent|$want_wait" "$(sent %5)|$(in_waiting "$NOW")" "sidB idle and hot, ${fields//|/ }: $want_sent /compact sent, waited for: $want_wait"
+done <<ROWS
+skip-this-window skip=1|skip_key=a@x.com-org1|skip_win=5h|skip_resets=$SK_R5 0 no
+skip-this-7d-window skip=1|skip_key=a@x.com-org1|skip_win=7d|skip_resets=$SK_R7 0 no
+skip-no-window skip=1 0 no
+skip-old-window skip=1|skip_key=a@x.com-org1|skip_win=5h|skip_resets=$((SK_R5 - 18000)) 1 yes
+skip-other-account skip=1|skip_key=b@x.com-org1|skip_win=5h|skip_resets=$SK_R5 1 yes
+skip-flag-off skip=0|skip_key=a@x.com-org1|skip_win=5h|skip_resets=$SK_R5 1 yes
+ROWS
+# the target records its skip after the pick and before the key (the fake tmux's capture-pane, the box check, runs in
+# between): the pick is looked at once more under the board's lock, so nothing is sent and nothing is recorded
+nfresh; board "started $NOW"
+FAKE_ON_CAPTURE="printf '%s\n' skip=1 skip_key=a@x.com-org1 skip_win=5h skip_resets=$SK_R5 >> '$IC_TMP_BASE/-x/sidB/smart-compact-state'" nudge "$NOW"
+ck nudge-skip-after-pick "0|started $NOW" "$(sent %5)|$(bd)" "sidB skips between the pick and the key: no /compact, no sent on the board"
+# a busy session that skipped is not on the list either, so it holds no idle session back
+# selfw: the list as sidA (the caller) sees it, sorted, space separated
+selfw() { SMART_COMPACT_SELF=sidA icx "__round_waiting $NOW" 2>/dev/null | sort | tr '\n' ' ' | sed 's/ $//'; }
+nfresh; sim sidC 300000 busy %6; bstate sidC phase=standby skip=1 skip_key=a@x.com-org1 skip_win=5h skip_resets=$SK_R5; board "started $NOW"
+ck waiting-skip-busy-not-listed "sidB" "$(selfw)" "sidB idle and sidC busy, both need a compact, sidC skipped this window: only sidB is listed"
+nudge "$NOW"
+ck nudge-skip-busy-does-not-hold "1" "$(sent %5)" "sidC (busy, skipped) holds nothing back: sidB is sent"
+# the forced flow is not skipped: a skipped session whose own compact is on the board as compacting is waited for
+nfresh; board "started $NOW" "session sidB compacting $((NOW - 10))"; bstate sidB phase=compacting kind=forced phase_at=$NOW skip=1 skip_key=a@x.com-org1 skip_win=5h skip_resets=$SK_R5
+ck waiting-skip-own-compact-counted "sidB" "$(selfw)" "sidB skipped the window but its forced compact is on the board (compacting 10 s ago): the round waits for it to finish"
+rm -f "$CLAUDE_CONFIG_DIR/.claude.json" "$HWAP_HINT_DIR/usage-a@x.com-org1"
 
 # a session id with a space in it cannot be put on the board: it gets no key
 nfresh busy; board "started $NOW"; sim "sid B" 300000 idle %5
@@ -1524,6 +1690,71 @@ SMART_COMPACT_SELF=sidA icx "__round_nudge $NOW" 2>/dev/null & n2=$!
 wait "$n1" "$n2"
 unset FAKE_ON_CAPTURE
 ck nudge-two-waiters-one-send "1|session sidB sent $NOW" "$(sent %5)|$(bsb)" "two waiters (both sidA) pick sidB at the same time, both looking at its box before either sends: it gets one /compact, not two"
+# the same with a draft in sidB's box (#100). Ctrl+S is a one-slot stash (a second one on the emptied box would pop the
+# draft back), so only one Ctrl+S and one /compact may go in. A barrier makes the order certain: waiter 2 looks at the
+# box only once waiter 1 has claimed sidB on the board, and waiter 1's Ctrl+S waits until waiter 2 is done, so waiter 2
+# sees both the draft and the claim
+mdraft 'hello'; rm -f "$T/w2done"
+W1_SEND="case \" \$* \" in *' C-s '*) for i in \$(seq 100); do [ -e '$T/w2done' ] && break; sleep 0.1; done ;; esac"
+W2_CAP="for i in \$(seq 100); do grep -q '^session sidB sent ' '$BOARD' && break; sleep 0.1; done"
+WAITER=1 FAKE_ON_SEND="$W1_SEND; $CC_ON_SEND" FAKE_ON_CAPTURE="$CC_ON_CAPTURE" SMART_COMPACT_SELF=sidA icx "__round_nudge $NOW" 2>/dev/null & n1=$!
+WAITER=2 FAKE_ON_SEND="$CC_ON_SEND" FAKE_ON_CAPTURE="$W2_CAP; $CC_ON_CAPTURE" SMART_COMPACT_SELF=sidA icx "__round_nudge $NOW" 2>/dev/null & n2=$!
+# (the fake logs a key before its script runs, so waiter 1's Ctrl+S, held at the barrier, is already in the log)
+wait "$n2"; w2="$(k5 | tr '\n' ' ')|$(cc_rows)"; : > "$T/w2done"
+wait "$n1"
+ck nudge-two-waiters-one-stash "C-s |hello|1|1|session sidB sent $NOW|hello|" "$w2|$(grep -c 'send-keys -t %5 C-s' "$FAKE_LOG")|$(sent %5)|$(bsb)|$(cc_stash)|$(cc_rows)" "waiter 2 looks at sidB's draft after waiter 1's claim and sends nothing (only waiter 1's held Ctrl+S is logged, the draft is still in the box); in the end one Ctrl+S and one /compact, sent on the board, the draft in the stash and the box empty"
+
+# /smart-compact-resume (#97) in sidB while sidA's nudge decides: whatever the order, sidB gets one /compact.
+# bcompacts: every /compact that went to sidB's pane %5 (the nudge's and sidB's own idle_prompt's)
+bcompacts() { grep -c 'send-keys -l -t %5 /compact' "$FAKE_LOG"; }
+# bfield <key>: a key of sidB's state (the last line wins)
+bfield() { sed -n "s/^$1=//p" "$IC_TMP_BASE/-x/sidB/smart-compact-state" | tail -n1; }
+# bsend <event> [jq args]: sidB's own hook (its pane is %5)
+bsend() { TMUX_PANE=%5 send sidB "$@"; }
+# once_inject <snippet>: a FAKE_ON_CAPTURE that runs <snippet> at the first capture only (the snippet's
+# own hook captures too, which must not run it again)
+once_inject() {
+  rm -f "$T/inject-once"
+  cat > "$T/inject" <<INJ
+#!/usr/bin/env bash
+[ -e "$T/inject-once" ] && exit 0
+: > "$T/inject-once"
+$1
+INJ
+  chmod +x "$T/inject"
+}
+RESUME_B="jq -n --arg tp '$T/projects/-x/sidB.jsonl' '{session_id: \"sidB\", transcript_path: \$tp, cwd: \"/tmp\", hook_event_name: \"UserPromptSubmit\", prompt: \"/smart-compact-resume\"}' | TMUX_PANE=%5 '$T/hooks/smart-compact.sh' > '$T/o-resume' 2>/dev/null"
+# paused -> stopped before the nudge looks at sidB: stopped is not picked (its idle_prompt is coming)
+nfresh; board "started $NOW"; bstate sidB "phase=paused" "kind=planned" "phase_at=$NOW"
+bsend UserPromptSubmit --arg prompt /smart-compact-resume
+nudge "$NOW"
+ck race-resume-paused-before-nudge "0|stopped" "$(bcompacts)|$(bfield phase)" "sidB resumes (paused -> stopped) before the nudge reads its phase: the nudge sends nothing"
+bsend Notification --arg notification_type idle_prompt
+ck race-resume-paused-before-nudge-idle "1|to-compact" "$(bcompacts)|$(bfield phase)" "then sidB's own idle_prompt types the one /compact"
+# the nudge has read sidB as paused (not picked) and works on its other pick, sidC: the resume lands at
+# sidC's box check, so sidB is stopped by the time the nudge sends to sidC, and gets nothing from it
+nfresh; sim sidC 300000 idle %6; cp "$T/screen-empty" "$FAKE_SCREEN_DIR/%6"; echo "2 1 0" > "$FAKE_SCREEN_DIR/%6.cursor"
+board "started $NOW"; bstate sidB "phase=paused" "kind=planned" "phase_at=$NOW"
+once_inject "$RESUME_B"
+FAKE_ON_CAPTURE="$T/inject" nudge "$NOW"
+ck race-resume-paused-during-nudge "0|1|stopped|$(icx 'printf %s "$SMART_COMPACT_RESUME_REPLY_STOPPED"')" "$(bcompacts)|$(sent %6)|$(bfield phase)|$(jq -r .reason "$T/o-resume" 2>&1)" "sidB resumes while the nudge decides (at sidC's box check): sidC is sent, sidB nothing"
+bsend Notification --arg notification_type idle_prompt
+ck race-resume-paused-during-nudge-idle "1|to-compact" "$(bcompacts)|$(bfield phase)" "then sidB's own idle_prompt types the one /compact"
+# standby -> stopped after the nudge picked sidB (sidB's real resume, at sidB's box check: budget 2 from
+# a `current` line and a history entry, a context of 300000, pane %5): the nudge's /compact goes out, and
+# sidB's PreCompact takes its stopped over (standby), so the idle_prompt that would follow the block
+# types nothing
+nfresh; board "started $NOW"
+R5B=$((NOW + 9000)) R7B=$((NOW + 90000))
+export STUB_CURRENT_LINE="usage KEY1 50 $R5B 20 $R7B 97 99 120 3"
+printf '1\tL\t1\tKEY1\t10\t%s\t10\t%s\t0\t20\t-\t1\t10\t%s\t1\t10\t%s\n' $R5B $R7B $R5B $R7B > "$IC_TMP_BASE/-x/smart-compact-history"
+once_inject "$RESUME_B"
+FAKE_ON_CAPTURE="$T/inject" nudge "$NOW"
+unset STUB_CURRENT_LINE
+ck race-resume-standby-during-nudge "1|stopped|KEY1|$(icx 'printf %s "$SMART_COMPACT_RESUME_REPLY_STOPPED"')" "$(bcompacts)|$(bfield phase)|$(bfield armed_key)|$(jq -r .reason "$T/o-resume" 2>&1)" "sidB's resume turns its standby into stopped after the nudge picked it: the nudge's /compact is sent"
+bsend PreCompact --arg trigger manual
+bsend Notification --arg notification_type idle_prompt
+ck race-resume-standby-during-nudge-idle "1|standby" "$(bcompacts)|$(bfield phase)" "sidB's PreCompact takes the stopped over and its idle_prompt sends nothing: one /compact in all"
 
 # when to nudge (#94): an idle session whose cache is still well hot waits until every busy session on the list has
 # started compacting (or is done), so it does not stop for good while the others still work. sidC (pane %6) is busy.
@@ -1666,41 +1897,14 @@ FAKE_ON_CAPTURE="printf 'started %s\ngen ok9b\n' $NOW > '$BOARD'" SMART_COMPACT_
 ck nudge-id-replaced-before-send "0|gen ok9b" "$(sent %5)|$(grep '^gen ' "$BOARD")" "__round_nudge for round ok9: the board turns into ok9b between the box check and the lock: no key, no mark on the new board"
 unset FAKE_SCREEN_DIR
 
-# ---- /smart-compact-exempt: a session leaves this round by its own word (the planned flow's UserPromptSubmit) ----
-# sfield <sid> <key>: the last value of that key in the session's state file; sstate <sid>: the whole file
-sfield() { sed -n "s/^$2=//p" "$IC_TMP_BASE/-x/$1/smart-compact-state" | tail -n1; }
+# ---- /smart-compact-exempt is gone (#98): the prompt is an ordinary one and marks nothing on the board ----
 # as_waiting <self> <now>: the sorted list __round_waiting prints for that caller, space separated
 # ebd: a board the hook's gate leaves alone (a checked line that is not due: the gate would end a round the helper no longer asks for)
 ebd() { board "started $NOW" "gen ex" "checked $NOW"; }
 as_waiting() { local w; w="$(SMART_COMPACT_SELF="$1" icx "__round_waiting $2" 2>/dev/null | sort | tr '\n' ' ')"; printf '%s' "${w% }"; }
 gfresh; NOW=$(date +%s); sim sidA 300000; sim sidB 300000; ebd
-w0="$(as_waiting sidB "$NOW")"
 send sidA UserPromptSubmit --arg prompt "/smart-compact-exempt"
-line="$(bd | grep '^session sidA ')"; ep="${line##* }"
-ck exempt-skill-marks "sidA|session sidA exempt|yes|" "$w0|${line% *}|$([ "${ep:-0}" -ge "$NOW" ] 2>/dev/null && echo yes)|$(as_waiting sidB "$NOW")" "the board is on and sidA is on sidB's list: /smart-compact-exempt as sidA's prompt puts 'session sidA exempt <epoch>' on the board and the list has no sidA"
-gfresh; NOW=$(date +%s); sim sidA 300000; sim sidB 300000; ebd
-send sidA UserPromptSubmit --arg prompt "$(printf '<!-- smart-compact:exempt -->\n\nThe user ran /smart-compact-exempt. Reply with one sentence.')"
-ck exempt-skill-marker "exempt|" "$(bd | sed -n 's/^session sidA \([a-z]*\) .*/\1/p')|$(as_waiting sidB "$NOW")" "the prompt is the skill's expanded text (the marker comment): the same, sidA is exempt and not on the list"
-
-gfresh; sim sidA 300000; sim sidB 300000
-pstate sidA standby
-send sidA UserPromptSubmit --arg prompt "/smart-compact-exempt"
-ck exempt-skill-no-board "absent|standby|0|0|1" "$(has_board)|$(sfield sidA phase)|$(sfield sidA skip)|$(sfield sidA suppress)|$(sfield sidA dirty)" "no board: the prompt makes none, and sidA's state is as it was (standby, no skip, no suppress) but for dirty (it counts the prompt)"
-
-# the user is not speaking: the exemption does not take a stopped flow over, and does not touch skip or suppress
-gfresh; NOW=$(date +%s); sim sidA 300000; sim sidB 300000; ebd
-pstate sidA stopped skip=1 suppress=1 suppress_key=K
-send sidA UserPromptSubmit --arg prompt "/smart-compact-exempt"
-ck exempt-skill-stopped "stopped|1|1|K|session sidA exempt" "$(sfield sidA phase)|$(sfield sidA skip)|$(sfield sidA suppress)|$(sfield sidA suppress_key)|$(bd | grep '^session sidA' | cut -d' ' -f1-3)" "sidA's planned flow is stopped (skip and suppress set): /smart-compact-exempt leaves phase, skip and suppress as they were (it is not the user interrupting), and sidA is exempt on the board"
-
-# a gate that waits for sidC ends its wait one lap after sidC exempts itself
-gfresh; echo sw2 > "$HMODE_FILE"; NOW=$(date +%s); sim sidC 300000
-gate_bg ex sidA
-sleep 2
-w1="$(wait_rc ex 0)|$(switched)"
-send sidC UserPromptSubmit --arg prompt "/smart-compact-exempt"
-ck exempt-skill-ends-wait "running|0|0|1|absent" "$w1|$(wait_rc ex 4)|$(switched)|$(has_board)" "a gate waits for sidC (no switch after 2 s); sidC exempts itself: within two laps the gate returns 0, switches once and the round ends"
-gate_kill
+ck exempt-cmd-gone "|sidA|" "$(bd | grep '^session sidA ')|$(as_waiting sidB "$NOW")|$(cat "$T/o-sidA")" "/smart-compact-exempt as sidA's prompt: no mark on the board, sidB's list still has sidA, nothing printed"
 
 ck helper-not-under-lock "" "$(cat "$VIOL" 2>/dev/null)" "no helper call arrived while the board's lock was held"
 

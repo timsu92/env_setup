@@ -245,10 +245,13 @@ __hw_draft_write() { __box_draft_write "$HW_DRAFT"; }
 # may have typed since __hw_draft_plan looked. Changed rows are planned again
 # (which can wait, or turn into a stash or nothing to clear) and HW_DRAFT is
 # rewritten, so what goes back is what is there now.
+# Right before /compact is typed, one last look (__hw_last_look) notes a message the user queued since
+# __hw_start looked (#106).
 __hw_act() {
   local compact="/compact $SMART_COMPACT_FORCED_COMPACT_TEXT" now try
+  local BOX_BEFORE_SUBMIT=__hw_last_look
   case "$HW_PLAN" in
-    none) __mux_send "$@" "$compact" ;;
+    none) __hw_last_look "$@"; __mux_send "$@" "$compact" ;;
     stash) __box_stash_send "$compact" "$@" ;;
     retype)
       for ((try = 0; ; try++)); do
@@ -262,6 +265,32 @@ __hw_act() {
       __box_retype_send "$compact" "$@" ;;
     *) return 1 ;;
   esac
+}
+
+# __hw_last_look <backend words...>: HW_LATE_QUEUED=1 when the box reads queued right now (the
+# queued message counted, unlike BOX_QUEUED_OK's reading), else 0.
+HW_LATE_QUEUED=0
+__hw_last_look() {
+  HW_LATE_QUEUED=0
+  [ "$(BOX_QUEUED_OK=0 __mux_inputbox_state "$@")" != queued ] || HW_LATE_QUEUED=1
+  return 0
+}
+
+# __hw_late_ahead: a message queued between __hw_start's look and the /compact (HW_LATE_QUEUED from
+# the last look, #106): the /compact went in behind it, so the phase gets ahead=1 after all. The write
+# comes after the /compact so that the look stays right before it; a Stop that came in between (the
+# turn before that message ended) already moved queued on to stopping, which goes back to queued with
+# ahead used up, as that Stop would have left it. Only while this flow's phase is still one of them.
+__hw_late_ahead() {
+  __lock "$HW_LOCK" || return 0
+  __state_read "$SDIR"
+  if [ "$IC_kind" = forced ]; then
+    case "$IC_phase" in
+      queued) IC_ahead=1; __state_write "$SDIR" ;;
+      stopping) IC_phase=queued IC_phase_at="$(date +%s)" IC_ahead=0; __state_write "$SDIR" ;;
+    esac
+  fi
+  __unlock
 }
 
 # __hw_start <main|sub|prompt|handback>: starts the compact-before-switch
@@ -388,6 +417,7 @@ __hw_start() {
     fi
     return 1
   fi
+  [ "$queued" = 1 ] || [ "$HW_LATE_QUEUED" != 1 ] || __hw_late_ahead
   case "$kind" in
     main) __emit_context PreToolUse "$SMART_COMPACT_STOP_TEXT" ;;
     handback) __emit_context UserPromptSubmit "$SMART_COMPACT_STOP_TEXT" ;;

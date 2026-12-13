@@ -3682,6 +3682,9 @@ __hw_clear() {
 __box_submit() {
   local t="$1" want got
   shift
+  # (a caller's last look at the box right before <text> goes in, BOX_BEFORE_SUBMIT <backend words...>:
+  # the forced flow's start, which records a message queued meanwhile, #106)
+  [ -z "${BOX_BEFORE_SUBMIT:-}" ] || "$BOX_BEFORE_SUBMIT" "$@"
   if ! __mux_type "$@" "$t"; then
     # (read for up to 1 s, not once: a box still redrawing must not pass for one without <text>)
     __hw_box_cleared "$@" && return 2

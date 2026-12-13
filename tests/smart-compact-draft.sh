@@ -263,6 +263,29 @@ ck queued-ahead-precompact "compacting 0" "$(hw phase) $(hw ahead)"
 reset; hw_state phase=queued ahead=1 stop_pending=1
 send PreToolUse --arg tool_name Bash
 ck start-queued-own-prompt-stop-delivered "stop_pending=0 interrupted=1 ahead=1" "stop_pending=$(hw stop_pending) interrupted=$(hw interrupted) ahead=$(hw ahead)"
+# (#106 review, codex P2) a message queued after the start's look at the box and before the /compact: the /compact
+# goes in behind it all the same, so the last look right before it is typed records ahead=1
+# (captures: 1 the plan, 2 the start's look, 3 the last look before /compact)
+q_late() { printf '%s\n' "$1 && [ ! -e '$CC/queued' ] && { echo later > '$CC/queued'; bash '$T/cc.sh' draw; }; true" > "$CC/on-capture"; }
+reset; cc_reset; q_late '[ "$1" -ge 3 ]'; seq_set "switch 2"
+send PreToolUse --arg tool_name Bash
+ck start-late-queued-ahead "keys=/compact${NL}<CR> state=queued ahead=1" "keys=$(keys) state=$(hw phase) ahead=$(hw ahead)"
+# the same with a draft: queued after the Ctrl+S, before /compact is typed
+reset; cc_reset 'half typed'; q_late "[ -e '$CC/stash' ]"; seq_set "switch 2"
+send PreToolUse --arg tool_name Bash
+ck start-late-queued-stash-ahead "keys=C-s${NL}/compact${NL}<CR> state=queued ahead=1" "keys=$(keys) state=$(hw phase) ahead=$(hw ahead)"
+# the turn before that message ends (Stop) between the /compact's CR and the write: stopping goes back to queued,
+# that Stop counted as the one ahead
+reset; cc_reset; q_late '[ "$1" -ge 3 ]'; seq_set "switch 2"
+cat > "$T/onsend-stop.sh" <<ONSEND
+bash '$T/cc.sh' send "\$@"
+case "\$*" in *\$'\r'*)
+  [ -e '$CC/stop-once' ] || { : > '$CC/stop-once'
+    jq -n --arg tp '$TP' '{session_id: "sess1", transcript_path: \$tp, cwd: "/tmp", hook_event_name: "Stop"}' | '$T/hooks/smart-compact.sh' >/dev/null 2>&1; } ;;
+esac
+ONSEND
+FAKE_ON_SEND="bash '$T/onsend-stop.sh' \"\$@\"" send PreToolUse --arg tool_name Bash
+ck start-late-queued-stop-between "stop=yes state=queued ahead=0" "stop=$([ -e "$CC/stop-once" ] && echo yes || echo no) state=$(hw phase) ahead=$(hw ahead)"
 # the flow cannot start for another reason (Ctrl+S does not empty the box): the direct switch, as before
 reset; cc_reset 'half typed'; echo during-turn > "$CC/queued"; : > "$CC/cs-noop"; cc_draw; seq_set "switch 2" "switch 2" "switch 2"
 send PreToolUse --arg tool_name Bash
@@ -549,6 +572,18 @@ ck hold-prompt-hook-box-late "keys=<CR> sent=fix the bug" "keys=$(keys) sent=$(h
 cc_reset; SMART_COMPACT_PROMPT_HOOK_WAIT_SEC=1 hold_on; hook_race 30 0.5
 hold_off; kill "$SPID" 2>/dev/null; wait "$SPID" "$RPID" 2>/dev/null
 ck hold-prompt-hook-timeout "keys= note=yes" "keys=$(keys) note=$(herr_has 'not resubmitted (its UserPromptSubmit hook did not end)')"
+# (#106 review) the hook file is written through the entry: the pid and start time of hooks/smart-compact.sh itself
+# (the blocking UserPromptSubmit runs as its child), read here while the entry waits on its stdin
+cc_reset; hold_on
+rm -f "$T/ein"; mkfifo "$T/ein"
+"$T/hooks/smart-compact.sh" < "$T/ein" > "$T/out" 2>"$T/err" & EPID=$!
+sleep 0.2; EST="$(pstart "$EPID")"
+jq -n --arg tp "$TP" '{session_id: "sess1", transcript_path: $tp, cwd: "/tmp", hook_event_name: "UserPromptSubmit", prompt: "fix the bug"}' > "$T/ein"
+wait "$EPID"
+ck hold-prompt-hook-file-entry "out={\"decision\":\"block\",\"reason\":\"$REASON\"} hook=$EPID $EST" "out=$(out) hook=$(cat "$SDIR/smart-compact-prompt-hook" 2>/dev/null)"
+put_back 'fix the bug'
+hold_off
+ck hold-prompt-hook-file-entry-sent "keys=<CR> sent=fix the bug" "keys=$(keys) sent=$(head -n1 "$CC/submitted" 2>/dev/null)"
 # a background agent's hand-back is not the user speaking: never blocked
 cc_reset; hold_on
 send UserPromptSubmit --arg prompt '<task-notification> done'

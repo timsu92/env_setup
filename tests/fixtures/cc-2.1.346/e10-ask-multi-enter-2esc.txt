@@ -1,0 +1,31 @@
+
+
+● Declined to answer Claude's questions:
+  ⎿  · Which color? (Red / Blue)
+
+❯ line 1
+  m
+
+● Declined to answer Claude's questions:
+  ⎿  · Which color? (Red / Blue)
+
+❯ line 1
+  line 2
+  m
+
+● Declined to answer Claude's questions:
+  ⎿  · Which color? (Red / Blue)
+
+❯ line 1
+  line 2
+  line 3
+
+● ok done.
+
+✻ Cooked for 0s · done 7:01 PM
+
+────────────────────────────────────────────────────────────────────────────────────────────────────
+❯ 
+────────────────────────────────────────────────────────────────────────────────────────────────────
+  ⏸ manual mode on · ? for shortcuts
+cursor=2,27

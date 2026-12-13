@@ -101,7 +101,7 @@ export TMUX="$T/sock,1,0" TMUX_PANE=%3
 SOCK="$T/sock" CR=$'\r'
 RULE="$(printf '─%.0s' 1 2 3 4 5 6 7 8 9 10)" NB=$'\xc2\xa0'
 printf '%s\n❯%s\n%s\n' "$RULE" "$NB" "$RULE" > "$T/screen-empty"
-printf '%s\n❯%sfix the  bug\n  in main.c\n%s\n' "$RULE" "$NB" "$RULE" > "$T/screen-restored"
+printf '%s\n❯%sfix the bug\n  in main.c\n%s\n' "$RULE" "$NB" "$RULE" > "$T/screen-restored"
 printf '%s\n❯%ssomething else\n%s\n' "$RULE" "$NB" "$RULE" > "$T/screen-draft"
 box() { FAKE_SCREEN="$T/screen-$1" FAKE_CURSOR="$2"; export FAKE_SCREEN FAKE_CURSOR; }
 EXP_COMPACT="tmux -S $SOCK send-keys -l -t %3 /compact $COMPACT"$'\n'"tmux -S $SOCK send-keys -l -t %3 $CR"
@@ -168,16 +168,18 @@ hw_all "handback-state" "phase=queued interrupted=1"
 # switched), the second (direct) call names it again, is asked once more when it holds
 # the right to switch (a third answer), and switches; `accounts` then shows 2 active, so
 # the switch is confirmed and no --exclude is ever asked.
-fallback() {  # <name>: nothing typed, switched to account 2, no flow
-  ck "$1-keys" "" "$(keys)"
+fallback() {  # <name> [keys]: nothing typed (or only these keys), switched to account 2, no flow
+  ck "$1-keys" "${2:-}" "$(keys)"
   ck "$1-switched" "cswap switch 2" "$(switched)"
   ck "$1-confirmed" "0" "$(grep -c -e '--exclude' "$FAKE_LOG")"
   local ph; ph="$(hw phase)"
   ck "$1-state" "standby kind=" "${ph:-standby} kind=$(hw kind)"
 }
+# a draft that Ctrl+S does not take out of the box (the screen here never changes): one C-s, then the
+# direct switch (tests/smart-compact-draft.sh has the draft rows against a model of the box)
 reset; box draft "16 1 0"; seq_set "switch 2" "switch 2" "switch 2"
 send PreToolUse --arg tool_name Bash
-fallback "draft"
+fallback "draft" "tmux -S $SOCK send-keys -t %3 C-s"
 reset; box empty "2 1 0"; seq_set "switch 2" "switch 2" "switch 2"
 (unset TMUX TMUX_PANE; send PreToolUse --arg tool_name Bash)
 fallback "no-mux"
@@ -686,11 +688,13 @@ box draft "16 1 0"; reset; hw_state phase=compacting
 printf '%s' $'fix the bug\nin main.c' > "$SDIR/smart-compact-prompt"
 send PostCompact --arg trigger manual
 ck "pc-prompt-other-draft" "" "$(keys)"
-grep -q 'blocked prompt was not resubmitted (input box: draft)' "$T/err" && pass "pc-prompt-other-note" "stderr" || bad "pc-prompt-other-note" "stderr" "$(cat "$T/err")"
+grep -q 'blocked prompt was not resubmitted (input box: differs)' "$T/err" && pass "pc-prompt-other-note" "stderr" || bad "pc-prompt-other-note" "stderr" "$(cat "$T/err")"
 box empty "2 1 0"; reset; hw_state phase=compacting interrupted=1
 printf '%s' 'fix it' > "$SDIR/smart-compact-prompt"
 send PostCompact --arg trigger manual
-ck "pc-prompt-empty-typed" "tmux -S $SOCK send-keys -l -t %3 fix it"$'\n'"$EXP_CR" "$(keys)"
+# an empty box: the user cleared the prompt Claude Code put back, so nothing is sent (a slash command,
+# which Claude Code never puts back, is typed back: tests/smart-compact-draft.sh)
+ck "pc-prompt-empty-not-sent" "" "$(keys)"
 box empty "2 1 0"; reset; hw_state phase=compacting
 printf '%s' $'two\nlines' > "$SDIR/smart-compact-prompt"
 send PostCompact --arg trigger manual

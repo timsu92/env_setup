@@ -40,6 +40,48 @@ SMART_COMPACT_CACHE_TTL_SEC=3600
 # re-asks every 120 s (about 3.3 % of an hour); the rest is a margin.
 SMART_COMPACT_NUDGE_SOON_PCT=18
 
+# ---- the input box's draft (#96, see __mux_box_scan and __box_unwrap) ----
+# What the screen shows around the input box, as byte-based awk EREs (LC_ALL=C:
+# a multibyte character must stand on its own or in an alternation, never in a
+# bracket). Measured on Claude Code 2.1.346 (spike captures, 2026-12-12); #102
+# confirms them in its end-to-end tests.
+# The "stashed" hint while the one-slot Ctrl+S stash holds something: right
+# aligned on the line right above the box's top rule, joined to other hints
+# with " · " (e.g. `ctrl+r to search history · draft stashed`).
+SMART_COMPACT_STASH_HINT_RE='draft stashed'
+# The box's text is taller than the box: `↑ N more` / `↓ N more` inside the
+# top / bottom rule (e.g. `─── ↑ 31 more ───`); the ❯ row may be scrolled out.
+SMART_COMPACT_BOX_MORE_RE='(↑|↓) [0-9]+ more'
+# An open dialog (permission prompt, AskUserQuestion). With text in the box
+# the box stays and this line shows above it; Ctrl+S then stashes the draft
+# and gives the dialog the focus, and later typed text is dropped.
+# The line is that sentence alone (a narrow pane drops the " · ctrl+s to
+# stash" part), so the same words inside other output do not match.
+# 2.1.346 also shows `You can answer in a moment` there while a dialog is
+# not yet ready for input (capture e9c-3e): no key may go in then either.
+SMART_COMPACT_DIALOG_SEND_RE='^ *(Send or clear your message to answer|You can answer in a moment)( · .*)? *$'
+# With an empty box the dialog takes the whole input area (no ❯ row) and
+# shows one of these; a lone digit typed then picks an option. Lower case: the
+# screen is matched case-insensitively (2.1.336 wrote `Esc to cancel`).
+# 2.1.346 footers: `tab to amend · esc to cancel`, `↑/↓ to navigate · enter
+# to select · esc to cancel` (or `enter to submit`); AskUserQuestion shows
+# `Ask · <title>` and a `Type something else` option.
+SMART_COMPACT_DIALOG_HINT_RE='do you want to proceed\?|tab to amend|esc to cancel|enter to select|enter to submit|type something else'
+# Where they are looked for: the Send line only on the first line above the
+# box's top rule that is neither blank nor the stash hint, the hints only in the last this many non-empty lines (the
+# dialog's footer) and only when there is no box, so the same words in the
+# output or in a draft do not count.
+SMART_COMPACT_DIALOG_FOOTER_LINES=3
+# A big paste shows as `[Pasted text #N +M lines]` (spike E4), not as its text.
+SMART_COMPACT_PASTED_RE='\[Pasted text #[0-9]+'
+# How often a forced flow waiting for a draft it cannot read checks the box again.
+SMART_COMPACT_BOX_POLL_SEC="${SMART_COMPACT_BOX_POLL_SEC:-2}"
+# How long, after the PostCompact hook ended, a stashed draft gets to come back
+# before it counts as not restored.
+SMART_COMPACT_RESTORE_WAIT_SEC="${SMART_COMPACT_RESTORE_WAIT_SEC:-10}"
+# The longest the restore follower waits for a box it cannot read to change.
+SMART_COMPACT_RESTORE_GIVEUP_SEC="${SMART_COMPACT_RESTORE_GIVEUP_SEC:-900}"
+
 # ---- cswap add and cswap switch (what the gate runs itself, see __gate) ----
 # Tests may override all of these through the environment.
 # Longest a `cswap add` may run (same as the limit on `cswap list`).
@@ -67,6 +109,13 @@ SMART_COMPACT_SKIP_REPLY='smart compact：這個窗口不再計畫切換，一�
 SMART_COMPACT_SKIP_REPLY_ARMED='smart compact：暫停取消了，agent 不會停下來 compact，這個窗口不再計畫切換'
 SMART_COMPACT_SKIP_REPLY_STOPPED='smart compact：這次的 compact 取消了，這個窗口不再計畫切換，一輪也不等這個 session'
 SMART_COMPACT_SKIP_REPLY_TAKEOVER='smart compact：這個窗口不再計畫切換，已經開始的 compact 照常完成，之後不換帳號也不送「繼續」，強制切換照舊，一輪也不等這個 session'
+# What /smart-compact-resume answers, by where it leaves the flow: stopped (the next idle_prompt, which
+# Claude Code sends after a blocked command as after a turn, types /compact), armed (the agent still
+# stops first), standby (nothing to start now), or a later phase of this flow or the forced flow's.
+SMART_COMPACT_RESUME_REPLY_STOPPED='smart compact：已恢復，一分鐘內沒有打字就會自動 compact'
+SMART_COMPACT_RESUME_REPLY_ARMED='smart compact：已取消暫停，agent 做完這個 task 停下後會自動 compact'
+SMART_COMPACT_RESUME_REPLY_STANDBY='smart compact：已清掉暫停、skip 與 suppress，下一次計畫切換照常進行'
+SMART_COMPACT_RESUME_REPLY_LATER='smart compact：已清掉暫停、skip 與 suppress，這次的流程照常進行'
 
 # ---- the forced switch flow (hooks/smart-compact-forced.sh) ----
 # A stopping phase older than this means the queued /compact never ran.
@@ -2748,13 +2797,27 @@ __proc_claude_pid() {
 # __proc_claude_alive: true while the claude process (__proc_claude_pid) exists
 # and is not a zombie. A hook that waits a long time stops once it is false
 # (the planned and the forced switch flow's PostCompact waits both use it).
+# With IC_CLAUDE_START set (__proc_start of that pid when it was resolved, see
+# the forced flow's restore follower), a process with another start time is a
+# reused pid and counts as gone.
 __proc_claude_alive() {
   local __pid __s
   __pid="$(__proc_claude_pid)"
   [ -n "$__pid" ] && kill -0 "$__pid" 2>/dev/null || return 1
   { read -r __s < "/proc/$__pid/stat"; } 2>/dev/null || return 1
   __s="${__s##*) }"
-  [ "${__s%% *}" != Z ]
+  [ "${__s%% *}" != Z ] || return 1
+  [ -z "${IC_CLAUDE_START:-}" ] || [ "$(__proc_start "$__pid")" = "$IC_CLAUDE_START" ]
+}
+
+# __proc_start <pid>: the process's start time (field 22 of /proc/<pid>/stat,
+# clock ticks since boot), empty when it cannot be read.
+__proc_start() {
+  local __s
+  { read -r __s < "/proc/$1/stat"; } 2>/dev/null || return 0
+  __s="${__s##*) }"
+  set -- $__s
+  printf '%s' "${20:-}"
 }
 
 # __is_handback <prompt>: true for a prompt Claude Code submits itself, a
@@ -2772,7 +2835,7 @@ __is_handback() {
 __sc_command() {
   local __f
   read -r __f _ <<< "${1:-}"
-  case "$__f" in /smart-compact-pause) printf pause ;; /smart-compact-skip) printf skip ;; esac
+  case "$__f" in /smart-compact-pause) printf pause ;; /smart-compact-resume) printf resume ;; /smart-compact-skip) printf skip ;; esac
   return 0
 }
 
@@ -2862,10 +2925,19 @@ __mux_backend() {
 # indented run of them is draft text, not a rule. Prints "<box lines>
 # <0-based line of the first one> <1 if text>", or nothing when there is
 # no such box. The line above the prompt may be a border with a name in it
-# (see istop). With a third argument `text`, prints the box's text instead
-# (prompt prefix and every space removed). Byte-based (LC_ALL=C).
+# (see istop). Either border may carry the overflow marker
+# (SMART_COMPACT_BOX_MORE_RE, see ismore). With a third argument `text`,
+# prints the box's text instead (prompt prefix and every space removed). With
+# `rows`, prints "<hint> <more> <pasted>" (1 or 0 each: the stash hint on the
+# nearest non-blank line above the top border, the overflow marker on a border, a pasted
+# text placeholder in a row) and then the box's rows, one per line: the prompt
+# prefix or the 2-space continuation indent and trailing spaces dropped.
+# The stats line has a fourth field: 1 when the first line above the top rule
+# that is neither blank nor the stash hint is a dialog's
+# SMART_COMPACT_DIALOG_SEND_RE line. Byte-based (LC_ALL=C).
 __mux_box_scan() {
-  IC_P="$1" IC_R="$2" IC_M="${3:-}" LC_ALL=C awk '
+  IC_P="$1" IC_R="$2" IC_M="${3:-}" IC_HINT="$SMART_COMPACT_STASH_HINT_RE" IC_MORE="$SMART_COMPACT_BOX_MORE_RE" \
+    IC_PASTED="$SMART_COMPACT_PASTED_RE" IC_SEND="$SMART_COMPACT_DIALOG_SEND_RE" LC_ALL=C awk '
     function isrule(s,    t, n) { t = s; sub(/ +$/, "", t); n = 0
       while (index(t, R) == 1) { t = substr(t, length(R) + 1); n++ }
       return t == "" && n >= 8 }
@@ -2877,22 +2949,57 @@ __mux_box_scan() {
       while (index(t, R) == 1) { t = substr(t, length(R) + 1); n++ }
       return n >= 8 && substr(t, 1, 1) == " " && length(t) >= length(R) + 2 \
         && substr(t, length(t) - length(R)) == " " R }
+    # A border that shows "↑ N more" / "↓ N more": rules, a space, the marker.
+    function ismore(s,    t, n) { t = s; n = 0
+      while (index(t, R) == 1) { t = substr(t, length(R) + 1); n++ }
+      return n >= 3 && substr(t, 1, 1) == " " && t ~ ENVIRON["IC_MORE"] }
+    function rtrim(s) { sub(/ +$/, "", s); return s }
     BEGIN { P = ENVIRON["IC_P"]; R = ENVIRON["IC_R"] }
     { L[NR] = $0 }
     END {
       found = 0
       for (i = 1; i <= NR; i++) {
-        if (index(L[i], P) != 1 || i < 2 || !istop(L[i - 1])) continue
-        for (j = i + 1; j <= NR && !isrule(L[j]); j++) ;
+        # (under an overflow marker the first row shown can be a continuation row)
+        if (i < 2) continue
+        if (!((index(L[i], P) == 1 && (istop(L[i - 1]) || ismore(L[i - 1]))) \
+          || (ismore(L[i - 1]) && substr(L[i], 1, 2) == "  "))) continue
+        for (j = i + 1; j <= NR && !isrule(L[j]) && !ismore(L[j]); j++) ;
         if (j > NR) continue
         text = substr(L[i], length(P) + 1)
         for (k = i + 1; k < j; k++) text = text L[k]
         gsub(/ /, "", text)
         n = j - i; row = i - 1; has = (text != ""); btext = text; found = 1
+        bi = i; bj = j
       }
       if (!found) exit
+      # Above the top rule, going up: blank (or whitespace-only) lines are
+      # skipped, and so are the right-aligned hint lines Claude Code draws
+      # there (10 or more leading spaces: `draft stashed`, which sets hint1,
+      # `ctrl+r to search history · draft stashed`, `ctrl+y to paste deleted
+      # text`). The first other line decides whether a dialog is open: the
+      # 2.1.346 order is the Send line, a blank line or a hint line, the rule.
+      hint1 = 0; dlg = 0
+      for (k = bi - 2; k >= 1; k--) {
+        if (L[k] ~ /^ *$/) continue
+        if (L[k] ~ /^          /) { if (L[k] ~ ENVIRON["IC_HINT"]) hint1 = 1; continue }
+        if (k == bi - 2 && L[k] ~ ENVIRON["IC_HINT"]) { hint1 = 1; continue }
+        dlg = (L[k] ~ ENVIRON["IC_SEND"]); break
+      }
+      if (ENVIRON["IC_M"] == "rows") {
+        hint = hint1
+        more = (ismore(L[bi - 1]) || ismore(L[bj]))
+        r = L[bi]; if (index(r, P) == 1) r = substr(r, length(P) + 1); else r = substr(r, 3)
+        pasted = 0; rows = rtrim(r)
+        for (k = bi + 1; k < bj; k++) {
+          r = L[k]; if (substr(r, 1, 2) == "  ") r = substr(r, 3)
+          rows = rows "\n" rtrim(r)
+        }
+        pasted = (rows ~ ENVIRON["IC_PASTED"])
+        printf "%d %d %d\n%s\n", hint, more, pasted, rows
+        exit
+      }
       if (ENVIRON["IC_M"] == "text") printf "%s", btext
-      else printf "%d %d %d", n, row, has
+      else printf "%d %d %d %d", n, row, has, dlg
     }'
 }
 
@@ -2908,15 +3015,49 @@ __mux_box_text() {
   printf '%s' "$__t"
 }
 
-# __mux_inputbox_state <backend words...>: empty, placeholder, draft or unsure.
+# __mux_box_read <tmux socket> <pane>: one capture of the pane through
+# __mux_box_scan's `rows`: "<hint> <more> <pasted>" and then the rows. tmux
+# only (screen's hardcopy keeps one byte per character). Fails when there is
+# no box.
+__mux_box_read() {
+  local __scr __t
+  __scr="$(tmux -S "$1" capture-pane -p -t "$2" 2>/dev/null)" || return 1
+  __t="$(printf '%s\n' "$__scr" | __mux_box_scan $'\xe2\x9d\xaf\xc2\xa0' $'\xe2\x94\x80' rows)"
+  [ -n "$__t" ] || return 1
+  printf '%s\n' "$__t"
+}
+
+# __mux_pane_width <tmux socket> <pane>: the pane's width in columns.
+__mux_pane_width() {
+  local __w
+  __w="$(tmux -S "$1" display-message -p -t "$2" '#{pane_width}' 2>/dev/null)" || return 1
+  case "$__w" in ''|*[!0-9]*) return 1 ;; esac
+  printf '%s' "$__w"
+}
+
+# __mux_dialog_scan < screen: prints 1 when the last
+# SMART_COMPACT_DIALOG_FOOTER_LINES non-empty lines hold one of
+# SMART_COMPACT_DIALOG_HINT_RE, case-insensitively (a dialog that took the whole input area; only
+# asked when no box was found), else 0. Byte-based (LC_ALL=C).
+__mux_dialog_scan() {
+  IC_HINT="$SMART_COMPACT_DIALOG_HINT_RE" IC_N="$SMART_COMPACT_DIALOG_FOOTER_LINES" LC_ALL=C awk '
+    /[^ ]/ { L[++n] = $0 }
+    END { d = 0
+      for (i = n; i >= 1 && i > n - ENVIRON["IC_N"]; i--) if (tolower(L[i]) ~ ENVIRON["IC_HINT"]) d = 1
+      print d }'
+}
+
+# __mux_inputbox_state <backend words...>: empty, placeholder, draft, dialog or unsure.
 # One box line with the cursor right after the prompt (tmux: col 2 of that
 # row, 0-based; screen: col 3, 1-based) is empty or, with text, a suggested
 # placeholder; anything else in a box is a draft. No box or no cursor is
 # unsure. screen's hardcopy keeps only the low byte of each character (the
 # prompt reads o+0xa0, a rule NULs) and a CJK character can split a row, so
-# screen never compares rows.
+# screen never compares rows. dialog (the Send line above the box, or
+# a dialog footer with no box, see SMART_COMPACT_DIALOG_FOOTER_LINES): a dialog is open;
+# every caller treats it like unsure and types nothing (#96).
 __mux_inputbox_state() {
-  local __scr __cur __box __n __row __has __x __y='' __mode='' __f __i __at_prompt=0
+  local __scr __cur __box __n __row __has __x __y='' __mode='' __f __i __at_prompt=0 __dlg=0
   case "${1:-}" in
     tmux)
       [ -n "${2:-}" ] && [ -n "${3:-}" ] || { printf unsure; return 0; }
@@ -2929,6 +3070,7 @@ __mux_inputbox_state() {
       case "$__y" in ''|*[!0-9]*) printf unsure; return 0 ;; esac
       [ "$__mode" = 0 ] || { printf unsure; return 0; }
       __box="$(printf '%s\n' "$__scr" | __mux_box_scan $'\xe2\x9d\xaf\xc2\xa0' $'\xe2\x94\x80')"
+      [ -n "$__box" ] || __dlg="$(printf '%s\n' "$__scr" | __mux_dialog_scan)"
       ;;
     screen)
       [ -n "${2:-}" ] && [ -n "${3:-}" ] || { printf unsure; return 0; }
@@ -2942,6 +3084,7 @@ __mux_inputbox_state() {
         sleep 0.1
       done
       __box="$(tr '\000' '\001' < "$__f" 2>/dev/null | __mux_box_scan $'o\xa0' $'\001')"
+      [ -n "$__box" ] || __dlg="$(__mux_dialog_scan < "$__f" 2>/dev/null)"
       rm -f "$__f"
       # The cursor is read after the hardcopy (up to ~1 s later): a keystroke
       # in between moves it off column 3, which reads as draft (abandon).
@@ -2951,8 +3094,10 @@ __mux_inputbox_state() {
     *) printf unsure; return 0 ;;
   esac
   case "$__x" in ''|*[!0-9]*) printf unsure; return 0 ;; esac
+  [ "$__dlg" = 1 ] && { printf dialog; return 0; }
   [ -n "$__box" ] || { printf unsure; return 0; }
-  read -r __n __row __has <<< "$__box"
+  read -r __n __row __has __dlg <<< "$__box"
+  [ "$__dlg" = 1 ] && { printf dialog; return 0; }
   if [ "$1" = tmux ]; then
     [ "$__x" = 2 ] && [ "$__y" = "$__row" ] && __at_prompt=1
   else
@@ -2995,11 +3140,13 @@ __mux_cr() {
 }
 
 # __mux_type <backend words...> <text>: types <text> into the input box without a CR, so it stays
-# there as a draft. One line only: a newline would submit. On screen the text goes through a temp
+# there as a draft. One line only: a newline would submit, so a text with one (or an empty
+# text) fails (multi-line paste: #99). On screen the text goes through a temp
 # file read into register s and pasted (`stuff` would expand $VAR and turn ^M into a CR); the user's
 # paste buffer `.` is not touched. Returns the backend's rc.
 __mux_type() {
   local __f __d __rc
+  case "$4" in *$'\n'*|'') return 1 ;; esac
   case "${1:-}" in
     tmux) tmux -S "$2" send-keys -l -t "$3" "$4" >/dev/null 2>&1 ;;
     screen)
@@ -3012,4 +3159,119 @@ __mux_type() {
       return "$__rc" ;;
     *) return 1 ;;
   esac
+}
+
+# __mux_key <backend words...> <key...>: sends named keys (C-s, C-u) to the
+# pane, all in one call. tmux only.
+__mux_key() {
+  [ "${1:-}" = tmux ] || return 1
+  local __s="$2" __p="$3"
+  shift 3
+  tmux -S "$__s" send-keys -t "$__p" "$@" >/dev/null 2>&1
+}
+
+# ---- the input box's text, laid out the way Claude Code wraps it (#96) ----
+# Claude Code 2.1.336 (spike, 100-column pane): column 0 of the first box row
+# is ❯, column 1 U+00A0, the text starts at column 2; continuation rows start
+# with 2 spaces and the 2 rightmost columns stay empty, so the text is the pane
+# width minus 4 wide. A line longer than that breaks at its last space that
+# still fits (the char right after a full row counts), and that space is
+# dropped; with no such space the row is cut where it is full. capture-pane
+# drops trailing spaces, so the screen cannot tell a typed newline from a wrap:
+# the original is laid out and compared row by row instead of rebuilt from the
+# screen. A CJK character is taken as 2 cells and moves to the next row when
+# it does not fit (#102 confirms the real layout). Byte-based awk (LC_ALL=C)
+# with its own UTF-8 decoding, so no UTF-8 locale is needed.
+__BOX_AWK_U8='
+function u8init(   i) { for (i = 1; i < 256; i++) ORD[sprintf("%c", i)] = i }
+function u8wide(cp) {
+  return (cp >= 4352 && cp <= 4447) || (cp >= 11904 && cp <= 12350) \
+    || (cp >= 12353 && cp <= 13311) || (cp >= 13312 && cp <= 19903) \
+    || (cp >= 19968 && cp <= 40959) || (cp >= 40960 && cp <= 42191) \
+    || (cp >= 44032 && cp <= 55203) || (cp >= 63744 && cp <= 64255) \
+    || (cp >= 65072 && cp <= 65103) || (cp >= 65280 && cp <= 65376) \
+    || (cp >= 65504 && cp <= 65510) || (cp >= 127744 && cp <= 128591) \
+    || (cp >= 129280 && cp <= 129535) || (cp >= 131072 && cp <= 262141)
+}
+# u8split <s>: CH[1..n] the characters of s, WD[1..n] their cells; returns n
+function u8split(s,   n, i, j, len, b, k, c, cp) {
+  n = 0; i = 1; len = length(s)
+  while (i <= len) {
+    b = ORD[substr(s, i, 1)]
+    if (b >= 240) k = 4; else if (b >= 224) k = 3; else if (b >= 192) k = 2; else k = 1
+    c = substr(s, i, k)
+    if (k == 1) cp = b; else if (k == 2) cp = b % 32; else if (k == 3) cp = b % 16; else cp = b % 8
+    for (j = 2; j <= k; j++) cp = cp * 64 + ORD[substr(c, j, 1)] % 64
+    n++; CH[n] = c; WD[n] = u8wide(cp) ? 2 : 1
+    i += k
+  }
+  return n
+}
+function rtrim(s) { sub(/ +$/, "", s); return s }
+# layout <text> <width>: ROWS[1..m] the rows of the text, trailing spaces
+# trimmed; returns m. Each newline starts a row, an empty line is an empty row.
+function layout(t, w,   nl, L, k, m, n, a, b, cells, p, i, row) {
+  m = 0
+  if (t == "") return 0
+  nl = split(t, L, "\n")
+  for (k = 1; k <= nl; k++) {
+    n = u8split(L[k])
+    if (n == 0) { ROWS[++m] = ""; continue }
+    a = 1
+    while (a <= n) {
+      cells = 0
+      for (b = a; b <= n && cells + WD[b] <= w; b++) cells += WD[b]
+      row = ""
+      if (b > n) { for (i = a; i <= n; i++) row = row CH[i]; ROWS[++m] = rtrim(row); break }
+      if (b == a) b = a + 1
+      p = 0
+      for (i = b; i > a; i--) if (CH[i] == " ") { p = i; break }
+      if (p) { for (i = a; i < p; i++) row = row CH[i]; a = p + 1 }
+      else { for (i = a; i < b; i++) row = row CH[i]; a = b }
+      ROWS[++m] = rtrim(row)
+    }
+  }
+  return m
+}
+'
+
+# __box_render <width> < text: the rows the input box shows for the text, one
+# per line (see above).
+__box_render() {
+  IC_TXT="$(cat; printf x)" IC_W="$1" LC_ALL=C awk "$__BOX_AWK_U8"'
+    BEGIN { u8init(); t = ENVIRON["IC_TXT"]; t = substr(t, 1, length(t) - 1)
+      w = ENVIRON["IC_W"] + 0; if (w < 2) w = 2
+      m = layout(t, w); for (k = 1; k <= m; k++) print ROWS[k] }'
+}
+
+# __box_unwrap <width> < rows: the single-line text the box rows show, or rc 1
+# when it cannot be told. A row break is a hard cut when the row has no space
+# and is full (or one cell short with a wide character next), else a wrap at a
+# dropped space, which needs the next word not to have fitted on the row; a
+# break that is neither is a typed newline (more than one line: #99). A
+# `[Pasted text …]` placeholder is not the text. The answer laid out again must
+# give the same rows. Two cases read wrong and lay out to the same rows: a space
+# typed right at a full row's edge (read as a hard cut) and extra spaces at a
+# break (read as one).
+__box_unwrap() {
+  IC_TXT="$(cat; printf x)" IC_W="$1" IC_PASTED="$SMART_COMPACT_PASTED_RE" LC_ALL=C awk "$__BOX_AWK_U8"'
+    function cells(s,   n, i, c) { n = u8split(s); c = 0; for (i = 1; i <= n; i++) c += WD[i]; return c }
+    function firstwide(s) { return u8split(s) > 0 && WD[1] == 2 }
+    function firstword(s) { sub(/ .*/, "", s); return s }
+    BEGIN { u8init(); t = ENVIRON["IC_TXT"]; t = substr(t, 1, length(t) - 1)
+      w = ENVIRON["IC_W"] + 0; if (w < 2) w = 2
+      n = split(t, R, "\n")
+      if (n == 0) exit 1
+      for (k = 1; k <= n; k++) if (R[k] ~ ENVIRON["IC_PASTED"]) exit 1
+      out = R[1]
+      for (k = 1; k < n; k++) {
+        c = cells(R[k])
+        if (index(R[k], " ") == 0 && (c == w || (c == w - 1 && firstwide(R[k + 1])))) out = out R[k + 1]
+        else if (c + 1 + cells(firstword(R[k + 1])) > w) out = out " " R[k + 1]
+        else exit 1
+      }
+      if (layout(out, w) != n) exit 1
+      for (k = 1; k <= n; k++) if (ROWS[k] != R[k]) exit 1
+      printf "%s", out
+    }'
 }

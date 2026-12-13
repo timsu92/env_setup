@@ -306,22 +306,17 @@ for body in 'text <!-- smart-compact:skip --> more' 'x <!-- smart-compact:exempt
   st_all "old-marker-ordinary [$body]" "phase=paused skip=0 suppress=0 dirty=1"
   no_stdout "old-marker-ordinary-quiet [$body]"
 done
-for ph in armed stopped; do
-  for body in '/smart-compact-standby'; do
-    set_state phase=$ph skip=1 suppress=1 suppress_key=K suppress_win=5h suppress_resets=5
-    send UserPromptSubmit --arg prompt "$body"
-    st_all "standby-cmd-$ph [$body]" "phase=standby skip=0 suppress=0 suppress_key= suppress_win= suppress_resets=0"
-  done
+# /smart-compact-standby is gone (/smart-compact-resume replaced it, #97): its name and its marker
+# are ordinary prompts now (stopped pauses, armed stays, the flags stay, dirty counts it)
+for body in '/smart-compact-standby' 'x <!-- smart-compact:standby -->'; do
+  set_state phase=stopped skip=1 suppress=1 suppress_key=K dirty=0
+  send UserPromptSubmit --arg prompt "$body"
+  st_all "standby-cmd-gone-stopped [$body]" "phase=paused skip=1 suppress=1 suppress_key=K dirty=1"
+  no_stdout "standby-cmd-gone-stopped-quiet [$body]"
+  set_state phase=armed skip=1 suppress=1 dirty=0
+  send UserPromptSubmit --arg prompt "$body"
+  st_all "standby-cmd-gone-armed [$body]" "phase=armed skip=1 suppress=1 dirty=1"
 done
-set_state phase=waiting skip=1 suppress=1
-send UserPromptSubmit --arg prompt "/smart-compact-standby"
-st_all "standby-cmd-waiting" "phase=waiting skip=0 suppress=0"
-set_state phase=standby skip=1 suppress=1
-send UserPromptSubmit --arg prompt "/smart-compact-standby"
-st_all "standby-cmd-standby" "phase=standby skip=0 suppress=0"
-set_state phase=armed
-send UserPromptSubmit --arg prompt "/smart-compact-standby"
-no_stdout "standby-cmd-quiet"
 
 # The old command names (before smart compact) are plain prompts now: no skill is
 # deployed for them, so the hook must treat them like any other prompt. phase_at is
@@ -424,6 +419,12 @@ printf '%s' "{\"session_id\":\"sess1\",\"transcript_path\":\"$TP\",\"cwd\":\"$T/
   | PATH="$T/nojq" "$T/nojq/bash" "$T/hooks/smart-compact.sh" >"$T/out" 2>"$T/err"
 st_all "nojq-python-pause" "phase=paused pause=1 dirty=0"
 ck "nojq-python-pause-block" "decision=block" "$(grep -o '"decision":"block"' "$T/out" | tr -d '"' | tr : =)"
+# /smart-compact-resume too (paused goes back to stopped)
+set_state phase=paused kind=planned pause=1 dirty=0
+printf '%s' "{\"session_id\":\"sess1\",\"transcript_path\":\"$TP\",\"cwd\":\"$T/cwd\",\"hook_event_name\":\"UserPromptSubmit\",\"prompt\":\"/smart-compact-resume\"}" \
+  | PATH="$T/nojq" "$T/nojq/bash" "$T/hooks/smart-compact.sh" >"$T/out" 2>"$T/err"
+st_all "nojq-python-resume" "phase=stopped pause=0 dirty=0"
+ck "nojq-python-resume-block" "decision=block" "$(grep -o '"decision":"block"' "$T/out" | tr -d '"' | tr : =)"
 
 
 # ---- PostToolUse ----
@@ -1566,6 +1567,121 @@ jq -n --arg tp "$TP" --arg cwd "$R" '{session_id: "sess1", transcript_path: $tp,
 typer_gone
 ck "pause-cmd-text-old-typer-yields" "second|" "$(cat "$SDIR/smart-compact-typeback" 2>/dev/null)|$(grep ' send-keys ' "$FAKE_LOG")"
 kill "$EPID"; wait "$EPID" 2>/dev/null
+
+# ---- /smart-compact-resume: handled by the hook and blocked; clears pause, skip and suppress, then
+# recomputes from the phase (paused -> stopped, standby with budget <= 2 and a big enough context ->
+# stopped). The block is followed by idle_prompt as usual (spike on 2.1.346), so nothing is typed.
+RS_STOPPED="$(txt SMART_COMPACT_RESUME_REPLY_STOPPED)" RS_ARMED="$(txt SMART_COMPACT_RESUME_REPLY_ARMED)"
+RS_STANDBY="$(txt SMART_COMPACT_RESUME_REPLY_STANDBY)" RS_LATER="$(txt SMART_COMPACT_RESUME_REPLY_LATER)"
+ck "resume-replies-one-line" "4 0" "$(for r in "$RS_STOPPED" "$RS_ARMED" "$RS_STANDBY" "$RS_LATER"; do [ -n "$r" ] && echo x; done | wc -l | tr -d ' ') $(printf '%s' "$RS_STOPPED$RS_ARMED$RS_STANDBY$RS_LATER" | tr -cd '\n' | wc -c | tr -d ' ')"
+FLAGS="skip=1 skip_key=K skip_win=5h skip_resets=9 suppress=1 suppress_key=K suppress_win=5h suppress_resets=5 pause=1 pause_obs=x"
+CLEARED="pause=0 pause_obs= skip=0 skip_key= skip_win= skip_resets=0 suppress=0 suppress_key= suppress_win= suppress_resets=0"
+# rcmd <state...>: /smart-compact-resume (or $RCMD) from that state, through the entry
+# shellcheck disable=SC2086  # $FLAGS: several key=value words on purpose
+rcmd() { PCMD="${RCMD:-/smart-compact-resume}" pcmd "$@"; }
+seed 20
+# paused -> stopped (the flag used up), no dirty: a blocked prompt runs no turn
+rcmd phase=paused kind=planned dirty=2 cheap_obs="$OBS_A" $FLAGS
+st_all "resume-cmd-paused" "phase=stopped kind=planned $CLEARED dirty=2"
+ck "resume-cmd-paused-block" "rc=0 $(blk "$RS_STOPPED")" "rc=$RC $(outj)"
+ck "resume-cmd-paused-no-keys" "" "$(sent)"
+# paused, but the account changed since the flow armed: that paused is over, the resume recomputes
+# as from standby (budget 2 here, so stopped again, now on this account)
+cfg b@x.com
+rcmd phase=paused kind=planned cheap_obs="$OBS_A" armed_key=OLD $FLAGS
+st_all "resume-cmd-paused-obs-changed" "phase=stopped kind=planned armed_key=KEY1 armed_win=5h armed_resets=$R5 $CLEARED"
+ck "resume-cmd-paused-obs-changed-obs" "b@x.com-org1 $R5 $R7" "$(st cheap_obs)"
+cfg a@x.com
+# armed with a pause: the pause is cancelled, armed stays (the agent stops and the flow compacts)
+rcmd phase=armed kind=planned armed_key=KEY1 dirty=2 $FLAGS
+st_all "resume-cmd-armed-pause" "phase=armed kind=planned armed_key=KEY1 $CLEARED dirty=2"
+ck "resume-cmd-armed-pause-block" "rc=0 $(blk "$RS_ARMED")" "rc=$RC $(outj)"
+rcmd phase=armed kind=planned
+st_all "resume-cmd-armed" "phase=armed pause=0"
+ck "resume-cmd-armed-block" "rc=0 $(blk "$RS_ARMED")" "rc=$RC $(outj)"
+# standby, budget 2, context reached (no transcript), tmux: stopped at once, armed on this account
+rcmd phase=standby dirty=2 $FLAGS
+st_all "resume-cmd-standby-stopped" "phase=stopped kind=planned armed_key=KEY1 armed_win=5h armed_resets=$R5 $CLEARED dirty=2"
+ck "resume-cmd-standby-stopped-obs" "$OBS_A" "$(st cheap_obs)"
+ck "resume-cmd-standby-stopped-block" "rc=0 $(blk "$RS_STOPPED")" "rc=$RC $(outj)"
+# then idle_prompt (which follows the block) types /compact as for any stopped
+: > "$FAKE_LOG"
+SEND_CWD="$R" send Notification --arg notification_type idle_prompt
+ck "resume-then-idle-compact" "$EXP_COMPACT" "$(sent)"
+st_all "resume-then-idle-state" "phase=to-compact"
+# standby that does not stop: only the flags are cleared
+seed 6
+rcmd phase=standby $FLAGS
+st_all "resume-cmd-standby-budget" "phase=standby $CLEARED"
+ck "resume-cmd-standby-budget-block" "rc=0 $(blk "$RS_STANDBY")" "rc=$RC $(outj)"
+seed 20
+tp_put "$(tpa 1 199372 626)"
+rcmd phase=standby $FLAGS
+st_all "resume-cmd-standby-context" "phase=standby $CLEARED"
+rm -f "$TP"
+TMUX_PANE='' rcmd phase=standby $FLAGS
+st_all "resume-cmd-standby-no-backend" "phase=standby $CLEARED"
+cp "$T/current" "$T/current.keep"; echo 'error:list' > "$T/current"
+rcmd phase=standby $FLAGS
+st_all "resume-cmd-standby-helper-error" "phase=standby $CLEARED"
+mv "$T/current.keep" "$T/current"
+# stopped stays stopped (its idle_prompt is still to come), only the flags go
+rcmd phase=stopped kind=planned $FLAGS
+st_all "resume-cmd-stopped" "phase=stopped kind=planned $CLEARED"
+ck "resume-cmd-stopped-block" "rc=0 $(blk "$RS_STOPPED")" "rc=$RC $(outj)"
+# resume restarts stopped's 80 s: Claude Code's idle_prompt timer starts again at the blocked command,
+# so a stopped entered 50 s ago must not expire before that idle_prompt (60 s after the command)
+rcmd phase=stopped kind=planned phase_at=$(( $(date +%s) - 50 )) armed_key=KEY1 armed_win=5h armed_resets=$R5
+ck "resume-cmd-stopped-timer-restarted" "stopped|yes" "$(st phase)|$([ $(( $(date +%s) - $(st phase_at) )) -le 5 ] && echo yes || echo no)"
+sed -i "s/^phase_at=.*/phase_at=$(( $(st phase_at) - 40 ))/" "$SDIR/smart-compact-state"   # (40 s later: 90 s after the first stopped)
+: > "$FAKE_LOG"
+SEND_CWD="$R" send Notification --arg notification_type idle_prompt
+ck "resume-cmd-stopped-timer-idle-compacts" "$EXP_COMPACT" "$(sent)"
+st_all "resume-cmd-stopped-timer-idle-state" "phase=to-compact suppress=0"
+# standby -> stopped is decided from the account and windows seen before the lock: when they change
+# before the lock (another session switched the account, a window reset), the flow stays in standby
+# rather than stopping on a budget that no longer counts. The change lands at the helper's `accounts`.
+# (hintgone: the account switched to one with no usage hint yet, so the account and windows of now are
+# unknown under the lock; this check fails closed and stays in standby)
+for chg in account window hintgone; do
+  case $chg in
+    hintgone) export STUB_SIDE="[ \"\$1\" = accounts ] && printf '{\"oauthAccount\":{\"emailAddress\":\"c@x.com\",\"organizationUuid\":\"org1\"}}\\n' > \"\$CLAUDE_CONFIG_DIR/.claude.json\"" ;;
+    account) export STUB_SIDE="[ \"\$1\" = accounts ] && printf '{\"oauthAccount\":{\"emailAddress\":\"b@x.com\",\"organizationUuid\":\"org1\"}}\\n' > \"\$CLAUDE_CONFIG_DIR/.claude.json\" && printf '50 $R5 20 $R7\\n' > \"\$HWAP_HINT_DIR/usage-b@x.com-org1\"" ;;
+    window) export STUB_SIDE="[ \"\$1\" = accounts ] && printf '50 $((R5 + 18000)) 20 $R7\\n' > \"\$HWAP_HINT_DIR/usage-a@x.com-org1\"" ;;
+  esac
+  rcmd phase=standby $FLAGS
+  unset STUB_SIDE
+  st_all "resume-cmd-standby-$chg-changed-before-lock" "phase=standby $CLEARED"
+  ck "resume-cmd-standby-$chg-changed-before-lock-block" "rc=0 $(blk "$RS_STANDBY")" "rc=$RC $(outj)"
+  cfg a@x.com
+done
+for ph in to-compact compacting waiting continuing; do
+  rcmd phase=$ph kind=planned dirty=2 $FLAGS
+  st_all "resume-cmd-$ph" "phase=$ph kind=planned $CLEARED dirty=2"
+  ck "resume-cmd-$ph-block" "rc=0 $(blk "$RS_LATER")" "rc=$RC $(outj)"
+done
+for ph in queued stopping compacting; do
+  rcmd phase=$ph kind=forced interrupted=1 $FLAGS
+  st_all "resume-cmd-forced-$ph" "phase=$ph kind=forced interrupted=1 $CLEARED"
+  ck "resume-cmd-forced-$ph-block" "rc=0 $(blk "$RS_LATER")" "rc=$RC $(outj)"
+done
+# the forced flow runs no gate for it and prints nothing
+export STUB_GATE='echo switch 2'
+seed 6
+rcmd phase=standby
+ck "resume-cmd-forced-no-gate" "rc=0 $(blk "$RS_STANDBY")|" "rc=$RC $(outj)|$(grep -v -e '^helper current' -e '^helper accounts' -e ' #{pane_pid}$' "$FAKE_LOG")"
+unset STUB_GATE
+# only the first word counts
+RCMD='please /smart-compact-resume' rcmd phase=stopped dirty=2
+st_all "resume-cmd-not-first-word" "phase=paused dirty=3"
+no_stdout "resume-cmd-not-first-word-quiet"
+RCMD='/smart-compact-resumex' rcmd phase=standby dirty=2
+st_all "resume-cmd-other-word" "phase=standby dirty=3"
+# text after the command goes back into the box, as for pause
+RCMD='/smart-compact-resume  then the docs ' rcmd phase=standby
+typer_gone
+ck "resume-cmd-text-typed-back" "tmux -S $SOCK send-keys -l -t %3 then the docs " "$(grep ' send-keys ' "$FAKE_LOG")"
+seed 20
 unset FAKE_SCREEN FAKE_CURSOR
 
 # ---- /smart-compact-skip: handled by the hook and blocked, for the rest of the window (#98) ----
@@ -1644,6 +1760,17 @@ SCMD='/smart-compact-skip  then run the tests ' scmd phase=standby
 typer_gone
 ck "skip-cmd-text-typed-back" "tmux -S $SOCK send-keys -l -t %3 then run the tests " "$(grep ' send-keys ' "$FAKE_LOG")"
 ck "skip-cmd-text-block" "$(blk "$S_STANDBY")" "$(outj)"
+unset FAKE_SCREEN FAKE_CURSOR
+
+# skip, then resume (#97): resume drops the skip and its window (__skip_clear), and the flow recomputes at once:
+# budget 2, tmux and a context that counts as reached put it straight into stopped
+export FAKE_SCREEN="$T/screen-empty" FAKE_CURSOR="2 1 0"
+seed 20
+scmd phase=standby dirty=2
+st_all "skip-then-resume-skipped" "phase=standby $SKIP_WIN"
+: > "$FAKE_LOG"; SEND_CWD="$R" send UserPromptSubmit --arg prompt "/smart-compact-resume"
+st_all "skip-then-resume-cleared" "phase=stopped kind=planned skip=0 skip_key= skip_win= skip_resets=0 armed_key=KEY1 armed_win=5h armed_resets=$R5 dirty=2"
+ck "skip-then-resume-block" "rc=0 $(blk "$RS_STOPPED")" "rc=$RC $(outj)"
 unset FAKE_SCREEN FAKE_CURSOR
 
 # ---- within the skipped window the flow does not arm; a new window or account arms as usual (#98) ----
@@ -1840,11 +1967,6 @@ done
 set_state phase=paused kind=planned pause=1
 send SessionStart --arg source compact
 st_all "ss-pause-compact-unchanged" "phase=paused pause=1"
-
-# /smart-compact-standby in paused: back to standby, the flag used up
-set_state phase=paused kind=planned pause=1 skip=1 suppress=1
-send UserPromptSubmit --arg prompt "/smart-compact-standby"
-st_all "standby-cmd-paused" "phase=standby pause=0 skip=0 suppress=0"
 
 unset TMUX TMUX_PANE
 

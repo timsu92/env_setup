@@ -502,8 +502,9 @@ __resume_preread() {
 # stopped or armed (decided under the lock, as below) it does nothing then, the state is left as it
 # was and the answer is SMART_COMPACT_RESUME_REPLY_TEXT (#107). Elsewhere text changes nothing.
 # The budget is read only for a phase seen as standby before the lock: when another hook made it
-# standby meanwhile, the lock is let go and the reading done again (once); still not matching then,
-# a resume with text does nothing rather than clear the flags on a standby that may stop.
+# standby meanwhile, a resume with text lets the lock go and reads again (once); still not matching
+# then, it does nothing rather than clear the flags on a standby that may stop. Without text the
+# stale reading stands, as before: that standby stays standby.
 __on_resume_cmd() {
   local prompt="$1" reply seen ready pobs nobs acc budget n bwin key r5 r7 backend hist
   local text=0 goes tries=0 stale=0
@@ -518,7 +519,8 @@ __on_resume_cmd() {
       goes="$IC_phase"
       if [ "$goes" = paused ] && ! __obs_same "$OBS" "$IC_cheap_obs"; then goes=standby; fi
     fi
-    [ "$goes" = standby ] && [ "$seen" != standby ] || break
+    # (only with text: without it the resume stays as before, a stale budget leaves standby as it is)
+    [ "$text" = 1 ] && [ "$goes" = standby ] && [ "$seen" != standby ] || break
     if [ "$tries" -ge 1 ]; then stale=1; break; fi
     tries=$(( tries + 1 ))
     __unlock

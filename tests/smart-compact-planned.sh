@@ -1873,6 +1873,14 @@ ck "resume-cmd-text-standby-raced-injected" "yes" "$([ ! -e "$T/inject" ] && ech
 typer_gone
 st_all "resume-cmd-text-standby-raced" "phase=standby phase_at=$OLD_AT $FLAGS"
 ck "resume-cmd-text-standby-raced-block" "$(blk "$RS_TEXT")" "$(outj)"
+# the same race without text: the resume is as before #107, no second reading (no helper call), the standby stays
+# standby and the flags go
+set_state phase=paused kind=planned phase_at=$OLD_AT cheap_obs="$OBS_A" armed_key=KEY1 $FLAGS
+: > "$FAKE_LOG"; : > "$T/inject"
+PATH="$T/awkbin:$PATH" SEND_CWD="$R" send UserPromptSubmit --arg prompt '/smart-compact-resume'
+ck "resume-cmd-standby-raced-injected" "yes" "$([ ! -e "$T/inject" ] && echo yes || echo no)"
+st_all "resume-cmd-standby-raced" "phase=standby $CLEARED"
+ck "resume-cmd-standby-raced-block" "$(blk "$RS_STANDBY")|0" "$(outj)|$(grep -c '^helper ' "$FAKE_LOG")"
 rtext resume-cmd-text-armed phase=armed kind=planned phase_at=$OLD_AT armed_key=KEY1 $FLAGS
 # paused whose account changed: it would recompute as standby, and that standby would stop
 cfg b@x.com

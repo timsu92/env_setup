@@ -33,7 +33,9 @@
 #
 # Exit codes: 0 = settings.json changed, 10 = already correct (no change
 # needed, also when every <Event> was skipped), anything else = failure (the
-# jq backend exits 5 on a "hooks" that is not an object, python exits 1).
+# jq backend exits 5 on a "hooks" that is not an object, python exits 1; on a
+# settings.json that does not parse or is not an object, jq exits 2 or 5 and
+# python exits 1, and the file is left as it is).
 set -euo pipefail
 
 __usage() {
@@ -158,13 +160,18 @@ import copy, json, os, sys
 settings_path = os.environ['SETTINGS_PATH']
 script = os.environ['HOOK_SCRIPT']
 
+# Like jq: a file that does not parse, or whose top level is not an object
+# (null aside), fails the run and is left as it is, never replaced with {} (that
+# would wipe every other setting).
 try:
     with open(settings_path, 'r', encoding='utf-8') as f:
         d = json.load(f)
-except Exception:
+except Exception as e:
+    sys.exit('install_hooks.bash: cannot parse %s (%s); left as it is' % (settings_path, e))
+if d is None:
     d = {}
-if not isinstance(d, dict):
-    d = {}
+elif not isinstance(d, dict):
+    sys.exit('install_hooks.bash: %s is not a JSON object; left as it is' % settings_path)
 before = copy.deepcopy(d)
 
 remove = os.environ['REMOVE'] == '1'

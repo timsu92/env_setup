@@ -213,6 +213,21 @@ JSON
     { [ "$rc" != 0 ] && [ "$rc" != 10 ] && [ "$(cat "$SETTINGS")" = "$before" ] && [ ! -e "$SETTINGS.bak" ]; } \
       && pass "$b" "hooks $v (not an object) fails and leaves the file" || bad "$b" "hooks $v" "rc=$rc $(cat "$SETTINGS")"
   done
+  # A settings.json that does not parse, or whose top level is not an object,
+  # fails the run in both backends and is left byte for byte (python used to
+  # treat it as {} and overwrite it, wiping every other setting).
+  for content in '{"theme":"dark",' '{"theme":"dark"} trailing' '[1,2]' '"str"'; do
+    for mode in add remove; do
+      rm -f "$SETTINGS.bak"
+      printf '%s\n' "$content" > "$SETTINGS"; sum="$(cksum < "$SETTINGS")"
+      if [ "$mode" = add ]; then rc="$(reg_err $b /h/ic.sh Stop)"; else rc="$(reg_err $b --remove /h/ic.sh)"; fi
+      { [ "$rc" != 0 ] && [ "$rc" != 10 ] && [ "$(cksum < "$SETTINGS")" = "$sum" ] && [ ! -e "$SETTINGS.bak" ]; } \
+        && pass "$b" "$mode on unparsable or non-object settings.json '$content' fails and leaves it byte for byte" \
+        || bad "$b" "$mode unparsable '$content'" "rc=$rc $(cat "$SETTINGS")"
+      [ -s "$ISO/err" ] && pass "$b" "$mode on '$content' says what went wrong on stderr" || bad "$b" "$mode unparsable '$content' stderr" "empty"
+    done
+  done
+
   # Failed runs leave no temporary file behind (each run gets an empty TMPDIR).
   rm -rf "$ISO/tmpd"; mkdir "$ISO/tmpd"
   echo '{"hooks":[]}' > "$SETTINGS"

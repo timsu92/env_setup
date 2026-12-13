@@ -62,19 +62,23 @@ __commit() {
   mv "$1" "$SETTINGS"
 }
 
+# An entry running $script. Like the python backend's runs_script, anything
+# malformed is someone else's and is left as it is: an entry that is not an
+# object with a "hooks" array whose first item is an object (#77).
+JQ_OURS='
+  def ours:
+    type == "object" and (.hooks | type) == "array"
+    and (.hooks[0] | type) == "object" and .hooks[0].command == $script;
+'
+
 __merge_with_jq() {
   local tmp
   tmp="$(mktemp)"
   if [ "$REMOVE" = 1 ]; then
     # An event already empty before we touched it is someone else's, so only
-    # events that end up empty because of us are dropped. Like the python
-    # backend, anything malformed is left as it is: an event that is not an
-    # array, and entries that are not objects with a "hooks" array whose first
-    # item is an object.
-    jq --arg script "$HOOK_SCRIPT" '
-      def ours:
-        type == "object" and (.hooks | type) == "array"
-        and (.hooks[0] | type) == "object" and .hooks[0].command == $script;
+    # events that end up empty because of us are dropped. An event that is not
+    # an array is left as it is.
+    jq --arg script "$HOOK_SCRIPT" "$JQ_OURS"'
       if (.hooks | type) == "object" then
         .hooks |= with_entries(
           if (.value | type) == "array" then
@@ -86,16 +90,21 @@ __merge_with_jq() {
       else . end
     ' "$SETTINGS" > "$tmp"
   else
-    jq --arg script "$HOOK_SCRIPT" '
+    # An event that is neither an array nor null is not ours to rewrite, so it
+    # fails the run (exit 5) instead of being replaced.
+    jq --arg script "$HOOK_SCRIPT" "$JQ_OURS"'
       def upsert_hook(event; extra):
         { "hooks": [ ( { "type": "command", "command": $script } + extra ) ] } as $new
         | (.hooks[event] // []) as $list
-        | ([ $list | to_entries[] | select(.value.hooks[0].command == $script) | .key ] | first) as $at
+        | if ($list | type) != "array" then
+            error("settings.json: hooks.\(event) is not an array")
+          else . end
+        | ([ $list | to_entries[] | select(.value | ours) | .key ] | first) as $at
         | .hooks[event] = (
             if $at == null then $list + [ $new ]
             else [ $list | to_entries[]
                    | if .key == $at then $new
-                     elif .value.hooks[0].command == $script then empty
+                     elif .value | ours then empty
                      else .value end ]
             end
           );
@@ -138,15 +147,22 @@ hooks = d.get('hooks') if remove else d.setdefault('hooks', {})
 
 def runs_script(h):
     inner = h.get('hooks') if isinstance(h, dict) else None
-    return bool(inner) and isinstance(inner[0], dict) and inner[0].get('command') == script
+    return (isinstance(inner, list) and bool(inner) and isinstance(inner[0], dict)
+            and inner[0].get('command') == script)
 
 
 def upsert_hook(event, extra):
     entry = {'type': 'command', 'command': script}
     entry.update(extra)
     new = {'hooks': [entry]}
+    entries = hooks.get(event)
+    if entries is None:
+        entries = []
+    elif not isinstance(entries, list):
+        # Not ours to rewrite: fail like the jq backend does.
+        sys.exit('settings.json: hooks.%s is not an array' % event)
     result, placed = [], False
-    for h in hooks.get(event, []):
+    for h in entries:
         if not runs_script(h):
             result.append(h)
         elif not placed:

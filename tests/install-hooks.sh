@@ -32,7 +32,7 @@ hwap() { reg "$1" /h/hwap.sh PreToolUse:691200 UserPromptSubmit:691200 Stop; }
 ic()   { reg "$1" /h/ic.sh PostToolUse Stop PostCompact:691200 UserPromptSubmit; }
 commands() { jq -c "[.hooks.$1[].hooks[0].command]" "$SETTINGS"; }
 
-declare -A malformed_result
+declare -A malformed_result register_malformed
 for b in jq python; do
   rm -rf "${CLAUDE_CONFIG_DIR:?}"/*
 
@@ -134,7 +134,7 @@ for b in jq python; do
   "AsObject":{"hooks":[{"type":"command","command":"/h/ic.sh"}]},
   "AsNull":null,
   "AsString":"/h/ic.sh",
-  "Mixed":["str",5,null,{"hooks":"/h/ic.sh"},{"hooks":["/h/ic.sh"]},{"hooks":[null]},{"hooks":[]},{"matcher":"M"}],
+  "Mixed":["str",5,null,{"hooks":"/h/ic.sh"},{"hooks":["/h/ic.sh"]},{"hooks":[null]},{"hooks":[]},{"hooks":{"x":1}},{"matcher":"M"}],
   "Stop":[{"hooks":[{"type":"command","command":"foreign-1","timeout":7}]},{"hooks":[{"type":"command","command":"/h/ic.sh"}]}],
   "PostToolUse":[{"hooks":[{"type":"command","command":"/h/ic.sh"}]}]
 }}
@@ -147,6 +147,38 @@ JSON
   [ "$(jq -c '.hooks | [.Stop, has("PostToolUse")]' "$SETTINGS")" = '[[{"hooks":[{"type":"command","command":"foreign-1","timeout":7}]}],false]' ] \
     && pass "$b" "--remove still cleans the well-formed events beside them" || bad "$b" "--remove beside malformed" "$(jq -c .hooks "$SETTINGS")"
   malformed_result[$b]="$(jq -S -c . "$SETTINGS")"
+
+  # Registering beside malformed entries (#77): they are kept as they are, in
+  # their place, and our entry is still added or replaced. Both backends agree.
+  cat > "$SETTINGS" <<'JSON'
+{"hooks":{
+  "Mixed":["str",5,null,{"hooks":"/h/ic.sh"},{"hooks":["/h/ic.sh"]},{"hooks":[null]},{"hooks":[]},{"hooks":{"x":1}},{"matcher":"M"}],
+  "Stop":["str",{"hooks":[{"type":"command","command":"/h/ic.sh"}]},7]
+}}
+JSON
+  rc="$(reg $b /h/ic.sh Mixed Stop:60)"
+  [ "$rc" = 0 ] && pass "$b" "registering beside malformed entries changes settings.json" || bad "$b" "register malformed rc" "rc=$rc"
+  [ "$(jq -c '.hooks.Mixed' "$SETTINGS")" = '["str",5,null,{"hooks":"/h/ic.sh"},{"hooks":["/h/ic.sh"]},{"hooks":[null]},{"hooks":[]},{"hooks":{"x":1}},{"matcher":"M"},{"hooks":[{"type":"command","command":"/h/ic.sh"}]}]' ] \
+    && pass "$b" "registering keeps malformed entries and appends ours" || bad "$b" "register malformed append" "$(jq -c .hooks.Mixed "$SETTINGS" 2>&1)"
+  [ "$(jq -c '.hooks.Stop' "$SETTINGS")" = '["str",{"hooks":[{"type":"command","command":"/h/ic.sh","timeout":60}]},7]' ] \
+    && pass "$b" "registering replaces ours in place between malformed entries" || bad "$b" "register malformed in place" "$(jq -c .hooks.Stop "$SETTINGS" 2>&1)"
+  register_malformed[$b]="$(jq -S -c . "$SETTINGS" 2>&1)"
+  rc="$(reg $b /h/ic.sh Mixed Stop:60)"
+  [ "$rc" = 10 ] && pass "$b" "registering beside malformed entries again is a no-op" || bad "$b" "register malformed again" "rc=$rc"
+
+  # An event whose value is not an array (nor null) is not ours to rewrite: both
+  # backends fail and leave settings.json as it was (jq used to error out, python
+  # turned an object into its key list and a string into its characters).
+  for v in '{"hooks":[]}' '"str"' '5'; do
+    printf '{"hooks":{"Stop":%s}}\n' "$v" > "$SETTINGS"; before="$(cat "$SETTINGS")"
+    rc="$(reg $b /h/ic.sh Stop)"
+    { [ "$rc" != 0 ] && [ "$rc" != 10 ] && [ "$(cat "$SETTINGS")" = "$before" ]; } \
+      && pass "$b" "registering on a non-array event $v fails and leaves the file" || bad "$b" "register non-array event $v" "rc=$rc $(cat "$SETTINGS")"
+  done
+  echo '{"hooks":{"Stop":null}}' > "$SETTINGS"
+  rc="$(reg $b /h/ic.sh Stop)"
+  [ "$rc" = 0 ] && [ "$(jq -c .hooks.Stop "$SETTINGS")" = '[{"hooks":[{"type":"command","command":"/h/ic.sh"}]}]' ] \
+    && pass "$b" "registering on a null event treats it as missing" || bad "$b" "register null event" "rc=$rc $(cat "$SETTINGS")"
 
   # Nothing to remove from: no hooks key, or no file. Never create settings.json.
   echo '{"theme":"dark"}' > "$SETTINGS"
@@ -207,5 +239,9 @@ done
 [ "${malformed_result[jq]}" = "${malformed_result[python]}" ] \
   && pass both "--remove on malformed settings.json gives the same result in both backends" \
   || bad both "--remove malformed backends differ" "jq=${malformed_result[jq]} python=${malformed_result[python]}"
+
+[ "${register_malformed[jq]}" = "${register_malformed[python]}" ] \
+  && pass both "registering beside malformed entries gives the same result in both backends" \
+  || bad both "register malformed backends differ" "jq=${register_malformed[jq]} python=${register_malformed[python]}"
 
 exit $fail

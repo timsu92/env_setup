@@ -3134,11 +3134,14 @@ __mux_box_scan() {
       # `ctrl+r to search history · draft stashed`, `ctrl+y to paste deleted
       # text`). The first other line decides whether a dialog is open: the
       # 2.1.346 order is the Send line, a blank line or a hint line, the rule.
+      # The line right above the rule is Claude Code'"'"'s notification row and is
+      # skipped whatever it holds (#102: `tmux focus-events off · …`, drawn
+      # left-aligned for a while under a tmux without focus-events).
       hint1 = 0; dlg = 0
       for (k = bi - 2; k >= 1; k--) {
         if (L[k] ~ /^ *$/) continue
         if (L[k] ~ /^          /) { if (L[k] ~ ENVIRON["IC_HINT"]) hint1 = 1; continue }
-        if (k == bi - 2 && L[k] ~ ENVIRON["IC_HINT"]) { hint1 = 1; continue }
+        if (k == bi - 2) { if (L[k] ~ ENVIRON["IC_HINT"]) hint1 = 1; continue }
         dlg = (L[k] ~ ENVIRON["IC_SEND"]); break
       }
       que = 0
@@ -3221,7 +3224,7 @@ __mux_dialog_scan() {
 # is the queued hint with the cursor right after the prompt; nothing may be
 # typed, no CR either (#101).
 __mux_inputbox_state() {
-  local __scr __cur __box __n __row __has __x __y='' __mode='' __f __i __at_prompt=0 __dlg=0 __que=0 __qbox=0
+  local __scr __cur __box __n __row __has __x __y='' __mode='' __f __i __at_prompt=0 __dlg=0 __que=0 __qbox=0 __rc=0
   case "${1:-}" in
     tmux)
       [ -n "${2:-}" ] && [ -n "${3:-}" ] || { printf unsure; return 0; }
@@ -3252,7 +3255,16 @@ __mux_inputbox_state() {
       rm -f "$__f"
       # The cursor is read after the hardcopy (up to ~1 s later): a keystroke
       # in between moves it off column 3, which reads as draft (abandon).
-      __cur="$(screen -S "$2" -p "$3" -Q info 2>/dev/null)" || { printf unsure; return 0; }
+      # screen 4.09 shows the answer as a message and stops updating the
+      # window (its output and the keys typed into it) for msgwait, 5 s by
+      # default (#102: a Ctrl+S right after this landed seconds late), so
+      # msgwait is 0 around the query, then screen's default 5 again, which
+      # resets a msgwait the user set (screen cannot tell its value), like
+      # __mux_put does.
+      screen -S "$2" -p "$3" -X msgwait 0 >/dev/null 2>&1
+      __cur="$(screen -S "$2" -p "$3" -Q info 2>/dev/null)"; __rc=$?
+      screen -S "$2" -p "$3" -X msgwait 5 >/dev/null 2>&1
+      [ "$__rc" = 0 ] || { printf unsure; return 0; }
       __x="$(printf '%s' "$__cur" | sed -n '1s/^(\([0-9]*\),[0-9]*).*/\1/p')"
       ;;
     *) printf unsure; return 0 ;;
@@ -3687,7 +3699,9 @@ __box_stash_send() {
 
 # __box_retype_send <text> <backend words...>: for a box the caller has just
 # read as HW_DRAFT_ROWS: clears it (__hw_clear), types <text> (and a CR,
-# __box_submit) and types HW_DRAFT_TEXT back at once, not after PreCompact.
+# __box_submit) and types HW_DRAFT_TEXT back at once, not after PreCompact,
+# once a stash Claude Code put back meanwhile is stashed again
+# (__box_settle_stash; when that fails the draft is only kept, rc 0).
 # 1: the box did not get empty, and what was cleared of the draft is typed
 # back (unless the box still shows it as it was). 2: <text> did not go in,
 # and the draft is typed back. 3: <text> went in but its CR did not: nothing
@@ -3705,11 +3719,72 @@ __box_retype_send() {
     return 1
   fi
   __box_submit "$t" "$@"; rc=$?
+  if [ "$rc" = 0 ] && ! __box_settle_stash "$@"; then
+    __box_save
+    return 0
+  fi
   case "$rc" in
     0|2) __box_type_back "$@" ;;
     *) __box_save ;;
   esac
   return "$rc"
+}
+
+# __box_settle_stash <backend words...>: right after the CR of a /compact that
+# a running turn queues, Claude Code 2.1.346 puts the user's own stash back
+# into the empty box (#102: about 16 ms later), so a draft typed back would be
+# joined to it and the stash emptied. For up to 0.5 s the box is read: empty
+# (or only the queued-message line) waits on; text with the stash hint still
+# shown is the user typing, and text with the hint gone counts as the stash
+# coming back only when nothing hides the hint, that is the notification row
+# right above the box is blank or right-aligned (Claude Code's own hints such
+# as `ctrl+y to paste deleted text · draft restored`), not a left-aligned
+# notification such as `tmux focus-events off · …`, which can hide the hint
+# while the user types.
+# Only then one Ctrl+S puts it back into the stash. 0 when the box can take
+# the draft (it stayed empty, or the stash went back), 1 when it cannot (the
+# user's text, or a stash that would not go back): nothing is typed and the
+# caller keeps the draft's copy.
+__box_settle_stash() {
+  local i
+  for ((i = 0; i < 5; i++)); do
+    sleep 0.1
+    __box_stash_look "$2" "$3" || continue
+    [ "$BOX_EMPTY" = 1 ] && continue
+    [ "$BOX_HINT" = 0 ] && [ "$BOX_NOTE_CLEAR" = 1 ] || return 1
+    __mux_key "$@" C-s || return 1
+    # (the box then shows the queued /compact's "Press up to edit queued messages", which
+    # __mux_inputbox_state reads as queued, so emptiness is read here: no text, the hint back)
+    for ((i = 0; i < 10; i++)); do
+      sleep 0.1
+      __box_stash_look "$2" "$3" && [ "$BOX_HINT" = 1 ] && [ "$BOX_EMPTY" = 1 ] && return 0
+    done
+    return 1
+  done
+  return 0
+}
+
+# __box_stash_look <socket> <pane>: from one capture, BOX_HINT (1: the stash
+# hint is shown), BOX_EMPTY (1: no text in the box, its queued-message line
+# counting as none) and BOX_NOTE_CLEAR (1: the notification row right above
+# the box's top rule is blank or right-aligned); 1 when no box is found.
+__box_stash_look() {
+  local scr st b n row
+  scr="$(tmux -S "$1" capture-pane -p -t "$2" 2>/dev/null)" || return 1
+  st="$(printf '%s\n' "$scr" | __mux_box_scan $'\xe2\x9d\xaf\xc2\xa0' $'\xe2\x94\x80')"
+  [ -n "$st" ] || return 1
+  read -r n row _ <<< "$st"
+  b="$(printf '%s\n' "$scr" | __mux_box_scan $'\xe2\x9d\xaf\xc2\xa0' $'\xe2\x94\x80' rows)"
+  read -r BOX_HINT _ <<< "${b%%$'\n'*}"
+  case "$b" in *$'\n'*) b="${b#*$'\n'}" ;; *) b='' ;; esac
+  BOX_EMPTY=0
+  { [ -z "$b" ] || [[ "$b" =~ $SMART_COMPACT_QUEUED_BOX_RE ]]; } && BOX_EMPTY=1
+  BOX_NOTE_CLEAR=0
+  [ "$row" -ge 2 ] 2>/dev/null || return 0
+  b="$(printf '%s\n' "$scr" | sed -n "$((row - 1))p")"
+  # (blank, or right-aligned like the hints Claude Code draws there, e.g. `ctrl+y to paste deleted text`)
+  { [[ "$b" =~ ^[[:space:]]*$ ]] || [[ "$b" == '          '* ]]; } && BOX_NOTE_CLEAR=1
+  return 0
 }
 
 # __box_type_back <backend words...>: puts HW_DRAFT_TEXT back into the box
@@ -3773,14 +3848,19 @@ __box_pending_type_back() {
 # Claude Code 2.1.336 (spike, 100-column pane): column 0 of the first box row
 # is ❯, column 1 U+00A0, the text starts at column 2; continuation rows start
 # with 2 spaces and the 2 rightmost columns stay empty, so the text is the pane
-# width minus 4 wide. A line longer than that breaks at its last space that
-# still fits (the char right after a full row counts), and that space is
-# dropped; with no such space the row is cut where it is full. capture-pane
-# drops trailing spaces, so the screen cannot tell a typed newline from a wrap:
-# the original is laid out and compared row by row instead of rebuilt from the
-# screen. A CJK character is taken as 2 cells and moves to the next row when
-# it does not fit (#102 confirms the real layout). Byte-based awk (LC_ALL=C)
-# with its own UTF-8 decoding, so no UTF-8 locale is needed.
+# width minus 4 wide. Each line is wrapped word by word, the words being what
+# lies between single spaces (Claude Code 2.1.346, measured by #102: wrap-ansi
+# in hard mode). A word that does not fit what is left of the row but fits a
+# whole row moves to the next row, and the space before it stays behind
+# (trailing, so not seen). A word wider than a row is cut where it stands,
+# right after what the row already holds, unless starting it on the next row
+# saves a cut; then it starts there. Spaces that would start a wrapped row are
+# dropped, while the spaces a line starts with are kept. capture-pane drops
+# trailing spaces, so the screen cannot tell a typed newline from a wrap: the
+# original is laid out and compared row by row instead of rebuilt from the
+# screen. A CJK character is 2 cells and never split: one that does not fit
+# goes to the next row (2.1.346: 48 fill a 96-cell row). Byte-based awk
+# (LC_ALL=C) with its own UTF-8 decoding, so no UTF-8 locale is needed.
 __BOX_AWK_U8='
 function u8init(   i) { for (i = 1; i < 256; i++) ORD[sprintf("%c", i)] = i }
 function u8wide(cp) {
@@ -3809,28 +3889,42 @@ function u8split(s,   n, i, j, len, b, k, c, cp) {
 function rtrim(s) { sub(/ +$/, "", s); return s }
 # layout <text> <width>: ROWS[1..m] the rows of the text, trailing spaces
 # trimmed; returns m. Each newline starts a row, an empty line is an empty row.
-function layout(t, w,   nl, L, k, m, n, a, b, cells, p, i, row) {
-  m = 0
+# The rules are in the comment above; RN, RC and PUSHED are the row being
+# filled, its cells and whether this line has wrapped yet.
+function newrow() { ROWS[++M] = rtrim(RN); RN = ""; RC = 0; PUSHED = 1 }
+function layout(t, w,   nl, L, k, n, i, j, x, lw, rem) {
+  M = 0
   if (t == "") return 0
   nl = split(t, L, "\n")
   for (k = 1; k <= nl; k++) {
     n = u8split(L[k])
-    if (n == 0) { ROWS[++m] = ""; continue }
-    a = 1
-    while (a <= n) {
-      cells = 0
-      for (b = a; b <= n && cells + WD[b] <= w; b++) cells += WD[b]
-      row = ""
-      if (b > n) { for (i = a; i <= n; i++) row = row CH[i]; ROWS[++m] = rtrim(row); break }
-      if (b == a) b = a + 1
-      p = 0
-      for (i = b; i > a; i--) if (CH[i] == " ") { p = i; break }
-      if (p) { for (i = a; i < p; i++) row = row CH[i]; a = p + 1 }
-      else { for (i = a; i < b; i++) row = row CH[i]; a = b }
-      ROWS[++m] = rtrim(row)
+    if (n == 0) { ROWS[++M] = ""; continue }
+    RN = ""; RC = 0; PUSHED = 0
+    for (i = 1; ; i = j + 1) {
+      lw = 0
+      for (j = i; j <= n && CH[j] != " "; j++) lw += WD[j]
+      if (i > 1) {
+        if (RC >= w) newrow()
+        if (RC > 0 || !PUSHED) { RN = RN " "; RC++ }
+      }
+      if (lw > w) {
+        rem = w - RC
+        if (int((lw - 1) / w) < 1 + int((lw - rem - 1) / w)) newrow()
+        for (x = i; x < j; x++) {
+          if (RC + WD[x] > w) newrow()
+          RN = RN CH[x]; RC += WD[x]
+          if (RC == w && x < j - 1) newrow()
+        }
+      } else {
+        if (RC + lw > w && RC > 0 && lw > 0) newrow()
+        for (x = i; x < j; x++) RN = RN CH[x]
+        RC += lw
+      }
+      if (j > n) break
     }
+    ROWS[++M] = rtrim(RN)
   }
-  return m
+  return M
 }
 '
 
@@ -3852,7 +3946,11 @@ __box_render() {
 # break read as a newline would also be a wrap or a hard cut at width M, the
 # rows may be another width's layout with one newline fewer, so rc 1 (the
 # caller waits, as #96 did for any newline), however sure the other breaks are. A `[Pasted text …]` placeholder is not
-# the text. The answer laid out again must give the same rows. Three cases read
+# the text. The answer laid out again must give the same rows. A full row that
+# holds a space, where joining it to the next row with no space (one word
+# wider than a row, cut where it stands) lays out to the same rows, cannot be
+# told apart: it is read as a cut when the characters on both sides of the
+# break are wide (a CJK run), else as a space (#102, spec: never refused). Three cases read
 # wrong and lay out to the same rows: a space typed right at a full row's edge
 # (read as a hard cut), extra spaces at a break (read as one) and a newline
 # typed where a wrap could also be (read as a wrap, so a space).
@@ -3860,27 +3958,38 @@ __box_unwrap() {
   IC_TXT="$(cat; printf x)" IC_W="$1" IC_PASTED="$SMART_COMPACT_PASTED_RE" LC_ALL=C awk "$__BOX_AWK_U8"'
     function cells(s,   n, i, c) { n = u8split(s); c = 0; for (i = 1; i <= n; i++) c += WD[i]; return c }
     function firstwide(s) { return u8split(s) > 0 && WD[1] == 2 }
+    function lastwide(s,   n) { n = u8split(s); return n > 0 && WD[n] == 2 }
     function firstword(s) { sub(/ .*/, "", s); return s }
+    # joined(<k>): the rows joined by S[], with break <k> (0: none) joined with no space
+    function joined(cut,   i, o) { o = R[1]; for (i = 1; i < n; i++) o = o (i == cut ? "" : S[i]) R[i + 1]; return o }
+    function same(o,   i) { if (layout(o, w) != n) return 0; for (i = 1; i <= n; i++) if (ROWS[i] != R[i]) return 0; return 1 }
     BEGIN { u8init(); t = ENVIRON["IC_TXT"]; t = substr(t, 1, length(t) - 1)
       w = ENVIRON["IC_W"] + 0; if (w < 2) w = 2
       n = split(t, R, "\n")
       if (n == 0) exit 1
       pj = R[1]; for (k = 2; k <= n; k++) pj = pj " " R[k]
       if (pj ~ ENVIRON["IC_PASTED"]) exit 1
-      out = R[1]; mx = 0; amb = 0
+      mx = 0; amb = 0
       for (k = 1; k <= n; k++) { C[k] = cells(R[k]); if (C[k] > mx) mx = C[k] }
       for (k = 1; k < n; k++) {
-        c = C[k]
-        if (index(R[k], " ") == 0 && (c == w || (c == w - 1 && firstwide(R[k + 1])))) out = out R[k + 1]
-        else if (c + 1 + cells(firstword(R[k + 1])) > w) out = out " " R[k + 1]
+        c = C[k]; full = c == w || (c == w - 1 && firstwide(R[k + 1]))
+        if (index(R[k], " ") == 0 && full) S[k] = ""
+        else if (c + 1 + cells(firstword(R[k + 1])) > w) { S[k] = " "; if (full) FW[k] = 1 }
         else {
-          out = out "\n" R[k + 1]
+          S[k] = "\n"
           if ((index(R[k], " ") == 0 && c == mx) || c + 1 + cells(firstword(R[k + 1])) > mx) amb = 1
         }
       }
       if (amb && mx < w) exit 1
-      if (layout(out, w) != n) exit 1
-      for (k = 1; k <= n; k++) if (ROWS[k] != R[k]) exit 1
+      # (#102) a full row with a space read as a wrap: when the row below can also be the rest of one
+      # word wider than a row, cut right there, both texts give these rows. Not refused (spec, the
+      # user'"'"'s 2026-12-13 decision): a wide character on both sides of the break makes it a cut
+      # (no space, as in a CJK run), anything else stays a space
+      for (k = 1; k < n; k++) if (FW[k] && lastwide(R[k]) && firstwide(R[k + 1])) {
+        S[k] = ""; if (!same(joined(0))) S[k] = " "
+      }
+      out = joined(0)
+      if (!same(out)) exit 1
       printf "%s", out
     }'
 }
@@ -3893,7 +4002,7 @@ __box_unwrap() {
 # same text again while the placeholder is in the box expands it in place (one
 # copy). A blocked prompt that held such a paste comes back to the box as its
 # placeholder, while the hook got the text inside `<pasted_content id="…">`
-# wrappers (spike E1b): `\n\n<pasted_content id="X">\n<text>\n</pasted_content id="X">\n`.
+# wrappers (spike E1b, see __pasted_split for the exact shape).
 
 # __pasted_find < rows: one line "N M" per placeholder in the box's rows, in
 # order (M is - for `[Pasted text #N]`). The rows are joined by a space, so a
@@ -3921,7 +4030,12 @@ __pasted_expect() {
 # __pasted_split <prompt>: PASTED_TEXT, the prompt as the box shows it with
 # every placeholder expanded (each wrapper replaced by its text), and
 # PASTED_PARTS, the pasted texts in order. A wrapper without its closing tag is
-# left as it is.
+# left as it is. Claude Code 2.1.346 (#102) writes each placeholder as
+# `\n\n<open>\n<text>\n<close>\n` and one more `\n` when text follows that
+# does not start with a newline, so a newline typed right after a paste reads
+# the same as none: it is taken as none, and such a box then differs. A paste
+# that ended in a newline loses it (`<text>\n<close>`): its placeholder's line
+# count no longer matches, so it is not pasted again (__hw_expand).
 __pasted_split() {
   local p="$1" pre rest id close body
   PASTED_TEXT='' PASTED_PARTS=()
@@ -3937,6 +4051,8 @@ __pasted_split() {
     body="${rest%%"$close"*}"
     rest="${rest#*"$close"}"
     pre="${pre%$'\n\n'}" body="${body#$'\n'}" body="${body%$'\n'}" rest="${rest#$'\n'}"
+    # (the one more newline Claude Code puts before text that follows, unless that is the next wrapper)
+    [[ "$rest" == $'\n\n<pasted_content id="'* ]] || rest="${rest#$'\n'}"
     PASTED_TEXT+="$pre$body"
     PASTED_PARTS+=("$body")
     p="$rest"

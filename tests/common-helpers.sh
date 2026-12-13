@@ -1261,6 +1261,12 @@ out="$(ibs '(3,20)/(80,24)+1024 +flow UTF-8 0(claude)' 'screen 123.x 2')"
 [ "$out" = empty ] && pass box-screen-empty "hardcopy bytes o\\xa0 between NUL rules, cursor col 3 -> empty" || bad box-screen-empty "got" "$out"
 grep -qE '^screen -S 123\.x -p 2 -X hardcopy /' "$FAKE_LOG" && grep -qxF 'screen -S 123.x -p 2 -Q info' "$FAKE_LOG" \
   && pass box-screen-target "hardcopy (absolute file) and -Q info aimed at -S <sty> -p <window>" || bad box-screen-target "log" "$(cat "$FAKE_LOG")"
+# (#102) screen 4.09 shows the answer of `-Q info` as a message and then stops updating the window
+# (output and typed keys) for msgwait (5 s): measured with the real Claude Code, a Ctrl+S sent right
+# after the hook read the box landed seconds late. So msgwait is 0 around the query, then screen's
+# default 5 again (screen cannot tell the old value), also when the query fails.
+mw="$(grep -oE -e '-X msgwait [0-9]+$' -e '-Q info$' "$FAKE_LOG" | paste -sd' ')"
+[ "$mw" = "-X msgwait 0 -Q info -X msgwait 5" ] && pass box-screen-info-msgwait "msgwait 0, -Q info, msgwait 5" || bad box-screen-info-msgwait "msgwait 0 -Q info msgwait 5" "$mw"
 hc="$(sed -n 's/^screen .* -X hardcopy //p' "$FAKE_LOG")"
 [[ "$hc" == "$IC_TMP_BASE"/* ]] && [ ! -e "$hc" ] && pass box-screen-tmpfile "hardcopy file under IC_TMP_BASE, removed afterwards" || bad box-screen-tmpfile "file" "$hc"
 sfix "$SH$SR\no\xa0Try \"fix lint errors\"\n$SR\n"
@@ -1286,6 +1292,8 @@ out="$(ibs '(3,20)/(80,24)+1024' 'screen 123.x 2')"
 sfix "$SH$SR\no\xa0\n$SR\n"
 out="$(FAKE_FAIL_CURSOR=1 ibs '(3,20)' 'screen 123.x 2')"
 [ "$out" = unsure ] && pass box-screen-no-cursor "-Q info fails -> unsure" || bad box-screen-no-cursor "got" "$out"
+last="$(grep -oE -e '-X msgwait [0-9]+$' -e '-Q info$' "$FAKE_LOG" | tail -n1)"
+[ "$last" = "-X msgwait 5" ] && pass box-screen-no-cursor-msgwait "-Q info fails -> msgwait back to 5" || bad box-screen-no-cursor-msgwait "-X msgwait 5" "$last"
 out="$(FAKE_SCREEN="$T/none" ibs '(3,20)' 'screen 123.x 2')"
 [ "$out" = unsure ] && pass box-screen-no-hardcopy "hardcopy never written -> unsure (after polling)" || bad box-screen-no-hardcopy "got" "$out"
 out="$(ibs '2 4' '')"

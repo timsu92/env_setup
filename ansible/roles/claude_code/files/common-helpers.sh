@@ -84,8 +84,9 @@ SMART_COMPACT_DIALOG_FOOTER_LINES=3
 SMART_COMPACT_QUEUED_RE=$'^ *(⎿|\xbf) +Queued'
 SMART_COMPACT_QUEUED_HINT=' · ctrl+x ctrl+s to send now'
 SMART_COMPACT_QUEUED_BOX_RE='^Press up to edit queued messages *$'
-# A big paste shows as `[Pasted text #N +M lines]` (spike E4), not as its text.
-SMART_COMPACT_PASTED_RE='\[Pasted text #[0-9]+'
+# A big paste shows as `[Pasted text #N +M lines]` (spike E4), not as its text,
+# a single line over 800 characters as `[Pasted text #N]` (2.1.346, see __pasted_find).
+SMART_COMPACT_PASTED_RE='\[Pasted text #[0-9]+( \+[0-9]+ lines)?\]'
 # How often a forced flow waiting for a draft it cannot read checks the box again.
 SMART_COMPACT_BOX_POLL_SEC="${SMART_COMPACT_BOX_POLL_SEC:-2}"
 # How long, after the PostCompact hook ended, a stashed draft gets to come back
@@ -3153,7 +3154,8 @@ __mux_box_scan() {
           r = L[k]; if (substr(r, 1, 2) == "  ") r = substr(r, 3)
           rows = rows "\n" rtrim(r)
         }
-        pasted = (rows ~ ENVIRON["IC_PASTED"])
+        # (rows joined by a space: a placeholder wrapped at one of its spaces lost it)
+        pj = rows; gsub(/\n/, " ", pj); pasted = (pj ~ ENVIRON["IC_PASTED"])
         printf "%d %d %d\n%s\n", hint, more, pasted, rows
         exit
       }
@@ -3326,12 +3328,103 @@ __mux_type() {
 }
 
 # __mux_key <backend words...> <key...>: sends named keys (C-s, C-u) to the
-# pane, all in one call. tmux only.
+# pane, all in one call. On screen (#99) only C-s, C-u and C-e, each `stuff`ed
+# as its control character (any other key fails before anything is sent).
 __mux_key() {
-  [ "${1:-}" = tmux ] || return 1
-  local __s="$2" __p="$3"
-  shift 3
-  tmux -S "$__s" send-keys -t "$__p" "$@" >/dev/null 2>&1
+  local __s="$2" __p="$3" __k __t=''
+  case "${1:-}" in
+    tmux) shift 3; tmux -S "$__s" send-keys -t "$__p" "$@" >/dev/null 2>&1 ;;
+    screen)
+      shift 3
+      for __k in "$@"; do
+        case "$__k" in C-s) __t+=$'\x13' ;; C-u) __t+=$'\x15' ;; C-e) __t+=$'\x05' ;; *) return 1 ;; esac
+      done
+      [ -n "$__t" ] || return 1
+      screen -S "$__s" -p "$__p" -X stuff "$__t" >/dev/null 2>&1 ;;
+    *) return 1 ;;
+  esac
+}
+
+# __mux_box_head_screen <sty> <window>: __mux_box_scan's `rows` header
+# ("<hint> <more> <pasted>") of a screen hardcopy, the ASCII parts of which
+# (the stash hint, the overflow marker, a placeholder) hold up under its one
+# byte per character; the rows themselves do not and are left out (#99). Fails
+# when there is no box.
+__mux_box_head_screen() {
+  local __f __h __i
+  __f="${IC_TMP_BASE:-/tmp/claude-$(id -u)}"
+  mkdir -p "$__f" 2>/dev/null && __f="$(mktemp "$__f/ic-hardcopy.XXXXXX" 2>/dev/null)" || return 1
+  if ! screen -S "$1" -p "$2" -X hardcopy "$__f" >/dev/null 2>&1; then rm -f "$__f"; return 1; fi
+  for __i in 1 2 3 4 5 6 7 8 9 10; do
+    [ -s "$__f" ] && break
+    sleep 0.1
+  done
+  __h="$(tr '\000' '\001' < "$__f" 2>/dev/null | __mux_box_scan $'o\xa0' $'\001' rows | head -n1)"
+  rm -f "$__f"
+  [ -n "$__h" ] || return 1
+  printf '%s\n' "$__h"
+}
+
+# __mux_paste <backend words...> <text>: puts <text> into the input box as one
+# bracketed paste, so its newlines do not submit (#99, spike E4/E5). tmux: a
+# named buffer of this process (`load-buffer -b`, then `paste-buffer -p -d -b`,
+# which deletes it; deleted by hand when the paste did not happen), so the
+# user's own buffers are not touched. screen: the file carries the ESC[200~ …
+# ESC[201~ markers itself (screen's paste adds none), `msgwait 0` goes first
+# (else the paste waits ~5 s behind the "Slurped" message) and the file is
+# read into register s, not the paste buffer `.` the user may hold. The text
+# goes through a 0600 temp file that is removed afterwards. Returns the
+# backend's rc. Measured on GNU screen 4.09.01 (#99 review, a raw-mode program
+# with bracketed paste on in an attached window): `readreg s` + `paste s`
+# delivers the same bytes as `readbuf` + `paste .` (markers intact, `$`/`^`
+# literal, each LF turned into a CR by screen in both), readreg has read the
+# file when its -X returns (removing it right after is safe), and no 5 s delay
+# showed up with or without `msgwait 0`. msgwait cannot be queried, so it is
+# set back to screen's default 5 afterwards on every path.
+__mux_paste() {
+  local __d __f __b __rc
+  [ -n "$4" ] || return 1
+  __d="${IC_TMP_BASE:-/tmp/claude-$(id -u)}"
+  mkdir -p "$__d" 2>/dev/null && __f="$(mktemp "$__d/ic-paste.XXXXXX" 2>/dev/null)" || return 1
+  case "${1:-}" in
+    tmux)
+      printf '%s' "$4" > "$__f" || { rm -f "$__f"; return 1; }
+      __b="smart-compact-paste-$$.$RANDOM"
+      tmux -S "$2" load-buffer -b "$__b" "$__f" >/dev/null 2>&1 \
+        && tmux -S "$2" paste-buffer -p -d -b "$__b" -t "$3" >/dev/null 2>&1; __rc=$?
+      [ "$__rc" = 0 ] || tmux -S "$2" delete-buffer -b "$__b" >/dev/null 2>&1 ;;
+    screen)
+      printf '\033[200~%s\033[201~' "$4" > "$__f" || { rm -f "$__f"; return 1; }
+      screen -S "$2" -p "$3" -X msgwait 0 >/dev/null 2>&1
+      screen -S "$2" -p "$3" -X readreg s "$__f" >/dev/null 2>&1 \
+        && screen -S "$2" -p "$3" -X paste s >/dev/null 2>&1; __rc=$?
+      screen -S "$2" -p "$3" -X msgwait 5 >/dev/null 2>&1 ;;
+    *) __rc=1 ;;
+  esac
+  rm -f "$__f"
+  return "$__rc"
+}
+
+# __mux_put <backend words...> <text>: puts <text> back into the input box
+# without a CR. One line is typed (__mux_type), more lines are pasted
+# (__mux_paste). On tmux, a paste big enough to show as a placeholder
+# (__pasted_expect) is pasted a second time once one more placeholder with its
+# line count is in the box (up to 1 s), which expands it in place; one that
+# never shows up is not pasted again. 1 on an empty text or a failed send.
+__mux_put() {
+  local __m __c0 __c __i
+  case "$4" in '') return 1 ;; *$'\n'*) ;; *) __mux_type "$@"; return ;; esac
+  if [ "$1" != tmux ] || ! __m="$(__pasted_expect "$4")"; then
+    __mux_paste "$@"; return
+  fi
+  __c0="$(__mux_box_read "$2" "$3" | tail -n +2 | __pasted_find | grep -c " $__m\$")"
+  __mux_paste "$@" || return
+  for __i in 1 2 3 4 5 6 7 8 9 10; do
+    __c="$(__mux_box_read "$2" "$3" | tail -n +2 | __pasted_find | grep -c " $__m\$")"
+    [ "$__c" -gt "$__c0" ] && { __mux_paste "$@"; return; }
+    sleep 0.1
+  done
+  return 0
 }
 
 # __typeback_save <text> [<token>] [<dir>]: leaves <text> in <dir>/smart-compact-typeback (<dir>
@@ -3368,13 +3461,13 @@ __typeback_save() {
 # __box_plan <backend words...>: one look at the box, the decision in HW_PLAN:
 # none (empty or a placeholder), stash (a draft and no stash hint: Ctrl+S) or
 # retype (a draft and the hint: Ctrl+S would overwrite the user's own stash,
-# so the text is backed up, cleared with Ctrl+U and typed back after
-# /compact; only for a single line the screen gives back for sure, see
-# __box_unwrap). The box's rows go in HW_DRAFT_ROWS (HW_DRAFT_N of them),
+# so the text is backed up, cleared with Ctrl+U and put back after
+# /compact, pasted when it has more than one line, see __box_unwrap and
+# __mux_put). The box's rows go in HW_DRAFT_ROWS (HW_DRAFT_N of them),
 # HW_DRAFT_READABLE says whether they are the whole text (no overflow marker,
 # no pasted text placeholder), HW_DRAFT_TEXT holds the text to type back.
 # 0: decided. 2: not now (a dialog is open, or a hinted draft cannot be read
-# whole: overflow, pasted text, more than one line), the caller waits or looks
+# whole: overflow, pasted text, rows a narrower pane could have wrapped), the caller waits or looks
 # again later. 1: no (unsure box, no rows, a draft on screen).
 __box_plan() {
   local head rows hint more pasted w again
@@ -3417,7 +3510,8 @@ __box_plan() {
 # PostCompact can tell this round's draft from a stale one
 # (__hw_foreign_draft). HW_PLAN retype-pending (a retype whose /compact went
 # in without its CR, so the cleared draft is not back in the box yet) adds a
-# `text=<HW_DRAFT_TEXT>` line after that, the text to type back. A stamped
+# `text=<HW_DRAFT_TEXT>` line after that, the text to type back, with `\` as
+# `\\` and a newline as `\n` (#99: a retyped draft can have more lines). A stamped
 # file whose draft has a saved copy (BOX_SAVED_PATH, __box_save) adds a
 # `saved=<path>` line too. Written whole or not at all, 0600.
 __box_draft_write() {
@@ -3425,7 +3519,9 @@ __box_draft_write() {
   rm -f "$1" 2>/dev/null
   [ "$HW_PLAN" != none ] || return 0
   [ -z "${2:-}" ] || stamp="round=$2 at=${3:-0}"$'\n'
-  [ "$HW_PLAN" != retype-pending ] || textl="text=$HW_DRAFT_TEXT"$'\n'
+  if [ "$HW_PLAN" = retype-pending ]; then
+    textl="${HW_DRAFT_TEXT//\\/\\\\}"; textl="text=${textl//$'\n'/\\n}"$'\n'
+  fi
   [ -z "${2:-}" ] || [ -z "${BOX_SAVED_PATH:-}" ] || savedl="saved=$BOX_SAVED_PATH"$'\n'
   tmp="$(mktemp "$1.XXXXXX" 2>/dev/null)" \
     && { printf 'mode=%s\nreadable=%s\n%s%s%s%s\n' "$HW_PLAN" "$HW_DRAFT_READABLE" "$stamp" "$textl" "$savedl" "$HW_DRAFT_ROWS" > "$tmp" \
@@ -3450,7 +3546,10 @@ __box_draft_read() {
       DF_rid="${BASH_REMATCH[1]}" DF_at="${BASH_REMATCH[2]}"; continue
     fi
     if [ "$n" -le 4 ] && [ "$got" = 0 ] && [ -n "$DF_rid" ] && [ "$DF_mode" = retype-pending ] && [ -z "$DF_text" ] && [[ "$l" == text=* ]]; then
-      DF_text="${l#text=}"; continue
+      DF_text="${l#text=}"
+      # (decoded: \\ is a backslash, \n a newline)
+      DF_text="${DF_text//\\\\/$'\x01'}"; DF_text="${DF_text//\\n/$'\n'}"; DF_text="${DF_text//$'\x01'/\\}"
+      continue
     fi
     if [ "$n" -le 5 ] && [ "$got" = 0 ] && [ -n "$DF_rid" ] && [ -z "$DF_saved" ] && [[ "$l" == saved=* ]] \
         && { [ "$DF_mode" = retype ] || [ "$DF_mode" = retype-pending ]; }; then
@@ -3613,10 +3712,11 @@ __box_retype_send() {
   return "$rc"
 }
 
-# __box_type_back <backend words...>: types HW_DRAFT_TEXT back into the box,
-# or keeps it (__box_save) when that fails.
+# __box_type_back <backend words...>: puts HW_DRAFT_TEXT back into the box
+# (__mux_put: pasted when it has more than one line), or keeps it (__box_save)
+# when that fails.
 __box_type_back() {
-  __mux_type "$@" "$HW_DRAFT_TEXT" && return 0
+  __mux_put "$@" "$HW_DRAFT_TEXT" && return 0
   __box_save
   return 1
 }
@@ -3663,7 +3763,7 @@ __box_pending_type_back() {
   f="$d/smart-compact-draft"
   __box_draft_read "$f" && [ "$DF_mode" = retype-pending ] && [ "$DF_rid" = "$rid" ] && [ -n "$DF_text" ] || return 1
   __draft_saved_ok "$DF_saved" "$d" || DF_saved=''
-  __mux_type "$@" "$DF_text" || return 0
+  __mux_put "$@" "$DF_text" || return 0
   HW_PLAN=retype HW_DRAFT_READABLE="$DF_readable" HW_DRAFT_ROWS="$DF_rows" HW_DRAFT_TEXT="$DF_text" BOX_SAVED_PATH="$DF_saved"
   __box_draft_write "$f" "$DF_rid" "$DF_at"
   return 0
@@ -3743,15 +3843,19 @@ __box_render() {
       m = layout(t, w); for (k = 1; k <= m; k++) print ROWS[k] }'
 }
 
-# __box_unwrap <width> < rows: the single-line text the box rows show, or rc 1
-# when it cannot be told. A row break is a hard cut when the row has no space
-# and is full (or one cell short with a wide character next), else a wrap at a
-# dropped space, which needs the next word not to have fitted on the row; a
-# break that is neither is a typed newline (more than one line: #99). A
-# `[Pasted text …]` placeholder is not the text. The answer laid out again must
-# give the same rows. Two cases read wrong and lay out to the same rows: a space
-# typed right at a full row's edge (read as a hard cut) and extra spaces at a
-# break (read as one).
+# __box_unwrap <width> < rows: the text the box rows show, or rc 1 when it
+# cannot be told. A row break is a hard cut when the row has no space and is
+# full (or one cell short with a wide character next), else a wrap at a dropped
+# space, which needs the next word not to have fitted on the row; a break that
+# is neither is a typed newline, kept as one (#99), but only when no narrower
+# pane explains it: with M the widest row's cells (M < width), when any row
+# break read as a newline would also be a wrap or a hard cut at width M, the
+# rows may be another width's layout with one newline fewer, so rc 1 (the
+# caller waits, as #96 did for any newline), however sure the other breaks are. A `[Pasted text …]` placeholder is not
+# the text. The answer laid out again must give the same rows. Three cases read
+# wrong and lay out to the same rows: a space typed right at a full row's edge
+# (read as a hard cut), extra spaces at a break (read as one) and a newline
+# typed where a wrap could also be (read as a wrap, so a space).
 __box_unwrap() {
   IC_TXT="$(cat; printf x)" IC_W="$1" IC_PASTED="$SMART_COMPACT_PASTED_RE" LC_ALL=C awk "$__BOX_AWK_U8"'
     function cells(s,   n, i, c) { n = u8split(s); c = 0; for (i = 1; i <= n; i++) c += WD[i]; return c }
@@ -3761,16 +3865,81 @@ __box_unwrap() {
       w = ENVIRON["IC_W"] + 0; if (w < 2) w = 2
       n = split(t, R, "\n")
       if (n == 0) exit 1
-      for (k = 1; k <= n; k++) if (R[k] ~ ENVIRON["IC_PASTED"]) exit 1
-      out = R[1]
+      pj = R[1]; for (k = 2; k <= n; k++) pj = pj " " R[k]
+      if (pj ~ ENVIRON["IC_PASTED"]) exit 1
+      out = R[1]; mx = 0; amb = 0
+      for (k = 1; k <= n; k++) { C[k] = cells(R[k]); if (C[k] > mx) mx = C[k] }
       for (k = 1; k < n; k++) {
-        c = cells(R[k])
+        c = C[k]
         if (index(R[k], " ") == 0 && (c == w || (c == w - 1 && firstwide(R[k + 1])))) out = out R[k + 1]
         else if (c + 1 + cells(firstword(R[k + 1])) > w) out = out " " R[k + 1]
-        else exit 1
+        else {
+          out = out "\n" R[k + 1]
+          if ((index(R[k], " ") == 0 && c == mx) || c + 1 + cells(firstword(R[k + 1])) > mx) amb = 1
+        }
       }
+      if (amb && mx < w) exit 1
       if (layout(out, w) != n) exit 1
       for (k = 1; k <= n; k++) if (ROWS[k] != R[k]) exit 1
       printf "%s", out
     }'
+}
+
+# ---- `[Pasted text …]` placeholders (#99) ----
+# Claude Code 2.1.346 (spike E4, E11): a bracketed paste with 3 or more newlines
+# (4 lines, or 3 lines and a final newline) shows in the box as
+# `[Pasted text #N +M lines]`, M its newlines, and a single line over 800
+# characters as `[Pasted text #N]`; anything less goes in as text. Pasting the
+# same text again while the placeholder is in the box expands it in place (one
+# copy). A blocked prompt that held such a paste comes back to the box as its
+# placeholder, while the hook got the text inside `<pasted_content id="…">`
+# wrappers (spike E1b): `\n\n<pasted_content id="X">\n<text>\n</pasted_content id="X">\n`.
+
+# __pasted_find < rows: one line "N M" per placeholder in the box's rows, in
+# order (M is - for `[Pasted text #N]`). The rows are joined by a space, so a
+# placeholder wrapped at one of its spaces is found too.
+__pasted_find() {
+  LC_ALL=C awk '{ t = (NR == 1 ? $0 : t " " $0) }
+    END { while (match(t, /\[Pasted text #[0-9]+( \+[0-9]+ lines)?\]/)) {
+        s = substr(t, RSTART + 14, RLENGTH - 15); t = substr(t, RSTART + RLENGTH)
+        n = s; sub(/ .*/, "", n); m = "-"
+        if (index(s, "+")) { m = s; sub(/^[0-9]+ \+/, "", m); sub(/ lines$/, "", m) }
+        print n, m } }'
+}
+
+# __pasted_expect <text>: prints the M a bracketed paste of <text> shows as
+# (__pasted_find's second field: its newlines, or - for one long line); rc 1
+# when it goes in as text. Characters, not bytes, are counted.
+__pasted_expect() {
+  IC_TXT="$1" LC_ALL=C awk "$__BOX_AWK_U8"'
+    BEGIN { u8init(); t = ENVIRON["IC_TXT"]; nl = gsub(/\n/, "&", t)
+      if (nl >= 3) { print nl; exit 0 }
+      if (nl == 0 && u8split(t) > 800) { print "-"; exit 0 }
+      exit 1 }'
+}
+
+# __pasted_split <prompt>: PASTED_TEXT, the prompt as the box shows it with
+# every placeholder expanded (each wrapper replaced by its text), and
+# PASTED_PARTS, the pasted texts in order. A wrapper without its closing tag is
+# left as it is.
+__pasted_split() {
+  local p="$1" pre rest id close body
+  PASTED_TEXT='' PASTED_PARTS=()
+  while [[ "$p" == *'<pasted_content id="'* ]]; do
+    pre="${p%%<pasted_content id=\"*}"
+    rest="${p#*<pasted_content id=\"}"
+    id="${rest%%\"*}"
+    rest="${rest#*\"}"
+    [ "${rest:0:1}" = '>' ] || break
+    rest="${rest:1}"
+    close="</pasted_content id=\"$id\">"
+    [[ "$rest" == *"$close"* ]] || break
+    body="${rest%%"$close"*}"
+    rest="${rest#*"$close"}"
+    pre="${pre%$'\n\n'}" body="${body#$'\n'}" body="${body%$'\n'}" rest="${rest#$'\n'}"
+    PASTED_TEXT+="$pre$body"
+    PASTED_PARTS+=("$body")
+    p="$rest"
+  done
+  PASTED_TEXT+="$p"
 }

@@ -1605,6 +1605,7 @@ outj() { jq -c . "$T/out" 2>/dev/null || cat "$T/out"; }
 cfg a@x.com
 export FAKE_SCREEN="$T/screen-empty" FAKE_CURSOR="2 1 0"
 # pcmd <state...>: /smart-compact-pause from that state, through the entry (both flows run)
+NL=$'\n'
 pcmd() { set_state "$@"; : > "$FAKE_LOG"; SEND_CWD="$R" send UserPromptSubmit --arg prompt "${PCMD:-/smart-compact-pause}"; }
 # pcmd_keep <state...>: the same, keeping the files next to the state (set_state starts the dir afresh)
 pcmd_keep() { printf '%s\n' phase=standby phase_at="$(date +%s)" "$@" > "$SDIR/smart-compact-state"; : > "$FAKE_LOG"; SEND_CWD="$R" send UserPromptSubmit --arg prompt "${PCMD:-/smart-compact-pause}"; }
@@ -1666,11 +1667,20 @@ ck "pause-cmd-text-cjk" "tmux -S $SOCK send-keys -l -t %3 先看 \$HOME 與 \`ls
 FAKE_SCREEN="$T/screen-draft" FAKE_CURSOR="12 1 0" PCMD='/smart-compact-pause later' pcmd phase=standby
 typer_gone
 ck "pause-cmd-text-draft-not-typed" "" "$(grep ' send-keys ' "$FAKE_LOG")"
-# more than one line: not typed (#99 pastes it back)
-PCMD=$'/smart-compact-pause first\nsecond' pcmd phase=standby
+# more than one line (#99): pasted back as one bracketed paste through a named buffer of its own,
+# which the paste deletes; nothing is typed, no CR
+mkdir -p "$T/pbuf"; rm -f "$T/pbuf"/* "$T/pasted"
+FAKE_BUFFER_DIR="$T/pbuf" FAKE_ON_SEND='[ "$1" = paste-buffer ] && cat "$FAKE_SEND_CONTENT_FILE" > "$FAKE_BUFFER_DIR/../pasted"' \
+  PCMD=$'/smart-compact-pause first\nsecond\n' pcmd phase=standby
 typer_gone
-ck "pause-cmd-multiline-not-typed" "" "$(grep ' send-keys ' "$FAKE_LOG")"
+ck "pause-cmd-multiline-pasted" "keys=0 paste=1 content=first${NL}second buffers=" "keys=$(grep -c ' send-keys ' "$FAKE_LOG") paste=$(grep -c ' paste-buffer -p -d -b smart-compact-paste-[^ ]* -t %3$' "$FAKE_LOG") content=$(cat "$T/pasted" 2>/dev/null) buffers=$(ls "$T/pbuf")"
 st_all "pause-cmd-multiline-state" "phase=standby pause=1"
+# a big paste after the command (the hook gets it inside <pasted_content> wrappers): its text goes back
+rm -f "$T/pbuf"/* "$T/pasted"
+FAKE_BUFFER_DIR="$T/pbuf" FAKE_ON_SEND='[ "$1" = paste-buffer ] && cat "$FAKE_SEND_CONTENT_FILE" > "$FAKE_BUFFER_DIR/../pasted"' \
+  PCMD=$'/smart-compact-pause \n\n<pasted_content id="7f">\nl1\nl2\nl3\nl4\n</pasted_content id="7f">\n' pcmd phase=standby
+typer_gone
+ck "pause-cmd-pasted-content" "l1${NL}l2${NL}l3${NL}l4" "$(cat "$T/pasted" 2>/dev/null)"
 # the typer waits for the registered hook (the entry, which may still run the forced flow) to end, not
 # only for the planned flow: here the planned flow runs on its own with a stand-in entry pid that
 # lives on after it. Nothing is typed while the stand-in lives, the text lands once it has ended.

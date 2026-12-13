@@ -143,10 +143,20 @@ cc_reset 'line 7' 'line 8'; echo 'draft stashed' > "$CC/hint"; printf '↓ 3 mor
 wait_rows start-draft-hint-wait-more 4 ": > '$CC/rows'; rm -f '$CC/hint' '$CC/more'" "/compact${NL}<CR>"
 cc_reset 'see [Pasted text #1 +20 lines]'; echo 'draft stashed' > "$CC/hint"; cc_draw
 wait_rows start-draft-hint-wait-pasted 4 "rm -f '$CC/hint'" "C-s${NL}/compact${NL}<CR>"
+# more than one line under a hint (#99): read back with its newlines, cleared, /compact, pasted back
+reset; cc_reset 'ab' 'cd ef'; echo 'draft stashed' > "$CC/hint"; cc_draw; seq_set "switch 2"
+send PreToolUse --arg tool_name Bash
+ck start-draft-hint-retype-multiline "keys=C-e C-u C-u C-u${NL}/compact${NL}<CR> pastes=1 box=ab${NL}cd ef state=queued" "keys=$(keys) pastes=$(pastes) box=$(cc_rows) state=$(hw phase)"
+ck start-draft-hint-retype-multiline-file "mode=retype${NL}readable=1${NL}ab${NL}cd ef" "$(draft_file)"
+# rows a narrower pane could have wrapped that way (review round 1): not read, waited out as in #96
 cc_reset 'ab' 'cd'; echo 'draft stashed' > "$CC/hint"; cc_draw
-wait_rows start-draft-hint-wait-multiline 6 "echo 'abcd' > '$CC/rows'" "C-e C-u${NL}/compact${NL}<CR>${NL}abcd"
+wait_rows start-draft-hint-wait-ambiguous-newline 4 "echo 'abcd' > '$CC/rows'" "C-e C-u${NL}/compact${NL}<CR>${NL}abcd"
+# four lines: the paste shows as a placeholder, so it is pasted a second time, which expands it
+reset; cc_reset a b c 'dd ee ff'; echo 'draft stashed' > "$CC/hint"; cc_draw; seq_set "switch 2"
+send PreToolUse --arg tool_name Bash
+ck start-draft-hint-retype-four-lines "pastes=2 box=a${NL}b${NL}c${NL}dd ee ff buffers=" "pastes=$(pastes) box=$(cc_rows) buffers=$(ls "$FAKE_BUFFER_DIR")"
 # claude goes away while it waits: no flow, direct switch
-reset; cc_reset 'ab' 'cd'; echo 'draft stashed' > "$CC/hint"; cc_draw; seq_set "switch 2" "switch 2" "switch 2"
+reset; cc_reset 'see [Pasted text #1 +20 lines]'; echo 'draft stashed' > "$CC/hint"; cc_draw; seq_set "switch 2" "switch 2" "switch 2"
 env -i sleep 3600 & GONE=$!
 printf '[ "$1" = 3 ] && kill %s\n' "$GONE" > "$CC/on-capture"
 IC_CLAUDE_PID=$GONE send PreToolUse --arg tool_name Bash
@@ -182,11 +192,61 @@ reset; cc_reset; echo during-turn > "$CC/queued"; cc_draw; seq_set "switch 2" "s
 send PreToolUse --arg tool_name Bash
 ck start-queued-direct-switch "keys= switched=cswap switch 2 state=" "keys=$(keys) switched=$(switched) state=$(hw phase)"
 
-# screen keeps the old rule for a draft (#99): direct switch, nothing typed
-reset; seq_set "switch 2" "switch 2" "switch 2"
-printf '\0\0\0\0\0\0\0\0\0\0\no\xa0something\n\0\0\0\0\0\0\0\0\0\0\n' > "$T/hardcopy"
-(unset TMUX TMUX_PANE FAKE_ON_SEND FAKE_ON_CAPTURE; STY="$$.x" WINDOW=0 FAKE_SCREEN="$T/hardcopy" FAKE_CURSOR='(12,2) 80x24' send PreToolUse --arg tool_name Bash)
-ck start-draft-screen "stuff= switched=cswap switch 2" "stuff=$(grep -c ' stuff ' "$FAKE_LOG" | sed 's/^0$//') switched=$(switched)"
+# ---- screen (#99): the box model behind the fake screen (hardcopy, cursor, stuff and paste) ----
+# skeys: what went to the screen window, one line each: a stuffed text (^S as C-s, a CR as <CR>), a paste
+skeys() {
+  sed -n -e 's/^screen -S [^ ]* -p 0 -X stuff //p' -e 's/^screen -S [^ ]* -p 0 -X paste \(.*\)/paste \1/p' "$FAKE_LOG" \
+    | sed -e "s|^/compact $COMPACT\$|/compact|" -e "s/\x13/C-s/" -e "s/\r/<CR>/"
+}
+# on_screen <command...>: runs it with the session in screen instead of tmux
+on_screen() { (unset TMUX TMUX_PANE; export STY="$$.x" WINDOW=0; "$@"); }
+cc_screen
+# a draft with no stash hint is stashed as on tmux: Ctrl+S (stuffed), /compact once the box is empty;
+# the rows are not compared afterwards (the hardcopy keeps one byte per character)
+reset; cc_reset 'something else'; seq_set "switch 2"
+on_screen send PreToolUse --arg tool_name Bash
+# (/compact goes in through the register like any typed text, __box_submit's __mux_type, then a stuffed CR)
+ck start-screen-draft-stash "keys=C-s${NL}paste s${NL}<CR> stash=something else state=queued sent=/compact $COMPACT" "keys=$(skeys) stash=$(cc_stash) state=$(hw phase) sent=$(head -n1 "$CC/submitted" 2>/dev/null)"
+ck start-screen-draft-stash-file "mode=stash${NL}readable=0" "$(draft_file | head -n2)"
+# a stash hint on screen: the text cannot be read back for sure, so the hook waits (here until claude is gone)
+reset; cc_reset 'something else'; echo 'draft stashed' > "$CC/hint"; cc_draw; seq_set "switch 2" "switch 2" "switch 2"
+env -i sleep 3600 & GONE=$!
+( sleep 1; kill "$GONE" ) &
+IC_CLAUDE_PID=$GONE on_screen send PreToolUse --arg tool_name Bash
+wait "$GONE" 2>/dev/null
+ck start-screen-draft-hint-waits "keys= switched=cswap switch 2 box=something else" "keys=$(skeys) switched=$(switched) box=$(cc_rows)"
+# a blocked prompt put back by Claude Code: left in the box, no Enter (the box cannot be compared), a note
+cc_reset 'fix the bug'; reset; hw_state phase=compacting; printf 'fix the bug' > "$SDIR/smart-compact-prompt"
+on_screen send PostCompact --arg trigger manual
+ck pc-screen-prompt-left "keys= note=yes box=fix the bug" "keys=$(skeys) note=$(grep -q 'left in the input box, not resubmitted (screen' "$T/err" && echo yes || cat "$T/err") box=$(cc_rows)"
+# a slash command (not put back): pasted back with the markers and msgwait 0, still no Enter
+cc_reset; reset; hw_state phase=compacting; printf '%s' $'/review\nthe diff' > "$SDIR/smart-compact-prompt"
+rm -f "$FAKE_BUFFER_DIR"/screen-*
+on_screen send PostCompact --arg trigger manual
+ck pc-screen-slash-pasted "keys=paste s msgwait=1 box=/review${NL}the diff sent= note=yes" "keys=$(skeys) msgwait=$(grep -c -- '-X msgwait 0$' "$FAKE_LOG") box=$(cc_rows) sent=$(cat "$CC/submitted" 2>/dev/null) note=$(grep -q 'put back into the input box, not resubmitted (screen' "$T/err" && echo yes || cat "$T/err")"
+ck pc-screen-slash-markers "$(printf '\033[200~/review\nthe diff\033[201~')" "$(cat "$FAKE_BUFFER_DIR/screen-paste.1" 2>/dev/null)"
+ck pc-screen-slash-msgwait-first "msgwait readreg paste msgwait" "$(grep -o -e '-X msgwait' -e '-X readreg' -e '-X paste' "$FAKE_LOG" | sed 's/-X //' | paste -sd' ')"
+# a one-line slash command: typed back through the register, no Enter
+cc_reset; reset; hw_state phase=compacting; printf '/review it' > "$SDIR/smart-compact-prompt"
+on_screen send PostCompact --arg trigger manual
+ck pc-screen-slash-one-line "keys=paste s box=/review it sent=" "keys=$(skeys) box=$(cc_rows) sent=$(cat "$CC/submitted" 2>/dev/null)"
+# the user cleared the put-back prompt: nothing typed
+cc_reset; reset; hw_state phase=compacting; printf 'fix it' > "$SDIR/smart-compact-prompt"
+on_screen send PostCompact --arg trigger manual
+ck pc-screen-prompt-cleared "keys= note=yes" "keys=$(skeys) note=$(grep -q 'not resubmitted (input box: empty)' "$T/err" && echo yes || cat "$T/err")"
+# a queued message on screen (#101; the hardcopy keeps ⎿ and · as \xbf and \xb7): nothing put back
+cc_reset; echo during-hook > "$CC/queued"; cc_draw; reset; hw_state phase=compacting; printf '/review it' > "$SDIR/smart-compact-prompt"
+on_screen send PostCompact --arg trigger manual
+ck pc-screen-queued "keys= note=yes" "keys=$(skeys) note=$(grep -q 'not resubmitted (input box: queued)' "$T/err" && echo yes || cat "$T/err")"
+# queued after the look that chose to put the slash command back (capture 2), before the put (the last look, 3)
+cc_reset; reset; hw_state phase=compacting; printf '/review it' > "$SDIR/smart-compact-prompt"
+printf '[ "$1" -ge 3 ] && [ ! -e "%s" ] && { echo during-hook > "%s"; bash "%s" draw; }; true\n' "$CC/queued" "$CC/queued" "$T/cc.sh" > "$CC/on-capture"
+on_screen send PostCompact --arg trigger manual
+ck pc-screen-queued-race "keys= note=yes" "keys=$(skeys) note=$(grep -q 'not resubmitted (input box: queued)' "$T/err" && echo yes || cat "$T/err")"
+cc_reset; reset; hw_state phase=compacting; printf '/review it' > "$SDIR/smart-compact-prompt"
+on_screen send PostCompact --arg trigger manual
+ck pc-screen-queued-race-control "keys=paste s captures=3" "keys=$(skeys) captures=$(cat "$CC/ncap")"
+cc_noscreen
 
 # ---- PostCompact without a stash: the box already holds what it will hold ----
 # pc <prompt|-> <state args...>: a forced compacting with this blocked prompt, PostCompact run (helper: ok, no switch)
@@ -220,7 +280,32 @@ ck pc-prompt-empty-cleared "keys= note=yes" "keys=$(keys) note=$(err_has 'not re
 cc_reset; pc '/review the diff'
 ck pc-prompt-empty-slash "/review the diff${NL}<CR>" "$(keys)"
 cc_reset; pc $'/review\nthe diff'
-ck pc-prompt-empty-slash-multiline "keys= note=yes" "keys=$(keys) note=$(err_has 'not typed back')"
+ck pc-prompt-empty-slash-multiline "keys=<CR> pastes=1 sent=/review${NL}the diff${NL}<CR>" "keys=$(keys) pastes=$(pastes) sent=$(cat "$CC/submitted" 2>/dev/null)"
+# a slash command with 4 lines: pasted, pasted again to expand the placeholder, compared, CR
+cc_reset; pc $'/review\none\ntwo\nthree'
+ck pc-prompt-empty-slash-four-lines "keys=<CR> pastes=2 sent=/review${NL}one${NL}two${NL}three${NL}<CR>" "keys=$(keys) pastes=$(pastes) sent=$(cat "$CC/submitted" 2>/dev/null)"
+# a blocked prompt holding a big paste comes back as its placeholder (spike E1b): the pasted text is
+# pasted again, which expands it in place, then the whole prompt is compared
+PP=$'fix \n\n<pasted_content id="ab12">\np1\np2\np3\np4\np5\n</pasted_content id="ab12">\n'
+cc_reset 'fix [Pasted text #7 +4 lines]'; cc_pasted 7 $'p1\np2\np3\np4\np5'; pc "$PP"
+ck pc-prompt-pasted-expands "keys=<CR> pastes=1 sent=fix p1${NL}p2${NL}p3${NL}p4${NL}p5${NL}<CR>" "keys=$(keys) pastes=$(pastes) sent=$(cat "$CC/submitted" 2>/dev/null)"
+# two pastes in the prompt, two placeholders in the box: each pasted again in order
+PP2=$'a \n\n<pasted_content id="x">\n1\n2\n3\n4\n</pasted_content id="x">\n and \n\n<pasted_content id="y">\n5\n6\n7\n8\n9\n</pasted_content id="y">\n'
+cc_reset 'a [Pasted text #3 +3 lines] and [Pasted text #4 +4 lines]'; cc_pasted 3 $'1\n2\n3\n4'; cc_pasted 4 $'5\n6\n7\n8\n9'; pc "$PP2"
+ck pc-prompt-pasted-two "keys=<CR> pastes=2" "keys=$(keys) pastes=$(pastes)"
+# the placeholders in the box do not match the prompt's pastes (line counts, or how many): nothing is
+# pasted, the box cannot be read whole, a follower waits (nothing typed while it does)
+for c in 'count|fix [Pasted text #7 +9 lines]' 'number|fix [Pasted text #7 +4 lines] [Pasted text #8 +4 lines]'; do
+  cc_reset "${c#*|}"
+  env -i sleep 3600 & FOLLOWER_CLAUDE=$!
+  IC_CLAUDE_PID=$FOLLOWER_CLAUDE pc "$PP"
+  ck "pc-prompt-pasted-mismatch-${c%%|*}" "keys= pastes=0" "keys=$(keys) pastes=$(pastes)"
+  kill "$FOLLOWER_CLAUDE"; wait "$FOLLOWER_CLAUDE" 2>/dev/null; sleep 0.5
+done
+# the slash command with a big paste was not put back: the whole text is pasted (a placeholder, then
+# expanded by the second paste), compared, CR
+cc_reset; pc $'/review \n\n<pasted_content id="q">\nr1\nr2\nr3\nr4\n</pasted_content id="q">\n'
+ck pc-prompt-empty-slash-pasted "keys=<CR> pastes=2 sent=/review r1${NL}r2${NL}r3${NL}r4${NL}<CR>" "keys=$(keys) pastes=$(pastes) sent=$(cat "$CC/submitted" 2>/dev/null)"
 # the box changes between the two reads of the comparison: it is read again until it holds still, then differs
 cc_reset 'fix the bug'
 printf '[ "$1" = 3 ] && { printf "%%s\\n" "fix the bugx" > "%s"; bash "%s" draw; }\n' "$CC/rows" "$T/cc.sh" > "$CC/on-capture"
@@ -283,6 +368,9 @@ ck pc-queued-race-continue "keys= note=yes" "keys=$(keys) note=$(err_has '繼續
 # the first look and the comparison's one read of the empty box) sees the queued message, nothing typed
 cc_reset; q_at 3; pc '/review the diff'
 ck pc-queued-race-typed-back "keys= note=yes" "keys=$(keys) note=$(err_has 'not resubmitted (input box: queued)')"
+# the same with a multi-line slash command, which goes back as one bracketed paste (#99): no paste either
+cc_reset; q_at 3; pc $'/review\nthe diff'
+ck pc-queued-race-multiline-put "keys= pastes=0 note=yes" "keys=$(keys) pastes=$(pastes) note=$(err_has 'not resubmitted (input box: queued)')"
 # (the same rows with nothing queued: the keys go in after that many captures, so the rows above hit the last look)
 cc_reset 'fix the bug'; pc 'fix the bug'
 ck pc-queued-race-cr-control "<CR> captures=6" "$(keys) captures=$(cat "$CC/ncap")"

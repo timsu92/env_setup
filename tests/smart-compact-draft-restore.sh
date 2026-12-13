@@ -55,6 +55,24 @@ ck fol-prompt-cleared "keys= note=yes" "keys=$(keys) note=$(log_has 'not resubmi
 stash_box 'fix the bug'; fol 'fix the bug' 'fix the bug'; fol_done
 ck fol-prompt-not-restored "fix the bug${NL}<CR>" "$(keys)"
 
+# (#99) never put back, more than one line: pasted back, compared, CR
+stash_box $'fix\nthe bug'; fol $'fix\nthe bug' $'fix\nthe bug'; fol_done
+ck fol-prompt-multiline-not-restored "keys=<CR> pastes=1" "keys=$(keys) pastes=$(pastes)"
+# put back as its placeholder (a big paste in the prompt): pasted again, expanded, compared, CR
+stash_box 'see [Pasted text #2 +3 lines]'; cc_pasted 2 $'a\nb\nc\nd'
+fol $'see \n\n<pasted_content id="k">\na\nb\nc\nd\n</pasted_content id="k">\n' 'see [Pasted text #2 +3 lines]'; sleep 0.3; cc_pop; fol_done
+ck fol-prompt-pasted-restored "keys=<CR> pastes=1 sent=see a${NL}b${NL}c${NL}d${NL}<CR>" "keys=$(keys) pastes=$(pastes) sent=$(cat "$CC/submitted" 2>/dev/null)"
+
+# (#99) screen: the stash comes back with the blocked prompt: left there, no Enter; never back: pasted, no Enter
+cc_screen
+stash_box 'fix the bug'; (unset TMUX TMUX_PANE; export STY="$$.x" WINDOW=0; fol 'fix the bug' 'fix the bug'); sleep 0.3; cc_pop; fol_done
+ck fol-screen-prompt-left "stuff= box=fix the bug note=yes" "stuff=$(grep -c -e ' -X stuff ' -e ' -X paste ' "$FAKE_LOG" | sed 's/^0$//') box=$(cc_rows) note=$(log_has 'left in the input box, not resubmitted (screen')"
+stash_box 'something'; (unset TMUX TMUX_PANE; export STY="$$.x" WINDOW=0; fol $'fix\nthe bug' 'something'); fol_done
+ck fol-screen-prompt-pasted "box=fix${NL}the bug sent= note=yes" "box=$(cc_rows) sent=$(cat "$CC/submitted" 2>/dev/null) note=$(log_has 'put back into the input box, not resubmitted (screen')"
+stash_box 'something'; (unset TMUX TMUX_PANE; export STY="$$.x" WINDOW=0; fol - 'something'); sleep 0.3; cc_pop; fol_done
+ck fol-screen-draft-back "stuff= note=yes" "stuff=$(grep -c ' -X stuff ' "$FAKE_LOG" | sed 's/^0$//') note=$(log_has 'a draft is back in the input box')"
+cc_noscreen
+
 # 繼續: only into an empty box
 stash_box 'something else'; fol - 'something else' interrupted=1; fol_done
 ck fol-continue-empty "keys=繼續${NL}<CR> note=yes" "keys=$(keys) note=$(log_has 'did not come back')"

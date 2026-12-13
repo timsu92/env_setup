@@ -28,6 +28,7 @@
 # Like real tmux, with $FAKE_BUFFER_DIR set `load-buffer` of a file that cannot be
 # read and `paste-buffer` of a buffer never loaded print a message to stderr, exit 1
 # and do not run the script. The script's own exit status is ignored for all three.
+# `paste-buffer -d` deletes that buffer once it is pasted (after the script ran), as tmux does.
 [ -n "${FAKE_LOG:-}" ] && printf 'tmux %s\n' "$*" >> "$FAKE_LOG"
 target=''
 for ((i = 1; i < $#; i++)); do [ "${!i}" = -t ] && { j=$((i + 1)); target="${!j}"; }; done
@@ -38,10 +39,11 @@ if [ -n "${FAKE_SCREEN_DIR:-}" ] && [ -n "$target" ] && [ -r "$FAKE_SCREEN_DIR/$
 fi
 # buffer_cmd <load|paste>: the buffer half of `load-buffer` / `paste-buffer`
 buffer_cmd() {
-  local kind="$1" name='' i src='' f
+  local kind="$1" name='' i src='' f del=0
   shift
   for ((i = 1; i <= $#; i++)); do
     [ "${!i}" = -b ] && { j=$((i + 1)); name="${!j}"; }
+    [ "${!i}" = -d ] && del=1
   done
   [ -n "${FAKE_ON_SEND:-}" ] || [ -n "${FAKE_BUFFER_DIR:-}" ] || return 0
   if [ -z "${FAKE_BUFFER_DIR:-}" ]; then
@@ -59,8 +61,8 @@ buffer_cmd() {
   elif [ ! -e "$f" ]; then
     echo "fake tmux: no buffer ${name:-<default>}" >&2; return 1
   fi
-  [ -n "${FAKE_ON_SEND:-}" ] || return 0
-  FAKE_SEND_BUFFER="$name" FAKE_SEND_CONTENT_FILE="$f" bash -c "$FAKE_ON_SEND" fake-tmux "$cmd" "$@"
+  [ -n "${FAKE_ON_SEND:-}" ] && FAKE_SEND_BUFFER="$name" FAKE_SEND_CONTENT_FILE="$f" bash -c "$FAKE_ON_SEND" fake-tmux "$cmd" "$@"
+  [ "$kind" = paste ] && [ "$del" = 1 ] && rm -f "$f"
   return 0
 }
 for ((n = 1; n <= $#; n++)); do

@@ -25,6 +25,19 @@
 # with $CC/ncap counting captures). A key sent while dialog is set is logged to
 # $CC/violations. cc_draw writes the screen and the cursor
 # into $FAKE_SCREEN_DIR for pane $CC_PANE (default %3).
+# Pastes (#99, spike E4/E5/E11, Claude Code 2.1.346): `paste-buffer -p` (or a
+# screen register paste whose bytes are wrapped in ESC[200~ … ESC[201~) is one
+# bracketed paste, inserted at the end of the box without a submit; without
+# the markers every newline submits like a CR. A bracketed paste with 3 or more
+# newlines shows as `[Pasted text #N +M lines]` (M = its newlines), a single
+# line over 800 characters as `[Pasted text #N]`, with the footer `paste again
+# to expand`; the text behind placeholder N is $CC/pastes/N. Pasting the same
+# text again while its placeholder is in the box expands it in place.
+# cc_pasted <N> <text> registers a placeholder the test put into the rows itself.
+# cc_screen also drives the model from the fake screen: `stuff` (^S is Ctrl+S,
+# a CR submits, anything else is typed) and `paste`, and every draw writes the
+# hardcopy ($FAKE_SCREEN: one low byte per character, so ❯ U+00A0 reads o 0xa0
+# and a rule NULs) and the 1-based cursor ($FAKE_CURSOR_FILE, `(x,y) 100x30`).
 CC="$T/cc"; mkdir -p "$CC" "$T/screens"
 export CC FAKE_SCREEN_DIR="$T/screens"
 cat > "$T/cc.sh" <<'CCEOF'
@@ -56,9 +69,58 @@ draw() {
     fi
   fi
   if [ -e "$CC/more" ]; then lines+=("$RULE $(cat "$CC/more") ─"); else lines+=("$RULE"); fi
-  lines+=('  ? for shortcuts')
+  # (a bash match, not a grep: draw runs on every key and capture)
+  if [[ "${rows[*]}" == *'[Pasted text #'* ]]; then lines+=('  paste again to expand'); else lines+=('  ? for shortcuts'); fi
   printf '%s\n' "${lines[@]}" > "$FAKE_SCREEN_DIR/${CC_PANE:-%3}"
   printf '%s %s 0\n' "$x" "$y" > "$FAKE_SCREEN_DIR/${CC_PANE:-%3}.cursor"
+  if [ -e "$CC/screen-mode" ]; then
+    # (and the queued line's ⎿ and · as their low bytes, #101)
+    sed -e "s/❯$NB/o$(printf '\xa0')/" -e 's/─/\x00/g' -e "s/⎿/$(printf '\xbf')/" -e "s/Queued ·/Queued $(printf '\xb7')/" \
+      "$FAKE_SCREEN_DIR/${CC_PANE:-%3}" > "$CC/hardcopy"
+    printf '(%s,%s) 100x30\n' $((x + 1)) $((y + 1)) > "$CC/screen-cursor"
+  fi
+}
+# paste <file> <bracketed 0|1>: the file's text pasted at the end of the box (see the header)
+paste() {
+  local f="$1" br="$2" t nl k id done=0 pre post i
+  local -a rows=() parts=() out=()
+  t="$(cat "$f"; printf x)"; t="${t%x}"
+  if [ -e "$CC/dialog" ]; then echo "pasted while a dialog is open: $t" >> "$CC/violations"; return; fi
+  if [ "$br" = 0 ]; then
+    while [[ "$t" == *$'\n'* ]]; do
+      append "${t%%$'\n'*}"; t="${t#*$'\n'}"
+      cat "$CC/rows" >> "$CC/submitted"; echo '<CR>' >> "$CC/submitted"; : > "$CC/rows"
+    done
+    [ -z "$t" ] || append "$t"
+    return
+  fi
+  [ -s "$CC/rows" ] && mapfile -t rows < "$CC/rows"
+  mkdir -p "$CC/pastes"
+  # the same text again: its placeholder in the box is replaced by the text
+  for id in $(ls "$CC/pastes" 2>/dev/null | sort -n); do
+    cmp -s "$f" "$CC/pastes/$id" || continue
+    for ((i = 0; i < ${#rows[@]}; i++)); do
+      [[ "${rows[i]}" == *"[Pasted text #$id"[]\ ]* ]] || continue
+      pre="${rows[i]%%"[Pasted text #$id"*}"; post="${rows[i]#*"[Pasted text #$id"}"; post="${post#*]}"
+      mapfile -t parts < <(printf '%s\n' "$t")
+      parts[0]="$pre${parts[0]}"; parts[-1]+="$post"
+      out=("${rows[@]:0:i}" "${parts[@]}" "${rows[@]:i+1}")
+      printf '%s\n' "${out[@]}" > "$CC/rows"; rm -f "$CC/cursor-row" "$CC/cursor-col"
+      done=1; break 2
+    done
+  done
+  [ "$done" = 1 ] && return
+  nl="${t//[!$'\n']/}"; nl=${#nl}
+  if [ "$nl" -ge 3 ] || { [ "$nl" = 0 ] && [ "${#t}" -gt 800 ]; }; then
+    k=$(( $(cat "$CC/paste-n" 2>/dev/null || echo 0) + 1 )); echo "$k" > "$CC/paste-n"
+    cp "$f" "$CC/pastes/$k"
+    if [ "$nl" = 0 ]; then append "[Pasted text #$k]"; else append "[Pasted text #$k +$nl lines]"; fi
+    return
+  fi
+  mapfile -t parts < <(printf '%s\n' "$t")
+  append "${parts[0]}"
+  [ "${#parts[@]}" -gt 1 ] && printf '%s\n' "${parts[@]:1}" >> "$CC/rows"
+  rm -f "$CC/cursor-row" "$CC/cursor-col"
 }
 append() {  # text: appended to the last row
   local -a rows=()
@@ -74,8 +136,22 @@ case "$1" in
     [ -e "$CC/on-capture" ] && bash "$CC/on-capture" "$n"
     exit 0 ;;
 esac
-shift  # the fake tmux subcommand and its arguments follow
-[ "$1" = send-keys ] || exit 0
+shift  # the fake tmux (or fake screen) subcommand and its arguments follow
+case "$1" in
+  paste-buffer)
+    br=0; for a in "$@"; do [ "$a" = -p ] && br=1; done
+    paste "$FAKE_SEND_CONTENT_FILE" "$br"; draw; exit 0 ;;
+  paste)  # (fake screen) a register: bracketed when the markers wrap it
+    t="$(cat "$FAKE_SEND_CONTENT_FILE"; printf x)"; t="${t%x}"
+    if [[ "$t" == $'\e[200~'*$'\e[201~' ]]; then
+      t="${t#$'\e[200~'}"; printf '%s' "${t%$'\e[201~'}" > "$CC/screen-paste"; paste "$CC/screen-paste" 1
+    else paste "$FAKE_SEND_CONTENT_FILE" 0; fi
+    draw; exit 0 ;;
+  stuff)  # (fake screen)
+    case "$2" in $'\x13') set -- send-keys -t %3 C-s ;; *) set -- send-keys -l -t %3 "$2" ;; esac ;;
+  send-keys) ;;
+  *) exit 0 ;;
+esac
 shift
 lit=0 keys=()
 while [ $# -gt 0 ]; do
@@ -136,8 +212,17 @@ case " ${keys[*]} " in *' C-u '*) [ -e "$CC/after-cu" ] && { append "$(cat "$CC/
 draw
 CCEOF
 export FAKE_ON_SEND="bash '$T/cc.sh' send \"\$@\"" FAKE_ON_CAPTURE="bash '$T/cc.sh' capture"
+export FAKE_BUFFER_DIR="${FAKE_BUFFER_DIR:-$T/buffers}"; mkdir -p "$FAKE_BUFFER_DIR"
 # cc_reset [row...]: a fresh model with these rows in the box, no knobs
-cc_reset() { rm -rf "$CC"; mkdir -p "$CC"; : > "$CC/rows"; [ $# -gt 0 ] && printf '%s\n' "$@" > "$CC/rows"; cc_draw; }
+cc_reset() {
+  local sm=0; [ -e "$CC/screen-mode" ] && sm=1
+  rm -rf "$CC"; mkdir -p "$CC"; : > "$CC/rows"; [ "$sm" = 1 ] && : > "$CC/screen-mode"
+  [ $# -gt 0 ] && printf '%s\n' "$@" > "$CC/rows"; cc_draw
+}
+cc_pasted() { mkdir -p "$CC/pastes"; printf '%s' "$2" > "$CC/pastes/$1"; [ "$(cat "$CC/paste-n" 2>/dev/null || echo 0)" -ge "$1" ] || echo "$1" > "$CC/paste-n"; }
+# cc_screen: the model behind the fake screen too (see the header); the fake tmux keeps working
+cc_screen() { : > "$CC/screen-mode"; export FAKE_SCREEN="$CC/hardcopy" FAKE_CURSOR_FILE="$CC/screen-cursor"; cc_draw; }
+cc_noscreen() { rm -f "$CC/screen-mode"; unset FAKE_SCREEN FAKE_CURSOR_FILE; }
 cc_draw() { bash "$T/cc.sh" draw; }
 cc_rows() { cat "$CC/rows" 2>/dev/null; }
 cc_stash() { cat "$CC/stash" 2>/dev/null; }

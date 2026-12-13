@@ -199,12 +199,29 @@ __hw_deliver_stop() {
 # __box_plan cannot decide yet (a hinted draft that cannot be read whole, an
 # open dialog) is waited out: the box is checked again every
 # SMART_COMPACT_BOX_POLL_SEC until it leaves that state, for as long as claude
-# lives. 1: the flow cannot start (unsure box, no rows, screen with a draft
-# (#99), claude gone).
+# lives. On screen (#99) the hardcopy keeps one byte per character, so the
+# rows are never the text: a draft is stashed (readable=0, nothing compared
+# later), and under a stash hint it is waited out, as it can be neither
+# stashed nor read back (__box_plan, which nudges share, stays tmux only).
+# 1: the flow cannot start (unsure box, no rows, claude gone).
 __hw_draft_plan() {
-  local rc
+  local rc head hint more pasted
   while :; do
-    __box_plan "$@"; rc=$?
+    if [ "$1" = screen ]; then
+      HW_PLAN=none HW_DRAFT_ROWS='' HW_DRAFT_READABLE=0 HW_DRAFT_TEXT='' HW_DRAFT_N=0
+      case "$(__mux_inputbox_state "$@")" in
+        empty|placeholder) return 0 ;;
+        draft)
+          head="$(__mux_box_head_screen "$2" "$3")" || return 1
+          read -r hint more pasted <<< "$head"
+          [ "$hint" = 1 ] || { HW_PLAN=stash; return 0; }
+          rc=2 ;;
+        dialog) rc=2 ;;
+        *) return 1 ;;
+      esac
+    else
+      __box_plan "$@"; rc=$?
+    fi
     [ "$rc" = 2 ] || return "$rc"
     __proc_claude_alive || return 1
     sleep "$SMART_COMPACT_BOX_POLL_SEC"
@@ -559,7 +576,7 @@ __hw_note() { echo "smart-compact: account switched after compact; $1" >&2; }
 # Code's queue: no key either, #101) or unsure.
 __hw_box_compare() {
   local want="$4" prev='' cur='' head hint more pasted i box
-  HW_CMP=differs
+  HW_CMP=differs HW_CMP_MORE=0 HW_CMP_ROWS=
   for ((i = 0; i < 5; i++)); do
     box="$(__mux_inputbox_state "$1" "$2" "$3")"
     case "$box" in
@@ -577,6 +594,7 @@ __hw_box_compare() {
   head="${cur%%$'\n'*}"
   case "$cur" in *$'\n'*) cur="${cur#*$'\n'}" ;; *) cur='' ;; esac
   read -r hint more pasted <<< "$head"
+  HW_CMP_MORE="$more" HW_CMP_ROWS="$cur"
   if [ "$more" != 0 ] || [ "$pasted" != 0 ]; then HW_CMP=unreadable
   elif [ "$cur" = "$want" ]; then HW_CMP=same
   fi
@@ -604,6 +622,31 @@ __hw_still() {
   return 1
 }
 
+# __hw_expand <backend words...> <rows>: after __hw_box_compare read the box as
+# unreadable because of `[Pasted text …]` (no overflow), pastes each of the
+# blocked prompt's pasted texts (PASTED_PARTS, __pasted_split) a second time,
+# in order, which expands each placeholder in place (spike E4), then compares
+# again. Only when the box's placeholders are exactly those pastes: as many,
+# and each with the line count its text gives (__pasted_expect). Anything else
+# (the user's own paste in a draft, a box that changed) is not pasted into.
+__hw_expand() {
+  local want="$4" i m
+  local -a ph
+  [ "$HW_CMP" = unreadable ] && [ "$HW_CMP_MORE" = 0 ] && [ "${#PASTED_PARTS[@]}" -gt 0 ] || return 0
+  mapfile -t ph < <(printf '%s\n' "$HW_CMP_ROWS" | __pasted_find)
+  [ "${#ph[@]}" = "${#PASTED_PARTS[@]}" ] || return 0
+  for ((i = 0; i < ${#ph[@]}; i++)); do
+    m="$(__pasted_expect "${PASTED_PARTS[i]}")" || return 0
+    [ "${ph[i]#* }" = "$m" ] || return 0
+  done
+  # (one more look before pasting: a message queued since the comparison gets nothing, #101)
+  __hw_still draft "$@" || { HW_CMP="$HW_STILL"; return 0; }
+  for ((i = 0; i < ${#PASTED_PARTS[@]}; i++)); do
+    __mux_paste "$1" "$2" "$3" "${PASTED_PARTS[i]}" || return 0
+  done
+  __hw_box_compare "$@" "$want"
+}
+
 # __hw_after <how> <backend words...>: what goes into the input box after the
 # compact, tmux only. <how>:
 #   now     in PostCompact: the box already holds what it will hold (a blocked
@@ -621,11 +664,16 @@ __hw_still() {
 # width get a CR, anything else is left alone, and so is an empty box (the
 # user cleared it) unless Claude Code never put it back: a slash command
 # (Claude Code does not put a blocked one back) or a stash that did not come
-# back, then it is typed back (one line only, #99) and compared once more.
+# back, then it is put back (__mux_put: typed, or pasted when it has more than
+# one line) and compared once more. A prompt that held a big paste is compared
+# as the box shows it once every placeholder is expanded (__pasted_split), and
+# its placeholders in the box are expanded first (__hw_expand).
 # A draft gets no key: it is only compared, in a note. 繼續 goes out only
 # when the main agent was interrupted and the box is empty. A queued message
 # stops everything (__hw_queued_note), and every key is preceded by one more
 # look at the box (__hw_still).
+# screen (#99): a blocked prompt cannot be compared, so it never gets a CR
+# (__hw_after_screen_prompt).
 __hw_after() {
   local how="$1" w want end restored=0 i
   shift
@@ -646,6 +694,11 @@ __hw_after() {
     # claude is gone: nothing is typed into a box no one will read
     __proc_claude_alive || { __hw_note "claude is gone, nothing typed"; return 0; }
   fi
+  if [ "$1" = screen ]; then
+    [ "$HW_had_prompt" = 1 ] && { __hw_after_screen_prompt "$how" "$restored" "$@"; return 0; }
+    # (the hardcopy's rows are never the text: a draft is only seen to be back)
+    HW_draft_readable=0
+  fi
   # A stash whose rows were not the whole text: nothing to compare, say what is there.
   if [ "$HW_had_prompt" != 1 ] && [ -n "$HW_draft_mode" ] && [ "$HW_draft_readable" != 1 ]; then
     HW_CMP="$(__mux_inputbox_state "$@")"
@@ -658,13 +711,16 @@ __hw_after() {
     __hw_after_draft "$@"
     return 0
   fi
+  PASTED_TEXT='' PASTED_PARTS=()
   if [ "$HW_had_prompt" = 1 ]; then
     w="$(__mux_pane_width "$2" "$3")" || { __hw_note "the blocked prompt was not resubmitted (no pane width)"; return 0; }
-    want="$(printf '%s' "$HW_prompt" | __box_render $((w - 4)))"
+    __pasted_split "$HW_prompt"
+    want="$(printf '%s' "$PASTED_TEXT" | __box_render $((w - 4)))"
   else
     want="$HW_draft_rows"
   fi
   __hw_box_compare "$@" "$want"
+  __hw_expand "$@" "$want"
   if [ "$HW_CMP" = unreadable ]; then
     case "$how" in
       now) __hw_spawn_after wait "$@"; return 0 ;;
@@ -673,6 +729,7 @@ __hw_after() {
         while [ "$HW_CMP" = unreadable ] && [ "$(date +%s)" -lt "$end" ] && __proc_claude_alive; do
           sleep "$SMART_COMPACT_BOX_POLL_SEC"
           __hw_box_compare "$@" "$want"
+          __hw_expand "$@" "$want"
         done
         __proc_claude_alive || { __hw_note "claude is gone, nothing typed"; return 0; } ;;
     esac
@@ -681,10 +738,10 @@ __hw_after() {
     if [ "$HW_CMP" = empty ] && { [ "$how" = restore ] && [ "$restored" = 0 ] || [ "${HW_prompt:0:1}" = / ]; }; then
       if ! __hw_still empty "$@"; then
         __hw_note "the blocked prompt was not resubmitted (input box: $HW_STILL)"; return 0
-      elif __mux_type "$@" "$HW_prompt"; then
+      elif __mux_put "$@" "$PASTED_TEXT"; then
         __hw_box_compare "$@" "$want"
       else
-        __hw_note "the blocked prompt was not typed back (more than one line or not tmux)"; return 0
+        __hw_note "the blocked prompt was not put back (the keys or the paste failed)"; return 0
       fi
     fi
     if [ "$HW_CMP" = same ]; then
@@ -697,6 +754,35 @@ __hw_after() {
     return 0
   fi
   __hw_after_draft "$@"
+}
+
+# __hw_after_screen_prompt <how> <restored> <backend words...>: a blocked
+# prompt on screen, whose hardcopy cannot be compared: one Claude Code put back
+# (a draft in the box) stays there without a CR; an empty box gets the prompt
+# put back (__mux_put, no CR) only when Claude Code never put it back (a slash
+# command, or a stash that did not come back), else the user cleared it. A note
+# says which.
+__hw_after_screen_prompt() {
+  local how="$1" restored="$2" box
+  shift 2
+  box="$(__mux_inputbox_state "$@")"
+  case "$box" in
+    draft) __hw_note "the blocked prompt was left in the input box, not resubmitted (screen: the box cannot be compared)" ;;
+    empty|placeholder)
+      if { [ "$how" = restore ] && [ "$restored" = 0 ]; } || [ "${HW_prompt:0:1}" = / ]; then
+        __pasted_split "$HW_prompt"
+        if ! __hw_still empty "$@"; then
+          __hw_note "the blocked prompt was not resubmitted (input box: $HW_STILL)"
+        elif __mux_put "$@" "$PASTED_TEXT"; then
+          __hw_note "the blocked prompt was put back into the input box, not resubmitted (screen: the box cannot be compared)"
+        else
+          __hw_note "the blocked prompt was not put back (the keys or the paste failed)"
+        fi
+      else
+        __hw_note "the blocked prompt was not resubmitted (input box: empty)"
+      fi ;;
+    *) __hw_note "the blocked prompt was not resubmitted (input box: $box)" ;;
+  esac
 }
 
 # __hw_after_draft <backend words...>: the end of __hw_after for a draft (no
@@ -750,8 +836,8 @@ __hw_spawn_after() {
 # follower; a blocked prompt or a typed-back draft is handled here
 # (__hw_after now). Else 繼續, only when the main agent was interrupted (a
 # main agent that was only waiting for background work is woken by their
-# hand-back), only into an empty box. Screen keeps the old rule for a blocked
-# prompt: it cannot be compared there (#99).
+# hand-back), only into an empty box. On screen a blocked prompt is never
+# resubmitted, as it cannot be compared there (__hw_after_screen_prompt).
 # The 繼續 and the resubmitted prompt reach the planned flow's UserPromptSubmit
 # after this flow is back in standby, where both are an ordinary prompt that
 # only bumps dirty. It treats 繼續 as its own only in continuing, which it
@@ -762,14 +848,8 @@ __hw_resume() {
   local box
   box="$(__mux_inputbox_state "$@")"
   if [ "$box" = queued ]; then __hw_queued_note; return 0; fi
-  if [ "$1" = tmux ]; then
-    if [ "$HW_draft_mode" = stash ]; then __hw_spawn_after restore "$@"; return 0; fi
-    if [ "$HW_had_prompt" = 1 ] || [ -n "$HW_draft_mode" ]; then __hw_after now "$@"; return 0; fi
-  fi
-  if [ "$HW_had_prompt" = 1 ]; then
-    __hw_note "the blocked prompt was not resubmitted (input box: $box)"
-    return 0
-  fi
+  if [ "$HW_draft_mode" = stash ]; then __hw_spawn_after restore "$@"; return 0; fi
+  if [ "$HW_had_prompt" = 1 ] || [ -n "$HW_draft_mode" ]; then __hw_after now "$@"; return 0; fi
   [ "$HW_was_interrupted" = 1 ] || return 0
   case "$box" in
     empty|placeholder)
@@ -870,7 +950,7 @@ __hw_foreign_draft() {
     box="$(__mux_inputbox_state "${bw[@]}")"
     case "$box" in
       empty|placeholder)
-        if ! __mux_type "${bw[@]}" "$DF_text"; then __hw_saved_keep "unsure"; return 0; fi
+        if ! __mux_put "${bw[@]}" "$DF_text"; then __hw_saved_keep "unsure"; return 0; fi
         HW_draft_mode=retype ;;
       *) __hw_saved_keep "$box"; return 0 ;;
     esac

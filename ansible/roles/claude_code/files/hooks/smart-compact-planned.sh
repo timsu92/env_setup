@@ -259,8 +259,9 @@ __json_block() {
 # running after SMART_COMPACT_TYPE_BACK_WAIT_SEC (a long one, or a pid reused), on a draft (the user
 # is typing again), on a box unreadable for SMART_COMPACT_TYPE_BACK_TRIES looks 0.2 s apart, and when
 # a later command's type-back replaced it. Text not typed back, a missing multiplexer included, is
-# left in <session dir>/smart-compact-typeback (__typeback_save). One line only: a newline would
-# submit it (more lines are #99's paste).
+# left in <session dir>/smart-compact-typeback (__typeback_save). One line is typed, more lines are
+# pasted (__mux_put, #99), and a paste the hook got inside `<pasted_content>` wrappers goes back as
+# its text (__pasted_split).
 SMART_COMPACT_TYPE_BACK_TRIES="${SMART_COMPACT_TYPE_BACK_TRIES:-50}"
 SMART_COMPACT_TYPE_BACK_WAIT_SEC="${SMART_COMPACT_TYPE_BACK_WAIT_SEC:-30}"
 
@@ -268,7 +269,9 @@ SMART_COMPACT_TYPE_BACK_WAIT_SEC="${SMART_COMPACT_TYPE_BACK_WAIT_SEC:-30}"
 
 
 __type_back() {
-  local text="$1" backend flow=$$ entry="$__ENTRY_PID" token
+  local text backend flow=$$ entry="$__ENTRY_PID" token
+  __pasted_split "$1"
+  text="$PASTED_TEXT"
   local -a bw
   # This command's type-back replaces any earlier one: a new token, and no stale recovery file.
   token="$$.$RANDOM.$(date +%s%N)"
@@ -296,7 +299,7 @@ __type_back() {
     for ((i = 0; i < SMART_COMPACT_TYPE_BACK_TRIES; i++)); do
       current || builtin exit 0   # a later command took over
       case "$(__mux_inputbox_state "${bw[@]}")" in
-        empty|placeholder) __mux_type "${bw[@]}" "$text" || keep; builtin exit 0 ;;
+        empty|placeholder) __mux_put "${bw[@]}" "$text" || keep; builtin exit 0 ;;
         draft) keep ;;
       esac
       sleep 0.2
@@ -349,10 +352,7 @@ __cmd_rest_back() {
   rest="${rest#"${rest%%[![:space:]]*}"}"
   rest="${rest%"${rest##*[!$'\n']}"}"
   [ -n "$rest" ] || return 0
-  case "$rest" in
-    *$'\n'*) echo "smart-compact: the text after the command has more than one line and was not put back into the input box" >&2 ;;
-    *) __type_back "$rest" ;;
-  esac
+  __type_back "$rest"
   return 0
 }
 

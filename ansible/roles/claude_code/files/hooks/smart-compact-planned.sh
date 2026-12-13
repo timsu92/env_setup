@@ -127,27 +127,33 @@ __cs_leave() {
 # second argument also sets inputbox_fail=1 in the same write.
 # The helper and the budget run BEFORE the lock (the lock never spans them);
 # when the helper fails or the budget is unknown, armed_* is used instead.
-__ic_takeover() {
-  local expected="$1" fail="${2:-}" cur='' acc='' hist budget bwin='' key r5 r7
-  local s_key='' s_win='' s_resets=0
+# __takeover_window: the window a takeover suppresses, from the helper's current and the budget, in
+# TW_key, TW_win (5h or 7d; empty when unknown: the caller uses armed_* then) and TW_resets. Asks the
+# helper, so it runs before the lock.
+__takeover_window() {
+  local cur='' acc='' budget bwin key r5 r7
+  TW_key='' TW_win='' TW_resets=0
   if [ -x "$__HWAP_HELPER" ]; then
     cur="$("$__HWAP_HELPER" current 2>/dev/null)"
     acc="$("$__HWAP_HELPER" accounts 2>/dev/null)"
   fi
-  case "$cur" in error:*) cur='' ;; esac
+  case "$cur" in error:*|'') return 0 ;; esac
   __state_read "$SDIR"
-  hist="$(__hist_path)"
-  if [ -n "$cur" ]; then
-    budget="$(__budget_tasks "$hist" "$cur" "$acc")"
-    bwin="${budget#* }"
-    # `current` is: tag key p5 r5 p7 r7 ...
-    read -r _ key _ r5 _ r7 _ <<< "$cur"
-    case "$bwin" in
-      5h) s_key="$key" s_win=5h s_resets="$r5" ;;
-      7d) s_key="$key" s_win=7d s_resets="$r7" ;;
-      *) bwin='' ;;
-    esac
-  fi
+  budget="$(__budget_tasks "$(__hist_path)" "$cur" "$acc")"
+  bwin="${budget#* }"
+  # `current` is: tag key p5 r5 p7 r7 ...
+  read -r _ key _ r5 _ r7 _ <<< "$cur"
+  case "$bwin" in
+    5h) TW_key="$key" TW_win=5h TW_resets="$r5" ;;
+    7d) TW_key="$key" TW_win=7d TW_resets="$r7" ;;
+  esac
+  return 0
+}
+
+__ic_takeover() {
+  local expected="$1" fail="${2:-}" bwin s_key s_win s_resets
+  __takeover_window
+  bwin="$TW_win" s_key="$TW_key" s_win="$TW_win" s_resets="$TW_resets"
   __cs_lock || return 1
   __state_read "$SDIR"
   # The forced flow may have taken the phase meanwhile (an armed phase it
@@ -541,6 +547,9 @@ __on_prompt() {
   if [ "$prompt" = "$SMART_COMPACT_CONTINUE_TEXT" ]; then
     kind=continue
   fi
+  # (a takeover of continuing happens under the lock below; its window needs the helper, asked here)
+  TW_key='' TW_win='' TW_resets=0
+  if [ "$kind" = other ] && [ "$IC_phase" = continuing ] && __planned_owns; then __takeover_window; fi
   # The forced switch flow sends the same 繼續 (and resubmits a prompt it blocked) after its own
   # compact, by which time the phase is standby again: there both count as an
   # ordinary prompt, which only bumps dirty. The forced flow relies on that, so a
@@ -569,6 +578,19 @@ __on_prompt() {
   fi
   if __planned_owns; then seen="$IC_phase"; else seen=standby; fi
   if [ "$kind" = other ] && [ "$seen" = waiting ] && __release_waiting "$IC_pc_pid" "$IC_pc_start"; then released=1; fi
+  # continuing is taken over in this same lock too (suppress from armed_*, like __release_waiting): the
+  # PostCompact that wrote it sends 繼續 only while it still reads its own continuing under the lock, and a
+  # takeover after this lock (__ic_takeover asks the helper first) would leave it that window (#101). The
+  # window to suppress was read before the lock when the phase looked like continuing then; armed_* else.
+  if [ "$kind" = other ] && [ "$seen" = continuing ]; then
+    __phase_set standby
+    if [ -n "$TW_win" ]; then
+      IC_suppress=1 IC_suppress_key="$TW_key" IC_suppress_win="$TW_win" IC_suppress_resets="${TW_resets:-0}"
+    else
+      IC_suppress=1 IC_suppress_key="$IC_armed_key" IC_suppress_win="$IC_armed_win" IC_suppress_resets="$IC_armed_resets"
+    fi
+    released=1
+  fi
   __state_write "$SDIR"
   __unlock
   # Any other prompt while the flow runs takes it over, except while armed (the

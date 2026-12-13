@@ -1494,10 +1494,11 @@ __session_roll() {
 # the other flow owns is read as standby: see __planned_owns.
 # `pc_pid` is the pid of the PostCompact hook that waits in `waiting` (either flow), 0 for none: the
 # forced flow's timeout reads it (a dead pid means the wait is over) and `smart-compact unhold`
-# signals it. `pc_start` is that process's start time (__proc_start), written with it by the planned
-# flow, so a pid reused by another process is not signalled (0: not known). `held` is 1 when that waiting is a hold of a compact that belongs to neither flow
-# (the user's `/compact`, Claude Code's auto-compact, another session's) while a round is on, so a
-# reader can tell it from the forced flow's own `waiting`; it is only ever 1 with kind=forced.
+# signals it. `pc_start` is that process's start time (__proc_start), written with it by the
+# planned flow, so a pid reused by another process is not signalled (0: not known). `held` is 1
+# when that waiting is a hold of a compact that belongs to neither flow (the user's `/compact`,
+# Claude Code's auto-compact, another session's) while a round is on, so a reader can tell it from
+# the forced flow's own `waiting`; it is only ever 1 with kind=forced.
 # `pause` is the flag /smart-compact-pause sets in any phase: the planned flow stops before its
 # compact (phase `paused`) instead of compacting. It is used up when the flow leaves `paused`
 # (__phase_set), and dropped on SessionStart or when the account or window changes; `pause_obs`

@@ -1540,6 +1540,22 @@ export FAKE_ON_CAPTURE="n=\$(( \$(cat '$T/ncap' 2>/dev/null || echo 0) + 1 )); e
 pc_bg; pc_wait 5
 ck "pc-continuing-prompt-race-nothing-sent" "" "$(sent)"
 st_all "pc-continuing-prompt-race-state" "phase=standby suppress=1"
+# the same race run in parallel, with barriers (review round 2): PostCompact has written continuing and stops
+# at its last look (B1 waits for $T/go). The prompt hook runs alongside; should it leave the takeover for after
+# its lock (a takeover that asks the helper first), the stub helper's `current` asked after that lock (the
+# prompt's dirty is on the file by then) opens B1 there and waits for PostCompact to end, so PostCompact takes
+# the lock in between. The takeover must be done inside the prompt
+# hook's own lock: PostCompact then finds standby under its lock and sends nothing.
+cp "$T/screen-empty3" "$T/screen-live"; rm -f "$T/ncap" "$T/go" "$T/at-last-look"
+export FAKE_ON_CAPTURE="n=\$(( \$(cat '$T/ncap' 2>/dev/null || echo 0) + 1 )); echo \$n > '$T/ncap'; if [ \$n = 2 ]; then touch '$T/at-last-look'; for i in \$(seq 100); do [ -e '$T/go' ] && break; sleep 0.1; done; fi; true"
+pc_bg; echo "$HPID" > "$T/hpid"
+until_ok 5 test -e "$T/at-last-look"
+STUB_SIDE='[ "$1" = current ] && [ ! -e "'"$T"'/go" ] && grep -qx "dirty=1" "'"$SDIR"'/smart-compact-state" && { touch "'"$T"'/go"; p=$(cat "'"$T"'/hpid"); for i in $(seq 50); do kill -0 "$p" 2>/dev/null || break; sleep 0.1; done; }; true' \
+  "$T/hooks/smart-compact.sh" < "$T/ups.json" > /dev/null 2>&1
+touch "$T/go"
+pc_wait 8
+ck "pc-continuing-prompt-parallel-nothing-sent" "" "$(sent)"
+st_all "pc-continuing-prompt-parallel-state" "phase=standby suppress=1"
 unset FAKE_ON_CAPTURE
 FAKE_SCREEN="$T/screen-empty" FAKE_CURSOR="2 1 0"
 

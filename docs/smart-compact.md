@@ -134,7 +134,7 @@ hook 不能執行 slash command，所以 smart compact 用 tmux 的 `send-keys` 
     - `compacting`：它的 `PreCompact` 寫的，誰發起的 compact 都算
     - `compacted`：它的 `PostCompact` 寫的，這一輪不再等它
     - `exempt`：使用者豁免了它
-    - `skipped`：它這一輪不參與，不等它。gate 沒辦法替自己的 session 開始強制 compact 時把自己標成這個 (故事 10)，替別人送 `/compact` 時對方框裡的草稿移不開 (Ctrl+S 或清空之後框沒有變空，或是 screen 上的草稿) 也標成這個 (故事 11)。已經是 `compacting`、`compacted` 的不會被改成 `skipped`
+    - `skipped`：它這一輪不參與，不等它。gate 沒辦法替自己的 session 開始強制 compact 時把自己標成這個 (故事 10)，替別人送 `/compact` 時對方框裡的草稿移不開 (Ctrl+S 或清空之後框沒有變空) 也標成這個 (故事 11)。已經是 `compacting`、`compacted` 的不會被改成 `skipped`
 - **機器鎖**：`smart-compact-round.lock` 上的 `flock`，只在讀寫登記板的那一下拿著，process 死掉時 kernel 自動釋放。helper、點名、`cswap`、sleep 都在鎖外，也從不跟 session 的狀態鎖同時拿
 - **切換權**：名單空了的 gate 在鎖底下寫 `switching`。只有在登記板還是它點名時那個 `gen`、沒有別人拿著不到 120 秒的切換權、也沒有別的 session 在 900 秒內標成 `compacting` 時才拿得到。同一個 session 的兩個 gate 行程 (例如 subagent 的 `PreToolUse` 與 `PostCompact`) 是兩個持有者
 - **結束標記**：`/tmp/claude-<uid>/smart-compact-round.ended`，每刪一份登記板就換一個新值 (寫法跟 `gen` 一樣)，讓 gate 認出它等答案的期間有一輪結束了 (見故事的〈舊答案不會開新的一輪〉)
@@ -581,7 +581,7 @@ D 的框裡有使用者打到一半的字時，送鍵的 gate 跟強制流程一
 - **沒有暫存提示**：截下框裡每一行，送一次 Ctrl+S，確認框在 1 秒內變成 `empty` 或 `placeholder` 才打 `/compact`。框的內容超出畫面時照樣按，因為 Ctrl+S 收走的是整段文字
 - **有暫存提示，框裡的文字讀得出來**：再按 Ctrl+S 會蓋掉使用者自己暫存的內容，所以改成讀回原文、用 Ctrl+U 清空、打 `/compact` 送出，再立刻把原文放回框裡 (多行的用貼上)。清空之前再讀一次框，跟剛才看到的不一樣 (使用者正在打字) 就這一圈不送
 - **有暫存提示，但讀不出完整原文** (內容超出畫面或有 `[Pasted text …]`)：這一圈不送，也不記 `skipped`，下一圈再看。強制流程會停在這裡等，nudge 不等，因為它還要照顧其他 session
-- **screen**：看不到框裡的文字，所以照舊記 `skipped`。強制流程在自己的 session 裡會照樣送 Ctrl+S 暫存 (故事 2)，nudge 則還沒有這樣做
+- **screen**：看不到框裡的文字，但框是 `empty` 還是 `draft`、有沒有暫存提示 (`draft stashed` 是 ASCII) 都看得出來，所以照強制流程在自己的 session 裡的做法 (故事 2)：沒有暫存提示時一樣送 Ctrl+S 暫存再打 `/compact`，記 `sent`，這一輪照常等它。存下的不是原文 (`readable=0`)，所以之後不比對，也不打回文字，草稿交給 Claude Code 自己放回。有暫存提示或對話框開著時這一圈不送、也不記，下一圈再看 (測試列 `nudge-screen-draft-*`)。半送出的 nudge 在 screen 上跟草稿分不出來，沒有暫存提示時會被當成草稿暫存再打一次 `/compact`，compact 完 Claude Code 把那段半送出的文字放回框裡，留在那裡不送出。暫存之後才半送出的 (框上方有自己 Ctrl+S 留下的暫存提示) 則等使用者處理
 
 等框變空要 sleep，而登記板的鎖底下不能 sleep，所以 gate 先在鎖底下記 `session D sent` 佔住，放開鎖之後才送 Ctrl+S 或清空，同時等待的另一個 gate 在鎖底下看到這個 `sent` 就不送，所以 D 只會收到一次 Ctrl+S 與一次 `/compact`。框沒有變空 (例如對話框正好在這時跳出來) 時把佔住的 `sent` 改成 `skipped`，這一輪不等它，也不打 `/compact`。鍵送不出去，或者清空之前框已經變了，就把原本那一行放回去，下一圈再試。這些改動只在登記板還是佔住時那一輪、上面還是自己佔住的那一行時才做，D 自己的 `PreCompact` 已經寫了 `compacting`，或登記板已經換成另一輪的話就留著。
 
@@ -864,7 +864,6 @@ spec 只說「帳號或窗口換了」，沒有說怎麼發現，實作時用上
 
 ## 這份文件沒有涵蓋的範圍
 
-- **nudge 遇到 screen 上的草稿**：仍記成 `skipped`，因為 screen 上讀不回框裡的文字 (強制流程在自己的 session 裡照樣暫存，見故事 2)
 - **貼上的內容以換行結尾時**：`<pasted_content>` 裡結尾的換行跟包裝的換行合在一起 (#102 實測)，程式拿到的文字少一個換行，算出的行數跟框裡的 placeholder 對不上，所以不再貼一次，被擋下的 prompt 不會自動送出
 - **跨機器的協調**：cswap 的帳號是每台機器各自的，登記板只在同一台機器的 `/tmp` 裡
 - **沒有真實 session 的端到端測試**：多 session 的行為都是在 Docker 裡用 hook 的 seam 模擬的，也就是用幾個 `sleep` 程序當成活著的 session，換掉 session 紀錄與 transcript 的目錄寫出假的紀錄。沒有開兩個真的 Claude Code session 實測過一輪，真實環境的試用由使用者在部署後決定

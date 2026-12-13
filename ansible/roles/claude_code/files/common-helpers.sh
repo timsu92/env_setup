@@ -2421,19 +2421,24 @@ __round_nudge_unclaim() {
 #   - a draft (#100): it is cleared out of the way first, as the forced flow does (__box_plan and the
 #     rest of the "clearing a draft" helpers), and the round waits for the session as usual. With no
 #     stash hint, one Ctrl+S and /compact once the box reads empty (__box_stash_send); with the hint
-#     and a single line that reads back whole, the line is cleared, /compact typed and the line typed
-#     back at once (__box_retype_send), after a last look that the box still holds what was looked at.
+#     and a draft that reads back whole (one line or more, __box_unwrap), the box is cleared, /compact
+#     typed and the text put back at once, typed or, with more than one line, pasted
+#     (__box_retype_send), after a last look that the box still holds what was looked at.
 #     The rows are left as `smart-compact-draft` in that session's own directory, for its PostCompact
 #     to compare once the draft is back (__hw_hold_foreign in smart-compact-forced.sh: a note, no
 #     key). A box that does not get empty marks it `skipped` (the session cannot take part, and its
 #     own later PreCompact still overwrites that with `compacting`). A hinted draft that cannot be
-#     read whole (overflow, pasted text, more than one line) gets nothing this lap and no mark: the
-#     next lap looks again. Before any of that, on tmux a box
+#     read whole (overflow, pasted text) gets nothing this lap and no mark: the next lap looks again.
+#     On screen the box text cannot be read (#99), but its state and the stash hint can: a draft with
+#     no hint is stashed the same way, with no rows in the file (readable=0, nothing is compared,
+#     Claude Code puts it back by itself), and one under the hint waits for the next lap like an
+#     unreadable one (closing review of #92). Before any of that, on tmux a box
 #     that holds exactly this nudge (__mux_box_text, every space, tab, CR and LF removed on both
 #     sides, as __hw_resume compares): our own half-sent one (__mux_send types the text and the
-#     CR as two calls and the CR can be rejected), which gets only a CR (__mux_cr). On screen
-#     the box text cannot be read and no Ctrl+S can be sent (#99), so a draft there, a half-sent
-#     nudge too, still marks the session `skipped`
+#     CR as two calls and the CR can be rejected), which gets only a CR (__mux_cr). On screen a
+#     half-sent nudge cannot be told from a draft: with no hint it is stashed and a new /compact
+#     typed (Claude Code then puts the half-sent text back into the box, where it waits unsent), and
+#     a half-sent one of a stash (under the hint its own Ctrl+S left) waits for the user
 #   - a dialog (__mux_inputbox_state's dialog), no box to be seen, or copy mode (unsure): nothing is
 #     done and nothing is marked, the next lap looks again
 # Under the lock the board is read again and the pick is looked at once more
@@ -2506,11 +2511,10 @@ __round_nudge() {
         if [ "${mw[0]}" = tmux ] && got="$(__mux_box_text "${mw[1]}" "${mw[2]}" </dev/null 2>/dev/null)" \
             && [ "$got" = "$want" ]; then
           act=cr
-        elif [ "${mw[0]}" != tmux ]; then
-          act=skip
         else
           # (#96's look at the box: anything it cannot decide now, a dialog or a hinted draft that
-          # cannot be read whole, waits for the next lap, with nothing sent and nothing marked)
+          # cannot be read whole, waits for the next lap, with nothing sent and nothing marked. On screen
+          # a draft with no stash hint is stashed, one under the hint waits, see __box_plan)
           __box_plan "${mw[@]}" </dev/null >/dev/null 2>&1 || continue
           case "$HW_PLAN" in
             none) ;;
@@ -2530,7 +2534,6 @@ __round_nudge() {
     if [ "$RB_exists" = 1 ] && __round_nudge_open "$sid" "$now" && ! __session_skips "${pick_dir[i]}"; then
       ok=1
       case "$act" in
-        skip) __round_put "$sid" skipped "$now" ;;
         cr)
           if __mux_cr "${mw[@]}" </dev/null >/dev/null 2>&1; then
             __round_put "$sid" sent "$now"
@@ -3484,8 +3487,9 @@ __typeback_save() {
 # on an empty box it pops the stash instead, so a caller sends it at most once
 # per compact, after it has won its lock. These work on the caller's
 # HW_PLAN, HW_DRAFT_ROWS, HW_DRAFT_READABLE, HW_DRAFT_TEXT and HW_DRAFT_N (a
-# caller that is not the forced flow makes them local). tmux only past the
-# box state: screen's hardcopy keeps one byte per character (#99).
+# caller that is not the forced flow makes them local). On screen the
+# hardcopy keeps one byte per character (#99), so only the box state and the
+# ASCII stash hint are read there: never the rows.
 
 # __box_plan <backend words...>: one look at the box, the decision in HW_PLAN:
 # none (empty or a placeholder), stash (a draft and no stash hint: Ctrl+S) or
@@ -3496,8 +3500,8 @@ __typeback_save() {
 # HW_DRAFT_READABLE says whether they are the whole text (no overflow marker,
 # no pasted text placeholder), HW_DRAFT_TEXT holds the text to type back.
 # 0: decided. 2: not now (a dialog is open, or a hinted draft cannot be read
-# whole: overflow, pasted text), the caller waits or looks
-# again later. 1: no (unsure box, no rows, a draft on screen).
+# whole: overflow, pasted text, screen), the caller waits or looks
+# again later. 1: no (unsure box, no rows, no box head on screen).
 __box_plan() {
   local head rows hint more pasted w again
   HW_PLAN=none HW_DRAFT_ROWS='' HW_DRAFT_READABLE=0 HW_DRAFT_TEXT='' HW_DRAFT_N=0
@@ -3538,6 +3542,10 @@ __box_plan() {
 # `round=<id> at=<epoch>` line comes before the rows, so that session's
 # PostCompact can tell this round's draft from a stale one
 # (__hw_foreign_draft). HW_PLAN retype-pending (a retype whose /compact went
+# On screen (#99, closing review of #92) a draft with no stash hint is a
+# stash with no rows (HW_DRAFT_READABLE=0: nothing is compared later, Claude
+# Code puts the draft back by itself) and one under the hint is 2, as it can
+# be neither stashed nor read back.
 # in without its CR, so the cleared draft is not back in the box yet) adds a
 # `text=<HW_DRAFT_TEXT>` line after that, the text to type back, with `\` as
 # `\\` and a newline as `\n` (#99: a retyped draft can have more lines). A stamped
@@ -3552,6 +3560,13 @@ __box_draft_write() {
     textl="${HW_DRAFT_TEXT//\\/\\\\}"; textl="text=${textl//$'\n'/\\n}"$'\n'
   fi
   [ -z "${2:-}" ] || [ -z "${BOX_SAVED_PATH:-}" ] || savedl="saved=$BOX_SAVED_PATH"$'\n'
+    if [ "$1" = screen ]; then
+      head="$(__mux_box_head_screen "$2" "$3")" || return 1
+      read -r hint more pasted <<< "$head"
+      [ "$hint" = 1 ] && return 2
+      HW_PLAN=stash
+      return 0
+    fi
   tmp="$(mktemp "$1.XXXXXX" 2>/dev/null)" \
     && { printf 'mode=%s\nreadable=%s\n%s%s%s%s\n' "$HW_PLAN" "$HW_DRAFT_READABLE" "$stamp" "$textl" "$savedl" "$HW_DRAFT_ROWS" > "$tmp" \
       && mv -f "$tmp" "$1" || rm -f "$tmp"; } 2>/dev/null

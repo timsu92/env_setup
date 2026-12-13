@@ -225,28 +225,14 @@ __hw_prompt_queued() {
 # open dialog) is waited out: the box is checked again every
 # SMART_COMPACT_BOX_POLL_SEC until it leaves that state, for as long as claude
 # lives. On screen (#99) the hardcopy keeps one byte per character, so the
-# rows are never the text: a draft is stashed (readable=0, nothing compared
-# later), and under a stash hint it is waited out, as it can be neither
-# stashed nor read back (__box_plan, which nudges share, stays tmux only).
+# rows are never the text: __box_plan stashes a draft (readable=0, nothing
+# compared later), and one under a stash hint is waited out, as it can be
+# neither stashed nor read back.
 # 1: the flow cannot start (unsure box, no rows, claude gone).
 __hw_draft_plan() {
-  local rc head hint more pasted
+  local rc
   while :; do
-    if [ "$1" = screen ]; then
-      HW_PLAN=none HW_DRAFT_ROWS='' HW_DRAFT_READABLE=0 HW_DRAFT_TEXT='' HW_DRAFT_N=0
-      case "$(__mux_inputbox_state "$@")" in
-        empty|placeholder) return 0 ;;
-        draft)
-          head="$(__mux_box_head_screen "$2" "$3")" || return 1
-          read -r hint more pasted <<< "$head"
-          [ "$hint" = 1 ] || { HW_PLAN=stash; return 0; }
-          rc=2 ;;
-        dialog) rc=2 ;;
-        *) return 1 ;;
-      esac
-    else
-      __box_plan "$@"; rc=$?
-    fi
+    __box_plan "$@"; rc=$?
     [ "$rc" = 2 ] || return "$rc"
     __proc_claude_alive || return 1
     sleep "$SMART_COMPACT_BOX_POLL_SEC"
@@ -1056,7 +1042,8 @@ __hw_foreign_draft() {
 # Code puts it back, a typed-back draft at once, a note (stderr or smart-compact-restore.log) and
 # never a key. It is stale (not compared) when the board now is another round than <id>, or when
 # <epoch> is SMART_COMPACT_COMPACT_TTL_SEC or more ago (a nudge whose session never compacted then).
-# tmux only (a nudge clears no draft on screen). The prompt goes back by the blocked prompt's rules
+# Compared on tmux only (a nudge stashes a draft on screen too, but with no rows: Claude Code puts
+# it back, nothing is compared). The prompt goes back by the blocked prompt's rules
 # (__hw_resume, __hw_after: a CR only when the box holds it as it was, put back first when Claude Code
 # did not, nothing into a queued box or a dialog, no CR on screen). The agent was not interrupted, so
 # no 繼續.

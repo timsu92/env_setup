@@ -77,6 +77,9 @@ HW_PROMPT="$SDIR/smart-compact-prompt"
 # Ctrl+U and typed back right after /compact), `readable=1|0` (whether the rows
 # below are the whole text), then the box's rows as they were.
 HW_DRAFT="$SDIR/smart-compact-draft"
+# The UserPromptSubmit hook that blocked a prompt while __hw_hold_foreign waited (#106): `<pid> <start>`
+# of the entry hooks/smart-compact.sh that runs it (see __hw_hold_prompt).
+HW_PROMPT_HOOK="$SDIR/smart-compact-prompt-hook"
 
 __stamp_turn() {
   [ -n "$SDIR" ] || return 0
@@ -139,7 +142,7 @@ __hw_phase() {
   [ "$1" = queued ] || HW_ahead=0
   if [ "$1" = idle ]; then
     HW_stop_pending=0 HW_interrupted=0 HW_pc_pid=''
-    rm -f "$HW_PROMPT" "$HW_DRAFT" 2>/dev/null
+    rm -f "$HW_PROMPT" "$HW_DRAFT" "$HW_PROMPT_HOOK" 2>/dev/null
   fi
   return 0
 }
@@ -539,7 +542,7 @@ __on_precompact() {
 __on_session_start() {
   case "$(__field source)" in startup|resume|clear) ;; *) return 0 ;; esac
   [ -n "$SDIR" ] || return 0
-  rm -f "$HW_PROMPT" "$HW_DRAFT" 2>/dev/null
+  rm -f "$HW_PROMPT" "$HW_DRAFT" "$HW_PROMPT_HOOK" 2>/dev/null
   [ -e "$HW_STATE" ] || return 0
   __lock "$HW_LOCK" || return 0
   __hw_read
@@ -934,8 +937,11 @@ __hw_hold_foreign() {
   if [ "$HW_phase" = waiting ]; then
     # (before going idle, which deletes HW_PROMPT and HW_DRAFT)
     if __proc_claude_alive; then
-      go=1 HW_had_prompt=0 HW_prompt=''
-      if [ -r "$HW_PROMPT" ]; then HW_had_prompt=1; HW_prompt="$(cat "$HW_PROMPT" 2>/dev/null)"; fi
+      go=1 HW_had_prompt=0 HW_prompt='' HW_prompt_hook=''
+      if [ -r "$HW_PROMPT" ]; then
+        HW_had_prompt=1; HW_prompt="$(cat "$HW_PROMPT" 2>/dev/null)"
+        HW_prompt_hook="$(cat "$HW_PROMPT_HOOK" 2>/dev/null)"
+      fi
       # (only a nudge's file counts, see __hw_foreign_draft)
       __box_draft_read "$HW_DRAFT" || DF_rid=''
     fi
@@ -952,14 +958,27 @@ __hw_hold_foreign() {
 # the forced flow: kept in HW_PROMPT and blocked. Only while that hold is still on (waiting, held=1),
 # checked and written under the lock the held hook reads the file in, so the prompt is either found
 # there or, the hold over, passes the gate (1: nothing written, nothing printed).
+# Claude Code takes the block, and puts the prompt back into the box, only once this whole hook is
+# over: the entry hooks/smart-compact.sh, this flow's parent, which waits for the planned flow too.
+# The hold can end before that, so the entry's pid and start time go into HW_PROMPT_HOOK with the
+# prompt, and __hw_foreign_after waits for it (nothing is written when the parent is not the entry,
+# a flow run on its own).
 __hw_hold_prompt() {
-  local tmp
+  local tmp hook=''
+  case "$({ tr '\0' ' ' < "/proc/$PPID/cmdline"; } 2>/dev/null)" in
+    *smart-compact.sh*) hook="$PPID $(__proc_start "$PPID")" ;;
+  esac
   __lock "$HW_LOCK" || return 1
   __hw_read
   if [ "$HW_phase" != waiting ] || [ "$HW_held" != 1 ]; then __unlock; return 1; fi
   tmp="$(mktemp "$HW_PROMPT.XXXXXX" 2>/dev/null)" \
     && { printf '%s' "$(__field prompt)" > "$tmp" && mv -f "$tmp" "$HW_PROMPT" || { rm -f "$tmp"; false; }; } 2>/dev/null \
     || { __unlock; return 1; }
+  rm -f "$HW_PROMPT_HOOK" 2>/dev/null
+  if [ -n "$hook" ]; then
+    tmp="$(mktemp "$HW_PROMPT_HOOK.XXXXXX" 2>/dev/null)" \
+      && { printf '%s\n' "$hook" > "$tmp" && mv -f "$tmp" "$HW_PROMPT_HOOK" || rm -f "$tmp"; } 2>/dev/null
+  fi
   __unlock
   __emit_block
 }
@@ -1020,6 +1039,7 @@ __hw_foreign_after() {
     esac
     [ -n "$HW_draft_mode" ] || DF_saved=''
   fi
+  [ "$HW_had_prompt" != 1 ] || __hw_prompt_hook_wait "${bw[@]}" || HW_had_prompt=0
   [ -n "$HW_draft_mode" ] || [ "$HW_had_prompt" = 1 ] || return 0
   [ -n "$backend" ] || return 0
   HW_CMP=''
@@ -1028,6 +1048,31 @@ __hw_foreign_after() {
   if [ -n "$HW_draft_mode" ] && [ -n "$DF_saved" ]; then
     if [ "$HW_draft_mode" = retype ] && [ "$HW_CMP" = same ]; then rm -f "$DF_saved"; else __hw_saved_keep "${HW_CMP:-unsure}"; fi
   fi
+}
+
+# __hw_prompt_hook_wait <backend words...>: before the blocked prompt is compared, the UserPromptSubmit
+# hook that blocked it (HW_prompt_hook, `<pid> <start>`, see __hw_hold_prompt) must be over: until then
+# Claude Code still shows the prompt as queued and has not put it back. Waits up to
+# SMART_COMPACT_PROMPT_HOOK_WAIT_SEC for that process (a pid now another process's, by its start time,
+# counts as over), then up to 1 s more for a box that still reads queued to be redrawn. 1 (with a
+# note, nothing sent) when the hook has not ended by then. Nothing recorded: 0 at once.
+__hw_prompt_hook_wait() {
+  local pid start end i
+  read -r pid start _ <<< "${HW_prompt_hook:-}"
+  case "$pid" in ''|*[!0-9]*) return 0 ;; esac
+  end=$(( $(date +%s) + SMART_COMPACT_PROMPT_HOOK_WAIT_SEC ))
+  while kill -0 "$pid" 2>/dev/null && [ "$(__proc_start "$pid")" = "$start" ]; do
+    if [ "$(date +%s)" -ge "$end" ]; then
+      __hw_note "the blocked prompt was not resubmitted (its UserPromptSubmit hook did not end)"
+      return 1
+    fi
+    sleep 0.1
+  done
+  for ((i = 0; i < 10; i++)); do
+    [ "$(__mux_inputbox_state "$@")" = queued ] || break
+    sleep 0.1
+  done
+  return 0
 }
 
 # __hw_saved_keep <why>: a cleared draft that is not back in the box as it was keeps its copy: the one the

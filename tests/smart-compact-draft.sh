@@ -526,6 +526,29 @@ put_back 'fix the bug'; echo 0 > "$CC/ncap"
 printf '[ "$1" -ge 6 ] && [ ! -e "%s" ] && { echo later > "%s"; bash "%s" draw; }; true\n' "$CC/queued" "$CC/queued" "$T/cc.sh" > "$CC/on-capture"
 hold_off
 ck hold-prompt-queued-race "keys= note=yes" "keys=$(keys) note=$(herr_has 'not resubmitted (input box: queued)')"
+# (#106 review, codex P2) the round ends while the UserPromptSubmit hook that blocked the prompt is still running:
+# Claude Code still shows the prompt as queued, and puts it back only once that hook is over. The held hook waits
+# for the process named in smart-compact-prompt-hook (here a stand-in), then up to 1 s for a box still queued.
+pstart() { sed 's/.*) //' "/proc/$1/stat" | cut -d' ' -f20; }
+# hook_race <hook ends after> <box redrawn after>: the prompt is blocked, then made to look as if its hook still ran
+hook_race() {
+  send UserPromptSubmit --arg prompt 'fix the bug'
+  echo 'fix the bug' > "$CC/queued"; cc_draw
+  sleep "$1" & SPID=$!
+  printf '%s %s\n' "$SPID" "$(pstart "$SPID")" > "$SDIR/smart-compact-prompt-hook"
+  ( sleep "$2"; rm -f "$CC/queued"; put_back 'fix the bug' ) & RPID=$!
+}
+cc_reset; hold_on; hook_race 1.5 1.4
+hold_off; wait "$SPID" "$RPID" 2>/dev/null
+ck hold-prompt-hook-still-running "keys=<CR> sent=fix the bug" "keys=$(keys) sent=$(head -n1 "$CC/submitted" 2>/dev/null)"
+# the hook is over a moment before Claude Code redraws the box: the queued box gets up to 1 s
+cc_reset; hold_on; hook_race 0.8 1.3
+hold_off; wait "$SPID" "$RPID" 2>/dev/null
+ck hold-prompt-hook-box-late "keys=<CR> sent=fix the bug" "keys=$(keys) sent=$(head -n1 "$CC/submitted" 2>/dev/null)"
+# the hook does not end within SMART_COMPACT_PROMPT_HOOK_WAIT_SEC: not sent, a note
+cc_reset; SMART_COMPACT_PROMPT_HOOK_WAIT_SEC=1 hold_on; hook_race 30 0.5
+hold_off; kill "$SPID" 2>/dev/null; wait "$SPID" "$RPID" 2>/dev/null
+ck hold-prompt-hook-timeout "keys= note=yes" "keys=$(keys) note=$(herr_has 'not resubmitted (its UserPromptSubmit hook did not end)')"
 # a background agent's hand-back is not the user speaking: never blocked
 cc_reset; hold_on
 send UserPromptSubmit --arg prompt '<task-notification> done'
@@ -539,6 +562,20 @@ kill -TERM "$(hw pc_pid)" 2>/dev/null
 for ((i = 0; i < 30; i++)); do kill -0 "$HPID" 2>/dev/null || break; sleep 0.1; done
 ck hold-prompt-unhold "keys= phase=standby box=fix the bug kept=" "keys=$(keys) phase=$(hw phase) box=$(cc_rows) kept=$(cat "$SDIR/smart-compact-prompt" 2>/dev/null)"
 hold_off
+# (#106 review) the resubmitted prompt meets a gate that still says switch: right after the compact the hold
+# followed, the context is below SMART_COMPACT_MIN_CONTEXT (no assistant record after the compact boundary), so
+# the forced flow cannot start again: a direct switch, the prompt passes, no second /compact, no loop
+mkdir -p "$(dirname "$TP")"
+printf '%s\n' '{"type":"assistant","isSidechain":false,"message":{"model":"claude-fake","role":"assistant","usage":{"input_tokens":0,"cache_read_input_tokens":300000,"cache_creation_input_tokens":0,"output_tokens":5}}}' \
+  '{"type":"system","subtype":"compact_boundary"}' '{"type":"user","message":{"role":"user","content":"summary"}}' > "$TP"
+cc_reset; hold_on
+send UserPromptSubmit --arg prompt 'fix the bug'
+put_back 'fix the bug'
+hold_off
+seq_set "switch 2" "switch 2" "switch 2"
+send UserPromptSubmit --arg prompt 'fix the bug'
+ck hold-resubmit-gate-switch "keys=<CR> out= switched=cswap switch 2 phase=standby" "keys=$(keys) out=$(out) switched=$(switched) phase=$(hw phase)"
+rm -f "$TP"
 # no hold (no board): a prompt in standby passes the gate as before
 cc_reset; reset
 send UserPromptSubmit --arg prompt 'fix the bug'

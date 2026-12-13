@@ -94,6 +94,10 @@ SMART_COMPACT_BOX_POLL_SEC="${SMART_COMPACT_BOX_POLL_SEC:-2}"
 SMART_COMPACT_RESTORE_WAIT_SEC="${SMART_COMPACT_RESTORE_WAIT_SEC:-10}"
 # The longest the restore follower waits for a box it cannot read to change.
 SMART_COMPACT_RESTORE_GIVEUP_SEC="${SMART_COMPACT_RESTORE_GIVEUP_SEC:-900}"
+# How long the hold of a foreign compact, once over, waits for the UserPromptSubmit hook that blocked a
+# prompt meanwhile to end (Claude Code puts the prompt back only after that, #106), before it gives the
+# prompt up with a note.
+SMART_COMPACT_PROMPT_HOOK_WAIT_SEC="${SMART_COMPACT_PROMPT_HOOK_WAIT_SEC:-10}"
 
 # ---- cswap add and cswap switch (what the gate runs itself, see __gate) ----
 # Tests may override all of these through the environment.

@@ -349,6 +349,8 @@ __hw_start() {
     # rows are all that is left of it, so they stay)
     if [ "$rc" = 3 ] && [ -n "$BOX_SAVED_PATH" ]; then
       rm -f "$HW_DRAFT" 2>/dev/null
+    elif [ "$rc" = 3 ] && [ "$HW_PLAN" = retype ]; then
+      echo "smart-compact: /compact was typed but its Enter did not go through; the draft was cleared, could not be typed back, and its copy could not be saved (its rows are in $HW_DRAFT until this flow next starts)" >&2
     elif [ "$rc" = 3 ]; then
       echo "smart-compact: /compact was typed but its Enter did not go through; the draft is in Claude Code's stash (Ctrl+S on an empty box brings it back), its rows are kept in $HW_DRAFT" >&2
     else
@@ -806,6 +808,8 @@ __hw_foreign_draft() {
   HW_had_prompt=0 HW_prompt='' HW_was_interrupted=0
   HW_draft_mode="$DF_mode" HW_draft_readable="$DF_readable" HW_draft_rows="$DF_rows"
   rm -f "$HW_DRAFT" 2>/dev/null
+  # (a copy is only ever one of __draft_save's files in this session's directory: anything else is not touched)
+  __draft_saved_ok "$DF_saved" "$SDIR" || DF_saved=''
   __round_read
   if { [ "$RB_exists" = 1 ] && [ "$RB_id" != "$DF_rid" ]; } || [ $(( $(date +%s) - DF_at )) -ge "$SMART_COMPACT_COMPACT_TTL_SEC" ]; then
     # (stale: not compared, but a draft that was taken out of the box and never put back still has its copy)

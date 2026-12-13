@@ -7,7 +7,7 @@
 # `send-keys` fails with FAKE_FAIL_SEND_KEYS=1, and a `send-keys -l` of a lone CR
 # fails without running $FAKE_ON_SEND while the file $FAKE_FAIL_CR holds a
 # number above 0 (each such CR takes one off), and so does a `send-keys -l` of
-# exactly the text $FAKE_FAIL_LIT; `load-buffer`/`paste-buffer` do nothing
+# exactly one of the lines of $FAKE_FAIL_LIT; `load-buffer`/`paste-buffer` do nothing
 # unless $FAKE_BUFFER_DIR or $FAKE_ON_SEND is set (see below); everything else does nothing.
 # When $FAKE_SCREEN_DIR is set and holds a file named after the pane given by -t
 # (e.g. %5), that pane has a screen of its own: `capture-pane -t %5` prints the
@@ -70,7 +70,9 @@ for ((n = 1; n <= $#; n++)); do
       [ -n "${FAKE_ON_CAPTURE:-}" ] && bash -c "$FAKE_ON_CAPTURE"
       [ -r "$screen" ] && cat "$screen"; exit 0 ;;
     send-keys)
-      [ -n "${FAKE_FAIL_LIT:-}" ] && [ "${*: -1}" = "$FAKE_FAIL_LIT" ] && exit 1
+      if [ -n "${FAKE_FAIL_LIT:-}" ]; then
+        while IFS= read -r lit; do [ "${*: -1}" = "$lit" ] && exit 1; done <<< "$FAKE_FAIL_LIT"
+      fi
       if [ -n "${FAKE_FAIL_CR:-}" ] && [ "${*: -1}" = $'\r' ]; then
         c="$(cat "$FAKE_FAIL_CR" 2>/dev/null)"
         case "$c" in ''|*[!0-9]*) c=0 ;; esac

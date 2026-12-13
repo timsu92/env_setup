@@ -1479,6 +1479,14 @@ ck nudge-draft-hint-cr-fails "C-e C-u|/compact|<CR>|<CR>|session sidB sent $NOW|
 : > "$FAKE_LOG"
 mnudge "$((NOW + 121))"
 ck nudge-draft-hint-cr-later "<CR>|fix the bug|session sidB sent $((NOW + 121))|fix the bug|mode=retype|fix the bug 600" "$(k5 | tr '\n' '|')$(bsb)|$(cc_rows)|$(head -n1 "$BDRAFT" 2>/dev/null)|$(saved "$BDRAFT")" "121 s later the lap sees the half-sent nudge: one CR, then the draft typed back into the box; the file becomes a plain retype that still names the copy, and the copy is kept"
+# neither /compact nor the draft can be typed after the clear (#100 review): no compact is coming, so the copy of the
+# draft is named in sidB's restore log, the draft file goes and the claim is given back
+mdraft 'fix the bug'; echo "$HINT" > "$CC/hint"; cc_draw
+FAKE_FAIL_LIT="/compact $NTXT"$'\n''fix the bug' mnudge "$NOW"
+blog="$IC_TMP_BASE/-x/sidB/smart-compact-restore.log"
+bcopy="$(ls "$IC_TMP_BASE/-x/sidB"/smart-compact-draft-saved.* 2>/dev/null)"
+ck nudge-draft-hint-unsent-noted "started $NOW|no file|fix the bug 600|yes" "$(bd)|$([ -e "$BDRAFT" ] && echo file || echo no file)|$(cat "$bcopy" 2>/dev/null) $(stat -c %a "$bcopy" 2>/dev/null)|$([ -n "$bcopy" ] && grep -qF "kept in $bcopy" "$blog" 2>/dev/null && echo yes || echo no)" "the /compact text and the type-back both fail: no mark, no draft file, a 0600 copy of the draft, and sidB's restore log names that copy"
+
 # the claim is given back only while the board still holds it (#100 review): a board another round put in its place,
 # or a compacting that sidB's own PreCompact wrote meanwhile, is left as it is
 for kind in replaced replaced-same-line compacting; do

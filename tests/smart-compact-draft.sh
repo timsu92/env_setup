@@ -44,6 +44,12 @@ ck start-draft-hint-cr-fails-kept "fix the bug 600|yes" "$(cat "$f" 2>/dev/null)
 send SessionStart --arg source startup
 hw_state phase=stopping phase_at=1; send Stop
 ck start-draft-hint-cr-fails-survives "fix the bug" "$(cat "$f" 2>/dev/null)"
+# the same, and the copy cannot be written either: the note says so, and does not send the user to the stash
+mkdir -p "$T/mkbin"
+printf '#!/bin/bash\ncase "$*" in *smart-compact-draft-saved*) exit 1 ;; esac\nexec /usr/bin/mktemp "$@"\n' > "$T/mkbin/mktemp"; chmod +x "$T/mkbin/mktemp"
+reset; cc_reset 'fix the bug'; echo '  draft stashed · ctrl+s to restore' > "$CC/hint"; cc_draw; echo 2 > "$T/crs"; seq_set "switch 2" "switch 2" "switch 2"
+PATH="$T/mkbin:$PATH" FAKE_FAIL_CR="$T/crs" send PreToolUse --arg tool_name Bash
+ck start-draft-hint-cr-fails-unsaved "no copy|1|0" "$([ -n "$(savedf)" ] && echo copy || echo no copy)|$(grep -c 'its copy could not be saved' "$T/err")|$(grep -c "Claude Code's stash" "$T/err")"
 # the /compact goes through but the draft cannot be typed back after it: a copy and the same kind of note
 reset; cc_reset 'fix the bug'; echo '  draft stashed · ctrl+s to restore' > "$CC/hint"; cc_draw; seq_set "switch 2"
 FAKE_FAIL_LIT='fix the bug' send PreToolUse --arg tool_name Bash

@@ -125,4 +125,7 @@ reset
 FAKE_FAIL_LIT=hi FAKE_ON_SEND="$REC" tmux send-keys -l -t %1 hi; r1=$?
 FAKE_FAIL_LIT=hi FAKE_ON_SEND="$REC" tmux send-keys -l -t %1 ho; r2=$?
 ck fail-lit "1 0|1" "$r1 $r2|$(wc -l < "$REC_FILE")" "FAKE_FAIL_LIT=hi: typing exactly hi fails without the script, typing ho goes through"
+reset
+FAKE_FAIL_LIT=$'hi\nho' FAKE_ON_SEND="$REC" tmux send-keys -l -t %1 ho; r1=$?
+ck fail-lit-lines "1|0" "$r1|$(wc -l < "$REC_FILE")" "FAKE_FAIL_LIT with two lines: typing the second one fails too"
 exit $fail

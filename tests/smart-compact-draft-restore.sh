@@ -176,6 +176,16 @@ ck nudged-saved-new-file "older draft|fix the bug 600|blocked command|note=yes" 
 # a stale pending (another round): not typed back, but the note names the copy
 cc_reset; STAMP='round=g0 at=1' nudged retype-pending board 'text=fix the bug' "saved=$CP" 'fix the bug'; copy 'fix the bug'; sleep 1.5; rm -f "$BOARD"; hook_end 10 >/dev/null
 ck nudged-pending-stale-noted "keys=|copy=fix the bug|note=yes" "keys=$(keys)|copy=$(cat "$CP" 2>/dev/null)|note=$(grep -qF "kept in $CP" "$T/err-held" && echo yes || echo no)" "a pending type-back of another round: nothing typed, the copy stays and a note names it"
+# a saved= line that is not one of the copies in this session's directory is never deleted or used (#100 review)
+n=0
+for bad in '../victim' "$SDIR/../smart-compact-draft-saved.v" "$SDIR/sub/smart-compact-draft-saved.v"; do
+  n=$((n + 1))
+  cc_reset 'fix the bug'; nudged retype board "saved=$bad" 'fix the bug'
+  victim="$bad"; case "$victim" in /*) ;; *) victim="$SDIR/$bad" ;; esac
+  mkdir -p "${victim%/*}"; echo keep > "$victim"
+  sleep 1.5; rm -f "$BOARD"; hook_end 10 >/dev/null
+  ck "nudged-saved-tampered-$n" "keep|keys=" "$(cat "$victim" 2>/dev/null)|keys=$(keys)" "saved=$bad and the draft back as it was: that file is not deleted, no key"
+done
 rm -f "$BOARD"
 unset SMART_COMPACT_ROUND_POLL_SEC
 

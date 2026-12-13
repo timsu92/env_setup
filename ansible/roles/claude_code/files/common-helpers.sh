@@ -2463,6 +2463,10 @@ __round_nudge() {
     fi
     case "$rc" in 0|3) continue ;; esac
     rm -f "${pick_dir[i]}/smart-compact-draft" 2>/dev/null
+    # (no compact is coming, so no PostCompact will name the copy of a draft that could not be typed back: the note
+    # goes into that session's restore log, where the forced flow's follower writes its notes too)
+    [ -z "$BOX_SAVED_PATH" ] || printf 'smart-compact: a nudge cleared the draft out of the input box and could not type it back; it is kept in %s\n' \
+      "$BOX_SAVED_PATH" >> "${pick_dir[i]}/smart-compact-restore.log" 2>/dev/null
     __round_nudge_unclaim "$sid" "$now" "$rc" "$prev" "$claim_id" || return 0
   done
   return 0
@@ -3324,7 +3328,8 @@ __box_draft_read() {
     if [ "$n" -le 4 ] && [ "$got" = 0 ] && [ -n "$DF_rid" ] && [ "$DF_mode" = retype-pending ] && [ -z "$DF_text" ] && [[ "$l" == text=* ]]; then
       DF_text="${l#text=}"; continue
     fi
-    if [ "$n" -le 5 ] && [ "$got" = 0 ] && [ -n "$DF_rid" ] && [ -z "$DF_saved" ] && [[ "$l" == saved=* ]]; then
+    if [ "$n" -le 5 ] && [ "$got" = 0 ] && [ -n "$DF_rid" ] && [ -z "$DF_saved" ] && [[ "$l" == saved=* ]] \
+        && { [ "$DF_mode" = retype ] || [ "$DF_mode" = retype-pending ]; }; then
       DF_saved="${l#saved=}"; continue
     fi
     if [ "$got" = 1 ]; then DF_rows+=$'\n'"$l"; else DF_rows="$l" got=1; fi
@@ -3505,6 +3510,16 @@ __draft_save() {
   printf '%s' "$f"
 }
 
+# __draft_saved_ok <path> <dir>: true when <path> is one of __draft_save's
+# copies in <dir>: its directory is exactly <dir> and its name is
+# smart-compact-draft-saved.<something> with no `/` and no `..` in it. A
+# `saved=` line read from a file is used (deleted, named) only then.
+__draft_saved_ok() {
+  local b="${1##*/}"
+  [ -n "$1" ] && [ -n "$2" ] && [ "${1%/*}" = "$2" ] || return 1
+  [[ "$b" == smart-compact-draft-saved.?* ]] && [[ "$b" != *..* ]] && [[ "${1#"$2"/}" != */* ]]
+}
+
 # __box_save: HW_DRAFT_TEXT kept with __draft_save in BOX_SAVE_DIR, the copy's
 # path in BOX_SAVED_PATH (the caller resets it and names it in its note).
 __box_save() {
@@ -3523,6 +3538,7 @@ __box_pending_type_back() {
   shift 2
   f="$d/smart-compact-draft"
   __box_draft_read "$f" && [ "$DF_mode" = retype-pending ] && [ "$DF_rid" = "$rid" ] && [ -n "$DF_text" ] || return 1
+  __draft_saved_ok "$DF_saved" "$d" || DF_saved=''
   __mux_type "$@" "$DF_text" || return 0
   HW_PLAN=retype HW_DRAFT_READABLE="$DF_readable" HW_DRAFT_ROWS="$DF_rows" HW_DRAFT_TEXT="$DF_text" BOX_SAVED_PATH="$DF_saved"
   __box_draft_write "$f" "$DF_rid" "$DF_at"

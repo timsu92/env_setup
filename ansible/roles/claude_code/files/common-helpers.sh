@@ -3773,14 +3773,19 @@ __box_pending_type_back() {
 # Claude Code 2.1.336 (spike, 100-column pane): column 0 of the first box row
 # is ❯, column 1 U+00A0, the text starts at column 2; continuation rows start
 # with 2 spaces and the 2 rightmost columns stay empty, so the text is the pane
-# width minus 4 wide. A line longer than that breaks at its last space that
-# still fits (the char right after a full row counts), and that space is
-# dropped; with no such space the row is cut where it is full. capture-pane
-# drops trailing spaces, so the screen cannot tell a typed newline from a wrap:
-# the original is laid out and compared row by row instead of rebuilt from the
-# screen. A CJK character is taken as 2 cells and moves to the next row when
-# it does not fit (#102 confirms the real layout). Byte-based awk (LC_ALL=C)
-# with its own UTF-8 decoding, so no UTF-8 locale is needed.
+# width minus 4 wide. Each line is wrapped word by word, the words being what
+# lies between single spaces (Claude Code 2.1.346, measured by #102: wrap-ansi
+# in hard mode). A word that does not fit what is left of the row but fits a
+# whole row moves to the next row, and the space before it stays behind
+# (trailing, so not seen). A word wider than a row is cut where it stands,
+# right after what the row already holds, unless starting it on the next row
+# saves a cut; then it starts there. Spaces that would start a wrapped row are
+# dropped, while the spaces a line starts with are kept. capture-pane drops
+# trailing spaces, so the screen cannot tell a typed newline from a wrap: the
+# original is laid out and compared row by row instead of rebuilt from the
+# screen. A CJK character is 2 cells and never split: one that does not fit
+# goes to the next row (2.1.346: 48 fill a 96-cell row). Byte-based awk
+# (LC_ALL=C) with its own UTF-8 decoding, so no UTF-8 locale is needed.
 __BOX_AWK_U8='
 function u8init(   i) { for (i = 1; i < 256; i++) ORD[sprintf("%c", i)] = i }
 function u8wide(cp) {
@@ -3809,28 +3814,42 @@ function u8split(s,   n, i, j, len, b, k, c, cp) {
 function rtrim(s) { sub(/ +$/, "", s); return s }
 # layout <text> <width>: ROWS[1..m] the rows of the text, trailing spaces
 # trimmed; returns m. Each newline starts a row, an empty line is an empty row.
-function layout(t, w,   nl, L, k, m, n, a, b, cells, p, i, row) {
-  m = 0
+# The rules are in the comment above; RN, RC and PUSHED are the row being
+# filled, its cells and whether this line has wrapped yet.
+function newrow() { ROWS[++M] = rtrim(RN); RN = ""; RC = 0; PUSHED = 1 }
+function layout(t, w,   nl, L, k, n, i, j, x, lw, rem) {
+  M = 0
   if (t == "") return 0
   nl = split(t, L, "\n")
   for (k = 1; k <= nl; k++) {
     n = u8split(L[k])
-    if (n == 0) { ROWS[++m] = ""; continue }
-    a = 1
-    while (a <= n) {
-      cells = 0
-      for (b = a; b <= n && cells + WD[b] <= w; b++) cells += WD[b]
-      row = ""
-      if (b > n) { for (i = a; i <= n; i++) row = row CH[i]; ROWS[++m] = rtrim(row); break }
-      if (b == a) b = a + 1
-      p = 0
-      for (i = b; i > a; i--) if (CH[i] == " ") { p = i; break }
-      if (p) { for (i = a; i < p; i++) row = row CH[i]; a = p + 1 }
-      else { for (i = a; i < b; i++) row = row CH[i]; a = b }
-      ROWS[++m] = rtrim(row)
+    if (n == 0) { ROWS[++M] = ""; continue }
+    RN = ""; RC = 0; PUSHED = 0
+    for (i = 1; ; i = j + 1) {
+      lw = 0
+      for (j = i; j <= n && CH[j] != " "; j++) lw += WD[j]
+      if (i > 1) {
+        if (RC >= w) newrow()
+        if (RC > 0 || !PUSHED) { RN = RN " "; RC++ }
+      }
+      if (lw > w) {
+        rem = w - RC
+        if (int((lw - 1) / w) < 1 + int((lw - rem - 1) / w)) newrow()
+        for (x = i; x < j; x++) {
+          if (RC + WD[x] > w) newrow()
+          RN = RN CH[x]; RC += WD[x]
+          if (RC == w && x < j - 1) newrow()
+        }
+      } else {
+        if (RC + lw > w && RC > 0 && lw > 0) newrow()
+        for (x = i; x < j; x++) RN = RN CH[x]
+        RC += lw
+      }
+      if (j > n) break
     }
+    ROWS[++M] = rtrim(RN)
   }
-  return m
+  return M
 }
 '
 
@@ -3852,7 +3871,10 @@ __box_render() {
 # break read as a newline would also be a wrap or a hard cut at width M, the
 # rows may be another width's layout with one newline fewer, so rc 1 (the
 # caller waits, as #96 did for any newline), however sure the other breaks are. A `[Pasted text …]` placeholder is not
-# the text. The answer laid out again must give the same rows. Three cases read
+# the text. The answer laid out again must give the same rows. A full row that
+# holds a space and is read as a wrap is rc 1 too when joining it to the next
+# row with no space (one word wider than a row, cut where it stands) lays out
+# to the same rows (#102). Three cases read
 # wrong and lay out to the same rows: a space typed right at a full row's edge
 # (read as a hard cut), extra spaces at a break (read as one) and a newline
 # typed where a wrap could also be (read as a wrap, so a space).
@@ -3861,26 +3883,32 @@ __box_unwrap() {
     function cells(s,   n, i, c) { n = u8split(s); c = 0; for (i = 1; i <= n; i++) c += WD[i]; return c }
     function firstwide(s) { return u8split(s) > 0 && WD[1] == 2 }
     function firstword(s) { sub(/ .*/, "", s); return s }
+    # joined(<k>): the rows joined by S[], with break <k> (0: none) joined with no space
+    function joined(cut,   i, o) { o = R[1]; for (i = 1; i < n; i++) o = o (i == cut ? "" : S[i]) R[i + 1]; return o }
+    function same(o,   i) { if (layout(o, w) != n) return 0; for (i = 1; i <= n; i++) if (ROWS[i] != R[i]) return 0; return 1 }
     BEGIN { u8init(); t = ENVIRON["IC_TXT"]; t = substr(t, 1, length(t) - 1)
       w = ENVIRON["IC_W"] + 0; if (w < 2) w = 2
       n = split(t, R, "\n")
       if (n == 0) exit 1
       pj = R[1]; for (k = 2; k <= n; k++) pj = pj " " R[k]
       if (pj ~ ENVIRON["IC_PASTED"]) exit 1
-      out = R[1]; mx = 0; amb = 0
+      mx = 0; amb = 0
       for (k = 1; k <= n; k++) { C[k] = cells(R[k]); if (C[k] > mx) mx = C[k] }
       for (k = 1; k < n; k++) {
-        c = C[k]
-        if (index(R[k], " ") == 0 && (c == w || (c == w - 1 && firstwide(R[k + 1])))) out = out R[k + 1]
-        else if (c + 1 + cells(firstword(R[k + 1])) > w) out = out " " R[k + 1]
+        c = C[k]; full = c == w || (c == w - 1 && firstwide(R[k + 1]))
+        if (index(R[k], " ") == 0 && full) S[k] = ""
+        else if (c + 1 + cells(firstword(R[k + 1])) > w) { S[k] = " "; if (full) FW[k] = 1 }
         else {
-          out = out "\n" R[k + 1]
+          S[k] = "\n"
           if ((index(R[k], " ") == 0 && c == mx) || c + 1 + cells(firstword(R[k + 1])) > mx) amb = 1
         }
       }
       if (amb && mx < w) exit 1
-      if (layout(out, w) != n) exit 1
-      for (k = 1; k <= n; k++) if (ROWS[k] != R[k]) exit 1
+      out = joined(0)
+      if (!same(out)) exit 1
+      # (#102) a full row with a space read as a wrap: when the row below would also be the rest of
+      # one word wider than a row, cut right there, both texts give these rows
+      for (k = 1; k < n; k++) if (FW[k] && same(joined(k))) exit 1
       printf "%s", out
     }'
 }

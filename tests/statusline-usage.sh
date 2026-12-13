@@ -7,7 +7,9 @@ BASH_BIN="$(command -v bash)"
 UID_N="$(id -u)"
 T="$(mktemp -d)"
 HD="$T/hints"
-FAKE_EMAIL="statusline-test@example.invalid"
+# (the pid in it: the cache below sits at a fixed path outside $T, and copies of this test run in parallel would
+# otherwise write and delete each other's)
+FAKE_EMAIL="statusline-test-$$@example.invalid"
 CACHE="/tmp/claude-$UID_N/ratelimit-$FAKE_EMAIL"
 # The old ratelimit cache lived in /tmp/claude-<uid>/, which a fresh test container lacks:
 # make it so the cache rows below can write a cache, and remove it again if made here.

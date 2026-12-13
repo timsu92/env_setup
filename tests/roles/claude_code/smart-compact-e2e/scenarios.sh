@@ -115,6 +115,47 @@ s_pause_typeback_multiline() {
   ok "nothing reached the model but the warm-up" test "$(turns | wc -l)" = 1
 }
 
+# ---- idle_prompt after a blocked command (spec #92: who compacts after /smart-compact-resume) ----
+# Claude Code sends idle_prompt once per turn, messageIdleNotifThresholdMs after the turn ends if the user has
+# not typed since. A slash command the hook blocks starts no turn: does an idle_prompt still come after it, and
+# from when is it timed? The threshold is set to 5 s in ~/.claude.json, which also checks that this is where
+# Claude Code reads it (with the 60 s default the first row would time out).
+_idle_ts() { events Notification 'select(.notification_type == "idle_prompt") | ._ts' | sed -n "${1}p"; }
+_ups_ts() { events UserPromptSubmit '._ts' | tail -n1; }
+_stop_ts() { events Stop '._ts' | tail -n1; }
+# _ms <from> <to>: milliseconds between two spy stamps
+_ms() { python3 -c 'import sys; print(int((float(sys.argv[2]) - float(sys.argv[1])) * 1000))' "$1" "$2"; }
+_idles() { nevents Notification 'select(.notification_type == "idle_prompt")'; }
+s_idle_after_block() {
+  e2e_setup
+  jq '.messageIdleNotifThresholdMs = 5000' "$HOME/.claude.json" > "$E/c.json" && mv "$E/c.json" "$HOME/.claude.json"
+  e2e_launch
+  turn "warm up"
+  e2e_wait 20 _at_least_idles 1
+  local d; d="$(_ms "$(_stop_ts)" "$(_idle_ts 1)")"
+  ok "messageIdleNotifThresholdMs in ~/.claude.json sets the idle_prompt delay (5 s, not the 60 s default)" test "$d" -ge 4500 -a "$d" -lt 15000
+  note "turn end -> idle_prompt: $d ms (threshold 5000)"
+  # a blocked command 2 s into the idle time: the idle_prompt that comes is timed from the command
+  turn "second"
+  sleep 2
+  submit "/smart-compact-pause"
+  e2e_wait 20 _at_least_idles 2
+  ok "an idle_prompt comes after a blocked command sent before the turn's idle_prompt" test "$(_idles)" -ge 2
+  d="$(_ms "$(_ups_ts)" "$(_idle_ts 2)")"
+  ok "...timed from the blocked command, not from the turn's end" test "$d" -ge 4500
+  note "blocked command -> idle_prompt: $d ms; turn end -> idle_prompt: $(_ms "$(_stop_ts)" "$(_idle_ts 2)") ms"
+  # a blocked command after this idle time's idle_prompt has already come: another one comes
+  sleep 1
+  submit "/smart-compact-pause"
+  e2e_wait 20 _at_least_idles 3
+  ok "an idle_prompt comes again after a blocked command sent once idle_prompt has come" test "$(_idles)" -ge 3
+  d="$(_ms "$(_ups_ts)" "$(_idle_ts 3)")"
+  note "second blocked command -> idle_prompt: $d ms"
+  ok "...again timed from the blocked command" test "$d" -ge 4500
+  ok "nothing reached the model but the two turns" test "$(turns | wc -l)" = 2
+}
+_at_least_idles() { [ "$(_idles)" -ge "$1" ]; }
+
 # ---- GNU screen ----
 s_screen_paste() {
   e2e_setup; e2e_launch screen

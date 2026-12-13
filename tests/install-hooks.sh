@@ -28,11 +28,21 @@ reg() {
   fi
   echo $?
 }
+# reg_err: like reg, but keeps stderr in $ISO/err.
+reg_err() {
+  local backend="$1"; shift
+  if [ "$backend" = python ]; then
+    PATH="$TESTS_DIR/fakes:$NOJQ" bash "$INSTALL" "$@" >/dev/null 2>"$ISO/err"
+  else
+    bash "$INSTALL" "$@" >/dev/null 2>"$ISO/err"
+  fi
+  echo $?
+}
 hwap() { reg "$1" /h/hwap.sh PreToolUse:691200 UserPromptSubmit:691200 Stop; }
 ic()   { reg "$1" /h/ic.sh PostToolUse Stop PostCompact:691200 UserPromptSubmit; }
 commands() { jq -c "[.hooks.$1[].hooks[0].command]" "$SETTINGS"; }
 
-declare -A malformed_result register_malformed
+declare -A malformed_result register_malformed skip_result
 for b in jq python; do
   rm -rf "${CLAUDE_CONFIG_DIR:?}"/*
 
@@ -166,19 +176,50 @@ JSON
   rc="$(reg $b /h/ic.sh Mixed Stop:60)"
   [ "$rc" = 10 ] && pass "$b" "registering beside malformed entries again is a no-op" || bad "$b" "register malformed again" "rc=$rc"
 
-  # An event whose value is not an array (nor null) is not ours to rewrite: both
-  # backends fail and leave settings.json as it was (jq used to error out, python
-  # turned an object into its key list and a string into its characters).
-  for v in '{"hooks":[]}' '"str"' '5'; do
-    printf '{"hooks":{"Stop":%s}}\n' "$v" > "$SETTINGS"; before="$(cat "$SETTINGS")"
-    rc="$(reg $b /h/ic.sh Stop)"
-    { [ "$rc" != 0 ] && [ "$rc" != 10 ] && [ "$(cat "$SETTINGS")" = "$before" ]; } \
-      && pass "$b" "registering on a non-array event $v fails and leaves the file" || bad "$b" "register non-array event $v" "rc=$rc $(cat "$SETTINGS")"
+  # An event whose value is not an array (nor null) is not ours to rewrite: it is
+  # skipped and left as it is, with one stderr line naming it, while the other
+  # events are still registered (jq used to error out on it, python turned an
+  # object into its key list and a string into its characters, and jq's `//`
+  # would turn false into []).
+  for v in '{"hooks":[]}' '"str"' '5' 'false' 'true'; do
+    printf '{"hooks":{"Bad":%s,"Good":[]}}\n' "$v" > "$SETTINGS"
+    rc="$(reg_err $b /h/ic.sh Bad Good)"
+    { [ "$rc" = 0 ] && [ "$(jq -c .hooks.Bad "$SETTINGS")" = "$(printf '%s' "$v" | jq -c .)" ] \
+      && [ "$(jq -c .hooks.Good "$SETTINGS")" = '[{"hooks":[{"type":"command","command":"/h/ic.sh"}]}]' ]; } \
+      && pass "$b" "non-array event $v is skipped untouched, the next event is still registered" || bad "$b" "skip non-array event $v" "rc=$rc $(cat "$SETTINGS")"
+    { [ "$(grep -c . "$ISO/err")" = 1 ] && grep -q 'hooks\.Bad .*not an array' "$ISO/err"; } \
+      && pass "$b" "skipping $v names the event on stderr in one line" || bad "$b" "skip $v stderr" "$(cat "$ISO/err")"
+    skip_result[$b:$v]="$(jq -S -c . "$SETTINGS")"
   done
+  rm -f "$SETTINGS.bak"; echo '{"hooks":{"Bad":{}}}' > "$SETTINGS"; before="$(cat "$SETTINGS")"
+  rc="$(reg_err $b /h/ic.sh Bad)"
+  [ "$rc" = 10 ] && [ "$(cat "$SETTINGS")" = "$before" ] && [ ! -e "$SETTINGS.bak" ] \
+    && pass "$b" "every event skipped is no change and leaves the file" || bad "$b" "all events skipped" "rc=$rc $(cat "$SETTINGS")"
   echo '{"hooks":{"Stop":null}}' > "$SETTINGS"
   rc="$(reg $b /h/ic.sh Stop)"
   [ "$rc" = 0 ] && [ "$(jq -c .hooks.Stop "$SETTINGS")" = '[{"hooks":[{"type":"command","command":"/h/ic.sh"}]}]' ] \
     && pass "$b" "registering on a null event treats it as missing" || bad "$b" "register null event" "rc=$rc $(cat "$SETTINGS")"
+
+  # A "hooks" key that is null counts as missing; anything else that is not an
+  # object fails the run in both backends and leaves the file.
+  echo '{"hooks":null,"theme":"dark"}' > "$SETTINGS"
+  rc="$(reg $b /h/ic.sh Stop)"
+  [ "$rc" = 0 ] && [ "$(jq -c . "$SETTINGS")" = '{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"/h/ic.sh"}]}]},"theme":"dark"}' ] \
+    && pass "$b" "null hooks counts as missing" || bad "$b" "null hooks" "rc=$rc $(cat "$SETTINGS")"
+  for v in '[]' '"str"' '5' 'false'; do
+    rm -f "$SETTINGS.bak"
+    printf '{"hooks":%s}\n' "$v" > "$SETTINGS"; before="$(cat "$SETTINGS")"
+    rc="$(reg $b /h/ic.sh Stop)"
+    { [ "$rc" != 0 ] && [ "$rc" != 10 ] && [ "$(cat "$SETTINGS")" = "$before" ] && [ ! -e "$SETTINGS.bak" ]; } \
+      && pass "$b" "hooks $v (not an object) fails and leaves the file" || bad "$b" "hooks $v" "rc=$rc $(cat "$SETTINGS")"
+  done
+  # Failed runs leave no temporary file behind (each run gets an empty TMPDIR).
+  rm -rf "$ISO/tmpd"; mkdir "$ISO/tmpd"
+  echo '{"hooks":[]}' > "$SETTINGS"
+  TMPDIR="$ISO/tmpd" reg $b /h/ic.sh Stop >/dev/null
+  TMPDIR="$ISO/tmpd" reg $b --remove /h/ic.sh >/dev/null
+  n="$(find "$ISO/tmpd" -mindepth 1 | wc -l)"
+  [ "$n" = 0 ] && pass "$b" "failed and no-change runs leave no temporary file" || bad "$b" "temp files left" "$(ls "$ISO/tmpd")"
 
   # Nothing to remove from: no hooks key, or no file. Never create settings.json.
   echo '{"theme":"dark"}' > "$SETTINGS"
@@ -243,5 +284,10 @@ done
 [ "${register_malformed[jq]}" = "${register_malformed[python]}" ] \
   && pass both "registering beside malformed entries gives the same result in both backends" \
   || bad both "register malformed backends differ" "jq=${register_malformed[jq]} python=${register_malformed[python]}"
+for v in '{"hooks":[]}' '"str"' '5' 'false' 'true'; do
+  [ "${skip_result[jq:$v]}" = "${skip_result[python:$v]}" ] \
+    && pass both "skipping non-array event $v gives the same result in both backends" \
+    || bad both "skip $v backends differ" "jq=${skip_result[jq:$v]} python=${skip_result[python:$v]}"
+done
 
 exit $fail

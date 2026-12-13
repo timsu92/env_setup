@@ -507,11 +507,12 @@ __load_turn_stamps() {
 # Writes the hint file the hook reads through hwap-helper.sh (see there for the
 # format and the matching rule): Claude Code's own numbers for the account in
 # use, one file per account (<key> from the helper's usage or lastgood line).
-# Only a window whose flag (<m5>/<m7>, set by the helper when the stdin reset
-# equals cswap's for the active account, for lastgood its not yet passed
-# lastGoodUsage reset) is 1 is written; the other window keeps what the file
-# already holds (a missing or malformed file counts as 0 0 0 0), and with
-# neither flag set the file is left alone. The numbers are the __stdin_* copies
+# Only a window whose flag (<m5>/<m7>) is 1 is written. The helper sets it when
+# the stdin reset equals cswap's for the active account; on a lastgood line it
+# compares with the lastGoodUsage reset instead, and only while that reset is
+# still in the future. The other window keeps what the file already holds (a
+# missing or malformed file counts as 0 0 0 0), and with neither flag set the
+# file is left alone. The numbers are the __stdin_* copies
 # taken before the display source selection. Atomic, and never a failure.
 __write_usage_hint() {
   local key="$1" m5="$2" m7="$3"

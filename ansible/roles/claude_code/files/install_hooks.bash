@@ -13,6 +13,14 @@
 # others. Several hook scripts can be registered by separate invocations
 # without touching each other's (or anyone else's) entries.
 #
+# Malformed parts of settings.json are someone else's and are left as they are
+# (#77): an entry that is not an object with a "hooks" array whose first item
+# is an object is kept in its place, and an <Event> whose value is not an array
+# (an object, a string, a number, true/false) is skipped with one line on
+# stderr naming it, while the other <Event>s are still registered. A null
+# <Event> counts as missing. A "hooks" key that is null counts as missing too;
+# one that is anything else but an object fails the run and leaves the file.
+#
 # settings.json is rewritten only when its parsed content changes, so another
 # writer's formatting or key order is never reported as a change. A rewrite
 # first copies the old file to settings.json.bak, overwriting the previous
@@ -24,7 +32,8 @@
 # (or nothing to remove) it reports "no change".
 #
 # Exit codes: 0 = settings.json changed, 10 = already correct (no change
-# needed), anything else = failure.
+# needed, also when every <Event> was skipped), anything else = failure (the
+# jq backend exits 5 on a "hooks" that is not an object, python exits 1).
 set -euo pipefail
 
 __usage() {
@@ -62,17 +71,20 @@ __commit() {
   mv "$1" "$SETTINGS"
 }
 
-# An entry running $script. Like the python backend's runs_script, anything
-# malformed is someone else's and is left as it is: an entry that is not an
-# object with a "hooks" array whose first item is an object (#77).
+# An entry running $script, the same test as the python backend's runs_script.
 JQ_OURS='
   def ours:
     type == "object" and (.hooks | type) == "array"
     and (.hooks[0] | type) == "object" and .hooks[0].command == $script;
 '
 
+# Names a skipped <Event> on stderr. The python backend prints the same line.
+__skipped() {
+  echo "install_hooks.bash: hooks.$1 in $SETTINGS is not an array; left as it is, $HOOK_SCRIPT not registered on it" >&2
+}
+
 __merge_with_jq() {
-  local tmp
+  local tmp rc=0
   tmp="$(mktemp)"
   if [ "$REMOVE" = 1 ]; then
     # An event already empty before we touched it is someone else's, so only
@@ -88,31 +100,45 @@ __merge_with_jq() {
           else . end
         )
       else . end
-    ' "$SETTINGS" > "$tmp"
+    ' "$SETTINGS" > "$tmp" || rc=$?
   else
-    # An event that is neither an array nor null is not ours to rewrite, so it
-    # fails the run (exit 5) instead of being replaced.
+    # An event that is neither an array nor null is skipped, untouched (`//`
+    # is not used for the default, since it would turn false into []).
     jq --arg script "$HOOK_SCRIPT" "$JQ_OURS"'
       def upsert_hook(event; extra):
         { "hooks": [ ( { "type": "command", "command": $script } + extra ) ] } as $new
-        | (.hooks[event] // []) as $list
-        | if ($list | type) != "array" then
-            error("settings.json: hooks.\(event) is not an array")
-          else . end
-        | ([ $list | to_entries[] | select(.value | ours) | .key ] | first) as $at
-        | .hooks[event] = (
-            if $at == null then $list + [ $new ]
-            else [ $list | to_entries[]
-                   | if .key == $at then $new
-                     elif .value | ours then empty
-                     else .value end ]
-            end
-          );
-      reduce $ARGS.positional[] as $spec (.;
-        ($spec | split(":")) as $p
-        | upsert_hook($p[0]; if $p[1] then {"timeout": ($p[1] | tonumber)} else {} end)
-      )
-    ' "$SETTINGS" --args "${EVENT_SPECS[@]}" > "$tmp"
+        | (.hooks[event] | if . == null then [] else . end) as $list
+        | if ($list | type) != "array" then .
+          else
+            ([ $list | to_entries[] | select(.value | ours) | .key ] | first) as $at
+            | .hooks[event] = (
+                if $at == null then $list + [ $new ]
+                else [ $list | to_entries[]
+                       | if .key == $at then $new
+                         elif .value | ours then empty
+                         else .value end ]
+                end
+              )
+          end;
+      if (.hooks | type) as $t | $t != "null" and $t != "object" then
+        error("settings.json: hooks is not an object")
+      else . end
+      | reduce $ARGS.positional[] as $spec (.;
+          ($spec | split(":")) as $p
+          | upsert_hook($p[0]; if $p[1] then {"timeout": ($p[1] | tonumber)} else {} end)
+        )
+    ' "$SETTINGS" --args "${EVENT_SPECS[@]}" > "$tmp" || rc=$?
+    if [ "$rc" = 0 ]; then
+      local ev
+      while IFS= read -r ev; do __skipped "$ev"; done < <(jq -r '
+        .hooks as $h | $ARGS.positional[] | split(":")[0]
+        | select(($h[.] | type) as $t | $t != "null" and $t != "array")
+      ' "$SETTINGS" --args "${EVENT_SPECS[@]}")
+    fi
+  fi
+  if [ "$rc" -ne 0 ]; then
+    rm -f "$tmp"
+    return "$rc"
   fi
   # `==` on parsed values ignores formatting and object key order.
   if jq -e -n --slurpfile a "$SETTINGS" --slurpfile b "$tmp" '$a == $b' >/dev/null; then
@@ -142,7 +168,12 @@ if not isinstance(d, dict):
 before = copy.deepcopy(d)
 
 remove = os.environ['REMOVE'] == '1'
-hooks = d.get('hooks') if remove else d.setdefault('hooks', {})
+if not remove:
+    if d.get('hooks') is None:
+        d['hooks'] = {}
+    elif not isinstance(d['hooks'], dict):
+        sys.exit('settings.json: hooks is not an object')
+hooks = d.get('hooks')
 
 
 def runs_script(h):
@@ -159,8 +190,9 @@ def upsert_hook(event, extra):
     if entries is None:
         entries = []
     elif not isinstance(entries, list):
-        # Not ours to rewrite: fail like the jq backend does.
-        sys.exit('settings.json: hooks.%s is not an array' % event)
+        sys.stderr.write('install_hooks.bash: hooks.%s in %s is not an array; left as it is, %s not registered on it\n'
+                         % (event, settings_path, script))
+        return
     result, placed = [], False
     for h in entries:
         if not runs_script(h):

@@ -1,14 +1,47 @@
 #!/usr/bin/env bash
 # Test double for screen, so a test can never reach a real session. Logs its argv
 # to $FAKE_LOG. `-X hardcopy <file>` copies the file $FAKE_SCREEN to <file>,
-# `-Q info` prints $FAKE_CURSOR (fails with FAKE_FAIL_CURSOR=1); everything
-# else does nothing.
+# `-Q info` prints $FAKE_CURSOR, or the file $FAKE_CURSOR_FILE when that is set
+# (fails with FAKE_FAIL_CURSOR=1); everything
+# else does nothing, except (#99):
+# With $FAKE_BUFFER_DIR set, `-X readbuf <file>` keeps the file's exact bytes in
+# $FAKE_BUFFER_DIR/screen-buffer (the paste buffer `.`), `-X readreg <r> <file>`
+# in screen-reg-<r>, and `-X paste <r>` (`.` is the buffer) copies what it pastes
+# to screen-paste.<n> (1, 2, … in order); a paste of nothing read fails.
+# $FAKE_ON_SEND, when set, is run before `-X stuff` and `-X paste` answer, as
+# `bash -c "$FAKE_ON_SEND" fake-screen <stuff|paste> <its arguments>`; for paste
+# $FAKE_SEND_CONTENT_FILE holds what is pasted. Its exit status is ignored.
+# FAKE_FAIL_SCREEN_CMD=<subcommand> makes that -X subcommand fail (exit 1, nothing kept).
+# (Real screen also turns each LF of a paste into a CR; the kept bytes are the file's.)
 [ -n "${FAKE_LOG:-}" ] && printf 'screen %s\n' "$*" >> "$FAKE_LOG"
 prev=''
-for a in "$@"; do
+args=("$@")
+for ((n = 0; n < ${#args[@]} - 1; n++)); do
+  [ "${args[n]}" = -X ] && [ -n "${FAKE_FAIL_SCREEN_CMD:-}" ] && [ "${args[n + 1]}" = "$FAKE_FAIL_SCREEN_CMD" ] && exit 1
+done
+for ((n = 0; n < ${#args[@]}; n++)); do
+  a="${args[n]}"
   case "$prev $a" in
     '-X hardcopy') shift_next=1 ;;
-    '-Q info') [ "${FAKE_FAIL_CURSOR:-}" = 1 ] && exit 1; printf '%s\n' "${FAKE_CURSOR:-}"; exit 0 ;;
+    '-Q info') [ "${FAKE_FAIL_CURSOR:-}" = 1 ] && exit 1; if [ -n "${FAKE_CURSOR_FILE:-}" ]; then cat "$FAKE_CURSOR_FILE"; else printf '%s\n' "${FAKE_CURSOR:-}"; fi; exit 0 ;;
+    '-X readbuf')
+      [ -n "${FAKE_BUFFER_DIR:-}" ] && { cat "${args[n + 1]}" > "$FAKE_BUFFER_DIR/screen-buffer" 2>/dev/null || exit 1; }
+      exit 0 ;;
+    '-X readreg')
+      [ -n "${FAKE_BUFFER_DIR:-}" ] && { cat "${args[n + 2]}" > "$FAKE_BUFFER_DIR/screen-reg-${args[n + 1]}" 2>/dev/null || exit 1; }
+      exit 0 ;;
+    '-X stuff')
+      [ -n "${FAKE_ON_SEND:-}" ] && bash -c "$FAKE_ON_SEND" fake-screen stuff "${args[@]:n+1}"
+      exit 0 ;;
+    '-X paste')
+      [ -n "${FAKE_BUFFER_DIR:-}" ] || exit 0
+      r="${args[n + 1]}"
+      if [ "$r" = . ]; then f="$FAKE_BUFFER_DIR/screen-buffer"; else f="$FAKE_BUFFER_DIR/screen-reg-$r"; fi
+      [ -e "$f" ] || exit 1
+      k=$(( $(ls "$FAKE_BUFFER_DIR" | grep -c '^screen-paste\.') + 1 ))
+      cp "$f" "$FAKE_BUFFER_DIR/screen-paste.$k"
+      [ -n "${FAKE_ON_SEND:-}" ] && FAKE_SEND_CONTENT_FILE="$f" bash -c "$FAKE_ON_SEND" fake-screen paste "${args[@]:n+1}"
+      exit 0 ;;
     *) if [ "${shift_next:-}" = 1 ]; then [ -r "${FAKE_SCREEN:-}" ] && cp "$FAKE_SCREEN" "$a"; exit 0; fi ;;
   esac
   prev="$a"

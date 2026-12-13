@@ -77,6 +77,17 @@ ck load-missing-rc "1" "$rc" "load-buffer of a missing file fails"
 [ -s "$T/err" ] && pass load-missing-err "load-buffer of a missing file says why on stderr" || bad load-missing-err "load-buffer of a missing file says why on stderr" "stderr empty"
 [ -e "$FAKE_BUFFER_DIR/z" ] && bad load-missing-nobuf "a failed load-buffer leaves no buffer" "buffer z exists" || pass load-missing-nobuf "a failed load-buffer leaves no buffer"
 
+# paste-buffer -d deletes that buffer once pasted (after the script saw it), and only that one (#99)
+reset
+tmux load-buffer -b mine "$T/in"
+tmux load-buffer -b sc "$T/in"
+FAKE_ON_SEND="$REC" tmux paste-buffer -p -d -b sc -t %1
+ck paste-delete-script "paste-buffer|-p|-d|-b|sc|-t|%1 buf=sc content=line1
+line2" "$(cat "$REC_FILE")" "paste-buffer -d still hands the script the content"
+ck paste-delete-gone "gone kept" "$([ -e "$FAKE_BUFFER_DIR/sc" ] && echo kept || echo gone) $([ -e "$FAKE_BUFFER_DIR/mine" ] && echo kept || echo gone)" "paste-buffer -d deletes the pasted buffer, the user's own stays"
+tmux paste-buffer -b mine -t %1
+ck paste-nodelete-kept "kept" "$([ -e "$FAKE_BUFFER_DIR/mine" ] && echo kept || echo gone)" "paste-buffer without -d keeps the buffer"
+
 # a failing script does not change the answer: its exit status is ignored for all three
 reset
 FAKE_ON_SEND='exit 7' tmux send-keys -t %1 C-s; rc1=$?

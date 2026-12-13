@@ -243,7 +243,7 @@ handback (`<agent-message `、`<task-notification>`) 不是使用者說話，計
   - `standby`：只記下 skip，理由是 `SMART_COMPACT_SKIP_REPLY`
   - `armed`：回到 `standby`，主 agent 下一次的 `PostToolUse` 注入取消指示 (`SMART_COMPACT_CANCEL_TEXT`)，agent 不會停下 (`_ARMED`)
   - `stopped`、`paused`：回到 `standby`，不設 suppress，從 `paused` 離開時 pause 旗標用掉 (`_STOPPED`)
-  - `to-compact`、`compacting`、`waiting`、`continuing`：照上面使用者在那個 phase 說話的規則接手，回到 `standby` 並設 suppress，`waiting` 時也離開那一輪 (故事 9)，因為使用者要的就是這個窗口別再管它。這時 compact 可能已經在跑或已經完成，所以理由 (`_TAKEOVER`) 只說這次計畫切換到此為止，不再切帳號也不送「繼續」，不說 compact 取消了
+  - `to-compact`、`compacting`、`waiting`、`continuing`：照上面使用者在那個 phase 說話的規則接手，回到 `standby` 並設 suppress，`waiting` 時也離開那一輪 (故事 9)，因為使用者要的就是這個窗口別再管它。這時 compact 可能已經在跑或已經完成，所以理由 (`_TAKEOVER`) 只說這個窗口不再計畫切換，這次不換帳號也不送「繼續」，強制切換照舊，不說 compact 取消了
   - 強制流程的 phase：只記下 skip，這次強制切換照常進行 (`SMART_COMPACT_SKIP_REPLY`)
 - **skip 的窗口內**：計畫流程完成 task 時不進入 `armed`，點名不列它，`__round_nudge` 也不送它，不論一輪是誰發起的 (故事 18)。強制切換照舊，它自己的 gate 照樣把它拉進強制切換，它的 `PreCompact` 照樣在登記板上記 `compacting`，這一輪也等它 compact 完
 - **skip 結束**：計畫流程自己的 `PostToolUse` 算預算時，目前的帳號或那個窗口的 reset 跟記下的不同 (helper 的容許誤差內算相同，跟 suppress 一樣)，就清掉 skip 照常判斷。別的 session 與 statusline 用 statusline 讀的帳號與 hint 判斷，所以失效的 skip 在那裡不算數，不必等它被清掉。`SessionStart` (`startup`、`resume`、`clear`) 也清掉它，回到 `standby` 不清。帳號或窗口不知道時當成還有效，helper 的 `current` 暫時沒有用量資料 (`none - 0 0 0 0`) 時也一樣，所以一次 helper 失敗不會清掉使用者的 skip。以前的 skip 只讓 `stopped` 時的 `idle_prompt` 不做事，這個行為已經由 `/smart-compact-pause` 接手

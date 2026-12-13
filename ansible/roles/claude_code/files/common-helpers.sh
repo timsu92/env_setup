@@ -66,7 +66,7 @@ SMART_COMPACT_PAUSE_REPLY_LATER='smart compact：這次 compact 照常進行，�
 SMART_COMPACT_SKIP_REPLY='smart compact：這個窗口不再計畫切換，一輪也不等這個 session，強制切換照舊'
 SMART_COMPACT_SKIP_REPLY_ARMED='smart compact：暫停取消了，agent 不會停下來 compact，這個窗口不再計畫切換'
 SMART_COMPACT_SKIP_REPLY_STOPPED='smart compact：這次的 compact 取消了，這個窗口不再計畫切換，一輪也不等這個 session'
-SMART_COMPACT_SKIP_REPLY_TAKEOVER='smart compact：這次計畫切換到此為止，已經開始的 compact 照常完成，之後不再切帳號也不送「繼續」，這個窗口不再計畫切換，一輪也不等這個 session'
+SMART_COMPACT_SKIP_REPLY_TAKEOVER='smart compact：這個窗口不再計畫切換，已經開始的 compact 照常完成，之後不換帳號也不送「繼續」，強制切換照舊，一輪也不等這個 session'
 
 # ---- the forced switch flow (hooks/smart-compact-forced.sh) ----
 # A stopping phase older than this means the queued /compact never ran.

@@ -105,6 +105,30 @@ reset; cc_reset 'fix the bug'; echo 'draft stashed' > "$CC/hint"; echo 'my own s
 send PreToolUse --arg tool_name Bash
 ck start-draft-hint-retype-idle-no-restash "keys=C-e C-u${NL}/compact${NL}<CR>${NL}fix the bug box=fix the bug stash=my own stash" \
   "keys=$(keys) box=$(cc_rows) stash=$(cc_stash)"
+# (review round 1) the user types right after the CR: with the stash hint still shown that text is
+# theirs, so no Ctrl+S and no draft after it: the draft is kept in its copy and named on stderr
+# after_cr <rows> [hint line]: right after the /compact's CR the box holds <rows> (and the hint line, if given)
+after_cr() {
+  printf '%s\n' "$1" > "$CC/acr-rows"; rm -f "$CC/acr-hint"; [ -z "${2:-}" ] || printf '%s\n' "$2" > "$CC/acr-hint"
+  cat > "$CC/on-capture" <<ACR
+grep -q '^/compact' "$CC/submitted" 2>/dev/null && [ ! -e "$CC/acr" ] || exit 0
+: > "$CC/acr"; cp "$CC/acr-rows" "$CC/rows"; [ -e "$CC/acr-hint" ] && cp "$CC/acr-hint" "$CC/hint"
+bash "$T/cc.sh" draw
+ACR
+}
+reset; cc_reset 'fix the bug'; echo 'draft stashed' > "$CC/hint"; echo 'my own stash' > "$CC/stash"; cc_draw; seq_set "switch 2"
+after_cr 'user typed'
+send PreToolUse --arg tool_name Bash
+f="$(savedf)"
+ck start-draft-hint-retype-user-typed "keys=C-e C-u${NL}/compact${NL}<CR> box=user typed stash=my own stash saved=fix the bug note=yes" \
+  "keys=$(keys) box=$(cc_rows) stash=$(cc_stash) saved=$(cat "$f" 2>/dev/null) note=$([ -n "$f" ] && grep -qF "it is kept in $f" "$T/err" && echo yes || echo no)"
+# the same while a notification row hides the hint: the hint being gone is not taken for the stash coming back
+reset; cc_reset 'fix the bug'; echo 'draft stashed' > "$CC/hint"; echo 'my own stash' > "$CC/stash"; cc_draw; seq_set "switch 2"
+after_cr 'user typed' "  tmux focus-events off · add 'set -g focus-events on' to ~/.tmux.conf and reattach for focus tra…"
+send PreToolUse --arg tool_name Bash
+f="$(savedf)"
+ck start-draft-hint-retype-notice-user-typed "keys=C-e C-u${NL}/compact${NL}<CR> box=user typed stash=my own stash saved=fix the bug" \
+  "keys=$(keys) box=$(cc_rows) stash=$(cc_stash) saved=$(cat "$f" 2>/dev/null)"
 # Ctrl+U does nothing: the box still shows the draft as it was, nothing typed back, direct switch
 reset; cc_reset 'fix the bug'; echo 'draft stashed' > "$CC/hint"; : > "$CC/cu-noop"; cc_draw; seq_set "switch 2" "switch 2" "switch 2"
 send PreToolUse --arg tool_name Bash

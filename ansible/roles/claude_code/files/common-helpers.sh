@@ -3733,17 +3733,25 @@ __box_retype_send() {
 # __box_settle_stash <backend words...>: right after the CR of a /compact that
 # a running turn queues, Claude Code 2.1.346 puts the user's own stash back
 # into the empty box (#102: about 16 ms later), so a draft typed back would be
-# joined to it and the stash emptied. For up to 0.5 s: a box holding text
-# while the stash hint is gone is that stash coming back, and one Ctrl+S puts
-# it back into the stash. 0 when the box can take the draft (empty, or the
-# stash hint still there), 1 when the restored stash did not go back into the
-# stash (the box is left as it is and the caller keeps the draft's copy).
+# joined to it and the stash emptied. For up to 0.5 s the box is read: empty
+# (or only the queued-message line) waits on; text with the stash hint still
+# shown is the user typing, and text with the hint gone counts as the stash
+# coming back only when nothing hides the hint, that is the notification row
+# right above the box is blank or right-aligned (Claude Code's own hints such
+# as `ctrl+y to paste deleted text · draft restored`), not a left-aligned
+# notification such as `tmux focus-events off · …`, which can hide the hint
+# while the user types.
+# Only then one Ctrl+S puts it back into the stash. 0 when the box can take
+# the draft (it stayed empty, or the stash went back), 1 when it cannot (the
+# user's text, or a stash that would not go back): nothing is typed and the
+# caller keeps the draft's copy.
 __box_settle_stash() {
   local i
   for ((i = 0; i < 5; i++)); do
     sleep 0.1
     __box_stash_look "$2" "$3" || continue
-    [ "$BOX_HINT" = 1 ] || [ "$BOX_EMPTY" = 1 ] && continue
+    [ "$BOX_EMPTY" = 1 ] && continue
+    [ "$BOX_HINT" = 0 ] && [ "$BOX_NOTE_CLEAR" = 1 ] || return 1
     __mux_key "$@" C-s || return 1
     # (the box then shows the queued /compact's "Press up to edit queued messages", which
     # __mux_inputbox_state reads as queued, so emptiness is read here: no text, the hint back)
@@ -3756,17 +3764,26 @@ __box_settle_stash() {
   return 0
 }
 
-# __box_stash_look <socket> <pane>: BOX_HINT (1: the stash hint is shown) and
-# BOX_EMPTY (1: no text in the box, its queued-message line counting as none)
-# from __mux_box_read; 1 when the box cannot be read.
+# __box_stash_look <socket> <pane>: from one capture, BOX_HINT (1: the stash
+# hint is shown), BOX_EMPTY (1: no text in the box, its queued-message line
+# counting as none) and BOX_NOTE_CLEAR (1: the notification row right above
+# the box's top rule is blank or right-aligned); 1 when no box is found.
 __box_stash_look() {
-  local b head
-  b="$(__mux_box_read "$1" "$2")" || return 1
-  head="${b%%$'\n'*}"
-  read -r BOX_HINT _ <<< "$head"
+  local scr st b n row
+  scr="$(tmux -S "$1" capture-pane -p -t "$2" 2>/dev/null)" || return 1
+  st="$(printf '%s\n' "$scr" | __mux_box_scan $'\xe2\x9d\xaf\xc2\xa0' $'\xe2\x94\x80')"
+  [ -n "$st" ] || return 1
+  read -r n row _ <<< "$st"
+  b="$(printf '%s\n' "$scr" | __mux_box_scan $'\xe2\x9d\xaf\xc2\xa0' $'\xe2\x94\x80' rows)"
+  read -r BOX_HINT _ <<< "${b%%$'\n'*}"
   case "$b" in *$'\n'*) b="${b#*$'\n'}" ;; *) b='' ;; esac
   BOX_EMPTY=0
   { [ -z "$b" ] || [[ "$b" =~ $SMART_COMPACT_QUEUED_BOX_RE ]]; } && BOX_EMPTY=1
+  BOX_NOTE_CLEAR=0
+  [ "$row" -ge 2 ] 2>/dev/null || return 0
+  b="$(printf '%s\n' "$scr" | sed -n "$((row - 1))p")"
+  # (blank, or right-aligned like the hints Claude Code draws there, e.g. `ctrl+y to paste deleted text`)
+  { [[ "$b" =~ ^[[:space:]]*$ ]] || [[ "$b" == '          '* ]]; } && BOX_NOTE_CLEAR=1
   return 0
 }
 

@@ -3467,7 +3467,7 @@ __typeback_save() {
 # HW_DRAFT_READABLE says whether they are the whole text (no overflow marker,
 # no pasted text placeholder), HW_DRAFT_TEXT holds the text to type back.
 # 0: decided. 2: not now (a dialog is open, or a hinted draft cannot be read
-# whole: overflow, pasted text, rows a narrower pane could have wrapped), the caller waits or looks
+# whole: overflow, pasted text), the caller waits or looks
 # again later. 1: no (unsure box, no rows, a draft on screen).
 __box_plan() {
   local head rows hint more pasted w again
@@ -3847,12 +3847,11 @@ __box_render() {
 # cannot be told. A row break is a hard cut when the row has no space and is
 # full (or one cell short with a wide character next), else a wrap at a dropped
 # space, which needs the next word not to have fitted on the row; a break that
-# is neither is a typed newline, kept as one (#99), but only when no narrower
-# pane explains it: with M the widest row's cells (M < width), when any row
-# break read as a newline would also be a wrap or a hard cut at width M, the
-# rows may be another width's layout with one newline fewer, so rc 1 (the
-# caller waits, as #96 did for any newline), however sure the other breaks are. A `[Pasted text …]` placeholder is not
-# the text. The answer laid out again must give the same rows. Three cases read
+# is neither is a typed newline, kept as one (#99). All three are judged at
+# this width only: rows another (narrower) width laid out read their wraps as
+# newlines, which is taken (#107) rather than waiting, so a first row that is
+# the widest (`fix the bug` / `thanks`) is read too. A `[Pasted text …]`
+# placeholder is not the text. The answer laid out again must give the same rows. Three cases read
 # wrong and lay out to the same rows: a space typed right at a full row's edge
 # (read as a hard cut), extra spaces at a break (read as one) and a newline
 # typed where a wrap could also be (read as a wrap, so a space).
@@ -3867,18 +3866,13 @@ __box_unwrap() {
       if (n == 0) exit 1
       pj = R[1]; for (k = 2; k <= n; k++) pj = pj " " R[k]
       if (pj ~ ENVIRON["IC_PASTED"]) exit 1
-      out = R[1]; mx = 0; amb = 0
-      for (k = 1; k <= n; k++) { C[k] = cells(R[k]); if (C[k] > mx) mx = C[k] }
+      out = R[1]
       for (k = 1; k < n; k++) {
-        c = C[k]
+        c = cells(R[k])
         if (index(R[k], " ") == 0 && (c == w || (c == w - 1 && firstwide(R[k + 1])))) out = out R[k + 1]
         else if (c + 1 + cells(firstword(R[k + 1])) > w) out = out " " R[k + 1]
-        else {
-          out = out "\n" R[k + 1]
-          if ((index(R[k], " ") == 0 && c == mx) || c + 1 + cells(firstword(R[k + 1])) > mx) amb = 1
-        }
+        else out = out "\n" R[k + 1]
       }
-      if (amb && mx < w) exit 1
       if (layout(out, w) != n) exit 1
       for (k = 1; k <= n; k++) if (ROWS[k] != R[k]) exit 1
       printf "%s", out

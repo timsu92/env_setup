@@ -148,9 +148,15 @@ reset; cc_reset 'ab' 'cd ef'; echo 'draft stashed' > "$CC/hint"; cc_draw; seq_se
 send PreToolUse --arg tool_name Bash
 ck start-draft-hint-retype-multiline "keys=C-e C-u C-u C-u${NL}/compact${NL}<CR> pastes=1 box=ab${NL}cd ef state=queued" "keys=$(keys) pastes=$(pastes) box=$(cc_rows) state=$(hw phase)"
 ck start-draft-hint-retype-multiline-file "mode=retype${NL}readable=1${NL}ab${NL}cd ef" "$(draft_file)"
-# rows a narrower pane could have wrapped that way (review round 1): not read, waited out as in #96
-cc_reset 'ab' 'cd'; echo 'draft stashed' > "$CC/hint"; cc_draw
-wait_rows start-draft-hint-wait-ambiguous-newline 4 "echo 'abcd' > '$CC/rows'" "C-e C-u${NL}/compact${NL}<CR>${NL}abcd"
+# rows a narrower pane could also have wrapped that way (#107): read with the newline as at this width,
+# not waited out as #99 did, also when the first row is the widest
+reset; cc_reset 'ab' 'cd'; echo 'draft stashed' > "$CC/hint"; cc_draw; seq_set "switch 2"
+send PreToolUse --arg tool_name Bash
+ck start-draft-hint-retype-ambiguous-newline "keys=C-e C-u C-u C-u${NL}/compact${NL}<CR> pastes=1 box=ab${NL}cd state=queued" "keys=$(keys) pastes=$(pastes) box=$(cc_rows) state=$(hw phase)"
+reset; cc_reset 'fix the bug' 'thanks'; echo 'draft stashed' > "$CC/hint"; cc_draw; seq_set "switch 2"
+send PreToolUse --arg tool_name Bash
+ck start-draft-hint-retype-first-row-longest "keys=C-e C-u C-u C-u${NL}/compact${NL}<CR> pastes=1 box=fix the bug${NL}thanks state=queued" "keys=$(keys) pastes=$(pastes) box=$(cc_rows) state=$(hw phase)"
+ck start-draft-hint-retype-first-row-longest-file "mode=retype${NL}readable=1${NL}fix the bug${NL}thanks" "$(draft_file)"
 # four lines: the paste shows as a placeholder, so it is pasted a second time, which expands it
 reset; cc_reset a b c 'dd ee ff'; echo 'draft stashed' > "$CC/hint"; cc_draw; seq_set "switch 2"
 send PreToolUse --arg tool_name Bash

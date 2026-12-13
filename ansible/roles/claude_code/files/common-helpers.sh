@@ -132,7 +132,7 @@ SMART_COMPACT_SKIP_REPLY_TAKEOVER='smart compact：這個窗口不再計畫切�
 # What /smart-compact-resume answers, by where it leaves the flow: stopped (the next idle_prompt, which
 # Claude Code sends after a blocked command as after a turn, types /compact), armed (the agent still
 # stops first), standby (nothing to start now), or a later phase of this flow or the forced flow's.
-SMART_COMPACT_RESUME_REPLY_STOPPED='smart compact：已恢復，一分鐘內沒有打字就會自動 compact'
+SMART_COMPACT_RESUME_REPLY_STOPPED='smart compact：已恢復，接下來一段時間沒有打字就會自動 compact'
 SMART_COMPACT_RESUME_REPLY_ARMED='smart compact：已取消暫停，agent 做完這個 task 停下後會自動 compact'
 SMART_COMPACT_RESUME_REPLY_STANDBY='smart compact：已清掉暫停、skip 與 suppress，下一次計畫切換照常進行'
 SMART_COMPACT_RESUME_REPLY_LATER='smart compact：已清掉暫停、skip 與 suppress，這次的流程照常進行'
@@ -2666,19 +2666,13 @@ __forced_owns() {
 }
 
 # __stopped_ttl: prints stopped's timeout in seconds: Claude Code's messageIdleNotifThresholdMs
-# (rounded up to seconds) plus SMART_COMPACT_IDLE_GRACE_SEC. Claude Code keeps the setting in its
-# global config, the file __obs_key reads (<CLAUDE_CONFIG_DIR or ~/.claude>/.config.json when it
-# exists, else <CLAUDE_CONFIG_DIR or ~>/.claude.json; 2.1.346 measured, the e2e scenario
-# idle-after-block). A file or value that cannot be read, or one that is not a non-negative number,
+# (rounded up to seconds) plus SMART_COMPACT_IDLE_GRACE_SEC. Claude Code reads the setting from its
+# global config, <CLAUDE_CONFIG_DIR or ~>/.claude.json (2.1.346 measured, the e2e scenario
+# idle-after-block), and only that file is read: a legacy .config.json next to it (which __obs_key
+# prefers for the account) does not hide it. A file or value that cannot be read, or one that is not a non-negative number,
 # gives SMART_COMPACT_STOPPED_TTL_SEC (the 60000 default plus the grace). Prints nothing else.
 __stopped_ttl() {
-  local home cfg py v=''
-  home="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
-  if [ -f "$home/.config.json" ]; then
-    cfg="$home/.config.json"
-  else
-    cfg="${CLAUDE_CONFIG_DIR:-$HOME}/.claude.json"
-  fi
+  local cfg="${CLAUDE_CONFIG_DIR:-$HOME}/.claude.json" py v=''
   if [ -f "$cfg" ] && [ -r "$cfg" ] && py="$(__json_parser)"; then
     if [ -z "$py" ]; then
       v="$(jq -r 'if type == "object" then .messageIdleNotifThresholdMs else null end

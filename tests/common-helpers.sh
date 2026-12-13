@@ -1887,6 +1887,15 @@ ck stopped-ttl-no-parser 80 "$got" "neither jq nor python: 80, nothing on stderr
 mkdir -p "$STL/home"; printf '{"messageIdleNotifThresholdMs":10000}\n' > "$STL/home/.claude.json"
 got="$(env -u CLAUDE_CONFIG_DIR HOME="$STL/home" bash -c 'set -u; . "$1"; __stopped_ttl' _ "$T/common-helpers.sh" 2>&1)"
 ck stopped-ttl-home 30 "$got" "no CLAUDE_CONFIG_DIR: ~/.claude.json is read"
+# (closing review round 2, codex P2) the account's legacy <dir>/.config.json does not hide the setting: Claude Code
+# reads messageIdleNotifThresholdMs from .claude.json, so that is the file read, whatever else is next to it
+mkdir -p "$STL/cfgdir"; printf '{"messageIdleNotifThresholdMs":10000}\n' > "$STL/cfgdir/.claude.json"
+printf '{"oauthAccount":{"emailAddress":"a@x.com"}}\n' > "$STL/cfgdir/.config.json"
+got="$(CLAUDE_CONFIG_DIR="$STL/cfgdir" ic __stopped_ttl 2>&1)"
+ck stopped-ttl-config-json-beside 30 "$got" "a .config.json next to .claude.json (the setting only in .claude.json): 30 s, not 80"
+printf '{"messageIdleNotifThresholdMs":90000}\n' > "$STL/cfgdir/.config.json"; rm -f "$STL/cfgdir/.claude.json"
+got="$(CLAUDE_CONFIG_DIR="$STL/cfgdir" ic __stopped_ttl 2>&1)"
+ck stopped-ttl-config-json-only 80 "$got" "the setting only in .config.json: not read there, 80"
 # the planned flow's timeout rule uses it: stopped 51 s old with a 30 s threshold has expired, 49 s old has not
 printf '{"messageIdleNotifThresholdMs":30000}\n' > "$STL/.claude.json"
 for age in 49 51; do

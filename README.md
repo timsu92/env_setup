@@ -236,7 +236,7 @@ Examples in this repo:
 ### Adding a new role
 
 1. Create `ansible/roles/<role_name>/tasks/main.yml`
-2. Optionally add `defaults/main.yml`, `templates/`, `files/`, `handlers/main.yml`
+2. Optionally add `defaults/main.yml`, `templates/`, `files/`, `handlers/main.yml`. `defaults/` can also be a `defaults/main/` directory when a long list belongs in its own file (every `.yml` in it is loaded, but it cannot coexist with `defaults/main.yml`, see `roles/xpra/defaults/main/`)
 3. Add the role to relevant playbooks in `ansible/playbooks/`
 
 ### Adding a new profile

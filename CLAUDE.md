@@ -212,6 +212,15 @@ README.md's "Adding a new role" section lists which files a role *can* have; thi
 - **`defaults/` as a directory**: for a long list that would drown the other defaults, use `defaults/main/` with several `.yml` files. Ansible loads every file in it, but `defaults/main.yml` cannot coexist with the directory and cannot include other files, so move the old `main.yml` into it unchanged. See `roles/xpra/defaults/main/`.
 - After adding, removing, or renaming a role, update its entry in the README role catalogue tables (under "Roles" in README.md) — they're the only place role → purpose mappings are documented outside the code itself.
 
+### Comments in roles: only where the code would puzzle a reader
+
+A role's files are not where explanations go. Write a comment only when the existence or the form of something would confuse someone who reads it later (a guard, an odd ordering, a workaround), and then say why in a line or two.
+
+- Don't narrate how the change came about: the discussion, the alternatives that were rejected, or the program or incident that prompted it. That belongs in the commit message, the PR or `docs/superpowers/specs/`.
+- Don't restate what a task name or a variable name already says, and don't comment every line.
+- Don't spell out what a list was derived from and everything it leaves out. One line saying where it comes from is enough, the rest goes to the spec.
+- Longer explanations belong in CLAUDE.md, README.md or the spec, not in the role.
+
 ### `ansible_facts` access: bracket notation only
 
 Use `ansible_facts['distribution_release']`, never `ansible_facts.distribution_release`. `ansible-lint` (profile: production, see `.ansible-lint.yml`) does not catch dot-notation access — it's silent both in lint and in normal runs — but dot access on a fact whose name collides with a dict method (or isn't a valid Python attribute name) can misbehave instead of returning the value. See `roles/proxmox_guest/tasks/login-access.yml` (`ansible_facts['getent_passwd'][ansible_user][4]`) for the correct form.

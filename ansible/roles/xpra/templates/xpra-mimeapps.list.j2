@@ -1,0 +1,8 @@
+# Managed by Ansible (role xpra)
+# xdg reads <desktop>-mimeapps.list only when XDG_CURRENT_DESKTOP is that
+# desktop, and xpra sets it to "Xpra", so these defaults apply inside an xpra
+# session and nowhere else.
+[Default Applications]
+{% for type in xpra_open_on_client_types %}
+{{ type }}=xpra-forward.desktop
+{% endfor %}

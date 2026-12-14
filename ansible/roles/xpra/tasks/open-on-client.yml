@@ -1,0 +1,58 @@
+---
+# Make links and files that programs in an xpra session hand to xdg-open open
+# on the xpra client. Some programs (Claude Desktop) replace PATH before they
+# spawn xdg-open, so xpra's wrapper on PATH is never found and the real
+# xdg-open runs. The real one picks the program from the default handler of the
+# URL scheme or MIME type, so that is where the wrapper is plugged in.
+
+# A handler whose Exec points at a missing file would break every link in the
+# session, so fail here instead of deploying it. Under --check on a fresh host
+# xpra is not installed yet, hence the guard.
+- name: Look for xpra's xdg-open wrapper
+  ansible.builtin.stat:
+    path: "{{ xpra_open_on_client_wrapper }}"
+  register: xpra_open_on_client_wrapper_stat
+  check_mode: false
+
+- name: Check that xpra's xdg-open wrapper is installed
+  ansible.builtin.assert:
+    that: xpra_open_on_client_wrapper_stat.stat.exists
+    fail_msg: >-
+      {{ xpra_open_on_client_wrapper }} does not exist. The xpra package
+      should ship it; without it the handler deployed below would break links.
+  when: not ansible_check_mode
+
+# One level at a time so every directory that is created belongs to setup_user.
+# `file` would otherwise create the missing parents as root. u+rwx only makes
+# sure the owner can use it (and satisfies ansible-lint) without touching the
+# permissions of a directory that already exists.
+- name: Create the directories for the xpra handler files
+  ansible.builtin.file:
+    path: "{{ setup_user_home }}/{{ item }}"
+    state: directory
+    owner: "{{ setup_user }}"
+    group: "{{ setup_user }}"
+    mode: u+rwx
+  loop:
+    - .config
+    - .local
+    - .local/share
+    - .local/share/applications
+
+- name: Install the desktop entry that forwards to the xpra client
+  ansible.builtin.template:
+    src: xpra-forward.desktop.j2
+    dest: "{{ setup_user_home }}/.local/share/applications/xpra-forward.desktop"
+    owner: "{{ setup_user }}"
+    group: "{{ setup_user }}"
+    mode: "0644"
+
+# Not ~/.config/mimeapps.list: that one is read by every session, including a
+# local desktop, and would turn Chrome into "open on the xpra client" there.
+- name: Make the xpra client the default handler inside xpra sessions only
+  ansible.builtin.template:
+    src: xpra-mimeapps.list.j2
+    dest: "{{ setup_user_home }}/.config/xpra-mimeapps.list"
+    owner: "{{ setup_user }}"
+    group: "{{ setup_user }}"
+    mode: "0644"

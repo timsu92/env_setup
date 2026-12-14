@@ -126,3 +126,6 @@
     - start-child=fcitx5
     - exit-with-children=no
     - terminate-children=yes
+
+- name: Open links and files from xpra sessions on the xpra client
+  ansible.builtin.include_tasks: open-on-client.yml

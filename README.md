@@ -91,7 +91,7 @@ Roles implement individual capabilities. Each role encapsulates everything neede
 |------|-------------|
 | `vim` | vim editor |
 | `helm` | Helm (k8s package manager) |
-| `xpra` | Xpra remote desktop |
+| `xpra` | Xpra remote desktop, plus handlers that make links and files opened inside an xpra session (web, images, PDF, audio/video from VLC's supported list) open on the xpra client. They only apply when `XDG_CURRENT_DESKTOP=Xpra`, so a local desktop session is unaffected |
 | `chewing_0c` | 0c (靈犀注音) input method on fcitx5, installed through its own `0c-update`, settings deployed as `settings.json`. Skipped unless Ubuntu >=24.04 / Debian >=13 on amd64 with a non-root `setup_user` (the installer refuses root) |
 | `pigz` | pigz (parallel gzip) |
 | `fzf` | fzf fuzzy finder |
@@ -236,7 +236,7 @@ Examples in this repo:
 ### Adding a new role
 
 1. Create `ansible/roles/<role_name>/tasks/main.yml`
-2. Optionally add `defaults/main.yml`, `templates/`, `files/`, `handlers/main.yml`
+2. Optionally add `defaults/main.yml`, `templates/`, `files/`, `handlers/main.yml`. `defaults/` can also be a `defaults/main/` directory when a long list belongs in its own file (every `.yml` in it is loaded, but it cannot coexist with `defaults/main.yml`, see `roles/xpra/defaults/main/`)
 3. Add the role to relevant playbooks in `ansible/playbooks/`
 
 ### Adding a new profile

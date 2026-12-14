@@ -50,7 +50,7 @@
 2. 用 `ansible.builtin.template` 部署 `~/.local/share/applications/xpra-forward.desktop`：`Exec=/usr/libexec/xpra/xdg-open %u`、`NoDisplay=true`，**不寫 `MimeType=`**。實作時的測試發現，若 `.desktop` 宣告了 `MimeType=`，在沒有其他預設處理程式時 `xdg-mime query default` 會把它當成候選，連本機桌面 (`XDG_CURRENT_DESKTOP=GNOME` 或未設定) 也被轉送。不宣告的話，只有 `xpra-mimeapps.list` 指定它的 `Xpra` session 會用到 (`xdg-mime` 與 `gio mime` 都已在 Docker 驗證)
 3. 用 `ansible.builtin.template` 部署 `~/.config/xpra-mimeapps.list`：`[Default Applications]` 下每個項目都指向 `xpra-forward.desktop`
 
-另有兩個 task 在最前面：確認 wrapper 存在 (不存在就失敗，`--check` 除外)，以及逐層建立目錄讓中間目錄屬於 `setup_user`。
+另有三個 task 在最前面：安裝 `xdg-utils`，確認 wrapper 存在 (不存在就失敗，`--check` 除外)，以及逐層建立目錄讓中間目錄屬於 `setup_user`。
 
 這兩個檔案是這個 role 專屬的整檔，需要把清單展開成多行，所以用 `template`，不需要 `blockinfile`。兩個檔案都由同一份清單產生，所以清單是一個變數 `xpra_open_on_client_types`，不是為了開關，而是避免兩處各寫一份而不同步。
 
@@ -74,7 +74,7 @@
 
 使用代價：檔案整個傳完才會開，沒有串流，超過 `file-size-limit` (預設 1G) 會被拒絕。client 收到後用它自己的預設程式開，是否是 VLC 取決於 client 的設定，role 無法決定。
 
-不需要安裝 `xdg-utils`，因為 `claude-desktop` 已依賴它。
+role 自己安裝 `xdg-utils` (放在 task 檔最前面)。真的 `xdg-open` 與它用來查預設處理程式的 `xdg-mime` 都是它提供的，而 xpra role 的其他部分和 meta 依賴都不會帶進它，依 CLAUDE.md 的慣例不能假設它「通常已經裝了」。原本以為 `claude-desktop` 已依賴它所以不用裝，但 `xpra` 並不依賴 `claude_desktop`，單獨使用 xpra role 的主機就會缺少它 (這是程式碼審查指出的)。
 
 README 照常更新：
 

@@ -5,6 +5,14 @@
 # xdg-open runs. The real one picks the program from the default handler of the
 # URL scheme or MIME type, so that is where the wrapper is plugged in.
 
+# The real xdg-open and the xdg-mime it asks for the default handler both come
+# from xdg-utils. Nothing else this role installs pulls it in, so it is not
+# assumed to be there (a stripped container, or a host without a browser).
+- name: Install xdg-utils
+  ansible.builtin.apt:
+    name: xdg-utils
+    state: present
+
 # A handler whose Exec points at a missing file would break every link in the
 # session, so fail here instead of deploying it. Under --check on a fresh host
 # xpra is not installed yet, hence the guard.

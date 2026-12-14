@@ -57,7 +57,7 @@
 清單有 140 項，放進現有的 `defaults/main.yml` 會太冗長。`defaults/main.yml` 本身無法引用其他檔案，但 Ansible 允許 `defaults/` 改成 `defaults/main/` 目錄，裡面所有 `.yml` 都會被載入 (已在 ansible-core 2.20.3 實測)。因為 `main.yml` 與 `main/` 目錄不能並存，做法是：
 
 - 把現有的 `defaults/main.yml` 原封不動移到 `defaults/main/main.yml`
-- 新增 `defaults/main/open_on_client.yml`，放 `xpra_open_on_client_types` 與來源說明的註解，以及 wrapper 路徑變數 `xpra_open_on_client_wrapper` (實作時決定的，因為 `.desktop` 與存在性檢查都要用同一個路徑)
+- 新增 `defaults/main/open_on_client.yml`，只放 `xpra_open_on_client_types`。wrapper 路徑變數 `xpra_open_on_client_wrapper` 放在 `defaults/main/main.yml` (`.desktop` 與存在性檢查都要用同一個路徑)
 
 預設清單共 140 項 (使用者決定採靜態清單，不從 `/usr/share/mime/types` 產生，因為靜態清單的結果固定，看 diff 就知道送了什麼)：
 
@@ -66,7 +66,7 @@
 - `application/pdf`
 - Ubuntu 24.04 `vlc` 套件 (3.0.20-3build6) 的 `vlc.desktop` 宣告的 `MimeType`，共 151 項，扣掉上面「非目標」列的 18 項 (11 項非播放格式加 7 項串流協定) 後剩 133 項：70 個 `audio/*`、43 個 `video/*`、20 個 `application/*` (容器與播放清單，例如 `application/ogg`、`application/x-matroska`、`application/vnd.apple.mpegurl`)
 
-清單的來源與扣除規則要寫在 `defaults/main/open_on_client.yml` 的註解裡，之後 VLC 新增格式時才知道怎麼更新。
+role 裡的註解只在會讓人疑惑的地方寫一兩行，來源與扣除規則記在這份文件，不寫進 role。
 
 `mailto:` 已驗證不可行，不實作：wrapper 只接受含 `://` 的網址，會對 `mailto:` 印出 `unrecognized argument form` 並 `exit 1`。即使繞過 wrapper 直接用 `xpra control ... open-url mailto:...`，server 回報 `url sent to 1 clients`，但 client 的 `_process_open_url` 只接受前綴在 `XPRA_URL_PREFIXES` 裡的網址，預設只有 `http://,https://`，其餘直接丟掉 (`xpra/net/file_transfer.py`)。這是 client 端的環境變數，不是 server 能決定的。
 

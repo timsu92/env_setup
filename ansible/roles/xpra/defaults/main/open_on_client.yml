@@ -1,9 +1,11 @@
 ---
 # Links and files that should be opened on the xpra client instead of on this
-# machine. Used by tasks/open-on-client.yml: every entry becomes a MimeType of
-# xpra-forward.desktop and a default handler in ~/.config/xpra-mimeapps.list.
-# That file is only read when XDG_CURRENT_DESKTOP=Xpra, so a local desktop
-# session keeps using its own browser and viewers.
+# machine. Used by tasks/open-on-client.yml: every entry becomes a default
+# handler (xpra-forward.desktop) in ~/.config/xpra-mimeapps.list. That file is
+# only read when XDG_CURRENT_DESKTOP=Xpra, so a session that is not an xpra
+# session keeps using its own browser and viewers. xpra-forward.desktop itself
+# declares no MimeType: with one, it would be offered for these types in every
+# session whenever no other default exists.
 
 # xpra's own xdg-open wrapper. It sends a URL with `xpra control ... open-url`
 # and a local file with `send-file ... open`, and the client then asks the user

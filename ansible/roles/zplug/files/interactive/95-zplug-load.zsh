@@ -1,1 +1,1 @@
-zplug load
+_zplug_run_umask_022 zplug load

@@ -1698,6 +1698,34 @@ __obs_now() {
   printf '%s %s %s' "$key" "$r5" "$r7"
 }
 
+# __obs_same <obs> <obs>: 0 when two "<key> <r5> <r7>" observations name the same account and the
+# same two windows (each reset within the helper's 3 s tolerance); also 0 when either is empty
+# (nothing to compare). paused and the pause flag end when this says 1, and a round's nudge
+# (__session_pause_flag) counts the flag as gone.
+__obs_same() {
+  local ka a5 a7 kb b5 b7
+  [ -n "$1" ] && [ -n "$2" ] || return 0
+  read -r ka a5 a7 _ <<< "$1"
+  read -r kb b5 b7 _ <<< "$2"
+  [ "$ka" = "$kb" ] || return 1
+  awk -v a="$a5" -v b="$b5" -v c="$a7" -v d="$b7" 'BEGIN { x = a - b; y = c - d; exit !(x <= 3 && -x <= 3 && y <= 3 && -y <= 3) }'
+}
+
+# __session_pause_flag <session dir>: 0 when that session's pause flag (/smart-compact-pause) is set and not
+# stale: its pause_obs and the account and windows of now as the statusline sees them (__obs_now, the account
+# is the machine's) are the same by __obs_same, whose rule the next budget evaluation drops the flag by. What
+# cannot be compared (no pause_obs, nothing known of now) counts as set. A round's nudge treats a standby or
+# armed session with it as paused (the user's decision of 2026-12-15). Reads the state without a lock, in a
+# subshell (the caller's IC_* stay), and prints nothing.
+__session_pause_flag() {
+  [ -n "${1:-}" ] || return 1
+  (
+    __state_read "$1"
+    [ "$IC_pause" = 1 ] || exit 1
+    __obs_same "$IC_pause_obs" "$(__obs_now)"
+  )
+}
+
 # __lock <file>: a fresh fd per call (bash picks one >= 10), kept in
 # __LOCK_FD for __unlock. The lock directory is created when missing.
 __LOCK_FD=''
@@ -2325,15 +2353,16 @@ __round_nudge_open() {
 # for this session) is busy and that has not started compacting: no `compacting` younger than
 # SMART_COMPACT_COMPACT_TTL_SEC on the board (the caller's RB_sessions). compacted, exempt and skipped
 # ones are not on the list. A session at a dialog (status waiting) does not hold back, and neither
-# does one whose phase is paused: neither compacts by itself, so the idle ones would wait until their
-# cache is nearly cold. 1 when nothing holds back. Takes no lock and prints nothing.
+# does one that waits for the user (__round_waits_user: paused, or standby or armed with the pause
+# flag): none of them compacts by itself, so the idle ones would wait until their cache is nearly cold.
+# 1 when nothing holds back. Takes no lock and prints nothing.
 __round_nudge_held() {
   local now="${1:-0}" sid status st e pid ssid sstatus roll tp ctx hot mux need
   while IFS=$'\t' read -r sid _ _ status _; do
     [ -n "$sid" ] && [ "$status" = busy ] || continue
     read -r st e <<< "$(__round_mark_of "$sid")"
     if [ "$st" = compacting ] && [ $(( now - e )) -lt "$SMART_COMPACT_COMPACT_TTL_SEC" ]; then continue; fi
-    [ "$(__session_field "$sid" phase </dev/null 2>/dev/null)" != paused ] || continue
+    ! __round_waits_user "$sid" </dev/null 2>/dev/null || continue
     return 0
   done <<< "${2:-}"
   read -r st e <<< "$(__round_mark_of "${4:-}")"
@@ -2343,10 +2372,27 @@ __round_nudge_held() {
     roll="$(__session_roll "$pid" "$ssid" "$sstatus" "$now" </dev/null 2>/dev/null)"
     IFS=$'\t' read -r tp ctx hot mux need <<< "$roll"
     [ "$need" = yes ] || return 1
-    [ "$(__session_field "$ssid" phase </dev/null 2>/dev/null)" != paused ] || return 1
+    ! __round_waits_user "$ssid" </dev/null 2>/dev/null || return 1
     return 0
   done <<< "${3:-}"
   return 1
+}
+
+# __round_waits_user <sessionId>: 0 when that session's planned flow waits for the user and will not compact by
+# itself: its phase (as the state file has it) is paused, or it is standby or armed and its pause flag holds
+# (__session_pause_flag: a stale one, of another account or window, does not). 1 otherwise, and when the
+# session's state directory is not known. Takes no lock and prints nothing.
+__round_waits_user() {
+  local tp dir
+  tp="$(__session_transcript "${1:-}")"
+  [ -n "$tp" ] || return 1
+  dir="$(__session_dir "$tp" "$1")"
+  [ -n "$dir" ] || return 1
+  case "$(__state_read "$dir"; printf '%s' "$IC_phase")" in
+    paused) return 0 ;;
+    standby|armed) __session_pause_flag "$dir" ;;
+    *) return 1 ;;
+  esac
 }
 
 # __round_nudge_unclaim <sessionId> <now> <rc> <prev> <id>: __round_nudge claimed the session with
@@ -2406,6 +2452,8 @@ __round_nudge_unclaim() {
 #     second /compact would compact twice or take that compact's text and 繼續 away. An armed
 #     one is fine: the planned flow's PreCompact takes the nudge over (paused, the user's "not
 #     yet", is not picked either)
+#   - it has no pause flag that holds (__session_pause_flag): standby or armed with /smart-compact-pause
+#     is treated as paused (the user's decision of 2026-12-15), it is not picked and stays on the list
 #   - its cache is nearly cold (__cache_nearly_cold: at most SMART_COMPACT_NUDGE_SOON_PCT of the
 #     TTL left, from __session_roll's hot_until), or no busy session holds the nudges back
 #     (__round_nudge_held: every busy session on the list has started compacting or is done). A
@@ -2492,6 +2540,7 @@ __round_nudge() {
     ! __session_skips "$dir" || continue
     ph="$(__phase_display "$dir" "$now" </dev/null 2>/dev/null)"
     case "$ph" in standby|armed) ;; *) continue ;; esac
+    ! __session_pause_flag "$dir" </dev/null 2>/dev/null || continue
     # (a cache that is nearly cold cannot wait; any other waits for the busy sessions, worked out once)
     if ! __cache_nearly_cold "$hot" "$now"; then
       if [ -z "$held" ]; then
@@ -2533,8 +2582,9 @@ __round_nudge() {
     # that is gone)
     if [ "$RB_exists" = 1 ] && [ -n "$want_id" ] && [ "$RB_id" != "$want_id" ]; then RB_exists=0; fi
     claimed=0
-    # (a skip the session recorded since the pick, /smart-compact-skip: nothing sent, nothing recorded)
-    if [ "$RB_exists" = 1 ] && __round_nudge_open "$sid" "$now" && ! __session_skips "${pick_dir[i]}"; then
+    # (a skip the session recorded since the pick, /smart-compact-skip, or a pause flag: nothing sent, nothing recorded)
+    if [ "$RB_exists" = 1 ] && __round_nudge_open "$sid" "$now" && ! __session_skips "${pick_dir[i]}" \
+        && ! __session_pause_flag "${pick_dir[i]}"; then
       ok=1
       case "$act" in
         cr)

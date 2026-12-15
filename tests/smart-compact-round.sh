@@ -1737,6 +1737,44 @@ ck nudge-skip-busy-does-not-hold "1" "$(sent %5)" "sidC (busy, skipped) holds no
 # the forced flow is not skipped: a skipped session whose own compact is on the board as compacting is waited for
 nfresh; board "started $NOW" "session sidB compacting $((NOW - 10))"; bstate sidB phase=compacting kind=forced phase_at=$NOW skip=1 skip_key=a@x.com-org1 skip_win=5h skip_resets=$SK_R5
 ck waiting-skip-own-compact-counted "sidB" "$(selfw)" "sidB skipped the window but its forced compact is on the board (compacting 10 s ago): the round waits for it to finish"
+# the pause flag (/smart-compact-pause) in standby or armed (the user's decision of 2026-12-15): treated as paused, so no
+# /compact and nothing on the board, but the round still waits for the session. A flag whose account or window has
+# changed (pause_obs against the account the statusline reads and its usage hint, __obs_same) is stale and counts as
+# none; one that cannot be compared (no pause_obs) counts as set.
+PO="a@x.com-org1 $SK_R5 $SK_R7"
+# rows: <name> <phase> <state fields, | separated, ~ for a space inside a value> <want sent>
+while read -r name ph fields want_sent; do
+  nfresh; board "started $NOW"
+  IFS='|' read -ra kv <<< "$fields"
+  bstate sidB "phase=$ph" "kind=$([ "$ph" = standby ] || echo planned)" "phase_at=$NOW" "${kv[@]//\~/ }"
+  nudge "$NOW"
+  if [ "$want_sent" = 1 ]; then wb="session sidB sent $NOW"; else wb="started $NOW"; fi
+  ck "nudge-$name" "$want_sent|$wb|yes" "$(sent %5)|$(bd | tail -1)|$(in_waiting "$NOW")" "sidB idle and hot, $ph, ${fields//\~/ }: $want_sent /compact sent, the round waits for it"
+done <<ROWS
+pause-flag-standby standby pause=1|pause_obs=a@x.com-org1~$SK_R5~$SK_R7 0
+pause-flag-armed armed pause=1|pause_obs=a@x.com-org1~$SK_R5~$SK_R7 0
+pause-flag-no-obs standby pause=1 0
+pause-flag-other-account standby pause=1|pause_obs=b@x.com-org1~$SK_R5~$SK_R7 1
+pause-flag-old-window standby pause=1|pause_obs=a@x.com-org1~$((SK_R5 - 18000))~$SK_R7 1
+pause-flag-armed-other-account armed pause=1|pause_obs=b@x.com-org1~$SK_R5~$SK_R7 1
+pause-flag-off standby pause=0|pause_obs=a@x.com-org1~$SK_R5~$SK_R7 1
+ROWS
+# the flag is set after the pick and before the key (at the box check): the look under the lock sees it, no key, no mark
+nfresh; board "started $NOW"
+FAKE_ON_CAPTURE="printf '%s\n' pause=1 'pause_obs=$PO' >> '$IC_TMP_BASE/-x/sidB/smart-compact-state'" nudge "$NOW"
+ck nudge-pause-flag-after-pick "0|started $NOW" "$(sent %5)|$(bd)" "sidB's pause flag is set between the pick and the key: no /compact, no sent on the board"
+# a busy session whose flag holds in standby or armed does not compact by itself either, so it holds nobody back
+for ph in standby armed; do
+  nfresh; sim sidC 300000 busy %6; bstate sidC "phase=$ph" "kind=$([ "$ph" = standby ] || echo planned)" "phase_at=$NOW" pause=1 "pause_obs=$PO"; board "started $NOW"
+  nudge "$NOW"
+  ck "nudge-pause-flag-$ph-does-not-hold" "1|0" "$(sent %5)|$(sent %6)" "sidC is busy and $ph with the pause flag: it holds nothing back, sidB is sent and sidC gets nothing"
+done
+nfresh; sim sidC 300000 busy %6; bstate sidC phase=armed kind=planned phase_at=$NOW pause=1 "pause_obs=b@x.com-org1 $SK_R5 $SK_R7"; board "started $NOW"
+nudge "$NOW"
+ck nudge-pause-flag-stale-holds "0" "$(sent %5)" "sidC is busy and armed with a pause flag of another account (stale): it holds sidB back as any busy session"
+nfresh; sim sidA 300000 busy %7; bstate sidA phase=standby phase_at=$NOW pause=1 "pause_obs=$PO"; board "started $NOW"
+nudge "$NOW"
+ck nudge-self-pause-flag-does-not-hold "1" "$(sent %5)" "sidA, the caller, is busy with the pause flag: it holds nothing back, sidB is sent"
 rm -f "$CLAUDE_CONFIG_DIR/.claude.json" "$HWAP_HINT_DIR/usage-a@x.com-org1"
 
 # a session id with a space in it cannot be put on the board: it gets no key

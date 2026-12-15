@@ -217,6 +217,7 @@ spike 在 2.1.346 重驗了這份 spec 依據的 2.1.336 實測，被擋下的 p
 - **其餘閒置 session 等名單上正在工作 (`busy`) 的 session 都已 `compacting` 或 `compacted` 才送**，取代現在「一開始等就送」。卡在對話框的 (故事 12) 與 `paused` 的不算在內，因為它們不會自己 compact，算進來的話閒置 session 只能等到 cache 剩 18%
 - **帳號可用的 gate 每 120 秒確認一輪還要不要切時** (`planned` 說 `switch`)，也照同樣規則 nudge。發起一輪的 session 被 unhold 之後就是靠這個，閒置 session 才不會沒人送
 - `paused` 與 skip 的 session 不 nudge
+- **帶著 pause 旗標的 `standby` 與 `armed` 也跟 `paused` 一樣**：不 nudge、照樣等它，`busy` 時也不算在正在工作的 session 裡。這是使用者 2026-12-15 的決定 (帳號或窗口已經換了的旗標當成沒有)
 
 ### cache 熱度也算 `/btw`
 

@@ -1,0 +1,61 @@
+---
+# Claude Desktop (beta) from Anthropic's apt repository, so updates arrive
+# through the regular apt upgrade (covered by roles/common_base/files/apt.update.zsh).
+# https://code.claude.com/docs/en/desktop-linux
+
+- name: Install prerequisites
+  ansible.builtin.apt:
+    name: ca-certificates
+    state: present
+    update_cache: true
+    cache_valid_time: 3600
+  when: claude_desktop_in_supported_env
+
+- name: Create /etc/apt/keyrings directory
+  ansible.builtin.file:
+    path: /etc/apt/keyrings
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  when: claude_desktop_in_supported_env
+
+- name: Download Anthropic apt signing key
+  ansible.builtin.get_url:
+    url: https://downloads.claude.ai/claude-desktop/key.asc
+    dest: /etc/apt/keyrings/claude-desktop-archive-keyring.asc
+    owner: root
+    group: root
+    mode: "0644"
+  when: claude_desktop_in_supported_env
+
+- name: Add Claude Desktop apt repository
+  ansible.builtin.deb822_repository:
+    name: claude-desktop
+    types: deb
+    uris: "{{ apt_https_repo_prefix }}downloads.claude.ai/claude-desktop/apt/stable"
+    suites: stable
+    components: main
+    architectures: "{{ apt_architecture[ansible_facts['architecture']] }}"
+    signed_by: /etc/apt/keyrings/claude-desktop-archive-keyring.asc
+    state: present
+    install_python_debian: true
+  when: claude_desktop_in_supported_env
+
+# Recommended packages (qemu-system, ovmf, virtiofsd) are what Cowork needs to
+# host its virtual machine, so keep install_recommends at its default (true).
+- name: Install Claude Desktop
+  ansible.builtin.apt:
+    name: claude-desktop
+    state: present
+    update_cache: true
+  when: claude_desktop_in_supported_env
+
+# Cowork opens /dev/vhost-vsock, which only members of kvm can open, even on
+# desktops that already grant access to /dev/kvm. Takes effect at next login.
+- name: Add setup_user to the kvm group for Cowork
+  ansible.builtin.user:
+    name: "{{ setup_user }}"
+    groups: kvm
+    append: true
+  when: claude_desktop_in_supported_env

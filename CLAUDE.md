@@ -80,7 +80,7 @@ Roles are parameterized inline where a role supports multiple modes, e.g.:
     vim_profile: minimal
 ```
 
-`vim_profile` defaults to `full` (see `roles/vim/defaults/main.yml`) and every push/local profile except the plain WSL/PVE-base ones overrides it to `minimal` — check `defaults/main.yml` for a role before assuming what an omitted var resolves to.
+`vim_profile` defaults to `full` (see `roles/vim/defaults/main.yml`) and every push/local profile except the plain WSL/PVE-base ones overrides it to `minimal` — check the role's `defaults/` (a file, or a `defaults/main/` directory) before assuming what an omitted var resolves to.
 
 ### Variable layering
 
@@ -92,9 +92,9 @@ Three layers apply depending on execution model, later ones win:
 
 If a variable's value seems wrong for a given target, check which of these three files last touched it for that execution model — `grep` across all three rather than assuming `group_vars/all.yml` is authoritative.
 
-The primary glossary of global variables (`setup_user`, `setup_user_home`, git identity) lives in README.md:220-231 — don't duplicate it here. One global var missing from that table: `apt_https_repo_prefix` — any role adding an apt repository over HTTPS must build the URL with `{{ apt_https_repo_prefix }}` (e.g. `roles/docker_rootful/tasks/debian.yml`) instead of hardcoding `https://`. The role doesn't need to know or care whether that resolves to apt-cacher-ng or plain `https://` — that's `apt_cacher_ng_enabled`'s job, not the role's.
+The primary glossary of global variables (`setup_user`, `setup_user_home`, git identity) lives in README.md's "Key variables" section — don't duplicate it here. One global var missing from that table: `apt_https_repo_prefix` — any role adding an apt repository over HTTPS must build the URL with `{{ apt_https_repo_prefix }}` (e.g. `roles/docker_rootful/tasks/debian.yml`) instead of hardcoding `https://`. The role doesn't need to know or care whether that resolves to apt-cacher-ng or plain `https://` — that's `apt_cacher_ng_enabled`'s job, not the role's.
 
-Adding a third-party apt repository also means checking its pin priority against the NYCU mirror's. `apt_nycu_mirror` pins `origin "{{ apt_cacher_ng_host if apt_cacher_ng_enabled else '<mirror-host>' }}"` to `501` (`roles/apt_nycu_mirror/tasks/main.yml`). A new repo defaults to APT's standard `500` — if it happens to ship the exact same package (e.g. WakeMeOps carrying a newer `glab` than Ubuntu/Debian's own archive), APT still prefers the mirror at `501` and the new repo's package is silently never installed, even though the repo itself is configured correctly. Give that package its own `/etc/apt/preferences.d/<name>` pinning the new repo's origin to `501` (or higher) — see `Pin glab to the WakeMeOps apt repository` in `roles/gitlab_cli/tasks/main.yml:56-65`.
+Adding a third-party apt repository also means checking its pin priority against the NYCU mirror's. `apt_nycu_mirror` pins `origin "{{ apt_cacher_ng_host if apt_cacher_ng_enabled else '<mirror-host>' }}"` to `501` (`roles/apt_nycu_mirror/tasks/main.yml`). A new repo defaults to APT's standard `500` — if it happens to ship the exact same package (e.g. WakeMeOps carrying a newer `glab` than Ubuntu/Debian's own archive), APT still prefers the mirror at `501` and the new repo's package is silently never installed, even though the repo itself is configured correctly. Give that package its own `/etc/apt/preferences.d/<name>` pinning the new repo's origin to `501` (or higher) — see `Pin glab to the WakeMeOps apt repository` in `roles/gitlab_cli/tasks/main.yml`.
 
 ### Vendor download URLs: `apt_architecture`, not `ansible_facts['architecture']`
 
@@ -142,17 +142,32 @@ Roles with more than one logical concern split `tasks/main.yml` into named files
 
 ### Multi-distro support target
 
-Priority order for new roles (highest first): Ubuntu 26/24/22 → Debian 13/12 → Alpine. Most existing roles don't cover all of these yet — check a role's `defaults/main.yml`/`tasks/*.yml` for what it actually handles before assuming full coverage, and extend rather than assume it's already there.
+Priority order for new roles (highest first): Ubuntu 26/24/22 → Debian 13/12 → Alpine. Most existing roles don't cover all of these yet — check a role's `defaults/`/`tasks/*.yml` for what it actually handles before assuming full coverage, and extend rather than assume it's already there.
 
 Split into per-OS task files (`tasks/ubuntu.yml`, `tasks/debian.yml`, ..., included conditionally from `tasks/main.yml` on `ansible_facts['distribution']`) when *several* steps differ per distro — see `roles/docker_rootful/tasks/{ubuntu,debian}.yml`: the GPG key URL differs, the legacy-package purge list differs, and even the method used to write the apt source differs (module vs. hand-written file). When nearly every task needs its own OS-specific value, a single file full of per-task conditionals gets harder to read than two plain files. Keep Ubuntu and Debian in one file behind an `ansible_facts['distribution']` conditional only when the difference really is a couple of parameters on an otherwise-identical task (e.g. just the repo URL path or `signed_by` value) — don't split for splitting's sake.
 
 ### Zsh dotfile placement
 
-A role that needs to add shell config must not write directly to `~/.zshrc`/`~/.zshenv`. Deploy a numbered snippet into `~/.config/zsh/{interactive,non-interactive}/` instead — see README.md:176-199 for the loader model and numbering convention (`0x` core, `1x` env/PATH, `6x` app/plugin, `9x` late hooks).
+A role that needs to add shell config must not write directly to `~/.zshrc`/`~/.zshenv`. Deploy a numbered snippet into `~/.config/zsh/{interactive,non-interactive}/` instead — see README.md's "Zsh Module Loading Model" section for the loader model and numbering convention (`0x` core, `1x` env/PATH, `6x` app/plugin, `9x` late hooks).
 
-Before doing that, check the installer's own script/flags: many install scripts try to append their own integration lines to `~/.bashrc`/`~/.zshrc`, which would conflict with the numbered-snippet system. Suppress that and let the role's snippet be the only integration point — see `roles/fzf/tasks/main.yml`'s `install --completion --key-bindings --no-update-rc --no-bash --no-fish`, and its update script `roles/fzf/files/fzf.update.zsh:17` re-passing the same flags so a re-install triggered by `aptu` doesn't silently reintroduce rc edits.
+Before doing that, check the installer's own script/flags: many install scripts try to append their own integration lines to `~/.bashrc`/`~/.zshrc`, which would conflict with the numbered-snippet system. Suppress that and let the role's snippet be the only integration point — see `roles/fzf/tasks/main.yml`'s `install --completion --key-bindings --no-update-rc --no-bash --no-fish`, and its update script `roles/fzf/files/fzf.update.zsh` (the `install` call after the `_aptu_update_git_repo` check) re-passing the same flags so a re-install triggered by `aptu` doesn't silently reintroduce rc edits.
 
 A role's `files/` mirrors the directory each snippet is deployed to: `files/non-interactive/NN-<tool>.zsh` and `files/interactive/NN-<tool>.zsh` (see `roles/nvm/files/`), with `<program>.update.zsh` directly under `files/`. Don't drop a snippet flat into `files/` — the sub-directory is what says which loader picks it up, and a PATH/env snippet belongs in `non-interactive/` so scripts and non-interactive shells see it too.
+
+### Opening links and files on the xpra client: plug in at the default handler, not `PATH`
+
+`roles/xpra/tasks/open-on-client.yml` makes `xdg-open` inside an xpra session hand links and files to the xpra client. The routes that look obvious do not work here, so don't retry them:
+
+- **`PATH`**: xpra puts its own `xdg-open` wrapper (`/usr/libexec/xpra/xdg-open`) first on `PATH`, but some programs (Claude Desktop) replace `PATH` with a fixed list before they spawn `xdg-open`, so the real `/usr/bin/xdg-open` runs instead.
+- **`$BROWSER`**: the real `xdg-open` only uses it when no default handler exists for the scheme, and a host with a browser installed (Chrome here) has one.
+- **A symlink at `/usr/local/bin/xdg-open`**: works, but is machine-wide and breaks `xdg-open` for anything without `DISPLAY` (ssh), because the wrapper exits 1 instead of falling through.
+- **`~/.config/mimeapps.list`**: read by every session, so it would also redirect the browser outside xpra.
+
+What the role does: the real `xdg-open` picks a program from the default handler of the scheme or MIME type, so the role deploys `~/.config/xpra-mimeapps.list` pointing at `~/.local/share/applications/xpra-forward.desktop`, whose `Exec` is the xpra wrapper. xdg reads `<desktop>-mimeapps.list` (lowercase) only when `XDG_CURRENT_DESKTOP` is that desktop, and xpra sets it to `Xpra` for its sessions, so other sessions are untouched.
+
+- **No `MimeType=` in the `.desktop` file**: when no other default exists, `xdg-mime query default` treats a file that declares a type as a candidate for it in every session. `xpra-mimeapps.list` alone is what selects it.
+- **Only `http(s)` URLs and files**: the xpra client silently drops any URL whose prefix is not in its `XPRA_URL_PREFIXES` (default `http://,https://`), and the server cannot query that setting, so listing `rtsp:`, `mailto:` and the like does nothing unless the client is configured. The client also asks the user before each download or URL, which is intended.
+- **Testing needs no desktop**: in Docker, `XDG_CURRENT_DESKTOP=<value> xdg-mime query default <type>` and `gio mime <type>` show which handler a session resolves to. A real `xdg-open` into a fake client (`xpra attach --open-command=<script> --open-url=yes --file-transfer=yes --open-files=yes`) shows what arrives.
 
 ### Shared `~/.gitconfig`: `blockinfile` with a per-role marker, never `template`/`copy`
 
@@ -184,17 +199,27 @@ For a tool that updates itself after the first install (`roles/chewing_0c/tasks/
 
 ### Required role files, dependencies, and updates
 
-README.md:203-209 lists which files a role *can* have; this expands on *when*:
+README.md's "Adding a new role" section lists which files a role *can* have; this expands on *when*:
 
 - **`meta/main.yml`**: declare a dependency here only for another *Ansible role* that must run first (e.g. `roles/zplug/meta/main.yml` depends on `locale_term_env`, `zsh`, `vim`, `node`). It doesn't cover apt packages. In particular `curl_or_wget` only guarantees *one of* curl/wget: if an script calls `curl` or `wget` specifically (check the script), `apt`-install `curl` in the role's own tasks instead of depending on `curl_or_wget`.
-- **apt prerequisites**: install them at the top of the role's own `tasks/*.yml`, even if every profile you personally use already has them installed elsewhere. This project supports being invoked as a standalone role in a stripped-down container, so never skip a package install because "it's usually already there." It's fine for a role to only be *useful* when paired with another it doesn't formally depend on (e.g. dotfiles from a role depending only on `zsh_config_dirs` are inert without `zsh` actually installed) — that's a legitimate minimal-test setup; don't add defensive checks to special-case it. When a package in the list isn't self-evidently required — a paired/optional extra rather than a hard dependency — say why with a trailing YAML comment, e.g. `libwebkit2gtk-4.1-0  # 靈犀注音設定, but all settings can be set using the CLI, so this is optional` next to the actually-required `fcitx5`/`python3` in `roles/chewing_0c/tasks/main.yml:9-13`.
+- **apt prerequisites**: install them at the top of the role's own `tasks/*.yml`, even if every profile you personally use already has them installed elsewhere. This project supports being invoked as a standalone role in a stripped-down container, so never skip a package install because "it's usually already there." It's fine for a role to only be *useful* when paired with another it doesn't formally depend on (e.g. dotfiles from a role depending only on `zsh_config_dirs` are inert without `zsh` actually installed) — that's a legitimate minimal-test setup; don't add defensive checks to special-case it. When a package in the list isn't self-evidently required — a paired/optional extra rather than a hard dependency — say why with a trailing YAML comment, e.g. `libwebkit2gtk-4.1-0  # 靈犀注音設定, but all settings can be set using the CLI, so this is optional` next to the actually-required `fcitx5`/`python3` in the `Install fcitx5 and WebKitGTK 4.1` task of `roles/chewing_0c/tasks/main.yml`.
 - **Update scripts** (`files/<program>.update.zsh` — named for what it updates, not the role; a role can own more than one update target, e.g. `common_base`'s `apt.update.zsh` and `snap.update.zsh` — deployed to `~/.config/zsh/update/`, run by `aptu`, see `roles/zsh/files/interactive/99-aptu.zsh`): write one when the tool has its own out-of-band update path that `apt`/`snap` doesn't cover (e.g. `roles/nvm/files/nvm.update.zsh` re-runs the pinned git-checkout comparison via the shared `_aptu_update_git_repo` helper). Skip it when:
   - the tool updates via `apt`/`snap` — already covered by `roles/common_base/files/{apt,snap}.update.zsh`.
   - the tool updates itself so frequently in normal use that a separate step is pointless (e.g. `claude_code` self-updates on every run — don't write one for the CLI itself; its plugins/skills that don't self-update still need their own, see `roles/claude_code/tasks/*.yml`).
   - Ask the user before actually updating, unless the underlying installer/command already asks (see `_aptu_update_git_repo`'s `[y/N]` prompt and how `roles/common_base/files/snap.update.zsh` prompts before `snap refresh`).
   - These scripts only ever touch the local checkout/installation — they never change the version an Ansible role pins. A later playbook re-run resets a tag/SHA-pinned repo back to its pin (see the `ansible.builtin.git` section below); that's expected, not a bug to fix.
 - **Version pinning**: when the upstream installer supports specifying a version, pin it as a role default var instead of tracking "latest" — see `nvm_version` interpolated into the install script URL in `roles/nvm/tasks/main.yml`, or `fzf`'s `version: v0.71.0` on the `git` module. Not every installer supports this (`starship`, `uv` currently install whatever's latest) — check before assuming it's impossible, but don't retrofit unrelated roles as a side effect of another change.
+- **`defaults/` as a directory**: for a long list that would drown the other defaults, use `defaults/main/` with several `.yml` files. Ansible loads every file in it, but `defaults/main.yml` cannot coexist with the directory and cannot include other files, so move the old `main.yml` into it unchanged. See `roles/xpra/defaults/main/`.
 - After adding, removing, or renaming a role, update its entry in the README role catalogue tables (under "Roles" in README.md) — they're the only place role → purpose mappings are documented outside the code itself.
+
+### Comments in roles: only where the code would puzzle a reader
+
+A role's files are not where explanations go. Write a comment only when the existence or the form of something would confuse someone who reads it later (a guard, an odd ordering, a workaround), and then say why in a line or two.
+
+- Don't narrate how the change came about: the discussion, the alternatives that were rejected, or the program or incident that prompted it. That belongs in the commit message, the PR or `docs/superpowers/specs/`.
+- Don't restate what a task name or a variable name already says, and don't comment every line.
+- Don't spell out what a list was derived from and everything it leaves out. One line saying where it comes from is enough, the rest goes to the spec.
+- Longer explanations belong in CLAUDE.md, README.md or the spec, not in the role.
 
 ### `ansible_facts` access: bracket notation only
 

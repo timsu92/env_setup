@@ -91,12 +91,13 @@ Roles implement individual capabilities. Each role encapsulates everything neede
 |------|-------------|
 | `vim` | vim editor |
 | `helm` | Helm (k8s package manager) |
-| `xpra` | Xpra remote desktop |
+| `xpra` | Xpra remote desktop, plus handlers that make links and files opened inside an xpra session (web, images, PDF, audio/video from VLC's supported list) open on the xpra client. They only apply when `XDG_CURRENT_DESKTOP=Xpra`, so a local desktop session is unaffected. Also runs a gnome-keyring of its own in each xpra session (own control and data directory, so it does not clash with the keyring on the systemd session bus) |
 | `chewing_0c` | 0c (靈犀注音) input method on fcitx5, installed through its own `0c-update`, settings deployed as `settings.json`. Skipped unless Ubuntu >=24.04 / Debian >=13 on amd64 with a non-root `setup_user` (the installer refuses root) |
 | `pigz` | pigz (parallel gzip) |
 | `fzf` | fzf fuzzy finder |
-| `github_cli` | GitHub CLI (gh) |
+| `github_cli` | GitHub CLI (gh) + the `gh stack` extension (GitHub Stacked PRs) |
 | `htop` | htop process viewer |
+| `claude_desktop` | Claude Desktop (beta) from Anthropic's apt repository, plus `kvm` group membership for `setup_user` so Cowork can open `/dev/vhost-vsock`. Skipped unless Ubuntu >= 22.04 / Debian >= 12 on amd64 or arm64. Used by `vm-daily-pve` only |
 | `claude_code` | Claude Code + plugins, skills, hooks (including smart compact, which compacts before switching accounts; `/smart-compact-pause` to hold off the compact, `/smart-compact-resume` to clear pause, skip and suppress and recompute, `/smart-compact-skip` to call off planned switches for the rest of the window and keep every round from waiting for or nudging the session, `smart-compact exempt` to stop the round of account switches that is on from waiting for a session, `smart-compact unhold` to let go of a held one, `smart-compact status` to list the sessions on the machine and, while a round is on, what it waits for, and a zsh completion for these commands), MCP servers and the Codex CLI (for the `codex` plugin), plus the AppArmor profile Codex's sandbox needs on Ubuntu >= 24.04 and the config that lets Codex read `CLAUDE.md` |
 
 ---
@@ -235,7 +236,7 @@ Examples in this repo:
 ### Adding a new role
 
 1. Create `ansible/roles/<role_name>/tasks/main.yml`
-2. Optionally add `defaults/main.yml`, `templates/`, `files/`, `handlers/main.yml`
+2. Optionally add `defaults/main.yml`, `templates/`, `files/`, `handlers/main.yml`. `defaults/` can also be a `defaults/main/` directory when a long list belongs in its own file (every `.yml` in it is loaded, but it cannot coexist with `defaults/main.yml`, see `roles/xpra/defaults/main/`)
 3. Add the role to relevant playbooks in `ansible/playbooks/`
 
 ### Adding a new profile

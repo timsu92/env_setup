@@ -17,7 +17,8 @@
 # claude-swap has no completion of its own and its argparse parsers aren't
 # reachable from outside (shtab/argcomplete have nothing to hook), so this file
 # reads `claude-swap --help` and `list --json` when TAB is pressed. It therefore
-# keeps up with upgrades by itself and needs no regeneration in the update script.
+# keeps up with upgrades with no regeneration step. Each shell caches the help
+# output until the claude-swap executable changes.
 - name: Deploy zsh completion for claude-swap
   ansible.builtin.copy:
     src: _claude-swap

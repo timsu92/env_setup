@@ -5,6 +5,34 @@
 # table from `claude-swap --help` at TAB time instead: a verb added by an
 # upgrade shows up with no regeneration step. Accounts come from `list --json`.
 
+# Each `--help` costs a Python start, so remember its output in this shell,
+# keyed by the verb words ('' is the global help). Result in REPLY. An upgrade
+# rewrites the claude-swap executable, so a changed mtime empties the cache. A
+# verb whose --help fails (`remove --help` is an argparse error) is remembered
+# as empty; the global help is not, so a claude-swap installed later still works.
+# Only zstat is loaded: all of zsh/stat would replace the user's `stat`.
+zmodload -F zsh/stat b:zstat 2>/dev/null
+typeset -gA _claude_swap_help_cache
+typeset -g _claude_swap_help_mtime
+_claude_swap_help() {
+  local mtime= bin=${commands[claude-swap]:A}
+  [[ -n $bin ]] && zstat -A mtime +mtime -- $bin 2>/dev/null
+  if [[ $mtime != "$_claude_swap_help_mtime" ]]; then
+    _claude_swap_help_cache=( )
+    _claude_swap_help_mtime=$mtime
+  fi
+  if (( ! ${+_claude_swap_help_cache[$1]} )); then
+    local out
+    if ! out=$(command claude-swap ${=1} --help 2>/dev/null); then
+      [[ -n $1 ]] && _claude_swap_help_cache[$1]=
+      REPLY=
+      return 1
+    fi
+    _claude_swap_help_cache[$1]=$out
+  fi
+  REPLY=$_claude_swap_help_cache[$1]
+}
+
 # NUM|EMAIL / <a> / <b> are accounts, <path> / [path] are files.
 _claude_swap_argtype() {
   case $1 in
@@ -21,7 +49,8 @@ _claude_swap_parse_help() {
   local line rest cmd verb args pair target section=
   local -a toks
 
-  for line in "${(@f)$(command claude-swap --help 2>/dev/null)}"; do
+  _claude_swap_help ''
+  for line in "${(@f)REPLY}"; do
     if [[ -z $line ]]; then
       section=
       continue
@@ -91,25 +120,43 @@ _claude_swap_parse_option_line() {
 # flags only in `claude-swap <verb> --help`; verbs without one print the global
 # help again. Replace the caller's opt_names/opt_meta with the verb's own, and
 # set sub_verbs to a positional {a,b} choice such as `config {list,get,...}`.
+# A help with no flags under `options:` changes nothing, so an empty or
+# reshaped one leaves the global flags in place.
+# $1 may be several words (`config set`) to reach a nested parser.
 _claude_swap_parse_verb_help() {
   setopt localoptions extendedglob  # for (#b) and ## below
-  local line section= out
-  local -a lines
-  out=$(command claude-swap $1 --help 2>/dev/null) || return 0
-  lines=( "${(@f)out}" )
+  local line section= usage
+  local -a lines saved_names
+  local -A saved_meta
+  _claude_swap_help $1 && [[ -n $REPLY ]] || return 0
+  lines=( "${(@f)REPLY}" )
   [[ $lines[1] == 'usage: '*' <command>'* ]] && return 0
+  saved_names=( "${opt_names[@]}" )
+  saved_meta=( "${(@kv)opt_meta}" )
   opt_names=( )
   opt_meta=( )
-  [[ $out == (#b)*'] {'([^\}]##)'}'* ]] && sub_verbs=( ${(s:,:)match[1]} )
-  for line in $lines; do
+  for line in "${lines[@]}"; do
     if [[ -z $line ]]; then
       section=
     elif [[ $line == 'options:' ]]; then
       section=opts
+    elif [[ $line != ' '* ]]; then
+      section=
     elif [[ $section == opts && $line == '  -'* ]]; then
       _claude_swap_parse_option_line $line
     fi
   done
+  if (( ! $#opt_names )); then
+    opt_names=( "${saved_names[@]}" )
+    opt_meta=( "${(@kv)saved_meta}" )
+    return 0
+  fi
+  sub_verbs=( )
+  # Only the usage paragraph (up to the first blank line) names the choices.
+  usage=${REPLY%%$'\n\n'*}
+  if [[ $usage == (#b)*'] {'([^\}]##)'}'* ]]; then
+    sub_verbs=( ${(s:,:)match[1]} )
+  fi
 }
 
 # "number:email", "email:account N" and "alias:account N email" candidates, so
@@ -150,11 +197,16 @@ _claude-swap() {
   _claude_swap_parse_help
 
   verb=$words[2]
-  if (( CURRENT > 2 )) && [[ $verb != -* ]]; then
+  # Only a verb the global help names: anything else gets no `--help` run.
+  if (( CURRENT > 2 && ${verbs[(Ie)$verb]} )); then
     # An alias (ls, rm, update) has no parser of its own: ask its target.
     v=$verb
     [[ $verb_desc[$verb] == '= '* ]] && v=${verb_desc[$verb]#= }
     _claude_swap_parse_verb_help $v
+    # `config set` has its own parser: once the sub-verb is typed, use its flags.
+    if (( CURRENT > 3 && ${sub_verbs[(Ie)$words[3]]} )); then
+      _claude_swap_parse_verb_help "$v $words[3]"
+    fi
   fi
 
   # The value of a flag that takes one (--strategy {a,b}, --account NUM|EMAIL).

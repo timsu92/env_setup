@@ -91,7 +91,7 @@ Roles implement individual capabilities. Each role encapsulates everything neede
 |------|-------------|
 | `vim` | vim editor |
 | `helm` | Helm (k8s package manager) |
-| `xpra` | Xpra remote desktop, plus handlers that make links and files opened inside an xpra session (web, images, PDF, audio/video from VLC's supported list) open on the xpra client. They only apply when `XDG_CURRENT_DESKTOP=Xpra`, so a local desktop session is unaffected |
+| `xpra` | Xpra remote desktop, plus handlers that make links and files opened inside an xpra session (web, images, PDF, audio/video from VLC's supported list) open on the xpra client. They only apply when `XDG_CURRENT_DESKTOP=Xpra`, so a local desktop session is unaffected. Also runs a gnome-keyring of its own in each xpra session (own control and data directory, so it does not clash with the keyring on the systemd session bus) |
 | `chewing_0c` | 0c (靈犀注音) input method on fcitx5, installed through its own `0c-update`, settings deployed as `settings.json`. Skipped unless Ubuntu >=24.04 / Debian >=13 on amd64 with a non-root `setup_user` (the installer refuses root) |
 | `pigz` | pigz (parallel gzip) |
 | `fzf` | fzf fuzzy finder |

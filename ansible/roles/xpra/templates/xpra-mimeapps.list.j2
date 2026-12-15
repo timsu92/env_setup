@@ -1,0 +1,5 @@
+# Managed by Ansible (role xpra)
+[Default Applications]
+{% for type in xpra_open_on_client_types %}
+{{ type }}=xpra-forward.desktop
+{% endfor %}

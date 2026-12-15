@@ -78,3 +78,6 @@
     owner: "{{ setup_user }}"
     group: "{{ setup_user }}"
     mode: "0664"
+
+- name: Install gh-stack (GitHub Stacked PRs)
+  ansible.builtin.include_tasks: gh-stack.yml

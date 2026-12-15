@@ -207,16 +207,30 @@ n=$(count_spawns remove -)
 n=$(count_spawns nosuchverb -)
 [[ $n == 1 ]] && ok "unknown verb: no --help run for it" || bad "unknown verb: no --help run for it" "spawned $n times"
 
+# The help cache is dropped when the claude-swap executable changes, whatever
+# changed it: `cswap upgrade` or a manual uv run, not only aptu.
+out=$(zsh -f -c 'PATH="$1:/usr/bin:/bin"; source "$COMP"
+  _claude_swap_help run; before=$REPLY
+  export BREAK_RUN_HELP=1; _claude_swap_help run; print "same exe: ${#REPLY}"
+  f=$1/claude-swap; touch -d "@$(( $(stat -c %Y $f) + 60 ))" $f
+  _claude_swap_help run; print "new exe: ${#REPLY}"' _ "$ISO/bin" 2>&1)
+[[ $out == *"same exe: "[1-9]* && $out == *"new exe: 0"* ]] && ok "help cache: dropped when the executable changes" ||
+  bad "help cache: dropped when the executable changes" "${out//$'\n'/ | }"
+
 # claude-swap.update.zsh, with a fake uv that logs its calls. UV_UP_TO_DATE and
-# UV_UPGRADE_RC pick what it reports. read -q needs a terminal, so the answer
-# is typed through script(1)'s pty. PRIME_CACHE presses TAB in that shell before
-# the upgrade, so the completion cache holds the pre-upgrade run --help.
+# UV_UPGRADE_RC pick what it reports, and its upgrade moves the stub's mtime
+# forward, as rewriting the executable would. read -q needs a terminal, so the
+# answer is typed through script(1)'s pty. PRIME_CACHE presses TAB in that shell
+# before the upgrade, so the completion cache holds the pre-upgrade run --help.
 cat > "$ISO/bin/uv" <<'U'
 #!/usr/bin/env bash
 echo "$*" >> "$UV_LOG"
+f="${0%/*}/claude-swap"
 case "$*" in
   "tool list --outdated") [[ -n $UV_UP_TO_DATE ]] || echo "claude-swap v1.4.0 [latest: 1.7.0]" ;;
-  "tool upgrade claude-swap") exit "${UV_UPGRADE_RC:-0}" ;;
+  "tool upgrade claude-swap")
+    touch -d "@$(( $(stat -c %Y "$f") + 60 ))" "$f"
+    exit "${UV_UPGRADE_RC:-0}" ;;
 esac
 exit 0
 U
@@ -229,7 +243,7 @@ if [[ -n $PRIME_CACHE ]]; then
   source "$COMP"; _claude_swap_help run; export BREAK_RUN_HELP=1
 fi
 source "$UPD"
-print "rc=$? cache=${#_claude_swap_help_cache}"
+print "rc=$?"
 R
 # update_check <answer>: run the update script, typing <answer> at its prompt.
 update_check() { : > "$UV_LOG"; print -n -- "$1" | script -qec "zsh -f $ISO/run-update.zsh" /dev/null 2>&1; }
@@ -247,7 +261,7 @@ out=$(UV_UPGRADE_RC=3 update_check y)
 out=$(BREAK_RUN_HELP=1 update_check y)
 [[ $out == *警告* ]] && ok "update check: warns when run --help breaks" || bad "update check: warns when run --help breaks" "$out"
 out=$(PRIME_CACHE=1 update_check y)
-[[ $out == *警告* && $out == *cache=0* ]] && ok "update check: ignores help cached before the upgrade" ||
+[[ $out == *警告* ]] && ok "update check: ignores help cached before the upgrade" ||
   bad "update check: ignores help cached before the upgrade" "$out"
 
 echo "$pass passed, $fail failed"

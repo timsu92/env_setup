@@ -215,6 +215,13 @@ UPD="${COMP:h}/claude-swap.update.zsh"
 update_check() { zsh -f -c 'PATH="$1:/usr/bin:/bin"; source "$2"' _ "$ISO/bin" "$UPD" 2>&1; }
 out=$(update_check)
 [[ $out != *警告* ]] && ok "update check: quiet when parsing works" || bad "update check: quiet when parsing works" "$out"
+# TAB was pressed in this shell before the upgrade, so the cache holds a run
+# --help that parsed fine; the upgraded one does not.
+out=$(zsh -f -c 'PATH="$1:/usr/bin:/bin"; source "$COMP"
+  _claude_swap_help run; export BREAK_RUN_HELP=1
+  source "$2"; print "cache size after: ${#_claude_swap_help_cache}"' _ "$ISO/bin" "$UPD" 2>&1)
+[[ $out == *警告* && $out == *"cache size after: 0"* ]] && ok "update check: ignores help cached before the upgrade" ||
+  bad "update check: ignores help cached before the upgrade" "$out"
 out=$(BREAK_RUN_HELP=1 update_check)
 [[ $out == *警告* ]] && ok "update check: warns when run --help breaks" || bad "update check: warns when run --help breaks" "$out"
 

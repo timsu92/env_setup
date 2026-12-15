@@ -9,9 +9,6 @@ uv tool upgrade claude-swap
 # this session, and say so if it comes back empty.
 local claude_swap_comp="${HOME}/.config/zsh/completions/_claude-swap"
 [[ -r $claude_swap_comp ]] || return 0
-# The completion keeps each --help for the life of the shell, and the subshell
-# below inherits that cache: empty it, so both read the upgraded claude-swap.
-(( ${+_claude_swap_help_cache} )) && _claude_swap_help_cache=( )
 if ! (
   source "$claude_swap_comp"
   typeset -a verbs opt_names sub_verbs

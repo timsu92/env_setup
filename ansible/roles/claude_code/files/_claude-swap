@@ -3,15 +3,24 @@
 # claude-swap ships no completion of its own, and its argparse parsers are built
 # inside functions, so shtab/argcomplete have nothing to hook. Read the command
 # table from `claude-swap --help` at TAB time instead: a verb added by an
-# upgrade shows up with no regeneration step in a new shell. Accounts come from
-# `list --json`.
+# upgrade shows up with no regeneration step. Accounts come from `list --json`.
 
-# Each `--help` costs a Python start, so remember its output for the life of the
-# shell, keyed by the verb words ('' is the global help). Result in REPLY. A
+# Each `--help` costs a Python start, so remember its output in this shell,
+# keyed by the verb words ('' is the global help). Result in REPLY. An upgrade
+# rewrites the claude-swap executable, so a changed mtime empties the cache. A
 # verb whose --help fails (`remove --help` is an argparse error) is remembered
 # as empty; the global help is not, so a claude-swap installed later still works.
+# Only zstat is loaded: all of zsh/stat would replace the user's `stat`.
+zmodload -F zsh/stat b:zstat 2>/dev/null
 typeset -gA _claude_swap_help_cache
+typeset -g _claude_swap_help_mtime
 _claude_swap_help() {
+  local mtime= bin=${commands[claude-swap]:A}
+  [[ -n $bin ]] && zstat -A mtime +mtime -- $bin 2>/dev/null
+  if [[ $mtime != "$_claude_swap_help_mtime" ]]; then
+    _claude_swap_help_cache=( )
+    _claude_swap_help_mtime=$mtime
+  fi
   if (( ! ${+_claude_swap_help_cache[$1]} )); then
     local out
     if ! out=$(command claude-swap ${=1} --help 2>/dev/null); then

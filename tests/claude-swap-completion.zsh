@@ -207,8 +207,20 @@ n=$(count_spawns remove -)
 n=$(count_spawns nosuchverb -)
 [[ $n == 1 ]] && ok "unknown verb: no --help run for it" || bad "unknown verb: no --help run for it" "spawned $n times"
 
-# claude-swap.update.zsh's post-upgrade check, with a uv that upgrades nothing.
-printf '%s\n' '#!/usr/bin/env bash' '[[ "$1 $2" == "tool list" ]] && echo "claude-swap v1"; exit 0' > "$ISO/bin/uv"
+# The help cache is dropped when the claude-swap executable changes, whatever
+# changed it: `cswap upgrade` or a manual uv run, not only aptu.
+out=$(zsh -f -c 'PATH="$1:/usr/bin:/bin"; source "$COMP"
+  _claude_swap_help run; before=$REPLY
+  export BREAK_RUN_HELP=1; _claude_swap_help run; print "same exe: ${#REPLY}"
+  f=$1/claude-swap; touch -d "@$(( $(stat -c %Y $f) + 60 ))" $f
+  _claude_swap_help run; print "new exe: ${#REPLY}"' _ "$ISO/bin" 2>&1)
+[[ $out == *"same exe: "[1-9]* && $out == *"new exe: 0"* ]] && ok "help cache: dropped when the executable changes" ||
+  bad "help cache: dropped when the executable changes" "${out//$'\n'/ | }"
+
+# claude-swap.update.zsh's post-upgrade check. The fake uv's upgrade only moves
+# the stub's mtime forward, as rewriting the executable would.
+printf '%s\n' '#!/usr/bin/env bash' '[[ "$1 $2" == "tool list" ]] && echo "claude-swap v1"' \
+  'f="${0%/*}/claude-swap"; [[ "$1 $2" == "tool upgrade" ]] && touch -d "@$(( $(stat -c %Y "$f") + 60 ))" "$f"; exit 0' > "$ISO/bin/uv"
 chmod +x "$ISO/bin/uv"
 mkdir -p "$HOME/.config/zsh/completions"; ln -s "$COMP" "$HOME/.config/zsh/completions/_claude-swap"
 UPD="${COMP:h}/claude-swap.update.zsh"
@@ -219,8 +231,8 @@ out=$(update_check)
 # --help that parsed fine; the upgraded one does not.
 out=$(zsh -f -c 'PATH="$1:/usr/bin:/bin"; source "$COMP"
   _claude_swap_help run; export BREAK_RUN_HELP=1
-  source "$2"; print "cache size after: ${#_claude_swap_help_cache}"' _ "$ISO/bin" "$UPD" 2>&1)
-[[ $out == *警告* && $out == *"cache size after: 0"* ]] && ok "update check: ignores help cached before the upgrade" ||
+  source "$2"' _ "$ISO/bin" "$UPD" 2>&1)
+[[ $out == *警告* ]] && ok "update check: ignores help cached before the upgrade" ||
   bad "update check: ignores help cached before the upgrade" "$out"
 out=$(BREAK_RUN_HELP=1 update_check)
 [[ $out == *警告* ]] && ok "update check: warns when run --help breaks" || bad "update check: warns when run --help breaks" "$out"

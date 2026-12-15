@@ -1,0 +1,28 @@
+---
+# gnome-keyring inside an xpra session: xpra starts its own D-Bus session bus,
+# so apps in the session (Claude Desktop, Chromium) cannot reach the keyring on
+# the user's systemd bus.
+
+- name: Install gnome-keyring
+  ansible.builtin.apt:
+    name: gnome-keyring
+    state: present
+
+- name: Install the wrapper that starts gnome-keyring in an xpra session
+  ansible.builtin.copy:
+    src: xpra-keyring
+    dest: "{{ xpra_keyring_wrapper }}"
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Ask xpra to start gnome-keyring when starting a session
+  ansible.builtin.lineinfile:
+    path: "{{ setup_user_home }}/.config/xpra/xpra.conf"
+    regex: "^\\s*#?\\s*start-child={{ xpra_keyring_wrapper | regex_escape }}\\s*$"
+    line: "start-child={{ xpra_keyring_wrapper }}"
+    state: present
+    create: true
+    mode: "0664"
+    owner: "{{ setup_user }}"
+    group: "{{ setup_user }}"

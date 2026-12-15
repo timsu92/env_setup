@@ -1,0 +1,9 @@
+---
+# Claude Desktop only supports Ubuntu >= 22.04 and Debian >= 12 on amd64/arm64.
+# Anywhere else (Alpine, older releases, other architectures) the role skips.
+claude_desktop_in_supported_env: >-
+  {{ (
+      ansible_facts['distribution'] == 'Ubuntu' and ansible_facts['distribution_version'] is version('22.04', '>=')
+      or (ansible_facts['distribution'] == 'Debian' and ansible_facts['distribution_major_version'] | int >= 12)
+     )
+     and ansible_facts['architecture'] in ['x86_64', 'aarch64'] }}

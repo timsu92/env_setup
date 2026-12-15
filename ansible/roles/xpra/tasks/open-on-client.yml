@@ -1,0 +1,50 @@
+---
+- name: Install xdg-utils
+  ansible.builtin.apt:
+    name: xdg-utils
+    state: present
+
+- name: Look for xpra's xdg-open wrapper
+  ansible.builtin.stat:
+    path: "{{ xpra_open_on_client_wrapper }}"
+  register: xpra_open_on_client_wrapper_stat
+  check_mode: false
+
+# xpra is not installed yet under --check on a fresh host
+- name: Check that xpra's xdg-open wrapper is installed
+  ansible.builtin.assert:
+    that: xpra_open_on_client_wrapper_stat.stat.exists
+    fail_msg: "{{ xpra_open_on_client_wrapper }} does not exist, the xpra package should ship it"
+  when: not ansible_check_mode
+
+# `file` creates missing parents as root, hence one level at a time.
+# u+rwx leaves the permissions of an existing directory alone.
+- name: Create the directories for the xpra handler files
+  ansible.builtin.file:
+    path: "{{ setup_user_home }}/{{ item }}"
+    state: directory
+    owner: "{{ setup_user }}"
+    group: "{{ setup_user }}"
+    mode: u+rwx
+  loop:
+    - .config
+    - .local
+    - .local/share
+    - .local/share/applications
+
+- name: Install the desktop entry that forwards to the xpra client
+  ansible.builtin.template:
+    src: xpra-forward.desktop.j2
+    dest: "{{ setup_user_home }}/.local/share/applications/xpra-forward.desktop"
+    owner: "{{ setup_user }}"
+    group: "{{ setup_user }}"
+    mode: "0644"
+
+# Only read when XDG_CURRENT_DESKTOP=Xpra, which xpra sets in its sessions
+- name: Make the xpra client the default handler inside xpra sessions only
+  ansible.builtin.template:
+    src: xpra-mimeapps.list.j2
+    dest: "{{ setup_user_home }}/.config/xpra-mimeapps.list"
+    owner: "{{ setup_user }}"
+    group: "{{ setup_user }}"
+    mode: "0644"

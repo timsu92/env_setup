@@ -1,0 +1,3 @@
+---
+dependencies:
+  - role: zsh_config_dirs  # gh-stack.update.zsh is deployed to ~/.config/zsh/update/

@@ -1,0 +1,8 @@
+#!/bin/sh
+# gnome-keyring of its own for an xpra session. gnome-keyring allows one daemon per control
+# directory, so each display gets its own, and all of them stay apart from the keyring on the
+# user's systemd session bus. The keyring files are shared by every session, because the apps
+# in them share one $HOME and the keys that encrypt its config.
+export XDG_DATA_HOME="${XDG_DATA_HOME:-$HOME/.local/share}/xpra-keyring"
+exec gnome-keyring-daemon --start --foreground --components=secrets \
+    --control-directory="${XDG_RUNTIME_DIR:?}/xpra-keyring-${DISPLAY#:}"

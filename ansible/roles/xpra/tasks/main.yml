@@ -112,7 +112,28 @@
     state: present
     update_cache: true
 
+- name: Create the xpra config directory
+  ansible.builtin.file:
+    path: "{{ setup_user_home }}/.config/xpra"
+    state: directory
+    owner: "{{ setup_user }}"
+    group: "{{ setup_user }}"
+    mode: "0755"
+
+# `start-child` can appear more than once, so it is matched as a whole line.
+# Matching on the key alone would let this task and keyring.yml overwrite each other.
 - name: Ask xpra to start fctix5 when starting a session
+  ansible.builtin.lineinfile:
+    path: "{{ setup_user_home }}/.config/xpra/xpra.conf"
+    regex: "^\\s*#?\\s*start-child=fcitx5\\s*$"
+    line: start-child=fcitx5
+    state: present
+    create: true
+    mode: "0664"
+    owner: "{{ setup_user }}"
+    group: "{{ setup_user }}"
+
+- name: Ask xpra to stop its children when the session ends
   ansible.builtin.lineinfile:
     path: "{{ setup_user_home }}/.config/xpra/xpra.conf"
     regex: "^\\s*#?\\s*{{ item.split('=')[0] }}="
@@ -123,6 +144,11 @@
     owner: "{{ setup_user }}"
     group: "{{ setup_user }}"
   loop:
-    - start-child=fcitx5
     - exit-with-children=no
     - terminate-children=yes
+
+- name: Run gnome-keyring in xpra sessions
+  ansible.builtin.include_tasks: keyring.yml
+
+- name: Open links and files from xpra sessions on the xpra client
+  ansible.builtin.include_tasks: open-on-client.yml

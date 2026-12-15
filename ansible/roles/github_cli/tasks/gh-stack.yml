@@ -1,0 +1,23 @@
+# gh-stack: GitHub Stacked PRs, shipped as the official `github/gh-stack` gh
+# extension (`gh stack init/add/submit/link/view`). An extension lives under
+# the user's ~/.local/share/gh/extensions/, so it is installed as setup_user.
+#
+# Not pinned: the extension talks to GitHub's stacked-PR API, which moves
+# faster than this role, and it has its own `gh extension upgrade` path (see
+# gh-stack.update.zsh). Installing it needs no `gh auth login`, since it is
+# fetched from a public release.
+
+- name: Install the gh-stack extension
+  ansible.builtin.command: gh extension install github/gh-stack
+  args:
+    creates: "{{ setup_user_home }}/.local/share/gh/extensions/gh-stack/manifest.yml"
+  become: true
+  become_user: "{{ setup_user }}"
+
+- name: Deploy aptu update script for gh-stack
+  ansible.builtin.copy:
+    src: gh-stack.update.zsh
+    dest: "{{ setup_user_home }}/.config/zsh/update/gh-stack.update.zsh"
+    owner: "{{ setup_user }}"
+    group: "{{ setup_user }}"
+    mode: "0644"

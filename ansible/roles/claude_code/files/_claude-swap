@@ -7,12 +7,18 @@
 # `list --json`.
 
 # Each `--help` costs a Python start, so remember its output for the life of the
-# shell, keyed by the verb words ('' is the global help). Result in REPLY.
+# shell, keyed by the verb words ('' is the global help). Result in REPLY. A
+# verb whose --help fails (`remove --help` is an argparse error) is remembered
+# as empty; the global help is not, so a claude-swap installed later still works.
 typeset -gA _claude_swap_help_cache
 _claude_swap_help() {
   if (( ! ${+_claude_swap_help_cache[$1]} )); then
     local out
-    out=$(command claude-swap ${=1} --help 2>/dev/null) || { REPLY=; return 1 }
+    if ! out=$(command claude-swap ${=1} --help 2>/dev/null); then
+      [[ -n $1 ]] && _claude_swap_help_cache[$1]=
+      REPLY=
+      return 1
+    fi
     _claude_swap_help_cache[$1]=$out
   fi
   REPLY=$_claude_swap_help_cache[$1]
@@ -105,20 +111,21 @@ _claude_swap_parse_option_line() {
 # flags only in `claude-swap <verb> --help`; verbs without one print the global
 # help again. Replace the caller's opt_names/opt_meta with the verb's own, and
 # set sub_verbs to a positional {a,b} choice such as `config {list,get,...}`.
+# A help with no flags under `options:` changes nothing, so an empty or
+# reshaped one leaves the global flags in place.
 # $1 may be several words (`config set`) to reach a nested parser.
 _claude_swap_parse_verb_help() {
   setopt localoptions extendedglob  # for (#b) and ## below
   local line section= usage
-  local -a lines
-  _claude_swap_help $1 || return 0
+  local -a lines saved_names
+  local -A saved_meta
+  _claude_swap_help $1 && [[ -n $REPLY ]] || return 0
   lines=( "${(@f)REPLY}" )
   [[ $lines[1] == 'usage: '*' <command>'* ]] && return 0
+  saved_names=( "${opt_names[@]}" )
+  saved_meta=( "${(@kv)opt_meta}" )
   opt_names=( )
   opt_meta=( )
-  sub_verbs=( )
-  # Only the usage paragraph (up to the first blank line) names the choices.
-  usage=${REPLY%%$'\n\n'*}
-  [[ $usage == (#b)*'] {'([^\}]##)'}'* ]] && sub_verbs=( ${(s:,:)match[1]} )
   for line in "${lines[@]}"; do
     if [[ -z $line ]]; then
       section=
@@ -130,6 +137,17 @@ _claude_swap_parse_verb_help() {
       _claude_swap_parse_option_line $line
     fi
   done
+  if (( ! $#opt_names )); then
+    opt_names=( "${saved_names[@]}" )
+    opt_meta=( "${(@kv)saved_meta}" )
+    return 0
+  fi
+  sub_verbs=( )
+  # Only the usage paragraph (up to the first blank line) names the choices.
+  usage=${REPLY%%$'\n\n'*}
+  if [[ $usage == (#b)*'] {'([^\}]##)'}'* ]]; then
+    sub_verbs=( ${(s:,:)match[1]} )
+  fi
 }
 
 # "number:email", "email:account N" and "alias:account N email" candidates, so
@@ -170,7 +188,8 @@ _claude-swap() {
   _claude_swap_parse_help
 
   verb=$words[2]
-  if (( CURRENT > 2 )) && [[ $verb != -* ]]; then
+  # Only a verb the global help names: anything else gets no `--help` run.
+  if (( CURRENT > 2 && ${verbs[(Ie)$verb]} )); then
     # An alias (ls, rm, update) has no parser of its own: ask its target.
     v=$verb
     [[ $verb_desc[$verb] == '= '* ]] && v=${verb_desc[$verb]#= }

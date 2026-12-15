@@ -30,8 +30,12 @@ Commands:
   claude-swap tokens [--hours N]         tokens sent/received per prompt
   claude-swap export <path>              export accounts
   claude-swap swap <a> <b>               exchange two accounts' slot numbers
+  claude-swap remove <num|email>         remove an account
+  claude-swap status                     show current account
+  claude-swap purge                      remove all claude-swap data
+  claude-swap config [set KEY VALUE]     show or change settings
 
-Aliases: ls=list
+Aliases: ls=list  rm=remove  r=rc
 
 options:
   -h, --help            show this help message and exit
@@ -41,9 +45,14 @@ options:
   --account NUM|EMAIL   Limit export to one account (use with 'export')
 H
 }
+# r=rc above is fixture-only: the real aliases all point at verbs without a
+# parser of their own. remove/status/purge mimic help that is not usable.
 case "$1 $2" in
   "list --json") cat "$STUB_JSON" ;;
-  "run --help") cat <<'H'
+  "remove --help") echo "error: argument --remove-account: expected one argument" >&2; exit 2 ;;
+  "status --help") echo "usage: claude-swap status [whatever]" ;;
+  "purge --help") ;;
+  "run --help") [[ -n $BREAK_RUN_HELP ]] && exit 0; cat <<'H'
 usage: claude-swap run [-h] [--no-share]
                        [--share-history | --no-share-history]
                        [--require-session] [--debug]
@@ -163,12 +172,18 @@ refuse  "run -<TAB>: epilog line is not a flag"  run 1 - -- '-x-from-epilog'
 refuse  "option text {x,y} is not a sub-verb"  tokens "" -- 'C:x'
 expect  "config set -<TAB>: nested parser"      config set - -- '--scope'
 refuse  "config set -<TAB>: not config's flags" config set - -- '--json'
+expect  "rm -<TAB>: alias, failing help keeps global" rm - -- '--json' '--strategy'
+expect  "r -<TAB>: alias asks its target's parser" r 1 - -- '--continue' '--name'
+expect  "status -<TAB>: help w/o options keeps global" status - -- '--json'
+expect  "purge -<TAB>: empty help keeps global"  purge - -- '--json'
+refuse  "config get <TAB>: no sub-commands again" config get "" -- 'C:list'
 expect  "export <path>: files"                 export "" -- 'FILES'
 expect  "swap <a> <b>: second account"         swap 1 "" -- 'bee:account 2'
 expect  "--strategy value (global flag)"       switch --strategy "" -- 'best' 'next-available'
 out="$(complete run 1 -- "-")"; [[ -z $out ]] && ok "after --: no candidates" || bad "after --: no candidates" "$out"
 
-# One `--help` per verb: TAB twice in one shell must not spawn it again.
+# count_spawns <words...>: how many times claude-swap runs when TAB is pressed
+# twice in one shell (the last word is under the cursor).
 cat > "$ISO/bin/claude-swap-counted" <<'C'
 #!/usr/bin/env bash
 echo x >> "$COUNT_FILE"
@@ -176,13 +191,32 @@ exec "$REAL_STUB" "$@"
 C
 chmod +x "$ISO/bin/claude-swap-counted"
 mkdir "$ISO/counted"; ln -s "$ISO/bin/claude-swap-counted" "$ISO/counted/claude-swap"
-n=$(COUNT_FILE="$ISO/count" REAL_STUB="$ISO/bin/claude-swap" zsh -f -c '
-  PATH="$1:/usr/bin:/bin"; source "$COMP"
-  compadd() { :; }; _describe() { :; }; _files() { :; }; _message() { :; }
-  words=(claude-swap tokens -); CURRENT=3
-  _claude-swap; _claude-swap
-  wc -l < "$COUNT_FILE"' _ "$ISO/counted" 2>&1)
-[[ ${n// /} == 2 ]] && ok "help is cached: global + verb once each" || bad "help is cached" "spawned $n times"
+count_spawns() {
+  : > "$ISO/count"
+  COUNT_FILE="$ISO/count" REAL_STUB="$ISO/bin/claude-swap" zsh -f -c '
+    PATH="$1:/usr/bin:/bin"; shift; source "$COMP"
+    compadd() { :; }; _describe() { :; }; _files() { :; }; _message() { :; }
+    words=(claude-swap "$@"); CURRENT=$#words
+    _claude-swap; _claude-swap' _ "$ISO/counted" "$@" >/dev/null 2>&1
+  wc -l < "$ISO/count" | tr -d ' '
+}
+n=$(count_spawns tokens -)
+[[ $n == 2 ]] && ok "help is cached: global + verb once each" || bad "help is cached" "spawned $n times"
+n=$(count_spawns remove -)
+[[ $n == 2 ]] && ok "a failing verb help is cached too" || bad "a failing verb help is cached too" "spawned $n times"
+n=$(count_spawns nosuchverb -)
+[[ $n == 1 ]] && ok "unknown verb: no --help run for it" || bad "unknown verb: no --help run for it" "spawned $n times"
+
+# claude-swap.update.zsh's post-upgrade check, with a uv that upgrades nothing.
+printf '%s\n' '#!/usr/bin/env bash' '[[ "$1 $2" == "tool list" ]] && echo "claude-swap v1"; exit 0' > "$ISO/bin/uv"
+chmod +x "$ISO/bin/uv"
+mkdir -p "$HOME/.config/zsh/completions"; ln -s "$COMP" "$HOME/.config/zsh/completions/_claude-swap"
+UPD="${COMP:h}/claude-swap.update.zsh"
+update_check() { zsh -f -c 'PATH="$1:/usr/bin:/bin"; source "$2"' _ "$ISO/bin" "$UPD" 2>&1; }
+out=$(update_check)
+[[ $out != *警告* ]] && ok "update check: quiet when parsing works" || bad "update check: quiet when parsing works" "$out"
+out=$(BREAK_RUN_HELP=1 update_check)
+[[ $out == *警告* ]] && ok "update check: warns when run --help breaks" || bad "update check: warns when run --help breaks" "$out"
 
 echo "$pass passed, $fail failed"
 (( fail == 0 ))

@@ -728,18 +728,6 @@ __cheap_obs() {
   return 0
 }
 
-# __obs_same <obs> <obs>: 0 when two "<key> <r5> <r7>" observations name the same account and the
-# same two windows (each reset within the helper's 3 s tolerance); also 0 when either is empty
-# (nothing to compare). paused and the pause flag end when this says 1.
-__obs_same() {
-  local ka a5 a7 kb b5 b7
-  [ -n "$1" ] && [ -n "$2" ] || return 0
-  read -r ka a5 a7 _ <<< "$1"
-  read -r kb b5 b7 _ <<< "$2"
-  [ "$ka" = "$kb" ] || return 1
-  awk -v a="$a5" -v b="$b5" -v c="$a7" -v d="$b7" 'BEGIN { x = a - b; y = c - d; exit !(x <= 3 && -x <= 3 && y <= 3 && -y <= 3) }'
-}
-
 # Words of a tool_input text, one per line: split at quotes, blanks and
 # shell/JSON punctuation (JSON escapes split at the backslash).
 __IC_DELIMS="\"' "$'\t\n'':=,;()<>|&`\\'

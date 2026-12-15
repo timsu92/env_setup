@@ -332,7 +332,7 @@ spec #92 只說 skip 記下這個窗口，沒說算不出窗口時怎麼辦，�
 
 **resume 進入 `stopped` 之後由 `idle_prompt` compact**：指令被 block 時沒有模型回合，但 Claude Code 2.1.346 在被 block 的指令之後，一樣會在使用者 `messageIdleNotifThresholdMs` (預設 60000) 沒打字時發出 `idle_prompt` (#97 在 Docker 實測，計時從 block 重新算)。收尾時加了 e2e 情境 `idle-after-block` 每次升級後重驗：門檻設成 5 秒時，回合結束 2 秒後下被 block 的指令，`idle_prompt` 在指令之後約 5.1 秒才發出 (從回合結束算約 7.5 秒)，這一個 `idle_prompt` 已經發出之後再下一次被 block 的指令，也會再發出一個，一樣從指令重新算。所以照 `stopped` 原本的規則等它，hook 不另外送鍵，逾時也照舊。指令後面多打的文字被打回框裡時這個 `idle_prompt` 等不到，所以那時 resume 不生效 (見上面的 `/smart-compact-resume 文字`)。
 
-**resume 與別的 session 的 nudge 同時發生**：nudge 只送給 phase 讀成 `standby` 或 `armed` 的 session，`paused` 與還沒逾時的 `stopped` 都不送。所以 resume 把 `paused` 改成 `stopped` 不論落在 nudge 判斷之前或之中，nudge 都不送，`/compact` 只由這個 session 自己的 `idle_prompt` 送一次 (測試列 `race-resume-paused-before-nudge`、`race-resume-paused-during-nudge`)。`standby` 進入 `stopped` 剛好落在 nudge 選中它之後、送鍵之前時，nudge 的 `/compact` 照樣送出，而這個 session 的 `PreCompact` 看到不是自己送的 compact 就接手回到 `standby`，之後的 `idle_prompt` 什麼都不送，所以也只有一次 (`race-resume-standby-during-nudge`)。這要靠 nudge 的 `/compact` 比 `idle_prompt` 早到，而 nudge 打進閒置 session 的 `/compact` 會馬上執行，`idle_prompt` 則要等使用者 `messageIdleNotifThresholdMs` (預設一分鐘) 沒打字才發。
+**resume 與別的 session 的 nudge 同時發生**：nudge 只送給 phase 讀成 `standby` 或 `armed`、而且沒有帶著還有效的 pause 旗標的 session，`paused`、還沒逾時的 `stopped`，以及帶著旗標的 `standby` 與 `armed` 都不送 (故事 11)。resume 清掉 `standby` 或 `armed` 的旗標之後，下一圈的 nudge 就會照常送。所以 resume 把 `paused` 改成 `stopped` 不論落在 nudge 判斷之前或之中，nudge 都不送，`/compact` 只由這個 session 自己的 `idle_prompt` 送一次 (測試列 `race-resume-paused-before-nudge`、`race-resume-paused-during-nudge`)。`standby` 進入 `stopped` 剛好落在 nudge 選中它之後、送鍵之前時，nudge 的 `/compact` 照樣送出，而這個 session 的 `PreCompact` 看到不是自己送的 compact 就接手回到 `standby`，之後的 `idle_prompt` 什麼都不送，所以也只有一次 (`race-resume-standby-during-nudge`)。這要靠 nudge 的 `/compact` 比 `idle_prompt` 早到，而 nudge 打進閒置 session 的 `/compact` 會馬上執行，`idle_prompt` 則要等使用者 `messageIdleNotifThresholdMs` (預設一分鐘) 沒打字才發。
 
 ### 強制切換放行使用者的 prompt，但流程照樣進行
 
@@ -549,7 +549,7 @@ compact 後的 context 本來就還有約 83k 到 133k，context 不到 200000 �
 1. **誰送**：每個在等名單的 gate 每一圈 (15 秒) 都呼叫 `__round_nudge`，包括 `PostCompact` 裡等其他 session 的 gate、因為登記板而暫停的 `PreToolUse` gate (故事 10 的 C)，以及被擋住的 hook 裡的 gate。名單空的時候不呼叫。強制切換開始的一輪，帶 `defer` 的那一步不送，所以要等到第一個不帶 `defer` 的 gate 開始等名單才有人送。另外，帳號可用的 gate 每 120 秒確認一次這一輪還要不要切 (故事 15，全機只有一個 gate 問)，`planned` 說 `switch` 時這個 gate 也照同樣的規則呼叫一次 `__round_nudge`。發起一輪的 session 被 unhold 之後 (故事 18)，可能沒有任何 gate 在等名單，閒置的 session 就靠這個 120 秒的確認才有人送
 2. **什麼時候送**：送了之後 D 會停著等使用者回來，所以不急的 D 要等名單上正在工作的 session 也開始 compact 了才送，以免 D 早早停下而別人還要做很久。cache 快冷掉的 D 等不了，馬上送：
    - **cache 快冷掉的立刻送**：D 的 cache 剩下的時間不超過 TTL 的 18% (1 小時是 10.8 分鐘，`SMART_COMPACT_NUDGE_SOON_PCT`)，等待中的 gate 下一圈就送，不管別人在不在工作。依據是 Claude Code 的 idleCompaction 在 cache 剩 10% 時自己 compact (用量接近上限時跳過)，gate 120 秒一次的確認約佔 3.3%，再留約 5% 餘裕
-   - **其餘的等正在工作的 session**：名單上每個 `status` 是 `busy` 的 session 在登記板上都已經是 `compacting` (不到 900 秒) 才送，`compacted`、`exempt`、`skipped` 的與在這個窗口下了 `/smart-compact-skip` 的本來就不在名單上 (`__round_nudge_held`)。登記板上是 `sent` 或超過 900 秒的 `compacting` 都還算在工作。卡在對話框的 (`status` 是 `waiting`，故事 12) 與 phase 是 `paused` 的不算在內，因為它們不會自己 compact，算進來的話閒置 session 只能等到 cache 快冷掉
+   - **其餘的等正在工作的 session**：名單上每個 `status` 是 `busy` 的 session 在登記板上都已經是 `compacting` (不到 900 秒) 才送，`compacted`、`exempt`、`skipped` 的與在這個窗口下了 `/smart-compact-skip` 的本來就不在名單上 (`__round_nudge_held`)。登記板上是 `sent` 或超過 900 秒的 `compacting` 都還算在工作。卡在對話框的 (`status` 是 `waiting`，故事 12)、phase 是 `paused` 的，以及 `standby` 或 `armed` 而帶著還有效的 pause 旗標的 (故事 20) 不算在內，因為它們不會自己 compact，算進來的話閒置 session 只能等到 cache 快冷掉。送鍵的 gate 自己的 session 也照這個規則
    - **送鍵的 gate 自己的 session 也算**：名單從不列出自己，但自己是 `busy`、還需要 compact、登記板上沒有標記 (或只有 `sent`) 時一樣算在工作。等名單的 gate 都先把自己記成 `compacted` 或 `skipped`，所以只有帳號可用、正在工作的 session 做 120 秒確認時會碰到這種情況
    - 這取代了以前「一開始等就送」的規則。快冷掉的 session 不再等任何人，而 gate 在等名單或做 120 秒的確認時才會送。所以所有 session 都能參與的強制一輪裡，發起者 A 停下並 compact 完、在 `PostCompact` 開始等之前仍然沒有人送，這一點跟以前一樣
 3. **挑出要送的 session**，全部成立才送：
@@ -558,6 +558,7 @@ compact 後的 context 本來就還有約 83k 到 133k，context 不到 200000 �
    - 點名說它需要 compact，也就是 cache 還熱、context 夠大、有 `mux`。cache 已經冷掉 (超過 1 小時沒有請求) 的不在名單上，也不送，因為它切帳號後本來就要全價重讀，這時 compact 只會多花舊帳號的用量
    - 登記板上沒有它，或它是 `sent` 而已經超過 120 秒 (`SMART_COMPACT_SENT_TTL_SEC`)，或它是 `compacting` 而已經超過 900 秒 (`SMART_COMPACT_COMPACT_TTL_SEC`，它的 compact 沒有完成)
    - 它的 phase 照 statusline 的讀法 (`__phase_display`，逾時的算 `standby`) 是 `standby` 或 `armed`。其他 phase 代表它自己的 compact 已經排好、進行中或剛結束，再送一次會 compact 兩次，或搶走它的摘要指示與「繼續」。還沒逾時的 `stopped` 也不送，因為它在 `idle_prompt` (預設約 60 秒) 會自己送 `/compact`，而 `idle_prompt` 一直沒來的話，逾時 (`messageIdleNotifThresholdMs` 加 20 秒，預設 80 秒) 之後就會被送。`paused` 也不送，因為使用者明確說了先不要，而 `paused` 沒有逾時 (故事 20)
+   - 它沒有帶著還有效的 pause 旗標 (`/smart-compact-pause`，故事 20)。`standby` 或 `armed` 而帶著旗標的跟 `paused` 一樣不送也不記，這一輪照樣等它，直到使用者自己 compact、resume、在那裡下 `/smart-compact-skip`，或用 `smart-compact exempt`。這是使用者 2026-12-15 的決定。`pause_obs` 記的帳號或任一個窗口的 reset 跟目前的 (`~/.claude.json` 的帳號與 statusline 的用量 hint，`__obs_now`，比法同 `__obs_same`) 不同時，旗標已經過時，下一次算預算就會丟掉，所以當成沒有旗標照常送。沒有 `pause_obs` 或讀不到目前的帳號而無從比較時當成有旗標，不送。挑完到送鍵之間才設旗標的，送鍵前在機器鎖底下再看一次，就不送也不記 (測試列 `nudge-pause-flag-*`)
    - 它沒有在這個窗口下 `/smart-compact-skip` (`__session_skips`，故事 4)。挑完到送鍵之間它才下 skip 的話，送鍵前在機器鎖底下再看一次，就不送也不記 (測試列 `nudge-skip-after-pick`)
    - cache 快冷掉，或沒有正在工作的 session 擋著 (見步驟 2)
 4. **一個一個看輸入框再送**：每個候選先在鎖外檢查輸入框，再拿機器鎖重讀登記板，確認還沒人送，然後：
@@ -786,7 +787,7 @@ pid   project  name  status                     context  cache    mux     compac
    - `idle_prompt` 什麼都不做，`paused` 也沒有逾時，使用者離開很久回來，流程還在等他
    - 使用者說話、agent 呼叫 tool 或停下 (有沒有標記都一樣)，phase 都維持 `paused`，因為 agent 現在是在替使用者做事。task 完成照樣記進歷史
    - 點名照樣等它，因為它活著、cache 熱、context 夠大，切帳號會讓它全價重讀。cache 冷了點名自然不等它
-   - 不被 nudge (故事 11)，因為使用者明確說了先不要
+   - 不被 nudge (故事 11)，因為使用者明確說了先不要。`standby` 或 `armed` 時帶著還有效的旗標也一樣 (見下面〈帶著旗標的 `standby` 與 `armed` 跟 `paused` 一樣不被 nudge〉)
 5. **使用者自己 `/compact`，或 Claude Code 的 auto-compact**：`PreCompact` 時計畫流程把它當成自己的 compact，phase 變成 `compacting`，設 `user_compact=1`，pause 旗標用掉 (`trigger` 是 `manual` 或 `auto` 都一樣)。之後的 `PostCompact` 跟故事 1 步驟 8、9 一樣，進入 `waiting`、問 `planned`、加入或開始一輪 (故事 9)、照常切帳號、過 gate，一輪還在的話擋到它結束 (故事 14)。差別是最後不送「繼續」，直接回到 `standby` 並清掉 suppress，因為是使用者自己要 compact 的，接下來他自己說
 6. **帳號到門檻**：強制流程的啟動條件 (故事 2 步驟 2) 也允許 `paused`，升級跟 `stopped` 一樣 (故事 3)，設 suppress，pause 旗標用掉。被擋下的 prompt 照故事 2 保存
 7. **帳號或窗口換了**：主 agent 的 tool call 與使用者的 prompt 在 `paused` 時，拿 `~/.claude.json` 的帳號與 statusline 的用量 hint 算出目前的帳號與兩個窗口的 reset 時間 (不呼叫 cswap)，跟進入 `armed` 時記下的 `cheap_obs` 比。帳號不同，或任一個 reset 差超過 3 秒，就回到 `standby`，旗標用掉，因為那份預算已經不算數。兩邊有一邊不知道時不比。subagent 的 tool call 不看，跟 `armed` 的重新評估一樣
@@ -794,6 +795,8 @@ pid   project  name  status                     context  cache    mux     compac
 9. **`/smart-compact-resume`**：回到 `stopped`，pause 旗標用掉，之後跟故事 1 一樣等 `idle_prompt` 送 `/compact` (故事 4)。帳號或窗口換了的話照第 7 點回到 `standby`，再照 `standby` 的規則重算。指令後面帶了文字而結果會是 `stopped` 時不生效，維持 `paused`，pause 旗標也不清 (故事 4 的 `/smart-compact-resume 文字`)
 
 **pause 旗標什麼時候不見**：從 `paused` 離開時 (上面的 5 到 9) 用掉，`/smart-compact-resume` 在任何 phase 都清掉它，只有帶了文字而不生效的那次不清。在 `standby` 或 `armed` 時下的旗標記下 `pause_obs`，等到 `standby` 裡下一次 task 完成要算預算時，目前的帳號或任一個窗口的 reset 跟它不同就丟掉，這一次照常進入 `armed`。所以 `armed` 時下了 pause，之後強制流程接手並切了帳號，或窗口 reset 讓 `armed` 取消回到 `standby`，那個旗標都不會拿去暫停新窗口的計畫切換。在 `to-compact` 之後的 phase 與強制流程的 phase 下的旗標一開始沒有 `pause_obs`，不會因為這次流程自己切帳號而丟掉，因為旗標是要留給下一次的。它在那次流程回到 `standby` 的那一刻 (計畫流程的「繼續」送達、逾時、被接手，或強制流程結束) 記下當時的帳號與窗口，所以之後換了一樣丟掉，不必等到下一次 task 完成。那一刻讀不到 hint 時才改在第一次算預算時記下。回到 `standby` 本身不清它。
+
+**帶著旗標的 `standby` 與 `armed` 跟 `paused` 一樣不被 nudge**：使用者 2026-12-15 決定，旗標還有效時別的 session 的 nudge 不送 `/compact` 也不記，這一輪照樣等它，`busy` 時也不算在「正在工作」裡擋住別的閒置 session (故事 11)。等待在使用者處理它 (自己 compact、`/smart-compact-resume`)、在那裡下 `/smart-compact-skip`，或用 `smart-compact exempt` 時結束。帳號或窗口換了的旗標雖然要到下一次算預算才丟掉，nudge 已經把它當成沒有，比法跟算預算時一樣。強制切換照舊不看旗標，session 自己開始的強制流程也不受影響。
 
 **`stopped` 時 pause 與 `idle_prompt` 同時到**：`idle_prompt` 看完輸入框之後、拿鎖之前，pause 先把 phase 改成 `paused`，`idle_prompt` 在鎖底下重讀發現不是 `stopped` 就什麼都不送 (測試列 `race-pause-vs-idle`)。反過來 `idle_prompt` 先送出 `/compact`，phase 已經是 `to-compact`，pause 只設旗標，這次照常 compact。
 

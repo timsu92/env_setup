@@ -60,6 +60,9 @@ options:
                         Share conversation history
   --require-session     Refuse to launch when the launch would run plain
   --debug               Enable debug logging
+
+Examples:
+  -x-from-epilog        looks like an option but is not
 H
     ;;
   "rc --help") cat <<'H'
@@ -80,13 +83,21 @@ options:
   --json                Emit machine-readable JSON to stdout
 H
     ;;
+  "config set") cat <<'H'
+usage: cswap config set [-h] [--scope SCOPE] KEY VALUE
+
+options:
+  -h, --help     show this help message and exit
+  --scope SCOPE  where to store it
+H
+    ;;
   "tokens --help") cat <<'H'
 usage: claude-swap tokens [-h] [--hours HOURS] [--json] [--debug]
 
 options:
   -h, --help     show this help message and exit
   --hours HOURS  look back this many hours
-  --json         machine-readable output
+  --json         machine-readable output [default] {x,y}
 H
     ;;
   *) global ;;
@@ -148,10 +159,30 @@ expect  "export -<TAB>: falls back to global"  export - -- '--account' '--json'
 expect  "list -<TAB>: global flags"            list - -- '--json' '--strategy'
 refuse  "run -<TAB>: no other verb's flags"    run 1 - -- '--strategy'
 expect  "config <TAB>: its sub-commands"       config "" -- 'list' 'unset' 'path'
+refuse  "run -<TAB>: epilog line is not a flag"  run 1 - -- '-x-from-epilog'
+refuse  "option text {x,y} is not a sub-verb"  tokens "" -- 'C:x'
+expect  "config set -<TAB>: nested parser"      config set - -- '--scope'
+refuse  "config set -<TAB>: not config's flags" config set - -- '--json'
 expect  "export <path>: files"                 export "" -- 'FILES'
 expect  "swap <a> <b>: second account"         swap 1 "" -- 'bee:account 2'
 expect  "--strategy value (global flag)"       switch --strategy "" -- 'best' 'next-available'
 out="$(complete run 1 -- "-")"; [[ -z $out ]] && ok "after --: no candidates" || bad "after --: no candidates" "$out"
+
+# One `--help` per verb: TAB twice in one shell must not spawn it again.
+cat > "$ISO/bin/claude-swap-counted" <<'C'
+#!/usr/bin/env bash
+echo x >> "$COUNT_FILE"
+exec "$REAL_STUB" "$@"
+C
+chmod +x "$ISO/bin/claude-swap-counted"
+mkdir "$ISO/counted"; ln -s "$ISO/bin/claude-swap-counted" "$ISO/counted/claude-swap"
+n=$(COUNT_FILE="$ISO/count" REAL_STUB="$ISO/bin/claude-swap" zsh -f -c '
+  PATH="$1:/usr/bin:/bin"; source "$COMP"
+  compadd() { :; }; _describe() { :; }; _files() { :; }; _message() { :; }
+  words=(claude-swap tokens -); CURRENT=3
+  _claude-swap; _claude-swap
+  wc -l < "$COUNT_FILE"' _ "$ISO/counted" 2>&1)
+[[ ${n// /} == 2 ]] && ok "help is cached: global + verb once each" || bad "help is cached" "spawned $n times"
 
 echo "$pass passed, $fail failed"
 (( fail == 0 ))

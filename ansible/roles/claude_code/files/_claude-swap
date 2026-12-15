@@ -3,7 +3,20 @@
 # claude-swap ships no completion of its own, and its argparse parsers are built
 # inside functions, so shtab/argcomplete have nothing to hook. Read the command
 # table from `claude-swap --help` at TAB time instead: a verb added by an
-# upgrade shows up with no regeneration step. Accounts come from `list --json`.
+# upgrade shows up with no regeneration step in a new shell. Accounts come from
+# `list --json`.
+
+# Each `--help` costs a Python start, so remember its output for the life of the
+# shell, keyed by the verb words ('' is the global help). Result in REPLY.
+typeset -gA _claude_swap_help_cache
+_claude_swap_help() {
+  if (( ! ${+_claude_swap_help_cache[$1]} )); then
+    local out
+    out=$(command claude-swap ${=1} --help 2>/dev/null) || { REPLY=; return 1 }
+    _claude_swap_help_cache[$1]=$out
+  fi
+  REPLY=$_claude_swap_help_cache[$1]
+}
 
 # NUM|EMAIL / <a> / <b> are accounts, <path> / [path] are files.
 _claude_swap_argtype() {
@@ -21,7 +34,8 @@ _claude_swap_parse_help() {
   local line rest cmd verb args pair target section=
   local -a toks
 
-  for line in "${(@f)$(command claude-swap --help 2>/dev/null)}"; do
+  _claude_swap_help ''
+  for line in "${(@f)REPLY}"; do
     if [[ -z $line ]]; then
       section=
       continue
@@ -91,21 +105,27 @@ _claude_swap_parse_option_line() {
 # flags only in `claude-swap <verb> --help`; verbs without one print the global
 # help again. Replace the caller's opt_names/opt_meta with the verb's own, and
 # set sub_verbs to a positional {a,b} choice such as `config {list,get,...}`.
+# $1 may be several words (`config set`) to reach a nested parser.
 _claude_swap_parse_verb_help() {
   setopt localoptions extendedglob  # for (#b) and ## below
-  local line section= out
+  local line section= usage
   local -a lines
-  out=$(command claude-swap $1 --help 2>/dev/null) || return 0
-  lines=( "${(@f)out}" )
+  _claude_swap_help $1 || return 0
+  lines=( "${(@f)REPLY}" )
   [[ $lines[1] == 'usage: '*' <command>'* ]] && return 0
   opt_names=( )
   opt_meta=( )
-  [[ $out == (#b)*'] {'([^\}]##)'}'* ]] && sub_verbs=( ${(s:,:)match[1]} )
-  for line in $lines; do
+  sub_verbs=( )
+  # Only the usage paragraph (up to the first blank line) names the choices.
+  usage=${REPLY%%$'\n\n'*}
+  [[ $usage == (#b)*'] {'([^\}]##)'}'* ]] && sub_verbs=( ${(s:,:)match[1]} )
+  for line in "${lines[@]}"; do
     if [[ -z $line ]]; then
       section=
     elif [[ $line == 'options:' ]]; then
       section=opts
+    elif [[ $line != ' '* ]]; then
+      section=
     elif [[ $section == opts && $line == '  -'* ]]; then
       _claude_swap_parse_option_line $line
     fi
@@ -155,6 +175,10 @@ _claude-swap() {
     v=$verb
     [[ $verb_desc[$verb] == '= '* ]] && v=${verb_desc[$verb]#= }
     _claude_swap_parse_verb_help $v
+    # `config set` has its own parser: once the sub-verb is typed, use its flags.
+    if (( CURRENT > 3 && ${sub_verbs[(Ie)$words[3]]} )); then
+      _claude_swap_parse_verb_help "$v $words[3]"
+    fi
   fi
 
   # The value of a flag that takes one (--strategy {a,b}, --account NUM|EMAIL).

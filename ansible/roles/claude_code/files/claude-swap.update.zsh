@@ -1,6 +1,20 @@
+# `uv tool upgrade` does not ask, so look first with `uv tool list --outdated`
+# and confirm. The Ansible role installs claude-swap unpinned and never upgrades
+# it, so a later playbook run leaves whatever version this lands on.
 command -v uv >/dev/null 2>&1 || return 0
-uv tool list 2>/dev/null | grep -q '^claude-swap ' || return 0
-uv tool upgrade claude-swap
+
+local claude_swap_outdated
+claude_swap_outdated="$(uv tool list --outdated 2>/dev/null | grep '^claude-swap ')" || return 0
+
+print -r -- "claude-swap 有可用的更新：${claude_swap_outdated#claude-swap }"
+echo -n "是否執行 uv tool upgrade claude-swap？[y/N] "
+if read -q; then
+  echo
+  uv tool upgrade claude-swap || return $?
+else
+  echo
+  return 0
+fi
 
 # The completion parses `claude-swap --help`, `run --help` (the shape every
 # verb's own parser shares) and `list --json` at TAB time, so

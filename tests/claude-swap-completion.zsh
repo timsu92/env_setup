@@ -207,23 +207,48 @@ n=$(count_spawns remove -)
 n=$(count_spawns nosuchverb -)
 [[ $n == 1 ]] && ok "unknown verb: no --help run for it" || bad "unknown verb: no --help run for it" "spawned $n times"
 
-# claude-swap.update.zsh's post-upgrade check, with a uv that upgrades nothing.
-printf '%s\n' '#!/usr/bin/env bash' '[[ "$1 $2" == "tool list" ]] && echo "claude-swap v1"; exit 0' > "$ISO/bin/uv"
+# claude-swap.update.zsh, with a fake uv that logs its calls. UV_UP_TO_DATE and
+# UV_UPGRADE_RC pick what it reports. read -q needs a terminal, so the answer
+# is typed through script(1)'s pty. PRIME_CACHE presses TAB in that shell before
+# the upgrade, so the completion cache holds the pre-upgrade run --help.
+cat > "$ISO/bin/uv" <<'U'
+#!/usr/bin/env bash
+echo "$*" >> "$UV_LOG"
+case "$*" in
+  "tool list --outdated") [[ -n $UV_UP_TO_DATE ]] || echo "claude-swap v1.4.0 [latest: 1.7.0]" ;;
+  "tool upgrade claude-swap") exit "${UV_UPGRADE_RC:-0}" ;;
+esac
+exit 0
+U
 chmod +x "$ISO/bin/uv"
 mkdir -p "$HOME/.config/zsh/completions"; ln -s "$COMP" "$HOME/.config/zsh/completions/_claude-swap"
-UPD="${COMP:h}/claude-swap.update.zsh"
-update_check() { zsh -f -c 'PATH="$1:/usr/bin:/bin"; source "$2"' _ "$ISO/bin" "$UPD" 2>&1; }
-out=$(update_check)
-[[ $out != *警告* ]] && ok "update check: quiet when parsing works" || bad "update check: quiet when parsing works" "$out"
-# TAB was pressed in this shell before the upgrade, so the cache holds a run
-# --help that parsed fine; the upgraded one does not.
-out=$(zsh -f -c 'PATH="$1:/usr/bin:/bin"; source "$COMP"
-  _claude_swap_help run; export BREAK_RUN_HELP=1
-  source "$2"; print "cache size after: ${#_claude_swap_help_cache}"' _ "$ISO/bin" "$UPD" 2>&1)
-[[ $out == *警告* && $out == *"cache size after: 0"* ]] && ok "update check: ignores help cached before the upgrade" ||
-  bad "update check: ignores help cached before the upgrade" "$out"
-out=$(BREAK_RUN_HELP=1 update_check)
+export ISO UPD="${COMP:h}/claude-swap.update.zsh" UV_LOG="$ISO/uv.log"
+cat > "$ISO/run-update.zsh" <<'R'
+PATH="$ISO/bin:/usr/bin:/bin"
+if [[ -n $PRIME_CACHE ]]; then
+  source "$COMP"; _claude_swap_help run; export BREAK_RUN_HELP=1
+fi
+source "$UPD"
+print "rc=$? cache=${#_claude_swap_help_cache}"
+R
+# update_check <answer>: run the update script, typing <answer> at its prompt.
+update_check() { : > "$UV_LOG"; print -n -- "$1" | script -qec "zsh -f $ISO/run-update.zsh" /dev/null 2>&1; }
+upgraded() { grep -qx 'tool upgrade claude-swap' "$UV_LOG"; }
+
+out=$(update_check y)
+[[ $out == *'v1.4.0 [latest: 1.7.0]'* && $out == *'[y/N]'* ]] && upgraded && [[ $out != *警告* ]] &&
+  ok "update: shows the versions, y upgrades, check is quiet" || bad "update: shows the versions, y upgrades, check is quiet" "$out"
+out=$(update_check n)
+! upgraded && [[ $out == *rc=0* && $out != *警告* ]] && ok "update: n skips the upgrade" || bad "update: n skips the upgrade" "$out"
+out=$(UV_UP_TO_DATE=1 update_check y)
+! upgraded && [[ $out != *'[y/N]'* ]] && ok "update: up to date asks nothing" || bad "update: up to date asks nothing" "$out"
+out=$(UV_UPGRADE_RC=3 update_check y)
+[[ $out == *rc=3* && $out != *警告* ]] && ok "update: a failed upgrade returns its status, no check" || bad "update: a failed upgrade returns its status, no check" "$out"
+out=$(BREAK_RUN_HELP=1 update_check y)
 [[ $out == *警告* ]] && ok "update check: warns when run --help breaks" || bad "update check: warns when run --help breaks" "$out"
+out=$(PRIME_CACHE=1 update_check y)
+[[ $out == *警告* && $out == *cache=0* ]] && ok "update check: ignores help cached before the upgrade" ||
+  bad "update check: ignores help cached before the upgrade" "$out"
 
 echo "$pass passed, $fail failed"
 (( fail == 0 ))

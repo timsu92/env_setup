@@ -4,6 +4,8 @@
 
 xpra_repo: "xpra"  # Options: "xpra", "xpra-lts", "xpra-beta"
 
+xpra_open_on_client_wrapper: /usr/libexec/xpra/xdg-open
+
 # File that deb822_repository derives from `name: archive_ubuntu_com_ubuntu`
 # in tasks/main.yml. The module slugifies the name (lowercase, [_\s]+ -> "-",
 # then strips anything outside [a-z0-9-]), so underscores become hyphens.

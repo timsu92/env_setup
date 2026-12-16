@@ -340,18 +340,27 @@ PYEOF
   esac
 }
 
+# __phase_ttl <planned|forced> <phase>: the phase's timeout in seconds, the one table both flows and the
+# statusline go by. rc 1 for a phase of that flow with no timeout in seconds (the forced flow's waiting
+# and queued follow other rules, see __forced_expired). Keyed by the flow too, so a stray state, like
+# kind=planned in stopping, does not start to time out.
+__phase_ttl() {
+  case "$1:$2" in
+    planned:to-compact|planned:continuing) printf '%s' "$SMART_COMPACT_SENT_TTL_SEC" ;;
+    planned:compacting|forced:compacting) printf '%s' "$SMART_COMPACT_COMPACT_TTL_SEC" ;;
+    planned:stopped) __stopped_ttl ;;
+    forced:stopping) printf '%s' "$SMART_COMPACT_STOPPING_TTL_SEC" ;;
+    *) return 1 ;;
+  esac
+}
+
 # __phase_ttl_check <now>: on SC_*, under the caller's lock. A planned phase that outlived its
 # timeout goes back to standby with suppress=1. armed_* is copied rather than asking the helper,
 # because the helper must not run under the lock. 0 when it expired one.
 __phase_ttl_check() {
   local ttl
   __planned_owns || return 1
-  case "$SC_phase" in
-    to-compact|continuing) ttl="$SMART_COMPACT_SENT_TTL_SEC" ;;
-    compacting) ttl="$SMART_COMPACT_COMPACT_TTL_SEC" ;;
-    stopped) ttl="$(__stopped_ttl)" ;;
-    *) return 1 ;;
-  esac
+  ttl="$(__phase_ttl planned "$SC_phase")" || return 1
   [ $(( $1 - SC_phase_at )) -gt "$ttl" ] || return 1
   SC_suppress=1
   SC_suppress_key="$SC_armed_key" SC_suppress_win="$SC_armed_win" SC_suppress_resets="$SC_armed_resets"
@@ -377,16 +386,18 @@ __box_wait_alive() {
 # outlived its timeout. A waiting whose PostCompact is gone has (SIGKILL runs no trap). queued has no
 # timeout, because a long tool call or a subagent may keep the turn going for any length of time.
 __forced_expired() {
+  local ttl
   case "$2:${5:-0}" in
     queued:0|stopping:0) ;;
     queued:*|stopping:*) ! __box_wait_alive "$5" "${6:-0}"; return ;;
   esac
-  case "$2" in
-    stopping) [ $(( $1 - $3 )) -gt "$SMART_COMPACT_STOPPING_TTL_SEC" ] ;;
-    compacting) [ $(( $1 - $3 )) -gt "$SMART_COMPACT_COMPACT_TTL_SEC" ] ;;
-    waiting) { [ -n "$4" ] && [ "$4" != 0 ]; } || return 0; ! kill -0 "$4" 2>/dev/null ;;
-    *) return 1 ;;
-  esac
+  if [ "$2" = waiting ]; then
+    { [ -n "$4" ] && [ "$4" != 0 ]; } || return 0
+    ! kill -0 "$4" 2>/dev/null
+    return
+  fi
+  ttl="$(__phase_ttl forced "$2")" || return 1
+  [ $(( $1 - $3 )) -gt "$ttl" ]
 }
 
 # __phase_display <session_dir> <now>: the phase the statusline shows, standby when it is expired or

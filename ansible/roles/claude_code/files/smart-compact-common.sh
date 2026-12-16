@@ -524,6 +524,21 @@ PYEOF
   fi
 }
 
+# ---- hook output ----
+# Only backslashes and double quotes are escaped: the texts are one line each.
+__json_str() { local t="${1//\\/\\\\}"; printf '%s' "${t//\"/\\\"}"; }
+
+# __emit_context <event> <text>: the additionalContext JSON on stdout.
+__emit_context() {
+  printf '{"hookSpecificOutput":{"hookEventName":"%s","additionalContext":"%s"}}\n' "$1" "$(__json_str "$2")"
+}
+
+# __emit_block <reason>: UserPromptSubmit's block. Claude Code shows the reason to the user only, and
+# no turn runs.
+__emit_block() {
+  printf '{"decision":"block","reason":"%s"}\n' "$(__json_str "$1")"
+}
+
 # ---- processes and prompts ----
 # __proc_claude_alive: true while the claude process exists and is not a zombie. With SC_CLAUDE_START
 # set, a process with another start time is a reused pid and counts as gone.

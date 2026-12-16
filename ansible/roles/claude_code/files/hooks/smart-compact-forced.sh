@@ -107,15 +107,6 @@ __forced_step() {
   __unlock
 }
 
-# ---- output ----
-__json_str() { local t="${1//\\/\\\\}"; printf '%s' "${t//\"/\\\"}"; }
-__emit_context() {
-  printf '{"hookSpecificOutput":{"hookEventName":"%s","additionalContext":"%s"}}\n' "$1" "$(__json_str "$2")"
-}
-__emit_block() {
-  printf '{"decision":"block","reason":"%s"}\n' "$(__json_str "$SMART_COMPACT_BLOCK_REASON")"
-}
-
 # __forced_deliver_stop <event>: the main agent's next tool event or prompt carries the stop request a
 # subagent's start left. Delivering it means the main agent was interrupted, so PostCompact sends 繼續.
 __forced_deliver_stop() {
@@ -296,7 +287,7 @@ __forced_start() {
   case "$kind" in
     main) __emit_context PreToolUse "$SMART_COMPACT_STOP_TEXT" ;;
     handback) __emit_context UserPromptSubmit "$SMART_COMPACT_STOP_TEXT" ;;
-    prompt) __emit_block ;;
+    prompt) __emit_block "$SMART_COMPACT_BLOCK_REASON" ;;
   esac
   return 0
 }
@@ -940,7 +931,7 @@ __forced_hold_prompt() {
       && { printf '%s\n' "$hook" > "$tmp" && mv -f "$tmp" "$PROMPT_HOOK_FILE" || rm -f "$tmp"; } 2>/dev/null
   fi
   __unlock
-  __emit_block
+  __emit_block "$SMART_COMPACT_BLOCK_REASON"
 }
 
 # __forced_foreign_draft: the draft another session's nudge cleared out of the box. Only a nudge's file

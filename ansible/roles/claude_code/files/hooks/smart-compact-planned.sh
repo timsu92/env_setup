@@ -255,14 +255,6 @@ __on_session_start() {
   __unlock
 }
 
-# __json_block <reason>: UserPromptSubmit's block. Claude Code shows the reason to the user only, and
-# no turn runs.
-__json_block() {
-  local t="${1//\\/\\\\}"
-  t="${t//\"/\\\"}"
-  printf '{"decision":"block","reason":"%s"}\n' "$t"
-}
-
 # __type_back <text>: puts <text> back into the box, because Claude Code clears a blocked slash command
 # and does not put it back. In the background, detached from the hook's output, once the hook and
 # the entry have ended (Claude Code may not take keys while a hook runs), and only on an empty box.
@@ -334,7 +326,7 @@ __on_pause_cmd() {
   fi
   __state_write "$SDIR"
   __unlock
-  __json_block "$reply"
+  __emit_block "$reply"
   __cmd_rest_back "$prompt" /smart-compact-pause
   return 0
 }
@@ -431,7 +423,7 @@ __on_skip_cmd() {
   fi
   __state_write "$SDIR"
   __unlock
-  __json_block "$reply"
+  __emit_block "$reply"
   __cmd_rest_back "$prompt" /smart-compact-skip
   return 0
 }
@@ -504,7 +496,7 @@ __on_resume_cmd() {
   if [ "$text" = 1 ]; then
     case "$goes" in stopped|armed)
       __unlock
-      __json_block "$SMART_COMPACT_RESUME_REPLY_TEXT"
+      __emit_block "$SMART_COMPACT_RESUME_REPLY_TEXT"
       __cmd_rest_back "$prompt" /smart-compact-resume
       return 0 ;;
     esac
@@ -535,7 +527,7 @@ __on_resume_cmd() {
   fi
   __state_write "$SDIR"
   __unlock
-  __json_block "$reply"
+  __emit_block "$reply"
   __cmd_rest_back "$prompt" /smart-compact-resume
   return 0
 }
@@ -729,13 +721,6 @@ __suppress_holds() {
   awk -v a="$r" -v b="$3" -v t="${tol:-3}" 'BEGIN { d = a - b; exit !(d <= t && -d <= t) }'
 }
 
-# __inject <text>: PostToolUse's additionalContext JSON on stdout.
-__inject() {
-  local t="${1//\\/\\\\}"
-  t="${t//\"/\\\"}"
-  printf '{"hookSpecificOutput":{"hookEventName":"PostToolUse","additionalContext":"%s"}}\n' "$t"
-}
-
 __on_post_tool_use() {
   local sub=0 pend='' ledger hist='' pdir done latest record=0 completion=0 d0 res sw
   local seen changed=0 acc budget n bwin backend key r5 r7 tol='' text='' kind='' ready pobs
@@ -902,7 +887,7 @@ __on_post_tool_use() {
     cancel) text="$SMART_COMPACT_CANCEL_TEXT" ;;
     *) text="$pend" ;;
   esac
-  [ -n "$text" ] && __inject "$text"
+  [ -n "$text" ] && __emit_context PostToolUse "$text"
   return 0
 }
 

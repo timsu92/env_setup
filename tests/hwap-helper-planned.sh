@@ -91,10 +91,10 @@ planned "an active account without a config file (both multipliers unknown) stay
 mkcfg 1 null null default_claude_ai
 planned "an active account whose usageStatus is not ok stays" "stay" "$(ac 1 true 50 20 | notok),$(ac 2 false 0 0)"
 planned "no active account stays" "stay" "$(ac 2 false 0 0),$(ac 3 false 0 0)"
-# team_standard is "1.25 -": the missing 7-day multiplier borrows the 5-hour one,
-# so it is known. min(50 x 1.25, 80 x 1.25) = 62.5, the bar is 75, Pro 0%/0% is 100.
+# team_standard is "1.25 1.25", so its score is known.
+# min(50 x 1.25, 80 x 1.25) = 62.5, the bar is 75, Pro 0%/0% is 100.
 mkcfg 1 team_standard null null
-planned "a team_standard active account (1.25 -) is a known score" "switch 2" "$CUR,$(ac 2 false 0 0)"
+planned "a team_standard active account (1.25 1.25) is a known score" "switch 2" "$CUR,$(ac 2 false 0 0)"
 mkcfg 1 null null default_claude_ai
 
 # A candidate that is out of the running never gets picked. Each one alone would

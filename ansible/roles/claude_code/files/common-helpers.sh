@@ -892,10 +892,13 @@ else:
 # __cache_hot_until <transcript_path>: prints the epoch second after which the
 # session's prompt cache is cold, or 0 when it is cold already or cannot be
 # told (the transcript is missing or unreadable, no parser, no record). It is
-# the later of two moments plus SMART_COMPACT_CACHE_TTL_SEC: the newest
-# api-request record whose querySource is repl_main_thread (a request of the
-# main conversation, not a compact's or a subagent's) and the newest
-# away_summary record. When there is neither, the newest main-conversation
+# SMART_COMPACT_CACHE_TTL_SEC after the later of two moments: the newest request
+# of the main conversation and the newest away_summary record. A request of the
+# main conversation (not a compact's or a subagent's) is an api-request record
+# whose querySource is repl_main_thread, or starts with "repl_main_thread:" as it
+# does with an outputStyle set ("repl_main_thread:outputStyle:<name>"); a name
+# that only shares the prefix, such as repl_main_thread_x, is not one. When
+# there is neither moment, the newest main-conversation
 # (not isSidechain) assistant record stands in for them. A record's time is its
 # timestamp read by GNU date; a record whose timestamp date cannot read is no
 # record at all, so the scan goes on to an older one (see __hot_convert).
@@ -942,7 +945,9 @@ __hot_parse() {
     jq -nrR --unbuffered '
       def ts: if (.timestamp | type) == "string" and (.timestamp | test("^[-0-9T:.+Z ]+$")) then .timestamp else empty end;
       inputs | (fromjson? // empty) | select(type == "object") | (try (
-        if .type == "api-request" and .querySource == "repl_main_thread" then "A " + ts
+        # the main-thread querySource rule: keep in sync with the python branch below
+        if .type == "api-request" and (.querySource | type) == "string"
+           and (.querySource == "repl_main_thread" or (.querySource | startswith("repl_main_thread:"))) then "A " + ts
         elif .type == "system" and .subtype == "away_summary" then "S " + ts
         elif .type == "assistant" and .isSidechain != true then "M " + ts
         else empty end
@@ -961,7 +966,9 @@ for raw in sys.stdin.buffer:
     t = d.get("timestamp")
     if not (isinstance(t, str) and ok.fullmatch(t)):
         continue
-    if d.get("type") == "api-request" and d.get("querySource") == "repl_main_thread":
+    # the main-thread querySource rule: keep in sync with the jq branch above
+    qs = d.get("querySource")
+    if d.get("type") == "api-request" and isinstance(qs, str) and (qs == "repl_main_thread" or qs.startswith("repl_main_thread:")):
         print("A " + t)
     elif d.get("type") == "system" and d.get("subtype") == "away_summary":
         print("S " + t)
@@ -1028,16 +1035,16 @@ __session_transcript() {
 
 # __session_parse <python or empty for jq> <file>: one line, tab separated, of
 # the fields we read from a session record: pid sessionId status waitingFor
-# name nameSource cwd procStart entrypoint. An empty or missing field is "-",
+# name nameSource cwd procStart entrypoint kind. An empty or missing field is "-",
 # a tab or newline inside a field becomes a space, so the line splits back into
-# nine fields. Fails (prints nothing) when the file is not a JSON object.
+# ten fields. Fails (prints nothing) when the file is not a JSON object.
 __session_parse() {
   if [ -z "$1" ]; then
     jq -r '
       def s: if type == "string" then . elif type == "number" then tostring else "" end;
       def f: s | gsub("[\t\n]"; " ") | if . == "" then "-" else . end;
       if type != "object" then error("not an object") else . end
-      | [(.pid | f), (.sessionId | f), (.status | f), (.waitingFor | f), (.name | f), (.nameSource | f), (.cwd | f), (.procStart | f), (.entrypoint | f)]
+      | [(.pid | f), (.sessionId | f), (.status | f), (.waitingFor | f), (.name | f), (.nameSource | f), (.cwd | f), (.procStart | f), (.entrypoint | f), (.kind | f)]
       | join("\t")' "$2"
   else
     "$1" -I -c '
@@ -1059,7 +1066,7 @@ with open(sys.argv[1], "rb") as fh:
     d = json.loads(fh.read().decode("utf-8", "replace"))
 if not isinstance(d, dict):
     sys.exit(1)
-keys = ("pid", "sessionId", "status", "waitingFor", "name", "nameSource", "cwd", "procStart", "entrypoint")
+keys = ("pid", "sessionId", "status", "waitingFor", "name", "nameSource", "cwd", "procStart", "entrypoint", "kind")
 sys.stdout.buffer.write(("\t".join(f(d.get(k)) for k in keys) + "\n").encode("utf-8", "replace"))
 ' "$2"
   fi
@@ -1071,13 +1078,16 @@ sys.stdout.buffer.write(("\t".join(f(d.get(k)) for k in keys) + "\n").encode("ut
 # merge two in a row and shift the rest); a tab or newline inside a field is
 # a space. Only files named <number>.json are read (the directory holds other
 # files too), only a session whose entrypoint is cli (not the SDK's or
-# `claude -p`), only a live one (__session_alive, the pid alone is no proof).
+# `claude -p`), only an interactive one when the record has a kind (Claude Code
+# 2.1.336 writes interactive, bg, daemon or daemon-worker; a record without a
+# kind is from an older version and counts), only a live one (__session_alive,
+# the pid alone is no proof).
 # A file that does not parse is read once more, because Claude Code may be
 # writing it, and skipped when it still does not: one broken file leaves the
 # others as they are. Nothing is printed, and 0 returned, when the directory
 # is missing or unreadable or there is no parser (jq or python 3).
 __sessions_scan() {
-  local dir f base n py='' line try pid sid status wf name ns cwd ps ep
+  local dir f base n py='' line try pid sid status wf name ns cwd ps ep kd
   dir="${SMART_COMPACT_SESSIONS_DIR:-${CLAUDE_CONFIG_DIR:-$HOME/.claude}/sessions}"
   [ -d "$dir" ] && [ -r "$dir" ] && [ -x "$dir" ] || return 0
   py="$(__json_parser)" || return 0
@@ -1093,8 +1103,9 @@ __sessions_scan() {
       [ "$try" = 1 ] && { sleep 0.1 2>/dev/null || true; }
     done
     [ -n "$line" ] || continue
-    IFS=$'\t' read -r pid sid status wf name ns cwd ps ep <<< "$line"
+    IFS=$'\t' read -r pid sid status wf name ns cwd ps ep kd <<< "$line"
     [ "$ep" = cli ] || continue
+    [ "$kd" = - ] || [ "$kd" = interactive ] || continue
     __session_alive "$pid" "$ps" || continue
     printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$pid" "$sid" "$status" "$wf" "$name" "$ns" "$cwd"
   done

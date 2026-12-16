@@ -75,11 +75,11 @@ rm -rf "$CFG" "$HD"; mkdir -p "$HD"
 mkcfg 2 null null default_claude_max_5x; mkcfg 3 null null default_claude_max_20x
 pick "20x at 50% beats 5x at 30%" "switch 3" "$(ac 2 false 30 30),$(ac 3 false 50 50)"
 
-# team_tier_1 is "6.25 -": its 7-day multiplier is unknown and borrows the 5-hour
-# one. 0%/0% leaves min(625, 625) = 625 against 5x 0%/40% = min(500, 300) = 300.
-# Unknown as 0 gives 0, unknown as 1 gives min(625, 100) = 100: both lose.
+# team_tier_1 is "6.25 6.25" (Team Premium). 0%/0% leaves min(625, 625) = 625
+# against 5x 0%/40% = min(500, 300) = 300. A 7-day multiplier of 0 gives 0, one
+# of 1 gives min(625, 100) = 100: both lose.
 mkcfg 2 null null default_claude_max_5x; mkcfg 3 team_tier_1 null null
-pick "team_tier_1 (6.25 -) borrows its 5h multiplier for 7d" "switch 3" "$(ac 2 false 0 40),$(ac 3 false 0 0)"
+pick "team_tier_1 (6.25 6.25) beats 5x" "switch 3" "$(ac 2 false 0 40),$(ac 3 false 0 0)"
 
 # The tighter window decides, not the looser one: 5x 0%/40% is 300 by the tight
 # window (500 by the loose one), 20x at 80%/80% is 400.

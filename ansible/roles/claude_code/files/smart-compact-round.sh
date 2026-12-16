@@ -1,10 +1,9 @@
-# Part of the smart compact library, sourced by smart-compact-common.sh: the round board and the roll call of a round, and the nudges.
+# Part of the smart compact library, sourced by smart-compact-common.sh: the round of account
+# switches (its board, the roll call of who it waits for, and the nudges).
 
-# ---- the forced switch flow (hooks/smart-compact-forced.sh) ----
-# The failed list: account numbers whose switch failed, comma separated, kept in
-# a variable of the caller's. Every helper question after a failure carries
-# --exclude <list>, so a failed account is not the target again.
-# __failed_has <list> <num>: 0 when <num> is on the list.
+# ---- the failed list ----
+# Account numbers whose switch failed, comma separated, in a variable of the caller's. Every helper
+# question after a failure carries --exclude <list>.
 __failed_has() {
   case ",$1," in *",$2,"*) return 0 ;; esac
   return 1
@@ -24,16 +23,13 @@ __failed_merge() {
   done
 }
 
-# ---- the roll call: which sessions are alive, and which would need a compact ----
-# Claude Code keeps one record per running session in ~/.claude/sessions/<pid>.json
-# (its own format, not ours: it can change under a new version, so every reader
-# here skips what it does not understand) and the transcript of a session in
-# ~/.claude/projects/<project>/<sessionId>.jsonl. Both directories can be moved
-# with SMART_COMPACT_SESSIONS_DIR and SMART_COMPACT_PROJECTS_DIR.
+# ---- the roll call ----
+# Claude Code's session records (~/.claude/sessions/<pid>.json) are its own format and can change, so
+# every reader here skips what it does not understand. SMART_COMPACT_SESSIONS_DIR and
+# SMART_COMPACT_PROJECTS_DIR move the two directories.
 
-# __session_alive <pid> <procStart>: 0 when the process <pid> exists and its
-# start time, field 22 of /proc/<pid>/stat, is <procStart>. A record whose pid
-# another program has taken since has a different one. Prints nothing.
+# __session_alive <pid> <procStart>: 0 when <pid> exists with that start time: a pid another program
+# has taken since has a different one.
 __session_alive() {
   local pid="${1:-}" start="${2:-}" s
   local -a f
@@ -59,11 +55,9 @@ __session_transcript() {
   return 0
 }
 
-# __session_parse <python or empty for jq> <file>: one line, tab separated, of
-# the fields we read from a session record: pid sessionId status waitingFor
-# name nameSource cwd procStart entrypoint kind. An empty or missing field is "-",
-# a tab or newline inside a field becomes a space, so the line splits back into
-# ten fields. Fails (prints nothing) when the file is not a JSON object.
+# __session_parse <python or empty for jq> <file>: one tab separated line of the ten fields read from a
+# session record. An empty field is "-" and a tab or newline inside one a space, so it splits back.
+# Fails when the file is not a JSON object.
 __session_parse() {
   if [ -z "$1" ]; then
     jq -r '
@@ -98,20 +92,10 @@ sys.stdout.buffer.write(("\t".join(f(d.get(k)) for k in keys) + "\n").encode("ut
   fi
 }
 
-# __sessions_scan: one line for every live interactive session, tab separated:
-# <pid> <sessionId> <status> <waitingFor> <name> <nameSource> <cwd>. An empty
-# field is "-" (a tab separates by IFS whitespace, so `IFS=$'\t' read` would
-# merge two in a row and shift the rest); a tab or newline inside a field is
-# a space. Only files named <number>.json are read (the directory holds other
-# files too), only a session whose entrypoint is cli (not the SDK's or
-# `claude -p`), only an interactive one when the record has a kind (Claude Code
-# 2.1.336 writes interactive, bg, daemon or daemon-worker; a record without a
-# kind is from an older version and counts), only a live one (__session_alive,
-# the pid alone is no proof).
-# A file that does not parse is read once more, because Claude Code may be
-# writing it, and skipped when it still does not: one broken file leaves the
-# others as they are. Nothing is printed, and 0 returned, when the directory
-# is missing or unreadable or there is no parser (jq or python 3).
+# __sessions_scan: <pid> <sessionId> <status> <waitingFor> <name> <nameSource> <cwd>, tab separated,
+# for every live interactive CLI session. An empty field is "-", because IFS=$'\t' read merges two
+# tabs in a row. A file that does not parse is read once more (Claude Code may be writing it), then
+# skipped. 0 and nothing when the directory or a parser is missing.
 __sessions_scan() {
   local dir f base n py='' line try pid sid status wf name ns cwd ps ep kd
   dir="${SMART_COMPACT_SESSIONS_DIR:-${CLAUDE_CONFIG_DIR:-$HOME/.claude}/sessions}"
@@ -138,20 +122,10 @@ __sessions_scan() {
   return 0
 }
 
-# __session_need <status> <context> <hot_until> <mux> <now>: prints "yes" when
-# the session would have to be compacted before an account switch, else "no
-# <reason>". A pure function of its arguments, checked in this order:
-#   1. status is none of busy, waiting, idle, shell: no status <status>
-#   2. no send target (mux is empty): no no tmux/screen
-#   3. context is a number below SMART_COMPACT_MIN_CONTEXT: no context <n> < <min>
-#      (an empty context is "cannot tell" and counts as reached, as in __context_ready)
-#   4. status is idle or shell and hot_until is not after now: no cache cold
-#      (nothing is waiting on a cold cache, so there is nothing to save by a compact)
-#   5. otherwise yes. A waiting session counts too: one stuck at a dialog still
-#      has to be waited for.
-# A caller tests only `yes` against `no *` (case "$need" in yes) ...; no\ *) ...).
-# What follows "no " is text for a person (smart-compact status prints it), not
-# a value to compare, and it can change.
+# __session_need <status> <context> <hot_until> <mux> <now>: "yes" when the session would have to
+# compact before a switch, else "no <reason>", checked in this order. An empty context counts as
+# reached, as in __context_ready. Callers test only `yes` against `no *`: the reason is text for a
+# person (smart-compact status prints it) and can change.
 __session_need() {
   local status="${1:-}" ctx="${2:-}" hot="${3:-}" mux="${4:-}" now="${5:-0}"
   case "$now" in ''|*[!0-9]*) now=0 ;; esac
@@ -171,12 +145,8 @@ __session_need() {
   printf 'yes\n'
 }
 
-# __session_mux <transcript_path> <sessionId>: prints the send target (the
-# state field mux, as __mux_backend wrote it, e.g. `tmux /tmp/tmux-1000/default
-# %3`) recorded for that session, nothing when there is none or the session's
-# state directory is not known. The state is read in a subshell: __state_read
-# sets every IC_* variable, and a caller (a hook) may be holding its own state
-# in them. Takes no lock, so it only reads.
+# __session_mux <transcript_path> <sessionId>: the send target recorded in that session's state,
+# nothing when none. Read in a subshell, because a calling hook may hold its own state in IC_*.
 __session_mux() {
   local dir
   dir="$(__session_dir "${1:-}" "${2:-}")"
@@ -184,25 +154,15 @@ __session_mux() {
   ( __state_read "$dir"; printf '%s' "$IC_mux" )
 }
 
-# __session_project <cwd>: the last part of a session's directory (what the user calls its project), or `-`
-# when there is none (an empty cwd, or the `-` __sessions_scan puts for one). Trailing slashes do not count and
-# `/` is `/`. It forks nothing.
+# __session_project <cwd>: the last part of the directory, or `-`. Forks nothing.
 __session_project() {
   local c="${1:--}"
   while [ "${#c}" -gt 1 ] && [ "${c%/}" != "$c" ]; do c="${c%/}"; done
   case "$c" in /) printf '/' ;; *) printf '%s' "${c##*/}" ;; esac
 }
 
-# __session_roll <pid> <sessionId> <status> <now>: what the roll call knows of
-# one live session, as one line of tab separated fields:
-#   <transcript> <context> <hot_until> <mux> <need>
-# an empty transcript, context or mux written as "-", hot_until an epoch second
-# (0 for a cold cache), need what __session_need prints. A session whose
-# transcript is not found has no context, no state directory to read the mux
-# from and no cache to speak of, so its need is "no no transcript" (the status
-# is not looked at then). <pid> is not read: it is there so a caller can hand
-# over the fields of a __sessions_scan line as they come. The context is "-" also when
-# the transcript cannot be read, which __session_need counts as reached.
+# __session_roll <pid> <sessionId> <status> <now>: "<transcript> <context> <hot_until> <mux> <need>", tab
+# separated, "-" for empty. <pid> is not read: it lets a caller pass a __sessions_scan line as it comes.
 __session_roll() {
   local sid="${2:-}" status="${3:-}" now="${4:-0}" tp ctx hot mux need
   tp="$(__session_transcript "$sid")"
@@ -217,28 +177,10 @@ __session_roll() {
   printf '%s\t%s\t%s\t%s\t%s\n' "$tp" "${ctx:--}" "$hot" "${mux:--}" "$need"
 }
 
-# ---- the round board: one account switch, coordinated across the sessions of this machine ----
-# <base>/smart-compact-round (base is ${IC_TMP_BASE:-/tmp/claude-<uid>}), one line per fact,
-# fields separated by spaces:
-#   started <epoch>                       when this round began
-#   gen <nonce>                           this board's own generation (a name no other board has, even
-#                                         one made in the same second); an older board has none and its
-#                                         `started` stands for it (RB_id)
-#   failed <n,n,...>                      accounts whose switch failed this round (omitted when none)
-#   switching <sessionId> <epoch>         the session that holds the right to switch (omitted when none)
-#   checked <epoch>                       when a gate last asked the helper's `planned` query because the
-#                                         active account was usable (see __round_check_due; omitted when
-#                                         never: an older board has none, read as 0)
-#   session <sessionId> <state> <epoch>   the progress of one session: compacting, compacted, exempt,
-#                                         skipped (a gate that cannot start a forced compact for it,
-#                                         so nobody waits for it); `sent` only has to be understood here
-# It exists only while a round runs. A line that is not understood is skipped, and a file with
-# no valid `started` line is read as no board at all (but not deleted: whoever writes next
-# rewrites it whole). __round_lock guards it on a lock of its own, with its own fd variable,
-# so it never clashes with __lock. The rules for the lock: hold it only to read or write the
-# board, never while running the helper, the roll call, cswap or sleep, and never together
-# with a session's state lock.
-# SMART_COMPACT_SELF is the sessionId of the hook that is running (set by both flow scripts).
+# ---- the round board ----
+# The format and the lock rules are in docs/smart-compact.md. A file with no valid `started` line
+# reads as no board, but is not deleted: whoever writes next rewrites it whole. Its lock has its own
+# fd variable, so it never clashes with __lock.
 SMART_COMPACT_SELF="${SMART_COMPACT_SELF:-}"
 __ROUND_LOCK_FD=''
 
@@ -260,13 +202,11 @@ __round_unlock() {
   return 0
 }
 
-# __RB_VARS: the names of the board's fields (what __round_read sets). A function that must leave the caller's
-# board variables alone declares them `local $__RB_VARS` (unquoted on purpose: the list is split into words), so a
-# new field is added here and in __round_read, and nowhere else.
+# A function that must leave the caller's board variables alone declares `local $__RB_VARS`
+# (unquoted on purpose), so a new field is added here and in __round_read, and nowhere else.
 __RB_VARS="RB_exists RB_started RB_failed RB_switching_sid RB_switching_at RB_sessions RB_gen RB_id RB_checked"
 
-# __round_mark_of <sessionId>: `<state> <epoch>` of that session's line in RB_sessions (the board as the
-# caller read it), or nothing when it has none. Always returns 0.
+# __round_mark_of <sessionId>: `<state> <epoch>` of that session in RB_sessions, or nothing. Always 0.
 __round_mark_of() {
   local s st e out=''
   while read -r s st e; do
@@ -276,8 +216,7 @@ __round_mark_of() {
   return 0
 }
 
-# __round_write: writes RB_started, RB_failed, RB_switching_*, RB_checked and RB_sessions back (a temp file
-# in the same directory, then mv). The caller holds the lock. 1 when it could not.
+# __round_write: writes RB_* back (temp file, then mv). The caller holds the lock. 1 when it could not.
 __round_write() {
   local file tmp s st e
   file="$(__round_file)"
@@ -297,22 +236,17 @@ __round_write() {
   } > "$tmp" 2>/dev/null && mv -f "$tmp" "$file" 2>/dev/null || { rm -f "$tmp" 2>/dev/null; return 1; }
 }
 
-# __round_newgen: sets RB_gen and RB_id to a name no other board has: this process, a random number
-# and the clock (to the microsecond when bash has it).
+# __round_newgen: RB_gen and RB_id, a name no other board has, even one made in the same second.
 __round_newgen() {
   RB_gen="$$-$RANDOM$RANDOM-${EPOCHREALTIME:-$SECONDS}"
   RB_gen="${RB_gen//[^A-Za-z0-9._-]/}"
   RB_id="$RB_gen"
 }
 
-# __round_start <now> [<seen id> [<seen ended>]]: under the lock, creates the board when there is none
-# (a board that is there is left as it is). 0 when a board exists afterwards, 1 when it could not be
-# created (the lock or the write failed). The other two are what the caller looked at before it decided
-# to start: <seen id> the RB_id of the board (empty: there was none), <seen ended> the ended marker
-# (__round_ended_read, read before the board). When that board is no longer the one there (it is gone,
-# or another took its place), or the marker has changed (a board was deleted since, which also catches a
-# round that was made and deleted with no board at either end), the round the caller saw is over and
-# nothing is made or left as it is: 2.
+# __round_start <now> [<seen id> [<seen ended>]]: under the lock, creates the board when there is none.
+# 0 when a board exists afterwards, 1 when it could not be made. 2 when the round the caller saw is
+# over: that board is gone or replaced, or the ended marker changed (which also catches a round made
+# and deleted with no board at either end); nothing is made then.
 __round_start() {
   local rc=0
   __round_lock || return 1
@@ -329,9 +263,8 @@ __round_start() {
   return "$rc"
 }
 
-# __round_mark <sessionId> <state> <now>: under the lock, records that session's progress, only
-# when the board exists (this never makes one). A session id with a space in it, or an empty
-# one, is not written.
+# __round_mark <sessionId> <state> <now>: under the lock, only when the board exists. A session id
+# that is empty or has a space is not written.
 __round_mark() {
   local sid="${1:-}"
   case "$sid" in ''|*[[:space:]]*) return 0 ;; esac
@@ -345,13 +278,11 @@ __round_mark() {
   return 0
 }
 
-# __round_list_clear: deletes every list file (the round they belong to is over). Called wherever
-# the board is deleted.
+# __round_list_clear: deletes every list file. Called wherever the board is deleted.
 __round_list_clear() { rm -f "${IC_TMP_BASE:-/tmp/claude-$(id -u)}"/smart-compact-round-list.* 2>/dev/null; return 0; }
 
-# __round_list_drop: deletes this session's own list file (SMART_COMPACT_SELF), when it can have one.
-# Called wherever this session leaves the wait the file describes: a gate that returns 4 (abort_fn
-# said stop), and the signal handlers of the flows (the user took the session back). It never fails.
+# __round_list_drop: deletes this session's own list file, wherever it leaves the wait the file
+# describes (a gate told to stop, the flows' signal handlers). Never fails.
 __round_list_drop() {
   local file
   file="$(__round_list_file "${SMART_COMPACT_SELF:-}")" || return 0
@@ -359,9 +290,8 @@ __round_list_drop() {
   return 0
 }
 
-# __round_list_write <id> <now> <detail>: writes this session's list file (SMART_COMPACT_SELF) for
-# the round <id>, or deletes it when <detail> is empty. Nothing is written when the session has no
-# list file (__round_list_file). It never fails.
+# __round_list_write <id> <now> <detail>: writes this session's list file, or deletes it when <detail>
+# is empty. Never fails.
 __round_list_write() {
   local file tmp
   file="$(__round_list_file "${SMART_COMPACT_SELF:-}")" || return 0
@@ -369,29 +299,25 @@ __round_list_write() {
   # (mv would move the temp file into a directory that is in the way and report success)
   [ ! -d "$file" ] || return 0
   mkdir -p "${file%/*}" 2>/dev/null || return 0
-  # (mktemp makes it 0600, like the board: the file holds session ids, names and dialog reasons)
+  # (0600 by mktemp: the file holds session ids, names and dialog reasons)
   tmp="$(mktemp "$file.XXXXXX" 2>/dev/null)" || return 0
   { printf '%s %s\n%s\n' "${2:-0}" "${1:-}" "$3" > "$tmp" && mv -f "$tmp" "$file"; } 2>/dev/null \
     || rm -f "$tmp" 2>/dev/null
   return 0
 }
 
-# The ended marker, <base>/smart-compact-round.ended: one line, a name no other delete has (made like a
-# board's gen), written each time a board is deleted. A gate reads it at the top of each lap, before the
-# board: a round that is made and deleted again while the gate waits for the helper leaves no board at
-# either end, and only the changed marker tells (see __round_start).
+# The ended marker gets a new value each time a board is deleted: a round made and deleted while a gate
+# waits for the helper leaves no board at either end, and only the marker tells.
 __round_ended_file() { printf '%s/smart-compact-round.ended' "${IC_TMP_BASE:-/tmp/claude-$(id -u)}"; }
 
-# __round_ended_read: prints the ended marker (nothing when there is none or it cannot be read). No lock.
 __round_ended_read() {
   local m=''
   { read -r m < "$(__round_ended_file)"; } 2>/dev/null || true
   printf '%s' "$m"
 }
 
-# __round_delete: deletes the board and the list files, and writes a new ended marker first (a temp file,
-# then mv, as for the board; a marker that cannot be written does not stop the delete). The caller holds
-# the lock. Every delete of a board goes through here.
+# __round_delete: deletes the board and the list files after a new ended marker (one that cannot be
+# written does not stop the delete). The caller holds the lock. Every delete goes through here.
 __round_delete() {
   local f tmp
   f="$(__round_ended_file)"
@@ -402,30 +328,25 @@ __round_delete() {
   __round_list_clear
 }
 
-# __round_clear: under the lock, deletes the board (and the list files).
 __round_clear() {
   __round_lock || return 1
   __round_delete
   __round_unlock
 }
 
-# __round_self: the identity this process has on the board: SMART_COMPACT_SELF, or gate-<pid> when
-# there is none (or it has a space in it, which the board cannot hold). The gate and the roll call
-# (__round_waiting leaves it out) use this one.
+# __round_self: this process on the board: SMART_COMPACT_SELF, or gate-<pid> when there is none or it
+# has a space, which the board cannot hold.
 __round_self() {
   local me="${SMART_COMPACT_SELF:-}"
   case "$me" in ''|*[[:space:]]*) me="gate-$$" ;; esac
   printf '%s' "$me"
 }
 
-# __round_token: who holds a claim on the board: the session id and this process (`<sid>:<pid>`).
-# Two gate processes of one session are two holders. The session part is what everything else
-# (__round_waiting, the skip and compacting marks) goes by.
+# __round_token: a claim's holder, `<sid>:<pid>`: two gate processes of one session are two holders.
 __round_token() { printf '%s:%s' "$(__round_self)" "$$"; }
 
-# __round_skip <sessionId> <now>: under the lock, records that session as `skipped`, unless the
-# board already has it `compacting` or `compacted` (a later mark replaces it as any mark does).
-# Only when the board exists. An empty session id, or one with a space in it, is not written.
+# __round_skip <sessionId> <now>: under the lock, marks it `skipped` unless it is `compacting` or
+# `compacted`. Only when the board exists.
 __round_skip() {
   local sid="${1:-}" cur=''
   case "$sid" in ''|*[[:space:]]*) return 0 ;; esac
@@ -442,12 +363,9 @@ __round_skip() {
   return 0
 }
 
-# __round_clear_if <id> <sessionId>: under the lock, deletes the board only when it is still
-# the round the caller looked at (its RB_id is <id>: its generation, or its `started` for an
-# older board) and no session other than
-# <sessionId> holds an unexpired claim. 0 when it is gone afterwards (deleted or not there),
-# 1 when it was kept (or the lock failed). A clear that follows a helper call uses this, because
-# the board may have been replaced by a newer round meanwhile.
+# __round_clear_if <id> <sessionId>: under the lock, deletes the board only when it is still round <id>
+# and no other session holds an unexpired claim. 0 when it is gone afterwards. A clear after a helper
+# call uses this, because a newer round may have replaced the board meanwhile.
 __round_clear_if() {
   # shellcheck disable=SC2086  # the board fields, split on purpose (__RB_VARS)
   local $__RB_VARS rc=0 now
@@ -468,12 +386,9 @@ __round_clear_if() {
   return "$rc"
 }
 
-# __round_leave <sessionId> <id>: under the lock, takes that session's line off the board (it has
-# stopped taking part in the round: its gate was told to stop, because the user is working in it
-# again), and deletes the board when it is still the round the caller looked at (its RB_id is
-# <id>) and nothing is left of it: no session line and no `switching` claim that has not expired
-# (a claim of any holder; the caller has given its own back). A line of that session on another
-# board is taken off too. Always 0; it prints nothing. Nothing happens when there is no board.
+# __round_leave <sessionId> <id>: under the lock, takes that session's line off the board (its gate was
+# told to stop) and deletes the board when it is still round <id> and nothing is left of it (no line,
+# no unexpired claim). Always 0.
 __round_leave() {
   # shellcheck disable=SC2086  # the board fields, split on purpose (__RB_VARS)
   local $__RB_VARS
@@ -497,12 +412,9 @@ __round_leave() {
   return 0
 }
 
-# __round_refresh <token> <now>: under the lock, renews the `switching` stamp, only when that
-# holder still has the claim (a claim that was taken over is not taken back). 0 when the claim is
-# the holder's, the stamp is written and no other session is `compacting` (for less than
-# SMART_COMPACT_COMPACT_TTL_SEC: one that started after the claim was taken), 1 otherwise (no
-# board, no claim, another holder, a session compacting, the lock or the write failed): the
-# caller must not switch then. This is the last locked check before `cswap switch`.
+# __round_refresh <token> <now>: under the lock, renews that holder's claim. 1 when the claim is not its
+# own, or another session is `compacting`, or anything failed: the caller must not switch then. The
+# last locked check before `cswap switch`.
 __round_refresh() {
   # shellcheck disable=SC2086  # the board fields, split on purpose (__RB_VARS)
   local $__RB_VARS
@@ -524,8 +436,7 @@ __round_refresh() {
   return "$rc"
 }
 
-# __round_is <id>: 0 when the board exists and is round <id> (its RB_id). It reads without the lock and leaves the
-# caller's RB_* variables as they were.
+# __round_is <id>: 0 when the board exists and is round <id>. No lock; the caller's RB_* stay.
 __round_is() {
   # shellcheck disable=SC2086  # the board fields, split on purpose (__RB_VARS)
   local $__RB_VARS
@@ -533,8 +444,6 @@ __round_is() {
   [ "$RB_exists" = 1 ] && [ -n "${1:-}" ] && [ "$RB_id" = "$1" ]
 }
 
-# __round_exists: 0 when the board exists. It reads without the lock and leaves the caller's RB_*
-# variables as they were.
 __round_exists() {
   # shellcheck disable=SC2086  # the board fields, split on purpose (__RB_VARS)
   local $__RB_VARS
@@ -542,20 +451,12 @@ __round_exists() {
   [ "$RB_exists" = 1 ]
 }
 
-# __round_check_due <now>: whether the calling gate should ask the helper's `planned` query now
-# (the active account is usable and a round is on: is the round still needed?). The question runs a
-# `cswap list` and every hook event of every session with a board on asks it, so the whole machine
-# asks it at most once per SMART_COMPACT_ROUND_ASK_SEC: the time of the last question is the
-# board's `checked` line (RB_checked), because a gate is one process per hook event and cannot
-# remember anything itself. Under the lock it reads the board and, when the board exists and the
-# last question is at least that old (or a stamp later than <now>: the clock was stepped back, and a
-# stamp in the future would block the question until the clock caught up), writes
-# `checked <now>` and returns 0: this call asks, outside the lock. It returns 1 when it need not
-# ask: no board, a question asked recently, or the lock or the write failed (nothing is asked then,
-# and the next call tries again). It leaves the caller's RB_* variables as they were. On 0 it sets
-# __CHECKED_ID and __CHECKED_ENDED to the RB_id of the board it stamped and the ended marker read under the same
-# lock: the question that follows is about that board, which need not be the one the caller read before (another
-# round may have replaced it meanwhile), and nobody can check that board again for ROUND_ASK_SEC.
+# __round_check_due <now>: whether this gate should ask the helper's `planned` query now. Every hook
+# event of every session asks while a round is on and a gate is one process per event, so the time
+# of the last question lives on the board (`checked`) and the machine asks at most once per
+# SMART_COMPACT_ROUND_ASK_SEC. A stamp in the future (the clock stepped back) counts as due. 0: this
+# call asks, and __CHECKED_ID/__CHECKED_ENDED name the board it stamped and the ended marker under the
+# same lock, because another round may have replaced the board the caller read. The caller's RB_* stay.
 __CHECKED_ID='' __CHECKED_ENDED=''
 
 __round_check_due() {
@@ -573,18 +474,10 @@ __round_check_due() {
   return "$rc"
 }
 
-# __round_claim <token> <now> [<id>]: under the lock, takes the right to switch accounts for that
-# holder (__round_token): writes `switching <token> <now>`. It is not taken, and nothing is
-# written, when
-#   - the board is gone, or <id> is given and the board is not that generation (the caller
-#     counted the sessions to wait for on another board): returns 1
-#   - another holder has it for less than SMART_COMPACT_SWITCH_CLAIM_TTL_SEC, or another session
-#     is `compacting` on the board for less than SMART_COMPACT_COMPACT_TTL_SEC (it started after
-#     the caller counted the sessions to wait for): returns 2
-#   - the lock or the write failed: returns 3
-# 0 when it is taken. It leaves the board as it read it in the caller's RB_* variables (RB_failed
-# and RB_sessions are what the caller looks at next), so the caller declares them local. A claim
-# older than the TTL is its owner's death and is taken over.
+# __round_claim <token> <now> [<id>]: under the lock, takes the right to switch: 0. Not taken: 1 when the
+# board is gone or not round <id>, 2 when another holder has an unexpired claim or another session is
+# `compacting`, 3 when the lock or the write failed. A claim older than the TTL is its owner's death
+# and is taken over. The board stays in RB_*, which the caller looks at next and declares local.
 __round_claim() {
   local me="$1" now="$2" rc=0 s st e
   __round_lock || return 3
@@ -608,9 +501,8 @@ __round_claim() {
   return "$rc"
 }
 
-# __round_release <sessionId> [<account>]: under the lock, gives the right to switch back (only
-# when that session holds it) and, when <account> is given, adds it to the board's failed list.
-# The board stays. Nothing happens when there is no board.
+# __round_release <sessionId> [<account>]: under the lock, gives the claim back (only that session's) and
+# adds <account> to the failed list. The board stays.
 __round_release() {
   # shellcheck disable=SC2086  # the board fields, split on purpose (__RB_VARS)
   local $__RB_VARS
@@ -625,26 +517,11 @@ __round_release() {
   return 0
 }
 
-# __round_waiting_detail <now>: one line for every session this round still waits for, and nothing
-# when none: <sessionId> TAB <project> TAB <name> TAB <status> TAB <waitingFor>. The project is the last
-# part of the session's directory, the name is there only when its nameSource is `user` (a name
-# Claude Code made up is no use to a person), status and waitingFor are the session record's;
-# an empty field is `-`. A session the board has as `compacting` that the roll call does not list
-# (it has died) has no record: `<sessionId> TAB - TAB - TAB compacting TAB -`. It takes no lock (the
-# roll call reads transcripts, which must not happen under it) and does not touch the caller's RB_*
-# variables. The list is the union of
-#   - the sessions the board has as `compacting` for less than SMART_COMPACT_COMPACT_TTL_SEC
-#     (a stamp later than now counts as fresh), whatever the roll call says or whether the
-#     roll call lists them at all: the wait ends when the session turns `compacted`, or at the
-#     timeout, which is what keeps it finite
-#   - the sessions the roll call lists (alive, interactive) that need a compact and are not
-#     `compacted`, `exempt` or `skipped` on the board, and did not skip this window
-#     (/smart-compact-skip, __session_skips; its own compact still counts by the first part)
-# each named once, and never this session (__round_self: its own compact is the forced
-# flow's business, and its `compacted` may not be written yet when its PostCompact asks).
-# An unreadable sessions directory means an empty roll call, so only the first part is left.
-# The gate takes its count and its list file (__round_list_write) from this one run, so the two
-# cannot disagree.
+# __round_waiting_detail <now>: <sessionId> TAB <project> TAB <name> TAB <status> TAB <waitingFor>, one
+# line per session the round still waits for (who that is: docs/smart-compact.md). The name only when
+# the user gave it. A `compacting` session the roll call does not list has `-` and `compacting`. No
+# lock, because the roll call reads transcripts; the caller's RB_* stay. The gate takes its count and
+# its list file from one run, so the two cannot disagree.
 __round_waiting_detail() {
   # shellcheck disable=SC2086  # the board fields, split on purpose (__RB_VARS)
   local now="${1:-0}" $__RB_VARS
@@ -690,11 +567,9 @@ __round_waiting_detail() {
   return 0
 }
 
-# __round_nudge_open <sessionId> <now>: 0 when the board (in the caller's RB_sessions) has nothing
-# that rules out typing /compact into that session: no line for it, or a `sent` that has gone
-# unanswered for SMART_COMPACT_SENT_TTL_SEC, or a `compacting` older than SMART_COMPACT_COMPACT_TTL_SEC
-# (the roll call stops counting it by then: its compact never finished) (a stamp later than now counts
-# as fresh for both). compacted, exempt and skipped are the session's own business or nobody's. 1 otherwise.
+# __round_nudge_open <sessionId> <now>: 0 when nothing on the board (the caller's RB_sessions) rules out
+# typing /compact into that session: no line, an unanswered `sent` past SMART_COMPACT_SENT_TTL_SEC, or
+# a `compacting` past SMART_COMPACT_COMPACT_TTL_SEC. A stamp in the future counts as fresh.
 __round_nudge_open() {
   local st e
   read -r st e <<< "$(__round_mark_of "$1")"
@@ -707,16 +582,9 @@ __round_nudge_open() {
   return 0
 }
 
-# __round_nudge_held <now> <detail> <scan> <self>: 0 when a busy session still holds the nudges back:
-# a session that the round waits for (a line of <detail>, __round_waiting_detail's output) or this
-# session (<self>, which the list never names: it counts when the board has no mark for it, or only
-# `sent`, and the roll call says it needs a compact) whose status (<scan>, __sessions_scan's output,
-# for this session) is busy and that has not started compacting: no `compacting` younger than
-# SMART_COMPACT_COMPACT_TTL_SEC on the board (the caller's RB_sessions). compacted, exempt and skipped
-# ones are not on the list. A session at a dialog (status waiting) does not hold back, and neither
-# does one that waits for the user (__round_waits_user: paused, or standby or armed with the pause
-# flag): none of them compacts by itself, so the idle ones would wait until their cache is nearly cold.
-# 1 when nothing holds back. Takes no lock and prints nothing.
+# __round_nudge_held <now> <detail> <scan> <self>: 0 while a busy session the round waits for (or this
+# one) has not started compacting. A session at a dialog or one that waits for the user does not hold
+# back: none of them compacts by itself, so the idle ones would wait until their cache is nearly cold.
 __round_nudge_held() {
   local now="${1:-0}" sid status st e pid ssid sstatus roll tp ctx hot mux need
   while IFS=$'\t' read -r sid _ _ status _; do
@@ -739,12 +607,9 @@ __round_nudge_held() {
   return 1
 }
 
-# __round_waits_user <sessionId>: 0 when that session waits for the user and will not compact by itself: its
-# planned flow's phase (as the state file has it) is paused, or it is standby or armed and its pause flag holds
-# (__session_pause_flag: a stale one, of another account or window, does not), or its forced flow waits for an
-# input box it cannot read (queued or stopping with a follower that still runs, box_wait_pid: the /compact goes
-# in only once the user leaves tmux's copy mode, say). 1 otherwise, and when the session's state directory is
-# not known. Takes no lock and prints nothing.
+# __round_waits_user <sessionId>: 0 when that session waits for the user and will not compact by itself:
+# paused, standby or armed with a pause flag that holds, or a forced flow waiting for an input box it
+# cannot read.
 __round_waits_user() {
   local tp dir ph kind pid start
   tp="$(__session_transcript "${1:-}")"
@@ -760,17 +625,12 @@ __round_waits_user() {
   esac
 }
 
-# __round_nudge_unclaim <sessionId> <now> <rc> <prev> <id>: __round_nudge claimed the session with
-# `sent <now>` and then could not send: rc 1 (the box did not get empty) marks it skipped, as the
-# rule for a session that cannot take part says; any other puts back <prev> (its mark before the
-# claim, __round_mark_of's "<state> <epoch>", or none), so the next lap tries again. Only while the
-# board is still round <id> (the board the claim was written on) and holds that very claim: a
-# compacting the session's own PreCompact wrote meanwhile stays, and so does a board another round
-# put in its place. 1 when the board is gone or replaced (the caller's loop ends), else 0.
+# __round_nudge_unclaim <sessionId> <now> <rc> <prev> <id>: after a claimed nudge that could not be sent,
+# rc 1 marks the session skipped, any other puts back <prev>, so the next lap tries again. Only while
+# the board is round <id> and holds that very claim. 1 when the board is gone or replaced.
 __round_nudge_unclaim() {
   local out='' s st e try
-  # (the lock is only ever held for a read or a write, so a failure is a passing one: it is
-  # tried a few times, because giving up leaves the claim standing for SMART_COMPACT_SENT_TTL_SEC)
+  # (a lock failure is a passing one, and giving up leaves the claim standing for SENT_TTL)
   for try in 1 2 3 4 5; do
     __round_lock && break
     [ "$try" -lt 5 ] || return 0
@@ -795,87 +655,15 @@ __round_nudge_unclaim() {
   [ "$RB_exists" = 1 ]
 }
 
-# __round_nudge <now> [<detail> [<id>]]: for the gate that waits for the round (and for a gate whose check of a
-# round it does not wait for gets `switch` from the planned query, see __gate), types `/compact <text>`
-# (SMART_COMPACT_NUDGE_COMPACT_TEXT) into every session that has to compact before the switch
-# but will not do it by itself, so that the wait does not depend on the user coming back to it.
-# A session is picked when
-#   - it is not this session (__round_self), its id has no space in it (the board cannot hold
-#     one), and its status is idle or shell (a busy one is handled by its own gate, a waiting
-#     one is at a dialog and gets no key)
-#   - the roll call says it needs a compact (hot cache, big enough context, a send target: the
-#     target is the one in that session's own state, __session_roll's mux)
-#   - the board has nothing against it (__round_nudge_open: not compacted, exempt or skipped, no
-#     `compacting` younger than SMART_COMPACT_COMPACT_TTL_SEC and no `sent` younger than
-#     SMART_COMPACT_SENT_TTL_SEC)
-#   - it did not skip this window (/smart-compact-skip, __session_skips)
-#   - its phase as the statusline shows it (__phase_display: a phase that has outlived its
-#     timeout reads as standby, which an idle session never expires itself, because it runs no
-#     hook) is standby or armed. Any other phase means a compact of its own is lined up
-#     (to-compact, queued, stopping), going (compacting), waited for (waiting, continuing) or
-#     about to be typed by its own idle_prompt (a stopped one that has not expired), and a
-#     second /compact would compact twice or take that compact's text and 繼續 away. An armed
-#     one is fine: the planned flow's PreCompact takes the nudge over (paused, the user's "not
-#     yet", is not picked either)
-#   - it has no pause flag that holds (__session_pause_flag): standby or armed with /smart-compact-pause
-#     is treated as paused (the user's decision of 2026-12-15), it is not picked and stays on the list
-#   - its cache is nearly cold (__cache_nearly_cold: at most SMART_COMPACT_NUDGE_SOON_PCT of the
-#     TTL left, from __session_roll's hot_until), or no busy session holds the nudges back
-#     (__round_nudge_held: every busy session on the list has started compacting or is done). A
-#     nudged session stops until the user comes back, so it is sent only once the busy ones are
-#     on their way too, unless its cache would go cold first. <detail> is the list the caller
-#     has just counted (__round_waiting_detail's output); without it the list is counted here,
-#     and only when a pick needs it. <id>, when given, is the round the caller's answer belongs to
-#     (RB_id): a board that is another round, at the start or under the lock before a key, gets
-#     nothing, and the loop ends
-# The picks are then handled one at a time, each with its own look at the input box and its own
-# short stay under the lock, so that what separates the look from the key is one box check and
-# not the later sessions' work. The box is looked at outside the lock, because
-# __mux_inputbox_state sleeps and retries (the lock may not be held for that), so a draft typed
-# after the look is the price: /compact then follows the draft, as the planned flow's key can.
-#   - empty or a placeholder: the nudge is typed
-#   - a draft (#100): it is cleared out of the way first, as the forced flow does (__box_plan and the
-#     rest of the "clearing a draft" helpers), and the round waits for the session as usual. With no
-#     stash hint, one Ctrl+S and /compact once the box reads empty (__box_stash_send); with the hint
-#     and a draft that reads back whole (one line or more, __box_unwrap), the box is cleared, /compact
-#     typed and the text put back at once, typed or, with more than one line, pasted
-#     (__box_retype_send), after a last look that the box still holds what was looked at.
-#     The rows are left as `smart-compact-draft` in that session's own directory, for its PostCompact
-#     to compare once the draft is back (__hw_hold_foreign in smart-compact-forced.sh: a note, no
-#     key). A box that does not get empty marks it `skipped` (the session cannot take part, and its
-#     own later PreCompact still overwrites that with `compacting`). A hinted draft that cannot be
-#     read whole (overflow, pasted text) gets nothing this lap and no mark: the next lap looks again.
-#     On screen the box text cannot be read (#99), but its state and the stash hint can: a draft with
-#     no hint is stashed the same way, with no rows in the file (readable=0, nothing is compared,
-#     Claude Code puts it back by itself), and one under the hint waits for the next lap like an
-#     unreadable one (closing review of #92). Before any of that, on tmux a box
-#     that holds exactly this nudge (__mux_box_text, every space, tab, CR and LF removed on both
-#     sides, as __hw_resume compares): our own half-sent one (__mux_send types the text and the
-#     CR as two calls and the CR can be rejected), which gets only a CR (__mux_cr). On screen a
-#     half-sent nudge cannot be told from a draft: with no hint it is stashed and a new /compact
-#     typed (Claude Code then puts the half-sent text back into the box, where it waits unsent), and
-#     a half-sent one of a stash (under the hint its own Ctrl+S left) waits for the user
-#   - a dialog (__mux_inputbox_state's dialog), no box to be seen, or copy mode (unsure): nothing is
-#     done and nothing is marked, the next lap looks again
-# Under the lock the board is read again and the pick is looked at once more
-# (__round_nudge_open): two waiters that picked the same session together send only once,
-# because the second sees the first one's `sent`; a session that has meanwhile turned
-# compacting, compacted or exempt keeps that mark; a board that has gone (the round is over)
-# gets no key and ends the loop. The key is typed under the lock (it does not sleep), and
-# `session <sid> sent <now>` is put on the board only when the send (or the CR) went through, so
-# a failed one is tried again on the next lap. A draft is the exception: clearing it waits for the
-# box, which may not happen under the lock, so `sent <now>` is put on the board first as a claim
-# (the second waiter sees it and sends no Ctrl+S of its own) and the keys go out after the lock is
-# released. A box that did not get empty turns the claim into `skipped`, a key that failed or a box
-# that changed before the keys gives the earlier mark back (__round_nudge_unclaim), only while the
-# board still holds the claim. A /compact that went in without its CR (__box_submit's 3) keeps the
-# claim and the draft file and gets no Ctrl+S: a lap after SMART_COMPACT_SENT_TTL_SEC sees the
-# half-sent nudge and sends only the CR. A session that never turns `compacting` is sent
-# to again after SMART_COMPACT_SENT_TTL_SEC, and `sent` stays on the roll call's list meanwhile
-# (__round_waiting does not look at it). The status is not read again before the key: a session
-# that has just started working gets its /compact after its turn, which is what its own compact
-# would do. Always returns 0; takes no lock when there is no board or nobody is picked, and
-# prints nothing.
+# __round_nudge <now> [<detail> [<id>]]: types `/compact <SMART_COMPACT_NUDGE_COMPACT_TEXT>` into every
+# session that has to compact before the switch but will not by itself (who is picked and how a draft
+# is handled: docs/smart-compact.md). <detail> is the list the caller has just counted; <id> the round
+# its answer belongs to, and another board ends the loop.
+# The box is looked at outside the board's lock, because __mux_inputbox_state sleeps; a draft typed
+# after the look is the price. Under the lock the board is read again, so two waiters that picked the
+# same session send once. `sent` goes on the board only after the key went through, so a failed one
+# is tried again next lap. A draft is the exception: clearing it waits for the box, which may not
+# happen under the lock, so `sent` goes on first as a claim. Always 0, prints nothing.
 __round_nudge() {
   # shellcheck disable=SC2086  # the board fields, split on purpose (__RB_VARS)
   local now="${1:-0}" $__RB_VARS
@@ -929,9 +717,7 @@ __round_nudge() {
             && [ "$got" = "$want" ]; then
           act=cr
         else
-          # (#96's look at the box: anything it cannot decide now, a dialog or a hinted draft that
-          # cannot be read whole, waits for the next lap, with nothing sent and nothing marked. On screen
-          # a draft with no stash hint is stashed, one under the hint waits, see __box_plan)
+          # (anything the look cannot decide now waits for the next lap, nothing sent or marked)
           __box_plan "${mw[@]}" </dev/null >/dev/null 2>&1 || continue
           case "$HW_PLAN" in
             none) ;;

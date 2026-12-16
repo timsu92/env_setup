@@ -671,7 +671,7 @@ __usage_stale=0
 read -r __u_tag __u_age __u_p5 __u_r5 __u_p7 __u_r7 __u_key __u_m5 __u_m7 <<< "$__hwap_usage"
 if [ "$__turn_running" = 1 ]; then
   # Mid-turn Claude Code's numbers are on screen, and are also handed to the hook.
-  # "lastgood" too (#72): the helper flags its windows only against a
+  # "lastgood" too: the helper flags its windows only against a
   # lastGoodUsage reset that has not passed, so a switch's frozen stdin of the
   # previous account (other resets) is never written for this one.
   if [ "${__u_tag:-}" = usage ] || [ "${__u_tag:-}" = lastgood ]; then __write_usage_hint "${__u_key:-}" "${__u_m5:-0}" "${__u_m7:-0}"; fi

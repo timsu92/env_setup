@@ -824,7 +824,44 @@ pid   project  name  status                     context  cache    mux     compac
 
 spec 只說「帳號或窗口換了」，沒有說怎麼發現，實作時用上面第 7 點的便宜比對，所以只在有 hook 事件時才發現，使用者不在場時 statusline 會一直顯示 `[paused]`，直到下一個事件。
 
-## 調整行為的常數集中在 `common-helpers.sh` 與 `hwap-helper.sh` 的開頭
+## 改程式時要守住的慣例，多半是為了讓平行跑的程序不互相覆蓋
+
+這一節是從程式的 comment 搬過來的，記的是改程式之前要知道、但從單一函式看不出來的規則。
+
+### 狀態檔整份在鎖裡讀改寫，讀的人不拿鎖
+
+- **寫入**：兩個流程在同一個事件上平行跑，所以每次寫入都是在 `smart-compact-state.lock` 底下重讀整份檔案、改自己的欄位、再整份寫回，對方的欄位照讀到的樣子留著。強制流程的 `__hw_write` 因此在鎖裡重讀檔案，再把 `HW_*` 蓋上去，計畫流程在這段期間寫的 `dirty`、`skip`、`armed_*` 都會保留
+- **讀取**：statusline 與別的 session 讀狀態檔不拿鎖，因為每次寫入都是先寫同目錄的暫存檔再 `mv`，讀到的一定是完整的一份
+- **`standby` 帶著 `kind`**：意外寫出這種檔案時，讀的時候丟掉 `kind`，兩個流程都不會以為自己擁有這個 phase
+- **鎖不巢狀**：持有狀態鎖時收到的訊號只記下來，放開鎖之後才處理 (`__cs_lock`/`__cs_unlock`、`__hw_cs_lock`/`__hw_cs_leave`)，因為訊號處理程式自己也要拿這把鎖。登記板的鎖也從不跟狀態鎖同時拿
+- **切帳號時延後訊號**：gate 執行 `cswap switch`、確認並整理登記板的期間 `__HOLD_SIGNALS` 是 1，計畫流程的 trap 這時只記下訊號，切完才由 `__release_signals` 呼叫流程的 `__ON_SIGNALS_RELEASED` 處理，所以使用者打字或 unhold 不會把切換切成一半
+
+### 登記板的欄位一律經過 `__RB_VARS`，刪登記板一律經過 `__round_delete`
+
+- 要保留呼叫者 `RB_*` 變數的函式宣告 `local $__RB_VARS` (故意不加引號，讓它拆成多個字)，所以新增欄位只要改 `__RB_VARS` 與 `__round_read` 兩處
+- `__round_delete` 先寫新的結束標記再刪登記板與名單檔，結束標記寫不出來也照樣刪
+- 沒有合法 `started` 行的登記板當成沒有，但不刪掉，下一個寫入的人會整份重寫
+
+### 草稿檔 `smart-compact-draft` 一行一個欄位，最後是框裡原本的每一行
+
+強制流程與 nudge 把移開的草稿寫進那個 session 的目錄，整份寫好或完全不寫，權限 0600：
+
+- **`mode=`**：`stash` (用 Ctrl+S 暫存，Claude Code 會自己放回來)、`retype` (用 Ctrl+U 清掉，`/compact` 之後打回去) 或 `retype-pending` (清掉之後 `/compact` 的 Enter 沒送到，還沒打回去)
+- **`readable=`**：1 表示後面的行是完整的文字，0 表示有捲動標記或 `[Pasted text …]`，比對不了
+- **`round=<id> at=<epoch>`**：只有 nudge 寫的檔有，讓那個 session 的 `PostCompact` 分辨是不是這一輪的草稿
+- **`text=`**：只有 `retype-pending` 有，是要打回去的原文，`\` 寫成 `\\`、換行寫成 `\n`
+- **`saved=`**：草稿另外存了一份 (`smart-compact-draft-saved.*`) 時的路徑，只認 `__draft_saved_ok` 承認的路徑
+
+### entry hook 依事件分派兩個流程，再合併輸出與結束碼
+
+- **分派**：`PreToolUse` 只跑強制流程 (計畫流程跑的話每個 tool call 都要拿它的鎖)，`Notification` 只跑計畫流程，其他事件兩個都跑，包括讀不出事件名稱的輸入 (例如 `{}`)
+- **stdout**：只有一個流程印東西時原樣印出。兩個都印出帶 `hookSpecificOutput.additionalContext` 的 JSON 時合併成一個物件，強制流程的在前、中間隔一個空行，因為兩者衝突時生效的是強制流程的停下指示。其他組合只印強制流程的，並在 stderr 印 `smart-compact: dropped planned output`，因為 block 不能被稀釋。實際上兩個流程不會一起 block，計畫流程只擋自己的三個指令，而這時強制流程什麼都不印
+- **結束碼**：強制流程不是 0 就用它的，否則用計畫流程的。每個流程的結束碼來自它寫的 rc 檔 (`SMART_COMPACT_RC_FILE`)，沒有 rc 檔或內容不是數字時才用 `wait` 的值，因為訊號剛好在流程以非 0 結束的那一刻到達時，`wait` 可能回報 0。被 SIGKILL 或沒有 trap 的訊號殺掉的流程不寫 rc 檔。兩個流程的 `exit` 因此是覆寫過的函式，新加的 `exit` 也會自動寫 rc 檔
+- **timeout**：兩個流程共用這個事件註冊時的 timeout，所以計畫流程的 `PostToolUse` 超過 60 秒時，會連強制流程的輸出一起被丟掉
+- **訊號**：TERM 與 HUP 轉給還在跑的流程，等它們各自收尾，再照上面的規則合併。流程啟動之前到的訊號先記下來，讀完輸入發現有訊號就以 143 結束，不啟動任何流程，因為還沒設好 trap 的流程收到訊號只會直接死掉
+- **背景程序等 entry 結束**：計畫流程從 `SMART_COMPACT_ENTRY_PID` 拿到 entry 的 pid，指令後面多打的文字要等 entry 結束才打回框裡，強制流程替被擋下的 prompt 記下的 `smart-compact-prompt-hook` 也是 entry 的 pid
+
+## 調整行為的常數集中在 `smart-compact-common.sh`、`common-helpers.sh` 與 `hwap-helper.sh` 的開頭
 
 | 常數 | 值 | 意義 | 位置 |
 |---|---|---|---|

@@ -97,9 +97,9 @@ __forced_phase() {
   return 0
 }
 
-# __forced_phase_expired: on FORCED_*, __forced_expired's rule (shared with the statusline).
+# __forced_phase_expired: on FORCED_*, __phase_expired's rule (shared with the statusline).
 __forced_phase_expired() {
-  __forced_expired "$(date +%s)" "$FORCED_phase" "$FORCED_phase_at" "$FORCED_pc_pid" "$FORCED_box_wait_pid" "$FORCED_box_wait_start"
+  __phase_expired forced "$(date +%s)" "$FORCED_phase" "$FORCED_phase_at" "$FORCED_pc_pid" 0 "$FORCED_box_wait_pid" "$FORCED_box_wait_start"
 }
 
 # __forced_step: every event but PostToolUse's fast path first lets an expired phase go back to idle. Only

@@ -340,10 +340,9 @@ PYEOF
   esac
 }
 
-# __phase_ttl <planned|forced> <phase>: the phase's timeout in seconds, the one table both flows and the
-# statusline go by. rc 1 for a phase of that flow with no timeout in seconds (the forced flow's waiting
-# and queued follow other rules, see __forced_expired). Keyed by the flow too, so a stray state, like
-# kind=planned in stopping, does not start to time out.
+# __phase_ttl <planned|forced> <phase>: the seconds rows of __phase_expired's table. rc 1 for a phase of
+# that flow with no timeout in seconds. Keyed by the flow too, so a stray state, like kind=planned in
+# stopping, does not start to time out.
 __phase_ttl() {
   case "$1:$2" in
     planned:to-compact|planned:continuing) printf '%s' "$SMART_COMPACT_SENT_TTL_SEC" ;;
@@ -363,18 +362,16 @@ __suppress_from_armed() {
 # timeout goes back to standby with suppress=1. armed_* is copied rather than asking the helper,
 # because the helper must not run under the lock. 0 when it expired one.
 __phase_ttl_check() {
-  local ttl
   __planned_owns || return 1
-  ttl="$(__phase_ttl planned "$SC_phase")" || return 1
-  [ $(( $1 - SC_phase_at )) -gt "$ttl" ] || return 1
+  __phase_expired planned "$1" "$SC_phase" "$SC_phase_at" "${SC_pc_pid:-0}" "${SC_pc_start:-0}" || return 1
   __suppress_from_armed
   __phase_set standby
   return 0
 }
 
-# __box_wait_alive <pid> [<start>]: true while <pid> runs (not a zombie) and, when <start> is known, still
+# __pid_alive <pid> [<start>]: true while <pid> runs (not a zombie) and, when <start> is known, still
 # has that start time, so a reused pid does not count.
-__box_wait_alive() {
+__pid_alive() {
   local __s
   kill -0 "$1" 2>/dev/null || return 1
   # (a zombie has exited: nothing reaps an orphan under a pid 1 that waits only for its own child)
@@ -385,23 +382,24 @@ __box_wait_alive() {
   [ "$(__proc_start "$1")" = "$2" ]
 }
 
-# __forced_expired <now> <phase> <phase_at> <pc_pid> [<box_wait_pid> [<box_wait_start>]]: the forced
-# flow's timeout rule, on values passed in (the hook has FORCED_*, the statusline SC_*). 0 when the phase
-# outlived its timeout. A waiting whose PostCompact is gone has (SIGKILL runs no trap). queued has no
-# timeout, because a long tool call or a subagent may keep the turn going for any length of time.
-__forced_expired() {
+# __phase_expired <planned|forced> <now> <phase> <phase_at> <pc_pid> <pc_start> [<box_wait_pid>
+# [<box_wait_start>]]: the timeout table of both flows, on values passed in (the forced flow has
+# FORCED_*, the planned flow and the statusline SC_*). 0 when the phase outlived its timeout. A waiting
+# whose PostCompact is gone has (SIGKILL runs no trap). The forced queued has no timeout, because a
+# long tool call or a subagent may keep the turn going for any length of time.
+__phase_expired() {
   local ttl
-  case "$2:${5:-0}" in
-    queued:0|stopping:0) ;;
-    queued:*|stopping:*) ! __box_wait_alive "$5" "${6:-0}"; return ;;
+  case "$1:$3:${7:-0}" in
+    forced:queued:0|forced:stopping:0) ;;
+    forced:queued:*|forced:stopping:*) ! __pid_alive "$7" "${8:-0}"; return ;;
   esac
-  if [ "$2" = waiting ]; then
-    { [ -n "$4" ] && [ "$4" != 0 ]; } || return 0
-    ! kill -0 "$4" 2>/dev/null
+  if [ "$3" = waiting ]; then
+    { [ -n "$5" ] && [ "$5" != 0 ]; } || return 0
+    ! __pid_alive "$5" "${6:-0}"
     return
   fi
-  ttl="$(__phase_ttl forced "$2")" || return 1
-  [ $(( $1 - $3 )) -gt "$ttl" ]
+  ttl="$(__phase_ttl "$1" "$3")" || return 1
+  [ $(( $2 - $4 )) -gt "$ttl" ]
 }
 
 # __phase_display <session_dir> <now>: the phase the statusline shows, standby when it is expired or
@@ -411,7 +409,8 @@ __phase_display() {
   (
     __state_read "$1"
     if __forced_owns; then
-      if __forced_expired "$2" "$SC_phase" "$SC_phase_at" "$SC_pc_pid" "$SC_box_wait_pid" "$SC_box_wait_start"; then printf standby; else printf '%s' "$SC_phase"; fi
+      # (0: the forced flow records no start time for its PostCompact)
+      if __phase_expired forced "$2" "$SC_phase" "$SC_phase_at" "$SC_pc_pid" 0 "$SC_box_wait_pid" "$SC_box_wait_start"; then printf standby; else printf '%s' "$SC_phase"; fi
     else
       # kind=forced with a planned-only phase is nobody's: it expires by the planned rules.
       __planned_owns || SC_kind=planned

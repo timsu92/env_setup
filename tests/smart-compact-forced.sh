@@ -649,6 +649,17 @@ ck "ttl-waiting-dead" "standby" "$(hw phase)"
 reset; hw_state phase=waiting pc_pid=$CLEAN_PID
 send Stop
 ck "ttl-waiting-alive" "waiting" "$(hw phase)"
+# a PostCompact that exited but was never reaped (a zombie: its parent does not wait for it) is gone too
+bash -c 'sleep 0 & echo $! > "$1"; exec sleep 300' _ "$T/zombie" & ZP=$!; KILLS+=("$ZP")
+for ((i = 0; i < 50; i++)); do z="$(cat "$T/zombie" 2>/dev/null)"; [ -n "$z" ] && [ "$(sed 's/.*) //; s/ .*//' "/proc/$z/stat" 2>/dev/null)" = Z ] && break; sleep 0.1; done
+reset; hw_state phase=waiting pc_pid="$z"
+send Stop
+ck "ttl-forced-waiting-zombie" "standby" "$(hw phase)"
+# the forced flow's waiting that timed out leaves its board line as it was: the round does not wait for a compacted session
+reset; sleep 0 & dead=$!; wait "$dead"; hw_state phase=waiting pc_pid=$dead
+printf 'started %s\ngen g1\nsession sess1 compacted %s\n' "$NOW" "$NOW" > "$SC_TMP_BASE/smart-compact-round"
+send Stop
+ck "ttl-forced-waiting-board-kept" "standby|session sess1 compacted $NOW" "$(hw phase)|$(grep '^session ' "$SC_TMP_BASE/smart-compact-round" 2>/dev/null)"
 for src in startup resume clear compact; do
   reset; hw_state phase=queued stop_pending=1 interrupted=1
   send SessionStart --arg source $src

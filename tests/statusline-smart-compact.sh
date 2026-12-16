@@ -327,6 +327,39 @@ new_session; fstate; rboard; rlist 40 g1 "$D_ALPHA"
 SMART_COMPACT_ROUND_POLL_SEC=30 render
 line3_is "round-list-window-follows-poll" '[waiting for 1 session to compact: alpha]'
 
+# a planned waiting whose PostCompact is gone (SIGKILL runs no trap) shows as standby: no waiting label, even with
+# the dead gate's list file still fresh. The statusline writes neither the state nor the board.
+pstart() { local s; s="$(cat "/proc/$1/stat" 2>/dev/null)" || return 0; s="${s##*) }"; set -- $s; echo "${20}"; }
+pcstate() { state phase=waiting kind=planned "phase_at=$((NOW-5))" "$@" "ledger=$LEDGER"; hist 3.3; }
+WL1='📋 2 left · budget 9 [waiting for 1 session to compact: alpha]'
+new_session; pcstate "pc_pid=$BARE_PID" "pc_start=$(pstart "$BARE_PID")"; rboard; rlist 5 g1 "$D_ALPHA"; render
+line3_is "ttl-waiting-alive" "$WL1"
+sleep 0 & PC_DEAD=$!; wait "$PC_DEAD"
+new_session; pcstate "pc_pid=$PC_DEAD" "pc_start=1"; rboard; printf 'session %s compacted 1000\n' "$SID" >> "$RBOARD"; rlist 5 g1 "$D_ALPHA"
+BEFORE="$(cat "$SDIR/smart-compact-state")|$(cat "$RBOARD")"
+render
+line3_is "ttl-waiting-gone" '📋 2 left · budget 9'
+has "$(line2_of)" 'Paused' && bad "ttl-waiting-gone-line2" "line2 '$(line2_of)' has a Paused text" || ok "ttl-waiting-gone-line2"
+[ "$(cat "$SDIR/smart-compact-state")|$(cat "$RBOARD")" = "$BEFORE" ] && ok "ttl-waiting-gone-readonly" || bad "ttl-waiting-gone-readonly" "the state or the board changed"
+new_session; pcstate "pc_pid=0"; rboard; rlist 5 g1 "$D_ALPHA"; render
+line3_is "ttl-waiting-no-pid" '📋 2 left · budget 9'
+# a pid that is another process now (its start time is not the PostCompact's) counts as gone
+new_session; pcstate "pc_pid=$BARE_PID" "pc_start=1"; rboard; rlist 5 g1 "$D_ALPHA"; render
+line3_is "ttl-waiting-pid-reused" '📋 2 left · budget 9'
+# a PostCompact that exited but was never reaped (a zombie) is gone
+bash -c 'sleep 0 & echo $! > "$1"; exec sleep 300' _ "$T/zombie" & ZP=$!
+for ((i = 0; i < 50; i++)); do z="$(cat "$T/zombie" 2>/dev/null)"; [ -n "$z" ] && [ "$(sed 's/.*) //; s/ .*//' "/proc/$z/stat" 2>/dev/null)" = Z ] && break; sleep 0.1; done
+new_session; pcstate "pc_pid=$z" "pc_start=$(pstart "$z")"; rboard; rlist 5 g1 "$D_ALPHA"; render
+line3_is "ttl-waiting-zombie" '📋 2 left · budget 9'
+kill "$ZP" 2>/dev/null
+# the forced flow's waiting whose PostCompact is gone: the same, no round text on either line
+new_session; state phase=waiting kind=forced "phase_at=$((NOW-5))" "pc_pid=$PC_DEAD" held=1; rboard; rlist 5 g1 "$D_ALPHA"; render
+line3_is "ttl-forced-waiting-gone" ''
+has "$(line2_of)" 'Paused' && bad "ttl-forced-waiting-gone-line2" "line2 '$(line2_of)' has a Paused text" || ok "ttl-forced-waiting-gone-line2"
+# a session that is not waiting itself still shows its gate's pause (the list file is its gate's)
+new_session; state phase=standby "ledger=$LEDGER"; hist 3.3; rboard; rlist 5 g1 "$D_ALPHA"; render
+has "$(line2_of)" 'Paused: waiting for 1 session to compact: alpha' && ok "ttl-standby-line2-paused" || bad "ttl-standby-line2-paused" "line2 '$(line2_of)'"
+
 # a session that is not waiting itself: the Paused line on line 2
 new_session; state phase=standby; rboard; rlist 5 g1 "$D_ALPHA" "$D_BETA"; render
 LINE2="$(line2_of)"

@@ -35,7 +35,7 @@ spec B 寫的是「兩支 hook 合併成一支、一個狀態機」，程式碼�
 
 | 檔案 | 部署到 | 放什麼 | 誰 source 它 |
 |---|---|---|---|
-| `common-helpers.sh` | `~/.claude/` | statusline 也要用的：路徑 (暫存目錄只由 `__tmp_dir` 算)、狀態檔讀取與 `__phase_set`、phase 顯示與逾時規則 (逾時表只有 `__phase_ttl` 一份)、登記板的讀取與名單檔、ledger 與預算、程序與 tmux/screen 的判斷，以及 statusline 也讀的常數 | `statusline.sh`、`smart-compact-common.sh` |
+| `common-helpers.sh` | `~/.claude/` | statusline 也要用的：路徑 (暫存目錄只由 `__tmp_dir` 算)、狀態檔讀取與 `__phase_set`、phase 顯示與逾時規則 (兩個流程的逾時表只有 `__phase_expired` 一份，秒數查 `__phase_ttl`)、登記板的讀取與名單檔、ledger 與預算、程序與 tmux/screen 的判斷，以及 statusline 也讀的常數 | `statusline.sh`、`smart-compact-common.sh` |
 | `smart-compact-common.sh` | `~/.claude/` | 兩個流程與 CLI 共用的常數與文字、context 與 cache 熱度的 transcript 掃描、狀態檔寫入與鎖、程序與 prompt 的判斷、讀 hook 輸入的 `__hook_field`、hook 輸出的 JSON、流程的結束碼包裝 (`__rc_file_setup`)。它依序 source `common-helpers.sh` 與下面三個檔 | entry hook、兩個流程、CLI |
 | `smart-compact-input-field.sh` | `~/.claude/` | 輸入框的判斷、送鍵、草稿的移開與打回、貼上、文字排版 | `smart-compact-common.sh` |
 | `smart-compact-round.sh` | `~/.claude/` | 失敗清單、點名、登記板的寫入與切換權、nudge | `smart-compact-common.sh` |
@@ -44,7 +44,7 @@ spec B 寫的是「兩支 hook 合併成一支、一個狀態機」，程式碼�
 - **相依只往一個方向**：gate 可以呼叫 round、input-field 與 common，round 可以呼叫 input-field 與 common，input-field 只呼叫 common。所以 `__round_hold` 呼叫 `__gate` 而放在 gate，失敗清單被 `__round_release` 呼叫而放在 round
 - **statusline 可以單獨安裝**：它只 source `common-helpers.sh`，`tasks/statusline.yml` 只部署這個檔與 `hwap-helper.sh`，其他四個檔由 `tasks/smart-compact.yml` 部署。entry hook 與 CLI 執行之前都檢查五個函式庫檔讀得到，讀不到時印出缺的檔名並以 1 結束。兩個流程單獨執行時也一樣，載入不了函式庫就印出訊息並以 1 結束，讓使用者看得出 hook 壞了
 - **部署順序**：`tasks/smart-compact.yml` 先部署四個新檔、hook 與 CLI，最後才換掉 `common-helpers.sh`，`tasks/main.yml` 也把它排在 `statusline.yml` 前面。從拆檔之前的版本升級時，舊的 hook 與 CLI 只 source `common-helpers.sh`，先換掉它的話，舊程式會找不到搬走的函式 (例如 `__gate`)
-- **部署空檔裡的新 hook**：換掉 `common-helpers.sh` 之前，新的 hook 與 CLI 會讀到舊的 `common-helpers.sh`。舊版的 `common-helpers.sh` 把狀態檔讀進 `IC_*`，新程式讀寫的是 `SC_*`，照樣寫回的話會把整份狀態寫成預設值。所以 `smart-compact-common.sh` 載入後檢查 `__tmp_dir` 在不在，不在就印出 `smart-compact: common-helpers.sh is older than smart-compact-common.sh` 並以 1 結束，什麼都不寫
+- **部署空檔裡的新 hook**：換掉 `common-helpers.sh` 之前，新的 hook 與 CLI 會讀到舊的 `common-helpers.sh`。舊版的 `common-helpers.sh` 把狀態檔讀進 `IC_*`，新程式讀寫的是 `SC_*`，照樣寫回的話會把整份狀態寫成預設值。所以 `smart-compact-common.sh` 載入後檢查它需要的最新函式 (現在是 `__pid_alive`) 在不在，比它早的版本單獨部署過的 `common-helpers.sh` 也擋得住，不在就印出 `smart-compact: common-helpers.sh is older than smart-compact-common.sh` 並以 1 結束，什麼都不寫
 - **部署空檔裡的舊 statusline**：`statusline.yml` 換上新的 statusline 之前，舊的 statusline 讀到新的 `common-helpers.sh`。它讀的 `IC_*` 不存在，在 `set -u` 底下中斷而只印出第一行。這只影響顯示，而且只持續到同一次 role 執行換上新的 statusline 為止
 - **函式庫沒有頂層程式**：五個檔只定義常數與函式，不設 `set`、trap，不讀 stdin，也不 `exit`，因為 statusline 在 `set -u` 底下 source `common-helpers.sh`，測試也直接 source 它們來呼叫函式。兩個流程與 CLI 被 source 時，在讀 stdin 或分派指令之前就 `return 0`
 
@@ -74,7 +74,7 @@ spec B 寫的是「兩支 hook 合併成一支、一個狀態機」，程式碼�
 - **stop_pending、interrupted**：強制流程專用。`stop_pending=1` 表示停下指示還沒送到主 agent，`interrupted=1` 表示主 agent 確實被打斷了 (compact 後要送「繼續」)
 - **ahead**：強制流程專用。`ahead=1` 表示流程啟動時框上方已經有使用者排隊的訊息 (或 `queued` 時使用者又送出了訊息)，`/compact` 排在它後面，所以下一個 `Stop` 只是那則訊息之前的回合結束，phase 留在 `queued` (故事 2 的〈有排隊的訊息時照常排 `/compact`〉)
 - **box_wait_pid**：強制流程專用。啟動時看不懂輸入框，`/compact` 還沒打，這是等框看得懂的背景程序的 PID，0 是沒有。只在 `queued`、`stopping` 時有值，這兩個 phase 帶著它時，背景程序不在了才算逾時。`box_wait_start` 是那個程序的啟動時間，PID 被別的程序重複使用時認得出來 (0 表示不知道)。程序已經結束、只剩沒人回收的殭屍程序時也算不在 (故事 2 的〈輸入框看不懂時照常要求停下，等框看得懂才打 `/compact`〉)
-- **pc_pid**：正在 `waiting` 的 `PostCompact` 程序。spec B 時只有強制流程寫它，spec C 之後計畫流程的 `PostCompact` 也寫 (給 `smart-compact unhold` 用)
+- **pc_pid、pc_start**：正在 `waiting` 的 `PostCompact` 程序與它的啟動時間。兩個流程的 `waiting` 都記 `pc_pid`，給 `smart-compact unhold` 用，這個程序不在了 `waiting` 就逾時 (故事 7)。只有計畫流程記 `pc_start`，PID 被別的程序重複使用時認得出來 (0 表示不知道，強制流程一律是 0)
 - **inputbox_fail**：最近一次輸入框檢查無法判斷 (`unsure`)
 
 ### 預算從 ledger 與歷史算出來
@@ -272,7 +272,7 @@ compact 完、帳號可用之後，`PostCompact` 依移開的方式收尾：
 4. **看得懂之後照原本的規則打 `/compact`**：框是空的就直接打，有草稿就照〈框裡有草稿時先暫存再 compact〉先暫存或清空 (被擋下而放回框裡的 prompt 也當成草稿)，打之前最後再看一次框有沒有排隊的訊息。打出去之後把 `box_wait_pid` 清成 0，之後跟一般的強制流程一樣 compact、切帳號、送「繼續」或送回被擋下的 prompt
 5. **背景程序結束的時機**：每次看框之前先讀狀態檔，phase 不再是 `queued`/`stopping`，或 `box_wait_pid` 不是自己 (使用者自己打了 `/compact` 或發生 auto-compact，流程照常往 `compacting` 走，或者 `SessionStart`、逾時讓流程回到 `standby`) 就什麼都不打，直接結束。claude 結束了也一樣。`/compact` 送出之前 (`__box_submit` 打字之前) 也再讀一次，流程這時已經被接手的話就不送出，已經用 Ctrl+S 暫存的草稿再按一次 Ctrl+S 放回框裡，清空的草稿打回去
 
-**等框時的 `Stop`**：主 agent 停下時照常從 `queued` 變成 `stopping`，但 `stopping` 的 120 秒量的是「已經排好的 `/compact` 一直沒開始」，等框時 `/compact` 還沒打，所以帶著 `box_wait_pid` 的 `queued` 與 `stopping` 只在背景程序不在時才逾時 (`__forced_expired`，statusline 用同一條規則)。背景程序打出 `/compact` 時，`stopping` 改回 `queued` 並重新計時，因為 agent 已經停下，`/compact` 會立刻執行，而使用者這段期間送出 prompt 開始了新的回合時，那個回合的 `Stop` 才進入 `stopping`。最後一眼看到排隊的訊息時寫入 `ahead=1`，理由同〈有排隊的訊息時照常排 `/compact`〉。
+**等框時的 `Stop`**：主 agent 停下時照常從 `queued` 變成 `stopping`，但 `stopping` 的 120 秒量的是「已經排好的 `/compact` 一直沒開始」，等框時 `/compact` 還沒打，所以帶著 `box_wait_pid` 的 `queued` 與 `stopping` 只在背景程序不在時才逾時 (`__phase_expired`，statusline 用同一條規則)。背景程序打出 `/compact` 時，`stopping` 改回 `queued` 並重新計時，因為 agent 已經停下，`/compact` 會立刻執行，而使用者這段期間送出 prompt 開始了新的回合時，那個回合的 `Stop` 才進入 `stopping`。最後一眼看到排隊的訊息時寫入 `ahead=1`，理由同〈有排隊的訊息時照常排 `/compact`〉。
 
 **一輪照樣等它**：這段期間 phase 是 `queued`，登記板上也沒有把它記成 `skipped`，所以點名照常列它，別的 session compact 完也等它，不會先切帳號，跟對話框開著時一樣。nudge 不挑 `queued` 的 session，所以也不會替它打 `/compact`。它在等使用者離開 copy mode，不會自己 compact，所以跟卡在對話框的 session 一樣，不擋其他閒置 session 的 nudge (`__round_waits_user`，故事 11 步驟 2)。
 
@@ -338,7 +338,7 @@ compact 完、帳號可用之後，把存下的原文照 Claude Code 的換行�
 - **`paused` 時說話**：維持 `paused`，只讓 `dirty` 加 1。流程本來就在等使用者，agent 照常回應。帳號或窗口換了的例外見故事 20
 - **`to-compact` 時說話**：接手，回到 `standby` 並設 suppress。已經送出的 `/compact` 可能照樣執行，但 `PreCompact` 時 phase 已經是 `standby`，只讓 `dirty` 加 1，`PostCompact` 也不動作，所以不切帳號、不送「繼續」
 - **`compacting` 時說話**：同上，接手，`PostCompact` 什麼都不做
-- **`waiting` 時說話**：接手，而且立刻結束 `PostCompact`。這只會發生在 auto-compact 的回合裡，因為 Claude Code 這時在按 Enter 時就觸發 `UserPromptSubmit`，而手動 `/compact` 之後打的字會排進佇列，等 hook 結束才送出 (spike E6)。計畫流程的 `UserPromptSubmit` 在狀態檔的鎖底下對記在 `pc_pid` 的 `PostCompact` 送 SIGTERM (跟 `smart-compact unhold` 一樣，畫面上也會多一行 PostCompact hook error)，同一次寫入把 phase 改回 `standby` 並設 suppress，hook 立刻結束，不送任何東西。送 signal 前先比對 `pc_start` 記下的啟動時間，pid 被別的程序重複使用時不送。`PostCompact` 拿不到鎖，所以不會再讀到 `waiting`，正要寫入 `continuing` 的也只會讀到 `standby` 而不送「繼續」，而「繼續」本身也是在鎖底下確認 phase 還是自己的 `continuing` 才送。`cswap switch` 正在跑時，signal 等切換與登記板的收尾做完才處理，所以帳號不會切到一半。如果 `planned` 查詢的切換已經做了，帳號就留在新帳號上。正在一輪裡等其他 session 時說話，這個 session 在登記板上維持 `compacted`，不離開那一輪，因為它已經 compact 完，這一輪本來就不用再等它 (故事 9)。`pc_pid` 不是活著的 `smart-compact-planned` 程序時照舊接手，`PostCompact` 下一次檢查時發現 phase 不再是自己的 `waiting` 就結束
+- **`waiting` 時說話**：接手，而且立刻結束 `PostCompact`。這只會發生在 auto-compact 的回合裡，因為 Claude Code 這時在按 Enter 時就觸發 `UserPromptSubmit`，而手動 `/compact` 之後打的字會排進佇列，等 hook 結束才送出 (spike E6)。計畫流程的 `UserPromptSubmit` 在狀態檔的鎖底下對記在 `pc_pid` 的 `PostCompact` 送 SIGTERM (跟 `smart-compact unhold` 一樣，畫面上也會多一行 PostCompact hook error)，同一次寫入把 phase 改回 `standby` 並設 suppress，hook 立刻結束，不送任何東西。送 signal 前先比對 `pc_start` 記下的啟動時間，pid 被別的程序重複使用時不送。`PostCompact` 拿不到鎖，所以不會再讀到 `waiting`，正要寫入 `continuing` 的也只會讀到 `standby` 而不送「繼續」，而「繼續」本身也是在鎖底下確認 phase 還是自己的 `continuing` 才送。`cswap switch` 正在跑時，signal 等切換與登記板的收尾做完才處理，所以帳號不會切到一半。如果 `planned` 查詢的切換已經做了，帳號就留在新帳號上。正在一輪裡等其他 session 時說話，這個 session 在登記板上維持 `compacted`，不離開那一輪，因為它已經 compact 完，這一輪本來就不用再等它 (故事 9)。`PostCompact` 已經不在 (被 SIGKILL) 時，這個事件開頭的逾時檢查先把 phase 改回 `standby` (故事 7)，prompt 照 `standby` 處理。`pc_pid` 是活著、卻不是 `smart-compact-planned` 的程序時照舊接手，不送 signal
 - **`waiting` 而框上方有排隊的訊息**：手動 `/compact` 之後使用者打的字排在佇列裡，`PostCompact` 要送「繼續」時看到 `queued` 就當成使用者接手 (回到 `standby` 並設 suppress，不設 `inputbox_fail`)，不送「繼續」，那則訊息在 hook 結束時送出。送「繼續」之前再看一次框，這時才排進去的也一樣不送 (測試列 `pc-queued-*`)
 - **`continuing` 時說話**：使用者的 prompt 不是 `繼續` 本身，所以算接手，回到 `standby` 並設 suppress。接手分兩段：`UserPromptSubmit` 一進來、還沒問 helper 就先拿狀態檔的鎖，寫入 `standby`，suppress 暫時用 `armed_*` 的窗口，放鎖之後才問 helper 算出 budget 的窗口，再拿一次鎖換上去 (只在 phase 還是這次寫下的 `standby` 時換，helper 失敗或沒有 budget 就留著 `armed_*`)。而 `PostCompact` 在鎖底下確認 phase 還是自己的 `continuing` 才送「繼續」，所以剛寫完 `continuing`、還沒送出的「繼續」不會疊在使用者的 prompt 上 (測試列 `pc-continuing-prompt-*`)。使用者自己打 `繼續` 也只在 `continuing` 時才會被當成系統的訊息
 - **使用者自己 `/compact`，或 Claude Code 的 auto-compact**：計畫流程在 `to-compact`、`paused` 以外的非 `standby` phase 遇到 `PreCompact` 就接手。`to-compact` 時的 `manual` compact 一律當成自己送的，因為 hook 分不出是誰打的。`paused` 時不論 `manual` 或 `auto` 都當成流程自己的 compact，照常切帳號但不送「繼續」(故事 20)
@@ -441,17 +441,19 @@ compact 後的 context 本來就還有約 83k 到 133k，context 不到 200000 �
 | 計畫的 `to-compact`、`continuing` | 120 秒 (`SMART_COMPACT_SENT_TTL_SEC`) | `standby`，suppress 從 `armed_*` 複製 |
 | 計畫的 `compacting` | 900 秒 (`SMART_COMPACT_COMPACT_TTL_SEC`) | 同上 |
 | 計畫的 `stopped` | `messageIdleNotifThresholdMs` 加 20 秒，預設 80 秒 (`__stopped_ttl`) | 同上 |
+| 計畫的 `waiting` | `pc_pid` 那個程序已經不在 (不看時間) | 同上，並離開登記板 (見下一節) |
 | 強制的 `stopping` | 120 秒 (`SMART_COMPACT_STOPPING_TTL_SEC`) | `standby`，刪掉保存的 prompt |
 | 強制的 `queued`、`stopping` 帶著 `box_wait_pid` | 那個背景程序已經不在 (不看時間) | 同上 |
 | 強制的 `compacting` | 900 秒 | 同上 |
-| 強制的 `waiting` | `pc_pid` 那個程序已經不在 | 同上 |
+| 強制的 `waiting` | `pc_pid` 那個程序已經不在 (不看時間) | 同上 |
 
-逾時是在下一個 hook 事件開頭才檢查並寫回檔案的 (計畫流程的 `PostToolUse` 快速路徑與強制流程的 `PostToolUse` 不檢查)。statusline 用同一套規則 (`__phase_display`)，所以逾時的 phase 在畫面上馬上顯示成 `standby`，不用等事件。`armed`、`paused` 與強制的 `queued` 沒有逾時，因為 `armed` 由預算或使用者結束，`paused` 等的就是使用者 (故事 20)，而 `queued` 在這個回合的 `Stop` 變成 `stopping` 之後才開始計時。強制流程還在等輸入框看得懂 (`box_wait_pid` 不是 0) 時，`queued` 與 `stopping` 都只看那個背景程序還在不在，因為 `/compact` 還沒打，等多久是看使用者什麼時候離開 copy mode (故事 2)。另外強制流程在 `compacting` 時看到主 agent 呼叫 tool，就判定 compact 失敗，立刻回到 `standby` 並照常跑 gate。
+兩個流程都查同一份表 (`__phase_expired`)。程序「不在」的意思是 pid 不存在、只剩沒人回收的殭屍程序，或記了啟動時間而對不上 (PID 被別的程序重複使用)，`pc_pid` 是 0 也算不在。逾時是在下一個 hook 事件開頭才檢查並寫回檔案的 (計畫流程的 `PostToolUse` 快速路徑與強制流程的 `PostToolUse` 不檢查)。statusline 用同一套規則 (`__phase_display`)，所以逾時的 phase 在畫面上馬上顯示成 `standby`，不用等事件。`armed`、`paused` 與強制的 `queued` 沒有逾時，因為 `armed` 由預算或使用者結束，`paused` 等的就是使用者 (故事 20)，而 `queued` 在這個回合的 `Stop` 變成 `stopping` 之後才開始計時。強制流程還在等輸入框看得懂 (`box_wait_pid` 不是 0) 時，`queued` 與 `stopping` 都只看那個背景程序還在不在，因為 `/compact` 還沒打，等多久是看使用者什麼時候離開 copy mode (故事 2)。另外強制流程在 `compacting` 時看到主 agent 呼叫 tool，就判定 compact 失敗，立刻回到 `standby` 並照常跑 gate。
 
-### `PostCompact` 程序被殺掉時，強制流程會恢復，計畫流程會卡在 `waiting`
+### `PostCompact` 程序被殺掉時，兩個流程都在下一個事件回到 `standby`
 
 - **SIGTERM、SIGHUP**：見故事 4，兩個流程都會清理
-- **SIGKILL**：不會執行任何 trap。強制流程記了 `pc_pid`，下一個事件發現那個程序不在了就回到 `standby`。計畫流程的 `waiting` 沒有逾時，spec C 之後它雖然記了 `pc_pid` (給 `smart-compact unhold` 用)，逾時規則卻不看它，所以會一直停在 `waiting`，直到使用者送出 prompt、發生 compact 或 `SessionStart`。這段時間 agent 不會收到「繼續」，強制流程也不能升級它 (只會直接切帳號)，而第三行的 `waiting` 在沒有名單時不加標籤，畫面上看不出來。`smart-compact unhold` 也會因為 pid 不在而回答 `not held`
+- **SIGKILL**：不會執行任何 trap。兩個流程都記了 `pc_pid`，下一個事件發現那個程序不在了就當成逾時 (上表)。statusline 用同一條規則，所以畫面上馬上顯示成 `standby`，但它不寫狀態檔也不碰登記板，這些等下一個事件。被殺的 gate 最後寫的名單檔在下一個事件之前還在，也可能還算新鮮 (35 秒內)，所以 statusline 讀到的原始 phase 是 `waiting` 而顯示成逾時時不讀名單檔，第二行不顯示 `⏸  Paused: waiting for …`，第三行也沒有名單
+- **計畫流程也離開登記板**：被殺的 `PostCompact` 裡的 gate 沒辦法自己離開那一輪，所以逾時的那個事件替它做：登記板上這個 session 那一行還是被殺的 gate 留下的 `compacted` 時拿掉它 (在機器鎖底下確認，而且登記板要還是當時看到的那一輪，換成新的一輪就什麼都不改)，登記板上沒有別的 session、也沒有還有效的切換權時連登記板一起刪 (只刪當時看到的 `gen`)，再刪掉自己的名單檔，跟 gate 發現 phase 不再是自己的 `waiting` 時一樣 (故事 9)。登記板上沒有這一行時不碰登記板，因為強制切換剛開始的一輪在第一個 session `PreCompact` 之前一行都沒有，看起來像空的。那一行已經是別的狀態時也不碰，因為下一個事件是 `PreCompact` 時，entry 同時跑的強制流程可能已經把它記成 `compacting`，這一輪要等它 compact 完。逾時發生在 `PreCompact` 時，計畫流程也不拿掉那一行，而是在機器鎖底下把仍是 `compacted` 的那一行改成 `compacting` (跟強制流程記的一樣，時間是現在)，登記板也不刪。兩個流程誰先跑結果都一樣，而拿掉的話，計畫流程先跑時這一行會有一瞬間不在登記板上，拿著切換權的 gate 可能剛好在這時切帳號，這個 session 卻正要 compact。全機共用的 `hwap-hold-until` 不清，因為別的 session 的 gate 可能剛寫過。強制流程的 `waiting` 逾時不碰登記板，它那一行維持 `compacted`，這一輪本來就不等它
 - **claude 本身結束**：兩個流程等待時都會檢查 claude 程序還在不在 (`__proc_claude_alive`)，不在就停止等待，不送任何東西
 
 ### 讀不到 transcript 時當成 context 夠大
@@ -538,7 +540,7 @@ compact 後的 context 本來就還有約 83k 到 133k，context 不到 200000 �
 
 **計畫切換中被打斷的 session 仍在名單上，skip 的不在**：B 如果是在 `stopped` 時被使用者打斷 (回到 `standby`、設 suppress)，點名照樣等它，因為 suppress 只代表 smart compact 不要主動 compact 它，切帳號仍然會讓它全價重讀 (測試列 `planned-round-suppress-still-waited`)。B 下過 `/smart-compact-skip` 的話，這個窗口內點名不等它，A 下一圈就切 (測試列 `planned-round-skip-not-waited`)，因為使用者要的就是這個窗口別管它，切帳號之後它全價重讀是使用者接受的代價。
 
-**使用者在 A 等待時說話**：A 的 `UserPromptSubmit` 照故事 4 對 A 的 `PostCompact` 送 SIGTERM，A 回到 `standby` 並設 suppress，hook 立刻結束，不送任何鍵。正在 `cswap switch` 時，切換做完 (也清掉登記板) 才結束 (測試列 `waiting-prompt-during-switch`)。A 那一行在登記板上維持 `compacted`，不 `__round_leave`，因為 A 已經 compact 完，這一輪不用再等它，而這一輪切帳號時 A 跟著換 (測試列 `waiting-prompt-*`)。A 的 phase 被其他方式改掉時 (例如 `SessionStart`)，或 claude 本身結束時，A 的 gate 下一次檢查時發現 phase 不再是自己的 `waiting`，就在機器鎖底下把 A 那一行從登記板拿掉 (`__round_leave`)，登記板上沒有別的 session、也沒有還有效的切換權時連登記板一起刪 (只刪自己看到的 `gen`)。A 剛 compact 完，context 很小，所以點名不會再等它。A 下 `/smart-compact-skip` 時照故事 4 接手，A 的 gate 下一次檢查時同樣離開這一輪，而且 A 不切帳號也不送「繼續」(測試列 `planned-round-skip-while-waiting`)。
+**使用者在 A 等待時說話**：A 的 `UserPromptSubmit` 照故事 4 對 A 的 `PostCompact` 送 SIGTERM，A 回到 `standby` 並設 suppress，hook 立刻結束，不送任何鍵。正在 `cswap switch` 時，切換做完 (也清掉登記板) 才結束 (測試列 `waiting-prompt-during-switch`)。A 那一行在登記板上維持 `compacted`，不 `__round_leave`，因為 A 已經 compact 完，這一輪不用再等它，而這一輪切帳號時 A 跟著換 (測試列 `waiting-prompt-*`)。A 的 `PostCompact` 被 SIGKILL 時，A 的下一個事件把 `waiting` 當成逾時，替 A 做同樣的離開 (故事 7)。A 的 phase 被其他方式改掉時 (例如 `SessionStart`)，或 claude 本身結束時，A 的 gate 下一次檢查時發現 phase 不再是自己的 `waiting`，就在機器鎖底下把 A 那一行從登記板拿掉 (`__round_leave`)，登記板上沒有別的 session、也沒有還有效的切換權時連登記板一起刪 (只刪自己看到的 `gen`)。A 剛 compact 完，context 很小，所以點名不會再等它。A 下 `/smart-compact-skip` 時照故事 4 接手，A 的 gate 下一次檢查時同樣離開這一輪，而且 A 不切帳號也不送「繼續」(測試列 `planned-round-skip-while-waiting`)。
 
 **statusline**：
 
@@ -672,7 +674,7 @@ D 的框裡有使用者打到一半的字時，送鍵的 gate 跟強制流程一
 - **skip**：它在這個窗口下了 `/smart-compact-skip`。登記板上沒有標記，點名每次讀它的狀態檔判斷，但它自己的 `compacting` 照樣要等
 - **點名不再需要它**：死掉、pid 被重用、`status` 不再是那四種、閒置而 cache 冷掉、context 降到 200000 以下、失去 `mux`、找不到 transcript
 - **`compacting` 過期**：超過 900 秒之後只看點名，點名不需要它就離開
-- **自己離開**：計畫切換的等待者被使用者打斷或 claude 結束時，把自己那一行從登記板拿掉 (故事 9)
+- **自己離開**：計畫切換的等待者被使用者打斷或 claude 結束時，把自己那一行從登記板拿掉 (故事 9)。等待者的 `PostCompact` 被 SIGKILL 時，由它下一個事件的逾時檢查拿掉 (故事 7)
 
 suppress 不會讓 session 離開名單，`/smart-compact-skip` 會 (故事 9)。
 
@@ -737,7 +739,7 @@ suppress 不會讓 session 離開名單，`/smart-compact-skip` 會 (故事 9)�
 - **強制流程發現 compact 失敗**：`compacting` 時主 agent 又呼叫 tool，代表不會有 `PostCompact` (故事 7)。強制流程回到 `standby`，同時把自己記成 `skipped`，不讓 `compacting` 擋住其他 session 900 秒
 - **切換權 120 秒** (`SMART_COMPACT_SWITCH_CLAIM_TTL_SEC`)：拿著切換權的 gate 死掉 (例如 session 被 kill)，它的 `switching` 過了 120 秒沒續期，下一個名單為空的 gate 就接手切換 (測試列 `claim-holder-dies`)。計畫切換在 `cswap switch` 期間被 SIGTERM 時，切換權也留到租約結束，其他 session 最多多停 120 秒，因為從 signal 處理裡放開切換權會跟被打斷的切換互相競爭
 - **結束一輪的 session 沒清掉登記板就死了**：切完帳號、刪登記板之前死掉，登記板留著，下一個得到 `ok` 的 gate 問 `planned`，`stay` 就由它刪掉。還沒切就死掉，切換權過期後由別人接手，或不再需要切換時同樣被清掉
-- **計畫切換的等待者被打斷或 claude 結束**：把自己那一行拿掉，登記板上沒人也沒有有效的切換權時連登記板一起刪 (故事 9)
+- **計畫切換的等待者被打斷或 claude 結束**：把自己那一行拿掉，登記板上沒人也沒有有效的切換權時連登記板一起刪 (故事 9)。它的 `PostCompact` 被 SIGKILL 時，這件事等到它下一個事件才做 (故事 7)
 - **名單檔**：在等名單的 gate 因為 abort 或 SIGTERM 結束時刪掉自己的名單檔，其他出口靠 35 秒的過期
 
 ## 18. 使用者介入時，有人在等它就 skip 或豁免，它在等別人就 unhold

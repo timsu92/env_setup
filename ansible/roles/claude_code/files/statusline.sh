@@ -762,10 +762,11 @@ fi
 # This session's flow phase, read here because the Paused text and the third line both
 # go by it. A phase that reads standby needs no __phase_display (standby never expires).
 # Reads the state without a lock and never writes it.
-__sc_phase=standby
+__sc_phase=standby __sc_raw_phase=standby
 if [ -n "$__sc_sdir" ] && declare -F __state_read >/dev/null && declare -F __phase_display >/dev/null; then
   __state_read "$__sc_sdir"
-  if [ "${SC_phase:-standby}" != standby ]; then __sc_phase="$(__phase_display "$__sc_sdir" "$(date +%s)")"; fi
+  __sc_raw_phase="${SC_phase:-standby}"
+  if [ "$__sc_raw_phase" != standby ]; then __sc_phase="$(__phase_display "$__sc_sdir" "$(date +%s)")"; fi
 fi
 # What the round board says about this session, in __rd_n (how many sessions its gate waits
 # for, 0 for none), __rd_text (the list of them) and __rd_failed (the accounts the round
@@ -799,7 +800,8 @@ __round_info() {
   if [ "$n" = 1 ]; then __rd_text="waiting for 1 session to compact: $list"
   else __rd_text="waiting for $n sessions to compact: $list"; fi
 }
-__round_info
+# A waiting that expired lost its PostCompact, whose gate wrote the list file: what it waited for is over.
+[ "$__sc_raw_phase" = waiting ] && [ "$__sc_phase" != waiting ] || __round_info
 __rd_failed_text=""
 [ -z "$__rd_failed" ] || __rd_failed_text=" · switch failed: $__rd_failed"
 # The global hold file the gate writes. A session's checkpoint-hold-until, left

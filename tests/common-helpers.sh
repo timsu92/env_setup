@@ -712,9 +712,9 @@ out="$(sc "unset SC_phase SC_kind; __forced_owns; echo \$?")"
 suppress_kw='armed_key=AK
 armed_win=5h
 armed_resets=1700004000'
-ttl_run() {  # ttl_run <phase> <age> -> "rc phase suppress key/win/resets skip"
+ttl_run() {  # ttl_run <phase> <age> [<key=value>] -> "rc phase suppress key/win/resets skip"
   local d="$T/ttl"; rm -rf "$d"; mkdir -p "$d"
-  printf 'phase=%s\nphase_at=1700000000\nskip=1\ndirty=2\n%s\n' "$1" "$suppress_kw" > "$d/smart-compact-state"
+  printf 'phase=%s\nphase_at=1700000000\nskip=1\ndirty=2\n%s\n%s\n' "$1" "$suppress_kw" "${3:-}" > "$d/smart-compact-state"
   sc "__state_read '$d'; __phase_ttl_check $((1700000000 + $2)); r=\$?; echo \"\$r \$SC_phase \$SC_suppress \$SC_suppress_key/\$SC_suppress_win/\$SC_suppress_resets \$SC_skip \$SC_dirty\""
 }
 for row in "to-compact 120" "continuing 120" "compacting 900" "stopped 80"; do
@@ -722,8 +722,9 @@ for row in "to-compact 120" "continuing 120" "compacting 900" "stopped 80"; do
   [ "$(ttl_run "$1" "$2")" = "1 $1 0 //0 1 2" ] && pass "ttl-$1-edge" "$2 s -> unchanged" || bad "ttl-$1-edge" "got" "$(ttl_run "$1" "$2")"
   [ "$(ttl_run "$1" "$(($2 + 1))")" = "0 standby 1 AK/5h/1700004000 1 2" ] && pass "ttl-$1-expired" "$(($2 + 1)) s -> standby, suppress=1, armed_* copied, the window's skip kept (#98)" || bad "ttl-$1-expired" "got" "$(ttl_run "$1" "$(($2 + 1))")"
 done
+# (a waiting has no timeout in seconds: only its PostCompact, here this shell, going away ends it)
 for ph in armed waiting standby paused; do
-  [ "$(ttl_run "$ph" 864000)" = "1 $ph 0 //0 1 2" ] && pass "ttl-$ph-never" "10 days -> unchanged" || bad "ttl-$ph-never" "got" "$(ttl_run "$ph" 864000)"
+  [ "$(ttl_run "$ph" 864000 "pc_pid=$$")" = "1 $ph 0 //0 1 2" ] && pass "ttl-$ph-never" "10 days -> unchanged" || bad "ttl-$ph-never" "got" "$(ttl_run "$ph" 864000 "pc_pid=$$")"
 done
 ttl_forced="$T/ttlf"; mkdir -p "$ttl_forced"
 printf 'phase=compacting\nkind=forced\nphase_at=1700000000\n' > "$ttl_forced/smart-compact-state"
@@ -770,8 +771,8 @@ printf 'phase=waiting\nkind=forced\nphase_at=%s\npc_pid=%s\n' "$NOW_D" "$dead_pi
 [ "$r1 $r2 $r3" = "standby standby standby" ] && pass display-forced-expired "expired stopping/compacting/waiting show standby" || bad display-forced-expired "got" "$r1 $r2 $r3"
 printf 'phase=queued\nkind=forced\nphase_at=%s\n' "$(( NOW_D - 86400 ))" > "$d/smart-compact-state"
 [ "$(dp)" = "queued" ] && pass display-forced-queued-no-ttl "queued never expires" || bad display-forced-queued-no-ttl "got" "$(dp)"
-# __forced_expired <now> <phase> <phase_at> <pc_pid>
-fe() { sc "__forced_expired $*; echo \$?"; }
+# __phase_expired forced <now> <phase> <phase_at> <pc_pid> 0
+fe() { sc "__phase_expired forced $* 0; echo \$?"; }
 got="$(fe 1000 stopping 880 "''")  $(fe 1000 stopping 879 "''")  $(fe 1000 waiting 1000 "''")  $(fe 1000 waiting 1000 0)"
 [ "$got" = "1  0  0  0" ] && pass forced-expired-shared "stopping at 120s is alive, 121s expired; waiting with no pid is expired" || bad forced-expired-shared "got" "$got"
 got="$(fe 2000 compacting 1100 "''")  $(fe 2000 compacting 1099 "''")  $(fe 2000 waiting 2000 $$)  $(fe 2000 queued 0 "''")  $(fe 2000 armed 0 "''")"

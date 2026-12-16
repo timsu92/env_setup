@@ -87,9 +87,13 @@ NOW=$(date +%s)
 # "Now" is taken when the state is written, not from NOW at the start of the file: the file
 # runs for about two minutes, and the 120 s limit of to-compact and continuing counted from
 # NOW would make such a phase overdue before the row looks at it.
+# A waiting always has its PostCompact: one that names no pc_pid gets a live process (CLEAN_PID), so the
+# waiting does not time out; a row about a PostCompact that is gone names its own pc_pid.
 set_state() {
+  local pc=''
+  case " $* " in *" phase=waiting "*) case " $* " in *" pc_pid="*) ;; *) pc="pc_pid=$CLEAN_PID" ;; esac ;; esac
   rm -rf "$SDIR"; mkdir -p "$SDIR"
-  printf '%s\n' phase=standby phase_at="$(date +%s)" dirty=0 skip=0 suppress=0 "$@" > "$SDIR/smart-compact-state"
+  printf '%s\n' phase=standby phase_at="$(date +%s)" dirty=0 skip=0 suppress=0 $pc "$@" > "$SDIR/smart-compact-state"
 }
 # st <key>: value of a state key ('' when absent), the last line wins like in the reader
 st() { sed -n "s/^$1=//p" "$SDIR/smart-compact-state" 2>/dev/null | tail -n1; }
@@ -395,6 +399,108 @@ set_state phase=standby phase_at=$(( $(date +%s) - 100000 ))
 send Stop
 st_all "ttl-standby-none" "phase=standby suppress=0"
 
+# A waiting whose PostCompact is gone (SIGKILL runs no trap) times out at the next event like the other phases:
+# standby, suppress from armed_*
+pstart() { local s; s="$(cat "/proc/$1/stat" 2>/dev/null)" || return 0; s="${s##*) }"; set -- $s; echo "${20}"; }
+# wait_state <pc_pid> <pc_start>: this flow's waiting with that PostCompact
+wait_state() { set_state phase=waiting kind=planned pc_pid="$1" pc_start="$2" armed_key=ARMK armed_win=5h armed_resets=55; }
+GONE="phase=standby kind= suppress=1 suppress_key=ARMK suppress_win=5h suppress_resets=55 pc_pid=0 pc_start=0"
+sleep 0 & PC_DEAD=$!; wait "$PC_DEAD"
+for ev in SessionStart UserPromptSubmit Stop PostToolUse Notification; do
+  wait_state "$PC_DEAD" 12345
+  case "$ev" in
+    SessionStart) send "$ev" --arg source compact ;;
+    UserPromptSubmit) send "$ev" --arg prompt "hello" ;;
+    *) send "$ev" ;;
+  esac
+  st_all "ttl-waiting-gone-$ev" "$GONE"
+  no_stdout "ttl-waiting-gone-$ev-quiet"
+done
+wait_state "$CLEAN_PID" "$(pstart "$CLEAN_PID")"
+send Stop
+st_all "ttl-waiting-alive" "phase=waiting kind=planned suppress=0 pc_pid=$CLEAN_PID"
+# a start time that is not known (0) only asks whether the pid runs
+wait_state "$CLEAN_PID" 0
+send Stop
+st_all "ttl-waiting-alive-start-unknown" "phase=waiting kind=planned suppress=0 pc_pid=$CLEAN_PID"
+wait_state 0 0
+send Stop
+st_all "ttl-waiting-no-pid" "$GONE"
+# a pid that is another process now (its start time is not the PostCompact's) counts as gone
+wait_state "$CLEAN_PID" 1
+send Stop
+st_all "ttl-waiting-pid-reused" "$GONE"
+# a PostCompact that exited but was never reaped (a zombie: its parent does not wait for it) is gone
+bash -c 'sleep 0 & echo $! > "$1"; exec sleep 300' _ "$T/zombie" & ZP=$!; KILLS+=("$ZP")
+for ((i = 0; i < 50; i++)); do z="$(cat "$T/zombie" 2>/dev/null)"; [ -n "$z" ] && [ "$(sed 's/.*) //; s/ .*//' "/proc/$z/stat" 2>/dev/null)" = Z ] && break; sleep 0.1; done
+wait_state "$z" "$(pstart "$z")"
+send Stop
+st_all "ttl-waiting-zombie" "$GONE"
+# The timed-out waiting leaves the round the way its gate would have: its line goes, and the board too when nothing
+# is left of it (no line, no unexpired claim). Its own list file goes as well.
+BRD="$SC_TMP_BASE/smart-compact-round" ENDED="$SC_TMP_BASE/smart-compact-round.ended" LST="$SC_TMP_BASE/smart-compact-round-list.sess1"
+# board <line>...: a board (round g1) with these lines after started/gen, and this session's list file
+board() { local now; now=$(date +%s); mkdir -p "$SC_TMP_BASE"; { printf 'started %s\ngen g1\n' "$now"; [ "$#" -eq 0 ] || printf '%s\n' "$@"; } > "$BRD"
+  printf '%s g1\nsidZ\tp\t-\tbusy\t-\n' "$now" > "$LST"; }
+have() { [ -e "$1" ] && echo present || echo absent; }
+lines() { grep -v -e '^started ' -e '^gen ' "$BRD" 2>/dev/null | sed 's/ [0-9]*$//' | tr '\n' ';'; }
+wait_state "$PC_DEAD" 12345; board "session sess1 compacted $NOW" "session other compacting $NOW"
+send Stop
+ck "ttl-waiting-board-left" "standby|session other compacting;|absent" "$(st phase)|$(lines)|$(have "$LST")"
+wait_state "$PC_DEAD" 12345; board "session sess1 compacted $NOW"; rm -f "$ENDED"
+send Stop
+ck "ttl-waiting-board-deleted" "standby|absent|present|absent" "$(st phase)|$(have "$BRD")|$(have "$ENDED")|$(have "$LST")"
+# another session holds an unexpired claim: the line goes, the board stays
+wait_state "$PC_DEAD" 12345; board "switching other:4242 $(date +%s)" "session sess1 compacted $NOW"
+send Stop
+ck "ttl-waiting-board-claim-kept" "standby|switching other:4242;" "$(st phase)|$(lines)"
+# a board with no line of this session (a forced round just made, nobody on it yet) is not this session's to delete
+wait_state "$PC_DEAD" 12345; board; BEFORE="$(cat "$BRD")"
+send Stop
+ck "ttl-waiting-board-without-self" "standby|same" "$(st phase)|$([ "$(cat "$BRD" 2>/dev/null)" = "$BEFORE" ] && echo same || echo changed)"
+# a PostCompact that still runs keeps its waiting, its line and its list file
+wait_state "$CLEAN_PID" "$(pstart "$CLEAN_PID")"; board "session sess1 compacted $NOW"
+send Stop
+ck "ttl-waiting-alive-board-kept" "waiting|session sess1 compacted;|present" "$(st phase)|$(lines)|$(have "$LST")"
+# only the compacted line the dead gate left is taken off: a compacting the forced flow's PreCompact marked first
+# (the entry runs both flows at once) stays, and so does the board it is alone on
+wait_state "$PC_DEAD" 12345; board "session sess1 compacting $NOW"
+send Stop
+ck "ttl-waiting-board-compacting-kept" "standby|session sess1 compacting;" "$(st phase)|$(lines)"
+# the next event is a PreCompact (a /compact or an auto-compact): the session ends up compacting on the board, in
+# whichever order the two flows run
+wait_state "$PC_DEAD" 12345; board "session sess1 compacted $NOW" "session other compacting $NOW"
+send PreCompact --arg trigger manual
+ck "ttl-waiting-precompact" "suppress=1 ARMK|session other compacting;session sess1 compacting;" \
+  "suppress=$(st suppress) $(st suppress_key)|$(grep '^session ' "$BRD" 2>/dev/null | sed 's/ [0-9]*$//' | sort | tr '\n' ';')"
+# ... also as the board's only line, with another gate holding the right to switch: the line never leaves the board,
+# so that gate cannot switch while this session compacts. Each order of the two flows is pinned with pflow.
+# pflow <planned|forced> <event> [jq --arg pairs]: runs one flow script directly, the way the entry starts it
+pflow() {
+  local f="$1" ev="$2"; shift 2
+  jq -n --arg ev "$ev" --arg tp "$TP" --arg cwd "$T/cwd" "$@" \
+    '{session_id: "sess1", transcript_path: $tp, cwd: $cwd, hook_event_name: $ev} + ($ARGS.named | del(.ev, .tp, .cwd))' \
+    | "$BASH" "$T/hooks/smart-compact-$f.sh" >/dev/null 2>&1
+}
+CLAIM="switching other:4242 $(date +%s)"
+for order in planned-first forced-first; do
+  wait_state "$PC_DEAD" 12345; board "$CLAIM" "session sess1 compacted $NOW"
+  case "$order" in
+    planned-first) pflow planned PreCompact --arg trigger manual; mid="$(lines)"; pflow forced PreCompact --arg trigger manual ;;
+    forced-first) pflow forced PreCompact --arg trigger manual; mid="$(lines)"; pflow planned PreCompact --arg trigger manual ;;
+  esac
+  ck "ttl-waiting-precompact-only-line-$order" "standby|switching other:4242;session sess1 compacting;|switching other:4242;session sess1 compacting;" "$(st phase)|$mid|$(lines)"
+done
+# the same through the entry, without a claim: the board stays with the session compacting on it
+wait_state "$PC_DEAD" 12345; board "session sess1 compacted $NOW"
+send PreCompact --arg trigger manual
+ck "ttl-waiting-precompact-only-line" "standby|session sess1 compacting;" "$(st phase)|$(lines)"
+# the next event is a prompt: the session leaves the round, the other session's line stays
+wait_state "$PC_DEAD" 12345; board "session sess1 compacted $NOW" "session other compacting $NOW"
+send UserPromptSubmit --arg prompt "hello"
+ck "ttl-waiting-prompt-board-left" "standby|session other compacting;|absent" "$(st phase)|$(lines)|$(have "$LST")"
+rm -f "$BRD" "$LST"
+
 # ---- robustness ----
 for ev in Stop PostToolUse Notification PostCompact SessionStart UserPromptSubmit PreCompact Bogus; do
   # PostToolUse in armed may legitimately print (see below); waiting only records
@@ -426,6 +532,13 @@ for flow in planned forced; do
   printf '%s' '{"hook_event_name":"Stop","session_id":"s1"}' | "$BASH" "$T/hooks/smart-compact-$flow.sh" >"$T/out" 2>"$T/err"; rc=$?
   mv -f "$T/common-helpers.sh.off" "$T/common-helpers.sh"
   ck "older-common-helpers-$flow" "rc=1 out= err=smart-compact: common-helpers.sh is older than smart-compact-common.sh" "rc=$rc out=$(cat "$T/out") err=$(cat "$T/err")"
+done
+# ... also one that lacks only the newest function this library needs (an earlier version deployed on its own)
+for flow in planned forced; do
+  cp "$T/common-helpers.sh" "$T/common-helpers.sh.off"; sed -i 's/^__pid_alive() {/__pid_alive_gone() {/' "$T/common-helpers.sh"
+  printf '%s' '{"hook_event_name":"Stop","session_id":"s1"}' | "$BASH" "$T/hooks/smart-compact-$flow.sh" >"$T/out" 2>"$T/err"; rc=$?
+  mv -f "$T/common-helpers.sh.off" "$T/common-helpers.sh"
+  ck "older-common-helpers-newest-$flow" "rc=1 out= err=smart-compact: common-helpers.sh is older than smart-compact-common.sh" "rc=$rc out=$(cat "$T/out") err=$(cat "$T/err")"
 done
 # no jq: the Python fallback reads the same fields
 mkdir -p "$T/nojq"

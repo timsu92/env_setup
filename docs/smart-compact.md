@@ -54,7 +54,7 @@ spec B 寫的是「兩支 hook 合併成一支、一個狀態機」，程式碼�
 - **pending_inject**：subagent 的 tool call 觸發的注入 (`pause` 或 `cancel`)，留給主 agent 下一次 `PostToolUse` 帶出
 - **stop_pending、interrupted**：強制流程專用。`stop_pending=1` 表示停下指示還沒送到主 agent，`interrupted=1` 表示主 agent 確實被打斷了 (compact 後要送「繼續」)
 - **ahead**：強制流程專用。`ahead=1` 表示流程啟動時框上方已經有使用者排隊的訊息 (或 `queued` 時使用者又送出了訊息)，`/compact` 排在它後面，所以下一個 `Stop` 只是那則訊息之前的回合結束，phase 留在 `queued` (故事 2 的〈有排隊的訊息時照常排 `/compact`〉)
-- **box_wait_pid**：強制流程專用。啟動時看不懂輸入框，`/compact` 還沒打，這是等框看得懂的背景程序的 PID，0 是沒有。只在 `queued`、`stopping` 時有值，這兩個 phase 帶著它時，背景程序不在了才算逾時 (故事 2 的〈輸入框看不懂時照常要求停下，等框看得懂才打 `/compact`〉)
+- **box_wait_pid**：強制流程專用。啟動時看不懂輸入框，`/compact` 還沒打，這是等框看得懂的背景程序的 PID，0 是沒有。只在 `queued`、`stopping` 時有值，這兩個 phase 帶著它時，背景程序不在了才算逾時。`box_wait_start` 是那個程序的啟動時間，PID 被別的程序重複使用時認得出來 (0 表示不知道) (故事 2 的〈輸入框看不懂時照常要求停下，等框看得懂才打 `/compact`〉)
 - **pc_pid**：正在 `waiting` 的 `PostCompact` 程序。spec B 時只有強制流程寫它，spec C 之後計畫流程的 `PostCompact` 也寫 (給 `smart-compact unhold` 用)
 - **inputbox_fail**：最近一次輸入框檢查無法判斷 (`unsure`)
 
@@ -245,19 +245,19 @@ compact 完、帳號可用之後，`PostCompact` 依移開的方式收尾：
 
 ### 輸入框看不懂時照常要求停下，等框看得懂才打 `/compact`
 
-啟動時輸入框是 `unsure` (tmux 在 copy mode、畫面上找不到框、讀不到游標) 時，以前不啟動流程，直接切帳號，這個 session 就在新帳號全價重讀整段 context。同樣是不能碰輸入框，對話框開著時卻是等它，所以改成一樣等 (使用者 2026-12-16 決定，#116)：
+啟動時輸入框是 `unsure` (tmux 在 copy mode、畫面上找不到框、讀不到游標) 時，強制流程跟對話框開著時一樣等它，而不是直接切帳號，因為直接切帳號會讓這個 session 在新帳號全價重讀整段 context (使用者 2026-12-16 決定，#116)：
 
 1. **照常啟動**：持鎖寫入 `queued`，跟框看得懂時一樣升級計畫流程的 phase、記下 `interrupted` 或 `stop_pending`，也照觸發的種類送出停下指示 (`additionalContext` 或擋下 prompt)，因為停下指示不經過輸入框。差別是不打 `/compact`。由 prompt 觸發時看不出有沒有回合在跑，所以一律設 `stop_pending=1`，沒有回合時它在 `PreCompact` 被清掉
 2. **背景程序接手**：hook 開一個背景程序，寫法跟〈框裡有草稿時先暫存再 compact〉收尾用的那個一樣 (不持有 hook 的任何輸出、有自己的 process group、忽略 SIGHUP)，訊息也寫進 `smart-compact-restore.log`，最後一行是 `box follower done`。它的 PID 寫進 `box_wait_pid`，在它開起來之前先用 hook 自己的 PID 佔位，所以 hook 在這之間被殺掉時，phase 一樣會逾時。hook 不等它，照常結束
 3. **每隔幾秒重看輸入框**：背景程序先等 hook 結束 (由 prompt 觸發時，Claude Code 要等 hook 結束才把被擋下的 prompt 放回框裡)，之後每 `SMART_COMPACT_BOX_POLL_SEC` 秒看一次框。看到對話框或讀不完整的暫存草稿時，跟 hook 本來的做法一樣繼續等
 4. **看得懂之後照原本的規則打 `/compact`**：框是空的就直接打，有草稿就照〈框裡有草稿時先暫存再 compact〉先暫存或清空 (被擋下而放回框裡的 prompt 也當成草稿)，打之前最後再看一次框有沒有排隊的訊息。打出去之後把 `box_wait_pid` 清成 0，之後跟一般的強制流程一樣 compact、切帳號、送「繼續」或送回被擋下的 prompt
-5. **背景程序結束的時機**：每次看框之前先讀狀態檔，phase 不再是 `queued`/`stopping`，或 `box_wait_pid` 不是自己 (使用者自己打了 `/compact` 或發生 auto-compact，流程照常往 `compacting` 走，或者 `SessionStart`、逾時讓流程回到 `standby`) 就什麼都不打，直接結束。claude 結束了也一樣
+5. **背景程序結束的時機**：每次看框之前先讀狀態檔，phase 不再是 `queued`/`stopping`，或 `box_wait_pid` 不是自己 (使用者自己打了 `/compact` 或發生 auto-compact，流程照常往 `compacting` 走，或者 `SessionStart`、逾時讓流程回到 `standby`) 就什麼都不打，直接結束。claude 結束了也一樣。`/compact` 送出之前 (`__box_submit` 打字之前) 也再讀一次，流程這時已經被接手的話就不送出，已經用 Ctrl+S 暫存的草稿再按一次 Ctrl+S 放回框裡，清空的草稿打回去
 
 **等框時的 `Stop`**：主 agent 停下時照常從 `queued` 變成 `stopping`，但 `stopping` 的 120 秒量的是「已經排好的 `/compact` 一直沒開始」，等框時 `/compact` 還沒打，所以帶著 `box_wait_pid` 的 `queued` 與 `stopping` 只在背景程序不在時才逾時 (`__forced_expired`，statusline 用同一條規則)。背景程序打出 `/compact` 時，`stopping` 改回 `queued` 並重新計時，因為 agent 已經停下，`/compact` 會立刻執行，而使用者這段期間送出 prompt 開始了新的回合時，那個回合的 `Stop` 才進入 `stopping`。最後一眼看到排隊的訊息時寫入 `ahead=1`，理由同〈有排隊的訊息時照常排 `/compact`〉。
 
-**一輪照樣等它**：這段期間 phase 是 `queued`，登記板上也沒有把它記成 `skipped`，所以點名照常列它，別的 session compact 完也等它，不會先切帳號，跟對話框開著時一樣。nudge 不挑 `queued` 的 session，所以也不會替它打 `/compact` (故事 11)。
+**一輪照樣等它**：這段期間 phase 是 `queued`，登記板上也沒有把它記成 `skipped`，所以點名照常列它，別的 session compact 完也等它，不會先切帳號，跟對話框開著時一樣。nudge 不挑 `queued` 的 session，所以也不會替它打 `/compact`。它在等使用者離開 copy mode，不會自己 compact，所以跟卡在對話框的 session 一樣，不擋其他閒置 session 的 nudge (`__round_waits_user`，故事 11 步驟 2)。
 
-**打不出去時**：背景程序暫存或清空草稿之後框沒有變空，或者 `/compact` 的 Enter 沒送到，就跟 hook 裡不能啟動時一樣，把 phase 與升級改掉的東西放回去 (只在狀態檔還是這次啟動寫的 `queued`/`stopping`、`box_wait_pid` 還是自己時)，再由背景程序呼叫不帶 `defer` 的 gate 直接切帳號。
+**打不出去時**：背景程序暫存或清空草稿之後框沒有變空，或者 `/compact` 的 Enter 沒送到，就跟 hook 裡不能啟動時一樣，把 phase 與升級改掉的東西放回去 (只在狀態檔還是這次啟動寫的 `queued`/`stopping`、`box_wait_pid` 還是自己時)，再由背景程序呼叫不帶 `defer` 的 gate 直接切帳號。流程已經被接手而沒有放回去時，不切帳號，被擋下的 prompt 也留給接手的那次 compact 的 `PostCompact` 送回。使用者在等框期間下了 `/smart-compact-pause` 或 `/smart-compact-resume` 的話，pause 與 suppress 保留使用者改過的值，不放回啟動前的樣子，而原本是 `paused`、pause 旗標被使用者清掉的，放回成 `stopped`，跟 resume 一個 `paused` 的結果一樣。
 
 沒有 tmux/screen 的 session 根本看不到框，不屬於這一節，照舊直接切帳號 (故事 7 的〈沒有 tmux/screen 時不會自動 compact〉)。
 
@@ -569,7 +569,7 @@ compact 後的 context 本來就還有約 83k 到 133k，context 不到 200000 �
 1. **誰送**：每個在等名單的 gate 每一圈 (15 秒) 都呼叫 `__round_nudge`，包括 `PostCompact` 裡等其他 session 的 gate、因為登記板而暫停的 `PreToolUse` gate (故事 10 的 C)，以及被擋住的 hook 裡的 gate。名單空的時候不呼叫。強制切換開始的一輪，帶 `defer` 的那一步不送，所以要等到第一個不帶 `defer` 的 gate 開始等名單才有人送。另外，帳號可用的 gate 每 120 秒確認一次這一輪還要不要切 (故事 15，全機只有一個 gate 問)，`planned` 說 `switch` 時這個 gate 也照同樣的規則呼叫一次 `__round_nudge`。發起一輪的 session 被 unhold 之後 (故事 18)，可能沒有任何 gate 在等名單，閒置的 session 就靠這個 120 秒的確認才有人送
 2. **什麼時候送**：送了之後 D 會停著等使用者回來，所以不急的 D 要等名單上正在工作的 session 也開始 compact 了才送，以免 D 早早停下而別人還要做很久。cache 快冷掉的 D 等不了，馬上送：
    - **cache 快冷掉的立刻送**：D 的 cache 剩下的時間不超過 TTL 的 18% (1 小時是 10.8 分鐘，`SMART_COMPACT_NUDGE_SOON_PCT`)，等待中的 gate 下一圈就送，不管別人在不在工作。依據是 Claude Code 的 idleCompaction 在 cache 剩 10% 時自己 compact (用量接近上限時跳過)，gate 120 秒一次的確認約佔 3.3%，再留約 5% 餘裕
-   - **其餘的等正在工作的 session**：名單上每個 `status` 是 `busy` 的 session 在登記板上都已經是 `compacting` (不到 900 秒) 才送，`compacted`、`exempt`、`skipped` 的與在這個窗口下了 `/smart-compact-skip` 的本來就不在名單上 (`__round_nudge_held`)。登記板上是 `sent` 或超過 900 秒的 `compacting` 都還算在工作。卡在對話框的 (`status` 是 `waiting`，故事 12)、phase 是 `paused` 的，以及 `standby` 或 `armed` 而帶著還有效的 pause 旗標的 (故事 20) 不算在內，因為它們不會自己 compact，算進來的話閒置 session 只能等到 cache 快冷掉。送鍵的 gate 自己的 session 也照這個規則
+   - **其餘的等正在工作的 session**：名單上每個 `status` 是 `busy` 的 session 在登記板上都已經是 `compacting` (不到 900 秒) 才送，`compacted`、`exempt`、`skipped` 的與在這個窗口下了 `/smart-compact-skip` 的本來就不在名單上 (`__round_nudge_held`)。登記板上是 `sent` 或超過 900 秒的 `compacting` 都還算在工作。卡在對話框的 (`status` 是 `waiting`，故事 12)、phase 是 `paused` 的、`standby` 或 `armed` 而帶著還有效的 pause 旗標的 (故事 20)，以及強制流程在等輸入框看得懂的 (故事 2) 不算在內，因為它們不會自己 compact，算進來的話閒置 session 只能等到 cache 快冷掉。送鍵的 gate 自己的 session 也照這個規則
    - **送鍵的 gate 自己的 session 也算**：名單從不列出自己，但自己是 `busy`、還需要 compact、登記板上沒有標記 (或只有 `sent`) 時一樣算在工作。等名單的 gate 都先把自己記成 `compacted` 或 `skipped`，所以只有帳號可用、正在工作的 session 做 120 秒確認時會碰到這種情況
    - 這取代了以前「一開始等就送」的規則。快冷掉的 session 不再等任何人，而 gate 在等名單或做 120 秒的確認時才會送。所以所有 session 都能參與的強制一輪裡，發起者 A 停下並 compact 完、在 `PostCompact` 開始等之前仍然沒有人送，這一點跟以前一樣
 3. **挑出要送的 session**，全部成立才送：

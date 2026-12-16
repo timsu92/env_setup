@@ -97,13 +97,13 @@ __stamp_turn() {
 
 # __hw_read: HW_* from the file (idle when it is missing or not this flow's).
 __hw_read() {
-  HW_phase=idle HW_phase_at=0 HW_stop_pending=0 HW_interrupted=0 HW_pc_pid='' HW_held=0 HW_ahead=0 HW_box_wait_pid=0
+  HW_phase=idle HW_phase_at=0 HW_stop_pending=0 HW_interrupted=0 HW_pc_pid='' HW_held=0 HW_ahead=0 HW_box_wait_pid=0 HW_box_wait_start=0
   [ -n "$SDIR" ] && [ -r "$HW_STATE" ] || return 0
   __state_read "$SDIR"
   __forced_owns || return 0
   HW_phase="$IC_phase" HW_phase_at="$IC_phase_at" HW_stop_pending="$IC_stop_pending" HW_interrupted="$IC_interrupted"
   [ "$IC_pc_pid" = 0 ] || HW_pc_pid="$IC_pc_pid"
-  HW_held="$IC_held" HW_ahead="$IC_ahead" HW_box_wait_pid="$IC_box_wait_pid"
+  HW_held="$IC_held" HW_ahead="$IC_ahead" HW_box_wait_pid="$IC_box_wait_pid" HW_box_wait_start="$IC_box_wait_start"
   return 0
 }
 
@@ -118,13 +118,13 @@ __hw_write() {
   if [ "$HW_phase" != idle ]; then
     IC_phase="$HW_phase" IC_kind=forced IC_phase_at="$HW_phase_at"
     IC_stop_pending="$HW_stop_pending" IC_interrupted="$HW_interrupted" IC_pc_pid="${HW_pc_pid:-0}" IC_held="$HW_held" IC_ahead="$HW_ahead"
-    IC_box_wait_pid="$HW_box_wait_pid"
+    IC_box_wait_pid="$HW_box_wait_pid" IC_box_wait_start="$HW_box_wait_start"
   elif [ "$IC_kind" = forced ]; then
     # (the window's skip, /smart-compact-skip, is not this flow's: it stays)
     IC_phase=standby IC_kind='' IC_phase_at="$HW_phase_at"
     # a pause flag given while this flow ran takes the account and windows of now (see __phase_set)
     [ "$IC_pause" != 1 ] || [ -n "$IC_pause_obs" ] || IC_pause_obs="$(__obs_now)"
-    IC_stop_pending=0 IC_interrupted=0 IC_pc_pid=0 IC_held=0 IC_ahead=0 IC_box_wait_pid=0
+    IC_stop_pending=0 IC_interrupted=0 IC_pc_pid=0 IC_held=0 IC_ahead=0 IC_box_wait_pid=0 IC_box_wait_start=0
   else
     return 0
   fi
@@ -142,7 +142,7 @@ __hw_phase() {
   HW_phase_at="$(date +%s)"
   [ "$1" = waiting ] || HW_held=0
   [ "$1" = queued ] || HW_ahead=0
-  case "$1" in queued|stopping) ;; *) HW_box_wait_pid=0 ;; esac
+  case "$1" in queued|stopping) ;; *) HW_box_wait_pid=0 HW_box_wait_start=0 ;; esac
   if [ "$1" = idle ]; then
     HW_stop_pending=0 HW_interrupted=0 HW_pc_pid=''
     rm -f "$HW_PROMPT" "$HW_DRAFT" "$HW_PROMPT_HOOK" 2>/dev/null
@@ -154,14 +154,14 @@ __hw_phase() {
 # the phase outlived its timeout. The rule is __forced_expired's in
 # common-helpers.sh, shared with the statusline.
 __hw_expired() {
-  __forced_expired "$(date +%s)" "$HW_phase" "$HW_phase_at" "$HW_pc_pid" "$HW_box_wait_pid"
+  __forced_expired "$(date +%s)" "$HW_phase" "$HW_phase_at" "$HW_pc_pid" "$HW_box_wait_pid" "$HW_box_wait_start"
 }
 
 # __hw_step: every event (but PostToolUse's fast path) first reads the state
 # and lets an expired phase go back to idle. Leaves the state in HW_*. Only a
 # phase of this flow can expire, so the lock is taken only for one.
 __hw_step() {
-  HW_phase=idle HW_stop_pending=0 HW_interrupted=0 HW_held=0 HW_ahead=0 HW_box_wait_pid=0
+  HW_phase=idle HW_stop_pending=0 HW_interrupted=0 HW_held=0 HW_ahead=0 HW_box_wait_pid=0 HW_box_wait_start=0
   [ -n "$SDIR" ] && [ -e "$HW_STATE" ] || return 0
   __hw_read
   [ "$HW_phase" != idle ] || return 0
@@ -258,9 +258,9 @@ __hw_draft_write() { __box_draft_write "$HW_DRAFT"; }
 # __hw_start looked (#106).
 __hw_act() {
   local compact="/compact $SMART_COMPACT_FORCED_COMPACT_TEXT" now try
-  local BOX_BEFORE_SUBMIT=__hw_last_look
+  local BOX_BEFORE_SUBMIT="${HW_BEFORE_SUBMIT:-__hw_last_look}"
   case "$HW_PLAN" in
-    none) __hw_last_look "$@"; __mux_send "$@" "$compact" ;;
+    none) "$BOX_BEFORE_SUBMIT" "$@" || return 2; __mux_send "$@" "$compact" ;;
     stash) __box_stash_send "$compact" "$@" ;;
     retype)
       for ((try = 0; ; try++)); do
@@ -338,7 +338,7 @@ __hw_late_ahead() {
 # any, and that turn gets the stop request with the main agent's next tool
 # event (stop_pending), as a subagent's start does.
 __hw_start() {
-  local kind="$1" backend tmp rc queued=0 unsure=0 fpid
+  local kind="$1" backend tmp rc queued=0 unsure=0 fpid n_flags
   local BOX_QUEUED_OK=1
   local -a bw
   local o_phase o_kind o_at o_sup o_skey o_swin o_sres o_pend o_sp o_int o_pc o_pause o_pobs
@@ -368,10 +368,10 @@ __hw_start() {
   o_sp="$IC_stop_pending" o_int="$IC_interrupted" o_pc="$IC_pc_pid"
   IC_kind=forced
   __phase_set queued
-  IC_stop_pending=0 IC_interrupted=0 IC_pc_pid=0 IC_ahead="$queued" IC_box_wait_pid=0
+  IC_stop_pending=0 IC_interrupted=0 IC_pc_pid=0 IC_ahead="$queued" IC_box_wait_pid=0 IC_box_wait_start=0
   # (until the follower's own pid is in, this flow's pid holds the place: a flow killed meanwhile leaves a phase
   # that times out, see __forced_expired)
-  [ "$unsure" = 0 ] || IC_box_wait_pid=$$
+  [ "$unsure" = 0 ] || IC_box_wait_pid=$$ IC_box_wait_start="$(__proc_start $$)"
   case "$o_phase" in
     armed|stopped|paused)
       # The upgrade is the takeover of the planned flow (back to standby in the
@@ -388,6 +388,8 @@ __hw_start() {
       tmp="$(mktemp "$HW_PROMPT.XXXXXX" 2>/dev/null)" \
         && { printf '%s' "$(__field prompt)" > "$tmp" && mv -f "$tmp" "$HW_PROMPT" || rm -f "$tmp"; } 2>/dev/null ;;
   esac
+  # (the user's flags as this write leaves them: a rollback much later must not undo what the user said since, __hw_undo)
+  n_flags="$IC_pause|$IC_pause_obs|$IC_suppress|$IC_suppress_key|$IC_suppress_win|$IC_suppress_resets"
   __hw_draft_write
   if ! __state_write "$SDIR"; then
     rm -f "$HW_PROMPT" "$HW_DRAFT" 2>/dev/null
@@ -419,10 +421,14 @@ __hw_start() {
 }
 
 # __hw_sent <rc> [<box wait pid>]: after __hw_act (<rc> its code) in __hw_start or in its follower
-# (<box wait pid> its pid): 0 when the /compact went in. Otherwise no compact is coming: the phase and what
-# the upgrade set go back (__hw_undo), the blocked prompt is dropped, and a note says where the draft is. 1.
+# (<box wait pid> its pid): 0 when the /compact went in. Otherwise no compact is coming from this start: the
+# phase and what the upgrade set go back (__hw_undo; HW_UNDONE says whether they did), a note says where the
+# draft is, and the blocked prompt is dropped, but only when the rollback happened: a state that moved on
+# (a compact that took the flow over) keeps it for that compact's PostCompact. 1.
+HW_UNDONE=0
 __hw_sent() {
   local rc="$1"
+  HW_UNDONE=0
   # (a cleared draft that could not be typed back, whatever came of the /compact: __box_retype_send kept a copy of
   # its own, named here; no cleanup of this flow deletes it)
   if [ -n "$BOX_SAVED_PATH" ]; then
@@ -433,8 +439,10 @@ __hw_sent() {
     fi
   fi
   [ "$rc" != 0 ] || return 0
-  __hw_undo "${2:-}"
-  rm -f "$HW_PROMPT" 2>/dev/null
+  if __hw_undo "${2:-}"; then
+    HW_UNDONE=1
+    rm -f "$HW_PROMPT" 2>/dev/null
+  fi
   # (/compact is in the box without its CR: the draft is in the stash or was not typed back, and these
   # rows are all that is left of it, so they stay)
   if [ "$rc" = 3 ] && [ -n "$BOX_SAVED_PATH" ]; then
@@ -451,21 +459,28 @@ __hw_sent() {
 
 # __hw_undo [<box wait pid>]: puts back the phase and what __hw_start's write changed (the o_* of that
 # call), but only while the file still holds that start: queued, or with <box wait pid> queued or stopping
-# with that very box_wait_pid (its follower's, or the flow's own while it holds the place).
+# with that very box_wait_pid (its follower's, or the flow's own while it holds the place). 0 when it did.
+# The user's flags (pause, suppress) go back only while they are as that write left them (n_flags): a
+# /smart-compact-pause or -resume since is the user's newer word and stays. A paused whose pause flag the
+# user cleared goes back as stopped, where the resume of a paused leads.
 __hw_undo() {
-  __lock "$HW_LOCK" || return 0
+  local rc=1
+  __lock "$HW_LOCK" || return 1
   __state_read "$SDIR"
   if [ "$IC_kind" = forced ] && { { [ -z "${1:-}" ] && [ "$IC_phase" = queued ]; } \
       || { [ -n "${1:-}" ] && [ "$IC_box_wait_pid" = "$1" ] && { [ "$IC_phase" = queued ] || [ "$IC_phase" = stopping ]; }; }; }; then
     IC_phase="$o_phase" IC_kind="$o_kind" IC_phase_at="$o_at" IC_pending_inject="$o_pend"
-    # a pause flag the upgrade used up comes back (a /smart-compact-pause since is the user's
-    # newer word and stays)
-    [ "$IC_pause" != 0 ] || IC_pause="$o_pause" IC_pause_obs="$o_pobs"
-    IC_suppress="$o_sup" IC_suppress_key="$o_skey" IC_suppress_win="$o_swin" IC_suppress_resets="$o_sres"
-    IC_stop_pending="$o_sp" IC_interrupted="$o_int" IC_pc_pid="$o_pc" IC_ahead=0 IC_box_wait_pid=0
-    __state_write "$SDIR"
+    if [ "$IC_pause|$IC_pause_obs|$IC_suppress|$IC_suppress_key|$IC_suppress_win|$IC_suppress_resets" = "$n_flags" ]; then
+      IC_pause="$o_pause" IC_pause_obs="$o_pobs"
+      IC_suppress="$o_sup" IC_suppress_key="$o_skey" IC_suppress_win="$o_swin" IC_suppress_resets="$o_sres"
+    elif [ "$o_phase" = paused ] && [ "$IC_pause" != 1 ]; then
+      IC_phase=stopped IC_phase_at="$(date +%s)"
+    fi
+    IC_stop_pending="$o_sp" IC_interrupted="$o_int" IC_pc_pid="$o_pc" IC_ahead=0 IC_box_wait_pid=0 IC_box_wait_start=0
+    __state_write "$SDIR" && rc=0
   fi
   __unlock
+  return "$rc"
 }
 
 # ---- an input box that cannot be read at the start ----
@@ -485,7 +500,7 @@ __hw_box_wait_mine() {
 __hw_box_wait_handover() {
   __lock "$HW_LOCK" || return 1
   if __hw_box_wait_mine $$; then
-    IC_box_wait_pid="$1"
+    IC_box_wait_pid="$1" IC_box_wait_start="$(__proc_start "$1")"
     __state_write "$SDIR" || { __unlock; return 1; }
   else
     kill "$1" 2>/dev/null
@@ -517,10 +532,13 @@ __hw_spawn_box_wait() {
 # once the flow is no longer waiting for it (__hw_box_wait_mine: the user's own compact, SessionStart, a
 # timeout) or claude is gone. What __hw_draft_plan would wait for (a dialog, a hinted draft that cannot be
 # read whole) is waited for too. Once __box_plan decides, the rest of __hw_start's start follows: the
-# draft file, __hw_act, __hw_sent. A /compact that went in clears box_wait_pid (__hw_box_wait_sent); one
-# that did not puts the phase back and switches directly, as the hook does when it cannot start.
+# draft file, __hw_act, __hw_sent. The flow is looked at once more right before the /compact goes in
+# (__hw_box_wait_last_look): taken over by then, nothing is submitted and a draft moved out goes back. A
+# /compact that went in clears box_wait_pid (__hw_box_wait_sent); one that did not puts the phase back and
+# switches directly, as the hook does when it cannot start, but only when the phase did go back (a flow
+# taken over is not this start's to switch for).
 __hw_box_wait() {
-  local me=$BASHPID rc q=0 end
+  local me=$BASHPID rc q=0 end HW_BEFORE_SUBMIT=__hw_box_wait_last_look
   end=$(( $(date +%s) + SMART_COMPACT_RESTORE_GIVEUP_SEC ))
   while { kill -0 "$HW_HOOK_PID" || kill -0 "$HW_FLOW_PID"; } 2>/dev/null && [ "$(date +%s)" -lt "$end" ]; do sleep 0.1; done
   while :; do
@@ -539,12 +557,20 @@ __hw_box_wait() {
   BOX_SAVED_PATH=''
   __hw_act "$@"; rc=$?
   if ! __hw_sent "$rc" "$me"; then
+    if [ "$HW_UNDONE" != 1 ]; then echo "smart-compact: the flow moved on, no /compact typed" >&2; return 0; fi
     echo "smart-compact: /compact could not be typed (rc $rc); switching without a compact" >&2
     __hw_planned_compact_pending "$kind" || __gate __proc_claude_alive || true
     return 0
   fi
   echo "smart-compact: /compact typed" >&2
   __hw_box_wait_sent "$me" "$q"
+}
+
+# __hw_box_wait_last_look <backend words...>: the follower's BOX_BEFORE_SUBMIT (its pid in __hw_box_wait's me):
+# __hw_last_look, then 1 when the flow no longer waits for it (__box_submit then types nothing).
+__hw_box_wait_last_look() {
+  __hw_last_look "$@"
+  __hw_box_wait_mine "$me"
 }
 
 # __hw_box_wait_sent <pid> <queued>: the follower typed the /compact. While the flow still waits with <pid>,
@@ -555,7 +581,7 @@ __hw_box_wait() {
 __hw_box_wait_sent() {
   __lock "$HW_LOCK" || return 0
   if __hw_box_wait_mine "$1"; then
-    IC_box_wait_pid=0
+    IC_box_wait_pid=0 IC_box_wait_start=0
     [ "$IC_phase" != stopping ] || IC_phase=queued IC_phase_at="$(date +%s)" IC_ahead=0
     [ "$2" != 1 ] && [ "$HW_LATE_QUEUED" != 1 ] || IC_ahead=1
     __state_write "$SDIR"

@@ -1517,6 +1517,7 @@ __session_roll() {
 # `box_wait_pid` is the pid of the forced flow's follower that waits for an input box the flow could not
 # read when it started (__hw_start): no /compact is typed until it can be read. 0 for none. Only ever set
 # with kind=forced and phase queued or stopping; the timeout of either then reads it (__forced_expired).
+# `box_wait_start` is that process's start time (__proc_start), so a reused pid does not count (0: not known).
 # `pause` is the flag /smart-compact-pause sets in any phase: the planned flow stops before its
 # compact (phase `paused`) instead of compacting. It is used up when the flow leaves `paused`
 # (__phase_set), and dropped on SessionStart or when the account or window changes; `pause_obs`
@@ -1535,8 +1536,8 @@ __session_roll() {
 # planned flow on every SessionStart, so that another session can find it from
 # this one's sessionId (see __session_dir).
 
-__IC_STATE_KEYS="phase kind phase_at skip skip_key skip_win skip_resets pause pause_obs user_compact suppress suppress_key suppress_win suppress_resets dirty ledger ledger_done last_record_ledger armed_key armed_win armed_resets cheap_obs inputbox_fail pending_inject stop_pending interrupted pc_pid pc_start held ahead box_wait_pid mux"
-__IC_STATE_NUMERIC=" phase_at skip skip_resets pause user_compact suppress suppress_resets dirty ledger_done armed_resets inputbox_fail stop_pending interrupted pc_pid pc_start held ahead box_wait_pid "
+__IC_STATE_KEYS="phase kind phase_at skip skip_key skip_win skip_resets pause pause_obs user_compact suppress suppress_key suppress_win suppress_resets dirty ledger ledger_done last_record_ledger armed_key armed_win armed_resets cheap_obs inputbox_fail pending_inject stop_pending interrupted pc_pid pc_start held ahead box_wait_pid box_wait_start mux"
+__IC_STATE_NUMERIC=" phase_at skip skip_resets pause user_compact suppress suppress_resets dirty ledger_done armed_resets inputbox_fail stop_pending interrupted pc_pid pc_start held ahead box_wait_pid box_wait_start "
 
 # Sets every IC_<key> (defaults for anything missing or malformed). Parsed
 # line by line, never sourced: values may hold spaces and are not trusted.
@@ -1544,7 +1545,7 @@ __state_read() {
   local __k __line __v
   IC_phase=standby IC_kind='' IC_phase_at=0 IC_skip=0 IC_skip_key='' IC_skip_win='' IC_skip_resets=0 IC_pause=0 IC_pause_obs='' IC_user_compact=0 IC_suppress=0 IC_suppress_key='' IC_suppress_win=''
   IC_suppress_resets=0 IC_dirty=0 IC_ledger='' IC_ledger_done=0 IC_last_record_ledger='' IC_armed_key='' IC_armed_win='' IC_armed_resets=0
-  IC_cheap_obs='' IC_inputbox_fail=0 IC_pending_inject='' IC_stop_pending=0 IC_interrupted=0 IC_pc_pid=0 IC_pc_start=0 IC_held=0 IC_ahead=0 IC_box_wait_pid=0 IC_mux=''
+  IC_cheap_obs='' IC_inputbox_fail=0 IC_pending_inject='' IC_stop_pending=0 IC_interrupted=0 IC_pc_pid=0 IC_pc_start=0 IC_held=0 IC_ahead=0 IC_box_wait_pid=0 IC_box_wait_start=0 IC_mux=''
   [ -n "${1:-}" ] && [ -r "$1/smart-compact-state" ] || return 0
   while IFS= read -r __line || [ -n "$__line" ]; do
     case "$__line" in *=*) ;; *) continue ;; esac
@@ -1645,7 +1646,7 @@ __phase_set() {
     [ "${IC_pause:-0}" != 1 ] || [ -n "${IC_pause_obs:-}" ] || IC_pause_obs="$(__obs_now)"
     IC_user_compact=0
     IC_kind=''
-    IC_stop_pending=0 IC_interrupted=0 IC_pc_pid=0 IC_pc_start=0 IC_held=0 IC_ahead=0 IC_box_wait_pid=0   # nothing the forced flow carried survives standby
+    IC_stop_pending=0 IC_interrupted=0 IC_pc_pid=0 IC_pc_start=0 IC_held=0 IC_ahead=0 IC_box_wait_pid=0 IC_box_wait_start=0   # nothing the forced flow carried survives standby
   elif [ -z "${IC_kind:-}" ]; then
     IC_kind=planned
   fi
@@ -2381,19 +2382,23 @@ __round_nudge_held() {
   return 1
 }
 
-# __round_waits_user <sessionId>: 0 when that session's planned flow waits for the user and will not compact by
-# itself: its phase (as the state file has it) is paused, or it is standby or armed and its pause flag holds
-# (__session_pause_flag: a stale one, of another account or window, does not). 1 otherwise, and when the
-# session's state directory is not known. Takes no lock and prints nothing.
+# __round_waits_user <sessionId>: 0 when that session waits for the user and will not compact by itself: its
+# planned flow's phase (as the state file has it) is paused, or it is standby or armed and its pause flag holds
+# (__session_pause_flag: a stale one, of another account or window, does not), or its forced flow waits for an
+# input box it cannot read (queued or stopping with a follower that still runs, box_wait_pid: the /compact goes
+# in only once the user leaves tmux's copy mode, say). 1 otherwise, and when the session's state directory is
+# not known. Takes no lock and prints nothing.
 __round_waits_user() {
-  local tp dir
+  local tp dir ph kind pid start
   tp="$(__session_transcript "${1:-}")"
   [ -n "$tp" ] || return 1
   dir="$(__session_dir "$tp" "$1")"
   [ -n "$dir" ] || return 1
-  case "$(__state_read "$dir"; printf '%s' "$IC_phase")" in
-    paused) return 0 ;;
-    standby|armed) __session_pause_flag "$dir" ;;
+  read -r ph kind pid start <<< "$(__state_read "$dir"; printf '%s %s %s %s' "$IC_phase" "${IC_kind:--}" "$IC_box_wait_pid" "$IC_box_wait_start")"
+  case "$ph:$kind" in
+    paused:*) return 0 ;;
+    standby:*|armed:*) __session_pause_flag "$dir" ;;
+    queued:forced|stopping:forced) [ "$pid" != 0 ] && __box_wait_alive "$pid" "$start" ;;
     *) return 1 ;;
   esac
 }
@@ -2774,7 +2779,15 @@ __phase_ttl_check() {
   return 0
 }
 
-# __forced_expired <now> <phase> <phase_at> <pc_pid> [<box_wait_pid>]: the forced flow's timeout
+# __box_wait_alive <pid> [<start>]: true while the process <pid> runs and, when <start> is known (not empty
+# or 0), still has that start time (__proc_start): a pid the system gave to another process is not it.
+__box_wait_alive() {
+  kill -0 "$1" 2>/dev/null || return 1
+  case "${2:-0}" in 0) return 0 ;; esac
+  [ "$(__proc_start "$1")" = "$2" ]
+}
+
+# __forced_expired <now> <phase> <phase_at> <pc_pid> [<box_wait_pid> [<box_wait_start>]]: the forced flow's timeout
 # rule, on values the caller passes in (the hook has HW_*, the statusline IC_*).
 # Returns 0 when the phase outlived its timeout: stopping (the queued /compact
 # never ran), compacting (PostCompact never came) or waiting whose PostCompact
@@ -2782,11 +2795,11 @@ __phase_ttl_check() {
 # none). queued has no timeout: a long tool call or a subagent may keep the
 # turn going for any length of time. A queued or stopping whose /compact is not
 # typed yet (a box_wait_pid other than 0 or empty) times out only when that
-# follower is gone. Any other phase returns 1. Prints nothing.
+# follower is gone (__box_wait_alive). Any other phase returns 1. Prints nothing.
 __forced_expired() {
   case "$2:${5:-0}" in
     queued:0|stopping:0) ;;
-    queued:*|stopping:*) ! kill -0 "$5" 2>/dev/null; return ;;
+    queued:*|stopping:*) ! __box_wait_alive "$5" "${6:-0}"; return ;;
   esac
   case "$2" in
     stopping) [ $(( $1 - $3 )) -gt "$SMART_COMPACT_STOPPING_TTL_SEC" ] ;;
@@ -2805,7 +2818,7 @@ __phase_display() {
   (
     __state_read "$1"
     if __forced_owns; then
-      if __forced_expired "$2" "$IC_phase" "$IC_phase_at" "$IC_pc_pid" "$IC_box_wait_pid"; then printf standby; else printf '%s' "$IC_phase"; fi
+      if __forced_expired "$2" "$IC_phase" "$IC_phase_at" "$IC_pc_pid" "$IC_box_wait_pid" "$IC_box_wait_start"; then printf standby; else printf '%s' "$IC_phase"; fi
     else
       # kind=forced with a phase only the planned flow uses is nobody's: it is
       # shown, and expires, by the planned flow's rules.
@@ -3798,7 +3811,8 @@ __box_submit() {
   shift
   # (a caller's last look at the box right before <text> goes in, BOX_BEFORE_SUBMIT <backend words...>:
   # the forced flow's start, which records a message queued meanwhile, #106)
-  [ -z "${BOX_BEFORE_SUBMIT:-}" ] || "$BOX_BEFORE_SUBMIT" "$@"
+  # (a non-zero answer stops it there, as a key that could not be sent: 2, nothing of <text> typed)
+  [ -z "${BOX_BEFORE_SUBMIT:-}" ] || "$BOX_BEFORE_SUBMIT" "$@" || return 2
   if ! __mux_type "$@" "$t"; then
     # (read for up to 1 s, not once: a box still redrawing must not pass for one without <text>)
     __hw_box_cleared "$@" && return 2

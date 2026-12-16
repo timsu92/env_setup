@@ -17,6 +17,18 @@ bw_done() {
   for ((i = 0; i < 200; i++)); do grep -q 'box follower done' "$LOG" 2>/dev/null && return 0; sleep 0.1; done
   echo "box follower never finished: $(cat "$LOG" 2>/dev/null)"
 }
+# restore_done: the same for the restore follower PostCompact leaves after a stash
+restore_done() {
+  local i
+  for ((i = 0; i < 200; i++)); do grep -q 'restore follower done' "$LOG" 2>/dev/null && return 0; sleep 0.1; done
+  echo "restore follower never finished: $(cat "$LOG" 2>/dev/null)"
+}
+pstart() { local s; s="$(cat "/proc/$1/stat" 2>/dev/null)" || return 0; s="${s##*) }"; set -- $s; echo "${20}"; }
+# take_over_at_cs: at the first capture after the follower's Ctrl+S, the flow is taken over (the user's own /compact
+# starting: compacting, no follower), the way a PreCompact landing right then would leave the state
+take_over_at_cs() {
+  printf '%s\n' "grep -q 'send-keys -t %3 C-s' '$FAKE_LOG' && [ ! -e '$CC/took' ] && { : > '$CC/took'; sed -i -e 's/^phase=.*/phase=compacting/' -e 's/^box_wait_pid=.*/box_wait_pid=0/' '$SDIR/smart-compact-state'; }; true" > "$CC/on-capture"
+}
 log_has() { grep -qF "$1" "$LOG" 2>/dev/null && echo yes || echo "no: $(cat "$LOG" 2>/dev/null)"; }
 # start [event args...]: a fresh session whose box is unsure (ROWS in it), the gate's helper naming account 2
 # (EXTRA more times after the first), and the hook run (PreToolUse of the main agent unless told otherwise). The follower of
@@ -39,6 +51,7 @@ ck unsure-main-out "$(ctx PreToolUse)" "$(out)"
 ck unsure-main-nothing-sent "keys= switched=" "keys=$(keys) switched=$(switched)"
 ck unsure-main-state "queued forced interrupted=1 stop_pending=0" "$(hw phase) $(hw kind) interrupted=$(hw interrupted) stop_pending=$(hw stop_pending)"
 ck unsure-main-follower "alive" "$(alive "$BW")"
+ck unsure-main-follower-start "yes" "$(st="$(hw box_wait_start)"; [ -n "$st" ] && [ "$st" = "$(pstart "$BW")" ] && echo yes || echo "no: '$st'")"
 ck unsure-main-follower-log "yes" "$(log_has 'box follower started')"
 sleep 0.6
 ck unsure-main-still-waits "keys= phase=queued follower=alive" "keys=$(keys) phase=$(hw phase) follower=$(alive "$BW")"
@@ -77,6 +90,14 @@ ck unsure-prompt-out "{\"decision\":\"block\",\"reason\":\"$REASON\"}" "$(out)"
 ck unsure-prompt-state "queued stop_pending=1 kept=fix the bug keys=" "$(hw phase) stop_pending=$(hw stop_pending) kept=$(cat "$SDIR/smart-compact-prompt" 2>/dev/null) keys=$(keys)"
 printf 'fix the bug\n' > "$CC/rows"; unsure_off; bw_done
 ck unsure-prompt-compact "C-s${NL}/compact${NL}<CR>" "$(keys)"
+# ...and after the compact the prompt Claude Code puts back from the stash gets its Enter, and no 繼續
+send PreCompact --arg trigger manual
+: > "$FAKE_LOG"; seq_set "switch 2" "switch 2"
+send PostCompact --arg trigger manual
+mv "$CC/stash" "$CC/rows"; cc_draw
+restore_done
+ck unsure-prompt-resubmitted "switched=cswap switch 2 keys=<CR> sent=fix the bug${NL}<CR> phase=standby" \
+  "switched=$(switched) keys=$(keys) sent=$(tail -n 2 "$CC/submitted" 2>/dev/null) phase=$(hw phase)"
 # a subagent's tool call: the stop request waits for the main agent, as always
 start PreToolUse --arg tool_name Bash --arg agent_id a1
 ck unsure-sub "out= queued stop_pending=1 interrupted=0" "out=$(out) $(hw phase) stop_pending=$(hw stop_pending) interrupted=$(hw interrupted)"
@@ -107,6 +128,11 @@ for ph in queued stopping; do
 done
 reset; cc_reset; hw_state phase=queued box_wait_pid=$CLEAN_PID
 ck ttl-queued-follower-alive-display "queued" "$(disp)"
+# a pid that is another process now (its start time is not the follower's) counts as gone
+reset; cc_reset; hw_state phase=stopping phase_at=$((NOW - 200)) box_wait_pid=$CLEAN_PID box_wait_start=1
+ck ttl-follower-pid-reused-display "standby" "$(disp)"
+send Stop
+ck ttl-follower-pid-reused "standby box_wait_pid=0" "$(hw phase) box_wait_pid=$(hw box_wait_pid)"
 
 # ---- the follower ends when the flow moves on without it, or claude is gone ----
 # the user's own /compact (or an auto-compact): the flow's compact all the same, the follower types nothing
@@ -126,6 +152,48 @@ IC_CLAUDE_PID=$CP start
 kill "$CP"; wait "$CP" 2>/dev/null
 bw_done
 ck unsure-claude-gone "keys= dead" "keys=$(keys) $(alive "$BW")"
+
+# the flow is taken over between the follower's look and its /compact: nothing is submitted, the stashed draft is
+# popped back (a second Ctrl+S on the empty box), and nothing is switched
+ROWS=('my draft'); EXTRA=2 start; ROWS=()
+take_over_at_cs
+unsure_off; bw_done
+ck unsure-race-no-compact "keys=C-s${NL}C-s box=my draft" "keys=$(keys) box=$(cc_rows)"
+ck unsure-race-no-switch "switched= compacting draft=<none>" "switched=$(switched) $(hw phase) draft=$(draft_file)"
+# ...and when the /compact could not go in either: no rollback (the flow is not this start's any more), so no
+# direct switch
+ROWS=('my draft'); EXTRA=2 start; ROWS=()
+: > "$CC/cs-noop"
+take_over_at_cs
+unsure_off; bw_done
+ck unsure-race-fail-main-no-switch "keys=C-s switched= compacting" "keys=$(keys) switched=$(switched) $(hw phase)"
+# (the same for a prompt), and the blocked prompt stays for the PostCompact of the compact that took over
+EXTRA=2 start UserPromptSubmit --arg prompt 'fix the bug'
+printf 'fix the bug\n' > "$CC/rows"; : > "$CC/cs-noop"
+take_over_at_cs
+unsure_off; bw_done
+ck unsure-race-fail-no-switch "keys=C-s switched= compacting kept=fix the bug" "keys=$(keys) switched=$(switched) $(hw phase) kept=$(cat "$SDIR/smart-compact-prompt" 2>/dev/null)"
+
+# ---- a /smart-compact-resume while the follower waits survives the rollback of a /compact that cannot go in ----
+# (from paused: the start used the pause flag up and set suppress; the resume clears both, and paused goes on as
+# stopped, as the resume itself does with a paused)
+[ "${#BW_PIDS[@]}" = 0 ] || kill "${BW_PIDS[@]}" 2>/dev/null
+reset; cc_reset 'my draft'; unsure_on; seq_set "switch 2" "switch 2" "switch 2"
+printf 'phase=paused\nkind=planned\nphase_at=%s\npause=1\npause_obs=k 1 2\nsuppress=0\n' "$(date +%s)" > "$SDIR/smart-compact-state"
+send PreToolUse --arg tool_name Bash
+BW="$(hw box_wait_pid)"; BW_PIDS+=("$BW")
+ck unsure-resume-started "queued forced pause=0 suppress=1" "$(hw phase) $(hw kind) pause=$(hw pause) suppress=$(hw suppress)"
+send UserPromptSubmit --arg prompt /smart-compact-resume
+: > "$CC/cs-noop"; unsure_off; bw_done
+ck unsure-resume-kept "stopped planned pause=0 suppress=0" "$(hw phase) $(hw kind) pause=$(hw pause) suppress=$(hw suppress)"
+# with no word of the user's meanwhile, the rollback puts back what the start changed (pause, suppress, paused)
+[ "${#BW_PIDS[@]}" = 0 ] || kill "${BW_PIDS[@]}" 2>/dev/null
+reset; cc_reset 'my draft'; unsure_on; seq_set "switch 2" "switch 2" "switch 2"
+printf 'phase=paused\nkind=planned\nphase_at=%s\npause=1\npause_obs=k 1 2\nsuppress=0\n' "$(date +%s)" > "$SDIR/smart-compact-state"
+send PreToolUse --arg tool_name Bash
+BW="$(hw box_wait_pid)"; BW_PIDS+=("$BW")
+: > "$CC/cs-noop"; unsure_off; bw_done
+ck unsure-rollback-paused "paused planned pause=1 suppress=0" "$(hw phase) $(hw kind) pause=$(hw pause) suppress=$(hw suppress)"
 
 # ---- the hook does not wait for the follower and does not share its output with it ----
 # (the hook's stdout and stderr go into a pipe: a follower that held either would keep the pipe open, and the
@@ -176,6 +244,11 @@ ck unsure-round-waited-for "sess1" "$got"
 # the wait at its first sleep) and switches nothing
 SMART_COMPACT_SELF=sidB SMART_COMPACT_ROUND_POLL_SEC=0.1 bash -c '. "$1"; __no() { return 1; }; __gate __no' _ "$T/common-helpers.sh" 2>/dev/null; rc=$?
 ck unsure-round-no-switch "rc=4 switched=" "rc=$rc switched=$(switched)"
+# like a session at a dialog, it does not hold back the nudges of idle sessions: it compacts only once the user
+# leaves the copy mode
+got="$(SMART_COMPACT_SELF=sidB bash -c '. "$1"; now=$(date +%s); d="$(__round_waiting_detail "$now")"; s="$(__sessions_scan)"
+  __round_nudge_held "$now" "$d" "$s" sidB && echo held || echo free' _ "$T/common-helpers.sh")"
+ck unsure-round-nudge-not-held "free" "$got"
 kill "$LP" 2>/dev/null
 unset SMART_COMPACT_SESSIONS_DIR SMART_COMPACT_PROJECTS_DIR
 rm -f "$TP"

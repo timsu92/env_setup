@@ -30,23 +30,6 @@ __box_render() {
       m = layout(t, w); for (k = 1; k <= m; k++) print ROWS[k] }'
 }
 
-__field() {
-  if command -v jq >/dev/null 2>&1; then
-    printf '%s' "$INPUT" | jq -r --arg k "$1" '.[$k] // empty' 2>/dev/null
-  else
-    local py=""
-    if command -v python3 >/dev/null 2>&1; then py=python3
-    elif command -v python >/dev/null 2>&1; then py=python
-    fi
-    [ -z "$py" ] && { printf ''; return; }
-    HWAP_INPUT="$INPUT" HWAP_KEY="$1" "$py" - <<'PYEOF' 2>/dev/null
-import json, os
-d = json.loads(os.environ.get('HWAP_INPUT', '{}') or '{}')
-print(d.get(os.environ.get('HWAP_KEY', ''), ''), end='')
-PYEOF
-  fi
-}
-
 __stamp_turn() {
   [ -n "$SDIR" ] || return 0
   mkdir -p "$SDIR"
@@ -136,7 +119,7 @@ __emit_block() {
 # __forced_deliver_stop <event>: the main agent's next tool event or prompt carries the stop request a
 # subagent's start left. Delivering it means the main agent was interrupted, so PostCompact sends 繼續.
 __forced_deliver_stop() {
-  [ "$FORCED_stop_pending" = 1 ] && [ -z "$(__field agent_id)" ] || return 0
+  [ "$FORCED_stop_pending" = 1 ] && [ -z "$(__hook_field agent_id)" ] || return 0
   __lock "$LOCK" || return 0
   __forced_read
   if [ "$FORCED_stop_pending" != 1 ]; then __unlock; return 0; fi
@@ -155,7 +138,7 @@ __forced_prompt_queued() {
   __lock "$LOCK" || return 0
   __forced_read
   if [ "$FORCED_phase" = queued ] && [ "$FORCED_ahead" != 1 ]; then FORCED_ahead=1 changed=1; fi
-  if [ "$FORCED_stop_pending" = 1 ] && [ -z "$(__field agent_id)" ]; then FORCED_stop_pending=0 FORCED_interrupted=1 changed=1 emit=1; fi
+  if [ "$FORCED_stop_pending" = 1 ] && [ -z "$(__hook_field agent_id)" ]; then FORCED_stop_pending=0 FORCED_interrupted=1 changed=1 emit=1; fi
   [ "$changed" = 0 ] || __forced_write
   __unlock
   [ "$emit" = 0 ] || __emit_context UserPromptSubmit "$SMART_COMPACT_STOP_TEXT"
@@ -243,7 +226,7 @@ __forced_start() {
   local -a bw
   local o_phase o_kind o_at o_sup o_skey o_swin o_sres o_pend o_sp o_int o_pc o_pause o_pobs
   [ -n "$SDIR" ] || return 1
-  __context_ready "$(__field transcript_path)" || return 1
+  __context_ready "$(__hook_field transcript_path)" || return 1
   backend="$(__mux_backend)"
   [ -n "$backend" ] || return 1
   # This unlocked read only filters early; the decision is the locked re-read below.
@@ -284,7 +267,7 @@ __forced_start() {
     prompt)
       [ "$queued" = 0 ] && [ "$unsure" = 0 ] || SC_stop_pending=1
       tmp="$(mktemp "$PROMPT_FILE.XXXXXX" 2>/dev/null)" \
-        && { printf '%s' "$(__field prompt)" > "$tmp" && mv -f "$tmp" "$PROMPT_FILE" || rm -f "$tmp"; } 2>/dev/null ;;
+        && { printf '%s' "$(__hook_field prompt)" > "$tmp" && mv -f "$tmp" "$PROMPT_FILE" || rm -f "$tmp"; } 2>/dev/null ;;
   esac
   # (the user's flags as this write leaves them: a rollback much later must not undo what the user said since)
   n_flags="$SC_pause|$SC_pause_obs|$SC_suppress|$SC_suppress_key|$SC_suppress_win|$SC_suppress_resets"
@@ -522,7 +505,7 @@ __on_pre_tool_use() {
   __forced_step
   # The main agent runs no tool while a compaction is in progress: one that does means the compact
   # failed and no PostCompact will come.
-  if [ "$FORCED_phase" = compacting ] && [ -z "$(__field agent_id)" ] && __lock "$LOCK"; then
+  if [ "$FORCED_phase" = compacting ] && [ -z "$(__hook_field agent_id)" ] && __lock "$LOCK"; then
     __forced_read
     [ "$FORCED_phase" = compacting ] && { __forced_phase idle; __forced_write; compact_failed=1; }
     __unlock
@@ -534,7 +517,7 @@ __on_pre_tool_use() {
     # The compact is queued: let everything through, no gate, no second /compact.
     queued|stopping|compacting) __forced_deliver_stop PreToolUse; return 0 ;;
   esac
-  if [ -n "$(__field agent_id)" ]; then __forced_gate sub PreToolUse; else __forced_gate main PreToolUse; fi
+  if [ -n "$(__hook_field agent_id)" ]; then __forced_gate sub PreToolUse; else __forced_gate main PreToolUse; fi
 }
 
 __on_prompt() {
@@ -542,14 +525,14 @@ __on_prompt() {
   __forced_step
   # A command the planned flow handles and blocks: no turn runs, and any output here would replace the
   # planned flow's block.
-  [ -z "$(__sc_command "$(__field prompt)")" ] || return 0
+  [ -z "$(__sc_command "$(__hook_field prompt)")" ] || return 0
   case "$FORCED_phase" in
     queued|stopping|compacting)
       __forced_prompt_queued
       __stamp_turn turn_start
       return 0 ;;
   esac
-  __is_handback "$(__field prompt)" && kind=handback
+  __is_handback "$(__hook_field prompt)" && kind=handback
   # The hold of a foreign compact: the user's prompt is kept and blocked, no gate, no turn.
   if [ "$FORCED_phase" = waiting ] && [ "$FORCED_held" = 1 ] && [ "$kind" = prompt ] && __forced_hold_prompt; then return 0; fi
   __forced_gate "$kind" UserPromptSubmit
@@ -561,7 +544,7 @@ __on_prompt() {
 __on_post_tool_use() {
   # Fast path: every tool call, so one file read unless a stop request is waiting.
   [ -n "$SDIR" ] && [ -r "$STATE_FILE" ] || return 0
-  [ -z "$(__field agent_id)" ] || return 0
+  [ -z "$(__hook_field agent_id)" ] || return 0
   __forced_read
   [ "$FORCED_stop_pending" = 1 ] || return 0
   case "$FORCED_phase" in queued|stopping) __forced_deliver_stop PostToolUse ;; esac
@@ -598,7 +581,7 @@ __on_precompact() {
 }
 
 __on_session_start() {
-  case "$(__field source)" in startup|resume|clear) ;; *) return 0 ;; esac
+  case "$(__hook_field source)" in startup|resume|clear) ;; *) return 0 ;; esac
   [ -n "$SDIR" ] || return 0
   rm -f "$PROMPT_FILE" "$DRAFT_FILE" "$PROMPT_HOOK_FILE" 2>/dev/null
   [ -e "$STATE_FILE" ] || return 0
@@ -949,7 +932,7 @@ __forced_hold_prompt() {
   __forced_read
   if [ "$FORCED_phase" != waiting ] || [ "$FORCED_held" != 1 ]; then __unlock; return 1; fi
   tmp="$(mktemp "$PROMPT_FILE.XXXXXX" 2>/dev/null)" \
-    && { printf '%s' "$(__field prompt)" > "$tmp" && mv -f "$tmp" "$PROMPT_FILE" || { rm -f "$tmp"; false; }; } 2>/dev/null \
+    && { printf '%s' "$(__hook_field prompt)" > "$tmp" && mv -f "$tmp" "$PROMPT_FILE" || { rm -f "$tmp"; false; }; } 2>/dev/null \
     || { __unlock; return 1; }
   rm -f "$PROMPT_HOOK_FILE" 2>/dev/null
   if [ -n "$hook" ]; then
@@ -1104,9 +1087,9 @@ if [ "${BASH_SOURCE[0]}" != "$0" ]; then return 0; fi
 
 INPUT="$(cat)"
 
-EVENT="$(__field hook_event_name)"
-SMART_COMPACT_SELF="$(__field session_id)"
-SDIR="$(__session_dir "$(__field transcript_path)" "$(__field session_id)")"
+EVENT="$(__hook_field hook_event_name)"
+SMART_COMPACT_SELF="$(__hook_field session_id)"
+SDIR="$(__session_dir "$(__hook_field transcript_path)" "$(__hook_field session_id)")"
 STATE_FILE="$SDIR/smart-compact-state"
 LOCK="$SDIR/smart-compact-state.lock"
 PROMPT_FILE="$SDIR/smart-compact-prompt"

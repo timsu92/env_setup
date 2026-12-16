@@ -117,30 +117,6 @@ __typeback_save() {
   ) 2>/dev/null
 }
 
-# __py: the name of a Python interpreter, or nothing.
-__py() {
-  if command -v python3 >/dev/null 2>&1; then printf python3
-  elif command -v python >/dev/null 2>&1; then printf python
-  fi
-}
-
-# __field <key>: a top-level field of the hook input as text, a nested value as compact JSON.
-__field() {
-  if command -v jq >/dev/null 2>&1; then
-    printf '%s' "$INPUT" | jq -r --arg k "$1" '(.[$k] // empty) | if type == "string" then . else tojson end' 2>/dev/null
-  else
-    local py
-    py="$(__py)"
-    [ -z "$py" ] && { printf ''; return; }
-    SC_INPUT="$INPUT" SC_KEY="$1" "$py" - <<'PYEOF' 2>/dev/null
-import json, os
-d = json.loads(os.environ.get('SC_INPUT', '{}') or '{}')
-v = d.get(os.environ.get('SC_KEY', ''), '')
-print(v if isinstance(v, str) else json.dumps(v, separators=(',', ':'), ensure_ascii=False), end='')
-PYEOF
-  fi
-}
-
 # __hist_path: the history file of the project the stored ledger (else the
 # cwd) belongs to; /dev/null when the project directory is unknown. Reads the
 # state the caller just read into SC_*.
@@ -261,7 +237,7 @@ __session_notice() {
 # drops the old flow; dirty stays, it counts activity that already happened.
 __on_session_start() {
   local new=0 changed=0 mux
-  case "$(__field source)" in startup|resume|clear) new=1 ;; esac
+  case "$(__hook_field source)" in startup|resume|clear) new=1 ;; esac
   mux="$(__mux_backend)"
   [ "$new" = 0 ] || __session_notice "$mux"
   __lock "$LOCK" || return 0
@@ -566,7 +542,7 @@ __on_resume_cmd() {
 
 __on_prompt() {
   local prompt kind=other seen released=0 cont=0 w_at w_key w_win w_res
-  prompt="$(__field prompt)"
+  prompt="$(__hook_field prompt)"
   __is_handback "$prompt" && return 0
   case "$(__sc_command "$prompt")" in
     pause) __on_pause_cmd "$prompt"; return 0 ;;
@@ -641,7 +617,7 @@ __on_precompact() {
   __lock "$LOCK" || return 0
   __state_read "$SDIR"
   SC_dirty=$(( SC_dirty + 1 ))
-  if [ "$SC_phase" = to-compact ] && __planned_owns && [ "$(__field trigger)" = manual ]; then
+  if [ "$SC_phase" = to-compact ] && __planned_owns && [ "$(__hook_field trigger)" = manual ]; then
     # Our own /compact reached the CLI.
     __phase_set compacting
     moved=1
@@ -763,7 +739,7 @@ __inject() {
 __on_post_tool_use() {
   local sub=0 pend='' ledger hist='' pdir done latest record=0 completion=0 d0 res sw
   local seen changed=0 acc budget n bwin backend key r5 r7 tol='' text='' kind='' ready pobs
-  [ -n "$(__field agent_id)" ] && sub=1
+  [ -n "$(__hook_field agent_id)" ] && sub=1
   __state_read "$SDIR"
   # The agent called a tool after it stopped: it is working again.
   if [ "$SC_phase" = stopped ]; then
@@ -944,9 +920,9 @@ __trim() {
 # for no marker, and it has already made the phase its own.
 __on_stop() {
   local last quiet=0 ok=0
-  last="$(__field last_assistant_message | awk 'NF { l = $0 } END { print l }')"
+  last="$(__hook_field last_assistant_message | awk 'NF { l = $0 } END { print l }')"
   [ "$(__trim "$last")" = "$SMART_COMPACT_MARKER" ] || last=''
-  [ "$(__trim "$(__field background_tasks)")" = '[]' ] && [ "$(__trim "$(__field session_crons)")" = '[]' ] && quiet=1
+  [ "$(__trim "$(__hook_field background_tasks)")" = '[]' ] && [ "$(__trim "$(__hook_field session_crons)")" = '[]' ] && quiet=1
   [ -n "$last" ] && [ "$quiet" = 1 ] && ok=1
   __lock "$LOCK" || return 0
   __state_read "$SDIR"
@@ -966,7 +942,7 @@ __on_stop() {
 __on_notification() {
   local backend box cur='' acc='' budget n next text
   local -a bw
-  [ "$(__field notification_type)" = idle_prompt ] || return 0
+  [ "$(__hook_field notification_type)" = idle_prompt ] || return 0
   __state_read "$SDIR"
   [ "$SC_phase" = stopped ] && __planned_owns || return 0
   backend="$(__mux_backend)"
@@ -1152,11 +1128,11 @@ if [ "${BASH_SOURCE[0]}" != "$0" ]; then return 0; fi
 
 INPUT="$(cat)"
 
-EVENT="$(__field hook_event_name)"
-SMART_COMPACT_SELF="$(__field session_id)"
-TPATH="$(__field transcript_path)"
-CWD="$(__field cwd)"
-SDIR="$(__session_dir "$TPATH" "$(__field session_id)")"
+EVENT="$(__hook_field hook_event_name)"
+SMART_COMPACT_SELF="$(__hook_field session_id)"
+TPATH="$(__hook_field transcript_path)"
+CWD="$(__hook_field cwd)"
+SDIR="$(__session_dir "$TPATH" "$(__hook_field session_id)")"
 [ -n "$SDIR" ] || exit 0
 LOCK="$SDIR/smart-compact-state.lock"
 
@@ -1165,7 +1141,7 @@ LOCK="$SDIR/smart-compact-state.lock"
 # standby has no timeout, so skipping __ttl_step is safe.
 TI=''
 if [ "$EVENT" = PostToolUse ]; then
-  TI="$(__field tool_input)"
+  TI="$(__hook_field tool_input)"
   __state_read "$SDIR"
   if [ "$SC_phase" = standby ] && [ -z "$SC_pending_inject" ]; then
     case "$TI" in *progress.md*|*task-done*) ;; *) exit 0 ;; esac

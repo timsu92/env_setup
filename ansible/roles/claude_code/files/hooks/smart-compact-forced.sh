@@ -15,8 +15,8 @@ exit() { local rc=$?; __RC_CODE="${1:-$rc}"; __RC_EXITING=1; builtin exit "$__RC
 # Relative to this script (~/.claude/hooks/), so a moved ~/.claude keeps working.
 LIB="$(dirname "${BASH_SOURCE[0]}")/../smart-compact-common.sh"
 # shellcheck source=../smart-compact-common.sh
-if [ -r "$LIB" ]; then
-  . "$LIB"
+if [ -r "$LIB" ] && . "$LIB"; then
+  :
 else
   echo "smart-compact: smart-compact-common.sh not found" >&2
   exit 1

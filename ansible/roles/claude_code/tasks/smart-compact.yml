@@ -7,10 +7,6 @@
   ansible.builtin.include_tasks:
     file: hwap-helper.yml
 
-- name: Install common-helpers library
-  ansible.builtin.include_tasks:
-    file: common-helpers.yml
-
 - name: Create skills directory
   ansible.builtin.include_tasks:
     file: skills-dir.yml
@@ -51,6 +47,12 @@
     owner: "{{ setup_user }}"
     group: "{{ setup_user }}"
     mode: "0755"
+
+# After the hooks and the command: an older hook or command sources common-helpers.sh alone, and
+# would miss what moved out of it into the files above.
+- name: Install common-helpers library
+  ansible.builtin.include_tasks:
+    file: common-helpers.yml
 
 # zsh_config_dirs (a dependency of this role) makes ~/.config/zsh/interactive. The snippet maps the
 # completion after zplug's compinit (see its header), which is why it is numbered 97.

@@ -39,6 +39,7 @@
 - Ruling: `waiting` 中 PostCompact 已經不在時使用者送出 prompt，suppress 的帳號與窗口改從 `armed_*` 複製，不再是接手時問 helper 得到的窗口 (執行時發現的) — 事件開頭的逾時檢查先把它變成 `standby`，跟其他 phase 的逾時一樣，prompt 照 `standby` 處理；`/smart-compact-skip` 在這時的回覆也變成 `standby` 的那一句 — 錯了的代價是 suppress 記的窗口可能是 `armed` 當時的 7d 而不是現在的 5h，直到帳號或那個窗口換了
 - Ruling: 殭屍程序算成已經死了，強制流程的 `waiting` 遇到殭屍也算 PostCompact 不在 (使用者 2026-12-16 決定) — 殭屍已經結束，不會再做任何事 — 錯了的代價沒有
 - Ruling: 逾時的離開只拿掉狀態仍是 `compacted` 的那一行，在機器鎖底下判斷 (`__round_leave` 的第三個參數，review 後加的) — 下一個事件是 `PreCompact` 時，entry 同時跑的強制流程可能先把這一行記成 `compacting`，拿掉它 (只剩它時連登記板) 會讓別人在它 compact 到一半時切帳號 — 錯了的代價是那一行剛好被記成別的狀態時留著，照那個狀態原本的規則過期
+- Ruling: 逾時發生在 `PreCompact` 時，計畫流程把仍是 `compacted` 的那一行在機器鎖底下改成 `compacting` (`__round_turn`)，不拿掉、也不刪登記板 (第二輪 review 後加的) — 只拿 `compacted` 還不夠：計畫流程先跑而這一行是唯一一行時，它拿掉之後到強制流程記 `compacting` 之間，拿著切換權的 gate 能通過 `__round_refresh` 切帳號；改成 `compacting` 跟強制流程接著記的值一樣，兩種順序結果相同。沒有改成讓 entry 在兩個流程之前記號，因為流程各自執行 (測試固定順序的方式) 時就少了這個保證 — 錯了的代價是 compact 其實沒開始時這個 `compacting` 擋別人 900 秒，跟強制流程本來的記號一樣
 - Ruling: `__round_leave` 在登記板不是 `<id>` 那一輪時什麼都不改，gate 的呼叫也一樣 (review 後加的) — 鎖外讀到的 id 可能已經被新一輪取代，舊的寫法先拿掉這一行才比對 id，會把新一輪裡這個 session 的標記拿掉；gate 帶的都是它自己那一輪的 id，新一輪的那一行不是它留下的 — 錯了的代價是 gate 離開時登記板剛好被換掉，它在新一輪的那一行 (如果有) 留著
 - Ruling: statusline 讀到的原始 phase 是 `waiting` 而顯示成逾時時不讀名單檔，兩個流程都是 (review 後加的) — 名單檔是被殺的 gate 寫的，它等的東西已經結束，這也讓「只顯示 `standby`」那條裁決成立 — 錯了的代價沒有，那個 session 的 gate 已經不在
 - Ruling: `smart-compact-common.sh` 檢查舊版 `common-helpers.sh` 改看這個版本需要的最新函式 `__pid_alive` (review 後加的) — 只看 `__tmp_dir` 擋不住 E3 的 `common-helpers.sh` 配 E4 的 hook — 錯了的代價是之後每次加函式都要記得換檢查的名字

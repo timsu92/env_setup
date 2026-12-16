@@ -101,12 +101,7 @@
     - ideal-compact-skip
     - ideal-compact-standby
     - smart-compact-exempt
-
-# Same as above.
-- name: Remove the replaced smart-compact-standby skill
-  ansible.builtin.file:
-    path: "{{ claude_code_skills_dir }}/smart-compact-standby"
-    state: absent
+    - smart-compact-standby
 
 # Hooks an earlier version of this role registered. The registrations go first so that
 # settings.json never points at a script that is already gone; a machine that never had them

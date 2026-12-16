@@ -23,7 +23,8 @@
 # area when it is empty), queued (a message the user sent is queued, the file
 # holds its text: drawn above the box with Claude Code 2.1.346's `⎿  Queued ·`
 # line, and an empty box shows `Press up to edit queued messages`, cursor at
-# column 2; #101), on-capture (a script run before each capture,
+# column 2; #101), copy-mode (the pane is in tmux's copy mode: the cursor
+# query says pane_in_mode 1, so the box reads unsure), on-capture (a script run before each capture,
 # with $CC/ncap counting captures). A key sent while dialog is set is logged to
 # $CC/violations. cc_draw writes the screen and the cursor
 # into $FAKE_SCREEN_DIR for pane $CC_PANE (default %3).
@@ -74,7 +75,7 @@ draw() {
   # (a bash match, not a grep: draw runs on every key and capture)
   if [[ "${rows[*]}" == *'[Pasted text #'* ]]; then lines+=('  paste again to expand'); else lines+=('  ? for shortcuts'); fi
   printf '%s\n' "${lines[@]}" > "$FAKE_SCREEN_DIR/${CC_PANE:-%3}"
-  printf '%s %s 0\n' "$x" "$y" > "$FAKE_SCREEN_DIR/${CC_PANE:-%3}.cursor"
+  printf '%s %s %s\n' "$x" "$y" "$([ -e "$CC/copy-mode" ] && echo 1 || echo 0)" > "$FAKE_SCREEN_DIR/${CC_PANE:-%3}.cursor"
   if [ -e "$CC/screen-mode" ]; then
     # (and the queued line's ⎿ and · as their low bytes, #101)
     sed -e "s/❯$NB/o$(printf '\xa0')/" -e 's/─/\x00/g' -e "s/⎿/$(printf '\xbf')/" -e "s/Queued ·/Queued $(printf '\xb7')/" \

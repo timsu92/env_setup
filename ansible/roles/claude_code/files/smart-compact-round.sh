@@ -669,7 +669,7 @@ __round_nudge() {
   local now="${1:-0}" $__RB_VARS
   local self scan pid sid status wf name ns cwd roll tp ctx hot mux need ph dir box i want got act ok claimed prev rc claim_id
   local detail="${2:-}" have_detail=0 held='' want_id="${3:-}"
-  local HW_PLAN HW_DRAFT_ROWS HW_DRAFT_READABLE HW_DRAFT_TEXT HW_DRAFT_N DF_mode DF_readable DF_rid DF_at DF_text DF_saved DF_rows BOX_SAVED_PATH
+  local BOX_PLAN BOX_DRAFT_ROWS BOX_DRAFT_READABLE BOX_DRAFT_TEXT BOX_DRAFT_N DF_mode DF_readable DF_rid DF_at DF_text DF_saved DF_rows BOX_SAVED_PATH
   local -a pick_sid=() pick_mux=() pick_dir=() mw=()
   [ "$#" -lt 2 ] || have_detail=1
   want="$(printf '%s' "/compact $SMART_COMPACT_NUDGE_COMPACT_TEXT" | LC_ALL=C tr -d ' \t\r\n')"
@@ -719,9 +719,9 @@ __round_nudge() {
         else
           # (anything the look cannot decide now waits for the next lap, nothing sent or marked)
           __box_plan "${mw[@]}" </dev/null >/dev/null 2>&1 || continue
-          case "$HW_PLAN" in
+          case "$BOX_PLAN" in
             none) ;;
-            stash|retype) act="$HW_PLAN" ;;
+            stash|retype) act="$BOX_PLAN" ;;
             *) continue ;;
           esac
         fi ;;
@@ -768,7 +768,7 @@ __round_nudge() {
     __box_draft_write "${pick_dir[i]}/smart-compact-draft" "$claim_id" "$now"
     if [ "$act" = stash ]; then
       __box_stash_send "/compact $SMART_COMPACT_NUDGE_COMPACT_TEXT" "${mw[@]}" </dev/null >/dev/null 2>&1; rc=$?
-    elif got="$(__hw_box_rows "${mw[@]}" </dev/null 2>/dev/null)" && [ "$got" = "$HW_DRAFT_ROWS" ]; then
+    elif got="$(__hw_box_rows "${mw[@]}" </dev/null 2>/dev/null)" && [ "$got" = "$BOX_DRAFT_ROWS" ]; then
       BOX_SAVE_DIR="${pick_dir[i]}" __box_retype_send "/compact $SMART_COMPACT_NUDGE_COMPACT_TEXT" "${mw[@]}" </dev/null >/dev/null 2>&1; rc=$?
     else
       # (the box is not what was looked at any more, the user may be typing: the next lap looks again)
@@ -780,7 +780,7 @@ __round_nudge() {
     # (a retype whose CR is missing has the draft out of the box: the file says so and holds the text, for whoever
     # sees the /compact go through, this loop's CR on a later lap or that session's PostCompact, to type it back)
     if [ "$rc" = 3 ] && [ "$act" = retype ]; then
-      HW_PLAN=retype-pending
+      BOX_PLAN=retype-pending
       __box_draft_write "${pick_dir[i]}/smart-compact-draft" "$claim_id" "$now"
     elif [ "$rc" = 0 ] && [ -n "$BOX_SAVED_PATH" ]; then
       # (sent, but the draft could not be typed back after it: the file names the copy for that session's PostCompact)

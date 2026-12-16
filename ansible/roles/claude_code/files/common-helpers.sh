@@ -369,7 +369,7 @@ __box_wait_alive() {
 }
 
 # __forced_expired <now> <phase> <phase_at> <pc_pid> [<box_wait_pid> [<box_wait_start>]]: the forced
-# flow's timeout rule, on values passed in (the hook has HW_*, the statusline SC_*). 0 when the phase
+# flow's timeout rule, on values passed in (the hook has FORCED_*, the statusline SC_*). 0 when the phase
 # outlived its timeout. A waiting whose PostCompact is gone has (SIGKILL runs no trap). queued has no
 # timeout, because a long tool call or a subagent may keep the turn going for any length of time.
 __forced_expired() {

@@ -136,7 +136,7 @@ for c in readreg paste; do
 done
 # a retype-pending draft file (#100's nudge) keeps a multi-line text, backslashes included (#99)
 for txt in $'two\nlines' $'a\\nb\\\\c\nd' 'one line'; do
-  got="$(bash -c '. "$1"; HW_PLAN=retype-pending HW_DRAFT_READABLE=1 HW_DRAFT_ROWS="r1" HW_DRAFT_TEXT="$2"
+  got="$(bash -c '. "$1"; BOX_PLAN=retype-pending BOX_DRAFT_READABLE=1 BOX_DRAFT_ROWS="r1" BOX_DRAFT_TEXT="$2"
     __box_draft_write "$3/df" rid1 5; __box_draft_read "$3/df"; printf "%s|%s|%s" "$DF_mode" "$DF_rows" "$DF_text"' _ "$LIB" "$txt" "$T")"
   ck "draft-file-text-roundtrip-$(printf '%q' "$txt")" "retype-pending|r1|$txt" "$got"
 done

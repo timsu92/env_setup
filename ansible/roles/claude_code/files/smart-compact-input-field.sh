@@ -319,20 +319,20 @@ __mux_put() {
 # ---- clearing a draft out of the box before /compact ----
 # Shared by the forced flow (its own box) and __round_nudge (another session's). Ctrl+S is a one-slot
 # stash and pressed on an empty box pops it, so a caller sends it at most once per compact, after it
-# has won its lock. These work on the caller's HW_PLAN and HW_DRAFT_* (a caller other than the forced
+# has won its lock. These work on the caller's BOX_PLAN and BOX_DRAFT_* (a caller other than the forced
 # flow makes them local). On screen only the box state and the stash hint are read, never the rows.
 
-# __box_plan <backend words...>: one look at the box, the decision in HW_PLAN: none, stash (a draft and
+# __box_plan <backend words...>: one look at the box, the decision in BOX_PLAN: none, stash (a draft and
 # no stash hint) or retype (with the hint, Ctrl+S would overwrite the user's own stash). The rows go in
-# HW_DRAFT_ROWS (HW_DRAFT_N), HW_DRAFT_READABLE says whether they are the whole text, HW_DRAFT_TEXT is
+# BOX_DRAFT_ROWS (BOX_DRAFT_N), BOX_DRAFT_READABLE says whether they are the whole text, BOX_DRAFT_TEXT is
 # the text to type back. On screen a draft with no hint is a stash with no rows. 0: decided. 2: not now
 # (a dialog, or a hinted draft that cannot be read whole). 1: no.
 __box_plan() {
   local head rows hint more pasted w again
-  HW_PLAN=none HW_DRAFT_ROWS='' HW_DRAFT_READABLE=0 HW_DRAFT_TEXT='' HW_DRAFT_N=0
+  BOX_PLAN=none BOX_DRAFT_ROWS='' BOX_DRAFT_READABLE=0 BOX_DRAFT_TEXT='' BOX_DRAFT_N=0
   for ((again = 0; again < 3; again++)); do
     case "$(__mux_inputbox_state "$@")" in
-      empty|placeholder) HW_PLAN=none; return 0 ;;
+      empty|placeholder) BOX_PLAN=none; return 0 ;;
       draft) ;;
       dialog) return 2 ;;
       *) return 1 ;;
@@ -341,7 +341,7 @@ __box_plan() {
       head="$(__mux_box_head_screen "$2" "$3")" || return 1
       read -r hint more pasted <<< "$head"
       [ "$hint" = 1 ] && return 2
-      HW_PLAN=stash
+      BOX_PLAN=stash
       return 0
     fi
     [ "$1" = tmux ] || return 1
@@ -351,15 +351,15 @@ __box_plan() {
     read -r hint more pasted <<< "$head"
     # The box changed between the two captures (it reads empty now): look again, a few times.
     [ -n "${rows//[$'\n ']/}" ] || continue
-    HW_DRAFT_ROWS="$rows" HW_DRAFT_N="$(printf '%s\n' "$rows" | wc -l)"
+    BOX_DRAFT_ROWS="$rows" BOX_DRAFT_N="$(printf '%s\n' "$rows" | wc -l)"
     if [ "$hint" != 1 ]; then
-      HW_PLAN=stash HW_DRAFT_READABLE=1
-      [ "$more" = 0 ] && [ "$pasted" = 0 ] || HW_DRAFT_READABLE=0
+      BOX_PLAN=stash BOX_DRAFT_READABLE=1
+      [ "$more" = 0 ] && [ "$pasted" = 0 ] || BOX_DRAFT_READABLE=0
       return 0
     fi
     if [ "$more" = 0 ] && [ "$pasted" = 0 ] && w="$(__mux_pane_width "$2" "$3")" \
-      && HW_DRAFT_TEXT="$(printf '%s' "$rows" | __box_unwrap $((w - 4)))"; then
-      HW_PLAN=retype HW_DRAFT_READABLE=1
+      && BOX_DRAFT_TEXT="$(printf '%s' "$rows" | __box_unwrap $((w - 4)))"; then
+      BOX_PLAN=retype BOX_DRAFT_READABLE=1
       return 0
     fi
     return 2
@@ -373,14 +373,14 @@ __box_plan() {
 __box_draft_write() {
   local tmp stamp='' textl='' savedl=''
   rm -f "$1" 2>/dev/null
-  [ "$HW_PLAN" != none ] || return 0
+  [ "$BOX_PLAN" != none ] || return 0
   [ -z "${2:-}" ] || stamp="round=$2 at=${3:-0}"$'\n'
-  if [ "$HW_PLAN" = retype-pending ]; then
-    textl="${HW_DRAFT_TEXT//\\/\\\\}"; textl="text=${textl//$'\n'/\\n}"$'\n'
+  if [ "$BOX_PLAN" = retype-pending ]; then
+    textl="${BOX_DRAFT_TEXT//\\/\\\\}"; textl="text=${textl//$'\n'/\\n}"$'\n'
   fi
   [ -z "${2:-}" ] || [ -z "${BOX_SAVED_PATH:-}" ] || savedl="saved=$BOX_SAVED_PATH"$'\n'
   tmp="$(mktemp "$1.XXXXXX" 2>/dev/null)" \
-    && { printf 'mode=%s\nreadable=%s\n%s%s%s%s\n' "$HW_PLAN" "$HW_DRAFT_READABLE" "$stamp" "$textl" "$savedl" "$HW_DRAFT_ROWS" > "$tmp" \
+    && { printf 'mode=%s\nreadable=%s\n%s%s%s%s\n' "$BOX_PLAN" "$BOX_DRAFT_READABLE" "$stamp" "$textl" "$savedl" "$BOX_DRAFT_ROWS" > "$tmp" \
       && mv -f "$tmp" "$1" || rm -f "$tmp"; } 2>/dev/null
 }
 
@@ -458,7 +458,7 @@ __hw_rows_below() {
   echo "$y"
 }
 
-# __hw_clear <backend words...>: empties a box holding HW_DRAFT_ROWS. Ctrl+U deletes only what is
+# __hw_clear <backend words...>: empties a box holding BOX_DRAFT_ROWS. Ctrl+U deletes only what is
 # before the cursor in its line, so the cursor goes to the last row first (one Down per row below it,
 # never more: Down on the last row recalls history) and to its end, then 2N-1 Ctrl+U. Whether Down
 # and Ctrl+E move by visual row is not known, so after each round another goes out only when what is
@@ -467,7 +467,7 @@ __hw_rows_below() {
 __hw_clear() {
   local i k n below now left prevlen=-1 draft
   local -a keys
-  draft=$'\n'"$HW_DRAFT_ROWS"$'\n'
+  draft=$'\n'"$BOX_DRAFT_ROWS"$'\n'
   for ((i = 0; i < 4; i++)); do
     now="$(__hw_box_rows "$@")" || return 1
     [ -n "${now//[$'\n ']/}" ] || return 0
@@ -525,7 +525,7 @@ __box_stash_send() {
   return "$rc"
 }
 
-# __box_retype_send <text> <backend words...>: clears a box read as HW_DRAFT_ROWS, types <text> and a CR,
+# __box_retype_send <text> <backend words...>: clears a box read as BOX_DRAFT_ROWS, types <text> and a CR,
 # and types the draft back at once. 1: it did not get empty (what was cleared is typed back). 2: <text>
 # did not go in (the draft is typed back). 3: the CR failed and nothing is typed after it. A draft that
 # is not typed back is kept in a copy (__box_save), so it is never lost.
@@ -533,7 +533,7 @@ __box_retype_send() {
   local t="$1" now rc
   shift
   if ! __hw_clear "$@"; then
-    now="$(__hw_box_rows "$@")" && [ "$now" = "$HW_DRAFT_ROWS" ] && return 1
+    now="$(__hw_box_rows "$@")" && [ "$now" = "$BOX_DRAFT_ROWS" ] && return 1
     __box_type_back "$@"
     return 1
   fi
@@ -593,11 +593,11 @@ __box_stash_look() {
   return 0
 }
 
-# __box_type_back <backend words...>: puts HW_DRAFT_TEXT back into the box
+# __box_type_back <backend words...>: puts BOX_DRAFT_TEXT back into the box
 # (__mux_put: pasted when it has more than one line), or keeps it (__box_save)
 # when that fails.
 __box_type_back() {
-  __mux_put "$@" "$HW_DRAFT_TEXT" && return 0
+  __mux_put "$@" "$BOX_DRAFT_TEXT" && return 0
   __box_save
   return 1
 }
@@ -620,10 +620,10 @@ __draft_saved_ok() {
   [[ "$b" == smart-compact-draft-saved.?* ]] && [[ "$b" != *..* ]] && [[ "${1#"$2"/}" != */* ]]
 }
 
-# __box_save: HW_DRAFT_TEXT kept with __draft_save in BOX_SAVE_DIR, the copy's
+# __box_save: BOX_DRAFT_TEXT kept with __draft_save in BOX_SAVE_DIR, the copy's
 # path in BOX_SAVED_PATH (the caller resets it and names it in its note).
 __box_save() {
-  BOX_SAVED_PATH="$(__draft_save "$HW_DRAFT_TEXT" "${BOX_SAVE_DIR:-}")"
+  BOX_SAVED_PATH="$(__draft_save "$BOX_DRAFT_TEXT" "${BOX_SAVE_DIR:-}")"
 }
 
 # __box_pending_type_back <dir> <round id> <backend words...>: when <dir>'s draft is a retype-pending
@@ -636,7 +636,7 @@ __box_pending_type_back() {
   __box_draft_read "$f" && [ "$DF_mode" = retype-pending ] && [ "$DF_rid" = "$rid" ] && [ -n "$DF_text" ] || return 1
   __draft_saved_ok "$DF_saved" "$d" || DF_saved=''
   __mux_put "$@" "$DF_text" || return 0
-  HW_PLAN=retype HW_DRAFT_READABLE="$DF_readable" HW_DRAFT_ROWS="$DF_rows" HW_DRAFT_TEXT="$DF_text" BOX_SAVED_PATH="$DF_saved"
+  BOX_PLAN=retype BOX_DRAFT_READABLE="$DF_readable" BOX_DRAFT_ROWS="$DF_rows" BOX_DRAFT_TEXT="$DF_text" BOX_SAVED_PATH="$DF_saved"
   __box_draft_write "$f" "$DF_rid" "$DF_at"
   return 0
 }

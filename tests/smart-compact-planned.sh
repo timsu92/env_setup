@@ -418,6 +418,14 @@ for lib in smart-compact-common.sh common-helpers.sh; do
     ck "no-library-$flow-${lib%.sh}" "rc=1 out= err=smart-compact: smart-compact-common.sh not found" "rc=$rc out=$(cat "$T/out") err=$(grep -m1 'smart-compact:' "$T/err")"
   done
 done
+# ... and with a common-helpers.sh older than the rest of the library (here: one that defines nothing),
+# which the role leaves for a moment while it replaces the files: rc 1, nothing runs
+for flow in planned forced; do
+  mv "$T/common-helpers.sh" "$T/common-helpers.sh.off"; : > "$T/common-helpers.sh"
+  printf '%s' '{"hook_event_name":"Stop","session_id":"s1"}' | "$BASH" "$T/hooks/smart-compact-$flow.sh" >"$T/out" 2>"$T/err"; rc=$?
+  mv -f "$T/common-helpers.sh.off" "$T/common-helpers.sh"
+  ck "older-common-helpers-$flow" "rc=1 out= err=smart-compact: common-helpers.sh is older than smart-compact-common.sh" "rc=$rc out=$(cat "$T/out") err=$(grep -m1 'smart-compact:' "$T/err")"
+done
 # no jq: the Python fallback reads the same fields
 mkdir -p "$T/nojq"
 for b in bash dirname basename cat date mktemp mv rm mkdir flock sed awk head id python3 tr git cp sleep; do

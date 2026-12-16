@@ -234,6 +234,47 @@ s_dialog_draft() {
   ok "the blocked prompt never reached the model" turns_lack "late prompt"
 }
 
+# ---- an input box the forced flow cannot read when it starts (#116): it waits, then types /compact ----
+# tmux's copy mode makes the box unsure. The flow starts all the same (queued, the stop request goes out),
+# types nothing and switches nothing while the box cannot be read, and its follower types /compact once
+# the copy mode is left; then the flow goes on as always (compact, switch, 繼續).
+_state_has() { state | grep -Eq "$1"; }
+# req_has <text>: some request the mock got carries <text> (anywhere in its body)
+req_has() {
+  python3 - "$E/requests.log" "$1" <<'PY'
+import json, sys
+for l in open(sys.argv[1], encoding="utf-8"):
+    if sys.argv[2] in json.dumps(json.loads(l).get("body"), ensure_ascii=False):
+        sys.exit(0)
+sys.exit(1)
+PY
+}
+s_forced_unsure_box() {
+  e2e_setup; e2e_launch
+  big_context '"tool_when":"RUNTOOL","tool_cmd":"sleep 2","delay":3'
+  submit "RUNTOOL please"; sleep 1
+  tmux copy-mode -t "$PANE"
+  threshold
+  wait_event 20 PreToolUse 1 || bad "$SCEN" "PreToolUse" "none in 20 s"
+  sleep 6
+  snap unsure
+  ok "while the box cannot be read: no switch" test "$(switched)" = 0
+  ok "while the box cannot be read: no /compact" test "$(compacts)" = 0
+  ok "while the box cannot be read: the pane is still in copy mode" test "$(tmux display -p -t "$PANE" '#{pane_in_mode}')" = 1
+  ok "the flow waits (queued or stopping) with a follower" _state_has '^phase=(queued|stopping)$'
+  ok "...whose pid is in box_wait_pid" _state_has '^box_wait_pid=[1-9]'
+  local stop; stop="$(H SMART_COMPACT_STOP_TEXT)"
+  ok "the agent got the stop request" req_has "${stop:0:12}"
+  tmux send-keys -t "$PANE" -X cancel
+  wait_event 40 PostCompact 1 || bad "$SCEN" "PostCompact" "none in 40 s"
+  sleep 3; e2e_wait 20 idle
+  snap after
+  ok "after the copy mode: compacted once and switched once" test "$(compacts)/$(switched)" = 1/1
+  ok "the follower typed the /compact (restore log)" bash -c 'grep -q "/compact typed" <(cat /tmp/claude-$(id -u)/*/*/smart-compact-restore.log)'
+  ok "繼續 reached the model after the compact" turns_have '"繼續"'
+  ok "the flow is over (standby)" _state_has '^phase=standby$'
+}
+
 # ---- a prompt sent while a turn runs: UserPromptSubmit at Enter, the hook sees it queued ----
 # (#106, story 43) The box reads queued (Claude Code draws the prompt as queued while its hook runs), and
 # the forced flow queues its /compact behind it all the same instead of switching at once. The prompt is

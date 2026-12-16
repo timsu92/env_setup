@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
 # Tests for the planned flow (hooks/smart-compact-planned.sh), run through the
 # entry hooks/smart-compact.sh: SessionStart, UserPromptSubmit, PreCompact,
-# PostToolUse, Stop, Notification, phase timeouts and __ic_takeover. Usage: smart-compact-planned.sh
+# PostToolUse, Stop, Notification, phase timeouts and __planned_takeover. Usage: smart-compact-planned.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib/isolation.sh"
 source "$TESTS_DIR/lib/rows.sh"
 SRC="$TESTS_DIR/../ansible/roles/claude_code/files"
 T="$(mktemp -d)"
-# IC_CLAUDE_PID: a process the test owns with an empty environment, so __mux_backend
+# SC_CLAUDE_PID: a process the test owns with an empty environment, so __mux_backend
 # never picks up the multiplexer of the shell that started the test from /proc.
 env -i sleep 3600 & CLEAN_PID=$!
-export IC_CLAUDE_PID=$CLEAN_PID
+export SC_CLAUDE_PID=$CLEAN_PID
 # The fake tmux reports this shell as the pane pid: the parent of every claude
 # stand-in, so __mux_backend sees the pane as hosting claude.
 export FAKE_PANE_PID=$$
@@ -78,8 +78,8 @@ chmod +x "$T/apply-switch"
 
 
 TP="$T/projects/-tmp-proj/sess1.jsonl"   # transcript_path: translated path -tmp-proj
-SDIR="$IC_TMP_BASE/-tmp-proj/sess1"
-HIST="$IC_TMP_BASE/-tmp-proj/smart-compact-history"   # cwd is not in git: translated path
+SDIR="$SC_TMP_BASE/-tmp-proj/sess1"
+HIST="$SC_TMP_BASE/-tmp-proj/smart-compact-history"   # cwd is not in git: translated path
 NOW=$(date +%s)
 
 # set_state key=value...: a fresh state file: neutral defaults (phase_at is now, so no
@@ -153,7 +153,7 @@ TMUX="$T/sock,1,0" TMUX_PANE=%3 send SessionStart --arg source compact
 no_stdout "ss-notice-compact-quiet"
 bash -c 'sleep 3600; :' claude -p 'fix it' & HP=$!; sleep 0.2
 KILLS+=("$HP" "$(pgrep -P "$HP")")   # the sleep under it too, or it outlives the test
-IC_CLAUDE_PID=$HP TMUX="$T/sock,1,0" TMUX_PANE=%3 send SessionStart --arg source startup
+SC_CLAUDE_PID=$HP TMUX="$T/sock,1,0" TMUX_PANE=%3 send SessionStart --arg source startup
 no_stdout "ss-notice-headless-quiet"
 send SessionStart --arg source startup
 [ -e "$SDIR/smart-compact-state" ] && st_all "ss-clean-standby" "phase=standby dirty=0" || pass "ss-clean-standby" "no state"
@@ -193,7 +193,7 @@ send SessionStart --arg source compact
 ck "session-start-no-mux-compact" "|rc=0 out=" "$(st mux)|rc=$RC out=$(cat "$T/out")"
 # a claude -p has no multiplexer either
 set_state phase=standby mux="tmux /old/sock %9"
-IC_CLAUDE_PID=$HP TMUX="$T/sock,1,0" TMUX_PANE=%3 send SessionStart --arg source startup
+SC_CLAUDE_PID=$HP TMUX="$T/sock,1,0" TMUX_PANE=%3 send SessionStart --arg source startup
 ck "session-start-headless-no-mux" "" "$(st mux)"
 # no state file and no multiplexer: nothing is created
 rm -rf "$SDIR"
@@ -274,14 +274,14 @@ send UserPromptSubmit --arg prompt "x"
 st_all "takeover-helper-error" "suppress_key=ARMK suppress_win=7d suppress_resets=777"
 printf 'usage KEY1 50 %s 20 %s 97 99 120 3\n' $((NOW + 9000)) $((NOW + 90000)) > "$T/current"
 
-# ---- __ic_takeover with a stale expected phase changes nothing ----
-tk() {  # tk <expected> [arg]: runs the hook's __ic_takeover on the current state, prints its rc
+# ---- __planned_takeover with a stale expected phase changes nothing ----
+tk() {  # tk <expected> [arg]: runs the hook's __planned_takeover on the current state, prints its rc
   bash -c '
-    . "$1/smart-compact-common.sh"; __HWAP_HELPER="$1/hwap-helper.sh"
+    . "$1/smart-compact-common.sh"; __HELPER_PATH="$1/hwap-helper.sh"
     SDIR="$2" TPATH="$3" CWD="$4" LOCK="$2/smart-compact-state.lock"
-    __IC_IN_CS=0 __IC_SIGNALED=0
-    eval "$(sed -n "/^__cs_lock() {/,/^}/p; /^__cs_unlock() {/p; /^__cs_leave() {/,/^}/p; /^__hist_path() {/,/^}/p; /^__ic_takeover() {/,/^}/p" "$1/hooks/smart-compact-planned.sh")"
-    __ic_takeover "${@:5}"; echo "rc=$?"' _ "$T" "$SDIR" "$TP" "$T/cwd" "$@"
+    __PLANNED_IN_CS=0 __PLANNED_SIGNALED=0
+    eval "$(sed -n "/^__cs_lock() {/,/^}/p; /^__cs_unlock() {/p; /^__cs_leave() {/,/^}/p; /^__hist_path() {/,/^}/p; /^__planned_takeover() {/,/^}/p" "$1/hooks/smart-compact-planned.sh")"
+    __planned_takeover "${@:5}"; echo "rc=$?"' _ "$T" "$SDIR" "$TP" "$T/cwd" "$@"
 }
 set_state phase=armed dirty=2 armed_key=ARMK
 ck "takeover-stale" "rc=1" "$(tk to-compact)"
@@ -409,6 +409,24 @@ mv "$T/common-helpers.sh.bak" "$T/common-helpers.sh"
 # the entry exits 1 here (the old planned script exited 0): the user sees the message either way and no flow runs
 ck "no-library-exit" "1" "$rc"
 grep -q 'common-helpers.sh not found' "$T/err" && pass "no-library-message" ok || bad "no-library-message" "stderr names the library" "$(cat "$T/err")"
+# each flow run on its own without its library: rc 1 and one message naming the file that is missing, so a broken
+# hook is seen (not a silent 0)
+for lib in smart-compact-common.sh common-helpers.sh; do
+  for flow in planned forced; do
+    mv "$T/$lib" "$T/$lib.off"
+    printf '%s' '{"hook_event_name":"Stop","session_id":"s1"}' | "$BASH" "$T/hooks/smart-compact-$flow.sh" >"$T/out" 2>"$T/err"; rc=$?
+    mv "$T/$lib.off" "$T/$lib"
+    ck "no-library-$flow-${lib%.sh}" "rc=1 out= err=smart-compact: $lib not found" "rc=$rc out=$(cat "$T/out") err=$(cat "$T/err")"
+  done
+done
+# ... and with a common-helpers.sh older than the rest of the library (here: one that defines nothing),
+# which the role leaves for a moment while it replaces the files: rc 1, nothing runs, and the message says just that
+for flow in planned forced; do
+  mv "$T/common-helpers.sh" "$T/common-helpers.sh.off"; : > "$T/common-helpers.sh"
+  printf '%s' '{"hook_event_name":"Stop","session_id":"s1"}' | "$BASH" "$T/hooks/smart-compact-$flow.sh" >"$T/out" 2>"$T/err"; rc=$?
+  mv -f "$T/common-helpers.sh.off" "$T/common-helpers.sh"
+  ck "older-common-helpers-$flow" "rc=1 out= err=smart-compact: common-helpers.sh is older than smart-compact-common.sh" "rc=$rc out=$(cat "$T/out") err=$(cat "$T/err")"
+done
 # no jq: the Python fallback reads the same fields
 mkdir -p "$T/nojq"
 for b in bash dirname basename cat date mktemp mv rm mkdir flock sed awk head id python3 tr git cp sleep; do
@@ -441,11 +459,11 @@ git -C "$R" init -q
 printf '### Task 1: a\n### Task 2: b\n### Task 3: c\n### Task 4: d\n' > "$R/docs/plan.md"
 RP="$(cd "$R" && pwd -P)"
 LED="$R/.superpowers/sdd/ws/progress.md"; LEDP="$RP/.superpowers/sdd/ws/progress.md"
-RHIST="$IC_TMP_BASE/$(printf '%s' "$RP" | sed 's/[^A-Za-z0-9]/-/g')/smart-compact-history"
+RHIST="$SC_TMP_BASE/$(printf '%s' "$RP" | sed 's/[^A-Za-z0-9]/-/g')/smart-compact-history"
 R5=$((NOW + 9000)) R7=$((NOW + 90000))
 printf 'usage KEY1 50 %s 20 %s 97 99 120 3\n' $R5 $R7 > "$T/current"
-PAUSE="$(bash -c '. "$1"; printf %s "$SMART_COMPACT_PAUSE_TEXT"' _ "$T/smart-compact-common.sh")"
-CANCEL="$(bash -c '. "$1"; printf %s "$SMART_COMPACT_CANCEL_TEXT"' _ "$T/smart-compact-common.sh")"
+PAUSE="$(bash -c '. "$1"; printf %s "$SMART_COMPACT_PAUSE_TEXT"' _ "$T/hooks/smart-compact-planned.sh")"
+CANCEL="$(bash -c '. "$1"; printf %s "$SMART_COMPACT_CANCEL_TEXT"' _ "$T/hooks/smart-compact-planned.sh")"
 # ledger <N...>: the ledger with these tasks complete
 ledger() { { printf '# SDD ledger — plan: docs/plan.md\n'; for n in "$@"; do printf 'Task %s: complete (ok)\n' "$n"; done; } > "$LED"; }
 # seed <c5> [<done>]: history with one other-ledger line of KEY1 carrying c5 (budget
@@ -904,7 +922,7 @@ printf '%s\n❯%s\n%s\n' "$RULE" "$NB" "$RULE" > "$T/screen-empty"
 printf '%s\n❯%sTry "fix lint errors"\n%s\n' "$RULE" "$NB" "$RULE" > "$T/screen-placeholder"
 printf '%s\n❯%sdraft text\n%s\n' "$RULE" "$NB" "$RULE" > "$T/screen-draft"
 : > "$T/screen-none"
-COMPACT="$(bash -c '. "$1"; printf %s "$SMART_COMPACT_PLANNED_COMPACT_TEXT"' _ "$T/smart-compact-common.sh")"
+COMPACT="$(bash -c '. "$1"; printf %s "$SMART_COMPACT_PLANNED_COMPACT_TEXT"' _ "$T/hooks/smart-compact-planned.sh")"
 CR=$'\r'
 sent() { grep ' send-keys ' "$FAKE_LOG" 2>/dev/null; }
 # idle <screen> <cursor> [phase state...]: an idle_prompt in `stopped` from the repo
@@ -1034,7 +1052,7 @@ rm -f "$T/pause-once"
 FAKE_ON_CAPTURE="$T/pause-now" idle empty "2 1 0"
 ck "race-pause-vs-idle-nothing-sent" "" "$(sent)"
 st_all "race-pause-vs-idle-state" "phase=paused kind=planned pause=1 suppress=0"
-ck "race-pause-vs-idle-pause-ran" "$(jq -cn --arg r "$(bash -c '. "$1"; printf %s "$SMART_COMPACT_PAUSE_REPLY_PAUSED"' _ "$T/smart-compact-common.sh")" '{decision: "block", reason: $r}')" "$(jq -c . "$T/pause-now.out" 2>&1)"
+ck "race-pause-vs-idle-pause-ran" "$(jq -cn --arg r "$(bash -c '. "$1"; printf %s "$SMART_COMPACT_PAUSE_REPLY_PAUSED"' _ "$T/hooks/smart-compact-planned.sh")" '{decision: "block", reason: $r}')" "$(jq -c . "$T/pause-now.out" 2>&1)"
 # stopped's 80 s (the default threshold: the tests' config sets none) run out between idle_prompt's box check and its lock (the injection moves phase_at
 # back, as if the clock had crossed the limit there): the locked re-read applies the timeout, so the
 # session is not both back in standby (where another session may nudge it) and sent its own /compact
@@ -1050,15 +1068,15 @@ unset FAKE_SCREEN FAKE_CURSOR
 # ---- PostCompact: switch, wait, continue ----
 # The hook runs in the background (it may wait for the gate); pc_wait collects it.
 FAKE_SCREEN="$T/screen-empty" FAKE_CURSOR="2 1 0"; export FAKE_SCREEN FAKE_CURSOR
-PCH="$SDIR/checkpoint-hold-until"; GH="$IC_TMP_BASE/hwap-hold-until"
+PCH="$SDIR/checkpoint-hold-until"; GH="$SC_TMP_BASE/hwap-hold-until"
 # pchist <c5 of KEY1> [<c5 of KEY2>]: history of the cwd's project (5h only)
 pchist() {
   mkdir -p "$(dirname "$HIST")"
   printf '1\tL\t1\tKEY1\t10\t1\t10\t1\t0\t%s\t-\t0\t0\t0\t0\t0\t0\n' "$1" > "$HIST"
   [ -z "${2:-}" ] || printf '1\tL\t1\tKEY2\t10\t1\t10\t1\t0\t%s\t-\t0\t0\t0\t0\t0\t0\n' "$2" >> "$HIST"
 }
-# new_claude: a fresh claude stand-in in IC_CLAUDE_PID (CLAUDE_PID), so a row can kill it
-new_claude() { env -i sleep 3600 & CLAUDE_PID=$!; KILLS+=("$CLAUDE_PID"); export IC_CLAUDE_PID=$CLAUDE_PID; }
+# new_claude: a fresh claude stand-in in SC_CLAUDE_PID (CLAUDE_PID), so a row can kill it
+new_claude() { env -i sleep 3600 & CLAUDE_PID=$!; KILLS+=("$CLAUDE_PID"); export SC_CLAUDE_PID=$CLAUDE_PID; }
 # pc_bg [state...]: phase compacting (plus these keys), then the hook in the background (HPID)
 pc_bg() {
   set_state phase=compacting "$@"; : > "$FAKE_LOG"; rm -f "$PCH" "$GH"
@@ -1121,12 +1139,12 @@ no_stdout "pc-switch-quiet"
 pchist 20 10; pc_cur $R5
 printf '1 KEY1 1 1 50 %s 20 %s 1 1\n2 KEY2 0 1 10 %s 20 %s 1 1\n3 KEY3 0 1 10 %s 20 %s 1 1\n' $R5 $R7 $R5 $R7 $R5 $R7 > "$T/accounts"
 echo 'switch 3' > "$T/planned"
-printf 'started %s\n' "$(date +%s)" > "$IC_TMP_BASE/smart-compact-round"
+printf 'started %s\n' "$(date +%s)" > "$SC_TMP_BASE/smart-compact-round"
 export STUB_SIDE="\"$T/apply-switch\""
 pc_bg; pc_wait 10
 unset STUB_SIDE
-BOARD_AFTER="$(absent "$IC_TMP_BASE/smart-compact-round")"
-rm -f "$IC_TMP_BASE/smart-compact-round"
+BOARD_AFTER="$(absent "$SC_TMP_BASE/smart-compact-round")"
+rm -f "$SC_TMP_BASE/smart-compact-round"
 : > "$T/accounts"; : > "$T/planned"
 ck "pick-switch-joins-round-rc" "0" "$RC"
 ck "pick-switch-joins-round" "cswap switch 3" "$(switched)"
@@ -1140,19 +1158,19 @@ ck "pick-switch-joins-round-sent" "$EXP_CONT" "$(sent)"
 pchist 20 10; pc_cur $R5
 printf '1 KEY1 1 1 50 %s 20 %s 1 1\n2 KEY2 0 1 10 %s 20 %s 1 1\n3 KEY3 0 1 10 %s 20 %s 1 1\n' $R5 $R7 $R5 $R7 $R5 $R7 > "$T/accounts"
 echo 'switch 3' > "$T/planned"
-rm -f "$IC_TMP_BASE/smart-compact-round"
+rm -f "$SC_TMP_BASE/smart-compact-round"
 export SMART_COMPACT_ROUND_POLL_SEC=1
-export STUB_SIDE='[ "$1" = planned ] && [ ! -e "$IC_TMP_BASE/smart-compact-round" ] && printf "started %s\nsession other compacting %s\n" "$(date +%s)" "$(date +%s)" > "$IC_TMP_BASE/smart-compact-round"; "'"$T"'/apply-switch"'
+export STUB_SIDE='[ "$1" = planned ] && [ ! -e "$SC_TMP_BASE/smart-compact-round" ] && printf "started %s\nsession other compacting %s\n" "$(date +%s)" "$(date +%s)" > "$SC_TMP_BASE/smart-compact-round"; "'"$T"'/apply-switch"'
 pc_bg; until_ok 5 in_sleep
 sleep 1.5
-ck "pick-switch-joins-round-waits" "|present|waiting" "$(switched)|$(absent "$IC_TMP_BASE/smart-compact-round")|$(st phase)"
-ck "pick-switch-joins-round-list-written" "present" "$(absent "$IC_TMP_BASE/smart-compact-round-list.sess1")" "the waiting gate wrote this session's list file for the statusline"
+ck "pick-switch-joins-round-waits" "|present|waiting" "$(switched)|$(absent "$SC_TMP_BASE/smart-compact-round")|$(st phase)"
+ck "pick-switch-joins-round-list-written" "present" "$(absent "$SC_TMP_BASE/smart-compact-round-list.sess1")" "the waiting gate wrote this session's list file for the statusline"
 printf 'phase=standby\n' >> "$SDIR/smart-compact-state"
 pc_wait 8
 unset STUB_SIDE SMART_COMPACT_ROUND_POLL_SEC
-ck "list-dropped-on-abort-planned" "absent" "$(absent "$IC_TMP_BASE/smart-compact-round-list.sess1")" "the user took the session back (standby): the gate aborts, and the list file is gone while the board stays"
-BOARD_MARK="$(grep -c '^session sess1 ' "$IC_TMP_BASE/smart-compact-round" 2>/dev/null)|$(grep -c '^session other ' "$IC_TMP_BASE/smart-compact-round" 2>/dev/null)"
-rm -f "$IC_TMP_BASE/smart-compact-round"
+ck "list-dropped-on-abort-planned" "absent" "$(absent "$SC_TMP_BASE/smart-compact-round-list.sess1")" "the user took the session back (standby): the gate aborts, and the list file is gone while the board stays"
+BOARD_MARK="$(grep -c '^session sess1 ' "$SC_TMP_BASE/smart-compact-round" 2>/dev/null)|$(grep -c '^session other ' "$SC_TMP_BASE/smart-compact-round" 2>/dev/null)"
+rm -f "$SC_TMP_BASE/smart-compact-round"
 : > "$T/accounts"; : > "$T/planned"
 ck "pick-switch-joins-round-abort-rc" "0" "$RC"
 ck "pick-switch-joins-round-abort-switched" "" "$(switched)"
@@ -1166,9 +1184,9 @@ ck "pick-switch-joins-round-abort-left" "0|1" "$BOARD_MARK"
 pchist 20 10; pc_cur $R5
 printf '1 KEY1 1 1 50 %s 20 %s 1 1\n2 KEY2 0 1 10 %s 20 %s 1 1\n3 KEY3 0 1 10 %s 20 %s 1 1\n' $R5 $R7 $R5 $R7 $R5 $R7 > "$T/accounts"
 echo 'switch 3' > "$T/planned"
-rm -f "$IC_TMP_BASE/smart-compact-round"
+rm -f "$SC_TMP_BASE/smart-compact-round"
 export SMART_COMPACT_ROUND_POLL_SEC=30
-export STUB_SIDE='[ "$1" = planned ] && [ ! -e "$IC_TMP_BASE/smart-compact-round" ] && printf "started %s\nsession other compacting %s\n" "$(date +%s)" "$(date +%s)" > "$IC_TMP_BASE/smart-compact-round"; "'"$T"'/apply-switch"'
+export STUB_SIDE='[ "$1" = planned ] && [ ! -e "$SC_TMP_BASE/smart-compact-round" ] && printf "started %s\nsession other compacting %s\n" "$(date +%s)" "$(date +%s)" > "$SC_TMP_BASE/smart-compact-round"; "'"$T"'/apply-switch"'
 pc_bg; until_ok 5 in_sleep
 UPS_START=$(date +%s%N)
 jq -n --arg tp "$TP" --arg cwd "$T/cwd" \
@@ -1177,8 +1195,8 @@ jq -n --arg tp "$TP" --arg cwd "$T/cwd" \
 pc_wait 5
 UPS_MS=$(( ($(date +%s%N) - UPS_START) / 1000000 ))
 unset STUB_SIDE SMART_COMPACT_ROUND_POLL_SEC
-BOARD_MARK="$(sed -n 's/^session sess1 \([a-z]*\) .*/\1/p' "$IC_TMP_BASE/smart-compact-round" 2>/dev/null)|$(grep -c '^session other ' "$IC_TMP_BASE/smart-compact-round" 2>/dev/null)"
-rm -f "$IC_TMP_BASE/smart-compact-round" "$IC_TMP_BASE"/smart-compact-round-list.*
+BOARD_MARK="$(sed -n 's/^session sess1 \([a-z]*\) .*/\1/p' "$SC_TMP_BASE/smart-compact-round" 2>/dev/null)|$(grep -c '^session other ' "$SC_TMP_BASE/smart-compact-round" 2>/dev/null)"
+rm -f "$SC_TMP_BASE/smart-compact-round" "$SC_TMP_BASE"/smart-compact-round-list.*
 : > "$T/accounts"; : > "$T/planned"
 # (guard rows: -keeps-compacted, -nothing-sent and -standby pass on the hook before #101 too, there the
 # 30 s poll keeps the old hook from leaving the round within the row; -hook-ended and the short-poll row
@@ -1192,17 +1210,17 @@ st_all "waiting-prompt-standby" "phase=standby pc_pid=0"
 pchist 20 10; pc_cur $R5
 printf '1 KEY1 1 1 50 %s 20 %s 1 1\n2 KEY2 0 1 10 %s 20 %s 1 1\n3 KEY3 0 1 10 %s 20 %s 1 1\n' $R5 $R7 $R5 $R7 $R5 $R7 > "$T/accounts"
 echo 'switch 3' > "$T/planned"
-rm -f "$IC_TMP_BASE/smart-compact-round"
+rm -f "$SC_TMP_BASE/smart-compact-round"
 export SMART_COMPACT_ROUND_POLL_SEC=1
-export STUB_SIDE='[ "$1" = planned ] && [ ! -e "$IC_TMP_BASE/smart-compact-round" ] && printf "started %s\nsession other compacting %s\n" "$(date +%s)" "$(date +%s)" > "$IC_TMP_BASE/smart-compact-round"; "'"$T"'/apply-switch"'
+export STUB_SIDE='[ "$1" = planned ] && [ ! -e "$SC_TMP_BASE/smart-compact-round" ] && printf "started %s\nsession other compacting %s\n" "$(date +%s)" "$(date +%s)" > "$SC_TMP_BASE/smart-compact-round"; "'"$T"'/apply-switch"'
 pc_bg; until_ok 5 in_sleep
 jq -n --arg tp "$TP" --arg cwd "$T/cwd" \
   '{session_id: "sess1", transcript_path: $tp, cwd: $cwd, hook_event_name: "UserPromptSubmit", prompt: "look at this first"}' \
   | "$T/hooks/smart-compact.sh" > "$T/ups-out" 2>/dev/null
 pc_wait 5; sleep 1.5
 unset STUB_SIDE SMART_COMPACT_ROUND_POLL_SEC
-BOARD_MARK="$(sed -n 's/^session sess1 \([a-z]*\) .*/\1/p' "$IC_TMP_BASE/smart-compact-round" 2>/dev/null)|$(grep -c '^session other ' "$IC_TMP_BASE/smart-compact-round" 2>/dev/null)"
-rm -f "$IC_TMP_BASE/smart-compact-round" "$IC_TMP_BASE"/smart-compact-round-list.*
+BOARD_MARK="$(sed -n 's/^session sess1 \([a-z]*\) .*/\1/p' "$SC_TMP_BASE/smart-compact-round" 2>/dev/null)|$(grep -c '^session other ' "$SC_TMP_BASE/smart-compact-round" 2>/dev/null)"
+rm -f "$SC_TMP_BASE/smart-compact-round" "$SC_TMP_BASE"/smart-compact-round-list.*
 : > "$T/accounts"; : > "$T/planned"
 ck "waiting-prompt-keeps-compacted-short-poll" "compacted|1|" "$BOARD_MARK|$(sent)"
 # the prompt arrives while `cswap switch` runs: the switch is not cut halfway (the signal waits until the
@@ -1210,7 +1228,7 @@ ck "waiting-prompt-keeps-compacted-short-poll" "compacted|1|" "$BOARD_MARK|$(sen
 pchist 20 10; pc_cur $R5
 printf '1 KEY1 1 1 50 %s 20 %s 1 1\n2 KEY2 0 1 10 %s 20 %s 1 1\n' $R5 $R7 $R5 $R7 > "$T/accounts"
 echo 'switch 2' > "$T/planned"
-rm -f "$IC_TMP_BASE/smart-compact-round"
+rm -f "$SC_TMP_BASE/smart-compact-round"
 export STUB_SIDE="\"$T/apply-switch\"" STUB_SWITCH_SLEEP=2
 pc_bg; until_ok 5 switched
 jq -n --arg tp "$TP" --arg cwd "$T/cwd" \
@@ -1219,8 +1237,8 @@ jq -n --arg tp "$TP" --arg cwd "$T/cwd" \
 pc_wait 8
 unset STUB_SIDE STUB_SWITCH_SLEEP
 ACTIVE="$(awk '$3 == 1 { print $1 }' "$T/accounts")"
-BOARD_AFTER="$(absent "$IC_TMP_BASE/smart-compact-round")"
-rm -f "$IC_TMP_BASE/smart-compact-round" "$IC_TMP_BASE"/smart-compact-round-list.*
+BOARD_AFTER="$(absent "$SC_TMP_BASE/smart-compact-round")"
+rm -f "$SC_TMP_BASE/smart-compact-round" "$SC_TMP_BASE"/smart-compact-round-list.*
 : > "$T/accounts"; : > "$T/planned"
 ck "waiting-prompt-during-switch" "active=2 board=absent rc=1 sent=" "active=$ACTIVE board=$BOARD_AFTER rc=$RC sent=$(sent)"
 st_all "waiting-prompt-during-switch-state" "phase=standby suppress=1 pc_pid=0"
@@ -1241,16 +1259,16 @@ ck "waiting-prompt-pid-not-signalled" "alive|alive" "$(kill -0 "$CLEAN_PID" 2>/d
 pchist 20 10; pc_cur $R5
 printf '1 KEY1 1 1 50 %s 20 %s 1 1\n2 KEY2 0 1 10 %s 20 %s 1 1\n3 KEY3 0 1 10 %s 20 %s 1 1\n' $R5 $R7 $R5 $R7 $R5 $R7 > "$T/accounts"
 echo 'switch 3' > "$T/planned"
-rm -f "$IC_TMP_BASE/smart-compact-round" "$IC_TMP_BASE"/smart-compact-round-list.*
+rm -f "$SC_TMP_BASE/smart-compact-round" "$SC_TMP_BASE"/smart-compact-round-list.*
 export SMART_COMPACT_ROUND_POLL_SEC=1
-export STUB_SIDE='[ "$1" = planned ] && [ ! -e "$IC_TMP_BASE/smart-compact-round" ] && printf "started %s\nsession other compacting %s\n" "$(date +%s)" "$(date +%s)" > "$IC_TMP_BASE/smart-compact-round"; "'"$T"'/apply-switch"'
+export STUB_SIDE='[ "$1" = planned ] && [ ! -e "$SC_TMP_BASE/smart-compact-round" ] && printf "started %s\nsession other compacting %s\n" "$(date +%s)" "$(date +%s)" > "$SC_TMP_BASE/smart-compact-round"; "'"$T"'/apply-switch"'
 pc_bg; until_ok 5 in_sleep
 sleep 1.5
-TERM_BEFORE="$(absent "$IC_TMP_BASE/smart-compact-round-list.sess1")"
+TERM_BEFORE="$(absent "$SC_TMP_BASE/smart-compact-round-list.sess1")"
 kill -TERM "$HPID"; pc_wait 3
 unset STUB_SIDE SMART_COMPACT_ROUND_POLL_SEC
-TERM_AFTER="$(absent "$IC_TMP_BASE/smart-compact-round-list.sess1")|$(absent "$IC_TMP_BASE/smart-compact-round")"
-rm -f "$IC_TMP_BASE/smart-compact-round" "$IC_TMP_BASE"/smart-compact-round-list.*
+TERM_AFTER="$(absent "$SC_TMP_BASE/smart-compact-round-list.sess1")|$(absent "$SC_TMP_BASE/smart-compact-round")"
+rm -f "$SC_TMP_BASE/smart-compact-round" "$SC_TMP_BASE"/smart-compact-round-list.*
 : > "$T/accounts"; : > "$T/planned"
 ck "list-dropped-on-signal-planned" "present|1|absent|present" "$TERM_BEFORE|$RC|$TERM_AFTER" "a planned hook waiting in a round gets TERM: it exits 1, its list file is gone, the board stays"
 
@@ -1347,7 +1365,7 @@ ck "pc-claude-gone-gate-rc" "0" "$RC"
 ck "pc-claude-gone-gate-acted-in-wait" "in-wait" "$acted"
 ck "pc-claude-gone-gate-nothing-sent" "" "$(sent)"
 ck "pc-claude-gone-gate-hold-gone" "absent" "$(absent "$GH")"
-export IC_CLAUDE_PID=$CLEAN_PID
+export SC_CLAUDE_PID=$CLEAN_PID
 
 # another hook sets standby during the gate's wait -> ends, nothing sent
 # Same 4 s wait and the same two checks as the claude-gone row above.
@@ -1419,7 +1437,7 @@ ck "pc-confirm-fail-excluded" "2 later-ones-carry-it" "$(grep -c -e 'helper plan
 ck "pc-confirm-fail-sent" "$EXP_CONT" "$(sent)"
 # the failed switch left the board with failed 2 (and this session compacted); the gate that follows
 # hears ok, asks `planned --exclude 2`, hears stay and ends the round
-ck "pc-confirm-fail-board-cleared" "absent" "$(absent "$IC_TMP_BASE/smart-compact-round")"
+ck "pc-confirm-fail-board-cleared" "absent" "$(absent "$SC_TMP_BASE/smart-compact-round")"
 ck "pc-confirm-fail-quiet" "0" "$(grep -c 'switching to account' "$T/err")"
 : > "$T/accounts"; : > "$T/planned"; pc_cur $R5
 
@@ -1436,7 +1454,7 @@ ck "pc-shared-failed-planned-rc" "0" "$RC"
 ck "pc-shared-failed-planned-switched-once" "cswap switch 2" "$(switched)"
 ck "pc-shared-failed-planned-gate-excludes" "helper --exclude 2" "$(grep -x -e 'helper --exclude 2' "$FAKE_LOG" | head -n1)"
 ck "pc-shared-failed-planned-sent" "$EXP_CONT" "$(sent)"
-ck "pc-shared-failed-planned-board-cleared" "absent" "$(absent "$IC_TMP_BASE/smart-compact-round")"
+ck "pc-shared-failed-planned-board-cleared" "absent" "$(absent "$SC_TMP_BASE/smart-compact-round")"
 : > "$T/accounts"; : > "$T/planned"; pc_cur $R5
 
 # `cswap switch 2` is slow and then fails; the user takes over (phase standby)
@@ -1469,10 +1487,10 @@ ck "pc-term-planned-nothing-sent" "" "$(sent)"
 
 # SIGTERM while the main path holds the state lock -> no deadlock, exit 1
 pchist 9
-export IC_TEST_CS_SLEEP=1.5
+export SC_TEST_CS_SLEEP=1.5
 pc_bg; until_ok 5 in_sleep
 kill -TERM "$HPID"; pc_wait 2
-unset IC_TEST_CS_SLEEP
+unset SC_TEST_CS_SLEEP
 ck "pc-term-in-lock-rc" "1" "$RC"
 st_all "pc-term-in-lock-state" "phase=standby suppress=1"
 ck "pc-term-in-lock-nothing-sent" "" "$(sent)"
@@ -1595,7 +1613,7 @@ done
 unset FAKE_SCREEN FAKE_CURSOR
 
 # ---- /smart-compact-pause: handled by the hook and blocked (no skill, no model turn) ----
-txt() { bash -c '. "$1"; n="$2"; printf %s "${!n}"' _ "$T/smart-compact-common.sh" "$1"; }
+txt() { bash -c '. "$1"; n="$2"; printf %s "${!n}"' _ "$T/hooks/smart-compact-planned.sh" "$1"; }
 R_STANDBY="$(txt SMART_COMPACT_PAUSE_REPLY_STANDBY)" R_ARMED="$(txt SMART_COMPACT_PAUSE_REPLY_ARMED)"
 R_PAUSED="$(txt SMART_COMPACT_PAUSE_REPLY_PAUSED)" R_LATER="$(txt SMART_COMPACT_PAUSE_REPLY_LATER)"
 ck "pause-replies-one-line" "4 0" "$(for r in "$R_STANDBY" "$R_ARMED" "$R_PAUSED" "$R_LATER"; do [ -n "$r" ] && echo x; done | wc -l | tr -d ' ') $(printf '%s' "$R_STANDBY$R_ARMED$R_PAUSED$R_LATER" | tr -cd '\n' | wc -c | tr -d ' ')"

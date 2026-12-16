@@ -66,7 +66,7 @@ render() {
   local mode="$1" s5="$2" s7="$3" stamps="$4" jf="$5" failflag="${6:-}"
   n=$((n+1)); local sid="sltest-$$-$n"
   local tp="$ISO/projects/-sl-proj/$sid.jsonl"
-  local d="$IC_TMP_BASE/-sl-proj/$sid"
+  local d="$SC_TMP_BASE/-sl-proj/$sid"
   [ -z "${STAMP_DIR_OVERRIDE:-}" ] || d="$STAMP_DIR_OVERRIDE/$sid"
   mkdir -p "$d"
   [ -n "${KEEP_CACHE:-}" ] || rm -f "$CACHE"
@@ -82,7 +82,7 @@ render() {
   [ -z "${CTX:-}" ] || rl="$rl,\"context_window\":$CTX"
   RAW="$(printf '{"session_id":"%s","transcript_path":"%s","model":{"id":"%s","display_name":"M"},"workspace":{"current_dir":"%s"}%s}' \
       "$sid" "$tp" "${MODEL_ID:-claude-opus-5-5}" "$T/cwd" "$rl" |
-    env IC_TMP_BASE="$IC_TMP_BASE" CLAUDE_CONFIG_DIR="$T/cfg" XDG_DATA_HOME="$T/xdg" STATUSLINE_COLS=200 PATH="$p" HWAP_HINT_DIR="${HINT_DIR_OVERRIDE:-$HD}" \
+    env SC_TMP_BASE="$SC_TMP_BASE" CLAUDE_CONFIG_DIR="$T/cfg" XDG_DATA_HOME="$T/xdg" STATUSLINE_COLS=200 PATH="$p" HWAP_HINT_DIR="${HINT_DIR_OVERRIDE:-$HD}" \
         STUB_JSON="$jf" STUB_COUNT="$T/calls" STUB_FAIL="$failflag" "$BASH_BIN" "$STATUSLINE" 2>/dev/null)"
   TXT="$(printf '%s' "$RAW" | sed 's/\x1b\[[0-9;]*m//g')"
   RATE="$(printf '%s' "$TXT" | sed -n 2p | grep -oE '[0-9]+%/[0-9]+%' | head -1)"
@@ -210,7 +210,7 @@ for mode in jq python; do
   expect_rate $mode "no stamps counts as idle" "10%/20%"
 
   # stamps in the old location (<base>/<sid>/) are neither read nor migrated: the turn counts as idle
-  STAMP_DIR_OVERRIDE="$IC_TMP_BASE" render $mode 41 51 running "$T/c-fresh.json"
+  STAMP_DIR_OVERRIDE="$SC_TMP_BASE" render $mode 41 51 running "$T/c-fresh.json"
   expect_rate $mode "old-location stamps are ignored" "10%/20%"
 
   # without the library the stamps are skipped (so even running stamps read as idle) but the line renders

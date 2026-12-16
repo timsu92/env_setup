@@ -100,14 +100,14 @@ put() {
   else bash -c '. "$1"; __mux_put screen 1.x 0 "$2"' _ "$LIB" "$2"; fi
   RC=$?
 }
-calls() { sed -e 's/^tmux -S S //' -e 's/^screen -S 1.x -p 0 //' -e 's/smart-compact-paste-[0-9a-z.]*/<buf>/g' -e "s|$IC_TMP_BASE/ic-paste\.[A-Za-z0-9]*|<file>|g" "$FAKE_LOG"; }
+calls() { sed -e 's/^tmux -S S //' -e 's/^screen -S 1.x -p 0 //' -e 's/smart-compact-paste-[0-9a-z.]*/<buf>/g' -e "s|$SC_TMP_BASE/ic-paste\.[A-Za-z0-9]*|<file>|g" "$FAKE_LOG"; }
 cc_reset; printf 'mine' > "$FAKE_BUFFER_DIR/mine"
 put tmux 'one line'
 ck put-one-line "rc=0 send-keys -l -t %3 one line|one line" "rc=$RC $(calls)|$(cc_rows)"
 cc_reset; put tmux $'two\nlines'
 ck put-two-lines "rc=0 load-buffer -b <buf> <file>${NL}paste-buffer -p -d -b <buf> -t %3|two${NL}lines" "rc=$RC $(calls)|$(cc_rows)"
 ck put-buffer-gone "mine" "$(ls "$FAKE_BUFFER_DIR")"
-ck put-no-temp-left "" "$(ls "$IC_TMP_BASE" | grep ic-paste)"
+ck put-no-temp-left "" "$(ls "$SC_TMP_BASE" | grep ic-paste)"
 cc_reset 'see '; put tmux $'a\nb\nc\nd'
 ck put-placeholder-expanded "rc=0 pastes=2|see a${NL}b${NL}c${NL}d" "rc=$RC pastes=$(calls | grep -c '^paste-buffer -p -d -b <buf> -t %3$')|$(cc_rows)"
 # the user's own placeholder with the same line count is in the box already: only the new one is expanded
@@ -120,7 +120,7 @@ rm -f "$CC/dialog"
 # a failed load: the buffer is deleted all the same, rc 1, no temp file left
 cc_reset; FAKE_BUFFER_DIR='' put tmux $'a\nb'
 ck put-load-fails "rc=1 delete-buffer -b <buf>" "rc=$RC $(calls | grep -v -e load-buffer -e paste-buffer)"
-ck put-load-fails-no-temp "" "$(ls "$IC_TMP_BASE" | grep ic-paste)"
+ck put-load-fails-no-temp "" "$(ls "$SC_TMP_BASE" | grep ic-paste)"
 cc_reset; put tmux ''
 ck put-empty "rc=1 calls=" "rc=$RC calls=$(calls)"
 # screen: markers inside the register file, msgwait 0 before the register is read, then paste; no stuff
@@ -128,7 +128,7 @@ cc_screen; cc_reset; rm -f "$FAKE_BUFFER_DIR"/screen-*; put screen $'two\nlines'
 ck put-screen-calls "rc=0 -X msgwait 0${NL}-X readreg s <file>${NL}-X paste s${NL}-X msgwait 5" "rc=$RC $(calls)"
 ck put-screen-markers "$(printf '\033[200~two\nlines\033[201~')" "$(cat "$FAKE_BUFFER_DIR/screen-paste.1")"
 ck put-screen-box "two${NL}lines|" "$(cc_rows)|$(cat "$CC/submitted" 2>/dev/null)"
-ck put-screen-no-temp "" "$(ls "$IC_TMP_BASE" | grep ic-paste)"
+ck put-screen-no-temp "" "$(ls "$SC_TMP_BASE" | grep ic-paste)"
 # (review round 1) msgwait goes back to screen's default 5 on every path, a failed read or paste included
 for c in readreg paste; do
   cc_reset; FAKE_FAIL_SCREEN_CMD=$c put screen $'two\nlines'
@@ -136,7 +136,7 @@ for c in readreg paste; do
 done
 # a retype-pending draft file (#100's nudge) keeps a multi-line text, backslashes included (#99)
 for txt in $'two\nlines' $'a\\nb\\\\c\nd' 'one line'; do
-  got="$(bash -c '. "$1"; HW_PLAN=retype-pending HW_DRAFT_READABLE=1 HW_DRAFT_ROWS="r1" HW_DRAFT_TEXT="$2"
+  got="$(bash -c '. "$1"; BOX_PLAN=retype-pending BOX_DRAFT_READABLE=1 BOX_DRAFT_ROWS="r1" BOX_DRAFT_TEXT="$2"
     __box_draft_write "$3/df" rid1 5; __box_draft_read "$3/df"; printf "%s|%s|%s" "$DF_mode" "$DF_rows" "$DF_text"' _ "$LIB" "$txt" "$T")"
   ck "draft-file-text-roundtrip-$(printf '%q' "$txt")" "retype-pending|r1|$txt" "$got"
 done

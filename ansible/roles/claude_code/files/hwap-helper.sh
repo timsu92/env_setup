@@ -642,11 +642,11 @@ def score(a):
 PYEOF
 PY_COMMON="$PY_TS"$'\n'"$PY_COMMON"
 
-# Without jq a Python interpreter is needed, for every mode.
+# Without jq a Python 3 interpreter is needed, for every mode.
 py=""
 if ! command -v jq >/dev/null 2>&1; then
   if command -v python3 >/dev/null 2>&1; then py=python3
-  elif command -v python >/dev/null 2>&1; then py=python
+  elif command -v python >/dev/null 2>&1 && python -c 'import sys; sys.exit(sys.version_info[0] < 3)' 2>/dev/null; then py=python
   fi
   [ -n "$py" ] || { emit 'error:no_json_parser'; exit 0; }
 fi

@@ -2,7 +2,7 @@
 # helper, holding a compact until the round ends).
 
 # Next to this file, so a moved ~/.claude keeps working. Callers and tests may override it.
-__HWAP_HELPER="$(dirname "${BASH_SOURCE[0]}")/hwap-helper.sh"
+__HELPER_PATH="$(dirname "${BASH_SOURCE[0]}")/hwap-helper.sh"
 
 __cswap_bin() {
   if command -v cswap >/dev/null 2>&1; then printf 'cswap'; return 0; fi
@@ -14,7 +14,7 @@ __publish_hold_until() {
   # Display only, for the statusline in the buffer after a reset, when cswap already reports the
   # account as usable. Never read back, only written while actually waiting.
   local new="$1" dir file tmp
-  dir="${IC_TMP_BASE:-/tmp/claude-$(id -u)}"
+  dir="$(__tmp_dir)"
   file="$dir/hwap-hold-until"
   mkdir -p "$dir" 2>/dev/null || return 0
   tmp="$(mktemp "$file.XXXXXX" 2>/dev/null)" || return 0
@@ -28,11 +28,11 @@ __publish_hold_until() {
 __clear_hold_until() {
   # Called whenever a gate starts or finishes, so a file left by an interrupted gate (nothing runs on
   # SIGTERM) goes the next time any gate runs.
-  rm -f "${IC_TMP_BASE:-/tmp/claude-$(id -u)}/hwap-hold-until" 2>/dev/null
+  rm -f "$(__tmp_dir)/hwap-hold-until" 2>/dev/null
 }
 
 __cswap_add_failed_file() {
-  printf '%s/cswap-add-failed-at' "${IC_TMP_BASE:-/tmp/claude-$(id -u)}"
+  printf '%s/cswap-add-failed-at' "$(__tmp_dir)"
 }
 
 __cswap_add_failed() {
@@ -138,7 +138,7 @@ __helper_run() {
   # output goes through a file unlinked at once, so a gate ended by SIGTERM leaves nothing behind.
   local dir tmp wfd rfd rc=0
   __HELPER_OUT=''
-  dir="${IC_TMP_BASE:-/tmp/claude-$(id -u)}"
+  dir="$(__tmp_dir)"
   mkdir -p "$dir" 2>/dev/null
   if ! tmp="$(mktemp "$dir/hwap-helper-out.XXXXXX" 2>/dev/null)"; then
     # No foreground fallback: it would defer the caller's SIGTERM trap while `cswap list` hangs.
@@ -147,7 +147,7 @@ __helper_run() {
   fi
   exec {wfd}>"$tmp" {rfd}<"$tmp"
   rm -f "$tmp"
-  "$__HWAP_HELPER" "$@" >&"$wfd" & __SLEEP_PID=$!
+  "$__HELPER_PATH" "$@" >&"$wfd" & __SLEEP_PID=$!
   __wait_child "$__SLEEP_PID" || rc=$?
   __HELPER_OUT="$(cat <&"$rfd")"
   exec {wfd}>&- {rfd}<&-
@@ -160,7 +160,7 @@ __switch_to() {
   local num="$1" cswap n active
   cswap="$(__cswap_bin)" || return 1
   __run_cswap "$CSWAP_SWITCH_TIMEOUT_SEC" "$cswap" switch "$num" || return 1
-  [ -x "$__HWAP_HELPER" ] || return 1
+  [ -x "$__HELPER_PATH" ] || return 1
   __helper_run accounts || return 1
   while read -r n _ active _; do
     [ "$active" = 1 ] && [ "$n" = "$num" ] && return 0
@@ -223,7 +223,7 @@ __gate() {
       # A kept "switch" answer stands while the board is the one the wait began on and its failed list has
       # not taken in that very account.
       result="$cached" cached=''
-    elif [ -x "$__HWAP_HELPER" ]; then
+    elif [ -x "$__HELPER_PATH" ]; then
       # Failed accounts are left out of the candidates, though their resets still count for a wait.
       stale="$cached" cached=''
       __gate_ask "$pl" "$failed"
@@ -236,7 +236,7 @@ __gate() {
         result="$stale"
       fi
     else
-      result="error:hwap_helper_not_found ($__HWAP_HELPER)"
+      result="error:hwap_helper_not_found ($__HELPER_PATH)"
     fi
     if [ "$pl" = 1 ]; then
       # Planned mode acts on a well-formed `switch <num>` for an account that has not failed, nothing else.
@@ -393,7 +393,7 @@ __gate() {
         ;;
       *)
         last_target=''
-        if [ "$result" = ok ] && [ "$RB_exists" = 1 ] && [ -x "$__HWAP_HELPER" ]; then
+        if [ "$result" = ok ] && [ "$RB_exists" = 1 ] && [ -x "$__HELPER_PATH" ]; then
           # A round is on and the account is usable: the planned query decides whether it is still wanted. The
           # clear only applies to the board looked at before the question. On `switch`, maybe no gate waits for
           # the list any more, so this one nudges.

@@ -52,13 +52,13 @@ unset __sc_dir __sc_lib
 # __session_field <sessionId> <key>: one state key of that session, as __state_read reads it; nothing when
 # its state directory is not known. In a subshell, without a lock.
 __session_field() {
-  local tp dir n
+  local transcript dir n
   case "${2:-}" in ''|*[!A-Za-z0-9_]*) return 0 ;; esac
-  tp="$(__session_transcript "${1:-}")"
-  [ -n "$tp" ] || return 0
-  dir="$(__session_dir "$tp" "$1")"
+  transcript="$(__session_transcript "${1:-}")"
+  [ -n "$transcript" ] || return 0
+  dir="$(__session_dir "$transcript" "$1")"
   [ -n "$dir" ] || return 0
-  n="IC_$2"
+  n="SC_$2"
   ( __state_read "$dir"; printf '%s' "${!n:-}" )
 }
 
@@ -76,12 +76,12 @@ __session_matches() {
 # The pid is what the listing of an ambiguous query shows, so it is the way to be more specific when
 # two sessions have no name, and a held session cannot be renamed.
 __session_resolve() {
-  local q="${1:-}" pid sid status wf name ns cwd
+  local q="${1:-}" pid sid status waiting_for name name_source cwd
   [ -n "$q" ] || return 0
-  while IFS=$'\t' read -r pid sid status wf name ns cwd; do
+  while IFS=$'\t' read -r pid sid status waiting_for name name_source cwd; do
     [ -n "$pid" ] || continue
-    if __session_matches "$q" "$pid" "$sid" "$name" "$ns" "$cwd"; then
-      [ "$ns" = user ] || name=-
+    if __session_matches "$q" "$pid" "$sid" "$name" "$name_source" "$cwd"; then
+      [ "$name_source" = user ] || name=-
       printf '%s\t%s\t%s\t%s\n' "$pid" "$sid" "$(__session_project "$cwd")" "$name"
     fi
   done < <(__sessions_scan)
@@ -149,14 +149,14 @@ __sc_round_value() {
 }
 
 __sc_status_rows() {
-  local pid sid status wf name ns cwd _rest tp ctx hot mux need now cache shown_name shown_status shown_mux
+  local pid sid status waiting_for name name_source cwd _rest transcript ctx hot mux need now cache shown_name shown_status shown_mux
   now="$(date +%s)"
   printf 'pid\tproject\tname\tstatus\tcontext\tcache\tmux\tcompact'
   if [ "$RB_exists" = 1 ]; then printf '\tround'; fi
   printf '\n'
-  while IFS=$'\t' read -r pid sid status wf name ns cwd _rest; do
+  while IFS=$'\t' read -r pid sid status waiting_for name name_source cwd _rest; do
     [ -n "$pid" ] || continue
-    IFS=$'\t' read -r tp ctx hot mux need <<< "$(__session_roll "$pid" "$sid" "$status" "$now")"
+    IFS=$'\t' read -r transcript ctx hot mux need <<< "$(__session_roll "$pid" "$sid" "$status" "$now")"
     [ "$ctx" != - ] || ctx='?'
     if [ "${hot:-0}" -gt "$now" ] 2>/dev/null; then
       cache="hot $(( (hot - now + 59) / 60 ))m"
@@ -164,9 +164,9 @@ __sc_status_rows() {
       cache=cold
     fi
     shown_name=-
-    [ "$ns" = user ] && [ "$name" != - ] && shown_name="$name"
+    [ "$name_source" = user ] && [ "$name" != - ] && shown_name="$name"
     shown_status="$status"
-    [ "$wf" = - ] || shown_status="$status:$wf"
+    [ "$waiting_for" = - ] || shown_status="$status:$waiting_for"
     shown_mux="${mux%% *}"
     case "$need" in
       yes) ;;
@@ -268,10 +268,10 @@ __sc_exempt() {
 
 # __sc_complete <exempt|unhold>: the sessions are scanned once and every token counted against that scan.
 __sc_complete() {
-  local sub="${1:-}" pid sid status wf name ns cwd _rest project shown token cand i j n found scan
+  local sub="${1:-}" pid sid status waiting_for name name_source cwd _rest project shown token cand i j n found scan
   # shellcheck disable=SC2086  # the board fields, split on purpose (__RB_VARS)
   local $__RB_VARS sc_waiting held_pid
-  local -a c_pid=() c_sid=() c_proj=() c_name=() c_rawname=() c_ns=() c_cwd=()
+  local -a c_pid=() c_sid=() c_proj=() c_name=() c_rawname=() c_name_source=() c_cwd=()
   case "$sub" in
     exempt)
       __sc_round_load "$(date +%s)"
@@ -282,11 +282,11 @@ __sc_complete() {
   esac
   scan="$(__sessions_scan)"
   [ -n "$scan" ] || return 0
-  while IFS=$'\t' read -r pid sid status wf name ns cwd _rest; do
+  while IFS=$'\t' read -r pid sid status waiting_for name name_source cwd _rest; do
     [ -n "$pid" ] || continue
     project="$(__session_project "$cwd")"
-    c_rawname+=("$name") c_ns+=("$ns") c_cwd+=("$cwd")
-    [ "$ns" = user ] || name=-
+    c_rawname+=("$name") c_name_source+=("$name_source") c_cwd+=("$cwd")
+    [ "$name_source" = user ] || name=-
     c_pid+=("$pid") c_sid+=("$sid") c_proj+=("$project") c_name+=("$name")
   done <<< "$scan"
   for i in "${!c_sid[@]}"; do
@@ -304,7 +304,7 @@ __sc_complete() {
       [ "$cand" != - ] || continue
       n=0 found=
       for j in "${!c_sid[@]}"; do
-        if __session_matches "$cand" "${c_pid[j]}" "${c_sid[j]}" "${c_rawname[j]}" "${c_ns[j]}" "${c_cwd[j]}"; then
+        if __session_matches "$cand" "${c_pid[j]}" "${c_sid[j]}" "${c_rawname[j]}" "${c_name_source[j]}" "${c_cwd[j]}"; then
           n=$((n + 1)) found="${c_sid[j]}"
         fi
       done

@@ -6,7 +6,7 @@
 # on UserPromptSubmit, and one flow's `exit` must not cut the other short.
 # A flow's exit code comes from the rc file it writes (SMART_COMPACT_RC_FILE), because a TERM/HUP
 # that comes in the moment a flow exits non-zero can make `wait` report 0 for it.
-# Only bash builtins and cat, mktemp, rm, jq/python3 are used here.
+# Only bash builtins and cat, mktemp, rm, jq/python3 are used here, besides what sourcing the library runs.
 set -u
 
 # Signals first, so none is lost while the input is still being read: until the flows exist a
@@ -46,34 +46,12 @@ for LIB in smart-compact-common.sh common-helpers.sh smart-compact-input-field.s
   fi
 done
 
+# For __hook_field and __json_parser, the same ones the flows use.
+# shellcheck source=../smart-compact-common.sh
+. "$DIR/../smart-compact-common.sh" || exit 1   # (it says why itself)
+
 TMP="$(mktemp -d 2>/dev/null)" || { echo "smart-compact: cannot create temp dir" >&2; exit 1; }
 cat > "$TMP/in"
-
-# __py: the name of a Python interpreter, or nothing.
-__py() {
-  if command -v python3 >/dev/null 2>&1; then printf python3
-  elif command -v python >/dev/null 2>&1; then printf python
-  fi
-}
-
-# __event: hook_event_name of the input, empty when it cannot be read.
-__event() {
-  if command -v jq >/dev/null 2>&1; then
-    jq -r '.hook_event_name // empty' < "$TMP/in" 2>/dev/null
-  else
-    local py
-    py="$(__py)"
-    [ -n "$py" ] || return 0
-    "$py" - "$TMP/in" <<'PYEOF' 2>/dev/null
-import json, sys
-try:
-    v = json.load(open(sys.argv[1], encoding='utf-8')).get('hook_event_name', '')
-except Exception:
-    v = ''
-print(v if isinstance(v, str) else '', end='')
-PYEOF
-  fi
-}
 
 # __context_json <file>: success when the file holds exactly one JSON value, an
 # object whose .hookSpecificOutput.additionalContext is a string.
@@ -82,8 +60,7 @@ __context_json() {
     jq -e -s 'length == 1 and (.[0] | type == "object") and ((.[0].hookSpecificOutput? | type) == "object") and ((.[0].hookSpecificOutput.additionalContext | type) == "string")' "$1" >/dev/null 2>&1
   else
     local py
-    py="$(__py)"
-    [ -n "$py" ] || return 1
+    py="$(__json_parser)" || return 1
     "$py" - "$1" <<'PYEOF' >/dev/null 2>&1
 import json, sys
 d = json.load(open(sys.argv[1], encoding='utf-8'))
@@ -100,8 +77,7 @@ __merge() {
     jq -c --slurpfile p "$2" '.hookSpecificOutput.additionalContext += "\n\n" + $p[0].hookSpecificOutput.additionalContext' "$1" 2>/dev/null
   else
     local py
-    py="$(__py)"
-    [ -n "$py" ] || return 1
+    py="$(__json_parser)" || return 1
     "$py" - "$1" "$2" <<'PYEOF' 2>/dev/null
 import json, sys
 f = json.load(open(sys.argv[1], encoding='utf-8'))
@@ -112,7 +88,8 @@ PYEOF
   fi
 }
 
-EVENT="$(__event)"
+INPUT="$(cat "$TMP/in")"
+EVENT="$(__hook_field hook_event_name)"
 RUN_PLANNED=1 RUN_FORCED=1
 case "$EVENT" in
   PreToolUse) RUN_PLANNED=0 ;;

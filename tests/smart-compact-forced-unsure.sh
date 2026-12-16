@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Rows for the forced flow's start on an input box it cannot read (unsure, #116): the flow starts all the
 # same (queued, the stop request goes out) but types no /compact; a follower looks at the box every
-# SMART_COMPACT_BOX_POLL_SEC and types /compact once it can be read, the way __hw_start would have.
+# SMART_COMPACT_BOX_POLL_SEC and types /compact once it can be read, the way __forced_start would have.
 # The box is tests/lib/cc-box.sh's model; tmux's copy mode (its copy-mode knob) is what makes it unsure.
 # Usage: smart-compact-forced-unsure.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib/draft-hook.sh"
@@ -74,7 +74,7 @@ ck unsure-empty-precompact "compacting" "$(hw phase)"
 send PostCompact --arg trigger manual
 ck unsure-empty-postcompact "switched=cswap switch 2 keys=繼續${NL}<CR> phase=standby" "switched=$(switched) keys=$(keys) phase=$(hw phase)"
 
-# a draft in the box once it can be read: stashed first (Ctrl+S), then /compact, the draft file as __hw_start writes it
+# a draft in the box once it can be read: stashed first (Ctrl+S), then /compact, the draft file as __forced_start writes it
 ROWS=('my draft'); start; ROWS=()
 ck unsure-draft-waits "keys= phase=queued" "keys=$(keys) phase=$(hw phase)"
 unsure_off; bw_done
@@ -163,7 +163,7 @@ bw_done
 ck unsure-taken-sessionstart "standby keys= dead" "$(hw phase) keys=$(keys) $(alive "$BW")"
 # claude is gone
 sleep 300 & CP=$!
-IC_CLAUDE_PID=$CP start
+SC_CLAUDE_PID=$CP start
 kill "$CP"; wait "$CP" 2>/dev/null
 bw_done
 ck unsure-claude-gone "keys= dead" "keys=$(keys) $(alive "$BW")"
@@ -193,7 +193,7 @@ ck unsure-race-fail-no-switch "keys=C-s switched= compacting kept=fix the bug" "
 # the session starts while that gate still waits for an account: the gate stops before it switches (the state is no
 # longer what the rollback left), and the new flow is left alone
 ROWS=('my draft'); start; ROWS=()
-rm -f "$IC_TMP_BASE/smart-compact-round"
+rm -f "$SC_TMP_BASE/smart-compact-round"
 : > "$CC/cs-noop"
 now=$(date +%s); seq_set "wait $((now + 5)) $((now + 4))" "switch 2" "switch 2" "switch 2"
 unsure_off
@@ -234,7 +234,7 @@ BW="$(hw box_wait_pid)"; BW_PIDS+=("$BW")
 ck unsure-detached "rc=0 out=$(ctx PreToolUse) follower=alive" "rc=$rc out=$got follower=$(alive "$BW")"
 ck unsure-follower-own-group "yes" "$(case "$BW" in ''|0) false ;; esac && [ "$(ps -o pgid= -p "$BW" | tr -d ' ')" = "$BW" ] && echo yes || echo "no: $(ps -o pid=,pgid= -p "$BW")")"
 
-# ---- the /compact cannot go in: the phase goes back, the switch is direct (as __hw_start does in the hook) ----
+# ---- the /compact cannot go in: the phase goes back, the switch is direct (as __forced_start does in the hook) ----
 ROWS=('my draft'); EXTRA=2 start; ROWS=()
 : > "$CC/cs-noop"
 unsure_off; bw_done
@@ -264,7 +264,7 @@ reset; cc_reset; unsure_on; seq_set "switch 2" "switch 2" "switch 2"
 printf 'mux=tmux %s %%3\n' "$T/sock" > "$SDIR/smart-compact-state"
 send PreToolUse --arg tool_name Bash
 BW="$(hw box_wait_pid)"; BW_PIDS+=("$BW")
-BOARD="$IC_TMP_BASE/smart-compact-round"
+BOARD="$SC_TMP_BASE/smart-compact-round"
 ck unsure-round-board "board=yes skipped=0 queued switched=" "board=$([ -e "$BOARD" ] && echo yes || echo no) skipped=$(grep -c '^session sess1 skipped' "$BOARD" 2>/dev/null) $(hw phase) switched=$(switched)"
 got="$(SMART_COMPACT_SELF=sidB bash -c 'SMART_COMPACT_HELPERS="$1" . "$2"; __round_waiting "$(date +%s)"' _ "$T/smart-compact-common.sh" "$SRC/smart-compact")"
 ck unsure-round-waited-for "sess1" "$got"

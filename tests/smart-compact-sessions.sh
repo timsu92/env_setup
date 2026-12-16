@@ -245,11 +245,11 @@ transcript() {
     "$(stamp "$3")" "$(stamp "$3")" "$2" > "$T/projects/-x/$1.jsonl"
 }
 # mux_state <sessionId> <mux>: the state file the hook of that session would have written
-mux_state() { mkdir -p "$IC_TMP_BASE/-x/$1"; printf 'mux=%s\n' "$2" > "$IC_TMP_BASE/-x/$1/smart-compact-state"; }
+mux_state() { mkdir -p "$SC_TMP_BASE/-x/$1"; printf 'mux=%s\n' "$2" > "$SC_TMP_BASE/-x/$1/smart-compact-state"; }
 # row_of <pid>: the line of status output that starts with the pid
 row_of() { printf '%s\n' "$SC_OUT" | awk -F'\t' -v p="$1" '$1 == p'; }
 want_row() { printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s' "$@"; }
-rm -rf "$T/projects" "$IC_TMP_BASE"; mkdir -p "$IC_TMP_BASE"
+rm -rf "$T/projects" "$SC_TMP_BASE"; mkdir -p "$SC_TMP_BASE"
 
 fresh; live
 srow "$LP" "$LS" busy sidS1 /x/env_setup fix-it user
@@ -359,7 +359,7 @@ ck cli-missing-helpers-first "1" "$SC_RC" "the library is loaded before the subc
 
 # ---- __session_resolve, __session_field and smart-compact unhold ----
 # wstate <sessionId> <key=value>...: that session's state file, as its hook would have written it
-wstate() { local sid="$1"; shift; mkdir -p "$IC_TMP_BASE/-x/$sid"; printf '%s\n' "$@" > "$IC_TMP_BASE/-x/$sid/smart-compact-state"; }
+wstate() { local sid="$1"; shift; mkdir -p "$SC_TMP_BASE/-x/$sid"; printf '%s\n' "$@" > "$SC_TMP_BASE/-x/$sid/smart-compact-state"; }
 # holder: a process whose command line says it is a smart-compact script, HP is its pid
 holder() {
   bash -c 'exec -a smart-compact-fake sleep 300' & HP=$!
@@ -372,7 +372,7 @@ resolve() { ic __session_resolve "$1"; }
 for pc in '/x/alpha:alpha' '/x/alpha/:alpha' '/x/alpha//:alpha' 'rel:rel' '/:/' '//:/' '-:-' ':-'; do
   ck "session-project-[${pc%%:*}]" "${pc#*:}" "$(ic __session_project "${pc%%:*}")" "__session_project '${pc%%:*}' is '${pc#*:}'"
 done
-rm -rf "$T/projects" "$IC_TMP_BASE"; mkdir -p "$IC_TMP_BASE"
+rm -rf "$T/projects" "$SC_TMP_BASE"; mkdir -p "$SC_TMP_BASE"
 
 fresh; live; P1=$LP; live; P2=$LP
 srow "$P1" "$(pstart "$P1")" busy sidA /x/alpha one user
@@ -403,17 +403,17 @@ ck resolve-pid-is-exact "|" "$(resolve "${P2}0")|$(resolve sid)" "a pid with a d
 ck resolve-empty-query "" "$(resolve '')" "an empty query matches nothing"
 
 # __session_field: one key of another session's state, read in a subshell
-rm -rf "$T/projects" "$IC_TMP_BASE"; mkdir -p "$IC_TMP_BASE"
+rm -rf "$T/projects" "$SC_TMP_BASE"; mkdir -p "$SC_TMP_BASE"
 transcript sidF1 250000 600; wstate sidF1 phase=waiting pc_pid=4242 kind=forced
 transcript sidF2 250000 600
 ck field-reads-key "waiting|4242" "$(ic __session_field sidF1 phase)|$(ic __session_field sidF1 pc_pid)" "phase and pc_pid of that session's state file"
 ck field-default "standby|0" "$(ic __session_field sidF2 phase)|$(ic __session_field sidF2 pc_pid)" "a transcript but no state file: the defaults (standby, 0)"
 ck field-no-transcript "" "$(ic __session_field sidNone phase)" "a session with no transcript: nothing"
 ck field-empty-args "|" "$(ic __session_field '' phase)|$(ic __session_field sidF1 '')" "an empty sessionId or key: nothing"
-OWN="$(bash -c 'set -u; SMART_COMPACT_HELPERS="$1" . "$3"; IC_phase=armed; IC_pc_pid=7; IC_ledger=/l
+OWN="$(bash -c 'set -u; SMART_COMPACT_HELPERS="$1" . "$3"; SC_phase=armed; SC_pc_pid=7; SC_ledger=/l
   __session_field sidF1 phase > "$2"
-  echo "$(cat "$2")|$IC_phase|$IC_pc_pid|$IC_ledger"' _ "$T/smart-compact-common.sh" "$T/field-out" "$SRC/smart-compact")"
-ck field-keeps-callers-state "waiting|armed|7|/l" "$OWN" "the caller's own IC_phase, IC_pc_pid and IC_ledger are unchanged after the call"
+  echo "$(cat "$2")|$SC_phase|$SC_pc_pid|$SC_ledger"' _ "$T/smart-compact-common.sh" "$T/field-out" "$SRC/smart-compact")"
+ck field-keeps-callers-state "waiting|armed|7|/l" "$OWN" "the caller's own SC_phase, SC_pc_pid and SC_ledger are unchanged after the call"
 
 # the command line
 fresh; live; P1=$LP; live; P2=$LP
@@ -439,14 +439,14 @@ sc --help
 ck usage-lists-unhold "1" "$(printf '%s\n' "$SC_OUT" | grep -c 'unhold <session>')" "--help names unhold <session>"
 
 # ---- smart-compact exempt ----
-SBOARD="$IC_TMP_BASE/smart-compact-round"
+SBOARD="$SC_TMP_BASE/smart-compact-round"
 # round_board <line>...: the board file, as the round writes it
-round_board() { mkdir -p "$IC_TMP_BASE"; printf '%s\n' "$@" > "$SBOARD"; }
+round_board() { mkdir -p "$SC_TMP_BASE"; printf '%s\n' "$@" > "$SBOARD"; }
 rb() { grep -v '^gen ' "$SBOARD" 2>/dev/null; }
 fresh; live; P1=$LP; live; P2=$LP
 srow "$P1" "$(pstart "$P1")" busy sidA /x/alpha - derived
 srow "$P2" "$(pstart "$P2")" busy sidB /x/beta - derived
-rm -rf "$IC_TMP_BASE"; round_board "started 1000" "session sidA sent 1100"
+rm -rf "$SC_TMP_BASE"; round_board "started 1000" "session sidA sent 1100"
 sc exempt beta
 ck exempt-cli-marks "0|exempted beta (-) from this round||started 1000
 session sidA sent 1100
@@ -466,7 +466,7 @@ holder; wstate sidA phase=waiting kind=forced held=1 pc_pid=$HP
 sc exempt alpha
 ck exempt-cli-held "1||smart-compact: alpha (one) has already compacted and is held until the round ends; smart-compact unhold alpha lets it go|session sidA compacted 1100" "$SC_RC|$SC_OUT|$(cat "$T/err")|$(rb | grep '^session sidA')" "sidA is compacted and held: rc 1, the way out on stderr (with the query the user gave), and the mark stays compacted"
 kill "$HP" 2>/dev/null; wait "$HP" 2>/dev/null
-rm -rf "$IC_TMP_BASE"; mkdir -p "$IC_TMP_BASE"
+rm -rf "$SC_TMP_BASE"; mkdir -p "$SC_TMP_BASE"
 sc exempt beta
 ck exempt-cli-no-round "1||smart-compact: no round is on|absent" "$SC_RC|$SC_OUT|$(cat "$T/err")|$([ -e "$SBOARD" ] && echo present || echo absent)" "no board: rc 1, nothing on stdout, 'no round is on' on stderr, and no board is made"
 fresh; live; P1=$LP; live; P2=$LP
@@ -477,7 +477,7 @@ sc exempt alpha
 ck exempt-cli-ambiguous "2||smart-compact: alpha is ambiguous:|  alpha (one) pid $P1
   alpha (two) pid $P2|started 1000
 session sidA sent 1100" "$SC_RC|$SC_OUT|$(head -n1 "$T/err")|$(tail -n +2 "$T/err" | sort)|$(rb)" "two sessions of the project alpha: rc 2, the same listing as unhold, and the board is as it was"
-rm -rf "$IC_TMP_BASE"; mkdir -p "$IC_TMP_BASE"
+rm -rf "$SC_TMP_BASE"; mkdir -p "$SC_TMP_BASE"
 sc exempt nope
 ck exempt-cli-no-round-unknown "1||smart-compact: no round is on|absent" "$SC_RC|$SC_OUT|$(cat "$T/err")|$([ -e "$SBOARD" ] && echo present || echo absent)" "no board and a session that matches nothing: the answer is still rc 1, 'no round is on' (the round is looked at before the session)"
 sc exempt alpha
@@ -491,7 +491,7 @@ sc exempt alpha beta
 ck exempt-two-arguments "2||1" "$SC_RC|$SC_OUT|$(grep -c "^$USAGE_LINE" "$T/err")" "two arguments: the usage on stderr, rc 2"
 sc --help
 ck usage-lists-exempt "1" "$(printf '%s\n' "$SC_OUT" | grep -c 'smart-compact exempt <session>')" "--help names smart-compact exempt <session>"
-rm -rf "$IC_TMP_BASE"
+rm -rf "$SC_TMP_BASE"
 
 # unhold sends SIGTERM to the pid the state records, when that is a smart-compact process that waits
 fresh; live; P1=$LP
@@ -511,7 +511,7 @@ ck unhold-not-held "1||alpha: not held|yes" "$SC_RC|$SC_OUT|$(cat "$T/err")|$(ki
 wstate sidA phase=waiting kind=forced pc_pid=0
 sc unhold alpha
 ck unhold-no-pid "1||alpha: not held" "$SC_RC|$SC_OUT|$(cat "$T/err")" "waiting but pc_pid is 0: not held"
-rm -f "$IC_TMP_BASE/-x/sidA/smart-compact-state"
+rm -f "$SC_TMP_BASE/-x/sidA/smart-compact-state"
 sc unhold alpha
 ck unhold-no-state "1||alpha: not held" "$SC_RC|$SC_OUT|$(cat "$T/err")" "no state file at all: not held"
 
@@ -543,7 +543,7 @@ rsess() {
   srow "$LP" "$LS" busy "$1" "$2" "${3:--}" "${4:-derived}"
   transcript "$1" "${5:-300000}" 600; mux_state "$1" "tmux /s %1"
 }
-rstart() { rm -rf "$T/projects" "$IC_TMP_BASE"; mkdir -p "$IC_TMP_BASE"; fresh; }
+rstart() { rm -rf "$T/projects" "$SC_TMP_BASE"; mkdir -p "$SC_TMP_BASE"; fresh; }
 
 rstart; rsess sidN1 /x/alpha one user; PN=$LP
 sc status
@@ -630,7 +630,7 @@ printf '%s\n❯%s\n%s\n' "$RULE" "$NB" "$RULE" > "$FAKE_SCREEN_DIR/%1"; echo "2 
 sc status
 ck status-round-skipped-plain "skipped" "$(row_of "$PB" | cut -f9)" "skipped, and the box is empty (the draft is gone): skipped alone"
 unset FAKE_SCREEN_DIR
-rm -rf "$IC_TMP_BASE"; mkdir -p "$IC_TMP_BASE"
+rm -rf "$SC_TMP_BASE"; mkdir -p "$SC_TMP_BASE"
 
 # ---- smart-compact __complete: the candidates the zsh completion offers ----
 # One line per session, <token> TAB <project> (<name>). The token is the first of the user's name, the project and
@@ -697,12 +697,12 @@ sc __complete foo
 ck complete-unknown "0||" "$SC_RC|$SC_OUT|$(cat "$T/err")" "an argument that is not exempt or unhold: nothing printed, rc 0"
 sc __complete
 ck complete-no-argument "0||" "$SC_RC|$SC_OUT|$(cat "$T/err")" "no argument: nothing printed, rc 0"
-rm -rf "$IC_TMP_BASE"; mkdir -p "$IC_TMP_BASE"
+rm -rf "$SC_TMP_BASE"; mkdir -p "$SC_TMP_BASE"
 
 # ---- __session_mux and __session_roll ----
-# another session's mux is read in a subshell: the caller's own IC_* stay as they are (the call writes to a file,
+# another session's mux is read in a subshell: the caller's own SC_* stay as they are (the call writes to a file,
 # not into $(...), which would be a subshell on its own and hide the difference)
-rm -rf "$T/projects" "$IC_TMP_BASE"; mkdir -p "$IC_TMP_BASE"
+rm -rf "$T/projects" "$SC_TMP_BASE"; mkdir -p "$SC_TMP_BASE"
 transcript sidM1 250000 600; mux_state sidM1 "tmux /s %7"
 transcript sidM2 250000 600
 TP1="$T/projects/-x/sidM1.jsonl"
@@ -710,10 +710,10 @@ ck mux-other-session "tmux /s %7" "$(ic __session_mux "$TP1" sidM1)" "the mux re
 ck mux-none-recorded "" "$(ic __session_mux "$T/projects/-x/sidM2.jsonl" sidM2)" "a session with no state file -> empty"
 ck mux-empty-transcript "" "$(ic __session_mux '' sidM1)" "an empty transcript path -> empty"
 ck mux-empty-session-id "" "$(ic __session_mux "$TP1" '')" "an empty sessionId -> empty"
-OWN="$(bash -c 'set -u; . "$1"; IC_phase=armed; IC_mux="screen mine"; IC_skip=1; IC_ledger=/l
+OWN="$(bash -c 'set -u; . "$1"; SC_phase=armed; SC_mux="screen mine"; SC_skip=1; SC_ledger=/l
   __session_mux "$2" sidM1 > "$3"
-  echo "$(cat "$3")|$IC_phase|$IC_mux|$IC_skip|$IC_ledger"' _ "$T/smart-compact-common.sh" "$TP1" "$T/mux-out")"
-ck mux-keeps-callers-state "tmux /s %7|armed|screen mine|1|/l" "$OWN" "the caller's IC_phase, IC_mux, IC_skip and IC_ledger are unchanged after the call"
+  echo "$(cat "$3")|$SC_phase|$SC_mux|$SC_skip|$SC_ledger"' _ "$T/smart-compact-common.sh" "$TP1" "$T/mux-out")"
+ck mux-keeps-callers-state "tmux /s %7|armed|screen mine|1|/l" "$OWN" "the caller's SC_phase, SC_mux, SC_skip and SC_ledger are unchanged after the call"
 
 # __session_roll <pid> <sessionId> <status> <now>: transcript, context, hot_until, mux, need; tab separated, - for an empty one
 NOW2=$(date +%s)

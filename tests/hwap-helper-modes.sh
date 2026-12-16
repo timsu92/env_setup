@@ -252,4 +252,20 @@ for mode in jq python; do
   if [[ "$out" == error:?*$'\n'x && "${out%x}" != *$'\n'*$'\n' ]]; then pass $mode "accounts: unparsable cswap output -> one error: line"
   else bad $mode "accounts: unparsable cswap output" "out='$out'"; fi
 done
+# without jq or python3, a `python` is taken only when it is version 3 (py2's stands in for python 2: its
+# version check fails, and so would anything else run with it)
+mkdir -p "$T/py2" "$T/py3"
+for d in py2 py3; do
+  for b in bash date cat; do ln -s "$(command -v $b)" "$T/$d/$b"; done
+  for b in cswap tmux screen; do ln -s "$TESTS_DIR/fakes/$b" "$T/$d/$b"; done
+done
+printf '#!/bin/sh\nexit 1\n' > "$T/py2/python"; chmod +x "$T/py2/python"
+ln -s "$(command -v python3)" "$T/py3/python"
+iso_guard "$T/py2" "$T/py2"; iso_guard "$T/py3" "$T/py3"
+rm -rf "$HD"
+printf '{"accounts":[%s]}' "$(acct ok 40.0 "$R5" 20.0 "$R7"),$(other)" > "$T/in.json"
+out="$(HWAP_HINT_DIR="$HD" STUB_JSON="$T/in.json" PATH="$T/py2" "$BASH_BIN" "$HELPER" current)"
+[ "$out" = error:no_json_parser ] && pass python2 "current: only a python 2 -> error:no_json_parser" || bad python2 "current: only a python 2" "got '$out'"
+out="$(HWAP_HINT_DIR="$HD" STUB_JSON="$T/in.json" PATH="$T/py3" "$BASH_BIN" "$HELPER" current)"
+same_cur "usage $K 40 $E5 20 $E7 $TAIL" "$out" && pass python3-named-python "current: a python that is version 3 is used" || bad python3-named-python "current" "got '$out'"
 exit $fail

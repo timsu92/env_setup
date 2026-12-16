@@ -1,19 +1,20 @@
 # The smart compact library, sourced (never executed) by the two flow scripts and the
 # smart-compact command. It sources the rest of the library from its own directory.
-# No top-level set/trap/exit/stdin read.
+# No top-level set/trap/exit/stdin read. When it cannot load, it says why on stderr and returns 1, so a
+# caller adds no message of its own.
 
 case "${BASH_SOURCE[0]}" in */*) __sc_dir="${BASH_SOURCE[0]%/*}" ;; *) __sc_dir=. ;; esac
 for __sc_lib in common-helpers.sh smart-compact-input-field.sh smart-compact-round.sh smart-compact-gate.sh; do
+  [ -r "$__sc_dir/$__sc_lib" ] || { echo "smart-compact: $__sc_lib not found" >&2; return 1; }
   # shellcheck source=/dev/null
   . "$__sc_dir/$__sc_lib" || return 1
 done
 unset __sc_dir __sc_lib
+# The role replaces common-helpers.sh last, so for a moment an older one can sit next to this file. It
+# reads the state into other variable names, and a hook would then write back a state it never read.
+declare -F __tmp_dir >/dev/null || { echo "smart-compact: common-helpers.sh is older than smart-compact-common.sh" >&2; return 1; }
 
-# ---- constants (the statusline's own are in common-helpers.sh) ----
-SMART_COMPACT_ARM_TASKS=2
-SMART_COMPACT_MARKER='[[STOP_FOR_COMPACT]]'
-SMART_COMPACT_HISTORY_PER_ACCOUNT=20
-
+# ---- constants (the statusline's own are in common-helpers.sh, each flow's own in its script) ----
 # How often a waiting gate asks the helper again while it keeps its last "switch" answer.
 SMART_COMPACT_ROUND_ASK_SEC="${SMART_COMPACT_ROUND_ASK_SEC:-120}"
 
@@ -52,15 +53,6 @@ SMART_COMPACT_QUEUED_RE=$'^ *(⎿|\xbf) +Queued'
 SMART_COMPACT_QUEUED_HINT=' · ctrl+x ctrl+s to send now'
 SMART_COMPACT_QUEUED_BOX_RE='^Press up to edit queued messages *$'
 SMART_COMPACT_PASTED_RE='\[Pasted text #[0-9]+( \+[0-9]+ lines)?\]'
-SMART_COMPACT_BOX_POLL_SEC="${SMART_COMPACT_BOX_POLL_SEC:-2}"
-
-# How long a stashed draft gets to come back after the PostCompact hook ended.
-SMART_COMPACT_RESTORE_WAIT_SEC="${SMART_COMPACT_RESTORE_WAIT_SEC:-10}"
-SMART_COMPACT_RESTORE_GIVEUP_SEC="${SMART_COMPACT_RESTORE_GIVEUP_SEC:-900}"
-
-# Claude Code puts a blocked prompt back only after its UserPromptSubmit hook ended: how long the
-# hold of a foreign compact waits for that before it gives the prompt up with a note.
-SMART_COMPACT_PROMPT_HOOK_WAIT_SEC="${SMART_COMPACT_PROMPT_HOOK_WAIT_SEC:-10}"
 
 # ---- cswap limits (the tests override them through the environment) ----
 CSWAP_ADD_TIMEOUT_SEC="${CSWAP_ADD_TIMEOUT_SEC:-30}"
@@ -71,42 +63,11 @@ CSWAP_KILL_AFTER_SEC="${CSWAP_KILL_AFTER_SEC:-5}"
 CSWAP_ADD_RETRY_SEC="${CSWAP_ADD_RETRY_SEC:-600}"
 
 # ---- copy texts (single-quoted: they contain backticks and CJK) ----
-SMART_COMPACT_PAUSE_TEXT='目前用量接近上限，系統會在這個 task 結束後壓縮對話並切換帳號。請把當前 task 做完，不要開始下一個 task，如果當前 task 已經完成，就直接停下。如果有需要使用者決定或確認的事項，請先記著並等使用者詢問時提問，不要等待回答。完成後，在最後一則訊息的最後一行單獨寫上 `[[STOP_FOR_COMPACT]]`，然後停止，不要再呼叫工具。系統預期停止時沒有任何的 subagent、shell、timer、monitor、`/loop`執行中，因此如果有需要在 compact 後使用的請先讓他跑完，或是先讓系統 compact 後再重新執行。'
-SMART_COMPACT_PLANNED_COMPACT_TEXT='使用者目前不在場，不知道上次查看之後發生了什麼事。摘要請保留這幾個 task 過程中發現的事、完成了什麼與結果如何，以及每一個還在等使用者回答的問題，讓使用者回來問的時候答得出來。compact 之後不用先回報，依摘要接著做下一個 task。'
-SMART_COMPACT_CANCEL_TEXT='用量已經恢復，不需要停下了。請忽略先前的暫停要求，繼續正常工作，不用寫 [[STOP_FOR_COMPACT]]。'
 SMART_COMPACT_CONTINUE_TEXT='繼續'
-
-# What /smart-compact-pause answers (the block reason, shown to the user only), by where the flow is.
-SMART_COMPACT_PAUSE_REPLY_STANDBY='smart compact：下一次計畫切換會暫停在 compact 之前'
-SMART_COMPACT_PAUSE_REPLY_ARMED='smart compact：agent 做完這個 task 停下後會暫停，不會自動 compact'
-SMART_COMPACT_PAUSE_REPLY_PAUSED='smart compact：已暫停在 compact 之前，自己 /compact 時照常切帳號'
-SMART_COMPACT_PAUSE_REPLY_LATER='smart compact：這次 compact 照常進行，下一次計畫切換會暫停在 compact 之前'
-
-# What /smart-compact-skip answers (the block reason, shown to the user only), by where the flow is.
-SMART_COMPACT_SKIP_REPLY='smart compact：這個窗口不再計畫切換，一輪也不等這個 session，強制切換照舊'
-SMART_COMPACT_SKIP_REPLY_ARMED='smart compact：暫停取消了，agent 不會停下來 compact，這個窗口不再計畫切換'
-SMART_COMPACT_SKIP_REPLY_STOPPED='smart compact：這次的 compact 取消了，這個窗口不再計畫切換，一輪也不等這個 session'
-SMART_COMPACT_SKIP_REPLY_TAKEOVER='smart compact：這個窗口不再計畫切換，已經開始的 compact 照常完成，之後不換帳號也不送「繼續」，強制切換照舊，一輪也不等這個 session'
-
-# What /smart-compact-resume answers, by where it leaves the flow.
-SMART_COMPACT_RESUME_REPLY_STOPPED='smart compact：已恢復，接下來一段時間沒有打字就會自動 compact'
-SMART_COMPACT_RESUME_REPLY_ARMED='smart compact：已取消暫停，agent 做完這個 task 停下後會自動 compact'
-SMART_COMPACT_RESUME_REPLY_STANDBY='smart compact：已清掉暫停、skip 與 suppress，下一次計畫切換照常進行'
-SMART_COMPACT_RESUME_REPLY_LATER='smart compact：已清掉暫停、skip 與 suppress，這次的流程照常進行'
-
-# ... and when text typed after it went back into the box: the text keeps idle_prompt from coming, so
-# that resume does nothing.
-SMART_COMPACT_RESUME_REPLY_TEXT='smart compact：指令後面帶了文字，所以這次 resume 沒有生效，要恢復請單獨送出 /smart-compact-resume'
-
-# No [[STOP_FOR_COMPACT]] marker on purpose: the forced flow's start already turned an armed or
-# stopped planned flow into its own queued phase, which a Stop without the marker leaves alone.
-SMART_COMPACT_STOP_TEXT='帳號用量已到上限，系統已排定在這一輪結束時壓縮對話並切換帳號。這個工具呼叫或這則訊息處理完就立刻停下，不要再呼叫任何工具，也不要開始新的工作，用一句話說明目前做到哪裡就結束這一輪。背景的 subagent 與 shell 可以繼續跑，不用等它們結束。compact 之後系統會叫你繼續。'
-SMART_COMPACT_FORCED_COMPACT_TEXT='這次 compact 是因為帳號用量到上限，工作被中途打斷。摘要請保留正在進行的工作做到哪一步、下一步要做什麼、還在背景執行的 subagent 與 shell，以及每一個還在等使用者回答的問題。compact 之後依摘要接著做。'
 
 # Not the planned flow's text, which says the user is away and to go on: the user may well be at
 # this idle session, and nothing is typed into it after this compact.
 SMART_COMPACT_NUDGE_COMPACT_TEXT='這次 compact 是因為這台機器要切換帳號，趁這個 session 的 cache 還熱先壓縮，不是使用者要求的。摘要請保留目前做到哪裡、完成了什麼，以及每一個還在等使用者回答的問題。compact 之後不要開始新的工作，等使用者的下一個指令。'
-SMART_COMPACT_BLOCK_REASON='帳號用量已到上限，系統先壓縮對話並切換帳號，完成後會自動送出這則 prompt。'
 
 # ---- context size ----
 # __context_ready <transcript_path>: 0 when the main conversation's context (input, cache read and
@@ -148,21 +109,21 @@ __context_tokens() {
   return 0
 }
 
-# __scan_run <transcript_path> <scan function> [<last line>]: runs the scan in a process substitution
-# and puts its answers in __SCAN_OUT: the first line, or up to <last line>. 1 when it cannot read the
-# transcript or has no tool or parser. The stopping steps are those at __context_ready.
+# __scan_run <file> <scan function> [<last line>]: runs the scan of <file> (a transcript or the prompt
+# history) in a process substitution and puts its answers in __SCAN_OUT: the first line, or up to <last
+# line>. 1 when it cannot read the file or has no tool or parser. The stopping steps are those at __context_ready.
 __scan_run() {
-  local tp="${1:-}" fn="$2" last="${3:-}" py="" size1 size2 tries=0 c fd spid line
-  [ -n "$tp" ] && [ -f "$tp" ] && [ -r "$tp" ] || return 1
+  local file="${1:-}" fn="$2" last="${3:-}" py="" size1 size2 tries=0 c fd spid line
+  [ -n "$file" ] && [ -f "$file" ] && [ -r "$file" ] || return 1
   for c in tac tail wc grep head; do command -v "$c" >/dev/null 2>&1 || return 1; done
   py="$(__json_parser)" || return 1
   while :; do
-    size1="$(wc -c < "$tp" 2>/dev/null)"
+    size1="$(wc -c < "$file" 2>/dev/null)"
     __SCAN_OUT='' spid=''
     if [ -z "$last" ]; then
-      exec {fd}< <(exec 2>/dev/null; printf '%s\n' "$BASHPID"; "$fn" "$tp" "$py" | head -n1)
+      exec {fd}< <(exec 2>/dev/null; printf '%s\n' "$BASHPID"; "$fn" "$file" "$py" | head -n1)
     else
-      exec {fd}< <(exec 2>/dev/null; printf '%s\n' "$BASHPID"; "$fn" "$tp" "$py")
+      exec {fd}< <(exec 2>/dev/null; printf '%s\n' "$BASHPID"; "$fn" "$file" "$py")
     fi
     IFS= read -r spid <&"$fd" || true
     while IFS= read -r line <&"$fd"; do
@@ -172,7 +133,7 @@ __scan_run() {
     done
     exec {fd}<&-
     __context_stop "$spid"
-    size2="$(wc -c < "$tp" 2>/dev/null)"
+    size2="$(wc -c < "$file" 2>/dev/null)"
     [ "$size1" = "$size2" ] && break
     tries=$((tries + 1))
     [ "$tries" -lt 2 ] || break
@@ -215,11 +176,11 @@ __context_scan() {
 # __tail_lines <file>: the lines newest first. A last line without its newline is still being written
 # and tac would glue it to the one before it, so it is cut off.
 __tail_lines() {
-  local tp="$1" plen=0
-  [ -z "$(tail -c1 "$tp")" ] || plen="$(tail -n1 "$tp" | wc -c)"
+  local file="$1" plen=0
+  [ -z "$(tail -c1 "$file")" ] || plen="$(tail -n1 "$file" | wc -c)"
   plen="${plen//[[:space:]]/}"
   case "$plen" in ''|*[!0-9]*) plen=0 ;; esac
-  if [ "$plen" -gt 0 ]; then tac "$tp" | tail -c +"$((plen + 1))"; else tac "$tp"; fi
+  if [ "$plen" -gt 0 ]; then tac "$file" | tail -c +"$((plen + 1))"; else tac "$file"; fi
 }
 
 # __context_filter [<text>...]: stdin lines holding one of the texts. -a, so a tool result with binary
@@ -438,14 +399,14 @@ __hot_convert() {
 }
 
 # ---- state writes and locks ----
-# Writes every IC_<key> atomically (temp file in the same directory, then mv).
+# Writes every SC_<key> atomically (temp file in the same directory, then mv).
 __state_write() {
   local __k __n __v __tmp
   [ -n "${1:-}" ] || return 1
   mkdir -p "$1" 2>/dev/null || return 1
   __tmp="$(mktemp "$1/smart-compact-state.XXXXXX" 2>/dev/null)" || return 1
-  for __k in $__IC_STATE_KEYS; do
-    __n="IC_$__k"
+  for __k in $__SC_STATE_KEYS; do
+    __n="SC_$__k"
     __v="${!__n:-}"
     printf '%s=%s\n' "$__k" "${__v//$'\n'/ }"
   done > "$__tmp" 2>/dev/null && mv -f "$__tmp" "$1/smart-compact-state" 2>/dev/null || { rm -f "$__tmp" 2>/dev/null; return 1; }
@@ -458,7 +419,7 @@ __session_skips() {
   [ -n "${1:-}" ] || return 1
   (
     __state_read "$1"
-    [ "$IC_skip" = 1 ] || exit 1
+    [ "$SC_skip" = 1 ] || exit 1
     read -r __k __r5 __r7 _ <<< "$(__obs_now)"
     __skip_holds "${__k:-}" "${__r5:-}" "${__r7:-}"
   )
@@ -481,8 +442,8 @@ __session_pause_flag() {
   [ -n "${1:-}" ] || return 1
   (
     __state_read "$1"
-    [ "$IC_pause" = 1 ] || exit 1
-    __obs_same "$IC_pause_obs" "$(__obs_now)"
+    [ "$SC_pause" = 1 ] || exit 1
+    __obs_same "$SC_pause_obs" "$(__obs_now)"
   )
 }
 
@@ -506,8 +467,55 @@ __unlock() {
   return 0
 }
 
+# ---- the hook input ----
+# __hook_field <key>: a top-level field of the hook input in INPUT as text, a nested value as compact
+# JSON. Nothing when it cannot be read. python gets the input on stdin, not in an environment variable,
+# which Linux caps at 128 KB.
+__hook_field() {
+  local py
+  if command -v jq >/dev/null 2>&1; then
+    printf '%s' "$INPUT" | jq -r --arg k "$1" '(.[$k] // empty) | if type == "string" then . else tojson end' 2>/dev/null
+  else
+    py="$(__json_parser)" || return 0
+    printf '%s' "$INPUT" | SC_KEY="$1" "$py" -c '
+import json, os, sys
+d = json.loads(sys.stdin.read() or "{}")
+v = d.get(os.environ.get("SC_KEY", ""), "")
+print(v if isinstance(v, str) else json.dumps(v, separators=(",", ":"), ensure_ascii=False), end="")
+' 2>/dev/null
+  fi
+}
+
+# ---- the flows' exit code ----
+# __rc_file_setup: called by each flow once it has loaded the library, never at source time.
+# `exit` is shadowed on purpose: every exit stores its code before it sets __RC_EXITING, and the EXIT
+# trap writes the code to the entry's rc file (SMART_COMPACT_RC_FILE) only then. A fatal signal the flow
+# does not trap also runs the EXIT trap, with a stale $? and no `exit` call, so nothing is written and the
+# entry keeps `wait`'s 128+n.
+__rc_file_setup() {
+  __RC_FILE="${SMART_COMPACT_RC_FILE-}" __RC_EXITING=0 __RC_CODE=
+  unset SMART_COMPACT_RC_FILE
+  exit() { local rc=$?; __RC_CODE="${1:-$rc}"; __RC_EXITING=1; builtin exit "$__RC_CODE"; }
+  [ -z "$__RC_FILE" ] || trap '[ "$__RC_EXITING" = 0 ] || { printf "%s\n" "$__RC_CODE" > "$__RC_FILE"; } 2>/dev/null' EXIT
+}
+
+# ---- hook output ----
+# Only backslashes and double quotes are escaped: the texts are one line each.
+__json_str() { local t="${1//\\/\\\\}"; printf '%s' "${t//\"/\\\"}"; }
+
+# __emit_context <event> <text>: the additionalContext JSON on stdout.
+__emit_context() {
+  printf '{"hookSpecificOutput":{"hookEventName":"%s","additionalContext":"%s"}}\n' "$1" "$(__json_str "$2")"
+}
+
+# __emit_block <reason>: UserPromptSubmit's block. Claude Code shows the reason to the user only, and
+# no turn runs.
+__emit_block() {
+  printf '{"decision":"block","reason":"%s"}\n' "$(__json_str "$1")"
+}
+
 # ---- processes and prompts ----
-# __proc_claude_alive: true while the claude process exists and is not a zombie. With IC_CLAUDE_START
+# __proc_claude_alive: true while the claude process exists and is not a zombie. With SC_CLAUDE_START
 # set, a process with another start time is a reused pid and counts as gone.
 __proc_claude_alive() {
   local __pid __s
@@ -516,7 +524,7 @@ __proc_claude_alive() {
   { read -r __s < "/proc/$__pid/stat"; } 2>/dev/null || return 1
   __s="${__s##*) }"
   [ "${__s%% *}" != Z ] || return 1
-  [ -z "${IC_CLAUDE_START:-}" ] || [ "$(__proc_start "$__pid")" = "$IC_CLAUDE_START" ]
+  [ -z "${SC_CLAUDE_START:-}" ] || [ "$(__proc_start "$__pid")" = "$SC_CLAUDE_START" ]
 }
 
 # __is_handback <prompt>: true for a prompt Claude Code submits itself (a background agent's hand-back,

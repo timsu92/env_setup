@@ -11,10 +11,10 @@
 # "<hint> <more> <pasted>" and then the rows (prompt prefix or 2-space indent and trailing spaces
 # dropped). Byte-based (LC_ALL=C).
 __mux_box_scan() {
-  IC_P="$1" IC_R="$2" IC_M="${3:-}" IC_HINT="$SMART_COMPACT_STASH_HINT_RE" IC_MORE="$SMART_COMPACT_BOX_MORE_RE" \
-    IC_PASTED="$SMART_COMPACT_PASTED_RE" IC_SEND="$SMART_COMPACT_DIALOG_SEND_RE" \
-    IC_QUE="$SMART_COMPACT_QUEUED_RE" IC_QH="$SMART_COMPACT_QUEUED_HINT" IC_QH2="${SMART_COMPACT_QUEUED_HINT/·/$'\xb7'}" \
-    IC_QBOX="$SMART_COMPACT_QUEUED_BOX_RE" LC_ALL=C awk '
+  SC_P="$1" SC_R="$2" SC_M="${3:-}" SC_HINT="$SMART_COMPACT_STASH_HINT_RE" SC_MORE="$SMART_COMPACT_BOX_MORE_RE" \
+    SC_PASTED="$SMART_COMPACT_PASTED_RE" SC_SEND="$SMART_COMPACT_DIALOG_SEND_RE" \
+    SC_QUE="$SMART_COMPACT_QUEUED_RE" SC_QH="$SMART_COMPACT_QUEUED_HINT" SC_QH2="${SMART_COMPACT_QUEUED_HINT/·/$'\xb7'}" \
+    SC_QBOX="$SMART_COMPACT_QUEUED_BOX_RE" LC_ALL=C awk '
     function isrule(s,    t, n) { t = s; sub(/ +$/, "", t); n = 0
       while (index(t, R) == 1) { t = substr(t, length(R) + 1); n++ }
       return t == "" && n >= 8 }
@@ -27,13 +27,13 @@ __mux_box_scan() {
     # A border that shows "↑ N more" / "↓ N more": rules, a space, the marker.
     function ismore(s,    t, n) { t = s; n = 0
       while (index(t, R) == 1) { t = substr(t, length(R) + 1); n++ }
-      return n >= 3 && substr(t, 1, 1) == " " && t ~ ENVIRON["IC_MORE"] }
+      return n >= 3 && substr(t, 1, 1) == " " && t ~ ENVIRON["SC_MORE"] }
     function rtrim(s) { sub(/ +$/, "", s); return s }
     # The queued line: the head, then nothing or the start of the hint.
-    function isqueued(s,    t) { if (s !~ ENVIRON["IC_QUE"]) return 0
-      t = s; sub(ENVIRON["IC_QUE"], "", t); t = rtrim(t)
-      return t == "" || index(ENVIRON["IC_QH"], t) == 1 || index(ENVIRON["IC_QH2"], t) == 1 }
-    BEGIN { P = ENVIRON["IC_P"]; R = ENVIRON["IC_R"] }
+    function isqueued(s,    t) { if (s !~ ENVIRON["SC_QUE"]) return 0
+      t = s; sub(ENVIRON["SC_QUE"], "", t); t = rtrim(t)
+      return t == "" || index(ENVIRON["SC_QH"], t) == 1 || index(ENVIRON["SC_QH2"], t) == 1 }
+    BEGIN { P = ENVIRON["SC_P"]; R = ENVIRON["SC_R"] }
     { L[NR] = $0 }
     END {
       found = 0
@@ -57,15 +57,15 @@ __mux_box_scan() {
       hint1 = 0; dlg = 0
       for (k = bi - 2; k >= 1; k--) {
         if (L[k] ~ /^ *$/) continue
-        if (L[k] ~ /^          /) { if (L[k] ~ ENVIRON["IC_HINT"]) hint1 = 1; continue }
-        if (k == bi - 2) { if (L[k] ~ ENVIRON["IC_HINT"]) hint1 = 1; continue }
-        dlg = (L[k] ~ ENVIRON["IC_SEND"]); break
+        if (L[k] ~ /^          /) { if (L[k] ~ ENVIRON["SC_HINT"]) hint1 = 1; continue }
+        if (k == bi - 2) { if (L[k] ~ ENVIRON["SC_HINT"]) hint1 = 1; continue }
+        dlg = (L[k] ~ ENVIRON["SC_SEND"]); break
       }
       que = 0
       for (k = bi - 2; k >= 1; k--) if (isqueued(L[k])) { que = 1; break }
       r = L[bi]; qbox = 0
-      if (n == 1 && index(r, P) == 1) { r = substr(r, length(P) + 1); qbox = (rtrim(r) ~ ENVIRON["IC_QBOX"]) }
-      if (ENVIRON["IC_M"] == "rows") {
+      if (n == 1 && index(r, P) == 1) { r = substr(r, length(P) + 1); qbox = (rtrim(r) ~ ENVIRON["SC_QBOX"]) }
+      if (ENVIRON["SC_M"] == "rows") {
         hint = hint1
         more = (ismore(L[bi - 1]) || ismore(L[bj]))
         r = L[bi]; if (index(r, P) == 1) r = substr(r, length(P) + 1); else r = substr(r, 3)
@@ -75,11 +75,11 @@ __mux_box_scan() {
           rows = rows "\n" rtrim(r)
         }
         # (rows joined by a space: a placeholder wrapped at one of its spaces lost it)
-        pj = rows; gsub(/\n/, " ", pj); pasted = (pj ~ ENVIRON["IC_PASTED"])
+        pj = rows; gsub(/\n/, " ", pj); pasted = (pj ~ ENVIRON["SC_PASTED"])
         printf "%d %d %d\n%s\n", hint, more, pasted, rows
         exit
       }
-      if (ENVIRON["IC_M"] == "text") printf "%s", btext
+      if (ENVIRON["SC_M"] == "text") printf "%s", btext
       else printf "%d %d %d %d %d %d", n, row, has, dlg, que, qbox
     }'
 }
@@ -114,10 +114,10 @@ __mux_pane_width() {
 # __mux_dialog_scan < screen: 1 when the dialog footer holds SMART_COMPACT_DIALOG_HINT_RE (a dialog
 # that took the whole input area; only asked when no box was found), else 0.
 __mux_dialog_scan() {
-  IC_HINT="$SMART_COMPACT_DIALOG_HINT_RE" IC_N="$SMART_COMPACT_DIALOG_FOOTER_LINES" LC_ALL=C awk '
+  SC_HINT="$SMART_COMPACT_DIALOG_HINT_RE" SC_N="$SMART_COMPACT_DIALOG_FOOTER_LINES" LC_ALL=C awk '
     /[^ ]/ { L[++n] = $0 }
     END { d = 0
-      for (i = n; i >= 1 && i > n - ENVIRON["IC_N"]; i--) if (tolower(L[i]) ~ ENVIRON["IC_HINT"]) d = 1
+      for (i = n; i >= 1 && i > n - ENVIRON["SC_N"]; i--) if (tolower(L[i]) ~ ENVIRON["SC_HINT"]) d = 1
       print d }'
 }
 
@@ -144,7 +144,7 @@ __mux_inputbox_state() {
       ;;
     screen)
       [ -n "${2:-}" ] && [ -n "${3:-}" ] || { printf unsure; return 0; }
-      __f="${IC_TMP_BASE:-/tmp/claude-$(id -u)}"
+      __f="$(__tmp_dir)"
       mkdir -p "$__f" 2>/dev/null && __f="$(mktemp "$__f/ic-hardcopy.XXXXXX" 2>/dev/null)" || { printf unsure; return 0; }
       if ! screen -S "$2" -p "$3" -X hardcopy "$__f" >/dev/null 2>&1; then
         rm -f "$__f"; printf unsure; return 0
@@ -156,12 +156,8 @@ __mux_inputbox_state() {
       __box="$(tr '\000' '\001' < "$__f" 2>/dev/null | __mux_box_scan $'o\xa0' $'\001')"
       [ -n "$__box" ] || __dlg="$(__mux_dialog_scan < "$__f" 2>/dev/null)"
       rm -f "$__f"
-      # A keystroke between the hardcopy and this query moves the cursor off column 3: draft. screen shows
-      # the answer as a message and stops updating the window for msgwait (5 s), so msgwait is 0 around the
-      # query and then screen's default 5 again: screen cannot tell the user's own value.
-      screen -S "$2" -p "$3" -X msgwait 0 >/dev/null 2>&1
-      __cur="$(screen -S "$2" -p "$3" -Q info 2>/dev/null)"; __rc=$?
-      screen -S "$2" -p "$3" -X msgwait 5 >/dev/null 2>&1
+      # A keystroke between the hardcopy and this query moves the cursor off column 3: draft.
+      __cur="$(__screen_msgwait0 "$2" "$3" screen -S "$2" -p "$3" -Q info 2>/dev/null)"; __rc=$?
       [ "$__rc" = 0 ] || { printf unsure; return 0; }
       __x="$(printf '%s' "$__cur" | sed -n '1s/^(\([0-9]*\),[0-9]*).*/\1/p')"
       ;;
@@ -223,11 +219,10 @@ __mux_type() {
   case "${1:-}" in
     tmux) tmux -S "$2" send-keys -l -t "$3" "$4" >/dev/null 2>&1 ;;
     screen)
-      __d="${IC_TMP_BASE:-/tmp/claude-$(id -u)}"
+      __d="$(__tmp_dir)"
       mkdir -p "$__d" 2>/dev/null && __f="$(mktemp "$__d/ic-type.XXXXXX" 2>/dev/null)" || return 1
       printf '%s' "$4" > "$__f" || { rm -f "$__f"; return 1; }
-      screen -S "$2" -p "$3" -X readreg s "$__f" >/dev/null 2>&1 \
-        && screen -S "$2" -p "$3" -X paste s >/dev/null 2>&1; __rc=$?
+      __screen_paste_reg "$2" "$3" "$__f"; __rc=$?
       rm -f "$__f"
       return "$__rc" ;;
     *) return 1 ;;
@@ -255,7 +250,7 @@ __mux_key() {
 # up under one byte per character; the rows do not and are left out.
 __mux_box_head_screen() {
   local __f __h __i
-  __f="${IC_TMP_BASE:-/tmp/claude-$(id -u)}"
+  __f="$(__tmp_dir)"
   mkdir -p "$__f" 2>/dev/null && __f="$(mktemp "$__f/ic-hardcopy.XXXXXX" 2>/dev/null)" || return 1
   if ! screen -S "$1" -p "$2" -X hardcopy "$__f" >/dev/null 2>&1; then rm -f "$__f"; return 1; fi
   for __i in 1 2 3 4 5 6 7 8 9 10; do
@@ -268,15 +263,32 @@ __mux_box_head_screen() {
   printf '%s\n' "$__h"
 }
 
+# __screen_msgwait0 <sty> <window> <command...>: runs <command> with screen's msgwait at 0, then back at
+# screen's default 5, and returns <command>'s rc. screen shows a query's answer or a paste as a message
+# and stops updating the window for msgwait (5 s); msgwait cannot be queried, so the user's own value
+# cannot be put back.
+__screen_msgwait0() {
+  local __rc
+  screen -S "$1" -p "$2" -X msgwait 0 >/dev/null 2>&1
+  "${@:3}"; __rc=$?
+  screen -S "$1" -p "$2" -X msgwait 5 >/dev/null 2>&1
+  return "$__rc"
+}
+
+# __screen_paste_reg <sty> <window> <file>: <file> into register s, then pasted.
+__screen_paste_reg() {
+  screen -S "$1" -p "$2" -X readreg s "$3" >/dev/null 2>&1 \
+    && screen -S "$1" -p "$2" -X paste s >/dev/null 2>&1
+}
+
 # __mux_paste <backend words...> <text>: <text> as one bracketed paste, so its newlines do not submit.
 # tmux: a named buffer of this process, deleted afterwards, so the user's own buffers are untouched.
 # screen: the file carries the paste markers itself (screen's paste adds none) and goes through
-# register s, not the paste buffer `.`; msgwait cannot be queried, so it is set back to screen's
-# default 5 on every path. The backend's rc.
+# register s, not the paste buffer `.`. The backend's rc.
 __mux_paste() {
   local __d __f __b __rc
   [ -n "$4" ] || return 1
-  __d="${IC_TMP_BASE:-/tmp/claude-$(id -u)}"
+  __d="$(__tmp_dir)"
   mkdir -p "$__d" 2>/dev/null && __f="$(mktemp "$__d/ic-paste.XXXXXX" 2>/dev/null)" || return 1
   case "${1:-}" in
     tmux)
@@ -287,10 +299,7 @@ __mux_paste() {
       [ "$__rc" = 0 ] || tmux -S "$2" delete-buffer -b "$__b" >/dev/null 2>&1 ;;
     screen)
       printf '\033[200~%s\033[201~' "$4" > "$__f" || { rm -f "$__f"; return 1; }
-      screen -S "$2" -p "$3" -X msgwait 0 >/dev/null 2>&1
-      screen -S "$2" -p "$3" -X readreg s "$__f" >/dev/null 2>&1 \
-        && screen -S "$2" -p "$3" -X paste s >/dev/null 2>&1; __rc=$?
-      screen -S "$2" -p "$3" -X msgwait 5 >/dev/null 2>&1 ;;
+      __screen_msgwait0 "$2" "$3" __screen_paste_reg "$2" "$3" "$__f"; __rc=$? ;;
     *) __rc=1 ;;
   esac
   rm -f "$__f"
@@ -319,20 +328,20 @@ __mux_put() {
 # ---- clearing a draft out of the box before /compact ----
 # Shared by the forced flow (its own box) and __round_nudge (another session's). Ctrl+S is a one-slot
 # stash and pressed on an empty box pops it, so a caller sends it at most once per compact, after it
-# has won its lock. These work on the caller's HW_PLAN and HW_DRAFT_* (a caller other than the forced
+# has won its lock. These work on the caller's BOX_PLAN and BOX_DRAFT_* (a caller other than the forced
 # flow makes them local). On screen only the box state and the stash hint are read, never the rows.
 
-# __box_plan <backend words...>: one look at the box, the decision in HW_PLAN: none, stash (a draft and
+# __box_plan <backend words...>: one look at the box, the decision in BOX_PLAN: none, stash (a draft and
 # no stash hint) or retype (with the hint, Ctrl+S would overwrite the user's own stash). The rows go in
-# HW_DRAFT_ROWS (HW_DRAFT_N), HW_DRAFT_READABLE says whether they are the whole text, HW_DRAFT_TEXT is
+# BOX_DRAFT_ROWS (BOX_DRAFT_N), BOX_DRAFT_READABLE says whether they are the whole text, BOX_DRAFT_TEXT is
 # the text to type back. On screen a draft with no hint is a stash with no rows. 0: decided. 2: not now
 # (a dialog, or a hinted draft that cannot be read whole). 1: no.
 __box_plan() {
   local head rows hint more pasted w again
-  HW_PLAN=none HW_DRAFT_ROWS='' HW_DRAFT_READABLE=0 HW_DRAFT_TEXT='' HW_DRAFT_N=0
+  BOX_PLAN=none BOX_DRAFT_ROWS='' BOX_DRAFT_READABLE=0 BOX_DRAFT_TEXT='' BOX_DRAFT_N=0
   for ((again = 0; again < 3; again++)); do
     case "$(__mux_inputbox_state "$@")" in
-      empty|placeholder) HW_PLAN=none; return 0 ;;
+      empty|placeholder) BOX_PLAN=none; return 0 ;;
       draft) ;;
       dialog) return 2 ;;
       *) return 1 ;;
@@ -341,7 +350,7 @@ __box_plan() {
       head="$(__mux_box_head_screen "$2" "$3")" || return 1
       read -r hint more pasted <<< "$head"
       [ "$hint" = 1 ] && return 2
-      HW_PLAN=stash
+      BOX_PLAN=stash
       return 0
     fi
     [ "$1" = tmux ] || return 1
@@ -351,15 +360,15 @@ __box_plan() {
     read -r hint more pasted <<< "$head"
     # The box changed between the two captures (it reads empty now): look again, a few times.
     [ -n "${rows//[$'\n ']/}" ] || continue
-    HW_DRAFT_ROWS="$rows" HW_DRAFT_N="$(printf '%s\n' "$rows" | wc -l)"
+    BOX_DRAFT_ROWS="$rows" BOX_DRAFT_N="$(printf '%s\n' "$rows" | wc -l)"
     if [ "$hint" != 1 ]; then
-      HW_PLAN=stash HW_DRAFT_READABLE=1
-      [ "$more" = 0 ] && [ "$pasted" = 0 ] || HW_DRAFT_READABLE=0
+      BOX_PLAN=stash BOX_DRAFT_READABLE=1
+      [ "$more" = 0 ] && [ "$pasted" = 0 ] || BOX_DRAFT_READABLE=0
       return 0
     fi
     if [ "$more" = 0 ] && [ "$pasted" = 0 ] && w="$(__mux_pane_width "$2" "$3")" \
-      && HW_DRAFT_TEXT="$(printf '%s' "$rows" | __box_unwrap $((w - 4)))"; then
-      HW_PLAN=retype HW_DRAFT_READABLE=1
+      && BOX_DRAFT_TEXT="$(printf '%s' "$rows" | __box_unwrap $((w - 4)))"; then
+      BOX_PLAN=retype BOX_DRAFT_READABLE=1
       return 0
     fi
     return 2
@@ -373,14 +382,14 @@ __box_plan() {
 __box_draft_write() {
   local tmp stamp='' textl='' savedl=''
   rm -f "$1" 2>/dev/null
-  [ "$HW_PLAN" != none ] || return 0
+  [ "$BOX_PLAN" != none ] || return 0
   [ -z "${2:-}" ] || stamp="round=$2 at=${3:-0}"$'\n'
-  if [ "$HW_PLAN" = retype-pending ]; then
-    textl="${HW_DRAFT_TEXT//\\/\\\\}"; textl="text=${textl//$'\n'/\\n}"$'\n'
+  if [ "$BOX_PLAN" = retype-pending ]; then
+    textl="${BOX_DRAFT_TEXT//\\/\\\\}"; textl="text=${textl//$'\n'/\\n}"$'\n'
   fi
   [ -z "${2:-}" ] || [ -z "${BOX_SAVED_PATH:-}" ] || savedl="saved=$BOX_SAVED_PATH"$'\n'
   tmp="$(mktemp "$1.XXXXXX" 2>/dev/null)" \
-    && { printf 'mode=%s\nreadable=%s\n%s%s%s%s\n' "$HW_PLAN" "$HW_DRAFT_READABLE" "$stamp" "$textl" "$savedl" "$HW_DRAFT_ROWS" > "$tmp" \
+    && { printf 'mode=%s\nreadable=%s\n%s%s%s%s\n' "$BOX_PLAN" "$BOX_DRAFT_READABLE" "$stamp" "$textl" "$savedl" "$BOX_DRAFT_ROWS" > "$tmp" \
       && mv -f "$tmp" "$1" || rm -f "$tmp"; } 2>/dev/null
 }
 
@@ -415,9 +424,9 @@ __box_draft_read() {
   return 0
 }
 
-# __hw_box_cleared <backend words...>: waits up to 1 s for the box to read
+# __box_cleared <backend words...>: waits up to 1 s for the box to read
 # empty (or a placeholder: nothing typed).
-__hw_box_cleared() {
+__box_cleared() {
   local i
   for i in 1 2 3 4 5 6 7 8 9 10; do
     case "$(__mux_inputbox_state "$@")" in empty|placeholder) return 0 ;; esac
@@ -426,16 +435,16 @@ __hw_box_cleared() {
   return 1
 }
 
-# __hw_box_rows <backend words...>: the box's rows now (no header), or fails.
-__hw_box_rows() {
+# __box_rows <backend words...>: the box's rows now (no header), or fails.
+__box_rows() {
   local r
   r="$(__mux_box_read "$2" "$3")" || return 1
   case "$r" in *$'\n'*) printf '%s' "${r#*$'\n'}" ;; esac
 }
 
-# __hw_send_keys <backend words...> <key...>: at most 40 keys per send-keys call, because Claude Code
+# __box_send_keys <backend words...> <key...>: at most 40 keys per send-keys call, because Claude Code
 # ignores a whole send-keys of 64 keys or more.
-__hw_send_keys() {
+__box_send_keys() {
   local -a bw=("$1" "$2" "$3") k
   shift 3
   while [ "$#" -gt 0 ]; do
@@ -445,9 +454,9 @@ __hw_send_keys() {
   done
 }
 
-# __hw_rows_below <backend words...>: how many box rows are below the cursor's
+# __box_rows_below <backend words...>: how many box rows are below the cursor's
 # row (0 when it cannot be told).
-__hw_rows_below() {
+__box_rows_below() {
   local scr cur y n row
   scr="$(tmux -S "$2" capture-pane -p -t "$3" 2>/dev/null)" || { echo 0; return; }
   read -r _ cur _ <<< "$(tmux -S "$2" display-message -p -t "$3" '#{cursor_x} #{cursor_y} #{pane_in_mode}' 2>/dev/null)"
@@ -458,18 +467,18 @@ __hw_rows_below() {
   echo "$y"
 }
 
-# __hw_clear <backend words...>: empties a box holding HW_DRAFT_ROWS. Ctrl+U deletes only what is
+# __box_clear <backend words...>: empties a box holding BOX_DRAFT_ROWS. Ctrl+U deletes only what is
 # before the cursor in its line, so the cursor goes to the last row first (one Down per row below it,
 # never more: Down on the last row recalls history) and to its end, then 2N-1 Ctrl+U. Whether Down
 # and Ctrl+E move by visual row is not known, so after each round another goes out only when what is
 # left is exactly the first rows of the draft: nothing the draft did not have is ever cleared. 1 when
 # it does not get empty.
-__hw_clear() {
+__box_clear() {
   local i k n below now left prevlen=-1 draft
   local -a keys
-  draft=$'\n'"$HW_DRAFT_ROWS"$'\n'
+  draft=$'\n'"$BOX_DRAFT_ROWS"$'\n'
   for ((i = 0; i < 4; i++)); do
-    now="$(__hw_box_rows "$@")" || return 1
+    now="$(__box_rows "$@")" || return 1
     [ -n "${now//[$'\n ']/}" ] || return 0
     if [ "$i" -gt 0 ]; then
       left="$now"
@@ -481,13 +490,13 @@ __hw_clear() {
       prevlen=${#now}
     fi
     n="$(printf '%s\n' "$now" | wc -l)"
-    below="$(__hw_rows_below "$@")"
+    below="$(__box_rows_below "$@")"
     keys=()
     for ((k = 0; k < below; k++)); do keys+=(Down); done
     keys+=(C-e)
     for ((k = 1; k < 2 * n; k++)); do keys+=(C-u); done
-    __hw_send_keys "$@" "${keys[@]}" || return 1
-    __hw_box_cleared "$@" && return 0
+    __box_send_keys "$@" "${keys[@]}" || return 1
+    __box_cleared "$@" && return 0
   done
   return 1
 }
@@ -503,7 +512,7 @@ __box_submit() {
   [ -z "${BOX_BEFORE_SUBMIT:-}" ] || "$BOX_BEFORE_SUBMIT" "$@" || return 2
   if ! __mux_type "$@" "$t"; then
     # (read for up to 1 s, not once: a box still redrawing must not pass for one without <text>)
-    __hw_box_cleared "$@" && return 2
+    __box_cleared "$@" && return 2
     return 3
   fi
   __mux_cr "$@" && return 0
@@ -519,21 +528,21 @@ __box_stash_send() {
   local t="$1" rc
   shift
   __mux_key "$@" C-s || return 2
-  __hw_box_cleared "$@" || return 1
+  __box_cleared "$@" || return 1
   __box_submit "$t" "$@"; rc=$?
   [ "$rc" = 2 ] && __mux_key "$@" C-s
   return "$rc"
 }
 
-# __box_retype_send <text> <backend words...>: clears a box read as HW_DRAFT_ROWS, types <text> and a CR,
+# __box_retype_send <text> <backend words...>: clears a box read as BOX_DRAFT_ROWS, types <text> and a CR,
 # and types the draft back at once. 1: it did not get empty (what was cleared is typed back). 2: <text>
 # did not go in (the draft is typed back). 3: the CR failed and nothing is typed after it. A draft that
 # is not typed back is kept in a copy (__box_save), so it is never lost.
 __box_retype_send() {
   local t="$1" now rc
   shift
-  if ! __hw_clear "$@"; then
-    now="$(__hw_box_rows "$@")" && [ "$now" = "$HW_DRAFT_ROWS" ] && return 1
+  if ! __box_clear "$@"; then
+    now="$(__box_rows "$@")" && [ "$now" = "$BOX_DRAFT_ROWS" ] && return 1
     __box_type_back "$@"
     return 1
   fi
@@ -593,11 +602,11 @@ __box_stash_look() {
   return 0
 }
 
-# __box_type_back <backend words...>: puts HW_DRAFT_TEXT back into the box
+# __box_type_back <backend words...>: puts BOX_DRAFT_TEXT back into the box
 # (__mux_put: pasted when it has more than one line), or keeps it (__box_save)
 # when that fails.
 __box_type_back() {
-  __mux_put "$@" "$HW_DRAFT_TEXT" && return 0
+  __mux_put "$@" "$BOX_DRAFT_TEXT" && return 0
   __box_save
   return 1
 }
@@ -620,10 +629,10 @@ __draft_saved_ok() {
   [[ "$b" == smart-compact-draft-saved.?* ]] && [[ "$b" != *..* ]] && [[ "${1#"$2"/}" != */* ]]
 }
 
-# __box_save: HW_DRAFT_TEXT kept with __draft_save in BOX_SAVE_DIR, the copy's
+# __box_save: BOX_DRAFT_TEXT kept with __draft_save in BOX_SAVE_DIR, the copy's
 # path in BOX_SAVED_PATH (the caller resets it and names it in its note).
 __box_save() {
-  BOX_SAVED_PATH="$(__draft_save "$HW_DRAFT_TEXT" "${BOX_SAVE_DIR:-}")"
+  BOX_SAVED_PATH="$(__draft_save "$BOX_DRAFT_TEXT" "${BOX_SAVE_DIR:-}")"
 }
 
 # __box_pending_type_back <dir> <round id> <backend words...>: when <dir>'s draft is a retype-pending
@@ -636,7 +645,7 @@ __box_pending_type_back() {
   __box_draft_read "$f" && [ "$DF_mode" = retype-pending ] && [ "$DF_rid" = "$rid" ] && [ -n "$DF_text" ] || return 1
   __draft_saved_ok "$DF_saved" "$d" || DF_saved=''
   __mux_put "$@" "$DF_text" || return 0
-  HW_PLAN=retype HW_DRAFT_READABLE="$DF_readable" HW_DRAFT_ROWS="$DF_rows" HW_DRAFT_TEXT="$DF_text" BOX_SAVED_PATH="$DF_saved"
+  BOX_PLAN=retype BOX_DRAFT_READABLE="$DF_readable" BOX_DRAFT_ROWS="$DF_rows" BOX_DRAFT_TEXT="$DF_text" BOX_SAVED_PATH="$DF_saved"
   __box_draft_write "$f" "$DF_rid" "$DF_at"
   return 0
 }
@@ -719,7 +728,7 @@ function layout(t, w,   nl, L, k, n, i, j, x, lw, rem) {
 # the same: a space typed at a full row's edge, extra spaces at a break, a newline where a wrap
 # could be.
 __box_unwrap() {
-  IC_TXT="$(cat; printf x)" IC_W="$1" IC_PASTED="$SMART_COMPACT_PASTED_RE" LC_ALL=C awk "$__BOX_AWK_U8"'
+  SC_TXT="$(cat; printf x)" SC_W="$1" SC_PASTED="$SMART_COMPACT_PASTED_RE" LC_ALL=C awk "$__BOX_AWK_U8"'
     function cells(s,   n, i, c) { n = u8split(s); c = 0; for (i = 1; i <= n; i++) c += WD[i]; return c }
     function firstwide(s) { return u8split(s) > 0 && WD[1] == 2 }
     function lastwide(s,   n) { n = u8split(s); return n > 0 && WD[n] == 2 }
@@ -727,12 +736,12 @@ __box_unwrap() {
     # joined(<k>): the rows joined by S[], with break <k> (0: none) joined with no space
     function joined(cut,   i, o) { o = R[1]; for (i = 1; i < n; i++) o = o (i == cut ? "" : S[i]) R[i + 1]; return o }
     function same(o,   i) { if (layout(o, w) != n) return 0; for (i = 1; i <= n; i++) if (ROWS[i] != R[i]) return 0; return 1 }
-    BEGIN { u8init(); t = ENVIRON["IC_TXT"]; t = substr(t, 1, length(t) - 1)
-      w = ENVIRON["IC_W"] + 0; if (w < 2) w = 2
+    BEGIN { u8init(); t = ENVIRON["SC_TXT"]; t = substr(t, 1, length(t) - 1)
+      w = ENVIRON["SC_W"] + 0; if (w < 2) w = 2
       n = split(t, R, "\n")
       if (n == 0) exit 1
       pj = R[1]; for (k = 2; k <= n; k++) pj = pj " " R[k]
-      if (pj ~ ENVIRON["IC_PASTED"]) exit 1
+      if (pj ~ ENVIRON["SC_PASTED"]) exit 1
       for (k = 1; k < n; k++) {
         c = cells(R[k]); full = c == w || (c == w - 1 && firstwide(R[k + 1]))
         if (index(R[k], " ") == 0 && full) S[k] = ""
@@ -769,8 +778,8 @@ __pasted_find() {
 # (__pasted_find's second field: its newlines, or - for one long line); rc 1
 # when it goes in as text. Characters, not bytes, are counted.
 __pasted_expect() {
-  IC_TXT="$1" LC_ALL=C awk "$__BOX_AWK_U8"'
-    BEGIN { u8init(); t = ENVIRON["IC_TXT"]; nl = gsub(/\n/, "&", t)
+  SC_TXT="$1" LC_ALL=C awk "$__BOX_AWK_U8"'
+    BEGIN { u8init(); t = ENVIRON["SC_TXT"]; nl = gsub(/\n/, "&", t)
       if (nl >= 3) { print nl; exit 0 }
       if (nl == 0 && u8split(t) > 800) { print "-"; exit 0 }
       exit 1 }'

@@ -56,7 +56,8 @@
 # with none is left out. For exempt the sessions the round on still waits for (none without a
 # round), for unhold the held ones. Anything else prints nothing, and it exits 0.
 #
-# The library is ${SMART_COMPACT_HELPERS:-${CLAUDE_CONFIG_DIR:-$HOME/.claude}/common-helpers.sh}.
+# The library is ${SMART_COMPACT_HELPERS:-${CLAUDE_CONFIG_DIR:-$HOME/.claude}/smart-compact-common.sh},
+# with the files it sources next to it.
 # The session records and transcripts are looked up where the library looks
 # (SMART_COMPACT_SESSIONS_DIR, SMART_COMPACT_PROJECTS_DIR).
 
@@ -88,13 +89,77 @@ Usage: smart-compact status
 USAGE
 }
 
-__sc_helpers="${SMART_COMPACT_HELPERS:-${CLAUDE_CONFIG_DIR:-$HOME/.claude}/common-helpers.sh}"
-if [ ! -r "$__sc_helpers" ]; then
-  echo "smart-compact: cannot read $__sc_helpers" >&2
-  exit 1
-fi
+__sc_helpers="${SMART_COMPACT_HELPERS:-${CLAUDE_CONFIG_DIR:-$HOME/.claude}/smart-compact-common.sh}"
+case "$__sc_helpers" in */*) __sc_dir="${__sc_helpers%/*}" ;; *) __sc_dir=. ;; esac
+for __sc_lib in "$__sc_helpers" "$__sc_dir/common-helpers.sh" "$__sc_dir/smart-compact-input-field.sh" \
+                "$__sc_dir/smart-compact-round.sh" "$__sc_dir/smart-compact-gate.sh"; do
+  if [ ! -r "$__sc_lib" ]; then
+    echo "smart-compact: cannot read $__sc_lib" >&2
+    exit 1
+  fi
+done
+unset __sc_dir __sc_lib
 # shellcheck source=/dev/null
 . "$__sc_helpers" || exit 1
+
+# ---- the roll call: which sessions are alive, and which would need a compact ----
+# __session_field <sessionId> <key>: prints the value of one state key (IC_<key>, e.g. phase
+# or pc_pid) of that session, as __state_read reads it (its default when the file has none),
+# nothing when the session's state directory is not known. Read in a subshell like
+# __session_mux, so a caller's own IC_* stay as they are. Takes no lock, so it only reads.
+__session_field() {
+  local tp dir n
+  case "${2:-}" in ''|*[!A-Za-z0-9_]*) return 0 ;; esac
+  tp="$(__session_transcript "${1:-}")"
+  [ -n "$tp" ] || return 0
+  dir="$(__session_dir "$tp" "$1")"
+  [ -n "$dir" ] || return 0
+  n="IC_$2"
+  ( __state_read "$dir"; printf '%s' "${!n:-}" )
+}
+
+# __session_matches <query> <pid> <sessionId> <name> <nameSource> <cwd>: 0 when <query> names that session (the
+# fields of a __sessions_scan line): its name when the user gave it (nameSource user), its project
+# (__session_project), its claude pid or its sessionId equals <query> exactly. The one rule of
+# __session_resolve and of the completion's token count.
+__session_matches() {
+  local q="$1" name="$4"
+  [ "$5" = user ] || name=-
+  [ "$(__session_project "$6")" = "$q" ] || [ "$2" = "$q" ] || [ "$3" = "$q" ] \
+    || { [ "$name" != - ] && [ "$name" = "$q" ]; }
+}
+
+# __session_resolve <query>: the live interactive sessions (__sessions_scan) that <query> names,
+# one line each, tab separated: <pid> <sessionId> <project> <name>. A session matches when its
+# name, given by the user (nameSource user), is exactly <query>, or when the basename of its
+# directory (the project) is, or when its claude pid or its sessionId is (the pid is what the
+# listing of an ambiguous query shows, so it is the way to be more specific when two sessions
+# have no name of their own, and a held session cannot be renamed). <name> is "-" when the user
+# gave none. No line when nothing matches (or <query> is empty); the caller decides what none,
+# one and several lines mean.
+__session_resolve() {
+  local q="${1:-}" pid sid status wf name ns cwd
+  [ -n "$q" ] || return 0
+  while IFS=$'\t' read -r pid sid status wf name ns cwd; do
+    [ -n "$pid" ] || continue
+    if __session_matches "$q" "$pid" "$sid" "$name" "$ns" "$cwd"; then
+      [ "$ns" = user ] || name=-
+      printf '%s\t%s\t%s\t%s\n' "$pid" "$sid" "$(__session_project "$cwd")" "$name"
+    fi
+  done < <(__sessions_scan)
+  return 0
+}
+
+# ---- the round board: one account switch, coordinated across the sessions of this machine ----
+# __round_waiting <now>: prints the sessionId of every session this round still waits for, one
+# per line, and nothing when none: the first column of __round_waiting_detail, which has the rules.
+__round_waiting() {
+  local line
+  while IFS= read -r line; do
+    printf '%s\n' "${line%%$'\t'*}"
+  done < <(__round_waiting_detail "$@")
+  return 0
+}
 
 # __sc_is_held <sessionId>: 0 when that session's compact is held back, and the pid of the hook that holds
 # it is in held_pid (the caller declares it local). Only a session that is waiting, whose recorded pid is alive
@@ -331,6 +396,9 @@ __sc_complete() {
   done
   return 0
 }
+
+# Sourced (the tests do), this file only defines its functions.
+if [ "${BASH_SOURCE[0]}" != "$0" ]; then return 0; fi
 
 case "${1:-}" in
   __complete)

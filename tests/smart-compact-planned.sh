@@ -20,7 +20,7 @@ export FAKE_LOG="$T/fake.log"
 
 # Layout mirroring ~/.claude: <T>/common-helpers.sh, <T>/hwap-helper.sh (stub), <T>/hooks/smart-compact.sh (+ the two flows)
 mkdir -p "$T/hooks" "$T/cwd"
-cp "$SRC/common-helpers.sh" "$T/common-helpers.sh"
+cp "$SRC/common-helpers.sh" "$SRC"/smart-compact-*.sh "$T/"
 cp "$SRC/hooks/smart-compact.sh" "$SRC/hooks/smart-compact-planned.sh" "$SRC/hooks/smart-compact-forced.sh" "$T/hooks/"
 # The stub helper prints the scripted `current` / `accounts` text.
 cat > "$T/hwap-helper.sh" <<'STUB'
@@ -277,7 +277,7 @@ printf 'usage KEY1 50 %s 20 %s 97 99 120 3\n' $((NOW + 9000)) $((NOW + 90000)) >
 # ---- __ic_takeover with a stale expected phase changes nothing ----
 tk() {  # tk <expected> [arg]: runs the hook's __ic_takeover on the current state, prints its rc
   bash -c '
-    . "$1/common-helpers.sh"; __HWAP_HELPER="$1/hwap-helper.sh"
+    . "$1/smart-compact-common.sh"; __HWAP_HELPER="$1/hwap-helper.sh"
     SDIR="$2" TPATH="$3" CWD="$4" LOCK="$2/smart-compact-state.lock"
     __IC_IN_CS=0 __IC_SIGNALED=0
     eval "$(sed -n "/^__cs_lock() {/,/^}/p; /^__cs_unlock() {/p; /^__cs_leave() {/,/^}/p; /^__hist_path() {/,/^}/p; /^__ic_takeover() {/,/^}/p" "$1/hooks/smart-compact-planned.sh")"
@@ -444,8 +444,8 @@ LED="$R/.superpowers/sdd/ws/progress.md"; LEDP="$RP/.superpowers/sdd/ws/progress
 RHIST="$IC_TMP_BASE/$(printf '%s' "$RP" | sed 's/[^A-Za-z0-9]/-/g')/smart-compact-history"
 R5=$((NOW + 9000)) R7=$((NOW + 90000))
 printf 'usage KEY1 50 %s 20 %s 97 99 120 3\n' $R5 $R7 > "$T/current"
-PAUSE="$(bash -c '. "$1"; printf %s "$SMART_COMPACT_PAUSE_TEXT"' _ "$T/common-helpers.sh")"
-CANCEL="$(bash -c '. "$1"; printf %s "$SMART_COMPACT_CANCEL_TEXT"' _ "$T/common-helpers.sh")"
+PAUSE="$(bash -c '. "$1"; printf %s "$SMART_COMPACT_PAUSE_TEXT"' _ "$T/smart-compact-common.sh")"
+CANCEL="$(bash -c '. "$1"; printf %s "$SMART_COMPACT_CANCEL_TEXT"' _ "$T/smart-compact-common.sh")"
 # ledger <N...>: the ledger with these tasks complete
 ledger() { { printf '# SDD ledger — plan: docs/plan.md\n'; for n in "$@"; do printf 'Task %s: complete (ok)\n' "$n"; done; } > "$LED"; }
 # seed <c5> [<done>]: history with one other-ledger line of KEY1 carrying c5 (budget
@@ -904,7 +904,7 @@ printf '%s\n❯%s\n%s\n' "$RULE" "$NB" "$RULE" > "$T/screen-empty"
 printf '%s\n❯%sTry "fix lint errors"\n%s\n' "$RULE" "$NB" "$RULE" > "$T/screen-placeholder"
 printf '%s\n❯%sdraft text\n%s\n' "$RULE" "$NB" "$RULE" > "$T/screen-draft"
 : > "$T/screen-none"
-COMPACT="$(bash -c '. "$1"; printf %s "$SMART_COMPACT_PLANNED_COMPACT_TEXT"' _ "$T/common-helpers.sh")"
+COMPACT="$(bash -c '. "$1"; printf %s "$SMART_COMPACT_PLANNED_COMPACT_TEXT"' _ "$T/smart-compact-common.sh")"
 CR=$'\r'
 sent() { grep ' send-keys ' "$FAKE_LOG" 2>/dev/null; }
 # idle <screen> <cursor> [phase state...]: an idle_prompt in `stopped` from the repo
@@ -1034,7 +1034,7 @@ rm -f "$T/pause-once"
 FAKE_ON_CAPTURE="$T/pause-now" idle empty "2 1 0"
 ck "race-pause-vs-idle-nothing-sent" "" "$(sent)"
 st_all "race-pause-vs-idle-state" "phase=paused kind=planned pause=1 suppress=0"
-ck "race-pause-vs-idle-pause-ran" "$(jq -cn --arg r "$(bash -c '. "$1"; printf %s "$SMART_COMPACT_PAUSE_REPLY_PAUSED"' _ "$T/common-helpers.sh")" '{decision: "block", reason: $r}')" "$(jq -c . "$T/pause-now.out" 2>&1)"
+ck "race-pause-vs-idle-pause-ran" "$(jq -cn --arg r "$(bash -c '. "$1"; printf %s "$SMART_COMPACT_PAUSE_REPLY_PAUSED"' _ "$T/smart-compact-common.sh")" '{decision: "block", reason: $r}')" "$(jq -c . "$T/pause-now.out" 2>&1)"
 # stopped's 80 s (the default threshold: the tests' config sets none) run out between idle_prompt's box check and its lock (the injection moves phase_at
 # back, as if the clock had crossed the limit there): the locked re-read applies the timeout, so the
 # session is not both back in standby (where another session may nudge it) and sent its own /compact
@@ -1595,7 +1595,7 @@ done
 unset FAKE_SCREEN FAKE_CURSOR
 
 # ---- /smart-compact-pause: handled by the hook and blocked (no skill, no model turn) ----
-txt() { bash -c '. "$1"; n="$2"; printf %s "${!n}"' _ "$T/common-helpers.sh" "$1"; }
+txt() { bash -c '. "$1"; n="$2"; printf %s "${!n}"' _ "$T/smart-compact-common.sh" "$1"; }
 R_STANDBY="$(txt SMART_COMPACT_PAUSE_REPLY_STANDBY)" R_ARMED="$(txt SMART_COMPACT_PAUSE_REPLY_ARMED)"
 R_PAUSED="$(txt SMART_COMPACT_PAUSE_REPLY_PAUSED)" R_LATER="$(txt SMART_COMPACT_PAUSE_REPLY_LATER)"
 ck "pause-replies-one-line" "4 0" "$(for r in "$R_STANDBY" "$R_ARMED" "$R_PAUSED" "$R_LATER"; do [ -n "$r" ] && echo x; done | wc -l | tr -d ' ') $(printf '%s' "$R_STANDBY$R_ARMED$R_PAUSED$R_LATER" | tr -cd '\n' | wc -c | tr -d ' ')"

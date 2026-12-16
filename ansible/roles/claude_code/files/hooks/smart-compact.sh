@@ -21,8 +21,9 @@
 # (under its lock). Both read the very same stdin (kept in a temp file, deleted
 # on exit).
 #
-# Library: common-helpers.sh next to this script's directory must be readable,
-# else this prints `smart-compact: common-helpers.sh not found` once on stderr,
+# Library: smart-compact-common.sh and the files it sources, next to this
+# script's directory, must be readable, else this prints
+# `smart-compact: <file> not found` once on stderr,
 # exits 1 and runs no flow. (The forced flow already exited 1 there, the
 # planned flow 0; the user sees the message either way.)
 #
@@ -108,11 +109,12 @@ trap '__on_signal HUP' HUP
 trap '[ -z "$TMP" ] || rm -rf "$TMP"' EXIT
 
 case "${BASH_SOURCE[0]}" in */*) DIR="${BASH_SOURCE[0]%/*}" ;; *) DIR=. ;; esac
-LIB="$DIR/../common-helpers.sh"
-if [ ! -r "$LIB" ]; then
-  echo "smart-compact: common-helpers.sh not found" >&2
-  exit 1
-fi
+for LIB in smart-compact-common.sh common-helpers.sh smart-compact-input-field.sh smart-compact-round.sh smart-compact-gate.sh; do
+  if [ ! -r "$DIR/../$LIB" ]; then
+    echo "smart-compact: $LIB not found" >&2
+    exit 1
+  fi
+done
 
 TMP="$(mktemp -d 2>/dev/null)" || { echo "smart-compact: cannot create temp dir" >&2; exit 1; }
 cat > "$TMP/in"

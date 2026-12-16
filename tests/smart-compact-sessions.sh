@@ -11,8 +11,8 @@ T="$(mktemp -d)"
 # KILLS: every sleep a row starts, killed on exit
 KILLS=()
 trap 'kill "${KILLS[@]}" 2>/dev/null; rm -rf "$T" "$ISO"' EXIT
-cp "$SRC/common-helpers.sh" "$T/common-helpers.sh"
-ic() { bash -c 'set -u; . "$1"; shift; "$@"' _ "$T/common-helpers.sh" "$@"; }
+cp "$SRC/common-helpers.sh" "$SRC"/smart-compact-*.sh "$T/"
+ic() { bash -c 'set -u; SMART_COMPACT_HELPERS="$1" . "$2"; shift 2; "$@"' _ "$T/smart-compact-common.sh" "$SRC/smart-compact" "$@"; }
 
 export SMART_COMPACT_SESSIONS_DIR="$T/sessions" SMART_COMPACT_PROJECTS_DIR="$T/projects"
 SD="$SMART_COMPACT_SESSIONS_DIR"
@@ -146,7 +146,7 @@ for b in bash python3 sleep cat dirname date tac tail grep wc head; do ln -sf "$
 for b in tmux screen cswap; do ln -sf "$TESTS_DIR/fakes/$b" "$NOJQ/$b"; done
 iso_guard "$NOJQ" "$NOJQ"
 if PATH="$NOJQ" command -v jq >/dev/null 2>&1; then bad scan-nojq-setup "jq still reachable" ""; fi
-ic_nojq() { PATH="$NOJQ" "$NOJQ/bash" -c 'set -u; . "$1"; shift; "$@"' _ "$T/common-helpers.sh" "$@"; }
+ic_nojq() { PATH="$NOJQ" "$NOJQ/bash" -c 'set -u; . "$1"; shift; "$@"' _ "$T/smart-compact-common.sh" "$@"; }
 parity() { # <label> <what>: the scan with and without jq must agree, and must not be empty when $3 says so
   local a b
   a="$(ic __sessions_scan 2>/dev/null)"; b="$(ic_nojq __sessions_scan 2>/dev/null)"
@@ -178,7 +178,7 @@ NOPY="$T/nopy"; mkdir -p "$NOPY"
 for b in bash sleep cat dirname; do ln -sf "$(command -v "$b")" "$NOPY/$b"; done
 for b in tmux screen cswap; do ln -sf "$TESTS_DIR/fakes/$b" "$NOPY/$b"; done
 iso_guard "$NOPY" "$NOPY"
-SCAN_OUT="$(PATH="$NOPY" "$NOPY/bash" -c 'set -u; . "$1"; __sessions_scan' _ "$T/common-helpers.sh" 2>"$T/err")"; SCAN_RC=$?
+SCAN_OUT="$(PATH="$NOPY" "$NOPY/bash" -c 'set -u; . "$1"; __sessions_scan' _ "$T/smart-compact-common.sh" 2>"$T/err")"; SCAN_RC=$?
 ck scan-no-parser "|0|" "$SCAN_OUT|$SCAN_RC|$(cat "$T/err")" "neither jq nor python: nothing printed, rc 0, no error"
 
 # ---- __session_alive ----
@@ -228,7 +228,7 @@ ck need-hot-garbage "no cache cold" "$(need idle 250000 abc 'tmux /s %1' $NOW)" 
 
 # ---- smart-compact status ----
 SC="$SRC/smart-compact"
-sc() { SC_OUT="$(SMART_COMPACT_HELPERS="${SC_HELPERS:-$T/common-helpers.sh}" bash "$SC" "$@" 2>"$T/err")"; SC_RC=$?; }
+sc() { SC_OUT="$(SMART_COMPACT_HELPERS="${SC_HELPERS:-$T/smart-compact-common.sh}" bash "$SC" "$@" 2>"$T/err")"; SC_RC=$?; }
 HEADER="pid${TAB}project${TAB}name${TAB}status${TAB}context${TAB}cache${TAB}mux${TAB}compact"
 # srow <pid> <procStart> <status> <sessionId> <cwd> <name> <nameSource> [extra json members, leading comma]
 srow() {
@@ -333,7 +333,7 @@ fi
 fresh
 sc status
 ck status-no-sessions-empty-dir "$HEADER|0|" "$SC_OUT|$SC_RC|$(cat "$T/err")" "an empty sessions directory -> only the header, rc 0, no error"
-SC_OUT="$(SMART_COMPACT_SESSIONS_DIR="$T/nowhere" SMART_COMPACT_HELPERS="$T/common-helpers.sh" bash "$SC" status 2>"$T/err")"; SC_RC=$?
+SC_OUT="$(SMART_COMPACT_SESSIONS_DIR="$T/nowhere" SMART_COMPACT_HELPERS="$T/smart-compact-common.sh" bash "$SC" status 2>"$T/err")"; SC_RC=$?
 ck status-no-sessions-missing-dir "$HEADER|0|" "$SC_OUT|$SC_RC|$(cat "$T/err")" "a sessions directory that is not there -> only the header, rc 0, no error"
 fresh; live; P1=$LP; live; P2=$LP
 srow "$P1" "$(pstart "$P1")" busy sidX1 /x/a n1 user
@@ -410,9 +410,9 @@ ck field-reads-key "waiting|4242" "$(ic __session_field sidF1 phase)|$(ic __sess
 ck field-default "standby|0" "$(ic __session_field sidF2 phase)|$(ic __session_field sidF2 pc_pid)" "a transcript but no state file: the defaults (standby, 0)"
 ck field-no-transcript "" "$(ic __session_field sidNone phase)" "a session with no transcript: nothing"
 ck field-empty-args "|" "$(ic __session_field '' phase)|$(ic __session_field sidF1 '')" "an empty sessionId or key: nothing"
-OWN="$(bash -c 'set -u; . "$1"; IC_phase=armed; IC_pc_pid=7; IC_ledger=/l
+OWN="$(bash -c 'set -u; SMART_COMPACT_HELPERS="$1" . "$3"; IC_phase=armed; IC_pc_pid=7; IC_ledger=/l
   __session_field sidF1 phase > "$2"
-  echo "$(cat "$2")|$IC_phase|$IC_pc_pid|$IC_ledger"' _ "$T/common-helpers.sh" "$T/field-out")"
+  echo "$(cat "$2")|$IC_phase|$IC_pc_pid|$IC_ledger"' _ "$T/smart-compact-common.sh" "$T/field-out" "$SRC/smart-compact")"
 ck field-keeps-callers-state "waiting|armed|7|/l" "$OWN" "the caller's own IC_phase, IC_pc_pid and IC_ledger are unchanged after the call"
 
 # the command line
@@ -712,7 +712,7 @@ ck mux-empty-transcript "" "$(ic __session_mux '' sidM1)" "an empty transcript p
 ck mux-empty-session-id "" "$(ic __session_mux "$TP1" '')" "an empty sessionId -> empty"
 OWN="$(bash -c 'set -u; . "$1"; IC_phase=armed; IC_mux="screen mine"; IC_skip=1; IC_ledger=/l
   __session_mux "$2" sidM1 > "$3"
-  echo "$(cat "$3")|$IC_phase|$IC_mux|$IC_skip|$IC_ledger"' _ "$T/common-helpers.sh" "$TP1" "$T/mux-out")"
+  echo "$(cat "$3")|$IC_phase|$IC_mux|$IC_skip|$IC_ledger"' _ "$T/smart-compact-common.sh" "$TP1" "$T/mux-out")"
 ck mux-keeps-callers-state "tmux /s %7|armed|screen mine|1|/l" "$OWN" "the caller's IC_phase, IC_mux, IC_skip and IC_ledger are unchanged after the call"
 
 # __session_roll <pid> <sessionId> <status> <now>: transcript, context, hot_until, mux, need; tab separated, - for an empty one

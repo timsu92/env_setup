@@ -13,10 +13,10 @@ T="$(mktemp -d)"
 # KILLS: every sleep a row starts, killed on exit
 KILLS=()
 # (a gate a row leaves running is a bash -c with the library's path in its command line)
-trap 'kill "${KILLS[@]}" 2>/dev/null; pkill -f -- "$T/common-helpers.sh" 2>/dev/null; rm -rf "$T" "$ISO"' EXIT
-cp "$SRC/common-helpers.sh" "$T/common-helpers.sh"
+trap 'kill "${KILLS[@]}" 2>/dev/null; pkill -f -- "$T/smart-compact-common.sh" 2>/dev/null; rm -rf "$T" "$ISO"' EXIT
+cp "$SRC/common-helpers.sh" "$SRC"/smart-compact-*.sh "$T/"
 # icx '<shell code>': runs the code with the library loaded, under set -u, like the hooks' libraries are
-icx() { bash -c 'set -u; . "$1"; eval "$2"' _ "$T/common-helpers.sh" "$1"; }
+icx() { bash -c 'set -u; SMART_COMPACT_HELPERS="$1" . "$3"; eval "$2"' _ "$T/smart-compact-common.sh" "$1" "$SRC/smart-compact"; }
 
 export SMART_COMPACT_SESSIONS_DIR="$T/sessions" SMART_COMPACT_PROJECTS_DIR="$T/projects"
 SD="$SMART_COMPACT_SESSIONS_DIR"
@@ -408,7 +408,7 @@ export PATH="$T/cbin:$PATH"
 iso_guard "$PATH" "$T/cbin"
 rm -f "$VIOL"
 # gate_kill: ends every gate still running (one that waits for ever, a row's last act)
-gate_kill() { pkill -f -- "$T/common-helpers.sh" 2>/dev/null; sleep 0.2; }
+gate_kill() { pkill -f -- "$T/smart-compact-common.sh" 2>/dev/null; sleep 0.2; }
 gfresh() {
   gate_kill
   fresh; : > "$FAKE_LOG"; rm -f "$T"/g-* "$PLANNED_FILE" "$HCOUNT" "$HCOUNT".* "$DONE_DIR"/*
@@ -422,7 +422,7 @@ gfresh() {
 gate() {
   rm -f "$T/g-$1.rc"
   SMART_COMPACT_SELF="$2" ${GATE_TIMEOUT:+timeout "$GATE_TIMEOUT"} bash -c '. "$1"; eval "${GATE_PRE:-:}"; __HWAP_HELPER="$2"; __gate "${4:-}" "${3:-}" "" "${6:-}"; echo "$?" > "$5"' \
-    _ "$T/common-helpers.sh" "$T/hwap-helper.sh" "${3:-}" "${4:-}" "$T/g-$1.rc" "${5:-}" 2>"$T/g-$1.err"
+    _ "$T/smart-compact-common.sh" "$T/hwap-helper.sh" "${3:-}" "${4:-}" "$T/g-$1.rc" "${5:-}" 2>"$T/g-$1.err"
 }
 gate_bg() { gate "$@" 2>/dev/null & GPID=$!; KILLS+=("$GPID"); disown "$GPID"; }
 # GUARD_SEC: how long a row waits for something that has to happen (a gate or hook to end) before it calls it hung.
@@ -509,10 +509,10 @@ done
 
 # one rule for which session ids get a list file: __round_list_file prints nothing and fails for the others
 for badsid in '' 'a/b' 'a b'; do
-  icx_out="$(bash -c 'set -u; . "$1"; __round_list_file "$2"; echo "rc=$?"' _ "$T/common-helpers.sh" "$badsid" | tr '\n' '|')"
+  icx_out="$(bash -c 'set -u; . "$1"; __round_list_file "$2"; echo "rc=$?"' _ "$T/smart-compact-common.sh" "$badsid" | tr '\n' '|')"
   ck "list-file-bad-sid-[$badsid]" "rc=1|" "$icx_out" "__round_list_file '$badsid' prints no path and fails"
 done
-got="$(bash -c 'set -u; . "$1"; __round_list_file "$2"; echo " rc=$?"' _ "$T/common-helpers.sh" sidA)"
+got="$(bash -c 'set -u; . "$1"; __round_list_file "$2"; echo " rc=$?"' _ "$T/smart-compact-common.sh" sidA)"
 ck list-file-good-sid "$IC_TMP_BASE/smart-compact-round-list.sidA rc=0" "$got" "a usable session id gets its path"
 # the list path being a directory is left alone (mv would move the temp file into it)
 rm -rf "$IC_TMP_BASE"; mkdir -p "$LISTA"
@@ -726,7 +726,7 @@ stamp="$(sed -n 's/^switching sidA:[0-9]* //p' "$BOARD")"
 release_switch
 if [ -n "$stamp" ] && [ $((stamp - T0)) -ge 2 ]; then pass claim-refreshed-before-switch "the claim's stamp is from the start of the switch ($((stamp - T0)) s after the gate started)"; else bad claim-refreshed-before-switch "stamp at least 2 s after the start" "stamp '$stamp', start $T0"; fi
 wait_rc h 10 >/dev/null
-ck claim-ttl-default "120" "$(env -u SMART_COMPACT_SWITCH_CLAIM_TTL_SEC bash -c '. "$1"; echo $SMART_COMPACT_SWITCH_CLAIM_TTL_SEC' _ "$T/common-helpers.sh")" "the default lease is 120 s"
+ck claim-ttl-default "120" "$(env -u SMART_COMPACT_SWITCH_CLAIM_TTL_SEC bash -c '. "$1"; echo $SMART_COMPACT_SWITCH_CLAIM_TTL_SEC' _ "$T/smart-compact-common.sh")" "the default lease is 120 s"
 
 # F5: a clear is conditional on the board it looked at
 fresh
@@ -877,7 +877,7 @@ for spec in smart-compact-forced.sh:__hw_on_signal smart-compact-planned.sh:__on
 done
 
 # F7: the gate and the roll call use one identity
-got="$(SMART_COMPACT_SELF='a b' bash -c '. "$1"; [ "$(__round_self)" = "gate-$$" ] && echo same; SMART_COMPACT_SELF=sidZ; __round_self' _ "$T/common-helpers.sh" | tr '\n' ' ')"
+got="$(SMART_COMPACT_SELF='a b' bash -c '. "$1"; [ "$(__round_self)" = "gate-$$" ] && echo same; SMART_COMPACT_SELF=sidZ; __round_self' _ "$T/smart-compact-common.sh" | tr '\n' ' ')"
 ck round-self-identity "same sidZ" "$got" "no usable session id (empty or with a space): gate-<pid>; else the session id"
 
 # ---- the gate's planned mode (the planned switch flow takes part in a round) ----
@@ -946,7 +946,7 @@ unset PLANNED_HOOK
 
 # the gate in planned mode with a failed list of its own named again by the helper: no switch, no message
 gfresh; echo 'switch 2' > "$PLANNED_FILE"
-timeout 15 bash -c '. "$1"; __HWAP_HELPER="$2"; F=2; __gate "" "" F planned; echo "$?"' _ "$T/common-helpers.sh" "$T/hwap-helper.sh" > "$T/g-ex.rc" 2> "$T/g-ex.err"
+timeout 15 bash -c '. "$1"; __HWAP_HELPER="$2"; F=2; __gate "" "" F planned; echo "$?"' _ "$T/smart-compact-common.sh" "$T/hwap-helper.sh" > "$T/g-ex.rc" 2> "$T/g-ex.err"
 ck gate-planned-named-again "1|0||absent" "$(cat "$T/g-ex.rc")|$(switched)|$(cat "$T/g-ex.err")|$(has_board)" "the helper names an account that is on the caller's failed list: return 1, no switch, nothing on stderr"
 
 # A `switch` answer belongs to the round the gate looked at before it got the answer. When that round
@@ -955,7 +955,7 @@ ck gate-planned-named-again "1|0||absent" "$(cat "$T/g-ex.rc")|$(switched)|$(cat
 # (#82). In the rows below another session's switch is OTHER_SWITCHES: it writes `cswap switch 2` to
 # FAKE_LOG, deletes the board and touches $INJ, so a row can tell the injection really ran (a refactor
 # that moves the call it is tied to fails the row instead of letting it pass without the race).
-export INJ="$T/injected" ROUND_LIB="$T/common-helpers.sh"
+export INJ="$T/injected" ROUND_LIB="$T/smart-compact-common.sh"
 OTHER_SWITCHES='rm -f "$IC_TMP_BASE/smart-compact-round"; echo "cswap switch 2" >> "$FAKE_LOG"; : > "$INJ"'
 # wrap_nth <function> <n> <snippet>: a GATE_PRE that runs the snippet right before the gate's nth call of
 # that library function (the call itself still runs)
@@ -1342,7 +1342,7 @@ unset PLANNED_HOOK
 
 # ---- smart-compact unhold lets go of a hook that holds ----
 # uh <query>: `smart-compact unhold <query>` against the sessions of these rows; rc in UR, stdout in UO, stderr in UE
-uh() { UO="$(SMART_COMPACT_HELPERS="$T/common-helpers.sh" bash "$SRC/smart-compact" unhold "$1" 2>"$T/u-err")"; UR=$?; UE="$(cat "$T/u-err")"; }
+uh() { UO="$(SMART_COMPACT_HELPERS="$T/smart-compact-common.sh" bash "$SRC/smart-compact" unhold "$1" 2>"$T/u-err")"; UR=$?; UE="$(cat "$T/u-err")"; }
 # project <sid> <name>: the session's directory is /home/u/<name> (sim gives every session the same one)
 project() { sed -i "s#/home/u/proj#/home/u/$2#" "$(grep -l "\"sessionId\":\"$1\"" "$SD"/*.json)"; }
 

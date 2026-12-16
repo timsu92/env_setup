@@ -115,7 +115,7 @@ ck unsure-stop-back-to-queued "queued box_wait_pid=0 fresh" "$(hw phase) box_wai
 
 # the timeout rule (hook and statusline): a phase with a follower times out when the follower is gone, and only then
 sleep 0 & dead=$!; wait "$dead"
-disp() { bash -c '. "$1"; __phase_display "$2" "$(date +%s)"' _ "$T/common-helpers.sh" "$SDIR"; }
+disp() { bash -c '. "$1"; __phase_display "$2" "$(date +%s)"' _ "$T/smart-compact-common.sh" "$SDIR"; }
 reset; cc_reset; hw_state phase=stopping phase_at=$((NOW - 200)) box_wait_pid=$CLEAN_PID
 ck ttl-stopping-follower-alive-display "stopping" "$(disp)"
 send PreToolUse --arg tool_name Bash
@@ -251,16 +251,16 @@ send PreToolUse --arg tool_name Bash
 BW="$(hw box_wait_pid)"; BW_PIDS+=("$BW")
 BOARD="$IC_TMP_BASE/smart-compact-round"
 ck unsure-round-board "board=yes skipped=0 queued switched=" "board=$([ -e "$BOARD" ] && echo yes || echo no) skipped=$(grep -c '^session sess1 skipped' "$BOARD" 2>/dev/null) $(hw phase) switched=$(switched)"
-got="$(SMART_COMPACT_SELF=sidB bash -c '. "$1"; __round_waiting "$(date +%s)"' _ "$T/common-helpers.sh")"
+got="$(SMART_COMPACT_SELF=sidB bash -c 'SMART_COMPACT_HELPERS="$1" . "$2"; __round_waiting "$(date +%s)"' _ "$T/smart-compact-common.sh" "$SRC/smart-compact")"
 ck unsure-round-waited-for "sess1" "$got"
 # another session's gate, once its own compact is done: sess1 still has to compact, so it waits (the abort ends
 # the wait at its first sleep) and switches nothing
-SMART_COMPACT_SELF=sidB SMART_COMPACT_ROUND_POLL_SEC=0.1 bash -c '. "$1"; __no() { return 1; }; __gate __no' _ "$T/common-helpers.sh" 2>/dev/null; rc=$?
+SMART_COMPACT_SELF=sidB SMART_COMPACT_ROUND_POLL_SEC=0.1 bash -c '. "$1"; __no() { return 1; }; __gate __no' _ "$T/smart-compact-common.sh" 2>/dev/null; rc=$?
 ck unsure-round-no-switch "rc=4 switched=" "rc=$rc switched=$(switched)"
 # like a session at a dialog, it does not hold back the nudges of idle sessions: it compacts only once the user
 # leaves the copy mode
 got="$(SMART_COMPACT_SELF=sidB bash -c '. "$1"; now=$(date +%s); d="$(__round_waiting_detail "$now")"; s="$(__sessions_scan)"
-  __round_nudge_held "$now" "$d" "$s" sidB && echo held || echo free' _ "$T/common-helpers.sh")"
+  __round_nudge_held "$now" "$d" "$s" sidB && echo held || echo free' _ "$T/smart-compact-common.sh")"
 ck unsure-round-nudge-not-held "free" "$got"
 # the follower's direct switch (a /compact that could not go in, rolled back) waits for an account; meanwhile a new
 # forced flow of the session starts a round and is queued. When the old gate gets its switch answer it stops before
@@ -280,7 +280,7 @@ printf 'started %s\n' "$(date +%s)" > "$BOARD"; hw_state phase=queued "mux=tmux 
 bw_done
 ck unsure-fallback-board-untouched "switched= skipped=0 switching=0" \
   "switched=$(switched) skipped=$(grep -c '^session sess1 skipped' "$BOARD" 2>/dev/null) switching=$(grep -c '^switching ' "$BOARD" 2>/dev/null)"
-got="$(SMART_COMPACT_SELF=sidB bash -c '. "$1"; __round_waiting "$(date +%s)"' _ "$T/common-helpers.sh")"
+got="$(SMART_COMPACT_SELF=sidB bash -c 'SMART_COMPACT_HELPERS="$1" . "$2"; __round_waiting "$(date +%s)"' _ "$T/smart-compact-common.sh" "$SRC/smart-compact")"
 ck unsure-fallback-new-flow-waited-for "sess1" "$got"
 kill "$LP" 2>/dev/null
 unset SMART_COMPACT_SESSIONS_DIR SMART_COMPACT_PROJECTS_DIR

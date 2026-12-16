@@ -10,7 +10,7 @@ export IC_CLAUDE_PID=$CLEAN_PID FAKE_PANE_PID=$$
 trap 'kill "$CLEAN_PID" 2>/dev/null; rm -rf "$T" "$ISO"' EXIT
 export FAKE_LOG="$T/fake.log" SMART_COMPACT_BOX_POLL_SEC=0.1 SMART_COMPACT_RESTORE_GIVEUP_SEC=5
 mkdir -p "$T/hooks"
-cp "$SRC/common-helpers.sh" "$T/common-helpers.sh"
+cp "$SRC/common-helpers.sh" "$SRC"/smart-compact-*.sh "$T/"
 cp "$SRC/hooks/smart-compact.sh" "$SRC/hooks/smart-compact-planned.sh" "$SRC/hooks/smart-compact-forced.sh" "$T/hooks/"
 chmod +x "$T"/hooks/*.sh
 # The stub helper answers a gate call with the first line of $STUB_SEQ ("ok" once
@@ -33,7 +33,7 @@ export STUB_SEQ="$T/seq"
 seq_set() { printf '%s\n' "$@" > "$STUB_SEQ"; }
 TP="$T/projects/-tmp-proj/sess1.jsonl"
 SDIR="$IC_TMP_BASE/-tmp-proj/sess1"
-L() { bash -c '. "$1"; n="$2"; printf %s "${!n}"' _ "$T/common-helpers.sh" "$1"; }
+L() { bash -c '. "$1"; n="$2"; printf %s "${!n}"' _ "$T/smart-compact-common.sh" "$1"; }
 COMPACT="$(L SMART_COMPACT_FORCED_COMPACT_TEXT)" REASON="$(L SMART_COMPACT_BLOCK_REASON)" STOP="$(L SMART_COMPACT_STOP_TEXT)"
 reset() { rm -rf "$SDIR"; mkdir -p "$SDIR"; : > "$FAKE_LOG"; : > "$STUB_SEQ"; rm -f "$IC_TMP_BASE/smart-compact-round"; }
 hw() { sed -n "s/^$1=//p" "$SDIR/smart-compact-state" 2>/dev/null | tail -n1; }

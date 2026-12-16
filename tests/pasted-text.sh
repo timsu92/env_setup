@@ -8,7 +8,7 @@
 # Usage: pasted-text.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib/isolation.sh"
 source "$TESTS_DIR/lib/rows.sh"
-LIB="$TESTS_DIR/../ansible/roles/claude_code/files/common-helpers.sh"
+LIB="$TESTS_DIR/../ansible/roles/claude_code/files/smart-compact-common.sh"
 trap 'rm -rf "$ISO"' EXIT
 NL=$'\n'
 ck() { if [ "$2" = "$3" ]; then pass "$1" "$(printf '%q' "$2")"; else bad "$1" "$(printf '%q' "$2")" "got $(printf '%q' "$3")"; fi; }

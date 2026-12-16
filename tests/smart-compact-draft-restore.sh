@@ -169,7 +169,7 @@ BOARD="$IC_TMP_BASE/smart-compact-round"
 export SMART_COMPACT_ROUND_POLL_SEC=1
 # board_clear: ends the round under the board's lock, as every delete in the library does: a plain rm can land between
 # the held hook's locked read and its write (its gate stamping `checked`), which puts the board back (#104)
-board_clear() { bash -c '. "$1"; __round_clear' _ "$T/common-helpers.sh"; }
+board_clear() { bash -c '. "$1"; __round_clear' _ "$T/smart-compact-common.sh"; }
 # nudged <mode> <board|-> <rows...>: standby, a nudge's draft file (stamped with the board's round, an older board's
 # id being its started, and now), PostCompact in the background (HP). STAMP overrides the stamp line, STATE the state.
 nudged() {

@@ -41,16 +41,119 @@ __ENTRY_PID="${SMART_COMPACT_ENTRY_PID-}"
 unset SMART_COMPACT_ENTRY_PID
 
 # Relative to this script (~/.claude/hooks/), so a moved ~/.claude keeps working.
-LIB="$(dirname "${BASH_SOURCE[0]}")/../common-helpers.sh"
-# shellcheck source=../common-helpers.sh
+LIB="$(dirname "${BASH_SOURCE[0]}")/../smart-compact-common.sh"
+# shellcheck source=../smart-compact-common.sh
 if [ -r "$LIB" ] && . "$LIB"; then
   :
 else
-  echo "smart-compact: common-helpers.sh not found" >&2
+  echo "smart-compact: smart-compact-common.sh not found" >&2
   exit 0
 fi
 
-INPUT="$(cat)"
+# ---- state file, locks and phase timeouts ----
+# __skip_clear: drops the window's skip (/smart-compact-skip) from the IC_* variables; the caller holds
+# the lock and writes. SessionStart and an expired window call it, and so does resume (#97).
+__skip_clear() {
+  IC_skip=0 IC_skip_key='' IC_skip_win='' IC_skip_resets=0
+}
+
+# ---- ledger counting, history and per-task consumption ----
+# __history_latest <hist> <ledger>: the newest history line for that
+# ledger (field 2), or empty.
+__history_latest() {
+  [ -r "${1:-}" ] || return 0
+  IC_LEDGER="${2:-}" awk -F'\t' '$2 == ENVIRON["IC_LEDGER"] { l = $0 } END { if (l != "") print l }' "$1"
+}
+
+# __history_record <hist> <ledger> <done> <current_line> <dirty> [<switched>]:
+# appends one line
+#   ts ledger done key p5 r5 p7 r7 dirty c5 c7 b5done b5pct b5r b7done b7pct b7r
+# and keeps only the newest SMART_COMPACT_HISTORY_PER_ACCOUNT lines of that
+# key. <current_line> is the helper's `current` line. A <dirty> above 0 (the
+# user spoke or a compact ran) or a <switched> of 1 (the session's previous
+# entry was for another ledger) rebases both windows; only <dirty> is stored.
+# Prints `skipped` (nothing written) when it is not a usage reading with a
+# known key, else `counted` when a window got a per-task consumption, else
+# `baseline`.
+# c5/c7 are '-' when the entry yields no number. b* is the window's baseline
+# snapshot this entry carries: the entry itself after a rebase, the previous
+# entry's snapshot when the delta is 0.
+__history_record() {
+  local __hist="$1" __ledger="$2" __done="$3" __cur="$4" __dirty="${5:-0}" __switched="${6:-0}"
+  local __tag __key __p5 __r5 __p7 __r7 __thr5 __thr7 __buf __tol __rest
+  local __prev __out __status __line __tmp='' __tmp2=''
+  read -r __tag __key __p5 __r5 __p7 __r7 __thr5 __thr7 __buf __tol __rest <<< "$__cur"
+  if [ "$__tag" != usage ] || [ -z "$__key" ] || [ "$__key" = - ] || [ -z "$__tol" ]; then
+    printf skipped
+    return 0
+  fi
+  __lock "$(dirname "$__hist")/smart-compact-history.lock" || return 1
+  __prev="$(__history_latest "$__hist" "$__ledger")"
+  __out="$(IC_PREV="$__prev" IC_LEDGER="$__ledger" awk -v ts="$(date +%s)" -v done="$__done" -v key="$__key" \
+    -v p5="$__p5" -v r5="$__r5" -v p7="$__p7" -v r7="$__r7" -v dirty="$__dirty" -v switched="$__switched" -v tol="$__tol" '
+    # Sets OC (consumption or "-") and returns 1 when the window is rebased
+    # onto this entry, 0 when the previous baseline is carried.
+    function calc(pct, r, bd, bp, br,    d) {
+      OC = "-"
+      if (all || r - br > tol || br - r > tol) return 1
+      d = pct - bp
+      if (d < -1e-9 || done - bd <= 0) return 1
+      if (d <= 1e-9) return 0
+      OC = sprintf("%.4f", d / (done - bd))
+      sub(/0+$/, "", OC); sub(/\.$/, "", OC)
+      return 1
+    }
+    BEGIN {
+      OFS = "\t"
+      n = split(ENVIRON["IC_PREV"], P, "\t")
+      all = (n == 0 || done <= P[3] + 0 || key != P[4] || dirty + 0 > 0 || switched + 0 > 0)
+      rb5 = calc(p5, r5, P[12] + 0, P[13] + 0, P[14] + 0); c5 = OC
+      rb7 = calc(p7, r7, P[15] + 0, P[16] + 0, P[17] + 0); c7 = OC
+      print ((c5 != "-" || c7 != "-") ? "counted" : "baseline")
+      print ts, ENVIRON["IC_LEDGER"], done, key, p5, r5, p7, r7, dirty + 0, c5, c7, \
+        rb5 ? done : P[12], rb5 ? p5 : P[13], rb5 ? r5 : P[14], \
+        rb7 ? done : P[15], rb7 ? p7 : P[16], rb7 ? r7 : P[17]
+    }')"
+  __status="${__out%%$'\n'*}"
+  __line="${__out#*$'\n'}"
+  __tmp="$(mktemp "$__hist.XXXXXX" 2>/dev/null)" && __tmp2="$(mktemp "$__hist.XXXXXX" 2>/dev/null)" || {
+    rm -f "$__tmp" 2>/dev/null; __unlock; return 1
+  }
+  { [ -r "$__hist" ] && cat "$__hist"; printf '%s\n' "$__line"; } > "$__tmp" 2>/dev/null
+  # Drop this key's lines beyond the newest <keep> (the file is in append order).
+  if awk -F'\t' -v k="$__key" -v keep="$SMART_COMPACT_HISTORY_PER_ACCOUNT" \
+       'NR == FNR { if ($4 == k) total++; next } $4 == k && ++seen <= total - keep { next } { print }' \
+       "$__tmp" "$__tmp" > "$__tmp2" 2>/dev/null && mv -f "$__tmp2" "$__hist" 2>/dev/null; then
+    rm -f "$__tmp"
+  else
+    rm -f "$__tmp" "$__tmp2" 2>/dev/null
+    __unlock
+    return 1
+  fi
+  __unlock
+  printf '%s' "$__status"
+}
+
+# ---- backend detection, input-box check and key sending ----
+# __typeback_save <text> [<token>] [<dir>]: leaves <text> in <dir>/smart-compact-typeback (<dir>
+# defaults to the running hook's SDIR) for the user, readable by them only (0600: it is what they
+# typed). With <token>, only while that is still the newest type-back
+# (smart-compact-typeback.token), so a typer that a later command replaced does not overwrite what
+# that one left. The planned flow's blocked command (#95); a draft cleared before /compact has its
+# own files (__draft_save), so neither replaces the other.
+__typeback_save() {
+  local d="${3:-${SDIR:-}}"
+  [ -n "$d" ] || return 0
+  (
+    umask 077
+    if [ -n "${2:-}" ]; then
+      [ "$(cat "$d/smart-compact-typeback.token" 2>/dev/null)" = "$2" ] || exit 0
+    fi
+    mkdir -p "$d" 2>/dev/null || exit 0
+    f="$(mktemp "$d/smart-compact-typeback.XXXXXX" 2>/dev/null)" || exit 0
+    printf '%s' "$1" > "$f" && mv -f "$f" "$d/smart-compact-typeback" || rm -f "$f"
+  ) 2>/dev/null
+}
 
 # __py: the name of a Python interpreter, or nothing.
 __py() {
@@ -76,14 +179,6 @@ print(v if isinstance(v, str) else json.dumps(v, separators=(',', ':'), ensure_a
 PYEOF
   fi
 }
-
-EVENT="$(__field hook_event_name)"
-SMART_COMPACT_SELF="$(__field session_id)"
-TPATH="$(__field transcript_path)"
-CWD="$(__field cwd)"
-SDIR="$(__session_dir "$TPATH" "$(__field session_id)")"
-[ -n "$SDIR" ] || exit 0
-LOCK="$SDIR/smart-compact-state.lock"
 
 # __hist_path: the history file of the project the stored ledger (else the
 # cwd) belongs to; /dev/null when the project directory is unknown. Reads the
@@ -1257,6 +1352,19 @@ __on_post_compact() {
   __unlock
   __cs_leave
 }
+
+# Sourced (the tests do), this file only defines its functions.
+if [ "${BASH_SOURCE[0]}" != "$0" ]; then return 0; fi
+
+INPUT="$(cat)"
+
+EVENT="$(__field hook_event_name)"
+SMART_COMPACT_SELF="$(__field session_id)"
+TPATH="$(__field transcript_path)"
+CWD="$(__field cwd)"
+SDIR="$(__session_dir "$TPATH" "$(__field session_id)")"
+[ -n "$SDIR" ] || exit 0
+LOCK="$SDIR/smart-compact-state.lock"
 
 # Fast path, before any lock: an idle standby with nothing queued and no
 # ledger in sight is the common tool call and costs no helper, cswap or git.

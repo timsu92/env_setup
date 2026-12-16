@@ -38,16 +38,24 @@ exit() { local rc=$?; __RC_CODE="${1:-$rc}"; __RC_EXITING=1; builtin exit "$__RC
 
 # Relative to this script (~/.claude/hooks/), so a moved ~/.claude keeps working.
 # The library holds the gate and finds hwap-helper.sh next to itself.
-LIB="$(dirname "${BASH_SOURCE[0]}")/../common-helpers.sh"
-# shellcheck source=../common-helpers.sh
+LIB="$(dirname "${BASH_SOURCE[0]}")/../smart-compact-common.sh"
+# shellcheck source=../smart-compact-common.sh
 if [ -r "$LIB" ]; then
   . "$LIB"
 else
-  echo "smart-compact: common-helpers.sh not found" >&2
+  echo "smart-compact: smart-compact-common.sh not found" >&2
   exit 1
 fi
 
-INPUT="$(cat)"
+# ---- the input box's text, laid out the way Claude Code wraps it (#96) ----
+# __box_render <width> < text: the rows the input box shows for the text, one
+# per line (see above).
+__box_render() {
+  IC_TXT="$(cat; printf x)" IC_W="$1" LC_ALL=C awk "$__BOX_AWK_U8"'
+    BEGIN { u8init(); t = ENVIRON["IC_TXT"]; t = substr(t, 1, length(t) - 1)
+      w = ENVIRON["IC_W"] + 0; if (w < 2) w = 2
+      m = layout(t, w); for (k = 1; k <= m; k++) print ROWS[k] }'
+}
 
 __field() {
   if command -v jq >/dev/null 2>&1; then
@@ -65,21 +73,6 @@ print(d.get(os.environ.get('HWAP_KEY', ''), ''), end='')
 PYEOF
   fi
 }
-
-EVENT="$(__field hook_event_name)"
-SMART_COMPACT_SELF="$(__field session_id)"
-SDIR="$(__session_dir "$(__field transcript_path)" "$(__field session_id)")"
-HW_STATE="$SDIR/smart-compact-state"
-HW_LOCK="$SDIR/smart-compact-state.lock"
-HW_PROMPT="$SDIR/smart-compact-prompt"
-# The draft this flow cleared out of the input box before its /compact (#96):
-# `mode=stash` (Ctrl+S, Claude Code puts it back) or `mode=retype` (cleared with
-# Ctrl+U and typed back right after /compact), `readable=1|0` (whether the rows
-# below are the whole text), then the box's rows as they were.
-HW_DRAFT="$SDIR/smart-compact-draft"
-# The UserPromptSubmit hook that blocked a prompt while __hw_hold_foreign waited (#106): `<pid> <start>`
-# of the entry hooks/smart-compact.sh that runs it (see __hw_hold_prompt).
-HW_PROMPT_HOOK="$SDIR/smart-compact-prompt-hook"
 
 __stamp_turn() {
   [ -n "$SDIR" ] || return 0
@@ -1347,6 +1340,26 @@ __on_post_compact() {
   fi
   __hw_cs_leave
 }
+
+# Sourced (the tests do), this file only defines its functions.
+if [ "${BASH_SOURCE[0]}" != "$0" ]; then return 0; fi
+
+INPUT="$(cat)"
+
+EVENT="$(__field hook_event_name)"
+SMART_COMPACT_SELF="$(__field session_id)"
+SDIR="$(__session_dir "$(__field transcript_path)" "$(__field session_id)")"
+HW_STATE="$SDIR/smart-compact-state"
+HW_LOCK="$SDIR/smart-compact-state.lock"
+HW_PROMPT="$SDIR/smart-compact-prompt"
+# The draft this flow cleared out of the input box before its /compact (#96):
+# `mode=stash` (Ctrl+S, Claude Code puts it back) or `mode=retype` (cleared with
+# Ctrl+U and typed back right after /compact), `readable=1|0` (whether the rows
+# below are the whole text), then the box's rows as they were.
+HW_DRAFT="$SDIR/smart-compact-draft"
+# The UserPromptSubmit hook that blocked a prompt while __hw_hold_foreign waited (#106): `<pid> <start>`
+# of the entry hooks/smart-compact.sh that runs it (see __hw_hold_prompt).
+HW_PROMPT_HOOK="$SDIR/smart-compact-prompt-hook"
 
 case "$EVENT" in
   PreToolUse) __on_pre_tool_use ;;

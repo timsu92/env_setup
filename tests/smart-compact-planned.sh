@@ -473,6 +473,28 @@ wait_state "$PC_DEAD" 12345; board "session sess1 compacted $NOW" "session other
 send PreCompact --arg trigger manual
 ck "ttl-waiting-precompact" "suppress=1 ARMK|session other compacting;session sess1 compacting;" \
   "suppress=$(st suppress) $(st suppress_key)|$(grep '^session ' "$BRD" 2>/dev/null | sed 's/ [0-9]*$//' | sort | tr '\n' ';')"
+# ... also as the board's only line, with another gate holding the right to switch: the line never leaves the board,
+# so that gate cannot switch while this session compacts. Each order of the two flows is pinned with pflow.
+# pflow <planned|forced> <event> [jq --arg pairs]: runs one flow script directly, the way the entry starts it
+pflow() {
+  local f="$1" ev="$2"; shift 2
+  jq -n --arg ev "$ev" --arg tp "$TP" --arg cwd "$T/cwd" "$@" \
+    '{session_id: "sess1", transcript_path: $tp, cwd: $cwd, hook_event_name: $ev} + ($ARGS.named | del(.ev, .tp, .cwd))' \
+    | "$BASH" "$T/hooks/smart-compact-$f.sh" >/dev/null 2>&1
+}
+CLAIM="switching other:4242 $(date +%s)"
+for order in planned-first forced-first; do
+  wait_state "$PC_DEAD" 12345; board "$CLAIM" "session sess1 compacted $NOW"
+  case "$order" in
+    planned-first) pflow planned PreCompact --arg trigger manual; mid="$(lines)"; pflow forced PreCompact --arg trigger manual ;;
+    forced-first) pflow forced PreCompact --arg trigger manual; mid="$(lines)"; pflow planned PreCompact --arg trigger manual ;;
+  esac
+  ck "ttl-waiting-precompact-only-line-$order" "standby|switching other:4242;session sess1 compacting;|switching other:4242;session sess1 compacting;" "$(st phase)|$mid|$(lines)"
+done
+# the same through the entry, without a claim: the board stays with the session compacting on it
+wait_state "$PC_DEAD" 12345; board "session sess1 compacted $NOW"
+send PreCompact --arg trigger manual
+ck "ttl-waiting-precompact-only-line" "standby|session sess1 compacting;" "$(st phase)|$(lines)"
 # the next event is a prompt: the session leaves the round, the other session's line stays
 wait_state "$PC_DEAD" 12345; board "session sess1 compacted $NOW" "session other compacting $NOW"
 send UserPromptSubmit --arg prompt "hello"

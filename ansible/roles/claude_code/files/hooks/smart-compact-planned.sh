@@ -233,7 +233,9 @@ __planned_pause() {
 # Every event first expires an overdue phase, so the handlers below never see one. A waiting that expired
 # lost its PostCompact, whose gate can no longer leave the round: that is done here, only for the
 # `compacted` line that gate left. A round just made may have no line yet and would read as empty, and the
-# forced flow's PreCompact of this same event may already have marked the session compacting.
+# forced flow's PreCompact of this same event may already have marked the session compacting. On a
+# PreCompact the line is turned into that mark instead of taken off, whichever flow runs first: taken off,
+# it could let a gate holding the right to switch go ahead before the forced flow marks the compact.
 __ttl_step() {
   # shellcheck disable=SC2086  # the board fields, split on purpose (__RB_VARS)
   local $__RB_VARS
@@ -246,7 +248,11 @@ __ttl_step() {
   [ "$seen" = waiting ] || return 0
   __round_read
   if [ "$RB_exists" = 1 ] && [ -n "$(__round_mark_of "$SMART_COMPACT_SELF")" ]; then
-    __round_leave "$SMART_COMPACT_SELF" "$RB_id" compacted
+    if [ "$EVENT" = PreCompact ]; then
+      __round_turn "$SMART_COMPACT_SELF" "$RB_id" compacted compacting "$(date +%s)"
+    else
+      __round_leave "$SMART_COMPACT_SELF" "$RB_id" compacted
+    fi
   fi
   __round_list_drop
 }

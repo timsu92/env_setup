@@ -413,6 +413,23 @@ __round_leave() {
   return 0
 }
 
+# __round_turn <sessionId> <id> <from> <to> <now>: under the lock, only while the board is still round <id>
+# and that session's line is <from>, makes it <to> at <now>. Always 0.
+__round_turn() {
+  # shellcheck disable=SC2086  # the board fields, split on purpose (__RB_VARS)
+  local $__RB_VARS
+  local cur
+  __round_lock || return 0
+  __round_read
+  cur="$(__round_mark_of "${1:-}")"
+  if [ "$RB_exists" = 1 ] && [ "$RB_id" = "${2:-}" ] && [ "${cur%% *}" = "${3:-}" ]; then
+    __round_put "$1" "$4" "${5:-0}"
+    __round_write || true
+  fi
+  __round_unlock
+  return 0
+}
+
 # __round_refresh <token> <now>: under the lock, renews that holder's claim. 1 when the claim is not its
 # own, or another session is `compacting`, or anything failed: the caller must not switch then. The
 # last locked check before `cswap switch`.

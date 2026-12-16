@@ -22,6 +22,9 @@ e2e_setup() {
   # tasks/hwap-helper.yml, common-helpers.yml and smart-compact.yml: same files, same places, same modes
   install -m 0755 "$SRC/hwap-helper.sh" "$CL/hwap-helper.sh"
   install -m 0644 "$SRC/common-helpers.sh" "$CL/common-helpers.sh"
+  for f in $(sed -n '/^- name: Install smart compact library/,/^- name:/{s/^    - \(smart-compact[a-z-]*\.sh\)$/\1/p}' "$TASKS/smart-compact.yml"); do
+    install -m 0644 "$SRC/$f" "$CL/$f"
+  done
   for f in $(sed -n '/^- name: Deploy smart compact hook scripts/,/^- name:/{s/^    - \(smart-compact[a-z-]*\.sh\)$/\1/p}' "$TASKS/smart-compact.yml"); do
     install -m 0755 "$SRC/hooks/$f" "$CL/hooks/$f"
   done

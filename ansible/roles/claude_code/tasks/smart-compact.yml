@@ -15,6 +15,21 @@
   ansible.builtin.include_tasks:
     file: skills-dir.yml
 
+# Next to common-helpers.sh and hwap-helper.sh: smart-compact-common.sh sources the other three
+# from its own directory, and smart-compact-gate.sh finds hwap-helper.sh next to itself.
+- name: Install smart compact library
+  ansible.builtin.copy:
+    src: "{{ item }}"
+    dest: "{{ claude_code_dir }}/{{ item }}"
+    owner: "{{ setup_user }}"
+    group: "{{ setup_user }}"
+    mode: "0644"
+  loop:
+    - smart-compact-common.sh
+    - smart-compact-input-field.sh
+    - smart-compact-round.sh
+    - smart-compact-gate.sh
+
 # smart-compact.sh, the one registered script, runs the other two from its own directory.
 - name: Deploy smart compact hook scripts
   ansible.builtin.copy:

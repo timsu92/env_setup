@@ -5,8 +5,8 @@ source /repo/tests/roles/claude_code/smart-compact-e2e/lib.sh
 SCEN="${1:-}"
 L_REPO=/repo/ansible/roles/claude_code/files
 
-# The text of a common-helpers.sh variable (the hook's own strings, so rows follow them)
-H() { bash -c '. "$1"; printf %s "${!2}"' _ "$CL/common-helpers.sh" "$1"; }
+# The text of a smart compact library variable (the hook's own strings, so rows follow them)
+H() { bash -c '. "$1"; printf %s "${!2}"' _ "$CL/smart-compact-common.sh" "$1"; }
 screen_has() { cap | grep -q "$1"; }
 turns_have() { turns | grep -qF "$1"; }
 turns_lack() { ! turns | grep -qF "$1"; }
@@ -61,7 +61,7 @@ s_blocked_cjk() {
   _blocked 'lit "$CJK_P"' "$(jq -n --arg p "$CJK_P" '$p')"
   # #96's layout function against what Claude Code drew (before the Enter)
   local want got
-  want="$(printf %s "$CJK_P" | bash -c '. "$1"; __box_render 96' _ "$CL/common-helpers.sh")"
+  want="$(printf %s "$CJK_P" | bash -c '. "$1"; __box_render 96' _ "$CL/hooks/smart-compact-forced.sh")"
   got="$(python3 - "$E/snap-before.txt" <<'PY'
 import sys
 L = open(sys.argv[1], encoding="utf-8").read().split("\n")
@@ -207,7 +207,7 @@ s_hint_retype_wrapped() {
   # row) and Ctrl+E (to the end of the line) take it to the end before Ctrl+U; the draft goes back
   # as a paste, which Claude Code's stash coming back would beat without the Ctrl+S that restashes it
   _hint_retype 'lit "$(printf "retype%.0s " $(seq 1 30))end"; key M-Enter; lit "second line"; key Up Up' \
-    'printf "%s\n%s" "$(printf %s "$(printf "retype%.0s " $(seq 1 30))end" | bash -c ". \"\$1\"; __box_render 96" _ "$CL/common-helpers.sh")" "second line"'
+    'printf "%s\n%s" "$(printf %s "$(printf "retype%.0s " $(seq 1 30))end" | bash -c ". \"\$1\"; __box_render 96" _ "$CL/hooks/smart-compact-forced.sh")" "second line"'
 }
 
 # ---- an open dialog: no Ctrl+S, no /compact until it is gone (spec, dialog section) ----
@@ -330,8 +330,8 @@ s_busy_queued_ahead() {
 }
 
 # ---- a box taller than the screen: `↑ N more` / `↓ N more` on its borders ----
-# _mux <function> [args]: one of common-helpers.sh's readers on the real pane
-_mux() { bash -c 'source "$1"; shift; "$@"' _ "$CL/common-helpers.sh" "$@"; }
+# _mux <function> [args]: one of the library's readers on the real pane
+_mux() { bash -c 'source "$1"; shift; "$@"' _ "$CL/smart-compact-common.sh" "$@"; }
 _sock() { tmux display -p '#{socket_path}'; }
 _pane() { tmux display -p -t "$PANE" '#{pane_id}'; }
 _type_lines() { local i; for i in $(seq 1 "$1"); do lit "line $i"; [ "$i" -lt "$1" ] && key M-Enter; done; sleep 0.8; }

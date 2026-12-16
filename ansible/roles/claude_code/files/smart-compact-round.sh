@@ -386,22 +386,23 @@ __round_clear_if() {
   return "$rc"
 }
 
-# __round_leave <sessionId> <id>: under the lock, takes that session's line off the board (its gate was
-# told to stop) and deletes the board when it is still round <id> and nothing is left of it (no line,
-# no unexpired claim). Always 0.
+# __round_leave <sessionId> <id> [<state>]: under the lock, only while the board is still round <id>, takes
+# that session's line off (its gate was told to stop), with <state> only when the line is in that state,
+# and deletes the board when nothing is left of it (no line, no unexpired claim). Always 0.
 __round_leave() {
   # shellcheck disable=SC2086  # the board fields, split on purpose (__RB_VARS)
   local $__RB_VARS
-  local sid="${1:-}" s st e keep='' now
+  local sid="${1:-}" only="${3:-}" s st e keep='' now cur
   now=$(date +%s)
   __round_lock || return 0
   __round_read
-  if [ "$RB_exists" = 1 ]; then
+  cur="$(__round_mark_of "$sid")"
+  if [ "$RB_exists" = 1 ] && [ "$RB_id" = "${2:-}" ] && { [ -z "$only" ] || [ "${cur%% *}" = "$only" ]; }; then
     while read -r s st e; do
       [ -n "$s" ] && [ "$s" != "$sid" ] && keep+="$s $st $e"$'\n'
     done <<< "$RB_sessions"
     RB_sessions="${keep%$'\n'}"
-    if [ "$RB_id" = "${2:-}" ] && [ -z "$RB_sessions" ] \
+    if [ -z "$RB_sessions" ] \
         && { [ -z "$RB_switching_sid" ] || [ $(( now - RB_switching_at )) -ge "$SMART_COMPACT_SWITCH_CLAIM_TTL_SEC" ]; }; then
       __round_delete
     else

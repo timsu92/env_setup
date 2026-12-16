@@ -462,6 +462,21 @@ ck "ttl-waiting-board-without-self" "standby|same" "$(st phase)|$([ "$(cat "$BRD
 wait_state "$CLEAN_PID" "$(pstart "$CLEAN_PID")"; board "session sess1 compacted $NOW"
 send Stop
 ck "ttl-waiting-alive-board-kept" "waiting|session sess1 compacted;|present" "$(st phase)|$(lines)|$(have "$LST")"
+# only the compacted line the dead gate left is taken off: a compacting the forced flow's PreCompact marked first
+# (the entry runs both flows at once) stays, and so does the board it is alone on
+wait_state "$PC_DEAD" 12345; board "session sess1 compacting $NOW"
+send Stop
+ck "ttl-waiting-board-compacting-kept" "standby|session sess1 compacting;" "$(st phase)|$(lines)"
+# the next event is a PreCompact (a /compact or an auto-compact): the session ends up compacting on the board, in
+# whichever order the two flows run
+wait_state "$PC_DEAD" 12345; board "session sess1 compacted $NOW" "session other compacting $NOW"
+send PreCompact --arg trigger manual
+ck "ttl-waiting-precompact" "suppress=1 ARMK|session other compacting;session sess1 compacting;" \
+  "suppress=$(st suppress) $(st suppress_key)|$(grep '^session ' "$BRD" 2>/dev/null | sed 's/ [0-9]*$//' | sort | tr '\n' ';')"
+# the next event is a prompt: the session leaves the round, the other session's line stays
+wait_state "$PC_DEAD" 12345; board "session sess1 compacted $NOW" "session other compacting $NOW"
+send UserPromptSubmit --arg prompt "hello"
+ck "ttl-waiting-prompt-board-left" "standby|session other compacting;|absent" "$(st phase)|$(lines)|$(have "$LST")"
 rm -f "$BRD" "$LST"
 
 # ---- robustness ----

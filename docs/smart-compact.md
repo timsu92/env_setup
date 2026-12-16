@@ -42,7 +42,7 @@ spec B 寫的是「兩支 hook 合併成一支、一個狀態機」，程式碼�
 | `smart-compact-gate.sh` | `~/.claude/` | gate、`cswap`、呼叫 helper (`__HELPER_PATH` 用自己的目錄找 `hwap-helper.sh`)、一輪結束前擋住 compact 的 `__round_hold` | `smart-compact-common.sh` |
 
 - **相依只往一個方向**：gate 可以呼叫 round、input-field 與 common，round 可以呼叫 input-field 與 common，input-field 只呼叫 common。所以 `__round_hold` 呼叫 `__gate` 而放在 gate，失敗清單被 `__round_release` 呼叫而放在 round
-- **statusline 可以單獨安裝**：它只 source `common-helpers.sh`，`tasks/statusline.yml` 只部署這個檔與 `hwap-helper.sh`，其他四個檔由 `tasks/smart-compact.yml` 部署。entry hook 與 CLI 執行之前都檢查五個函式庫檔讀得到，讀不到時印出缺的檔名並以 1 結束
+- **statusline 可以單獨安裝**：它只 source `common-helpers.sh`，`tasks/statusline.yml` 只部署這個檔與 `hwap-helper.sh`，其他四個檔由 `tasks/smart-compact.yml` 部署。entry hook 與 CLI 執行之前都檢查五個函式庫檔讀得到，讀不到時印出缺的檔名並以 1 結束。兩個流程單獨執行時也一樣，載入不了函式庫就印出訊息並以 1 結束，讓使用者看得出 hook 壞了
 - **部署順序**：`tasks/smart-compact.yml` 先部署四個新檔、hook 與 CLI，最後才換掉 `common-helpers.sh`，`tasks/main.yml` 也把它排在 `statusline.yml` 前面。從拆檔之前的版本升級時，舊的 hook 與 CLI 只 source `common-helpers.sh`，先換掉它的話，舊程式會找不到搬走的函式 (例如 `__gate`)。反過來的空檔是無害的：新的 hook 讀到舊的 `common-helpers.sh` 時，舊檔本來就定義了所有函式，接著 source 的新檔再定義一次內容相同的版本；舊的 statusline 讀到新的 `common-helpers.sh` 也沒問題，因為它用到的函式都留在這個檔裡
 - **函式庫沒有頂層程式**：五個檔只定義常數與函式，不設 `set`、trap，不讀 stdin，也不 `exit`，因為 statusline 在 `set -u` 底下 source `common-helpers.sh`，測試也直接 source 它們來呼叫函式。兩個流程與 CLI 被 source 時，在讀 stdin 或分派指令之前就 `return 0`
 

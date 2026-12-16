@@ -2,7 +2,8 @@
 # The planned switch flow of smart compact (story 1 in docs/smart-compact.md), run by
 # smart-compact.sh. A phase of the forced flow reads as standby here (__planned_owns): this flow
 # neither arms, takes over, expires nor moves it, and writes it back as it found it.
-# It never blocks Claude Code, so it never exits 2: 1 when a signal cancels PostCompact's wait, else 0.
+# It never blocks Claude Code, so it never exits 2: 1 when a signal cancels PostCompact's wait or the
+# library is missing, else 0.
 set -u
 
 # The entry's pid (smart-compact.sh, the registered hook), empty when this runs on its own.
@@ -16,7 +17,7 @@ if [ -r "$LIB" ] && . "$LIB"; then
   :
 else
   echo "smart-compact: smart-compact-common.sh not found" >&2
-  exit 0
+  exit 1
 fi
 __rc_file_setup
 

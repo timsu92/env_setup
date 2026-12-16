@@ -339,6 +339,7 @@ new_session; pcstate "pc_pid=$PC_DEAD" "pc_start=1"; rboard; printf 'session %s 
 BEFORE="$(cat "$SDIR/smart-compact-state")|$(cat "$RBOARD")"
 render
 line3_is "ttl-waiting-gone" '📋 2 left · budget 9'
+has "$(line2_of)" 'Paused' && bad "ttl-waiting-gone-line2" "line2 '$(line2_of)' has a Paused text" || ok "ttl-waiting-gone-line2"
 [ "$(cat "$SDIR/smart-compact-state")|$(cat "$RBOARD")" = "$BEFORE" ] && ok "ttl-waiting-gone-readonly" || bad "ttl-waiting-gone-readonly" "the state or the board changed"
 new_session; pcstate "pc_pid=0"; rboard; rlist 5 g1 "$D_ALPHA"; render
 line3_is "ttl-waiting-no-pid" '📋 2 left · budget 9'
@@ -351,6 +352,13 @@ for ((i = 0; i < 50; i++)); do z="$(cat "$T/zombie" 2>/dev/null)"; [ -n "$z" ] &
 new_session; pcstate "pc_pid=$z" "pc_start=$(pstart "$z")"; rboard; rlist 5 g1 "$D_ALPHA"; render
 line3_is "ttl-waiting-zombie" '📋 2 left · budget 9'
 kill "$ZP" 2>/dev/null
+# the forced flow's waiting whose PostCompact is gone: the same, no round text on either line
+new_session; state phase=waiting kind=forced "phase_at=$((NOW-5))" "pc_pid=$PC_DEAD" held=1; rboard; rlist 5 g1 "$D_ALPHA"; render
+line3_is "ttl-forced-waiting-gone" ''
+has "$(line2_of)" 'Paused' && bad "ttl-forced-waiting-gone-line2" "line2 '$(line2_of)' has a Paused text" || ok "ttl-forced-waiting-gone-line2"
+# a session that is not waiting itself still shows its gate's pause (the list file is its gate's)
+new_session; state phase=standby "ledger=$LEDGER"; hist 3.3; rboard; rlist 5 g1 "$D_ALPHA"; render
+has "$(line2_of)" 'Paused: waiting for 1 session to compact: alpha' && ok "ttl-standby-line2-paused" || bad "ttl-standby-line2-paused" "line2 '$(line2_of)'"
 
 # a session that is not waiting itself: the Paused line on line 2
 new_session; state phase=standby; rboard; rlist 5 g1 "$D_ALPHA" "$D_BETA"; render

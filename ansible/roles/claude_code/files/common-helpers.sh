@@ -355,10 +355,15 @@ __phase_ttl_check() {
   return 0
 }
 
-# __box_wait_alive <pid> [<start>]: true while <pid> runs and, when <start> is known, still has that
-# start time, so a reused pid does not count.
+# __box_wait_alive <pid> [<start>]: true while <pid> runs (not a zombie) and, when <start> is known, still
+# has that start time, so a reused pid does not count.
 __box_wait_alive() {
+  local __s
   kill -0 "$1" 2>/dev/null || return 1
+  # (a zombie has exited: nothing reaps an orphan under a pid 1 that waits only for its own child)
+  { read -r __s < "/proc/$1/stat"; } 2>/dev/null || return 1
+  __s="${__s##*) }"
+  [ "${__s%% *}" != Z ] || return 1
   case "${2:-0}" in 0) return 0 ;; esac
   [ "$(__proc_start "$1")" = "$2" ]
 }

@@ -365,7 +365,7 @@ __release_waiting() {
   [ "${2:-0}" = 0 ] || [ "$(__proc_start "$1")" = "$2" ] || return 1
   kill -TERM "$1" 2>/dev/null || return 1
   __phase_set standby
-  SC_suppress=1 SC_suppress_key="$SC_armed_key" SC_suppress_win="$SC_armed_win" SC_suppress_resets="$SC_armed_resets"
+  __suppress_from_armed
   return 0
 }
 
@@ -577,7 +577,7 @@ __on_prompt() {
   # window replaces it after the lock.
   if [ "$kind" = other ] && [ "$seen" = continuing ]; then
     __phase_set standby
-    SC_suppress=1 SC_suppress_key="$SC_armed_key" SC_suppress_win="$SC_armed_win" SC_suppress_resets="$SC_armed_resets"
+    __suppress_from_armed
     released=1 cont=1
     w_at="$SC_phase_at" w_key="$SC_suppress_key" w_win="$SC_suppress_win" w_res="$SC_suppress_resets"
   fi
@@ -994,7 +994,7 @@ __on_signal() {
     __state_read "$SDIR"
     if [ "$SC_phase" = waiting ] && __planned_owns; then
       __phase_set standby
-      SC_suppress=1 SC_suppress_key="$SC_armed_key" SC_suppress_win="$SC_armed_win" SC_suppress_resets="$SC_armed_resets"
+      __suppress_from_armed
       __state_write "$SDIR"
     fi
     __unlock

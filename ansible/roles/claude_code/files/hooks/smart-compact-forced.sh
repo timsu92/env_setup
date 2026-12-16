@@ -250,7 +250,7 @@ __forced_start() {
     armed|stopped|paused)
       # Leaving paused uses the pause flag up (__phase_set); one carried in armed or stopped stays for the
       # next planned switch.
-      SC_suppress=1 SC_suppress_key="$SC_armed_key" SC_suppress_win="$SC_armed_win" SC_suppress_resets="$SC_armed_resets" ;;
+      __suppress_from_armed ;;
   esac
   case "$kind" in
     main|handback) SC_interrupted=1 ;;

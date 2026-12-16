@@ -354,6 +354,11 @@ __phase_ttl() {
   esac
 }
 
+# __suppress_from_armed: suppress=1 for the account and window armed_* holds; only changes SC_*.
+__suppress_from_armed() {
+  SC_suppress=1 SC_suppress_key="$SC_armed_key" SC_suppress_win="$SC_armed_win" SC_suppress_resets="$SC_armed_resets"
+}
+
 # __phase_ttl_check <now>: on SC_*, under the caller's lock. A planned phase that outlived its
 # timeout goes back to standby with suppress=1. armed_* is copied rather than asking the helper,
 # because the helper must not run under the lock. 0 when it expired one.
@@ -362,8 +367,7 @@ __phase_ttl_check() {
   __planned_owns || return 1
   ttl="$(__phase_ttl planned "$SC_phase")" || return 1
   [ $(( $1 - SC_phase_at )) -gt "$ttl" ] || return 1
-  SC_suppress=1
-  SC_suppress_key="$SC_armed_key" SC_suppress_win="$SC_armed_win" SC_suppress_resets="$SC_armed_resets"
+  __suppress_from_armed
   __phase_set standby
   return 0
 }

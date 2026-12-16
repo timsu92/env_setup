@@ -779,19 +779,19 @@ __round_info() {
   __round_read
   [ "${RB_exists:-0}" = 1 ] || return 0
   __rd_failed="$RB_failed"
-  local details line n=0 list="" lsid proj name st wf
+  local details line n=0 list="" lsid proj name st waiting_for
   details="$(__round_list_read "$__sid" "${RB_id:-}" "$(date +%s)")" || return 0
   while IFS= read -r line; do
-    IFS=$'\t' read -r lsid proj name st wf <<< "$line"
+    IFS=$'\t' read -r lsid proj name st waiting_for <<< "$line"
     # No control character reaches the terminal: a name or a reason may carry a CR or an ESC.
-    lsid="${lsid//[[:cntrl:]]/}"; proj="${proj//[[:cntrl:]]/}"; name="${name//[[:cntrl:]]/}"; wf="${wf//[[:cntrl:]]/}"
+    lsid="${lsid//[[:cntrl:]]/}"; proj="${proj//[[:cntrl:]]/}"; name="${name//[[:cntrl:]]/}"; waiting_for="${waiting_for//[[:cntrl:]]/}"
     n=$((n + 1))
     [ "$n" -le 3 ] || continue
     if [ -z "$proj" ] || [ "$proj" = - ]; then proj="${lsid:0:8}"; fi
     [ -z "$list" ] || list+=", "
     list+="$proj"
     if [ -n "$name" ] && [ "$name" != - ]; then list+=" ($name)"; fi
-    if [ "$st" = waiting ] && [ -n "$wf" ] && [ "$wf" != - ]; then list+=": $wf"; fi
+    if [ "$st" = waiting ] && [ -n "$waiting_for" ] && [ "$waiting_for" != - ]; then list+=": $waiting_for"; fi
   done <<< "$details"
   [ "$n" -gt 0 ] || return 0
   [ "$n" -le 3 ] || list+=", +$((n - 3)) more"

@@ -97,7 +97,7 @@ sys.stdout.buffer.write(("\t".join(f(d.get(k)) for k in keys) + "\n").encode("ut
 # tabs in a row. A file that does not parse is read once more (Claude Code may be writing it), then
 # skipped. 0 and nothing when the directory or a parser is missing.
 __sessions_scan() {
-  local dir f base n py='' line try pid sid status wf name ns cwd ps ep kd
+  local dir f base n py='' line try pid sid status waiting_for name name_source cwd proc_start entrypoint kind
   dir="${SMART_COMPACT_SESSIONS_DIR:-${CLAUDE_CONFIG_DIR:-$HOME/.claude}/sessions}"
   [ -d "$dir" ] && [ -r "$dir" ] && [ -x "$dir" ] || return 0
   py="$(__json_parser)" || return 0
@@ -113,11 +113,11 @@ __sessions_scan() {
       [ "$try" = 1 ] && { sleep 0.1 2>/dev/null || true; }
     done
     [ -n "$line" ] || continue
-    IFS=$'\t' read -r pid sid status wf name ns cwd ps ep kd <<< "$line"
-    [ "$ep" = cli ] || continue
-    [ "$kd" = - ] || [ "$kd" = interactive ] || continue
-    __session_alive "$pid" "$ps" || continue
-    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$pid" "$sid" "$status" "$wf" "$name" "$ns" "$cwd"
+    IFS=$'\t' read -r pid sid status waiting_for name name_source cwd proc_start entrypoint kind <<< "$line"
+    [ "$entrypoint" = cli ] || continue
+    [ "$kind" = - ] || [ "$kind" = interactive ] || continue
+    __session_alive "$pid" "$proc_start" || continue
+    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$pid" "$sid" "$status" "$waiting_for" "$name" "$name_source" "$cwd"
   done
   return 0
 }
@@ -164,17 +164,17 @@ __session_project() {
 # __session_roll <pid> <sessionId> <status> <now>: "<transcript> <context> <hot_until> <mux> <need>", tab
 # separated, "-" for empty. <pid> is not read: it lets a caller pass a __sessions_scan line as it comes.
 __session_roll() {
-  local sid="${2:-}" status="${3:-}" now="${4:-0}" tp ctx hot mux need
-  tp="$(__session_transcript "$sid")"
-  if [ -z "$tp" ]; then
+  local sid="${2:-}" status="${3:-}" now="${4:-0}" transcript ctx hot mux need
+  transcript="$(__session_transcript "$sid")"
+  if [ -z "$transcript" ]; then
     printf -- '-\t-\t0\t-\tno no transcript\n'
     return 0
   fi
-  ctx="$(__context_tokens "$tp")"
-  hot="$(__cache_hot_until "$tp" "$sid")"
-  mux="$(__session_mux "$tp" "$sid")"
+  ctx="$(__context_tokens "$transcript")"
+  hot="$(__cache_hot_until "$transcript" "$sid")"
+  mux="$(__session_mux "$transcript" "$sid")"
   need="$(__session_need "$status" "$ctx" "$hot" "$mux" "$now")"
-  printf '%s\t%s\t%s\t%s\t%s\n' "$tp" "${ctx:--}" "$hot" "${mux:--}" "$need"
+  printf '%s\t%s\t%s\t%s\t%s\n' "$transcript" "${ctx:--}" "$hot" "${mux:--}" "$need"
 }
 
 # ---- the round board ----
@@ -525,7 +525,7 @@ __round_release() {
 __round_waiting_detail() {
   # shellcheck disable=SC2086  # the board fields, split on purpose (__RB_VARS)
   local now="${1:-0}" $__RB_VARS
-  local scan pid sid status wf name ns cwd s st e state roll tp ctx hot mux need seen=$'\n' self project rstatus rwf rname
+  local scan pid sid status waiting_for name name_source cwd s st e state roll transcript ctx hot mux need seen=$'\n' self project rstatus rwaiting_for rname
   self="$(__round_self)"
   case "$now" in ''|*[!0-9]*) now=0 ;; esac
   __round_read
@@ -534,34 +534,34 @@ __round_waiting_detail() {
     [ "$st" = compacting ] && [ "$s" != "$self" ] || continue
     # (a stamp later than now gives a negative age, which is below the limit: fresh)
     if [ $(( now - e )) -lt "$SMART_COMPACT_COMPACT_TTL_SEC" ]; then
-      rstatus=compacting rwf=- rname=- project=-
+      rstatus=compacting rwaiting_for=- rname=- project=-
       if [ -n "$scan" ]; then
-        while IFS=$'\t' read -r pid sid status wf name ns cwd <&3; do
+        while IFS=$'\t' read -r pid sid status waiting_for name name_source cwd <&3; do
           [ "$sid" = "$s" ] || continue
-          rstatus="$status" rwf="$wf" rname="$name" project="$(__session_project "$cwd")"
-          [ "$ns" = user ] || rname=-
+          rstatus="$status" rwaiting_for="$waiting_for" rname="$name" project="$(__session_project "$cwd")"
+          [ "$name_source" = user ] || rname=-
           break
         done 3<<< "$scan"
       fi
-      printf '%s\t%s\t%s\t%s\t%s\n' "$s" "$project" "$rname" "$rstatus" "$rwf"
+      printf '%s\t%s\t%s\t%s\t%s\n' "$s" "$project" "$rname" "$rstatus" "$rwaiting_for"
       seen+="$s"$'\n'
     fi
   done <<< "$RB_sessions"
   [ -n "$scan" ] || return 0
-  while IFS=$'\t' read -r pid sid status wf name ns cwd <&3; do
+  while IFS=$'\t' read -r pid sid status waiting_for name name_source cwd <&3; do
     [ -n "$sid" ] || continue
     [ "$sid" != "$self" ] || continue
     case "$seen" in *$'\n'"$sid"$'\n'*) continue ;; esac
     state="$(__round_mark_of "$sid")"
     case "${state%% *}" in compacted|exempt|skipped) continue ;; esac
     roll="$(__session_roll "$pid" "$sid" "$status" "$now" </dev/null 2>/dev/null)"
-    IFS=$'\t' read -r tp ctx hot mux need <<< "$roll"
+    IFS=$'\t' read -r transcript ctx hot mux need <<< "$roll"
     # (a session that skipped this window is not waited for, whoever started the round)
-    [ "$need" != yes ] || ! __session_skips "$(__session_dir "$tp" "$sid")" || continue
+    [ "$need" != yes ] || ! __session_skips "$(__session_dir "$transcript" "$sid")" || continue
     case "$need" in
       yes)
-        [ "$ns" = user ] || name=-
-        printf '%s\t%s\t%s\t%s\t%s\n' "$sid" "$(__session_project "$cwd")" "$name" "$status" "$wf" ;;
+        [ "$name_source" = user ] || name=-
+        printf '%s\t%s\t%s\t%s\t%s\n' "$sid" "$(__session_project "$cwd")" "$name" "$status" "$waiting_for" ;;
     esac
   done 3<<< "$scan"
   return 0
@@ -586,7 +586,7 @@ __round_nudge_open() {
 # one) has not started compacting. A session at a dialog or one that waits for the user does not hold
 # back: none of them compacts by itself, so the idle ones would wait until their cache is nearly cold.
 __round_nudge_held() {
-  local now="${1:-0}" sid status st e pid ssid sstatus roll tp ctx hot mux need
+  local now="${1:-0}" sid status st e pid ssid sstatus roll transcript ctx hot mux need
   while IFS=$'\t' read -r sid _ _ status _; do
     [ -n "$sid" ] && [ "$status" = busy ] || continue
     read -r st e <<< "$(__round_mark_of "$sid")"
@@ -599,7 +599,7 @@ __round_nudge_held() {
   while IFS=$'\t' read -r pid ssid sstatus _; do
     [ "$ssid" = "${4:-}" ] && [ "$sstatus" = busy ] || continue
     roll="$(__session_roll "$pid" "$ssid" "$sstatus" "$now" </dev/null 2>/dev/null)"
-    IFS=$'\t' read -r tp ctx hot mux need <<< "$roll"
+    IFS=$'\t' read -r transcript ctx hot mux need <<< "$roll"
     [ "$need" = yes ] || return 1
     ! __round_waits_user "$ssid" </dev/null 2>/dev/null || return 1
     return 0
@@ -611,10 +611,10 @@ __round_nudge_held() {
 # paused, standby or armed with a pause flag that holds, or a forced flow waiting for an input box it
 # cannot read.
 __round_waits_user() {
-  local tp dir ph kind pid start
-  tp="$(__session_transcript "${1:-}")"
-  [ -n "$tp" ] || return 1
-  dir="$(__session_dir "$tp" "$1")"
+  local transcript dir ph kind pid start
+  transcript="$(__session_transcript "${1:-}")"
+  [ -n "$transcript" ] || return 1
+  dir="$(__session_dir "$transcript" "$1")"
   [ -n "$dir" ] || return 1
   read -r ph kind pid start <<< "$(__state_read "$dir"; printf '%s %s %s %s' "$SC_phase" "${SC_kind:--}" "$SC_box_wait_pid" "$SC_box_wait_start")"
   case "$ph:$kind" in
@@ -667,7 +667,7 @@ __round_nudge_unclaim() {
 __round_nudge() {
   # shellcheck disable=SC2086  # the board fields, split on purpose (__RB_VARS)
   local now="${1:-0}" $__RB_VARS
-  local self scan pid sid status wf name ns cwd roll tp ctx hot mux need ph dir box i want got act ok claimed prev rc claim_id
+  local self scan pid sid status waiting_for name name_source cwd roll transcript ctx hot mux need ph dir box i want got act ok claimed prev rc claim_id
   local detail="${2:-}" have_detail=0 held='' want_id="${3:-}"
   local BOX_PLAN BOX_DRAFT_ROWS BOX_DRAFT_READABLE BOX_DRAFT_TEXT BOX_DRAFT_N DF_mode DF_readable DF_rid DF_at DF_text DF_saved DF_rows BOX_SAVED_PATH
   local -a pick_sid=() pick_mux=() pick_dir=() mw=()
@@ -680,15 +680,15 @@ __round_nudge() {
   self="$(__round_self)"
   scan="$(__sessions_scan 2>/dev/null)"
   [ -n "$scan" ] || return 0
-  while IFS=$'\t' read -r pid sid status wf name ns cwd <&3; do
+  while IFS=$'\t' read -r pid sid status waiting_for name name_source cwd <&3; do
     case "$sid" in ''|*[[:space:]]*) continue ;; esac
     [ "$sid" != "$self" ] || continue
     case "$status" in idle|shell) ;; *) continue ;; esac
     __round_nudge_open "$sid" "$now" || continue
     roll="$(__session_roll "$pid" "$sid" "$status" "$now" </dev/null 2>/dev/null)"
-    IFS=$'\t' read -r tp ctx hot mux need <<< "$roll"
+    IFS=$'\t' read -r transcript ctx hot mux need <<< "$roll"
     [ "$need" = yes ] || continue
-    dir="$(__session_dir "$tp" "$sid")"
+    dir="$(__session_dir "$transcript" "$sid")"
     [ -n "$dir" ] || continue
     ! __session_skips "$dir" || continue
     ph="$(__phase_display "$dir" "$now" </dev/null 2>/dev/null)"

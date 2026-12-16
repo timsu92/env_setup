@@ -26,17 +26,54 @@ cat > "$T/hwap-helper.sh" <<'STUB'
 #!/usr/bin/env bash
 [ -n "${FAKE_LOG:-}" ] && printf 'helper %s\n' "$*" >> "$FAKE_LOG"
 [ -n "${STUB_SIDE:-}" ] && eval "$STUB_SIDE"
+# __stub_planned [--exclude <list>]: the first line of $STUB_PLANNED the real
+# `planned` could give. A `switch <n>` line is skipped when <n> is on the
+# exclude list or is already the active account (third column of
+# $STUB_ACCOUNTS is 1); any other line is printed as is. Nothing when the file
+# is empty or missing, `stay` when every line was skipped.
+__stub_planned() {
+  local excl="" active="" a act line verb n seen=0
+  [ "${1:-}" = --exclude ] && excl="${2:-}"
+  while read -r a _ act _; do [ "$act" = 1 ] && active="$a"; done < "$STUB_ACCOUNTS" 2>/dev/null
+  while IFS= read -r line; do
+    seen=1
+    read -r verb n <<< "$line"
+    if [ "$verb" = switch ] && [[ "$n" =~ ^[0-9]+$ ]]; then
+      case ",$excl," in *",$n,"*) continue ;; esac
+      [ "$n" = "$active" ] && continue
+    fi
+    printf '%s\n' "$line"; return
+  done < "$STUB_PLANNED" 2>/dev/null
+  [ "$seen" = 1 ] && echo stay
+}
 case "${1:-}" in
   current) cat "$STUB_CURRENT" 2>/dev/null ;;
   accounts) cat "$STUB_ACCOUNTS" 2>/dev/null ;;
-  # the gate's call (no argument): $STUB_GATE is a snippet printing its answer,
-  # nothing (= ok) when unset
-  '') [ -n "${STUB_GATE:-}" ] && eval "$STUB_GATE" ;;
+  # the planned-switch query (it may carry --exclude <list>)
+  planned) shift; __stub_planned "$@" ;;
+  # the gate's call (no argument, or --exclude <list> once it has a failed
+  # account): $STUB_GATE is a snippet printing its answer, nothing (= ok) when unset
+  ''|--exclude) [ -n "${STUB_GATE:-}" ] && eval "$STUB_GATE" ;;
 esac
 exit 0
 STUB
 chmod +x "$T/hwap-helper.sh" "$T/hooks/ideal-compact.sh"
-export STUB_CURRENT="$T/current" STUB_ACCOUNTS="$T/accounts"
+export STUB_CURRENT="$T/current" STUB_ACCOUNTS="$T/accounts" STUB_PLANNED="$T/planned"
+# apply-switch: a STUB_SIDE for the stub helper. It makes the last `cswap switch <n>`
+# in $FAKE_LOG take effect (<n> becomes the active account in $STUB_ACCOUNTS), unless
+# the fake cswap was told to fail that switch (STUB_SWITCH_RC[_<n>]); with
+# $APPLY_IGNORE_RC set it takes effect whatever the exit code (the switch took,
+# but cswap exited non-zero).
+cat > "$T/apply-switch" <<'APPLY'
+#!/usr/bin/env bash
+n="$(sed -n 's/^cswap switch //p' "$FAKE_LOG" | tail -n1)"
+[ -n "$n" ] || exit 0
+rcvar="STUB_SWITCH_RC_$n"
+[ -n "${APPLY_IGNORE_RC:-}" ] || [ "${!rcvar:-${STUB_SWITCH_RC:-0}}" = 0 ] || exit 0
+awk -v n="$n" '{ $3 = ($1 == n) ? 1 : 0; print }' "$STUB_ACCOUNTS" > "$STUB_ACCOUNTS.new" \
+  && mv "$STUB_ACCOUNTS.new" "$STUB_ACCOUNTS"
+APPLY
+chmod +x "$T/apply-switch"
 
 
 TP="$T/projects/-tmp-proj/sess1.jsonl"   # transcript_path: translated path -tmp-proj
@@ -840,23 +877,39 @@ until_ok() {
 # in_sleep: the background hook is inside one of its sleeps
 in_sleep() { pgrep -P "$HPID" -x sleep >/dev/null; }
 switched() { grep '^cswap switch' "$FAKE_LOG" 2>/dev/null; }
+# excluded: how many helper calls of this run carried --exclude
+excluded() { grep -c -e '--exclude' "$FAKE_LOG" 2>/dev/null; }
 pc_cur() { printf 'usage KEY1 50 %s 20 %s 97 99 %s 3\n' "$1" $R7 "${2:-120}" > "$T/current"; }
 
-# budget 2, an alternate with budget 8 -> switch, then 繼續
+# the helper's planned query says `switch 2` -> switch, then 繼續. planned names the
+# account, the budget history only drives the wait (budget 2 here, the new account has room)
 pchist 20 10; pc_cur $R5
 printf 'usage KEY2 10 %s 20 %s 97 99 120 3\n' $R5 $R7 > "$T/current-alt"
 printf '1 KEY1 1 1 50 %s 20 %s 1 1\n2 KEY2 0 1 10 %s 20 %s 1 1\n' $R5 $R7 $R5 $R7 > "$T/accounts"
-export STUB_SIDE="grep -q '^cswap switch 2' \"\$FAKE_LOG\" && cp \"$T/current-alt\" \"\$STUB_CURRENT\""
+echo 'switch 2' > "$T/planned"
+export STUB_SIDE="grep -q '^cswap switch 2' \"\$FAKE_LOG\" && cp \"$T/current-alt\" \"\$STUB_CURRENT\"; \"$T/apply-switch\""
 pc_bg; pc_wait 10
 unset STUB_SIDE
 ck "pc-switch-rc" "0" "$RC"
 ck "pc-switch-switched" "cswap switch 2" "$(switched)"
+ck "pc-switch-no-exclude" "0" "$(excluded)"
 ck "pc-switch-sent" "$EXP_CONT" "$(sent)"
 st_all "pc-switch-state" "phase=continuing suppress=0"
 no_stdout "pc-switch-quiet"
-: > "$T/accounts"
 
-# no better alternate, budget 5 -> no switch, 繼續
+# The budget history and accounts would make the old budget picker choose #2
+# (budget 2 vs 8, #2 usable), but planned does not say switch -> no switch, 繼續.
+# The reset is unknown (0), so nothing is waited for. `switch` without a number is no switch either.
+pchist 20 10; pc_cur 0
+for ans in stay error:boom error:cswap_list_failed '' 'switch' 'switch x' 'switch 2x'; do
+  printf '%s\n' "$ans" > "$T/planned"
+  pc_bg; pc_wait 10
+  ck "pc-planned-[$ans]-switched" "" "$(switched)"
+  ck "pc-planned-[$ans]-sent" "$EXP_CONT" "$(sent)"
+done
+: > "$T/planned"; : > "$T/accounts"
+
+# planned answers nothing, budget 5 -> no switch, 繼續
 pchist 9; pc_cur $R5
 pc_bg; pc_wait 10
 ck "pc-no-alt-switched" "" "$(switched)"
@@ -941,20 +994,130 @@ ck "pc-standby-budget-nothing-sent" "" "$(sent)"
 ck "pc-standby-budget-hold-gone" "absent" "$(absent "$PCH")"
 pc_cur $R5
 
-# an alternate gains budget while the hook waits for a far reset -> switch and 繼續
-# before the hold expires (budget and pick are re-evaluated every round)
+# planned changes its mind while the hook waits for a far reset -> switch and 繼續
+# before the hold expires (planned is asked every round)
 pchist 20 10; pc_cur $R5
 printf '1 KEY1 1 1 50 %s 20 %s 1 1\n2 KEY2 0 0 10 %s 20 %s 1 1\n' $R5 $R7 $R5 $R7 > "$T/accounts"
-printf '1 KEY1 1 1 50 %s 20 %s 1 1\n2 KEY2 0 1 10 %s 20 %s 1 1\n' $R5 $R7 $R5 $R7 > "$T/accounts-alt"
-export STUB_SIDE="[ -s \"$PCH\" ] && cp \"$T/accounts-alt\" \"\$STUB_ACCOUNTS\"; grep -q '^cswap switch 2' \"\$FAKE_LOG\" && cp \"$T/current-alt\" \"\$STUB_CURRENT\""
+echo stay > "$T/planned"
+export STUB_SIDE="[ -s \"$PCH\" ] && echo 'switch 2' > \"\$STUB_PLANNED\"; grep -q '^cswap switch 2' \"\$FAKE_LOG\" && cp \"$T/current-alt\" \"\$STUB_CURRENT\"; \"$T/apply-switch\""
 export IC_MAX_WAIT_SEC=1
 pc_bg; pc_wait 10
 unset STUB_SIDE IC_MAX_WAIT_SEC
 ck "pc-alt-mid-wait-rc" "0" "$RC"
 ck "pc-alt-mid-wait-switched" "cswap switch 2" "$(switched)"
+ck "pc-alt-mid-wait-no-exclude" "0" "$(excluded)"
 ck "pc-alt-mid-wait-sent" "$EXP_CONT" "$(sent)"
 ck "pc-alt-mid-wait-hold-gone" "absent" "$(absent "$PCH")"
-: > "$T/accounts"; pc_cur $R5
+: > "$T/accounts"; : > "$T/planned"; pc_cur $R5
+
+# The planned switch did not happen: `cswap switch 2` exits 1. Account 2 goes on
+# the failed list, so the next `planned` carries --exclude 2 and names 3, which
+# is switched to (and confirmed through `accounts`) -> 繼續 right away, no sleep.
+pchist 20 10; pc_cur $R5
+printf '1 KEY1 1 1 50 %s 20 %s 1 1\n2 KEY2 0 1 10 %s 20 %s 1 1\n3 KEY3 0 1 10 %s 20 %s 1 1\n' $R5 $R7 $R5 $R7 $R5 $R7 > "$T/accounts"
+printf 'switch 2\nswitch 3\n' > "$T/planned"
+export STUB_SWITCH_RC_2=1
+export STUB_SIDE="grep -q '^cswap switch 3' \"\$FAKE_LOG\" && cp \"$T/current-alt\" \"\$STUB_CURRENT\"; \"$T/apply-switch\""
+pc_bg; pc_wait 10
+unset STUB_SIDE STUB_SWITCH_RC_2
+ck "pc-switch-fail-rc" "0" "$RC"
+ck "pc-switch-fail-switched" "cswap switch 2|cswap switch 3" "$(switched | paste -sd'|')"
+ck "pc-switch-fail-excluded" "helper planned --exclude 2" "$(grep -e 'helper planned --exclude' "$FAKE_LOG")"
+ck "pc-switch-fail-sent" "$EXP_CONT" "$(sent)"
+st_all "pc-switch-fail-state" "phase=continuing"
+
+# `cswap switch 2` exits 1 although `accounts` shows 2 as active afterwards (the
+# switch took, the exit code says otherwise): still a failure, so 2 is excluded
+# and the next candidate 3 is switched to. Pins the exit-code check apart from
+# the active-account check.
+pchist 20 10; pc_cur $R5
+printf '1 KEY1 1 1 50 %s 20 %s 1 1\n2 KEY2 0 1 10 %s 20 %s 1 1\n3 KEY3 0 1 10 %s 20 %s 1 1\n' $R5 $R7 $R5 $R7 $R5 $R7 > "$T/accounts"
+printf 'switch 2\nswitch 3\n' > "$T/planned"
+export STUB_SWITCH_RC_2=1 APPLY_IGNORE_RC=1
+export STUB_SIDE="grep -q '^cswap switch 3' \"\$FAKE_LOG\" && cp \"$T/current-alt\" \"\$STUB_CURRENT\"; \"$T/apply-switch\""
+pc_bg; pc_wait 10
+unset STUB_SIDE STUB_SWITCH_RC_2 APPLY_IGNORE_RC
+ck "pc-switch-nonzero-exit-rc" "0" "$RC"
+ck "pc-switch-nonzero-exit-switched" "cswap switch 2|cswap switch 3" "$(switched | paste -sd'|')"
+ck "pc-switch-nonzero-exit-excluded" "helper planned --exclude 2" "$(grep -e 'helper planned --exclude' "$FAKE_LOG")"
+ck "pc-switch-nonzero-exit-sent" "$EXP_CONT" "$(sent)"
+: > "$T/accounts"; : > "$T/planned"; pc_cur $R5
+
+# `cswap switch 2` exits 0 but `accounts` still shows 1 as active (the switch did
+# not take effect) -> 2 is excluded too. The helper has nothing else to name, so
+# the hook waits for the reset, and later rounds do not switch to 2 again.
+pchist 20 10; pc_cur $R5
+printf '1 KEY1 1 1 50 %s 20 %s 1 1\n2 KEY2 0 1 10 %s 20 %s 1 1\n' $R5 $R7 $R5 $R7 > "$T/accounts"
+echo 'switch 2' > "$T/planned"
+export IC_MAX_WAIT_SEC=1
+pc_bg; until_ok 5 test -s "$PCH"; sleep 2.5
+ck "pc-confirm-fail-switched-once" "cswap switch 2" "$(switched)"
+# every `planned` after the first one carries the list (the first ran before 2 failed)
+ck "pc-confirm-fail-excluded" "1 later-ones-carry-it" "$(grep -c -e 'helper planned$' "$FAKE_LOG") $(
+  grep -q -e 'helper planned --exclude 2$' "$FAKE_LOG" && echo later-ones-carry-it)"
+ck "pc-confirm-fail-waiting" "waiting" "$(st phase)"
+ck "pc-confirm-fail-nothing-sent" "" "$(sent)"
+kill -TERM "$HPID"; pc_wait 2
+unset IC_MAX_WAIT_SEC
+: > "$T/accounts"; : > "$T/planned"; pc_cur $R5
+
+# One PostCompact wait shares one failed list between __pick_switch's `planned` and the
+# gate. (a) `planned` names 2 and `cswap switch 2` fails; the gate's question then carries
+# --exclude 2 (the stub's gate answers `switch 2` only to a question without it), so 2 is
+# not switched to a second time, and 繼續 goes out (the reset is unknown).
+pchist 20 10; pc_cur 0
+printf '1 KEY1 1 1 50 %s 20 %s 1 1\n2 KEY2 0 1 10 %s 20 %s 1 1\n' $R5 $R7 $R5 $R7 > "$T/accounts"
+echo 'switch 2' > "$T/planned"
+export STUB_SWITCH_RC_2=1 STUB_GATE='[ "$1" = --exclude ] || echo "switch 2"'
+pc_bg; pc_wait 10
+unset STUB_SWITCH_RC_2 STUB_GATE
+ck "pc-shared-failed-planned-rc" "0" "$RC"
+ck "pc-shared-failed-planned-switched-once" "cswap switch 2" "$(switched)"
+ck "pc-shared-failed-planned-gate-excludes" "helper --exclude 2" "$(grep -x -e 'helper --exclude 2' "$FAKE_LOG" | head -n1)"
+ck "pc-shared-failed-planned-sent" "$EXP_CONT" "$(sent)"
+: > "$T/accounts"; : > "$T/planned"; pc_cur $R5
+
+# (b) the other way round: the gate's switch to 3 fails (planned names nothing, so the first
+# __pick_switch does not run one), then `planned` carries --exclude 3, and so does every later
+# gate question (no second `cswap switch 3` while the hook waits for the reset).
+pchist 20 10; pc_cur $R5
+printf '1 KEY1 1 1 50 %s 20 %s 1 1\n3 KEY3 0 1 10 %s 20 %s 1 1\n' $R5 $R7 $R5 $R7 > "$T/accounts"
+: > "$T/planned"
+export STUB_SWITCH_RC_3=1 IC_MAX_WAIT_SEC=1 STUB_GATE='[ "$1" = --exclude ] || echo "switch 3"'
+pc_bg; until_ok 5 test -s "$PCH"; sleep 2.5
+ck "pc-shared-failed-gate-switched-once" "cswap switch 3" "$(switched)"
+ck "pc-shared-failed-gate-planned-excludes" "helper planned --exclude 3" "$(grep -x -e 'helper planned --exclude 3' "$FAKE_LOG" | head -n1)"
+ck "pc-shared-failed-gate-waiting" "waiting" "$(st phase)"
+kill -TERM "$HPID"; pc_wait 2
+unset STUB_SWITCH_RC_3 IC_MAX_WAIT_SEC STUB_GATE
+: > "$T/accounts"; : > "$T/planned"; pc_cur $R5
+
+# `cswap switch 2` is slow and then fails; the user takes over (phase standby)
+# while it runs. The next candidate is not asked for or switched to: the hook
+# ends, nothing sent, no `cswap switch 3`.
+pchist 20 10; pc_cur $R5
+printf '1 KEY1 1 1 50 %s 20 %s 1 1\n2 KEY2 0 1 10 %s 20 %s 1 1\n3 KEY3 0 1 10 %s 20 %s 1 1\n' $R5 $R7 $R5 $R7 $R5 $R7 > "$T/accounts"
+printf 'switch 2\nswitch 3\n' > "$T/planned"
+export STUB_SWITCH_RC=1 STUB_SWITCH_SLEEP=2
+pc_bg; until_ok 5 grep -q '^cswap switch 2' "$FAKE_LOG"
+printf 'phase=standby\n' >> "$SDIR/ideal-compact-state"; pc_wait 8
+unset STUB_SWITCH_RC STUB_SWITCH_SLEEP
+ck "pc-switch-fail-takeover-rc" "0" "$RC"
+ck "pc-switch-fail-takeover-switched" "cswap switch 2" "$(switched)"
+ck "pc-switch-fail-takeover-nothing-sent" "" "$(sent)"
+ck "pc-switch-fail-takeover-phase" "standby" "$(st phase)"
+: > "$T/accounts"; : > "$T/planned"; pc_cur $R5
+
+# SIGTERM while the helper's `planned` hangs (a stuck `cswap list`) -> the hook
+# ends at once instead of after the helper, standby + suppress like any other wait
+pchist 20; pc_cur $R5
+export STUB_SIDE='[ "$1" = planned ] && sleep 5'
+pc_bg armed_key=ARMK armed_win=5h armed_resets=77; until_ok 5 grep -q 'helper planned' "$FAKE_LOG"
+kill -TERM "$HPID"; pc_wait 1
+unset STUB_SIDE
+ck "pc-term-planned-rc" "1" "$RC"
+st_all "pc-term-planned-state" "phase=standby suppress=1 suppress_key=ARMK suppress_win=5h suppress_resets=77"
+ck "pc-term-planned-nothing-sent" "" "$(sent)"
 
 # the limiting window's reset is unknown (0) with budget 2 -> 繼續 at once, no hold
 pchist 20; pc_cur 0

@@ -13,9 +13,18 @@ mkdir -p "$T/hooks"
 cp "$SRC/common-helpers.sh" "$T/common-helpers.sh"
 cp "$SRC/hooks/high-watermark-auto-pause.sh" "$T/hooks/high-watermark-auto-pause.sh"
 chmod +x "$T/hooks/high-watermark-auto-pause.sh"
-# The stub helper prints the first line of $STUB_SEQ and removes it, one answer per call; "ok" once the file is empty.
+# The stub helper logs its arguments ("helper <args>") to $FAKE_LOG. `accounts` prints $STUB_ACCOUNTS (the
+# __switch_to confirmation reads it). Any other call, which is a gate question with or without --exclude,
+# first sleeps $STUB_HELPER_SLEEP seconds (default none), then prints the first line of $STUB_SEQ and removes
+# it, one answer per call; "ok" once the file is empty.
 cat > "$T/hwap-helper.sh" <<'STUB'
 #!/usr/bin/env bash
+printf 'helper %s\n' "$*" >> "$FAKE_LOG"
+if [ "${1:-}" = accounts ]; then
+  [ -n "${STUB_ACCOUNTS:-}" ] && printf '%s\n' "$STUB_ACCOUNTS"
+  exit 0
+fi
+[ -n "${STUB_HELPER_SLEEP:-}" ] && sleep "$STUB_HELPER_SLEEP"
 if [ -s "$STUB_SEQ" ]; then
   head -n1 "$STUB_SEQ"
   sed -i 1d "$STUB_SEQ"
@@ -27,11 +36,15 @@ chmod +x "$T/hwap-helper.sh"
 export STUB_SEQ="$T/seq"
 
 seq_set() { printf '%s\n' "$@" > "$STUB_SEQ"; }
-# run_gate [abort_fn]: runs __gate in a fresh bash, prints "rc=<n> secs=<n>" and keeps stderr in $T/err
+# helper_calls: the helper's gate questions, one per line ("" = no --exclude)
+helper_calls() { grep '^helper ' "$FAKE_LOG" | grep -v '^helper accounts' | sed 's/^helper //'; }
+# acct <num> [active 0|1]: one `accounts` line
+acct() { printf '%s k%s %s 1 0 0 0 0 - -' "$1" "$1" "${2:-1}"; }
+# run_gate [abort_fn] [defer]: runs __gate in a fresh bash, prints "rc=<n> secs=<n>" and keeps stderr in $T/err
 run_gate() {
   local s e rc
   s=$(date +%s.%N)
-  bash -c '. "$1"; __HWAP_HELPER="$2"; __gate "${3:-}"; echo "rc=$?"' _ "$T/common-helpers.sh" "$T/hwap-helper.sh" "${1:-}" 2>"$T/err" >"$T/out"
+  bash -c '. "$1"; __HWAP_HELPER="$2"; __gate "${3:-}" "${4:-}"; echo "rc=$?"' _ "$T/common-helpers.sh" "$T/hwap-helper.sh" "${1:-}" "${2:-}" 2>"$T/err" >"$T/out"
   e=$(date +%s.%N)
   rc="$(grep -o 'rc=[0-9]*' "$T/out")"
   printf '%s secs=%s' "$rc" "$(awk -v a="$s" -v b="$e" 'BEGIN{printf "%.1f", b-a}')"
@@ -64,7 +77,7 @@ r="$(run_gate)"; case "$r" in rc=0*) secs_between "$r" 1.0 3.5 && pass gate-wait
 
 : > "$FAKE_LOG"
 seq_set "switch 3" ok
-r="$(run_gate)"; case "$r" in rc=0*) grep -qx 'cswap switch 3' "$FAKE_LOG" && pass gate-switch "switch 3 -> cswap switch 3, then rc 0" || bad gate-switch "no switch logged" "$(cat "$FAKE_LOG")" ;; *) bad gate-switch "rc" "$r" ;; esac
+r="$(STUB_ACCOUNTS="$(acct 3)" run_gate)"; case "$r" in rc=0*) grep -qx 'cswap switch 3' "$FAKE_LOG" && pass gate-switch "switch 3 -> cswap switch 3, then rc 0" || bad gate-switch "no switch logged" "$(cat "$FAKE_LOG")" ;; *) bad gate-switch "rc" "$r" ;; esac
 
 seq_set "error:x"
 r="$(run_gate)"; case "$r" in rc=3*) grep -q 'cswap check failed (x)' "$T/err" && pass gate-error "error:x -> rc 3 + stderr message" || bad gate-error "stderr" "$(cat "$T/err")" ;; *) bad gate-error "rc" "$r" ;; esac
@@ -76,11 +89,19 @@ seq_set "wait $((NOW + 300)) $((NOW + 299))"
 r="$(run_gate abort_once)"; case "$r" in rc=4*) secs_between "$r" 0 1.0 && pass gate-abort "abort fn failing -> rc 4 within 1 s" || bad gate-abort "timing" "$r" ;; *) bad gate-abort "rc" "$r" ;; esac
 [ -e "$IC_TMP_BASE/hwap-hold-until" ] && bad gate-abort-hold "hold file left behind" "" || pass gate-abort-hold "hold file removed on abort"
 
-# abort fn that keeps saying yes does not stop a normal wait
-abort_never() { return 0; }
+# abort fn that keeps saying yes does not stop a normal wait. <resume> is 3 s out, so even when a
+# second boundary passes before the gate reads the clock it still sleeps (a 1 s margin would let
+# the gate skip the sleep and the abort_fn call this row is about); the row checks that it
+# really slept: abort_fn consulted, the trailing ok consumed, the helper asked twice.
+abort_never() { echo called >> "$FAKE_LOG.abort"; return 0; }
 export -f abort_never
-NOW=$(date +%s); seq_set "wait $((NOW + 1)) $((NOW))" ok
-r="$(run_gate abort_never)"; case "$r" in rc=0*) pass gate-abort-ok "abort fn returning 0 lets the gate finish" ;; *) bad gate-abort-ok "rc" "$r" ;; esac
+: > "$FAKE_LOG"; rm -f "$FAKE_LOG.abort"
+NOW=$(date +%s); seq_set "wait $((NOW + 3)) $((NOW + 2))" ok
+r="$(run_gate abort_never)"
+if [ "${r%% *}" = rc=0 ] && secs_between "$r" 0.9 4 && [ "$(cat "$FAKE_LOG.abort" 2>/dev/null | wc -l)" = 1 ] \
+   && [ ! -s "$STUB_SEQ" ] && [ "$(helper_calls | wc -l)" = 2 ]; then
+  pass gate-abort-ok "abort fn returning 0 lets the gate finish: consulted once, slept, helper asked twice ($r)"
+else bad gate-abort-ok "rc/timing/abort calls" "$r | abort calls: $(cat "$FAKE_LOG.abort" 2>/dev/null | wc -l) | $(cat "$FAKE_LOG")"; fi
 
 # SIGTERM during a long wait ends a subshell with a TERM trap at once
 NOW=$(date +%s); seq_set "wait $((NOW + 300)) $((NOW + 299))"
@@ -93,6 +114,309 @@ d="$(awk -v a="$s" -v b="$e" 'BEGIN{printf "%.1f", b-a}')"
 [ "$rc" = 0 ] && awk -v d="$d" 'BEGIN{exit !(d<=1.0)}' && pass gate-sigterm "TERM during a 300 s wait ended it in ${d}s" || bad gate-sigterm "rc=$rc after ${d}s" ""
 [ -n "$spid" ] && kill "$spid" 2>/dev/null
 
+# A wait whose <reset> is 0 (no account has a known reset) is slept to <resume>,
+# not capped at 2 minutes: the sleep subprocess is asked to sleep about 300 s.
+NOW=$(date +%s); seq_set "wait $((NOW + 300)) 0"
+( . "$T/common-helpers.sh"; __HWAP_HELPER="$T/hwap-helper.sh"; trap 'exit 0' TERM; __gate; exit 9 ) >/dev/null 2>&1 &
+pid=$!
+sleep 0.7
+spid="$(pgrep -P "$pid" sleep)"
+sarg="$(tr '\0' ' ' < "/proc/$spid/cmdline" 2>/dev/null)"; sarg="${sarg#sleep }"; sarg="${sarg% }"
+[[ "$sarg" =~ ^[0-9]+$ ]] && [ "$sarg" -ge 290 ] && [ "$sarg" -le 300 ] \
+  && pass gate-unknown-reset-sleep "wait <now+300> 0 -> sleep $sarg, not capped at 120" || bad gate-unknown-reset-sleep "sleep 290..300" "'$sarg'"
+s=$(date +%s.%N); kill -TERM "$pid"; wait "$pid"; rc=$?; e=$(date +%s.%N)
+d="$(awk -v a="$s" -v b="$e" 'BEGIN{printf "%.1f", b-a}')"
+[ "$rc" = 0 ] && awk -v d="$d" 'BEGIN{exit !(d<=1.0)}' && pass gate-unknown-reset-sigterm "TERM during an unknown-reset wait ended it in ${d}s" || bad gate-unknown-reset-sigterm "rc=$rc after ${d}s" ""
+[ -n "$spid" ] && kill "$spid" 2>/dev/null
+# a known reset is still capped at 2 minutes
+NOW=$(date +%s); seq_set "wait $((NOW + 300)) $((NOW + 180))"
+( . "$T/common-helpers.sh"; __HWAP_HELPER="$T/hwap-helper.sh"; trap 'exit 0' TERM; __gate; exit 9 ) >/dev/null 2>&1 &
+pid=$!
+sleep 0.7
+spid="$(pgrep -P "$pid" sleep)"
+sarg="$(tr '\0' ' ' < "/proc/$spid/cmdline" 2>/dev/null)"; sarg="${sarg#sleep }"; sarg="${sarg% }"
+[ "$sarg" = 120 ] && pass gate-known-reset-cap "wait with a known reset keeps the 120 s cap" || bad gate-known-reset-cap "sleep 120" "'$sarg'"
+kill -TERM "$pid" 2>/dev/null; wait "$pid" 2>/dev/null
+[ -n "$spid" ] && kill "$spid" 2>/dev/null
+# wait <now+2> 0, then ok: rc 0 after about 2 s
+NOW=$(date +%s); seq_set "wait $((NOW + 2)) 0" ok
+r="$(run_gate)"; case "$r" in rc=0*) secs_between "$r" 1.0 3.5 && pass gate-unknown-reset-ok "wait <now+2> 0 then ok -> rc 0 after ~2 s ($r)" || bad gate-unknown-reset-ok "timing" "$r" ;; *) bad gate-unknown-reset-ok "rc" "$r" ;; esac
+
+# ---- __gate: unmanaged login -> cswap add ----
+FAILED_AT="$IC_TMP_BASE/cswap-add-failed-at"
+add_reset() { rm -f "$FAILED_AT"; : > "$FAKE_LOG"; }
+
+add_reset
+seq_set unmanaged ok
+r="$(run_gate)"
+if [ "${r%% *}" = rc=0 ] && [ "$(grep -c '^cswap add' "$FAKE_LOG")" = 1 ] && ! grep -q '^cswap switch' "$FAKE_LOG" \
+   && grep -q 'cswap add' "$T/err" && grep -qi 'not managed' "$T/err" && [ ! -e "$FAILED_AT" ]; then
+  pass gate-add-ok "unmanaged then ok, add rc 0 -> one cswap add, rc 0, stderr explains, no failure file"
+else bad gate-add-ok "add/rc/stderr/file" "$r | $(cat "$FAKE_LOG") | $(cat "$T/err")"; fi
+
+add_reset
+seq_set unmanaged "switch 3"
+r="$(run_gate)"
+if [ "${r%% *}" = rc=0 ] && [ "$(grep '^cswap' "$FAKE_LOG" | grep -v '^cswap list')" = $'cswap add\ncswap switch 3' ]; then
+  pass gate-add-then-switch "unmanaged then switch 3 -> cswap add, then cswap switch 3 (normal rules once managed)"
+else bad gate-add-then-switch "order" "$r | $(cat "$FAKE_LOG")"; fi
+
+# the hwap hook's idle path runs the gate with defer: unmanaged, add, then a
+# switch is deferred (rc 5), not made
+add_reset
+seq_set unmanaged "switch 4"
+r="$(run_gate "" 1)"
+if [ "${r%% *}" = rc=5 ] && grep -q '^cswap add' "$FAKE_LOG" && ! grep -q '^cswap switch' "$FAKE_LOG"; then
+  pass gate-add-then-defer "unmanaged then switch 4 with defer -> cswap add, rc 5, no cswap switch"
+else bad gate-add-then-defer "rc/log" "$r | $(cat "$FAKE_LOG") | $(cat "$T/err")"; fi
+
+add_reset
+seq_set unmanaged
+r="$(STUB_ADD_RC=1 run_gate)"
+if [ "${r%% *}" = rc=0 ] && grep -q 'cswap add' "$T/err" && grep -q 'rc=1' "$T/err" && [ -s "$FAILED_AT" ] \
+   && ! grep -q '^cswap switch' "$FAKE_LOG" && [ "$(grep -c '^cswap add' "$FAKE_LOG")" = 1 ]; then
+  pass gate-add-fail "add rc 1 -> rc 0 (not blocked), stderr names cswap add and rc, failure file written, no switch"
+else bad gate-add-fail "rc/stderr/file" "$r | $(cat "$T/err") | $(cat "$FAKE_LOG")"; fi
+case "$(cat "$FAILED_AT" 2>/dev/null)" in ''|*[!0-9]*) bad gate-add-fail-file "an epoch" "$(cat "$FAILED_AT" 2>/dev/null)" ;; *) pass gate-add-fail-file "failure file holds an epoch" ;; esac
+
+# Within the retry window: no add, no message. Past it: add again.
+add_reset
+echo $(( $(date +%s) - 60 )) > "$FAILED_AT"
+seq_set unmanaged
+r="$(run_gate)"
+if [ "${r%% *}" = rc=0 ] && ! grep -q '^cswap add' "$FAKE_LOG" && [ ! -s "$T/err" ]; then
+  pass gate-add-backoff "failure 60 s ago -> no cswap add, rc 0, silent"
+else bad gate-add-backoff "ran or spoke" "$r | $(cat "$FAKE_LOG") | $(cat "$T/err")"; fi
+add_reset
+echo $(( $(date +%s) - 601 )) > "$FAILED_AT"
+seq_set unmanaged ok
+r="$(run_gate)"
+if [ "${r%% *}" = rc=0 ] && grep -q '^cswap add' "$FAKE_LOG" && [ ! -e "$FAILED_AT" ]; then
+  pass gate-add-retry-after-window "failure 601 s ago -> cswap add runs again and the success clears the file"
+else bad gate-add-retry-after-window "did not retry" "$r | $(cat "$FAKE_LOG")"; fi
+
+# add succeeds but the helper still says unmanaged: one add, then let through
+add_reset
+seq_set unmanaged unmanaged unmanaged
+r="$(run_gate)"
+if [ "${r%% *}" = rc=0 ] && [ "$(grep -c '^cswap add' "$FAKE_LOG")" = 1 ] && [ -s "$FAILED_AT" ] && grep -q 'still' "$T/err" \
+   && secs_between "$r" 0 2; then
+  pass gate-add-still-unmanaged "add rc 0 but helper still unmanaged -> only one add, rc 0, notice, failure recorded"
+else bad gate-add-still-unmanaged "loop or no record" "$r | $(cat "$FAKE_LOG") | $(cat "$T/err")"; fi
+
+# a hung cswap add is cut off by CSWAP_ADD_TIMEOUT_SEC
+add_reset
+seq_set unmanaged
+r="$(CSWAP_ADD_TIMEOUT_SEC=1 STUB_ADD_SLEEP=5 run_gate)"
+if [ "${r%% *}" = rc=0 ] && secs_between "$r" 0.8 2.5 && grep -qi 'timeout' "$T/err" && [ -s "$FAILED_AT" ]; then
+  pass gate-add-timeout "hung add + timeout 1 -> rc 0 after ~1 s, stderr says timeout, failure recorded ($r)"
+else bad gate-add-timeout "timing/stderr" "$r | $(cat "$T/err")"; fi
+
+# a cswap add that ignores TERM is KILLed CSWAP_KILL_AFTER_SEC after the
+# TERM. The fake lives 8 s on its own, so a gate without the kill-after takes
+# about 8 s and fails the bound (never hangs the suite).
+add_reset
+seq_set unmanaged
+r="$(CSWAP_ADD_TIMEOUT_SEC=1 CSWAP_KILL_AFTER_SEC=1 STUB_ADD_SLEEP=8 STUB_ADD_IGNORE_TERM=1 run_gate)"
+if [ "${r%% *}" = rc=0 ] && secs_between "$r" 1.5 4 && grep -qi 'timeout' "$T/err" && [ -s "$FAILED_AT" ]; then
+  pass gate-add-ignore-term "add ignoring TERM + timeout 1, kill-after 1 -> rc 0 after ~2 s, stderr says timeout, failure recorded ($r)"
+else bad gate-add-ignore-term "timing/stderr (a gate without kill-after takes ~8 s)" "$r | $(cat "$T/err")"; fi
+
+# no `timeout` command on PATH: add still runs (without a limit)
+NOTO="$T/notimeout"; mkdir -p "$NOTO"
+for c in env bash date id mkdir mktemp mv rm sleep dirname head sed cat; do ln -sf "$(command -v "$c")" "$NOTO/$c"; done
+NOTO_PATH="$NOTO:$TESTS_DIR/fakes"
+iso_guard "$NOTO_PATH" "$NOTO"
+PATH="$NOTO_PATH" command -v timeout >/dev/null 2>&1 && bad gate-add-no-timeout-setup "timeout still reachable" ""
+add_reset
+seq_set unmanaged ok
+PATH="$NOTO_PATH" "$(command -v bash)" -c '. "$1"; __HWAP_HELPER="$2"; __gate; echo "rc=$?"' _ "$T/common-helpers.sh" "$T/hwap-helper.sh" >"$T/out" 2>"$T/err"
+if grep -qx 'rc=0' "$T/out" && grep -q '^cswap add' "$FAKE_LOG" && [ ! -e "$FAILED_AT" ]; then
+  pass gate-add-no-timeout "no timeout command on PATH -> cswap add still runs and succeeds"
+else bad gate-add-no-timeout "not added" "$(cat "$T/out") | $(cat "$FAKE_LOG") | $(cat "$T/err")"; fi
+
+# unmanaged after an earlier wait: the stale hold must not make the gate sleep
+# again (a fake sleep, first on PATH, logs its arguments and returns at once)
+FS="$T/fakesleep"; mkdir -p "$FS"
+# Past 5 calls it kills the gate, so a gate that loops on stale state fails the row instead of spinning.
+cat > "$FS/sleep" <<'SLP'
+#!/usr/bin/env bash
+echo "$*" >> "$SLEEP_LOG"
+[ "$(wc -l < "$SLEEP_LOG")" -ge 5 ] && kill -9 "$PPID"
+exit 0
+SLP
+chmod +x "$FS/sleep"
+export SLEEP_LOG="$T/sleep.log"
+for variant in ok fail; do
+  add_reset; : > "$SLEEP_LOG"
+  NOW=$(date +%s)
+  # <resume> is in the future, <reset> already passed: the buffer after a reset
+  seq_set "wait $((NOW + 300)) $((NOW - 5))" unmanaged ok
+  if [ "$variant" = fail ]; then rc_add=1; else rc_add=0; fi
+  r="$(PATH="$FS:$PATH" STUB_ADD_RC=$rc_add run_gate)"
+  if [ "${r%% *}" = rc=0 ] && [ "$(wc -l < "$SLEEP_LOG")" = 1 ] && [ ! -e "$IC_TMP_BASE/hwap-hold-until" ]; then
+    pass "gate-unmanaged-clears-hold-$variant" "wait, then unmanaged (add rc $rc_add) -> the stale hold is dropped: one sleep only, no hold file"
+  else bad "gate-unmanaged-clears-hold-$variant" "slept again or hold left" "$r | sleeps: $(cat "$SLEEP_LOG") | $(ls "$IC_TMP_BASE")"; fi
+done
+
+# ---- __gate: switch confirmation and the failed list ----
+# `accounts` (what __switch_to reads back) comes from $STUB_ACCOUNTS; $STUB_SWITCH_RC_<n> makes
+# `cswap switch <n>` fail.
+n_switch() { grep -c '^cswap switch' "$FAKE_LOG"; }
+
+# switch 3 fails (rc 1), the helper then names 4 (confirmed): both switched once, the
+# second question excludes 3, no "did not take effect", no 30 s sleep
+: > "$FAKE_LOG"
+seq_set "switch 3" "switch 4" ok
+r="$(STUB_SWITCH_RC_3=1 STUB_ACCOUNTS="$(acct 4)" run_gate)"
+if [ "${r%% *}" = rc=0 ] && [ "$(grep '^cswap switch' "$FAKE_LOG")" = $'cswap switch 3\ncswap switch 4' ] && secs_between "$r" 0 1 \
+   && [ "$(helper_calls)" = $'\n--exclude 3\n--exclude 3' ] && ! grep -q 'did not take effect' "$T/err" && grep -q 'account 3 failed' "$T/err"; then
+  pass gate-switch-fail-next "switch 3 fails, switch 4 confirmed -> each switched once, --exclude 3 after the failure, rc 0 in under 1 s, no 'did not take effect'"
+else bad gate-switch-fail-next "log/err/timing" "$r | $(cat "$FAKE_LOG") | $(cat "$T/err")"; fi
+
+# switch 3 exits 1 although `accounts` shows 3 active (the switch took, the exit code says
+# otherwise): still a failure, so the next question excludes 3 (pins the exit-code check
+# apart from the active-account check)
+: > "$FAKE_LOG"
+seq_set "switch 3" ok
+r="$(STUB_SWITCH_RC_3=1 STUB_ACCOUNTS="$(acct 3)" run_gate)"
+if [ "${r%% *}" = rc=0 ] && [ "$(n_switch)" = 1 ] && [ "$(helper_calls)" = $'\n--exclude 3' ] && grep -q 'account 3 failed' "$T/err"; then
+  pass gate-switch-nonzero-exit "switch 3 exits 1 but accounts shows 3 active -> counted as failed, next question has --exclude 3"
+else bad gate-switch-nonzero-exit "log/err" "$r | $(cat "$FAKE_LOG") | $(cat "$T/err")"; fi
+
+# switch 3 exits 0 but cswap still has account 1 active: a failure, excluded from then on
+: > "$FAKE_LOG"
+seq_set "switch 3" ok
+r="$(STUB_ACCOUNTS="$(acct 1 1)"$'\n'"$(acct 3 0)" run_gate)"
+if [ "${r%% *}" = rc=0 ] && [ "$(n_switch)" = 1 ] && [ "$(helper_calls)" = $'\n--exclude 3' ] && grep -q 'account 3 failed' "$T/err"; then
+  pass gate-switch-unconfirmed "switch 3 rc 0 but account 1 stays active -> counted as failed, next question has --exclude 3"
+else bad gate-switch-unconfirmed "log/err" "$r | $(cat "$FAKE_LOG") | $(cat "$T/err")"; fi
+
+# no active account in `accounts` (or an error): not confirmed either
+: > "$FAKE_LOG"
+seq_set "switch 3" ok
+r="$(STUB_ACCOUNTS="error:cswap_list_failed" run_gate)"
+[ "${r%% *}" = rc=0 ] && [ "$(helper_calls)" = $'\n--exclude 3' ] \
+  && pass gate-switch-unconfirmed-error "accounts answers an error -> not confirmed, --exclude 3" || bad gate-switch-unconfirmed-error "log" "$r | $(cat "$FAKE_LOG")"
+
+# confirmed, then the helper names 3 again: "did not take effect", no second cswap switch 3, no
+# sleep, then the question excludes 3
+: > "$FAKE_LOG"
+seq_set "switch 3" "switch 3" ok
+r="$(STUB_ACCOUNTS="$(acct 3)" run_gate)"
+if [ "${r%% *}" = rc=0 ] && [ "$(n_switch)" = 1 ] && grep -q 'switching to account 3 did not take effect' "$T/err" \
+   && [ "$(helper_calls)" = $'\n\n--exclude 3' ] && secs_between "$r" 0 1; then
+  pass gate-switch-same-target "confirmed switch 3 then switch 3 again -> 'did not take effect', one cswap switch 3, then --exclude 3, no 30 s sleep"
+else bad gate-switch-same-target "log/err/timing" "$r | $(cat "$FAKE_LOG") | $(cat "$T/err")"; fi
+
+# confirmed switch 3, then the helper names a DIFFERENT account 4 (its target changed, e.g. a
+# fresher account appeared): that is a new switch, not "did not take effect", and it is
+# confirmed on its own. The stub's `accounts` shows both as active so each confirmation passes.
+: > "$FAKE_LOG"
+seq_set "switch 3" "switch 4" ok
+r="$(STUB_ACCOUNTS="$(acct 3)"$'\n'"$(acct 4)" run_gate)"
+if [ "${r%% *}" = rc=0 ] && [ "$(grep '^cswap switch' "$FAKE_LOG")" = $'cswap switch 3\ncswap switch 4' ] \
+   && ! grep -q 'did not take effect' "$T/err" && [ ! -s "$T/err" ] && [ "$(helper_calls | wc -l)" = 3 ] \
+   && ! helper_calls | grep -q -e '--exclude' && secs_between "$r" 0 1; then
+  pass gate-switch-new-target "confirmed switch 3, then switch 4 (a different account) -> both switched once, no 'did not take effect', rc 0 in under 1 s"
+else bad gate-switch-new-target "rc/log/err/timing" "$r | $(cat "$FAKE_LOG") | $(cat "$T/err")"; fi
+
+# every candidate fails: the helper (told --exclude 3) answers wait, the gate sleeps that out.
+# <resume> is 3 s out, so a second boundary passing before the gate reads the clock (the failed
+# switch itself takes time) still leaves a sleep to wait out; the row checks it happened: the
+# trailing ok consumed and the helper asked three times (first, after the failure, after the sleep).
+: > "$FAKE_LOG"
+NOW=$(date +%s); seq_set "switch 3" "wait $((NOW + 3)) $((NOW + 2))" ok
+r="$(STUB_SWITCH_RC=1 STUB_ACCOUNTS="$(acct 1)" run_gate)"
+if [ "${r%% *}" = rc=0 ] && [ "$(n_switch)" = 1 ] && [ "$(helper_calls | sed -n 2p)" = '--exclude 3' ] && secs_between "$r" 0.9 4.5 \
+   && [ ! -s "$STUB_SEQ" ] && [ "$(helper_calls | wc -l)" = 3 ]; then
+  pass gate-switch-all-failed "switch 3 fails, helper answers wait, then ok -> rc 0 after the sleep, no extra switch ($r)"
+else bad gate-switch-all-failed "log/timing" "$r | $(cat "$FAKE_LOG") | $(cat "$T/err")"; fi
+
+# a helper that keeps naming an excluded account is not obeyed forever
+: > "$FAKE_LOG"
+seq_set "switch 3" "switch 3" "switch 3" "switch 3"
+r="$(STUB_SWITCH_RC=1 run_gate)"
+if [ "${r%% *}" = rc=3 ] && [ "$(n_switch)" = 1 ] && secs_between "$r" 0 1 && grep -q 'named account 3 again' "$T/err"; then
+  pass gate-switch-excluded-again "helper names 3 again after it failed -> one switch only, rc 3 with a message"
+else bad gate-switch-excluded-again "rc/log" "$r | $(cat "$FAKE_LOG") | $(cat "$T/err")"; fi
+
+# the first `cswap switch` is slow and fails, and during it the caller's abort_fn starts
+# saying stop (the user took over, or Claude exited): the helper then names account 4, but
+# nothing more is switched, since a machine-wide switch must not outlive the wait. abort_fn
+# goes false once a `cswap switch` has been logged.
+: > "$FAKE_LOG"
+abort_after_switch() { ! grep -q '^cswap switch' "$FAKE_LOG"; }
+export -f abort_after_switch
+seq_set "switch 3" "switch 4" ok
+r="$(STUB_SWITCH_SLEEP=1 STUB_SWITCH_RC=1 STUB_ACCOUNTS="$(acct 4)" run_gate abort_after_switch)"
+if [ "${r%% *}" = rc=4 ] && [ "$(grep '^cswap switch' "$FAKE_LOG")" = 'cswap switch 3' ] && secs_between "$r" 0.8 3 \
+   && [ ! -e "$IC_TMP_BASE/hwap-hold-until" ]; then
+  pass gate-switch-abort-after-fail "slow failed switch 3, abort_fn then says stop, helper names 4 -> rc 4, no second cswap switch ($r)"
+else bad gate-switch-abort-after-fail "rc/log" "$r | $(cat "$FAKE_LOG") | $(cat "$T/err")"; fi
+
+# a hung cswap switch is cut off by CSWAP_SWITCH_TIMEOUT_SEC and counts as failed
+: > "$FAKE_LOG"
+seq_set "switch 3" ok
+r="$(CSWAP_SWITCH_TIMEOUT_SEC=1 STUB_SWITCH_SLEEP=5 STUB_ACCOUNTS="$(acct 3)" run_gate)"
+if [ "${r%% *}" = rc=0 ] && secs_between "$r" 0.8 2.5 && [ "$(helper_calls)" = $'\n--exclude 3' ]; then
+  pass gate-switch-timeout "hung switch + timeout 1 -> failed after ~1 s even though accounts says 3 ($r)"
+else bad gate-switch-timeout "timing/log" "$r | $(cat "$FAKE_LOG")"; fi
+# ... and one that ignores TERM is KILLed CSWAP_KILL_AFTER_SEC later
+: > "$FAKE_LOG"
+seq_set "switch 3" ok
+r="$(CSWAP_SWITCH_TIMEOUT_SEC=1 CSWAP_KILL_AFTER_SEC=1 STUB_SWITCH_SLEEP=8 STUB_SWITCH_IGNORE_TERM=1 STUB_ACCOUNTS="$(acct 3)" run_gate)"
+if [ "${r%% *}" = rc=0 ] && secs_between "$r" 1.5 4 && [ "$(helper_calls)" = $'\n--exclude 3' ]; then
+  pass gate-switch-ignore-term "switch ignoring TERM + timeout 1, kill-after 1 -> failed after ~2 s ($r)"
+else bad gate-switch-ignore-term "timing/log (without kill-after ~8 s)" "$r | $(cat "$FAKE_LOG")"; fi
+
+# SIGTERM while `cswap switch` runs (the fake sleeps 5 s) or while the helper hangs ends the gate at once
+for what in switch helper; do
+  : > "$FAKE_LOG"; seq_set "switch 3"
+  if [ "$what" = switch ]; then export STUB_SWITCH_SLEEP=5; else export STUB_HELPER_SLEEP=5; fi
+  ( . "$T/common-helpers.sh"; __HWAP_HELPER="$T/hwap-helper.sh"; trap 'exit 0' TERM; __gate; exit 9 ) >/dev/null 2>&1 &
+  pid=$!
+  sleep 0.7
+  s=$(date +%s.%N); kill -TERM "$pid"; wait "$pid"; rc=$?; e=$(date +%s.%N)
+  d="$(awk -v a="$s" -v b="$e" 'BEGIN{printf "%.1f", b-a}')"
+  unset STUB_SWITCH_SLEEP STUB_HELPER_SLEEP
+  [ "$rc" = 0 ] && awk -v d="$d" 'BEGIN{exit !(d<=1.0)}' && pass "gate-sigterm-$what" "TERM while the $what hangs (5 s) ended the gate in ${d}s" || bad "gate-sigterm-$what" "rc=$rc after ${d}s" ""
+  [ "$what" = helper ] && [ -z "$(find "$IC_TMP_BASE" -name 'hwap-helper-out.*')" ] \
+    && pass gate-sigterm-helper-tmp "no temp file left behind after TERM" || { [ "$what" = helper ] && bad gate-sigterm-helper-tmp "left" "$(find "$IC_TMP_BASE" -name 'hwap-helper-out.*')"; }
+done
+sleep 5  # the orphaned 5 s sleeps of the two rows above
+
+# defer: no switch and no `accounts` question
+: > "$FAKE_LOG"
+seq_set "switch 3"
+r="$(run_gate "" 1)"
+[ "${r%% *}" = rc=5 ] && [ "$(n_switch)" = 0 ] && ! grep -q '^helper accounts' "$FAKE_LOG" \
+  && pass gate-switch-defer "defer=1 with switch 3 -> rc 5, no cswap switch" || bad gate-switch-defer "rc/log" "$r | $(cat "$FAKE_LOG")"
+
+# the helper's output file cannot be created (a failing fake mktemp first on PATH): the gate takes its
+# error branch, names the cause on stderr, and the helper is never run (not even in the foreground)
+BM="$T/badmktemp"; mkdir -p "$BM"; printf '#!/usr/bin/env bash\nexit 1\n' > "$BM/mktemp"; chmod +x "$BM/mktemp"
+: > "$FAKE_LOG"; seq_set "switch 3"
+r="$(PATH="$BM:$PATH" run_gate)"
+if [ "${r%% *}" = rc=3 ] && grep -q 'cswap check failed (helper_tmp_failed)' "$T/err" && ! grep -q '^helper ' "$FAKE_LOG" && [ "$(n_switch)" = 0 ]; then
+  pass gate-helper-tmp-failed "mktemp fails -> rc 3, stderr names helper_tmp_failed, the helper never ran, no switch"
+else bad gate-helper-tmp-failed "rc/log/err" "$r | $(cat "$FAKE_LOG") | $(cat "$T/err")"; fi
+
+# BusyBox timeout exits 143 (not 124) after a timeout: a fake timeout that always does, first on PATH
+BB="$T/bb"; mkdir -p "$BB"; printf '#!/usr/bin/env bash\nexit 143\n' > "$BB/timeout"; chmod +x "$BB/timeout"
+rc_info() { PATH="$1:$PATH" bash -c '. "$2"; __run_cswap 3 "$(command -v cswap)" list; rc=$?; echo "rc=$rc timed_out=$__CSWAP_TIMED_OUT"' _ "$1" "$T/common-helpers.sh"; }
+[ "$(rc_info "$BB")" = "rc=143 timed_out=1" ] && pass run-cswap-busybox "a timeout that exits 143 -> timed out"  || bad run-cswap-busybox "143 under timeout" "$(rc_info "$BB")"
+add_reset; seq_set unmanaged
+r="$(PATH="$BB:$PATH" run_gate)"
+if [ "${r%% *}" = rc=0 ] && grep -qi 'timeout' "$T/err" && grep -q 'rc=143' "$T/err"; then
+  pass gate-add-busybox "cswap add under a timeout exiting 143 -> the failure notice says timeout"
+else bad gate-add-busybox "stderr" "$r | $(cat "$T/err")"; fi
+[ "$(STUB_SWITCH_SLEEP=5 bash -c '. "$1"; __run_cswap 1 "$(command -v cswap)" switch 3; echo "rc=$? timed_out=$__CSWAP_TIMED_OUT"' _ "$T/common-helpers.sh")" = "rc=124 timed_out=1" ] \
+  && pass run-cswap-timeout "a real timeout -> rc 124, timed out" || bad run-cswap-timeout "real timeout" ""
+# no timeout command: a plain cswap that exits 143 is just a failure
+[ "$(PATH="$NOTO_PATH" STUB_SWITCH_RC=143 "$(command -v bash)" -c '. "$1"; __run_cswap 3 "$(command -v cswap)" switch 3; echo "rc=$? timed_out=$__CSWAP_TIMED_OUT"' _ "$T/common-helpers.sh")" = "rc=143 timed_out=0" ] \
+  && pass run-cswap-143-no-timeout "no timeout on PATH, cswap exits 143 -> not a timeout" || bad run-cswap-143-no-timeout "143 without timeout" ""
+
 # ---- __gate defer (hwap's compact-before-switch) ----
 : > "$FAKE_LOG"
 seq_set "switch 4"
@@ -100,7 +424,7 @@ out="$(bash -c '. "$1"; __HWAP_HELPER="$2"; __gate "" 1; echo "rc=$?"' _ "$T/com
 [ "$out" = "rc=5" ] && ! grep -q '^cswap switch' "$FAKE_LOG" \
   && pass gate-defer "switch with defer -> rc 5, nothing switched" || bad gate-defer "rc=5" "$out $(cat "$FAKE_LOG")"
 seq_set "switch 4"
-out="$(bash -c '. "$1"; __HWAP_HELPER="$2"; __gate; echo "rc=$?"' _ "$T/common-helpers.sh" "$T/hwap-helper.sh" 2>&1)"
+out="$(STUB_ACCOUNTS="$(acct 4)" bash -c '. "$1"; __HWAP_HELPER="$2"; __gate; echo "rc=$?"' _ "$T/common-helpers.sh" "$T/hwap-helper.sh" 2>&1)"
 [ "$out" = "rc=0" ] && grep -qx 'cswap switch 4' "$FAKE_LOG" \
   && pass gate-no-defer "switch without defer -> switched as before" || bad gate-no-defer "rc=0" "$out $(cat "$FAKE_LOG")"
 
@@ -458,7 +782,7 @@ bash -c '. "$1"; '"$wr" _ "$T/common-helpers.sh" "$H" /l/n 2 & w2=$!
 wait "$w1" "$w2"
 [ "$(wc -l < "$H")" = 40 ] && [ "$(awk -F'\t' 'NF==17' "$H" | wc -l)" = 40 ] && pass hist-concurrent "2 writers x 20 records -> 40 whole lines" || bad hist-concurrent "lines" "$(wc -l < "$H")"
 
-# ---- budget and account picking ----
+# ---- budget ----
 BD="$T/budget"; mkdir -p "$BD"; BH="$BD/ideal-compact-history"
 # hl <key> <c5> <c7>: one history line (17 fields), appended to $BH
 hl() { printf '1\t/l/x\t1\t%s\t0\t0\t0\t0\t0\t%s\t%s\t0\t0\t0\t0\t0\t0\n' "$1" "$2" "$3" >> "$BH"; }
@@ -545,53 +869,11 @@ out="$(bud "usage k1 50 $R5 10 $R7 $TH" "")"
 [ "$out" = "unknown -" ] && pass bud-no-file "no history file -> unknown -" || bad bud-no-file "got" "$out"
 BH="$BH_SAVE"
 
-# pick
-pk() { sc "__budget_pick_account '$BH' '$1' '$2'"; }
-: > "$BH"; hl k1 2 -; hl k2 1 -; hl k3 5 -
-CUR="usage k1 95 $R5 10 $R7 $TH"
-ACC="1 k1 1 1 95 $R5 10 $R7 1 1
-2 k2 0 0 0 $R5 0 $R7 1 1
-3 k3 0 1 82 $R5 0 $R7 1 1
-4 k4 0 1 96 $R5 0 $R7 - -"
-# current: (97-95)/2 = 1 ; k2 not usable ; k3: (97-82)/5 = 3 ; k4 unknown
-out="$(pk "$CUR" "$ACC")"
-[ "$out" = 3 ] && pass pick-best "alt #3 budget 3 > current 1 -> 3" || bad pick-best "got" "$out"
-ACC="1 k1 1 1 95 $R5 10 $R7 1 1
-2 k2 0 1 0 $R5 0 $R7 1 1
-3 k3 0 1 82 $R5 0 $R7 1 1"
-out="$(pk "$CUR" "$ACC")"
-[ "$out" = 2 ] && pass pick-largest "k2 budget 97 beats k3 3" || bad pick-largest "got" "$out"
-ACC="1 k1 1 1 95 $R5 10 $R7 1 1
-3 k3 0 1 92 $R5 0 $R7 1 1"
-out="$(pk "$CUR" "$ACC")"
-[ -z "$out" ] && pass pick-not-larger "alt budget 1 = current 1 -> empty" || bad pick-not-larger "got" "$out"
-ACC="1 k1 1 1 95 $R5 10 $R7 1 1
-4 k4 0 1 5 $R5 0 $R7 - -"
-out="$(pk "$CUR" "$ACC")"
-[ -z "$out" ] && pass pick-alt-unknown "usable alt with no budget -> empty" || bad pick-alt-unknown "got" "$out"
-ACC="1 k1 1 1 95 $R5 10 $R7 1 1
-2 k2 0 0 0 $R5 0 $R7 1 1"
-out="$(pk "$CUR" "$ACC")"
-[ -z "$out" ] && pass pick-not-usable "alt not usable -> empty" || bad pick-not-usable "got" "$out"
-: > "$BH"; hl k3 5 -
-ACC="1 k1 1 1 95 $R5 10 $R7 - -
-3 k3 0 1 0 $R5 0 $R7 1 1"
-out="$(pk "$CUR" "$ACC")"
-[ -z "$out" ] && pass pick-cur-unknown "current budget unknown -> empty" || bad pick-cur-unknown "got" "$out"
-out="$(pk "$CUR" "")"
-[ -z "$out" ] && pass pick-no-accounts "no accounts text -> empty" || bad pick-no-accounts "got" "$out"
-out="$(pk "$CUR" "error:cswap failed")"
-[ -z "$out" ] && pass pick-error "error line -> empty" || bad pick-error "got" "$out"
-# the alternate is measured with its own row, thresholds from the current line
-: > "$BH"; hl k1 2 -; hl k3 1 -
-CUR="usage k1 95 $R5 10 $R7 97 99 120 3"
-ACC="1 k1 1 1 95 $R5 10 $R7 1 1
-3 k3 0 1 90 $R5 0 $R7 1 1"
-out="$(pk "$CUR" "$ACC")"
-[ "$out" = 3 ] && pass pick-alt-row "alt p5 90 from its own row: 7/1 = 7 > 1" || bad pick-alt-row "got" "$out"
-# read-only: no writes
-before="$(cksum < "$BH")"; pk "$CUR" "$ACC" >/dev/null; bud "$CUR" "$ACC" >/dev/null
-[ "$before" = "$(cksum < "$BH")" ] && [ "$(ls "$BD" | wc -l)" = 1 ] && pass bud-read-only "history untouched, no lock or temp file created" || bad bud-read-only "dir" "$(ls "$BD")"
+# read-only: no writes. The call must really read the history (a known budget,
+# not `unknown -`), or the row would pass without touching $BH.
+: > "$BH"; for c in 1 1 1 1 1 3; do hl k1 "$c" -; done
+before="$(cksum < "$BH")"; out="$(bud "usage k1 50 $R5 10 $R7 $TH" "")"
+[ "$out" != "unknown -" ] && [ "$before" = "$(cksum < "$BH")" ] && [ "$(ls "$BD" | wc -l)" = 1 ] && pass bud-read-only "history read (got '$out'), untouched, no lock or temp file created" || bad bud-read-only "known budget, history untouched, one file in dir" "out '$out', dir: $(ls "$BD")"
 
 # ---- backend detection ----
 # Wrapper scripts whose comm is their file name (the shebang names bash

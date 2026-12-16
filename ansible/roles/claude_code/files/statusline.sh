@@ -649,11 +649,13 @@ fi
 # when the helper doesn't say "wait" (or wasn't asked).
 __resume_epoch=""
 __hwap_error=""
+__hwap_unmanaged=0
 if [ ! -x "$HWAP_HELPER" ]; then
   __hwap_error="hwap_helper_not_found"
 else
   case "$__hwap" in
     error:*) __hwap_error="${__hwap#error:}" ;;
+    unmanaged) __hwap_unmanaged=1 ;;
     wait\ *) read -r _ __resume_epoch _ <<< "$__hwap" ;;
   esac
 fi
@@ -685,6 +687,10 @@ fi
 if [ -n "$__hwap_error" ]; then
   __repeat_char ' ' 1
   __emit '1;38;2;224;104;104' "⚠ hwap error:$__hwap_error"
+fi
+if [ "$__hwap_unmanaged" = 1 ]; then
+  __repeat_char ' ' 1
+  __emit '1;38;2;224;104;104' "⚠ not managed by cswap: run cswap add"
 fi
 __account_label="$(__account_segment)"
 if [ -n "$__account_label" ]; then

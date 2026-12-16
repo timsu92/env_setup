@@ -155,11 +155,11 @@ __hist_path() {
 }
 
 # Signal deferral (only PostCompact installs the trap): a signal between __cs_lock and __cs_unlock only
-# sets __IC_SIGNALED and __cs_unlock replays it, because the handler takes the lock itself and locks
+# sets __PLANNED_SIGNALED and __cs_unlock replays it, because the handler takes the lock itself and locks
 # never nest.
-__IC_IN_CS=0 __IC_SIGNALED=0 __SLEEP_PID=
+__PLANNED_IN_CS=0 __PLANNED_SIGNALED=0 __SLEEP_PID=
 __cs_lock() {
-  __IC_IN_CS=1
+  __PLANNED_IN_CS=1
   if ! __lock "$LOCK"; then __cs_leave; return 1; fi
   # Test seam: holds the lock a moment so a signal lands inside it.
   [ -n "${SC_TEST_CS_SLEEP:-}" ] && sleep "$SC_TEST_CS_SLEEP"
@@ -167,12 +167,12 @@ __cs_lock() {
 }
 __cs_unlock() { __unlock; __cs_leave; }
 __cs_leave() {
-  __IC_IN_CS=0
-  [ "$__IC_SIGNALED" = 1 ] && __on_signal
+  __PLANNED_IN_CS=0
+  [ "$__PLANNED_SIGNALED" = 1 ] && __on_signal
   return 0
 }
 
-# __ic_takeover <expected> [inputbox_fail]: the session was taken over or a step failed: standby with
+# __planned_takeover <expected> [inputbox_fail]: the session was taken over or a step failed: standby with
 # suppress for the window the budget counts on, only while the phase still is <expected> (or
 # `nonstandby`) under the lock; else 1. The helper runs before the lock, which never spans it.
 # __takeover_window: that window in TW_key, TW_win and TW_resets (empty TW_win: use armed_*).
@@ -196,7 +196,7 @@ __takeover_window() {
   return 0
 }
 
-__ic_takeover() {
+__planned_takeover() {
   local expected="$1" fail="${2:-}" bwin s_key s_win s_resets
   __takeover_window
   bwin="$TW_win" s_key="$TW_key" s_win="$TW_win" s_resets="$TW_resets"
@@ -220,9 +220,9 @@ __ic_takeover() {
   return 0
 }
 
-# __ic_pause <expected>: phase paused, only while it is still <expected> and this flow's, else 1. No
+# __planned_pause <expected>: phase paused, only while it is still <expected> and this flow's, else 1. No
 # suppress: the user still wants the compact, only not now.
-__ic_pause() {
+__planned_pause() {
   __cs_lock || return 1
   __state_read "$SDIR"
   if [ "$SC_phase" != "$1" ] || ! __planned_owns; then __cs_unlock; return 1; fi
@@ -445,7 +445,7 @@ __on_skip_cmd() {
         __phase_set standby
         reply="$SMART_COMPACT_SKIP_REPLY_STOPPED" ;;
       to-compact|compacting|waiting|continuing)
-        # (the takeover's suppress: the same window, else armed_*, as __ic_takeover)
+        # (the takeover's suppress: the same window, else armed_*, as __planned_takeover)
         if [ -z "$bwin" ]; then s_key="$SC_armed_key" s_win="$SC_armed_win" s_resets="$SC_armed_resets"; fi
         __phase_set standby
         SC_suppress=1 SC_suppress_key="$s_key" SC_suppress_win="$s_win" SC_suppress_resets="${s_resets:-0}"
@@ -632,7 +632,7 @@ __on_prompt() {
   # PostCompact was let go above: this prompt only comes during PostCompact in a turn that
   # auto-compacted, so the session stays `compacted` on the board.
   if [ "$kind" = other ] && [ "$released" = 0 ] && [ "$seen" != standby ] && [ "$seen" != armed ] && [ "$seen" != paused ]; then
-    __ic_takeover nonstandby || true
+    __planned_takeover nonstandby || true
   fi
 }
 
@@ -657,7 +657,7 @@ __on_precompact() {
   __unlock
   # Any other compaction is not ours; the forced flow's lands here as its own phase, read as standby.
   if [ "$moved" = 0 ] && [ "$seen" != standby ]; then
-    __ic_takeover nonstandby || true
+    __planned_takeover nonstandby || true
   fi
 }
 
@@ -691,8 +691,8 @@ __cheap_obs() {
 
 # Words of a tool_input text, one per line: split at quotes, blanks and
 # shell/JSON punctuation (JSON escapes split at the backslash).
-__IC_DELIMS="\"' "$'\t\n'':=,;()<>|&`\\'
-__words() { printf '%s' "$1" | tr -s "$__IC_DELIMS" '\n'; }
+__WORD_DELIMS="\"' "$'\t\n'':=,;()<>|&`\\'
+__words() { printf '%s' "$1" | tr -s "$__WORD_DELIMS" '\n'; }
 __abs() { case "$1" in /*) printf '%s' "$1" ;; *) printf '%s/%s' "$CWD" "$1" ;; esac; }
 # __phys <path>: physical absolute path (its directory must exist), or nothing.
 __phys() {
@@ -971,7 +971,7 @@ __on_notification() {
   [ "$SC_phase" = stopped ] && __planned_owns || return 0
   backend="$(__mux_backend)"
   if [ -z "$backend" ]; then
-    __ic_takeover stopped || true
+    __planned_takeover stopped || true
     return 0
   fi
   read -r -a bw <<< "$backend"
@@ -988,8 +988,8 @@ __on_notification() {
   box="$(__mux_inputbox_state "${bw[@]}")"
   case "$box" in
     empty|placeholder) ;;
-    draft|queued) __ic_pause stopped || true; return 0 ;;
-    *) __ic_takeover stopped 1 || true; return 0 ;;
+    draft|queued) __planned_pause stopped || true; return 0 ;;
+    *) __planned_takeover stopped 1 || true; return 0 ;;
   esac
   if [ -n "$n" ] && [ "$n" -gt "$SMART_COMPACT_WARN_TASKS" ]; then
     next=continuing text="$SMART_COMPACT_CONTINUE_TEXT"
@@ -1023,9 +1023,9 @@ __on_notification() {
 # here would delay the exit). Inside a lock section it is only remembered.
 __on_signal() {
   # (also while __gate runs a switch: acted on once it is done, __release_signals -> __cs_leave)
-  if [ "$__IC_IN_CS" = 1 ] || [ "${__HOLD_SIGNALS:-0}" = 1 ]; then __IC_SIGNALED=1; return 0; fi
+  if [ "$__PLANNED_IN_CS" = 1 ] || [ "${__HOLD_SIGNALS:-0}" = 1 ]; then __PLANNED_SIGNALED=1; return 0; fi
   # From here on a second signal only sets the flag; this path exits anyway.
-  __IC_SIGNALED=0 __IC_IN_CS=1
+  __PLANNED_SIGNALED=0 __PLANNED_IN_CS=1
   [ -n "${__SLEEP_PID:-}" ] && kill "$__SLEEP_PID" 2>/dev/null
   # (a signal that lands inside a board critical section must not leave its lock behind)
   __round_unlock
@@ -1043,9 +1043,9 @@ __on_signal() {
   exit 1
 }
 
-# __ic_wait_abort: non-zero when the phase is no longer this flow's waiting or claude is gone. Reads
+# __planned_wait_abort: non-zero when the phase is no longer this flow's waiting or claude is gone. Reads
 # without the lock (every write is atomic). Also __gate's abort_fn.
-__ic_wait_abort() {
+__planned_wait_abort() {
   __state_read "$SDIR"
   [ "$SC_phase" = waiting ] && __planned_owns || return 1
   __proc_claude_alive
@@ -1057,7 +1057,7 @@ PC_FAILED=''
 __pick_switch() {
   local rc
   [ -x "$__HWAP_HELPER" ] || return 1
-  __gate __ic_wait_abort '' PC_FAILED planned; rc=$?
+  __gate __planned_wait_abort '' PC_FAILED planned; rc=$?
   __SLEEP_PID=
   [ "$rc" = 0 ]
 }
@@ -1080,17 +1080,17 @@ __on_post_compact() {
   __state_write "$SDIR"
   __cs_unlock
   __pick_switch || true
-  __ic_wait_abort || return 0
-  __gate __ic_wait_abort '' PC_FAILED; rc=$?
+  __planned_wait_abort || return 0
+  __gate __planned_wait_abort '' PC_FAILED; rc=$?
   __SLEEP_PID=
   [ "$rc" = 4 ] && return 0
   # A round still on holds the follow-up key. The hold takes part in the round, because the sessions it
   # waited for may all have left.
-  __round_hold __ic_wait_abort PC_FAILED; rc=$?
+  __round_hold __planned_wait_abort PC_FAILED; rc=$?
   __SLEEP_PID=
   [ "$rc" = 4 ] && return 0
 
-  __ic_wait_abort || return 0
+  __planned_wait_abort || return 0
   # The user compacted from paused (user_compact): switched like the flow's own compact, but the
   # user goes on by themselves, so the flow ends here without 繼續.
   if [ "$SC_user_compact" = 1 ]; then
@@ -1106,7 +1106,7 @@ __on_post_compact() {
   fi
   backend="$(__mux_backend)"
   if [ -z "$backend" ]; then
-    __ic_takeover waiting || true
+    __planned_takeover waiting || true
     return 0
   fi
   read -r -a bw <<< "$backend"
@@ -1114,8 +1114,8 @@ __on_post_compact() {
   case "$box" in
     empty|placeholder) ;;
     # (a queued message is sent once the hook is over; 繼續 would pile onto it)
-    draft|queued) __ic_takeover waiting || true; return 0 ;;
-    *) __ic_takeover waiting 1 || true; return 0 ;;
+    draft|queued) __planned_takeover waiting || true; return 0 ;;
+    *) __planned_takeover waiting 1 || true; return 0 ;;
   esac
   __cs_lock || return 0
   __state_read "$SDIR"
@@ -1135,8 +1135,8 @@ __on_post_compact() {
   box="$(__mux_inputbox_state "${bw[@]}")"
   case "$box" in
     empty|placeholder) ;;
-    draft|queued) __cs_leave; __ic_takeover continuing || true; return 0 ;;
-    *) __cs_leave; __ic_takeover continuing 1 || true; return 0 ;;
+    draft|queued) __cs_leave; __planned_takeover continuing || true; return 0 ;;
+    *) __cs_leave; __planned_takeover continuing 1 || true; return 0 ;;
   esac
   # 繼續 goes out under the lock, only while `continuing` is still this flow's: a prompt that came
   # since (its UserPromptSubmit took the session over) gets nothing on top of it.

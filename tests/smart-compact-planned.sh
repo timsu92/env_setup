@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Tests for the planned flow (hooks/smart-compact-planned.sh), run through the
 # entry hooks/smart-compact.sh: SessionStart, UserPromptSubmit, PreCompact,
-# PostToolUse, Stop, Notification, phase timeouts and __ic_takeover. Usage: smart-compact-planned.sh
+# PostToolUse, Stop, Notification, phase timeouts and __planned_takeover. Usage: smart-compact-planned.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib/isolation.sh"
 source "$TESTS_DIR/lib/rows.sh"
 SRC="$TESTS_DIR/../ansible/roles/claude_code/files"
@@ -274,14 +274,14 @@ send UserPromptSubmit --arg prompt "x"
 st_all "takeover-helper-error" "suppress_key=ARMK suppress_win=7d suppress_resets=777"
 printf 'usage KEY1 50 %s 20 %s 97 99 120 3\n' $((NOW + 9000)) $((NOW + 90000)) > "$T/current"
 
-# ---- __ic_takeover with a stale expected phase changes nothing ----
-tk() {  # tk <expected> [arg]: runs the hook's __ic_takeover on the current state, prints its rc
+# ---- __planned_takeover with a stale expected phase changes nothing ----
+tk() {  # tk <expected> [arg]: runs the hook's __planned_takeover on the current state, prints its rc
   bash -c '
     . "$1/smart-compact-common.sh"; __HWAP_HELPER="$1/hwap-helper.sh"
     SDIR="$2" TPATH="$3" CWD="$4" LOCK="$2/smart-compact-state.lock"
-    __IC_IN_CS=0 __IC_SIGNALED=0
-    eval "$(sed -n "/^__cs_lock() {/,/^}/p; /^__cs_unlock() {/p; /^__cs_leave() {/,/^}/p; /^__hist_path() {/,/^}/p; /^__ic_takeover() {/,/^}/p" "$1/hooks/smart-compact-planned.sh")"
-    __ic_takeover "${@:5}"; echo "rc=$?"' _ "$T" "$SDIR" "$TP" "$T/cwd" "$@"
+    __PLANNED_IN_CS=0 __PLANNED_SIGNALED=0
+    eval "$(sed -n "/^__cs_lock() {/,/^}/p; /^__cs_unlock() {/p; /^__cs_leave() {/,/^}/p; /^__hist_path() {/,/^}/p; /^__planned_takeover() {/,/^}/p" "$1/hooks/smart-compact-planned.sh")"
+    __planned_takeover "${@:5}"; echo "rc=$?"' _ "$T" "$SDIR" "$TP" "$T/cwd" "$@"
 }
 set_state phase=armed dirty=2 armed_key=ARMK
 ck "takeover-stale" "rc=1" "$(tk to-compact)"

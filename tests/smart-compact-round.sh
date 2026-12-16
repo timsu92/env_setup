@@ -1280,7 +1280,7 @@ ck hold-claude-gone "running|waiting 0|standby|0|0|" "$w1 $HRCS|$(hs sidA phase)
 hooks_kill
 
 # the planned flow is armed when a foreign compact (the user's /compact) starts: its PreCompact takes the compact over
-# (__ic_takeover: standby, suppress=1), so the PostCompact finds standby and holds like any other. The hold's return to
+# (__planned_takeover: standby, suppress=1), so the PostCompact finds standby and holds like any other. The hold's return to
 # standby must keep the suppress the takeover recorded (the user stepped in for this window), and sends no key.
 gfresh; echo 'switch 2' > "$PLANNED_FILE"; sim sidA 300000; sim sidB 300000
 NOW=$(date +%s); board "started $NOW"

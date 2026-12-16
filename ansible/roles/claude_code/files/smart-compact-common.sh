@@ -444,7 +444,7 @@ __state_write() {
   [ -n "${1:-}" ] || return 1
   mkdir -p "$1" 2>/dev/null || return 1
   __tmp="$(mktemp "$1/smart-compact-state.XXXXXX" 2>/dev/null)" || return 1
-  for __k in $__IC_STATE_KEYS; do
+  for __k in $__SC_STATE_KEYS; do
     __n="SC_$__k"
     __v="${!__n:-}"
     printf '%s=%s\n' "$__k" "${__v//$'\n'/ }"

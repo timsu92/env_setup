@@ -518,10 +518,10 @@ reset; box empty "2 1 0"; ic_state phase=stopped phase_at=$((NOW - 5)) inputbox_
 FAKE_ON_CAPTURE="sed -i 's/^phase=stopped\$/phase=queued/; s/^kind=planned\$/kind=forced/' '$SDIR/smart-compact-state'" \
   flow planned Notification --arg notification_type idle_prompt
 ck "own-notification-race" "phase=queued kind=forced keys= inputbox_fail=0" "phase=$(ic phase) kind=$(ic kind) keys=$(keys) inputbox_fail=$(ic inputbox_fail)"
-# __ic_wait_abort: a waiting that kind names the forced flow's is not the planned flow's wait
+# __planned_wait_abort: a waiting that kind names the forced flow's is not the planned flow's wait
 wa() { bash -c '. "$1/smart-compact-common.sh"; SDIR="$2"
-  eval "$(sed -n "/^__ic_wait_abort() {/,/^}/p" "$1/hooks/smart-compact-planned.sh")"
-  __ic_wait_abort; echo "rc=$?"' _ "$T" "$SDIR"; }
+  eval "$(sed -n "/^__planned_wait_abort() {/,/^}/p" "$1/hooks/smart-compact-planned.sh")"
+  __planned_wait_abort; echo "rc=$?"' _ "$T" "$SDIR"; }
 reset; ic_state phase=waiting;                    ck "own-wait-planned" "rc=0" "$(wa)"
 reset; hw_state phase=waiting pc_pid=$CLEAN_PID;  ck "own-wait-forced-aborts" "rc=1" "$(wa)"
 reset; ic_state phase=compacting;                 ck "own-wait-not-waiting" "rc=1" "$(wa)"

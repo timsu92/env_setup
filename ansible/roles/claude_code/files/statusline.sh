@@ -5,9 +5,9 @@ set -u
 HWAP_HELPER="$(dirname "${BASH_SOURCE[0]}")/hwap-helper.sh"
 # Path helpers for the turn stamps. Optional: without the library the stamps
 # are skipped and everything else still renders.
-__IC_LIB="$(dirname "${BASH_SOURCE[0]}")/common-helpers.sh"
+__HELPERS_LIB="$(dirname "${BASH_SOURCE[0]}")/common-helpers.sh"
 # shellcheck source=common-helpers.sh
-[ -r "$__IC_LIB" ] && . "$__IC_LIB"
+[ -r "$__HELPERS_LIB" ] && . "$__HELPERS_LIB"
 
 INPUT="$(cat)"
 export INPUT_JSON="$INPUT"
@@ -755,17 +755,17 @@ else
   esac
 fi
 # This session's directory, used by the third line below.
-__ic_sdir=""
+__sc_sdir=""
 if declare -F __session_dir >/dev/null; then
-  __ic_sdir="$(__session_dir "$(__field 'transcript_path')" "$(__field 'session_id')")"
+  __sc_sdir="$(__session_dir "$(__field 'transcript_path')" "$(__field 'session_id')")"
 fi
 # This session's flow phase, read here because the Paused text and the third line both
 # go by it. A phase that reads standby needs no __phase_display (standby never expires).
 # Reads the state without a lock and never writes it.
-__ic_phase=standby
-if [ -n "$__ic_sdir" ] && declare -F __state_read >/dev/null && declare -F __phase_display >/dev/null; then
-  __state_read "$__ic_sdir"
-  if [ "${SC_phase:-standby}" != standby ]; then __ic_phase="$(__phase_display "$__ic_sdir" "$(date +%s)")"; fi
+__sc_phase=standby
+if [ -n "$__sc_sdir" ] && declare -F __state_read >/dev/null && declare -F __phase_display >/dev/null; then
+  __state_read "$__sc_sdir"
+  if [ "${SC_phase:-standby}" != standby ]; then __sc_phase="$(__phase_display "$__sc_sdir" "$(date +%s)")"; fi
 fi
 # What the round board says about this session, in __rd_n (how many sessions its gate waits
 # for, 0 for none), __rd_text (the list of them) and __rd_failed (the accounts the round
@@ -813,7 +813,7 @@ if [ -z "$__resume_epoch" ] && [ -r "$__hold_file" ]; then
     *) [ "$__hold_until" -gt "$(date +%s)" ] && __resume_epoch="$__hold_until" ;;
   esac
 fi
-if [ "$__rd_n" -gt 0 ] && [ "$__ic_phase" != waiting ]; then
+if [ "$__rd_n" -gt 0 ] && [ "$__sc_phase" != waiting ]; then
   # Not waiting itself, but its gate holds while the round waits for other sessions. This
   # replaces "resuming in" (nothing resumes by the clock, and the gate writes no hold file).
   __repeat_char ' ' 1
@@ -860,74 +860,74 @@ __emit '2;38;2;211;134;155' "$__uf/$__tf ($__p%)"
 # Reads the state and the board without a lock and never writes them.
 # The helper's current/accounts modes are asked for only with a ledger, so a
 # session without one costs no extra cswap call.
-if [ -n "$__ic_sdir" ] && declare -F __state_read >/dev/null && declare -F __budget_tasks >/dev/null; then
-  # The state and __ic_phase were read above, with the Paused text.
-  __ic_label=""
-  case "$__ic_phase" in ''|standby|waiting) ;; *) __ic_label="[$__ic_phase]" ;; esac
+if [ -n "$__sc_sdir" ] && declare -F __state_read >/dev/null && declare -F __budget_tasks >/dev/null; then
+  # The state and __sc_phase were read above, with the Paused text.
+  __sc_label=""
+  case "$__sc_phase" in ''|standby|waiting) ;; *) __sc_label="[$__sc_phase]" ;; esac
   # waiting: for the other sessions of the round, or (without a list) for a usable account,
   # which the Paused line says. The failed accounts are shown in both cases.
-  if [ "$__ic_phase" = waiting ]; then
-    if [ "$__rd_n" -gt 0 ]; then __ic_label="[$__rd_text]$__rd_failed_text"
-    elif [ -n "$__rd_failed" ]; then __ic_label="[switch failed: $__rd_failed]"; fi
+  if [ "$__sc_phase" = waiting ]; then
+    if [ "$__rd_n" -gt 0 ]; then __sc_label="[$__rd_text]$__rd_failed_text"
+    elif [ -n "$__rd_failed" ]; then __sc_label="[switch failed: $__rd_failed]"; fi
   fi
   # The flags after the phase, the same with or without a ledger: pause (a
   # /smart-compact-pause not used yet: paused itself is the label), skip (this
   # window's /smart-compact-skip, only while it holds for the account and the
   # usage hint of now, __skip_holds) and suppressed go right after the label,
   # the failed input box check at the end.
-  __ic_flags=""
-  [ "$SC_pause" != 1 ] || [ "$__ic_phase" = paused ] || __ic_flags+=" pause"
-  __ic_skip=0
+  __sc_flags=""
+  [ "$SC_pause" != 1 ] || [ "$__sc_phase" = paused ] || __sc_flags+=" pause"
+  __sc_skip=0
   if [ "$SC_skip" = 1 ] && declare -F __skip_holds >/dev/null; then
-    read -r __ic_sk __ic_s5 __ic_s7 _ <<< "$(__obs_now)"
-    ! __skip_holds "${__ic_sk:-}" "${__ic_s5:-}" "${__ic_s7:-}" || __ic_skip=1
+    read -r __sc_sk __sc_s5 __sc_s7 _ <<< "$(__obs_now)"
+    ! __skip_holds "${__sc_sk:-}" "${__sc_s5:-}" "${__sc_s7:-}" || __sc_skip=1
   fi
-  [ "$__ic_skip" != 1 ] || __ic_flags+=" skip"
-  [ "$SC_suppress" != 1 ] || __ic_flags+=" suppressed"
-  __ic_boxfail=""
-  [ "$SC_inputbox_fail" != 1 ] || __ic_boxfail=" · input box check failed"
+  [ "$__sc_skip" != 1 ] || __sc_flags+=" skip"
+  [ "$SC_suppress" != 1 ] || __sc_flags+=" suppressed"
+  __sc_boxfail=""
+  [ "$SC_inputbox_fail" != 1 ] || __sc_boxfail=" · input box check failed"
   if [ -n "$SC_ledger" ] && [ -r "$SC_ledger" ]; then
-    __ic_plan="$(__ledger_plan "$SC_ledger")"
-    __ic_total="$(__plan_total "$__ic_plan")"
-    __ic_left="?"
-    if [ "$__ic_total" -gt 0 ]; then
-      __ic_left=$(( __ic_total - $(__ledger_done "$SC_ledger") ))
-      [ "$__ic_left" -ge 0 ] || __ic_left=0
+    __sc_plan="$(__ledger_plan "$SC_ledger")"
+    __sc_total="$(__plan_total "$__sc_plan")"
+    __sc_left="?"
+    if [ "$__sc_total" -gt 0 ]; then
+      __sc_left=$(( __sc_total - $(__ledger_done "$SC_ledger") ))
+      [ "$__sc_left" -ge 0 ] || __sc_left=0
     fi
-    __ic_hist="$(__project_dir "$(dirname "$SC_ledger")" "$(__field 'transcript_path')")/smart-compact-history"
-    __ic_cur=""; __ic_acc=""
+    __sc_hist="$(__project_dir "$(dirname "$SC_ledger")" "$(__field 'transcript_path')")/smart-compact-history"
+    __sc_cur=""; __sc_acc=""
     if [ -x "$HWAP_HELPER" ]; then
-      __ic_cur="$("$HWAP_HELPER" current)"
-      __ic_acc="$("$HWAP_HELPER" accounts)"
+      __sc_cur="$("$HWAP_HELPER" current)"
+      __sc_acc="$("$HWAP_HELPER" accounts)"
     fi
-    read -r __ic_n _ <<< "$(__budget_tasks "$__ic_hist" "${__ic_cur%%$'\n'*}" "$__ic_acc")"
-    __ic_text="📋 $__ic_left left · budget "
-    __ic_warn=0
-    case "$__ic_n" in
-      ''|*[!0-9]*) __ic_text+="?" ;;
-      *) __ic_text+="$__ic_n"; [ "$__ic_n" -le "${SMART_COMPACT_WARN_TASKS:-4}" ] && __ic_warn=1 ;;
+    read -r __sc_n _ <<< "$(__budget_tasks "$__sc_hist" "${__sc_cur%%$'\n'*}" "$__sc_acc")"
+    __sc_text="📋 $__sc_left left · budget "
+    __sc_warn=0
+    case "$__sc_n" in
+      ''|*[!0-9]*) __sc_text+="?" ;;
+      *) __sc_text+="$__sc_n"; [ "$__sc_n" -le "${SMART_COMPACT_WARN_TASKS:-4}" ] && __sc_warn=1 ;;
     esac
-    [ -z "$__ic_label" ] || __ic_text+=" $__ic_label"
-    __ic_text+="$__ic_flags"
-    if [ "$__ic_warn" = 1 ] && declare -F __mux_backend >/dev/null && [ -z "$(__mux_backend)" ]; then
-      __ic_text+=" · no auto-compact: no tmux/screen"
+    [ -z "$__sc_label" ] || __sc_text+=" $__sc_label"
+    __sc_text+="$__sc_flags"
+    if [ "$__sc_warn" = 1 ] && declare -F __mux_backend >/dev/null && [ -z "$(__mux_backend)" ]; then
+      __sc_text+=" · no auto-compact: no tmux/screen"
     fi
-    __ic_text+="$__ic_boxfail"
+    __sc_text+="$__sc_boxfail"
   else
-    __ic_warn=0
-    __ic_text=""
+    __sc_warn=0
+    __sc_text=""
     # (standby shows nothing, except a pause flag waiting for the next planned switch and the
     # window's skip, which lives in standby)
-    if [ "$__ic_phase" != standby ] || [ "$SC_pause" = 1 ] || [ "$__ic_skip" = 1 ]; then
-      __ic_text="$__ic_label$__ic_flags$__ic_boxfail"
-      __ic_text="${__ic_text# }"
+    if [ "$__sc_phase" != standby ] || [ "$SC_pause" = 1 ] || [ "$__sc_skip" = 1 ]; then
+      __sc_text="$__sc_label$__sc_flags$__sc_boxfail"
+      __sc_text="${__sc_text# }"
     fi
   fi
-  if [ -n "$__ic_text" ]; then
+  if [ -n "$__sc_text" ]; then
     __reset
     printf '\n'
     __reset
-    if [ "$__ic_warn" = 1 ]; then __emit '1;38;2;224;175;104' "$__ic_text"; else __emit '' "$__ic_text"; fi
+    if [ "$__sc_warn" = 1 ]; then __emit '1;38;2;224;175;104' "$__sc_text"; else __emit '' "$__sc_text"; fi
   fi
 fi
 

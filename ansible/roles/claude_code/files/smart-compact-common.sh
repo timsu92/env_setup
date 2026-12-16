@@ -524,6 +524,19 @@ PYEOF
   fi
 }
 
+# ---- the flows' exit code ----
+# __rc_file_setup: called by each flow once it has loaded the library, never at source time.
+# `exit` is shadowed on purpose: every exit stores its code before it sets __RC_EXITING, and the EXIT
+# trap writes the code to the entry's rc file (SMART_COMPACT_RC_FILE) only then. A fatal signal the flow
+# does not trap also runs the EXIT trap, with a stale $? and no `exit` call, so nothing is written and the
+# entry keeps `wait`'s 128+n.
+__rc_file_setup() {
+  __RC_FILE="${SMART_COMPACT_RC_FILE-}" __RC_EXITING=0 __RC_CODE=
+  unset SMART_COMPACT_RC_FILE
+  exit() { local rc=$?; __RC_CODE="${1:-$rc}"; __RC_EXITING=1; builtin exit "$__RC_CODE"; }
+  [ -z "$__RC_FILE" ] || trap '[ "$__RC_EXITING" = 0 ] || { printf "%s\n" "$__RC_CODE" > "$__RC_FILE"; } 2>/dev/null' EXIT
+}
+
 # ---- hook output ----
 # Only backslashes and double quotes are escaped: the texts are one line each.
 __json_str() { local t="${1//\\/\\\\}"; printf '%s' "${t//\"/\\\"}"; }

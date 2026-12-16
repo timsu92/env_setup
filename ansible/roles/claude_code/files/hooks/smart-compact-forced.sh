@@ -6,12 +6,6 @@
 # gate clears, so waiting never counts toward the turn.
 set -u
 
-# `exit` is shadowed on purpose, see the same lines in smart-compact-planned.sh.
-__RC_FILE="${SMART_COMPACT_RC_FILE-}" __RC_EXITING=0 __RC_CODE=
-unset SMART_COMPACT_RC_FILE
-exit() { local rc=$?; __RC_CODE="${1:-$rc}"; __RC_EXITING=1; builtin exit "$__RC_CODE"; }
-[ -z "$__RC_FILE" ] || trap '[ "$__RC_EXITING" = 0 ] || { printf "%s\n" "$__RC_CODE" > "$__RC_FILE"; } 2>/dev/null' EXIT
-
 # Relative to this script (~/.claude/hooks/), so a moved ~/.claude keeps working.
 LIB="$(dirname "${BASH_SOURCE[0]}")/../smart-compact-common.sh"
 # shellcheck source=../smart-compact-common.sh
@@ -21,6 +15,7 @@ else
   echo "smart-compact: smart-compact-common.sh not found" >&2
   exit 1
 fi
+__rc_file_setup
 
 # __box_render <width> < text: the rows the input box shows for the text, one per line.
 __box_render() {

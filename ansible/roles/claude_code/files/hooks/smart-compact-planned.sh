@@ -5,14 +5,6 @@
 # It never blocks Claude Code, so it never exits 2: 1 when a signal cancels PostCompact's wait, else 0.
 set -u
 
-# `exit` is shadowed on purpose: every exit stores its code before it sets __RC_EXITING, and the EXIT
-# trap writes the code to the entry's rc file only then. A fatal signal this flow does not trap also
-# runs the EXIT trap, with a stale $? and no `exit` call, so nothing is written and the entry keeps
-# `wait`'s 128+n.
-__RC_FILE="${SMART_COMPACT_RC_FILE-}" __RC_EXITING=0 __RC_CODE=
-unset SMART_COMPACT_RC_FILE
-exit() { local rc=$?; __RC_CODE="${1:-$rc}"; __RC_EXITING=1; builtin exit "$__RC_CODE"; }
-[ -z "$__RC_FILE" ] || trap '[ "$__RC_EXITING" = 0 ] || { printf "%s\n" "$__RC_CODE" > "$__RC_FILE"; } 2>/dev/null' EXIT
 # The entry's pid (smart-compact.sh, the registered hook), empty when this runs on its own.
 __ENTRY_PID="${SMART_COMPACT_ENTRY_PID-}"
 unset SMART_COMPACT_ENTRY_PID
@@ -26,6 +18,7 @@ else
   echo "smart-compact: smart-compact-common.sh not found" >&2
   exit 0
 fi
+__rc_file_setup
 
 # __skip_clear: drops the window's skip from SC_*; the caller holds the lock and writes.
 __skip_clear() {

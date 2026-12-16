@@ -620,7 +620,7 @@ __round_waits_user() {
   case "$ph:$kind" in
     paused:*) return 0 ;;
     standby:*|armed:*) __session_pause_flag "$dir" ;;
-    queued:forced|stopping:forced) [ "$pid" != 0 ] && __box_wait_alive "$pid" "$start" ;;
+    queued:forced|stopping:forced) [ "$pid" != 0 ] && __pid_alive "$pid" "$start" ;;
     *) return 1 ;;
   esac
 }

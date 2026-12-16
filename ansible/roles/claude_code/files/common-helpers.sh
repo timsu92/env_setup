@@ -369,9 +369,9 @@ __phase_ttl_check() {
   return 0
 }
 
-# __box_wait_alive <pid> [<start>]: true while <pid> runs (not a zombie) and, when <start> is known, still
+# __pid_alive <pid> [<start>]: true while <pid> runs (not a zombie) and, when <start> is known, still
 # has that start time, so a reused pid does not count.
-__box_wait_alive() {
+__pid_alive() {
   local __s
   kill -0 "$1" 2>/dev/null || return 1
   # (a zombie has exited: nothing reaps an orphan under a pid 1 that waits only for its own child)
@@ -384,18 +384,18 @@ __box_wait_alive() {
 
 # __phase_expired <planned|forced> <now> <phase> <phase_at> <pc_pid> <pc_start> [<box_wait_pid>
 # [<box_wait_start>]]: the timeout table of both flows, on values passed in (the forced flow has
-# FORCED_*, the planned flow and the statusline SC_*). 0 when the phase outlived its timeout. A forced
-# waiting whose PostCompact is gone has (SIGKILL runs no trap). The forced queued has no timeout,
-# because a long tool call or a subagent may keep the turn going for any length of time.
+# FORCED_*, the planned flow and the statusline SC_*). 0 when the phase outlived its timeout. A waiting
+# whose PostCompact is gone has (SIGKILL runs no trap). The forced queued has no timeout, because a
+# long tool call or a subagent may keep the turn going for any length of time.
 __phase_expired() {
   local ttl
   case "$1:$3:${7:-0}" in
     forced:queued:0|forced:stopping:0) ;;
-    forced:queued:*|forced:stopping:*) ! __box_wait_alive "$7" "${8:-0}"; return ;;
+    forced:queued:*|forced:stopping:*) ! __pid_alive "$7" "${8:-0}"; return ;;
   esac
-  if [ "$1:$3" = forced:waiting ]; then
+  if [ "$3" = waiting ]; then
     { [ -n "$5" ] && [ "$5" != 0 ]; } || return 0
-    ! kill -0 "$5" 2>/dev/null
+    ! __pid_alive "$5" "${6:-0}"
     return
   fi
   ttl="$(__phase_ttl "$1" "$3")" || return 1

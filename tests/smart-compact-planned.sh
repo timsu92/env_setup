@@ -87,9 +87,13 @@ NOW=$(date +%s)
 # "Now" is taken when the state is written, not from NOW at the start of the file: the file
 # runs for about two minutes, and the 120 s limit of to-compact and continuing counted from
 # NOW would make such a phase overdue before the row looks at it.
+# A waiting always has its PostCompact: one that names no pc_pid gets a live process (CLEAN_PID), so the
+# waiting does not time out; a row about a PostCompact that is gone names its own pc_pid.
 set_state() {
+  local pc=''
+  case " $* " in *" phase=waiting "*) case " $* " in *" pc_pid="*) ;; *) pc="pc_pid=$CLEAN_PID" ;; esac ;; esac
   rm -rf "$SDIR"; mkdir -p "$SDIR"
-  printf '%s\n' phase=standby phase_at="$(date +%s)" dirty=0 skip=0 suppress=0 "$@" > "$SDIR/smart-compact-state"
+  printf '%s\n' phase=standby phase_at="$(date +%s)" dirty=0 skip=0 suppress=0 $pc "$@" > "$SDIR/smart-compact-state"
 }
 # st <key>: value of a state key ('' when absent), the last line wins like in the reader
 st() { sed -n "s/^$1=//p" "$SDIR/smart-compact-state" 2>/dev/null | tail -n1; }
@@ -394,6 +398,44 @@ ck "ttl-not-yet" "to-compact" "$(st phase)"
 set_state phase=standby phase_at=$(( $(date +%s) - 100000 ))
 send Stop
 st_all "ttl-standby-none" "phase=standby suppress=0"
+
+# A waiting whose PostCompact is gone (SIGKILL runs no trap) times out at the next event like the other phases:
+# standby, suppress from armed_*
+pstart() { local s; s="$(cat "/proc/$1/stat" 2>/dev/null)" || return 0; s="${s##*) }"; set -- $s; echo "${20}"; }
+# wait_state <pc_pid> <pc_start>: this flow's waiting with that PostCompact
+wait_state() { set_state phase=waiting kind=planned pc_pid="$1" pc_start="$2" armed_key=ARMK armed_win=5h armed_resets=55; }
+GONE="phase=standby kind= suppress=1 suppress_key=ARMK suppress_win=5h suppress_resets=55 pc_pid=0 pc_start=0"
+sleep 0 & PC_DEAD=$!; wait "$PC_DEAD"
+for ev in SessionStart UserPromptSubmit Stop PostToolUse Notification; do
+  wait_state "$PC_DEAD" 12345
+  case "$ev" in
+    SessionStart) send "$ev" --arg source compact ;;
+    UserPromptSubmit) send "$ev" --arg prompt "hello" ;;
+    *) send "$ev" ;;
+  esac
+  st_all "ttl-waiting-gone-$ev" "$GONE"
+  no_stdout "ttl-waiting-gone-$ev-quiet"
+done
+wait_state "$CLEAN_PID" "$(pstart "$CLEAN_PID")"
+send Stop
+st_all "ttl-waiting-alive" "phase=waiting kind=planned suppress=0 pc_pid=$CLEAN_PID"
+# a start time that is not known (0) only asks whether the pid runs
+wait_state "$CLEAN_PID" 0
+send Stop
+st_all "ttl-waiting-alive-start-unknown" "phase=waiting kind=planned suppress=0 pc_pid=$CLEAN_PID"
+wait_state 0 0
+send Stop
+st_all "ttl-waiting-no-pid" "$GONE"
+# a pid that is another process now (its start time is not the PostCompact's) counts as gone
+wait_state "$CLEAN_PID" 1
+send Stop
+st_all "ttl-waiting-pid-reused" "$GONE"
+# a PostCompact that exited but was never reaped (a zombie: its parent does not wait for it) is gone
+bash -c 'sleep 0 & echo $! > "$1"; exec sleep 300' _ "$T/zombie" & ZP=$!; KILLS+=("$ZP")
+for ((i = 0; i < 50; i++)); do z="$(cat "$T/zombie" 2>/dev/null)"; [ -n "$z" ] && [ "$(sed 's/.*) //; s/ .*//' "/proc/$z/stat" 2>/dev/null)" = Z ] && break; sleep 0.1; done
+wait_state "$z" "$(pstart "$z")"
+send Stop
+st_all "ttl-waiting-zombie" "$GONE"
 
 # ---- robustness ----
 for ev in Stop PostToolUse Notification PostCompact SessionStart UserPromptSubmit PreCompact Bogus; do

@@ -1,64 +1,12 @@
 #!/usr/bin/env bash
-# smart-compact: what smart compact knows about the Claude Code sessions on this
-# machine. It sends no key to a session and changes no state file itself. `status` only
-# reads; `unhold` sends a SIGTERM to the hook that holds a session's compact, and that hook
-# returns its session to standby; `exempt` is the one that writes, and only the round's board
-# (the board's `exempt` mark, which the round's wait never waits for).
-#
-#   smart-compact status           one line per live interactive (cli) session
-#   smart-compact unhold <session> let go of a session whose compact is held back
-#                                  until the round of account switches is over
-#   smart-compact exempt <session> stop the round of account switches that is on from
-#                                  waiting for that session
-#
-# status prints a header, then for each session, tab separated:
-#   pid project name status context cache mux compact
-#   project  the basename of the session's directory
-#   name     the session's name, only when the user gave it (else -)
-#   status   busy, waiting, idle or shell; waiting:<what> when it says what for
-#   context  the context size in tokens, ? when it cannot be told
-#   cache    hot <minutes left>m, or cold
-#   mux      tmux, screen or - (where keys can be sent to the session)
-#   compact  yes, or no: <why not>
-# While a round of account switches is on (there is a board), a line comes before the header:
-#   round of account switches since <time>: waiting for <n> session(s)
-#       [; switch failed for account(s) <n,n>]
-# (<time> is HH:MM, with the month and day before it when the round started on an earlier day)
-# and each row has a last column, round: what the round says about that session
-#   to compact      the round waits for it to compact
-#   compacting      it is compacting now (the round waits)
-#   /compact sent   a /compact was typed into it (the round waits)
-#   compacted       it has compacted (the round does not wait for it any more)
-#   exempt          the round does not wait for it (smart-compact exempt)
-#   skipped         the round does not wait for it: it did not take part, and `skipped: input draft`
-#                   when a draft is in its input box
-#   -               it takes no part (the compact column says why)
-# `,held` follows when its compact is held back (what unhold lets go of). Without a board there
-# is no line and no column. On a terminal with `column` the columns are aligned (the round line
-# is not part of the table), otherwise the tabs stay.
-#
-# <session> is the project (the basename of the session's directory), the name the user gave
-# the session, its claude pid or its session id. unhold and exempt exit 2 when that matches no
-# session or more than one (the candidates are listed).
-#   unhold  exits 1 when the session is not held, i.e. its phase is not waiting or the pid it
-#           records is gone or is not a smart-compact hook
-#   exempt  exits 1 when no round is on (there is no board; that is looked at before <session>
-#           is, so it is 1 whatever <session> is). It marks the session exempt, whatever the
-#           board had for it, and prints `exempted <project> (<name>) from this round`, except
-#           for a session that has already compacted, which the round does not wait for: the
-#           mark stays, and when its compact is held (exempt cannot help, unhold can) exit 1
-#           with a message to stderr that says so, otherwise exit 0 with a line to stdout
-#
-# `__complete <exempt|unhold>` is for the zsh completion and is not in the usage: one line per
-# session the subcommand could take, `<token>` TAB `<project> (<name>)`. The token is the first of
-# the name the user gave, the project, the pid and the session id that names that session and no
-# other (the same lookup as <session>), so the token can be handed back as <session>; a session
-# with none is left out. For exempt the sessions the round on still waits for (none without a
-# round), for unhold the held ones. Anything else prints nothing, and it exits 0.
-#
-# The library is ${SMART_COMPACT_HELPERS:-${CLAUDE_CONFIG_DIR:-$HOME/.claude}/common-helpers.sh}.
-# The session records and transcripts are looked up where the library looks
-# (SMART_COMPACT_SESSIONS_DIR, SMART_COMPACT_PROJECTS_DIR).
+# smart-compact: what smart compact knows about the Claude Code sessions on this machine (story 18 in
+# docs/smart-compact.md, usage below). It sends no key and changes no state file: `unhold` signals
+# the hook that holds a session, `exempt` writes only the round's board.
+# `__complete <exempt|unhold>` is for the zsh completion and not in the usage: `<token>` TAB
+# `<project> (<name>)` per candidate, the token being the first of name, project, pid and session id
+# that names that session alone.
+# The library is ${SMART_COMPACT_HELPERS:-${CLAUDE_CONFIG_DIR:-$HOME/.claude}/smart-compact-common.sh},
+# with the files it sources next to it.
 
 __sc_usage() {
   cat <<'USAGE'
@@ -88,17 +36,69 @@ Usage: smart-compact status
 USAGE
 }
 
-__sc_helpers="${SMART_COMPACT_HELPERS:-${CLAUDE_CONFIG_DIR:-$HOME/.claude}/common-helpers.sh}"
-if [ ! -r "$__sc_helpers" ]; then
-  echo "smart-compact: cannot read $__sc_helpers" >&2
-  exit 1
-fi
+__sc_helpers="${SMART_COMPACT_HELPERS:-${CLAUDE_CONFIG_DIR:-$HOME/.claude}/smart-compact-common.sh}"
+case "$__sc_helpers" in */*) __sc_dir="${__sc_helpers%/*}" ;; *) __sc_dir=. ;; esac
+for __sc_lib in "$__sc_helpers" "$__sc_dir/common-helpers.sh" "$__sc_dir/smart-compact-input-field.sh" \
+                "$__sc_dir/smart-compact-round.sh" "$__sc_dir/smart-compact-gate.sh"; do
+  if [ ! -r "$__sc_lib" ]; then
+    echo "smart-compact: cannot read $__sc_lib" >&2
+    exit 1
+  fi
+done
+unset __sc_dir __sc_lib
 # shellcheck source=/dev/null
 . "$__sc_helpers" || exit 1
 
-# __sc_is_held <sessionId>: 0 when that session's compact is held back, and the pid of the hook that holds
-# it is in held_pid (the caller declares it local). Only a session that is waiting, whose recorded pid is alive
-# and is a smart-compact script (a pid that has been given to another program since is left alone), counts as held.
+# __session_field <sessionId> <key>: one state key of that session, as __state_read reads it; nothing when
+# its state directory is not known. In a subshell, without a lock.
+__session_field() {
+  local tp dir n
+  case "${2:-}" in ''|*[!A-Za-z0-9_]*) return 0 ;; esac
+  tp="$(__session_transcript "${1:-}")"
+  [ -n "$tp" ] || return 0
+  dir="$(__session_dir "$tp" "$1")"
+  [ -n "$dir" ] || return 0
+  n="IC_$2"
+  ( __state_read "$dir"; printf '%s' "${!n:-}" )
+}
+
+# __session_matches <query> <pid> <sessionId> <name> <nameSource> <cwd>: 0 when <query> is exactly the
+# session's user-given name, project, claude pid or sessionId. The one rule of __session_resolve and of
+# the completion's token count.
+__session_matches() {
+  local q="$1" name="$4"
+  [ "$5" = user ] || name=-
+  [ "$(__session_project "$6")" = "$q" ] || [ "$2" = "$q" ] || [ "$3" = "$q" ] \
+    || { [ "$name" != - ] && [ "$name" = "$q" ]; }
+}
+
+# __session_resolve <query>: <pid> <sessionId> <project> <name> per session <query> names (__session_matches).
+# The pid is what the listing of an ambiguous query shows, so it is the way to be more specific when
+# two sessions have no name, and a held session cannot be renamed.
+__session_resolve() {
+  local q="${1:-}" pid sid status wf name ns cwd
+  [ -n "$q" ] || return 0
+  while IFS=$'\t' read -r pid sid status wf name ns cwd; do
+    [ -n "$pid" ] || continue
+    if __session_matches "$q" "$pid" "$sid" "$name" "$ns" "$cwd"; then
+      [ "$ns" = user ] || name=-
+      printf '%s\t%s\t%s\t%s\n' "$pid" "$sid" "$(__session_project "$cwd")" "$name"
+    fi
+  done < <(__sessions_scan)
+  return 0
+}
+
+# __round_waiting <now>: the first column of __round_waiting_detail.
+__round_waiting() {
+  local line
+  while IFS= read -r line; do
+    printf '%s\n' "${line%%$'\t'*}"
+  done < <(__round_waiting_detail "$@")
+  return 0
+}
+
+# __sc_is_held <sessionId>: 0 when that session is waiting and its recorded pid is a live smart-compact
+# script (a pid given to another program since is left alone), with that pid in held_pid.
 __sc_is_held() {
   local phase pc cmd
   held_pid=''
@@ -113,8 +113,8 @@ __sc_is_held() {
   return 1
 }
 
-# __sc_round_load <now>: reads the board into RB_* and the sessions the round waits for into sc_waiting (one
-# sessionId per line), for __sc_round_value. The caller declares them local, RB_* the way __round_exists does.
+# __sc_round_load <now>: the board into RB_* and the waited-for sessions into sc_waiting; the caller
+# declares them local.
 __sc_round_load() {
   __round_read
   sc_waiting=''
@@ -122,11 +122,7 @@ __sc_round_load() {
   sc_waiting="$(__round_waiting "$1" </dev/null 2>/dev/null)"
 }
 
-# __sc_round_value <sessionId> <now> <mux>: what the round says about that session, after __sc_round_load: the
-# board's mark for it (compacting, compacted, exempt, sent -> `/compact sent`, skipped), else `to compact` when
-# the round waits for it, else -; ,held after it when its compact is held back (__sc_is_held). A compacting mark
-# older than SMART_COMPACT_COMPACT_TTL_SEC is no mark (the round does not wait for such a session). A skipped
-# session whose input box (<mux> is "<backend> <words>", - for none) holds a draft reads `skipped: input draft`.
+# __sc_round_value <sessionId> <now> <mux>: the round column for that session.
 __sc_round_value() {
   local st e value=- held_pid mw=() box
   read -r st e <<< "$(__round_mark_of "$1")"
@@ -152,8 +148,6 @@ __sc_round_value() {
   printf '%s' "$value"
 }
 
-# __sc_status_rows: the header and the rows, tab separated; a last column `round` when the board is on
-# (__sc_status has loaded it).
 __sc_status_rows() {
   local pid sid status wf name ns cwd _rest tp ctx hot mux need now cache shown_name shown_status shown_mux
   now="$(date +%s)"
@@ -185,8 +179,7 @@ __sc_status_rows() {
   done < <(__sessions_scan)
 }
 
-# __sc_status [column]: with a round on, a line before the table (since when, how many the round waits for,
-# and the accounts that would not switch), then the table; `column` aligns the table (not that line).
+# __sc_status [column]: `column` aligns the table, not the line before it.
 __sc_status() {
   # shellcheck disable=SC2086  # the board fields, split on purpose (__RB_VARS)
   local $__RB_VARS
@@ -248,9 +241,7 @@ __sc_unhold() {
   return 1
 }
 
-# __sc_exempt <session>: the board's `exempt` mark for that session, whatever it had there, except for a
-# session that has already compacted: the round does not wait for it, so the mark stays. Held, it is said (exit 1)
-# that unhold is what lets it go; not held, that the round does not wait for it (exit 0).
+# __sc_exempt <session>: a session that has already compacted keeps its mark: the round does not wait for it.
 __sc_exempt() {
   local query="$1" pid sid project name held_pid mark=''
   # shellcheck disable=SC2086  # the board fields, split on purpose (__RB_VARS)
@@ -275,10 +266,7 @@ __sc_exempt() {
   printf 'exempted %s (%s) from this round\n' "$project" "$name"
 }
 
-# __sc_complete <exempt|unhold>: the candidates for <session> (see the header). The sessions are scanned once,
-# and a token is counted against that one scan the way __session_resolve does: it matches a session by its
-# project, its pid, its session id or its name (when the user gave it), and is a token only when it matches this
-# session alone.
+# __sc_complete <exempt|unhold>: the sessions are scanned once and every token counted against that scan.
 __sc_complete() {
   local sub="${1:-}" pid sid status wf name ns cwd _rest project shown token cand i j n found scan
   # shellcheck disable=SC2086  # the board fields, split on purpose (__RB_VARS)
@@ -310,8 +298,7 @@ __sc_complete() {
     fi
     shown="${c_name[i]}"
     project="${c_proj[i]}"
-    # the first of the four that names this session and no other (another session's project or name can
-    # equal this one's pid, so even the pid is counted); none does: the candidate is left out
+    # another session's project or name can equal this one's pid, so even the pid is counted
     token=
     for cand in "$shown" "$project" "${c_pid[i]}" "$sid"; do
       [ "$cand" != - ] || continue
@@ -331,6 +318,9 @@ __sc_complete() {
   done
   return 0
 }
+
+# Sourced (the tests do), this file only defines its functions.
+if [ "${BASH_SOURCE[0]}" != "$0" ]; then return 0; fi
 
 case "${1:-}" in
   __complete)

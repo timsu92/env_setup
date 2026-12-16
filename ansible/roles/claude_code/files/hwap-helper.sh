@@ -59,7 +59,7 @@
 #                               it still holds that account's own last numbers.
 #                               <m5>/<m7> also need that lastGoodUsage reset to
 #                               lie in the future: a window that has reset since
-#                               is not the one Claude Code reports (#72).
+#                               is not the one Claude Code reports.
 #   usage none                  no active account, or nothing to show: usageStatus
 #                               ok without usage/usageAgeSeconds, not ok without
 #                               a usable lastGoodUsage + lastGoodAgeSeconds, or

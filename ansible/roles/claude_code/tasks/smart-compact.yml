@@ -7,17 +7,26 @@
   ansible.builtin.include_tasks:
     file: hwap-helper.yml
 
-- name: Install common-helpers library
-  ansible.builtin.include_tasks:
-    file: common-helpers.yml
-
 - name: Create skills directory
   ansible.builtin.include_tasks:
     file: skills-dir.yml
 
-# smart-compact.sh is the one script registered in settings.json. It runs the
-# other two (the planned and the forced switch flow) from its own directory, so
-# all three have to land side by side.
+# Next to common-helpers.sh and hwap-helper.sh: smart-compact-common.sh sources the other three
+# from its own directory, and smart-compact-gate.sh finds hwap-helper.sh next to itself.
+- name: Install smart compact library
+  ansible.builtin.copy:
+    src: "{{ item }}"
+    dest: "{{ claude_code_dir }}/{{ item }}"
+    owner: "{{ setup_user }}"
+    group: "{{ setup_user }}"
+    mode: "0644"
+  loop:
+    - smart-compact-common.sh
+    - smart-compact-input-field.sh
+    - smart-compact-round.sh
+    - smart-compact-gate.sh
+
+# smart-compact.sh, the one registered script, runs the other two from its own directory.
 - name: Deploy smart compact hook scripts
   ansible.builtin.copy:
     src: "hooks/{{ item }}"
@@ -31,7 +40,6 @@
     - smart-compact-forced.sh
 
 # ~/.local/bin already exists here: this role installs Claude Code into it first (main.yml).
-# The command reads common-helpers.sh from ~/.claude/, which common-helpers.yml deploys.
 - name: Install smart-compact command
   ansible.builtin.copy:
     src: smart-compact
@@ -39,6 +47,12 @@
     owner: "{{ setup_user }}"
     group: "{{ setup_user }}"
     mode: "0755"
+
+# After the hooks and the command: an older hook or command sources common-helpers.sh alone, and
+# would miss what moved out of it into the files above.
+- name: Install common-helpers library
+  ansible.builtin.include_tasks:
+    file: common-helpers.yml
 
 # zsh_config_dirs (a dependency of this role) makes ~/.config/zsh/interactive. The snippet maps the
 # completion after zplug's compinit (see its header), which is why it is numbered 97.
@@ -62,10 +76,9 @@
     - smart-compact-resume
     - smart-compact-skip
 
-# smart-compact-pause, smart-compact-resume and smart-compact-skip are only a name, a description and
-# disable-model-invocation: the hook handles and blocks the command itself (no model turn), but
-# Claude Code does not recognise a slash command without a skill, and then UserPromptSubmit never
-# fires for it.
+# The skills are only a name, a description and disable-model-invocation: the hook handles and
+# blocks the command itself, but Claude Code does not recognise a slash command without a skill, and
+# then UserPromptSubmit never fires for it.
 - name: Deploy smart compact skills
   ansible.builtin.copy:
     src: "skills/{{ item }}/SKILL.md"
@@ -78,10 +91,8 @@
     - smart-compact-resume
     - smart-compact-skip
 
-# Both skills were renamed from ideal-compact-*, and a deployed copy would keep
-# the old slash commands alive even though the hook no longer recognises them.
-# smart-compact-exempt was replaced by /smart-compact-skip (#98): the hook no longer
-# recognises it either (the `smart-compact exempt` CLI stays).
+# Skills an earlier version of this role deployed: a copy left behind would keep offering a command
+# the hook no longer handles, which would then reach the model as an ordinary prompt.
 - name: Remove the old smart compact skills
   ansible.builtin.file:
     path: "{{ claude_code_skills_dir }}/{{ item }}"
@@ -91,16 +102,15 @@
     - ideal-compact-standby
     - smart-compact-exempt
 
-# /smart-compact-resume replaced /smart-compact-standby (#97): a deployed copy would keep offering a
-# command the hook no longer handles, which would then reach the model as an ordinary prompt.
+# Same as above.
 - name: Remove the replaced smart-compact-standby skill
   ansible.builtin.file:
     path: "{{ claude_code_skills_dir }}/smart-compact-standby"
     state: absent
 
-# The two hooks that smart-compact.sh replaced. Their registrations go first so
-# that settings.json never points at a script that is already gone, and a
-# machine that never had them just reports "nothing to do" (rc 10).
+# Hooks an earlier version of this role registered. The registrations go first so that
+# settings.json never points at a script that is already gone; a machine that never had them
+# reports "nothing to do" (rc 10).
 - name: Remove the old hook registrations from settings.json
   ansible.builtin.script:
     cmd: "install_hooks.bash --remove {{ claude_code_hook_dir }}/{{ item }}"
@@ -121,14 +131,8 @@
     - ideal-compact.sh
     - high-watermark-auto-pause.sh
 
-# The events are the union of what the two old hooks listened to. 691200 s is
-# ~8 days: safely past the 7-day weekly-limit worst case plus the gate's own
-# resume-time buffer. PreToolUse and UserPromptSubmit are the gate, and
-# PostCompact waits like it (the compact-before-switch flow switches accounts
-# after its /compact). The other five events need no long timeout, because
-# none of them waits: PostToolUse injects the stop or pause text as context,
-# Notification types keys into the session, and Stop, PreCompact and
-# SessionStart only update the flows' state.
+# 691200 s is ~8 days: past the 7-day weekly-limit worst case plus the gate's resume buffer. Only
+# the events that can wait in the gate (PreToolUse, UserPromptSubmit, PostCompact) need it.
 - name: Register smart compact hook in settings.json
   ansible.builtin.script:
     cmd: >-

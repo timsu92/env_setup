@@ -1,7 +1,6 @@
 ---
-# Shared by statusline.sh and the smart compact hook scripts (hooks/smart-compact*.sh),
-# which all look for it next to themselves (~/.claude/), so any one of them can
-# be installed alone and still finds it.
+# Run by statusline.sh and smart-compact-gate.sh, which look for it next to themselves
+# (~/.claude/), so either can be installed alone.
 - name: Create Claude Code home directory
   ansible.builtin.include_tasks:
     file: claude-dir.yml

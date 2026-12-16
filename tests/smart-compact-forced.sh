@@ -21,7 +21,7 @@ export FAKE_LOG="$T/fake.log"
 
 # Layout mirroring ~/.claude: <T>/common-helpers.sh, <T>/hwap-helper.sh (stub), <T>/hooks/smart-compact*.sh
 mkdir -p "$T/hooks"
-cp "$SRC/common-helpers.sh" "$T/common-helpers.sh"
+cp "$SRC/common-helpers.sh" "$SRC"/smart-compact-*.sh "$T/"
 cp "$SRC/hooks/smart-compact.sh" "$SRC/hooks/smart-compact-planned.sh" "$SRC/hooks/smart-compact-forced.sh" "$T/hooks/"
 chmod +x "$T"/hooks/*.sh
 # The stub helper answers a gate call (no argument, or --exclude <list> once an
@@ -54,7 +54,7 @@ seq_set() { printf '%s\n' "$@" > "$STUB_SEQ"; }
 TP="$T/projects/-tmp-proj/sess1.jsonl"
 SDIR="$IC_TMP_BASE/-tmp-proj/sess1"
 NOW=$(date +%s)
-L() { bash -c '. "$1"; n="$2"; printf %s "${!n}"' _ "$T/common-helpers.sh" "$1"; }
+L() { bash -c '. "$1"; n="$2"; printf %s "${!n}"' _ "$T/smart-compact-common.sh" "$1"; }
 STOP="$(L SMART_COMPACT_STOP_TEXT)" COMPACT="$(L SMART_COMPACT_FORCED_COMPACT_TEXT)" REASON="$(L SMART_COMPACT_BLOCK_REASON)"
 
 # One file holds both flows' state. hw_state key=value...: the forced flow's phase in it
@@ -519,7 +519,7 @@ FAKE_ON_CAPTURE="sed -i 's/^phase=stopped\$/phase=queued/; s/^kind=planned\$/kin
   flow planned Notification --arg notification_type idle_prompt
 ck "own-notification-race" "phase=queued kind=forced keys= inputbox_fail=0" "phase=$(ic phase) kind=$(ic kind) keys=$(keys) inputbox_fail=$(ic inputbox_fail)"
 # __ic_wait_abort: a waiting that kind names the forced flow's is not the planned flow's wait
-wa() { bash -c '. "$1/common-helpers.sh"; SDIR="$2"
+wa() { bash -c '. "$1/smart-compact-common.sh"; SDIR="$2"
   eval "$(sed -n "/^__ic_wait_abort() {/,/^}/p" "$1/hooks/smart-compact-planned.sh")"
   __ic_wait_abort; echo "rc=$?"' _ "$T" "$SDIR"; }
 reset; ic_state phase=waiting;                    ck "own-wait-planned" "rc=0" "$(wa)"
@@ -750,7 +750,7 @@ send_held() {
 # between the held hook's locked read and its write (its gate stamping `checked`), which puts the board back (#104)
 let_go() {
   local i
-  bash -c '. "$1"; __round_clear' _ "$T/common-helpers.sh"
+  bash -c '. "$1"; __round_clear' _ "$T/smart-compact-common.sh"
   for ((i = 0; i < 100; i++)); do kill -0 "$HP" 2>/dev/null || break; sleep 0.1; done
   if kill -0 "$HP" 2>/dev/null; then kill "$HP" 2>/dev/null; RC=running; else wait "$HP"; RC=$?; fi
 }

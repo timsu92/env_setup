@@ -25,7 +25,7 @@ ck() { if [ "$2" = "$3" ]; then pass "$1" "$2"; else bad "$1" "$2" "got '$3'"; f
 FAKE="$T/fake"
 mkdir -p "$FAKE/hooks"
 cp "$SRC/hooks/smart-compact.sh" "$FAKE/hooks/smart-compact.sh" 2>/dev/null
-cp "$SRC/common-helpers.sh" "$FAKE/common-helpers.sh"
+cp "$SRC/common-helpers.sh" "$SRC"/smart-compact-*.sh "$FAKE/"
 for f in planned forced; do
   cat > "$FAKE/hooks/smart-compact-$f.sh" <<'FAKEFLOW'
 #!/usr/bin/env bash
@@ -309,7 +309,7 @@ fresh_env
 # Same layout as tests/smart-compact-forced.sh: the real library, entry and flows, a stub hwap-helper, the fake tmux.
 REAL="$T/real"
 mkdir -p "$REAL/hooks" "$T/cwd"
-cp "$SRC/common-helpers.sh" "$REAL/common-helpers.sh"
+cp "$SRC/common-helpers.sh" "$SRC"/smart-compact-*.sh "$REAL/"
 cp "$SRC/hooks/smart-compact.sh" "$SRC/hooks/smart-compact-planned.sh" "$SRC/hooks/smart-compact-forced.sh" "$REAL/hooks/"
 chmod +x "$REAL"/hooks/*.sh
 cat > "$REAL/hwap-helper.sh" <<'STUB'
@@ -335,7 +335,7 @@ SDIR="$IC_TMP_BASE/-tmp-proj/sess1"
 NOW=$(date +%s)
 R5=$((NOW + 9000)) R7=$((NOW + 90000))
 # the texts come from the library, not retyped here
-L() { bash -c '. "$1"; n="$2"; printf %s "${!n}"' _ "$REAL/common-helpers.sh" "$1"; }
+L() { bash -c '. "$1"; n="$2"; printf %s "${!n}"' _ "$REAL/smart-compact-common.sh" "$1"; }
 STOP="$(L SMART_COMPACT_STOP_TEXT)" PAUSE="$(L SMART_COMPACT_PAUSE_TEXT)"
 # neither text has a character JSON would escape, so they go into the expected JSON as they are
 case "$STOP$PAUSE" in *'"'*|*'\'*) bad "real-texts-plain" "no quote or backslash in the texts" "has one" ;; esac

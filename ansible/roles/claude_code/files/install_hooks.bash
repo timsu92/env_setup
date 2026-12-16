@@ -13,8 +13,8 @@
 # others. Several hook scripts can be registered by separate invocations
 # without touching each other's (or anyone else's) entries.
 #
-# Malformed parts of settings.json are someone else's and are left as they are
-# (#77): an entry that is not an object with a "hooks" array whose first item
+# Malformed parts of settings.json are someone else's and are left as they are:
+# an entry that is not an object with a "hooks" array whose first item
 # is an object is kept in its place, and an <Event> whose value is not an array
 # (an object, a string, a number, true/false) is skipped with one line on
 # stderr naming it, while the other <Event>s are still registered. A null

@@ -156,12 +156,8 @@ __mux_inputbox_state() {
       __box="$(tr '\000' '\001' < "$__f" 2>/dev/null | __mux_box_scan $'o\xa0' $'\001')"
       [ -n "$__box" ] || __dlg="$(__mux_dialog_scan < "$__f" 2>/dev/null)"
       rm -f "$__f"
-      # A keystroke between the hardcopy and this query moves the cursor off column 3: draft. screen shows
-      # the answer as a message and stops updating the window for msgwait (5 s), so msgwait is 0 around the
-      # query and then screen's default 5 again: screen cannot tell the user's own value.
-      screen -S "$2" -p "$3" -X msgwait 0 >/dev/null 2>&1
-      __cur="$(screen -S "$2" -p "$3" -Q info 2>/dev/null)"; __rc=$?
-      screen -S "$2" -p "$3" -X msgwait 5 >/dev/null 2>&1
+      # A keystroke between the hardcopy and this query moves the cursor off column 3: draft.
+      __cur="$(__screen_msgwait0 "$2" "$3" screen -S "$2" -p "$3" -Q info 2>/dev/null)"; __rc=$?
       [ "$__rc" = 0 ] || { printf unsure; return 0; }
       __x="$(printf '%s' "$__cur" | sed -n '1s/^(\([0-9]*\),[0-9]*).*/\1/p')"
       ;;
@@ -226,8 +222,7 @@ __mux_type() {
       __d="$(__tmp_dir)"
       mkdir -p "$__d" 2>/dev/null && __f="$(mktemp "$__d/ic-type.XXXXXX" 2>/dev/null)" || return 1
       printf '%s' "$4" > "$__f" || { rm -f "$__f"; return 1; }
-      screen -S "$2" -p "$3" -X readreg s "$__f" >/dev/null 2>&1 \
-        && screen -S "$2" -p "$3" -X paste s >/dev/null 2>&1; __rc=$?
+      __screen_paste_reg "$2" "$3" "$__f"; __rc=$?
       rm -f "$__f"
       return "$__rc" ;;
     *) return 1 ;;
@@ -268,11 +263,28 @@ __mux_box_head_screen() {
   printf '%s\n' "$__h"
 }
 
+# __screen_msgwait0 <sty> <window> <command...>: runs <command> with screen's msgwait at 0, then back at
+# screen's default 5, and returns <command>'s rc. screen shows a query's answer or a paste as a message
+# and stops updating the window for msgwait (5 s); msgwait cannot be queried, so the user's own value
+# cannot be put back.
+__screen_msgwait0() {
+  local __rc
+  screen -S "$1" -p "$2" -X msgwait 0 >/dev/null 2>&1
+  "${@:3}"; __rc=$?
+  screen -S "$1" -p "$2" -X msgwait 5 >/dev/null 2>&1
+  return "$__rc"
+}
+
+# __screen_paste_reg <sty> <window> <file>: <file> into register s, then pasted.
+__screen_paste_reg() {
+  screen -S "$1" -p "$2" -X readreg s "$3" >/dev/null 2>&1 \
+    && screen -S "$1" -p "$2" -X paste s >/dev/null 2>&1
+}
+
 # __mux_paste <backend words...> <text>: <text> as one bracketed paste, so its newlines do not submit.
 # tmux: a named buffer of this process, deleted afterwards, so the user's own buffers are untouched.
 # screen: the file carries the paste markers itself (screen's paste adds none) and goes through
-# register s, not the paste buffer `.`; msgwait cannot be queried, so it is set back to screen's
-# default 5 on every path. The backend's rc.
+# register s, not the paste buffer `.`. The backend's rc.
 __mux_paste() {
   local __d __f __b __rc
   [ -n "$4" ] || return 1
@@ -287,10 +299,7 @@ __mux_paste() {
       [ "$__rc" = 0 ] || tmux -S "$2" delete-buffer -b "$__b" >/dev/null 2>&1 ;;
     screen)
       printf '\033[200~%s\033[201~' "$4" > "$__f" || { rm -f "$__f"; return 1; }
-      screen -S "$2" -p "$3" -X msgwait 0 >/dev/null 2>&1
-      screen -S "$2" -p "$3" -X readreg s "$__f" >/dev/null 2>&1 \
-        && screen -S "$2" -p "$3" -X paste s >/dev/null 2>&1; __rc=$?
-      screen -S "$2" -p "$3" -X msgwait 5 >/dev/null 2>&1 ;;
+      __screen_msgwait0 "$2" "$3" __screen_paste_reg "$2" "$3" "$__f"; __rc=$? ;;
     *) __rc=1 ;;
   esac
   rm -f "$__f"

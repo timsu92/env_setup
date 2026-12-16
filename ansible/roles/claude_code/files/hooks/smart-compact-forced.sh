@@ -9,12 +9,8 @@ set -u
 # Relative to this script (~/.claude/hooks/), so a moved ~/.claude keeps working.
 LIB="$(dirname "${BASH_SOURCE[0]}")/../smart-compact-common.sh"
 # shellcheck source=../smart-compact-common.sh
-if [ -r "$LIB" ] && . "$LIB"; then
-  :
-else
-  echo "smart-compact: smart-compact-common.sh not found" >&2
-  exit 1
-fi
+[ -r "$LIB" ] || { echo "smart-compact: smart-compact-common.sh not found" >&2; exit 1; }
+. "$LIB" || exit 1
 __rc_file_setup
 
 # ---- constants and texts only this flow uses (the shared ones are in smart-compact-common.sh) ----

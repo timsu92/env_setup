@@ -48,7 +48,7 @@ done
 
 # For __hook_field and __json_parser, the same ones the flows use.
 # shellcheck source=../smart-compact-common.sh
-. "$DIR/../smart-compact-common.sh" || { echo "smart-compact: smart-compact-common.sh not found" >&2; exit 1; }
+. "$DIR/../smart-compact-common.sh" || exit 1   # (it says why itself)
 
 TMP="$(mktemp -d 2>/dev/null)" || { echo "smart-compact: cannot create temp dir" >&2; exit 1; }
 cat > "$TMP/in"

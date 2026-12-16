@@ -278,6 +278,14 @@ ck "no-lib" "rc=1 ran= out=" "rc=$RC ran=$(ran) out=$(cat "$T/out")"
 ck "no-lib-message-once" "1" "$(grep -c 'common-helpers.sh not found' "$T/err")"
 ck "no-lib-message-text" "smart-compact: common-helpers.sh not found" "$(cat "$T/err")"
 ck "no-lib-tmp-clean" "" "$(ls -A "$T/tmp")"
+# a common-helpers.sh older than the rest of the library (here: one that defines nothing): one message that says
+# so, rc 1, no flow runs
+fresh_env
+mv "$FAKE/common-helpers.sh" "$FAKE/common-helpers.sh.off"; : > "$FAKE/common-helpers.sh"
+run "$PTU"
+mv -f "$FAKE/common-helpers.sh.off" "$FAKE/common-helpers.sh"
+ck "older-lib" "rc=1 ran= out=" "rc=$RC ran=$(ran) out=$(cat "$T/out")"
+ck "older-lib-message" "smart-compact: common-helpers.sh is older than smart-compact-common.sh" "$(cat "$T/err")"
 
 # no jq: the event and the merge come from python3
 mkdir -p "$T/nojq"

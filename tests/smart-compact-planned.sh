@@ -409,22 +409,23 @@ mv "$T/common-helpers.sh.bak" "$T/common-helpers.sh"
 # the entry exits 1 here (the old planned script exited 0): the user sees the message either way and no flow runs
 ck "no-library-exit" "1" "$rc"
 grep -q 'common-helpers.sh not found' "$T/err" && pass "no-library-message" ok || bad "no-library-message" "stderr names the library" "$(cat "$T/err")"
-# each flow run on its own without its library: rc 1 and the message, so a broken hook is seen (not a silent 0)
+# each flow run on its own without its library: rc 1 and one message naming the file that is missing, so a broken
+# hook is seen (not a silent 0)
 for lib in smart-compact-common.sh common-helpers.sh; do
   for flow in planned forced; do
     mv "$T/$lib" "$T/$lib.off"
     printf '%s' '{"hook_event_name":"Stop","session_id":"s1"}' | "$BASH" "$T/hooks/smart-compact-$flow.sh" >"$T/out" 2>"$T/err"; rc=$?
     mv "$T/$lib.off" "$T/$lib"
-    ck "no-library-$flow-${lib%.sh}" "rc=1 out= err=smart-compact: smart-compact-common.sh not found" "rc=$rc out=$(cat "$T/out") err=$(grep -m1 'smart-compact:' "$T/err")"
+    ck "no-library-$flow-${lib%.sh}" "rc=1 out= err=smart-compact: $lib not found" "rc=$rc out=$(cat "$T/out") err=$(cat "$T/err")"
   done
 done
 # ... and with a common-helpers.sh older than the rest of the library (here: one that defines nothing),
-# which the role leaves for a moment while it replaces the files: rc 1, nothing runs
+# which the role leaves for a moment while it replaces the files: rc 1, nothing runs, and the message says just that
 for flow in planned forced; do
   mv "$T/common-helpers.sh" "$T/common-helpers.sh.off"; : > "$T/common-helpers.sh"
   printf '%s' '{"hook_event_name":"Stop","session_id":"s1"}' | "$BASH" "$T/hooks/smart-compact-$flow.sh" >"$T/out" 2>"$T/err"; rc=$?
   mv -f "$T/common-helpers.sh.off" "$T/common-helpers.sh"
-  ck "older-common-helpers-$flow" "rc=1 out= err=smart-compact: common-helpers.sh is older than smart-compact-common.sh" "rc=$rc out=$(cat "$T/out") err=$(grep -m1 'smart-compact:' "$T/err")"
+  ck "older-common-helpers-$flow" "rc=1 out= err=smart-compact: common-helpers.sh is older than smart-compact-common.sh" "rc=$rc out=$(cat "$T/out") err=$(cat "$T/err")"
 done
 # no jq: the Python fallback reads the same fields
 mkdir -p "$T/nojq"

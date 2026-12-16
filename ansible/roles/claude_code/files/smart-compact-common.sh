@@ -1,9 +1,11 @@
 # The smart compact library, sourced (never executed) by the two flow scripts and the
 # smart-compact command. It sources the rest of the library from its own directory.
-# No top-level set/trap/exit/stdin read.
+# No top-level set/trap/exit/stdin read. When it cannot load, it says why on stderr and returns 1, so a
+# caller adds no message of its own.
 
 case "${BASH_SOURCE[0]}" in */*) __sc_dir="${BASH_SOURCE[0]%/*}" ;; *) __sc_dir=. ;; esac
 for __sc_lib in common-helpers.sh smart-compact-input-field.sh smart-compact-round.sh smart-compact-gate.sh; do
+  [ -r "$__sc_dir/$__sc_lib" ] || { echo "smart-compact: $__sc_lib not found" >&2; return 1; }
   # shellcheck source=/dev/null
   . "$__sc_dir/$__sc_lib" || return 1
 done

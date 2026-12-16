@@ -462,7 +462,9 @@ __hw_sent() {
 # with that very box_wait_pid (its follower's, or the flow's own while it holds the place). 0 when it did.
 # The user's flags (pause, suppress) go back only while they are as that write left them (n_flags): a
 # /smart-compact-pause or -resume since is the user's newer word and stays. A paused whose pause flag the
-# user cleared goes back as stopped, where the resume of a paused leads.
+# user cleared goes back as stopped, where the resume of a paused leads. HW_UNDO_MARK is then the phase,
+# kind and phase_at it wrote (__hw_undo_mark), for a later look that nothing has moved on since.
+HW_UNDO_MARK=''
 __hw_undo() {
   local rc=1
   __lock "$HW_LOCK" || return 1
@@ -477,7 +479,7 @@ __hw_undo() {
       IC_phase=stopped IC_phase_at="$(date +%s)"
     fi
     IC_stop_pending="$o_sp" IC_interrupted="$o_int" IC_pc_pid="$o_pc" IC_ahead=0 IC_box_wait_pid=0 IC_box_wait_start=0
-    __state_write "$SDIR" && rc=0
+    __state_write "$SDIR" && rc=0 HW_UNDO_MARK="$IC_phase|$IC_kind|$IC_phase_at"
   fi
   __unlock
   return "$rc"
@@ -536,7 +538,7 @@ __hw_spawn_box_wait() {
 # (__hw_box_wait_last_look): taken over by then, nothing is submitted and a draft moved out goes back. A
 # /compact that went in clears box_wait_pid (__hw_box_wait_sent); one that did not puts the phase back and
 # switches directly, as the hook does when it cannot start, but only when the phase did go back (a flow
-# taken over is not this start's to switch for).
+# taken over is not this start's to switch for), and only for as long as nothing moves on (__hw_fallback_ok).
 __hw_box_wait() {
   local me=$BASHPID rc q=0 end HW_BEFORE_SUBMIT=__hw_box_wait_last_look
   end=$(( $(date +%s) + SMART_COMPACT_RESTORE_GIVEUP_SEC ))
@@ -559,11 +561,19 @@ __hw_box_wait() {
   if ! __hw_sent "$rc" "$me"; then
     if [ "$HW_UNDONE" != 1 ]; then echo "smart-compact: the flow moved on, no /compact typed" >&2; return 0; fi
     echo "smart-compact: /compact could not be typed (rc $rc); switching without a compact" >&2
-    __hw_planned_compact_pending "$kind" || __gate __proc_claude_alive || true
+    __hw_planned_compact_pending "$kind" || __gate __hw_fallback_ok || true
     return 0
   fi
   echo "smart-compact: /compact typed" >&2
   __hw_box_wait_sent "$me" "$q"
+}
+
+# __hw_fallback_ok: the abort_fn of the follower's direct switch: true while claude lives and the state is
+# still the one __hw_undo left (HW_UNDO_MARK: phase, kind and phase_at), so a flow that started since (the
+# forced flow again, the planned flow arming) is not switched away from under it.
+__hw_fallback_ok() {
+  __proc_claude_alive || return 1
+  [ "$(__state_read "$SDIR"; printf '%s|%s|%s' "$IC_phase" "$IC_kind" "$IC_phase_at")" = "$HW_UNDO_MARK" ]
 }
 
 # __hw_box_wait_last_look <backend words...>: the follower's BOX_BEFORE_SUBMIT (its pid in __hw_box_wait's me):

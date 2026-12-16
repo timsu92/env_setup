@@ -174,6 +174,19 @@ take_over_at_cs
 unsure_off; bw_done
 ck unsure-race-fail-no-switch "keys=C-s switched= compacting kept=fix the bug" "keys=$(keys) switched=$(switched) $(hw phase) kept=$(cat "$SDIR/smart-compact-prompt" 2>/dev/null)"
 
+# the /compact cannot go in and the rollback happens, so the follower switches directly; but a new forced flow of
+# the session starts while that gate still waits for an account: the gate stops before it switches (the state is no
+# longer what the rollback left), and the new flow is left alone
+ROWS=('my draft'); start; ROWS=()
+rm -f "$IC_TMP_BASE/smart-compact-round"
+: > "$CC/cs-noop"
+now=$(date +%s); seq_set "wait $((now + 5)) $((now + 4))" "switch 2" "switch 2" "switch 2"
+unsure_off
+for ((i = 0; i < 100; i++)); do grep -q '^wait' "$STUB_SEQ" || break; sleep 0.1; done
+sleep 0.5; hw_state phase=queued
+bw_done
+ck unsure-fallback-new-flow "keys=C-s switched= queued forced" "keys=$(keys) switched=$(switched) $(hw phase) $(hw kind)"
+
 # ---- a /smart-compact-resume while the follower waits survives the rollback of a /compact that cannot go in ----
 # (from paused: the start used the pause flag up and set suppress; the resume clears both, and paused goes on as
 # stopped, as the resume itself does with a paused)

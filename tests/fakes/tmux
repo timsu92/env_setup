@@ -4,15 +4,27 @@
 # prints $FAKE_CURSOR ("<x> <y> <pane_in_mode>"; fails with FAKE_FAIL_CURSOR=1),
 # or $FAKE_PANE_PID when asked for #{pane_pid} (fails with FAKE_FAIL_PANE_PID=1);
 # `send-keys` fails with FAKE_FAIL_SEND_KEYS=1; everything else does nothing.
+# When $FAKE_SCREEN_DIR is set and holds a file named after the pane given by -t
+# (e.g. %5), that pane has a screen of its own: `capture-pane -t %5` prints the
+# file and `display-message -t %5` prints $FAKE_SCREEN_DIR/%5.cursor, so a test
+# can give each pane its own input box. A pane with no such file gets
+# $FAKE_SCREEN and $FAKE_CURSOR as above.
 # $FAKE_ON_CAPTURE, when set, is run with bash before `capture-pane` prints,
 # so a test can change a state file at that moment (a race window).
 # $FAKE_ON_SEND, when set, is run the same way before `send-keys` answers.
 [ -n "${FAKE_LOG:-}" ] && printf 'tmux %s\n' "$*" >> "$FAKE_LOG"
+target=''
+for ((i = 1; i < $#; i++)); do [ "${!i}" = -t ] && { j=$((i + 1)); target="${!j}"; }; done
+screen="${FAKE_SCREEN:-}" cursor="${FAKE_CURSOR:-}"
+if [ -n "${FAKE_SCREEN_DIR:-}" ] && [ -n "$target" ] && [ -r "$FAKE_SCREEN_DIR/$target" ]; then
+  screen="$FAKE_SCREEN_DIR/$target"
+  cursor="$(cat "$FAKE_SCREEN_DIR/$target.cursor" 2>/dev/null)"
+fi
 for a in "$@"; do
   case "$a" in
     capture-pane)
       [ -n "${FAKE_ON_CAPTURE:-}" ] && bash -c "$FAKE_ON_CAPTURE"
-      [ -r "${FAKE_SCREEN:-}" ] && cat "$FAKE_SCREEN"; exit 0 ;;
+      [ -r "$screen" ] && cat "$screen"; exit 0 ;;
     send-keys)
       [ -n "${FAKE_ON_SEND:-}" ] && bash -c "$FAKE_ON_SEND"
       [ "${FAKE_FAIL_SEND_KEYS:-}" = 1 ] && exit 1; exit 0 ;;
@@ -20,7 +32,7 @@ for a in "$@"; do
       if [ "${*: -1}" = '#{pane_pid}' ]; then
         [ "${FAKE_FAIL_PANE_PID:-}" = 1 ] && exit 1; printf '%s\n' "${FAKE_PANE_PID:-}"; exit 0
       fi
-      [ "${FAKE_FAIL_CURSOR:-}" = 1 ] && exit 1; printf '%s\n' "${FAKE_CURSOR:-}"; exit 0 ;;
+      [ "${FAKE_FAIL_CURSOR:-}" = 1 ] && exit 1; printf '%s\n' "$cursor"; exit 0 ;;
   esac
 done
 exit 0

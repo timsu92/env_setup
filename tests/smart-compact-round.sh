@@ -1,0 +1,1480 @@
+#!/usr/bin/env bash
+# Tests for the round board in common-helpers.sh: the file and its lock (__round_file,
+# __round_lock, __round_read, __round_write), starting a round and marking a session's
+# progress (__round_start, __round_mark, __round_clear), and which sessions the round still
+# waits for (__round_waiting), and the /compact a waiting gate types into idle sessions with a hot
+# cache (__round_nudge). Live sessions are `sleep 300` processes started here, written
+# up the way tests/smart-compact-sessions.sh does (its helpers are repeated here on purpose, so
+# neither file depends on the other). Usage: smart-compact-round.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib/isolation.sh"
+source "$TESTS_DIR/lib/rows.sh"
+SRC="$TESTS_DIR/../ansible/roles/claude_code/files"
+T="$(mktemp -d)"
+# KILLS: every sleep a row starts, killed on exit
+KILLS=()
+# (a gate a row leaves running is a bash -c with the library's path in its command line)
+trap 'kill "${KILLS[@]}" 2>/dev/null; pkill -f -- "$T/common-helpers.sh" 2>/dev/null; rm -rf "$T" "$ISO"' EXIT
+cp "$SRC/common-helpers.sh" "$T/common-helpers.sh"
+# icx '<shell code>': runs the code with the library loaded, under set -u, like the hooks' libraries are
+icx() { bash -c 'set -u; . "$1"; eval "$2"' _ "$T/common-helpers.sh" "$1"; }
+
+export SMART_COMPACT_SESSIONS_DIR="$T/sessions" SMART_COMPACT_PROJECTS_DIR="$T/projects"
+SD="$SMART_COMPACT_SESSIONS_DIR"
+BOARD="$IC_TMP_BASE/smart-compact-round"
+ck() { if [ "$2" = "$3" ]; then pass "$1" "$4"; else bad "$1" "$4" "want '$2', got '$3'"; fi; }
+
+pstart() { local s; s="$(cat "/proc/$1/stat")"; s="${s##*) }"; set -- $s; echo "${20}"; }
+# live: starts a sleep, sets LP (its pid) and LS (field 22 of its /proc stat)
+live() {
+  sleep 300 & LP=$!
+  KILLS+=("$LP")
+  LS="$(pstart "$LP")"
+}
+stamp() { date -u -d "$1 seconds ago" +%Y-%m-%dT%H:%M:%S.000Z; }
+# sim <sessionId> <context> [status] [pane]: a live session with a transcript of that context and a
+# mux in its state file (pane %1 unless one is given), so the roll call says it needs a compact when
+# the context is big enough. SIM_AGE: how many seconds ago its last request was (default 60)
+sim() {
+  live
+  printf '{"pid":%s,"sessionId":"%s","cwd":"/home/u/proj","procStart":"%s","entrypoint":"cli","name":"n","nameSource":"user","status":"%s"}\n' \
+    "$LP" "$1" "$LS" "${3:-busy}" > "$SD/$LP.json"
+  mkdir -p "$T/projects/-x" "$IC_TMP_BASE/-x/$1"
+  printf '{"type":"api-request","timestamp":"%s","querySource":"repl_main_thread"}\n{"type":"assistant","isSidechain":false,"timestamp":"%s","message":{"usage":{"input_tokens":%s}}}\n' \
+    "$(stamp "${SIM_AGE:-60}")" "$(stamp "${SIM_AGE:-60}")" "$2" > "$T/projects/-x/$1.jsonl"
+  printf 'mux=tmux /s %s\n' "${4:-%1}" > "$IC_TMP_BASE/-x/$1/smart-compact-state"
+}
+fresh() { rm -rf "$SD" "$T/projects" "$IC_TMP_BASE"; mkdir -p "$SD" "$IC_TMP_BASE"; }
+# board <line>...: writes the board file as given
+board() { mkdir -p "$IC_TMP_BASE"; printf '%s\n' "$@" > "$BOARD"; }
+# bd: the board's lines without its gen line (the generation is random, a row compares the rest)
+bd() { grep -v '^gen ' "$BOARD" 2>/dev/null; }
+# waiting <now>: the sorted list __round_waiting prints, space separated, in WAIT; stderr in $T/err
+waiting() { WAIT="$(icx "__round_waiting $1" 2>"$T/err" | sort | tr '\n' ' ')"; WAIT="${WAIT% }"; }
+
+# ---- the board file ----
+fresh
+icx '__round_start 1000'; rc=$?
+ck round-start-creates "0|started 1000" "$rc|$(bd)" "no board: __round_start 1000 makes it, rc 0, in <base>/smart-compact-round"
+icx '__round_mark s1 compacting 1100'
+icx '__round_start 2000'; rc=$?
+ck round-start-creates-once "0|started 1000
+session s1 compacting 1100" "$rc|$(bd)" "a board that is there is not touched by a second __round_start 2000 (started and the progress stay)"
+
+# every board has a generation of its own: two made in the same second differ, and a mark keeps it
+fresh
+icx '__round_start 1000'; g1="$(sed -n 's/^gen //p' "$BOARD")"
+icx '__round_mark s1 compacted 1100'; g1b="$(sed -n 's/^gen //p' "$BOARD")"
+icx '__round_clear; __round_start 1000'; g2="$(sed -n 's/^gen //p' "$BOARD")"
+if [ -n "$g1" ] && [ -n "$g2" ] && [ "$g1" != "$g2" ] && [ "$g1" = "$g1b" ]; then pass round-gen-unique "a gen line at creation, kept by a mark, different for a new board made in the same second"; else bad round-gen-unique "g1 != g2, g1 kept" "g1='$g1' g1b='$g1b' g2='$g2'"; fi
+got="$(icx '__round_read; printf "%s|%s" "$RB_gen" "$RB_id"')"
+ck round-read-gen "$g2|$g2" "$got" "__round_read gives RB_gen and RB_id (the gen)"
+board "started 1000"
+got="$(icx '__round_read; printf "%s|%s" "$RB_gen" "$RB_id"')"
+ck round-read-no-gen "|1000" "$got" "a board without a gen line (an older one) still reads, its identity is its started"
+
+fresh
+icx '__round_mark s1 compacting 1000'; rc=$?
+ck round-mark-only-when-exists "0|absent" "$rc|$([ -e "$BOARD" ] && echo present || echo absent)" "no board: __round_mark does not make one"
+
+fresh
+icx '__round_start 1000; __round_mark s1 compacting 1100; __round_mark s1 compacted 1200; __round_mark s2 compacting 1300'
+got="$(icx '__round_read; printf "%s|%s\n%s\n" "$RB_exists" "$RB_started" "$RB_sessions"')"
+ck round-mark-roundtrip "1|1000
+s1 compacted 1200
+s2 compacting 1300" "$got" "compacting then compacted for s1, compacting for s2: two lines, s1 compacted, none twice"
+ck round-mark-file "started 1000
+session s1 compacted 1200
+session s2 compacting 1300" "$(bd)" "the file holds started and one session line each"
+
+fresh
+icx '__round_start 1000; __round_mark "" compacting 1100; __round_mark "a b" compacting 1100'
+ck round-mark-bad-id "started 1000" "$(bd)" "an empty session id and one with a space in it are not written"
+
+fresh
+icx '__round_start 1000'
+got="$(icx '__round_read; printf "%s" "$RB_exists"'; icx '__round_clear'; [ -e "$BOARD" ] && echo present || echo absent)"
+ck round-clear "1absent" "$got" "__round_clear deletes the board"
+icx '__round_clear'; rc=$?
+ck round-clear-none "0" "$rc" "clearing a board that is not there is fine"
+
+# failed, switching and what is not understood
+board "started 1000" "failed 1,x" "failed 2,3" "switching s3 900" "session s1 bogus 5" "session s2 compacting 7" "session s4 compacted abc" "nonsense line" "" "session s2 compacted 8 extra"
+got="$(icx '__round_read; printf "%s|%s|%s|%s|%s|%s" "$RB_exists" "$RB_started" "$RB_failed" "$RB_switching_sid" "$RB_switching_at" "$RB_sessions"' 2>"$T/err")"
+ck round-read-skips-bad-lines "1|1000|2,3|s3|900|s2 compacting 7" "$got" "lines that are not understood are skipped, the valid ones are read ('failed 1,x' and a six-field session line are not)"
+got="$(icx '__round_read; __round_write; cat "$(__round_file)"')"
+ck round-write-keeps-all "started 1000
+failed 2,3
+switching s3 900
+session s2 compacting 7" "$got" "__round_write puts every field back"
+
+# a file that cannot be read at all
+printf '\000\377\376\001garbage \000\n\000\000session s1' > "$BOARD"
+got="$(icx '__round_read; printf "%s|%s" "$?" "$RB_exists|$RB_sessions"' 2>"$T/err")"
+ck round-garbage-file "0|0|" "$got" "binary rubbish and half a session line: __round_read returns 0, RB_exists 0, no sessions"
+[ ! -s "$T/err" ] && pass round-garbage-quiet "nothing on stderr" || bad round-garbage-quiet "stderr empty" "$(cat "$T/err")"
+cp "$BOARD" "$T/garbage"
+icx '__round_mark s1 compacting 1000'
+cmp -s "$BOARD" "$T/garbage" && pass round-garbage-mark-nothing "__round_mark leaves it alone" || bad round-garbage-mark-nothing "unchanged" "$(cat "$BOARD")"
+icx '__round_start 5000'
+ck round-garbage-rewritten "started 5000" "$(bd)" "the next __round_start makes a board of it (a file that is no board counts as none)"
+printf 'session s1 compacting 1000\n' > "$BOARD"
+got="$(icx '__round_read; printf "%s" "$RB_exists"')"
+ck round-no-started-line "0" "$got" "session lines but no started line: no board"
+
+# a directory in place of the file, and no write access to the directory: no error, no crash
+rm -rf "$BOARD"; mkdir -p "$BOARD"
+got="$(icx '__round_read; echo "$?|$RB_exists"; __round_mark s1 compacting 1; echo "$?"' 2>"$T/err")"
+ck round-board-is-dir "0|0
+0" "$got" "the board path is a directory: reads as no board, marking does nothing and does not fail"
+got="$(icx '__round_start 5; echo "$?"' 2>/dev/null)"
+ck round-board-is-dir-write "1|" "$got|$(ls -A "$BOARD")" "the board path is a directory: __round_start fails (1) and nothing is moved into it"
+ck round-board-is-dir-clean "" "$(ls -A "$IC_TMP_BASE" | grep -v -e '^smart-compact-round$' -e '^smart-compact-round.lock$')" "and no temp file is left next to it"
+rm -rf "$BOARD"
+
+# the lock: a second holder waits, and the lock is its own (not __lock's fd)
+fresh
+icx '__round_lock && __round_unlock; echo "$?"' >/dev/null
+got="$(icx '__round_lock; a="$__ROUND_LOCK_FD"; __lock "$IC_TMP_BASE/x.lock"; b="$__LOCK_FD"; echo "$a|$b|$__ROUND_LOCK_FD"; __unlock; __round_unlock; echo "[${__ROUND_LOCK_FD}][${__LOCK_FD}]"')"
+IFS='|' read -r fa fb fc <<< "$(printf '%s\n' "$got" | head -n1)"
+if [ -n "$fa" ] && [ "$fa" != "$fb" ] && [ "$fa" = "$fc" ] && [ "$(printf '%s\n' "$got" | tail -n1)" = '[][]' ]; then
+  pass round-lock-own-fd "__round_lock keeps its fd apart from __lock's (fds $fa and $fb), both are released"
+else
+  bad round-lock-own-fd "two fds, both released" "$got"
+fi
+# a holder signals through files: ready once it has the lock, and lets go when told to
+rm -f "$T/ready" "$T/release" "$T/got"
+( RDY="$T/ready" REL="$T/release" icx '__round_lock; : > "$RDY"; for _ in $(seq 200); do [ -e "$REL" ] && break; sleep 0.05; done; __round_unlock' ) & HP=$!
+KILLS+=("$HP")
+for _ in $(seq 100); do [ -e "$T/ready" ] && break; sleep 0.05; done
+( GOT="$T/got" icx '__round_lock; : > "$GOT"; __round_unlock' ) & TP2=$!
+KILLS+=("$TP2")
+sleep 0.5   # a taker that is not blocked would have the lock long before this
+if [ -e "$T/ready" ] && [ ! -e "$T/got" ]; then pass round-lock-blocks "a second __round_lock waits while the first is held"; else bad round-lock-blocks "ready and not got" "ready=$([ -e "$T/ready" ] && echo y || echo n) got=$([ -e "$T/got" ] && echo y || echo n)"; fi
+: > "$T/release"
+wait "$HP" "$TP2"
+[ -e "$T/got" ] && pass round-lock-released "the second taker gets the lock once the first lets go" || bad round-lock-released "got" "second taker never got it"
+
+# ---- __round_waiting ----
+NOW=$(date +%s)
+fresh; sim sidA 300000; sim sidB 300000
+waiting "$NOW"
+ck waiting-need-yes "sidA sidB" "$WAIT" "two live sessions that need a compact, no progress: both are waited for"
+[ ! -s "$T/err" ] && pass waiting-quiet "nothing on stderr" || bad waiting-quiet "stderr empty" "$(cat "$T/err")"
+
+board "started $NOW" "session sidA compacted $((NOW - 5))"
+waiting "$NOW"
+ck waiting-compacted-excluded "sidB" "$WAIT" "one has compacted: only the other is left"
+board "started $NOW" "session sidA exempt $((NOW - 5))"
+waiting "$NOW"
+ck waiting-exempt-excluded "sidB" "$WAIT" "one is exempt: only the other is left"
+rm -f "$BOARD"
+waiting "$NOW"
+ck waiting-no-board "sidA sidB" "$WAIT" "no board at all: the roll call alone decides"
+
+fresh; sim sidA 100000
+board "started $NOW" "session sidA compacting $((NOW - 100))"
+waiting "$NOW"
+ck waiting-compacting-overrides "sidA" "$WAIT" "compacting 100 s ago is waited for although the roll call says no (context 100000)"
+board "started $NOW" "session sidA compacting $((NOW - 901))"
+waiting "$NOW"
+ck waiting-compacting-expired "" "$WAIT" "compacting 901 s ago has timed out: the roll call says no, so not waited for"
+board "started $NOW" "session sidA compacting $((NOW - 899))"
+waiting "$NOW"
+ck waiting-compacting-edge "sidA" "$WAIT" "compacting 899 s ago is still waited for"
+fresh; sim sidA 300000
+board "started $NOW" "session sidA compacting $((NOW - 901))"
+waiting "$NOW"
+ck waiting-compacting-expired-needs "sidA" "$WAIT" "compacting but timed out, and the roll call says it needs a compact: waited for (it is not compacted or exempt)"
+fresh
+sleep 0.2 & DP=$!; wait "$DP"
+printf '{"pid":%s,"sessionId":"sidD","cwd":"/p","procStart":"12345","entrypoint":"cli","name":"n","nameSource":"user","status":"busy"}\n' "$DP" > "$SD/$DP.json"
+board "started $NOW" "session sidD compacting $((NOW - 100))"
+waiting "$NOW"
+ck waiting-dead-compacting "sidD" "$WAIT" "a session that is gone but was marked compacting 100 s ago is still waited for (until compacted or 900 s)"
+board "started $NOW" "session sidD compacting $((NOW - 901))"
+waiting "$NOW"
+ck waiting-dead-compacting-expired "" "$WAIT" "marked compacting 901 s ago and gone: not waited for"
+fresh   # no session record at all, not even a dead one
+board "started $NOW" "session sidG compacting $((NOW - 100))"
+waiting "$NOW"
+ck waiting-unlisted-compacting "sidG" "$WAIT" "a compacting session the roll call does not list at all is waited for"
+board "started $NOW" "session sidG compacted $((NOW - 100))"
+waiting "$NOW"
+ck waiting-unlisted-compacted "" "$WAIT" "once it is compacted it is not"
+fresh; sim sidA 300000
+board "started $NOW" "session sidA compacting $((NOW - 100))"
+waiting "$NOW"
+ck waiting-dedup "sidA" "$WAIT" "listed by the roll call and compacting on the board: named once"
+board "started $NOW" "session sidA compacting $((NOW + 100))"
+SMART_COMPACT_SESSIONS_DIR="$T/nowhere" waiting "$NOW"
+ck waiting-compacting-future "sidA" "$WAIT" "a compacting stamp later than now (clock skew) counts as fresh"
+board "started $NOW" "session sidB compacting $((NOW - 100))"
+WAIT="$(SMART_COMPACT_SELF=sidB icx "__round_waiting $NOW" 2>/dev/null | sort | tr '\n' ' ')"
+ck waiting-self-compacting-unlisted "sidA " "$WAIT" "self marked compacting is left out (only sidA, needing a compact, remains)"
+
+fresh; sim sidA 300000; sim sidB 300000
+board "started $NOW"
+WAIT="$(SMART_COMPACT_SELF=sidA icx "__round_waiting $NOW" 2>/dev/null)"
+ck waiting-excludes-self "sidB" "$WAIT" "SMART_COMPACT_SELF is sidA: only sidB is on the list"
+board "started $NOW" "session sidA compacting $((NOW - 10))"
+WAIT="$(SMART_COMPACT_SELF=sidA icx "__round_waiting $NOW" 2>/dev/null | sort | tr '\n' ' ')"
+ck waiting-excludes-self-compacting "sidB " "$WAIT" "self is left out even when the board has it as compacting"
+
+fresh; sim sidA 300000
+SMART_COMPACT_SESSIONS_DIR="$T/nowhere" waiting "$NOW"
+ck waiting-no-sessions "" "$WAIT" "the sessions directory is not there and the board is empty: an empty list"
+board "started $NOW" "session sidA compacting $((NOW - 10))"
+SMART_COMPACT_SESSIONS_DIR="$T/nowhere" waiting "$NOW"
+ck waiting-no-sessions-compacting "sidA" "$WAIT" "no roll call at all, but a fresh compacting on the board: still waited for"
+
+# the caller's own RB_* and state survive the call
+fresh; sim sidA 300000
+board "started $NOW" "session sidB compacted 5"
+got="$(icx 'RB_exists=7 RB_sessions=mine IC_phase=armed; __round_waiting '"$NOW"' >/dev/null; echo "$RB_exists|$RB_sessions|$IC_phase"')"
+ck waiting-keeps-callers-vars "7|mine|armed" "$got" "__round_waiting leaves the caller's RB_* and IC_* as they were"
+
+# ---- __round_waiting_detail: the list with what the statusline shows for each ----
+# <sid> TAB <project> TAB <name> TAB <status> TAB <waitingFor>, for the same sessions, in the same order, as __round_waiting
+TAB=$'\t'
+# patch <sed expression>: edits the record the last sim wrote
+patch() { sed -i "$1" "$SD/$LP.json"; }
+fresh; sim sidB 300000; patch 's/"nameSource":"user"/"nameSource":"auto"/'
+sim sidC 300000 waiting; patch 's#"cwd":"/home/u/proj"#"cwd":"/home/u/other","waitingFor":"permission prompt"#'
+sim sidD 300000; patch 's/"name":"n"/"name":"work"/'
+board "started $NOW"
+got="$(icx "__round_waiting_detail $NOW" 2>"$T/err" | sort)"
+waiting "$NOW"
+ck detail-matches-waiting "$WAIT" "$(printf '%s\n' "$got" | cut -f1 | tr '\n' ' ' | sed 's/ $//')" "the first column of the detail, sorted, is what __round_waiting prints"
+ck detail-waiting-is-the-three "sidB sidC sidD" "$WAIT" "and that is the three sessions"
+ck detail-fields "sidB${TAB}proj${TAB}-${TAB}busy${TAB}-
+sidC${TAB}other${TAB}n${TAB}waiting${TAB}permission prompt
+sidD${TAB}proj${TAB}work${TAB}busy${TAB}-" "$got" "project is the cwd's last part; the name only when nameSource is user (sidB's is auto: -); waitingFor as recorded"
+[ ! -s "$T/err" ] && pass detail-quiet "nothing on stderr" || bad detail-quiet "stderr empty" "$(cat "$T/err")"
+
+fresh
+sleep 0.2 & DP=$!; wait "$DP"
+printf '{"pid":%s,"sessionId":"sidX","cwd":"/p","procStart":"12345","entrypoint":"cli","name":"n","nameSource":"user","status":"busy"}\n' "$DP" > "$SD/$DP.json"
+board "started $NOW" "session sidX compacting $((NOW - 10))" "session sidY compacting $((NOW - 10))"
+got="$(icx "__round_waiting_detail $NOW" 2>/dev/null | sort)"
+ck detail-dead-compacting "sidX${TAB}-${TAB}-${TAB}compacting${TAB}-
+sidY${TAB}-${TAB}-${TAB}compacting${TAB}-" "$got" "a session that is gone (or not listed) and marked compacting is in the detail with no project or name and status compacting"
+board "started $NOW" "session sidX compacting $((NOW - 901))"
+ck detail-dead-compacting-expired "" "$(icx "__round_waiting_detail $NOW" 2>/dev/null)" "compacting for 901 s and gone: not in the detail"
+
+fresh; sim sidA 300000
+board "started $NOW" "session sidA compacting $((NOW - 10))"
+ck detail-live-compacting "sidA${TAB}proj${TAB}n${TAB}busy${TAB}-" "$(icx "__round_waiting_detail $NOW" 2>/dev/null)" "listed by the roll call and compacting on the board: one line, with the roll call's fields"
+board "started $NOW"
+ck detail-excludes-self "" "$(SMART_COMPACT_SELF=sidA icx "__round_waiting_detail $NOW" 2>/dev/null)" "never this session"
+
+# the list file is deleted with the board
+LISTF="$IC_TMP_BASE/smart-compact-round-list"
+lists() { local n=0 f; for f in "$LISTF".*; do [ -e "$f" ] && n=$((n + 1)); done; echo "$n"; }
+mklists() { mkdir -p "$IC_TMP_BASE"; printf '1 g1\nsidZ\tp\t-\tbusy\t-\n' > "$LISTF.sidA"; printf '1 g1\nsidZ\tp\t-\tbusy\t-\n' > "$LISTF.sidB"; }
+fresh; board "started $NOW" "gen g1" "session sidZ compacting $NOW"; mklists
+icx '__round_clear'
+ck list-removed-with-board-clear "absent|0" "$([ -e "$BOARD" ] && echo present || echo absent)|$(lists)" "__round_clear deletes the board and every list file (sidA's and sidB's)"
+fresh; board "started $NOW" "gen g1" "session sidZ compacting $NOW"; mklists
+icx '__round_clear_if g2 sidA'
+ck list-kept-clear-if-other-round "present|2" "$([ -e "$BOARD" ] && echo present || echo absent)|$(lists)" "__round_clear_if for another round's id keeps the board, and the list files"
+icx '__round_clear_if g1 sidA'
+ck list-removed-with-board-clear-if "absent|0" "$([ -e "$BOARD" ] && echo present || echo absent)|$(lists)" "__round_clear_if for this round's id deletes the board and the list files"
+fresh; board "started $NOW" "gen g1" "session sidA compacting $NOW" "session sidZ compacting $NOW"; mklists
+icx '__round_leave sidA g1'
+ck list-kept-leave-board-stays "present|2" "$([ -e "$BOARD" ] && echo present || echo absent)|$(lists)" "__round_leave that leaves another session's line keeps the board, and the list files"
+icx '__round_leave sidZ g1'
+ck list-removed-with-board-leave "absent|0" "$([ -e "$BOARD" ] && echo present || echo absent)|$(lists)" "__round_leave that deletes the whole board deletes the list files"
+
+# ---- the gate ----
+# __gate with a board: starts a round, pauses while other sessions have to compact, claims the right to
+# switch, and ends the round. A stub helper answers by file (hmode) and by what `cswap switch` was logged
+# (the fake cswap logs every call to FAKE_LOG), and records every call it gets while the board's lock is held.
+export FAKE_LOG="$T/fake.log" SMART_COMPACT_ROUND_POLL_SEC=1 SMART_COMPACT_SWITCH_CLAIM_TTL_SEC=3
+export HMODE_FILE="$T/hmode" PLANNED_FILE="$T/planned" VIOL="$T/viol" HCOUNT="$T/hcount"
+env -i sleep 3600 & CLEAN_PID=$!
+KILLS+=("$CLEAN_PID")
+export IC_CLAUDE_PID=$CLEAN_PID FAKE_PANE_PID=$$
+mkdir -p "$T/hooks"
+cp "$SRC/hooks/smart-compact.sh" "$SRC/hooks/smart-compact-planned.sh" "$SRC/hooks/smart-compact-forced.sh" "$T/hooks/"
+chmod +x "$T"/hooks/*.sh
+# hmode: ok | sw<n> (switch <n> until it is active) | fail2 (switch 2, and 3 once 2 is excluded) |
+# fail23 (like fail2, but ok once 2 or 3 is active) | fail2x (switch 2, error:x once 2 is excluded) | once2 (switch 2 the first time, ok after). FAILSW: accounts whose `cswap switch` fails, so they never
+# become active (HDONE=1: an account is active once its `cswap switch` finished, through the wrapper below).
+# STUB_HELPER_SLEEP delays a gate question's answer. PLANNED_HOOK: a snippet run on every `planned` question.
+cat > "$T/hwap-helper.sh" <<'STUB'
+#!/usr/bin/env bash
+printf 'helper %s\n' "$*" >> "$FAKE_LOG"
+# This helper was started by a process that holds the board's lock when it still has that file open
+# (the descriptor is inherited): the call is recorded. Another gate holding the lock is not.
+lock="$IC_TMP_BASE/smart-compact-round.lock"
+for f in /proc/$$/fd/*; do
+  [ "$(readlink "$f" 2>/dev/null)" = "$lock" ] && { printf 'helper %s\n' "$*" >> "$VIOL"; break; }
+done
+# the active account: the last `cswap switch` that was logged (at its start), or with HDONE the last that finished
+active=1
+if [ -n "${HDONE:-}" ]; then
+  for n in 1 2 3; do [ -e "$DONE_DIR/done-$n" ] && active="$n"; done
+else
+  while read -r _ _ n; do
+    case " ${FAILSW:-} " in *" $n "*) ;; *) active="$n" ;; esac
+  done < <(grep '^cswap switch ' "$FAKE_LOG" 2>/dev/null)
+fi
+case "${1:-}" in
+  accounts)
+    for n in 1 2 3; do a=0; [ "$n" = "$active" ] && a=1; printf '%s k%s %s 1 0 0 0 0 - -\n' "$n" "$n" "$a"; done
+    exit 0 ;;
+  planned)
+    [ -z "${PLANNED_HOOK:-}" ] || eval "$PLANNED_HOOK"
+    cat "$PLANNED_FILE" 2>/dev/null || echo stay; exit 0 ;;
+esac
+# STUB_REASK_SLEEP delays every gate question of a session after its first
+k="$HCOUNT.${SMART_COMPACT_SELF:-x}"; c="$(cat "$k" 2>/dev/null || echo 0)"; echo $((c + 1)) > "$k"
+[ -z "${STUB_REASK_SLEEP:-}" ] || [ "$c" -lt 1 ] || sleep "$STUB_REASK_SLEEP"
+# ASK_HOOK: a snippet run on a session's second gate question (the one asked once it holds the right to switch)
+[ -z "${ASK_HOOK:-}" ] || [ "$c" != 1 ] || eval "$ASK_HOOK"
+[ -z "${STUB_HELPER_SLEEP:-}" ] || sleep "$STUB_HELPER_SLEEP"
+excl=''; [ "${1:-}" = --exclude ] && excl="${2:-}"
+case "$(cat "$HMODE_FILE" 2>/dev/null)" in
+  sw2) [ "$active" = 2 ] && printf ok || printf 'switch 2' ;;
+  fail2)
+    case ",$excl," in
+      *,2,*) [ "$active" = 3 ] && printf ok || printf 'switch 3' ;;
+      *) [ "$active" = 2 ] && printf ok || printf 'switch 2' ;;
+    esac ;;
+  fail23)
+    case ",$excl," in
+      *,2,*) [ "$active" = 3 ] && printf ok || printf 'switch 3' ;;
+      *) [ "$active" = 1 ] && printf 'switch 2' || printf ok ;;
+    esac ;;
+  fail2x)
+    case ",$excl," in *,2,*) printf 'error:x' ;; *) printf 'switch 2' ;; esac ;;
+  waitl) printf 'wait %s %s' "$(( $(date +%s) + 600 ))" "$(( $(date +%s) + 500 ))" ;;
+  once2)
+    c="$(cat "$HCOUNT" 2>/dev/null || echo 0)"; echo $((c + 1)) > "$HCOUNT"
+    [ "$c" = 0 ] && printf 'switch 2' || printf ok ;;
+  err) printf 'error:x' ;;
+  *) printf ok ;;
+esac
+STUB
+chmod +x "$T/hwap-helper.sh"
+# the fake cswap, wrapped so that a finished `cswap switch <n>` leaves $DONE_DIR/done-<n>
+export DONE_DIR="$T/done"; mkdir -p "$DONE_DIR" "$T/cbin"
+cat > "$T/cbin/cswap" <<W
+#!/usr/bin/env bash
+"$TESTS_DIR/fakes/cswap" "\$@"; rc=\$?
+[ "\${1:-}" = switch ] && [ "\$rc" = 0 ] && : > "\$DONE_DIR/done-\${2:-}"
+exit \$rc
+W
+chmod +x "$T/cbin/cswap"
+export PATH="$T/cbin:$PATH"
+iso_guard "$PATH" "$T/cbin"
+rm -f "$VIOL"
+# gate_kill: ends every gate still running (one that waits for ever, a row's last act)
+gate_kill() { pkill -f -- "$T/common-helpers.sh" 2>/dev/null; sleep 0.2; }
+gfresh() {
+  gate_kill
+  fresh; : > "$FAKE_LOG"; rm -f "$T"/g-* "$PLANNED_FILE" "$HCOUNT" "$HCOUNT".* "$DONE_DIR"/*
+  echo ok > "$HMODE_FILE"; echo stay > "$PLANNED_FILE"
+  export FAILSW=''; unset STUB_SWITCH_RC_2 STUB_SWITCH_SLEEP STUB_HELPER_SLEEP STUB_REASK_SLEEP HDONE PLANNED_HOOK ASK_HOOK GATE_PRE
+}
+# GATE_PRE: a snippet the gate's bash runs right after it sources the library (a row overrides a function with it)
+# GATE_TIMEOUT: seconds after which a gate that is run in the foreground is killed (a loop then shows as a failed row, not a hang)
+# gate <name> <self> [defer] [abort_fn] [mode]: __gate in a fresh bash as session <self> (mode: planned or empty; the
+# failed list is the gate's own); its return code goes to $T/g-<name>.rc
+gate() {
+  rm -f "$T/g-$1.rc"
+  SMART_COMPACT_SELF="$2" ${GATE_TIMEOUT:+timeout "$GATE_TIMEOUT"} bash -c '. "$1"; eval "${GATE_PRE:-:}"; __HWAP_HELPER="$2"; __gate "${4:-}" "${3:-}" "" "${6:-}"; echo "$?" > "$5"' \
+    _ "$T/common-helpers.sh" "$T/hwap-helper.sh" "${3:-}" "${4:-}" "$T/g-$1.rc" "${5:-}" 2>"$T/g-$1.err"
+}
+gate_bg() { gate "$@" 2>/dev/null & GPID=$!; KILLS+=("$GPID"); disown "$GPID"; }
+# wait_rc <name> <seconds>: waits for the gate to finish, prints its return code ('running' when it did not)
+wait_rc() {
+  local i
+  for ((i = 0; i < $2 * 10; i++)); do [ -e "$T/g-$1.rc" ] && break; sleep 0.1; done
+  if [ -e "$T/g-$1.rc" ]; then cat "$T/g-$1.rc"; else echo running; fi
+}
+switched() { grep -c '^cswap switch' "$FAKE_LOG"; }
+has_board() { [ -e "$BOARD" ] && echo present || echo absent; }
+NOW=$(date +%s)
+
+gfresh; echo sw2 > "$HMODE_FILE"
+gate one sidA
+ck gate-single-session-switches "0|1|absent|3" "$(cat "$T/g-one.rc")|$(switched)|$(has_board)|$(grep '^helper ' "$FAKE_LOG" | grep -vc 'helper accounts')" "one session: the round starts and ends, one cswap switch, the helper is asked three times (the answer, again once the right to switch is held, and after the switch)"
+
+gfresh; echo sw2 > "$HMODE_FILE"
+gate d sidA 1
+ck gate-defer-starts-round "5|0|present" "$(cat "$T/g-d.rc")|$(switched)|$(has_board)" "defer: the round starts, nothing is switched, the gate returns 5"
+
+gfresh; echo sw2 > "$HMODE_FILE"; sim sidB 300000
+gate_bg w sidA; WP=$GPID
+sleep 2
+ck gate-waits-for-other-paused "running|0|present" "$(wait_rc w 0)|$(switched)|$(has_board)" "sidB needs a compact and has no progress: the gate is still running 2 s later, with no switch, the round is on"
+icx '__round_mark sidB compacted 1'
+ck gate-waits-for-other "0|1|absent" "$(wait_rc w 8)|$(switched)|$(has_board)" "sidB compacted: the gate switches once and ends the round"
+
+# the waiting gate writes its list for the statusline: <epoch> <gen>, then the detail of every session it waits for
+LISTA="$IC_TMP_BASE/smart-compact-round-list.sidA"
+gfresh; echo sw2 > "$HMODE_FILE"; sim sidB 300000
+old_umask="$(umask)"; umask 022
+gate_bg wl sidA
+for _ in $(seq 50); do [ -e "$LISTA" ] && break; sleep 0.1; done
+umask "$old_umask"
+ln1="$(sed -n 1p "$LISTA" 2>/dev/null)"
+ck list-mode-600 "600" "$(stat -c %a "$LISTA" 2>/dev/null)" "the list file holds session ids, project names and dialog reasons: under umask 022 a gate lap still leaves it 0600, like every other state file"
+ck list-written-by-gate "present|$(sed -n 's/^gen //p' "$BOARD")|sidB${TAB}proj${TAB}n${TAB}busy${TAB}-" "$([ -e "$LISTA" ] && echo present || echo absent)|${ln1#* }|$(sed -n 2p "$LISTA" 2>/dev/null)" "a gate that waits for sidB writes smart-compact-round-list.sidA within 2 s: its first line ends with the board's gen, the second is sidB's detail"
+case "${ln1%% *}" in ''|*[!0-9]*) bad list-written-epoch "an epoch first" "'$ln1'" ;; *) [ $(( $(date +%s) - ${ln1%% *} )) -le 5 ] && pass list-written-epoch "the first field is a current epoch" || bad list-written-epoch "within 5 s" "$ln1" ;; esac
+[ "$(sed -n '$=' "$LISTA")" = 2 ] && pass list-written-lines "two lines: the stamp and one session" || bad list-written-lines "2 lines" "$(sed -n '$=' "$LISTA")"
+icx '__round_mark sidB compacted 1'
+ck list-removed-when-empty "0|1|absent|0" "$(wait_rc wl 8)|$(switched)|$(has_board)|$(lists)" "sidB compacted: the gate switches, the board is deleted, and the list file is gone"
+
+# an empty list while another session holds the right to switch: the gate deletes its own file
+gfresh; echo sw2 > "$HMODE_FILE"; NOW=$(date +%s)
+board "started $NOW" "gen g9" "switching sidZ:1 $NOW"
+mkdir -p "$IC_TMP_BASE"; printf '1 g9\nsidZ\tp\t-\tbusy\t-\n' > "$LISTA"
+gate_bg we sidA
+for _ in $(seq 20); do [ -e "$LISTA" ] || break; sleep 0.1; done
+ck list-removed-when-list-empty "absent|running|0" "$([ -e "$LISTA" ] && echo present || echo absent)|$(wait_rc we 0)|$(switched)" "nothing to wait for but another session holds the right to switch: the gate removes its list file and keeps waiting"
+gate_kill
+
+# a session id that cannot be a file name's end gets no list file
+for badsid in 'a/b' 'a b'; do
+  case "$badsid" in */*) bl=slash ;; *) bl=space ;; esac
+  gfresh; echo sw2 > "$HMODE_FILE"; sim sidB 300000
+  gate_bg wb "$badsid"
+  sleep 2
+  ck "list-not-written-bad-sid-$bl" "0|running|0|present" "$(lists)|$(wait_rc wb 0)|$(switched)|$(has_board)" "SMART_COMPACT_SELF '$badsid': no list file is written, and the gate waits as usual"
+  gate_kill
+done
+
+# one rule for which session ids get a list file: __round_list_file prints nothing and fails for the others
+for badsid in '' 'a/b' 'a b'; do
+  icx_out="$(bash -c 'set -u; . "$1"; __round_list_file "$2"; echo "rc=$?"' _ "$T/common-helpers.sh" "$badsid" | tr '\n' '|')"
+  ck "list-file-bad-sid-[$badsid]" "rc=1|" "$icx_out" "__round_list_file '$badsid' prints no path and fails"
+done
+got="$(bash -c 'set -u; . "$1"; __round_list_file "$2"; echo " rc=$?"' _ "$T/common-helpers.sh" sidA)"
+ck list-file-good-sid "$IC_TMP_BASE/smart-compact-round-list.sidA rc=0" "$got" "a usable session id gets its path"
+# the list path being a directory is left alone (mv would move the temp file into it)
+rm -rf "$IC_TMP_BASE"; mkdir -p "$LISTA"
+icx_out="$(SMART_COMPACT_SELF=sidA icx '__round_list_write g1 1 "sidB	p	-	busy	-"; echo "rc=$?"' 2>&1)"
+ck list-write-dir-in-the-way "rc=0|0" "$icx_out|$(ls "$LISTA" | wc -l)" "the list file's path is a directory: __round_list_write returns 0 and puts nothing in it"
+rm -rf "$LISTA"
+
+# a gate that leaves the wait takes its own list file away: abort_fn said stop (the user is back in the session)
+export ABORT_FILE="$T/abort"
+ab_wait_list() { for _ in $(seq 50); do [ -e "$LISTA" ] && break; sleep 0.1; done; }
+gfresh; echo sw2 > "$HMODE_FILE"; sim sidB 300000; rm -f "$ABORT_FILE"
+export GATE_PRE='__ab() { [ ! -e "$ABORT_FILE" ]; }'
+gate_bg la sidA "" __ab
+ab_wait_list
+had="$([ -e "$LISTA" ] && echo present || echo absent)"
+: > "$ABORT_FILE"
+ck list-dropped-on-abort "present|4|absent" "$had|$(wait_rc la 8)|$([ -e "$LISTA" ] && echo present || echo absent)" "a waiting gate has written its list; abort_fn says stop while sidB is still waited for: the gate returns 4 and its list file is gone"
+# the abort comes after the wait ended (sidB compacted, the claim is held, the helper is asked again)
+gfresh; echo sw2 > "$HMODE_FILE"; sim sidB 300000; rm -f "$ABORT_FILE"
+export GATE_PRE='__ab() { [ ! -e "$ABORT_FILE" ]; }'
+export ASK_HOOK=': > "$ABORT_FILE"'
+gate_bg lb sidA "" __ab
+ab_wait_list
+had="$([ -e "$LISTA" ] && echo present || echo absent)"
+icx '__round_mark sidB compacted 1'
+ck list-dropped-on-abort-after-wait "present|4|0|absent" "$had|$(wait_rc lb 8)|$(switched)|$([ -e "$LISTA" ] && echo present || echo absent)" "the list is empty, the claim is held and the abort comes with the second question: return 4, no switch, no list file"
+# a gate that waits for an account's reset (no round) and is told to stop
+gfresh; echo waitl > "$HMODE_FILE"; rm -f "$ABORT_FILE"; : > "$ABORT_FILE"
+export GATE_PRE='__ab() { [ ! -e "$ABORT_FILE" ]; }'
+mkdir -p "$IC_TMP_BASE"; printf '%s g1\nsidZ\tp\t-\tbusy\t-\n' "$(date +%s)" > "$LISTA"
+GATE_TIMEOUT=15 gate lc sidA "" __ab
+ck list-dropped-on-abort-in-hold "4|absent" "$(cat "$T/g-lc.rc" 2>/dev/null)|$([ -e "$LISTA" ] && echo present || echo absent)" "the gate waits for an account and is told to stop: return 4, and a list file of its own is gone"
+unset GATE_PRE ASK_HOOK ABORT_FILE
+
+# two sessions through the entry: the second is pulled in at its next event
+export TMUX="$T/sock,1,0" TMUX_PANE=%3
+SOCK="$T/sock" CR=$'\r'
+RULE="$(printf '─%.0s' 1 2 3 4 5 6 7 8 9 10)" NB=$'\xc2\xa0'
+printf '%s\n❯%s\n%s\n' "$RULE" "$NB" "$RULE" > "$T/screen-empty"
+export FAKE_SCREEN="$T/screen-empty" FAKE_CURSOR="2 1 0"
+# send <sid> <event> [jq --arg pairs]: runs the hook for a session made by `sim`, stdout/stderr in $T/o-<sid>, $T/e-<sid>
+send() {
+  local sid="$1" ev="$2"; shift 2
+  jq -n --arg ev "$ev" --arg sid "$sid" --arg tp "$T/projects/-x/$sid.jsonl" "$@" \
+    '{session_id: $sid, transcript_path: $tp, cwd: "/tmp", hook_event_name: $ev} + ($ARGS.named | del(.ev, .sid, .tp))' \
+    | "$T/hooks/smart-compact.sh" >"$T/o-$sid" 2>"$T/e-$sid"
+}
+compacts() { grep -c 'send-keys -l -t %3 /compact' "$FAKE_LOG"; }
+conts() { grep -c 'send-keys -l -t %3 繼續' "$FAKE_LOG"; }
+gfresh; echo sw2 > "$HMODE_FILE"; sim sidA 300000; sim sidB 300000
+send sidA PreToolUse --arg tool_name Bash
+ck second-pulled-in-a-starts "1|present|0" "$(compacts)|$(has_board)|$(switched)" "sidA's PreToolUse: its /compact goes out, the round is on, no switch"
+send sidB PreToolUse --arg tool_name Bash
+ck second-pulled-in-b-follows "2|present|0" "$(compacts)|$(has_board)|$(switched)" "sidB's PreToolUse: the board does not block its forced flow, it sends /compact as well"
+send sidA PreCompact --arg trigger manual
+send sidA PostCompact --arg trigger manual > /dev/null & APID=$!
+KILLS+=("$APID")
+sleep 2.5
+ck second-pulled-in-a-waits "present|0|0" "$(has_board)|$(switched)|$(conts)" "sidA compacted but sidB has not: sidA's PostCompact holds, nothing switched, nothing sent"
+send sidB PreCompact --arg trigger manual
+send sidB PostCompact --arg trigger manual
+for _ in $(seq 80); do kill -0 "$APID" 2>/dev/null || break; sleep 0.1; done
+kill -0 "$APID" 2>/dev/null && ad=running || ad=done
+ck second-pulled-in-done "done|absent|1|2" "$ad|$(has_board)|$(switched)|$(conts)" "after sidB's PostCompact both are let through: one switch, the board is gone, both get the follow-up key"
+
+# several sessions find the list empty together: one switch
+gfresh; echo sw2 > "$HMODE_FILE"; export STUB_HELPER_SLEEP=0.5 STUB_SWITCH_SLEEP=1
+board "started $NOW" "session sidA compacted $NOW" "session sidB compacted $NOW"
+gate_bg a sidA; PA=$GPID; gate_bg b sidB; PB=$GPID
+ra="$(wait_rc a 10)"; rb="$(wait_rc b 10)"
+ck one-switch-per-round "0|0|1|absent" "$ra|$rb|$(switched)|$(has_board)" "two gates see an empty list at the same time: one cswap switch in total, both return 0"
+
+# holding the right to switch, with another session on the board: asked once more before switching
+gfresh; echo once2 > "$HMODE_FILE"
+board "started $NOW" "session sidB compacted $NOW"
+gate q sidA
+ck reask-before-switch "0|0|2" "$(cat "$T/g-q.rc")|$(switched)|$(cat "$HCOUNT")" "the first answer was switch 2, the question asked once the right to switch is held says ok: nothing is switched"
+
+# the window reset: the round ends, nobody switches
+gfresh; echo sw2 > "$HMODE_FILE"; sim sidB 300000
+SMART_COMPACT_ROUND_ASK_SEC=2 gate_bg r sidA
+sleep 2
+echo ok > "$HMODE_FILE"
+ck window-reset-ends-round "0|0|absent" "$(wait_rc r 8)|$(switched)|$(has_board)" "the helper says ok while the gate is paused (planned says stay): it returns 0, no switch, the board is gone"
+
+gfresh; board "started $NOW"; echo 'switch 3' > "$PLANNED_FILE"
+gate p sidA
+ck planned-switch-keeps-round "0|0|present" "$(cat "$T/g-p.rc")|$(switched)|$(has_board)" "ok but planned says switch 3: the gate lets the turn through and the board stays"
+
+gfresh; board "started $NOW"
+gate s sidA
+ck stale-round-after-switch "0|0|absent|1" "$(cat "$T/g-s.rc")|$(switched)|$(has_board)|$(grep -c '^helper planned' "$FAKE_LOG")" "a board is left over and the helper says ok, planned says stay: the gate clears it"
+
+# a failed switch is kept on the board for the rest of the round
+gfresh; echo fail2x > "$HMODE_FILE"; export STUB_SWITCH_RC_2=1 FAILSW=2
+gate f sidA
+ck failed-switch-not-retried "3|1|started failed 2" "$(cat "$T/g-f.rc")|$(switched)|$(bd | grep -v '^session' | tr '\n' ' ' | sed 's/started [0-9]*/started/; s/ *$//')" "cswap switch 2 fails: the round stays with failed 2 on it, and 2 is not tried again"
+ck failed-switch-excluded "helper|helper|helper --exclude 2" "$(grep '^helper ' "$FAKE_LOG" | grep -v 'helper accounts' | sed 's/ *$//' | paste -sd'|')" "the question after the failure carries --exclude 2"
+: > "$FAKE_LOG"; echo fail2 > "$HMODE_FILE"
+gate f2 sidB
+ck failed-switch-next-gate "0|helper --exclude 2|cswap switch 3|absent" "$(cat "$T/g-f2.rc")|$(grep '^helper ' "$FAKE_LOG" | grep -v 'helper accounts' | head -n1 | sed 's/ *$//')|$(grep '^cswap switch' "$FAKE_LOG" | head -n1)|$(has_board)" "another gate, later: its first question carries --exclude 2 from the board, it switches to 3 and ends the round"
+
+# the session that holds the right to switch died
+gfresh; echo sw2 > "$HMODE_FILE"
+board "started $NOW" "switching other $((NOW - 4))"
+gate_bg c sidA
+ck claim-holder-dies "0|1|absent" "$(wait_rc c 10)|$(switched)|$(has_board)" "switching other 4 s ago, the limit being 3: the gate takes over, switches, ends the round"
+gfresh; echo sw2 > "$HMODE_FILE"
+board "started $NOW" "switching other $(date +%s)"
+gate_bg c2 sidA
+ck claim-held-pauses "running|0" "$(wait_rc c2 1)|$(switched)" "switching other just now: the gate does not switch"
+gate_kill
+
+# compacting timed out
+gfresh; echo sw2 > "$HMODE_FILE"; sim sidB 100000
+board "started $NOW" "session sidB compacting $((NOW - 901))"
+gate_bg t sidA
+ck compacting-timeout-releases "0|1|absent" "$(wait_rc t 10)|$(switched)|$(has_board)" "sidB compacting 901 s ago: the gate does not wait for it, it switches and ends the round"
+gfresh; echo sw2 > "$HMODE_FILE"
+board "started $NOW" "session sidB compacting $((NOW - 100))"
+gate_bg t2 sidA
+ck compacting-fresh-pauses "running|0" "$(wait_rc t2 2)|$(switched)" "sidB compacting 100 s ago: the gate waits"
+gate_kill
+
+# PostCompact of a session that needs a compact itself and has no mark of its own yet (the planned flow
+# does not mark; run alone here, one possible schedule of the two parallel flows)
+gfresh; echo sw2 > "$HMODE_FILE"; sim sidA 300000
+mkdir -p "$IC_TMP_BASE/-x/sidA"
+printf 'phase=compacting\nkind=planned\nphase_at=%s\ndirty=0\nskip=0\nsuppress=0\nmux=tmux /s %%1\n' "$(date +%s)" > "$IC_TMP_BASE/-x/sidA/smart-compact-state"
+jq -n --arg tp "$T/projects/-x/sidA.jsonl" '{session_id: "sidA", transcript_path: $tp, cwd: "/tmp", hook_event_name: "PostCompact", trigger: "manual"}' \
+  | "$BASH" "$T/hooks/smart-compact-planned.sh" >"$T/o-plan" 2>"$T/e-plan" & PP=$!
+KILLS+=("$PP")
+for _ in $(seq 80); do kill -0 "$PP" 2>/dev/null || break; sleep 0.1; done
+kill -0 "$PP" 2>/dev/null && pd=running || pd=done
+ck postcompact-does-not-wait-self "done|1|absent|1" "$pd|$(switched)|$(has_board)|$(conts)" "its own roll-call entry needs a compact and it is not marked: it does not wait for itself, it switches and sends the follow-up key"
+
+# ---- fix round 1 ----
+# F1: an answer that predates another gate's switch must not become a second switch. B's first question
+# is slow (2 s) and was answered before A switched; by the time B has a board of its own, A is done.
+gfresh; echo sw2 > "$HMODE_FILE"; export STUB_SWITCH_SLEEP=1
+STUB_HELPER_SLEEP=2 gate_bg b sidB
+sleep 0.3
+gate_bg a sidA
+ra="$(wait_rc a 10)"; rb="$(wait_rc b 10)"
+ck gate-stale-answer-lone "0|0|1|absent" "$ra|$rb|$(switched)|$(has_board)" "B's stale 'switch 2' arrives after A switched and cleared the board: B makes a new board, asks again, hears ok: one cswap switch"
+gfresh; echo sw2 > "$HMODE_FILE"; export STUB_SWITCH_SLEEP=1
+board "started $NOW" "session sidA compacted $NOW" "session sidB compacted $NOW"
+STUB_HELPER_SLEEP=2 gate_bg b sidB
+sleep 0.3
+gate_bg a sidA
+ra="$(wait_rc a 10)"; rb="$(wait_rc b 10)"
+ck gate-stale-answer-others "0|0|1|absent" "$ra|$rb|$(switched)|$(has_board)" "the same with both sessions compacted on the old board: still one cswap switch"
+gfresh; echo once2 > "$HMODE_FILE"
+gate q1 sidA
+ck reask-lone-session "0|0|2" "$(cat "$T/g-q1.rc")|$(switched)|$(cat "$HCOUNT")" "alone on the board it is still asked again once the right to switch is held: the second answer is ok, nothing is switched"
+gfresh; echo once2 > "$HMODE_FILE"; echo 'switch 3' > "$PLANNED_FILE"
+gate q2 sidA
+ck ok-after-reask-asks-planned "0|0|present" "$(cat "$T/g-q2.rc")|$(switched)|$(has_board)" "a round the gate made itself, ok on the second answer, planned says switch 3: the round stays (it never ends without asking planned)"
+
+# F2: sessions that cannot start a forced compact (no defer) are not waited for
+gfresh; echo sw2 > "$HMODE_FILE"; sim sidA 300000; sim sidB 300000
+gate_bg a sidA; gate_bg b sidB
+ra="$(wait_rc a 12)"; rb="$(wait_rc b 12)"
+ck two-skipping-gates-resolve "0|0|1|absent" "$ra|$rb|$(switched)|$(has_board)" "two sessions that need a compact and both only gate (no defer): they do not wait for each other, one switch, both return"
+gfresh; echo sw2 > "$HMODE_FILE"; sim sidB 300000
+gate_bg s sidA
+sleep 1.5
+ck gate-marks-itself-skipped "session sidA skipped" "$(grep -o '^session sidA [a-z]*' "$BOARD")" "a gate without defer puts its own session on the board as skipped"
+icx "__round_mark sidA compacted $NOW"
+ck compacted-after-skipped "session sidA compacted $NOW" "$(grep '^session sidA' "$BOARD" | tr -s ' ')" "a later compacted replaces skipped (last mark wins), one line"
+gate_kill
+gfresh; echo sw2 > "$HMODE_FILE"
+gate d2 sidA 1
+ck defer-does-not-skip "5|0" "$(cat "$T/g-d2.rc")|$(grep -c '^session' "$BOARD")" "a gate with defer (the forced flow compacts first) does not mark itself skipped"
+fresh; sim sidA 300000
+board "started $NOW" "session sidA skipped $NOW"
+waiting "$NOW"
+ck skipped-not-waited "" "$WAIT" "a skipped session that needs a compact is not waited for"
+
+# F3: the planned switch takes part in the claim. A forced gate that arrives while it switches waits, then
+# asks again and finds the account already switched.
+gfresh; export HDONE=1 STUB_SWITCH_SLEEP=2; echo sw2 > "$HMODE_FILE"; echo 'switch 2' > "$PLANNED_FILE"
+mkdir -p "$IC_TMP_BASE/-x/sidP"
+printf 'phase=compacting\nkind=planned\nphase_at=%s\ndirty=0\nskip=0\nsuppress=0\n' "$(date +%s)" > "$IC_TMP_BASE/-x/sidP/smart-compact-state"
+jq -n --arg tp "$T/projects/-x/sidP.jsonl" '{session_id: "sidP", transcript_path: $tp, cwd: "/tmp", hook_event_name: "PostCompact", trigger: "manual"}' \
+  | "$BASH" "$T/hooks/smart-compact-planned.sh" >"$T/o-plan" 2>"$T/e-plan" & PP=$!
+KILLS+=("$PP")
+sleep 0.8
+ck planned-switch-holds-claim "1|1" "$(grep -c '^cswap switch' "$FAKE_LOG")|$(grep -c '^switching sidP' "$BOARD" 2>/dev/null)" "while the planned flow switches, the board is there with its claim"
+gate_bg g sidB
+for _ in $(seq 100); do kill -0 "$PP" 2>/dev/null || break; sleep 0.1; done
+rg="$(wait_rc g 10)"
+ck planned-switch-gate-waits "0|1|absent" "$rg|$(switched)|$(has_board)" "a forced gate that arrives during the planned switch waits for it, asks again and does not switch a second time"
+
+# F4: the holder's stamp is refreshed right before it switches. The question asked once the claim is held
+# takes 2 s here, so a stamp that is not refreshed is 2 s older than the start of the switch.
+gfresh; echo sw2 > "$HMODE_FILE"; export STUB_REASK_SLEEP=2 STUB_SWITCH_SLEEP=3
+T0=$(date +%s)
+gate_bg h sidA
+sleep 3
+stamp="$(sed -n 's/^switching sidA:[0-9]* //p' "$BOARD")"
+if [ -n "$stamp" ] && [ $((stamp - T0)) -ge 2 ]; then pass claim-refreshed-before-switch "the claim's stamp is from the start of the switch ($((stamp - T0)) s after the gate started)"; else bad claim-refreshed-before-switch "stamp at least 2 s after the start" "stamp '$stamp', start $T0"; fi
+wait_rc h 10 >/dev/null
+ck claim-ttl-default "120" "$(env -u SMART_COMPACT_SWITCH_CLAIM_TTL_SEC bash -c '. "$1"; echo $SMART_COMPACT_SWITCH_CLAIM_TTL_SEC' _ "$T/common-helpers.sh")" "the default lease is 120 s"
+
+# F5: a clear is conditional on the board it looked at
+fresh
+board "started 1000"
+icx '__round_clear_if 999 me'; rc=$?
+ck clear-if-other-round "1|present" "$rc|$(has_board)" "another round's board (different started): kept"
+icx '__round_clear_if 1000 me'; rc=$?
+ck clear-if-same-round "0|absent" "$rc|$(has_board)" "the same round: deleted"
+icx '__round_clear_if 1000 me'; rc=$?
+ck clear-if-no-board "0" "$rc" "no board: nothing to do"
+board "started 1000" "switching other $(date +%s)"
+icx '__round_clear_if 1000 me'
+ck clear-if-other-holds-claim "present" "$(has_board)" "another session holds a fresh claim: kept"
+board "started 1000" "switching me $(date +%s)"
+icx '__round_clear_if 1000 me'
+ck clear-if-own-claim "absent" "$(has_board)" "its own claim does not keep the board"
+board "started 1000" "switching other $(( $(date +%s) - 1000 ))"
+icx '__round_clear_if 1000 me'
+ck clear-if-claim-expired "absent" "$(has_board)" "another session's claim past its lease does not keep the board"
+gfresh; board "started $NOW"
+export PLANNED_HOOK='printf "started 5555\n" > "$IC_TMP_BASE/smart-compact-round"'
+gate k sidA
+ck ok-clear-keeps-newer-round "0|started 5555" "$(cat "$T/g-k.rc")|$(cat "$BOARD")" "the board is replaced by a newer round while planned is being asked: the gate's clear leaves it"
+
+gfresh; echo sw2 > "$HMODE_FILE"; export STUB_SWITCH_SLEEP=2; echo 'switch 3' > "$PLANNED_FILE"   # (planned keeps the newer round, as it does for the gate's last question)
+gate_bg n sidA
+sleep 1
+printf 'started 7777\n' > "$BOARD"
+ck switch-clear-keeps-newer-round "0|1|started 7777
+checked N" "$(wait_rc n 10)|$(switched)|$(sed 's/^checked [0-9][0-9]*$/checked N/' "$BOARD" 2>/dev/null)" "a newer round replaces the board while the switch runs: the switch's clear leaves it (the gate's last question, once the account is usable, adds a checked line to it)"
+
+# F5 again: the board's identity is its generation, not the second it started in
+fresh
+board "started 1000" "gen aaa"
+icx '__round_clear_if aaa me'; rc=$?
+ck clear-if-same-gen "0|absent" "$rc|$(has_board)" "the same generation: deleted"
+board "started 1000" "gen bbb"
+icx '__round_clear_if aaa me'; rc=$?
+ck clear-if-same-second-new-gen "1|present" "$rc|$(has_board)" "a board made in the same second but with another generation: kept"
+gfresh; board "started $NOW" "gen first"
+export PLANNED_HOOK='printf "started %s\ngen second\n" '"$NOW"' > "$IC_TMP_BASE/smart-compact-round"'
+gate k2 sidA
+ck ok-clear-keeps-same-second-round "0|gen second" "$(cat "$T/g-k2.rc")|$(grep '^gen' "$BOARD")" "the board is replaced within the same second while planned is asked: the gate's clear leaves it"
+
+# F9: the refresh says whether the claim is still ours and written
+fresh
+board "started 1000" "gen g" "switching me 500"
+icx '__round_refresh me 900'; rc=$?
+ck refresh-ours "0|switching me 900" "$rc|$(grep '^switching' "$BOARD")" "the holder's refresh succeeds and renews the stamp"
+board "started 1000" "gen g" "switching other 500"
+icx '__round_refresh me 900'; rc=$?
+ck refresh-not-ours "1|switching other 500" "$rc|$(grep '^switching' "$BOARD")" "a claim another session holds is not refreshed: rc 1, untouched"
+board "started 1000" "gen g"
+icx '__round_refresh me 900'; rc=$?
+ck refresh-no-claim "1" "$rc" "no claim on the board: rc 1"
+rm -f "$BOARD"
+icx '__round_refresh me 900'; rc=$?
+ck refresh-no-board "1|absent" "$rc|$(has_board)" "no board: rc 1, none made"
+# the claim is taken over between the gate's claim and its refresh (the second question is where the
+# hook lands): the gate does not switch on a claim that is no longer its own
+gfresh; echo sw2 > "$HMODE_FILE"
+export ASK_HOOK='printf "started %s\nswitching other %s\n" "$(date +%s)" "$(date +%s)" > "$IC_TMP_BASE/smart-compact-round"'
+gate_bg u sidA
+ck refresh-fails-no-switch "running|0" "$(wait_rc u 1)|$(switched)" "another session took the claim while this gate was asked again: this gate does not switch, it goes back to ask"
+gate_kill
+
+# ---- final review wave ----
+# F1: two gate processes of one session: the claim belongs to the process, not to the session id
+gfresh; echo sw2 > "$HMODE_FILE"; export STUB_HELPER_SLEEP=0.5 STUB_SWITCH_SLEEP=1
+gate_bg a1 sidA; gate_bg a2 sidA
+ra="$(wait_rc a1 10)"; rb="$(wait_rc a2 10)"
+ck same-session-gates-one-switch "0|0|1|absent" "$ra|$rb|$(switched)|$(has_board)" "two gates of the same session at once: one cswap switch (the claim holder is the gate process, not the session)"
+fresh
+board "started 1000" "gen g" "switching sidA:111 $NOW"
+icx 'SMART_COMPACT_SELF=sidA; __round_claim sidA:222 '"$NOW"' g'; rc=$?
+ck claim-same-session-other-process "2" "$rc" "a claim held by another process of the same session is not taken"
+board "started 1000" "gen g" "switching sidA:111 $NOW"
+icx '__round_refresh sidA:222 '"$NOW"; rc=$?
+ck refresh-same-session-other-process "1" "$rc" "nor refreshed"
+board "started 1000" "gen g" "switching sidA:111 $(date +%s)"
+icx '__round_clear_if g sidA:222'
+ck clear-if-same-session-other-process "present" "$(has_board)" "nor does its clear delete the board"
+got="$(icx 'SMART_COMPACT_SELF=sidA; [ "$(__round_token)" = "sidA:$$" ] && echo ok')"
+ck round-token "ok" "$got" "the claim token is the session id and the process id"
+
+# F2: the last locked check before switching refuses a compacting session that came after the claim
+fresh
+board "started 1000" "gen g" "switching s1:5 $NOW" "session sidX compacting $NOW"
+icx '__round_refresh s1:5 '"$NOW"; rc=$?
+ck refresh-refuses-compacting "1" "$rc" "another session compacting (fresh): the refresh fails"
+board "started 1000" "gen g" "switching s1:5 $NOW" "session sidX compacting $((NOW - 901))"
+icx '__round_refresh s1:5 '"$NOW"; rc=$?
+ck refresh-ignores-old-compacting "0" "$rc" "one that started compacting more than 900 s ago does not count"
+board "started 1000" "gen g" "switching s1:5 $NOW" "session s1 compacting $NOW"
+icx '__round_refresh s1:5 '"$NOW"; rc=$?
+ck refresh-ignores-own-compacting "0" "$rc" "nor does the claim holder's own session"
+gfresh; echo sw2 > "$HMODE_FILE"
+export ASK_HOOK='printf "session sidX compacting %s\n" "$(date +%s)" >> "$IC_TMP_BASE/smart-compact-round"'
+gate_bg v sidA
+ck refresh-compacting-no-switch "running|0" "$(wait_rc v 1)|$(switched)" "a session starts compacting while the gate is asked again: no switch, the gate goes back to waiting"
+gate_kill
+
+# F3: a claim belongs to the board the waiting list was counted for
+gfresh; echo sw2 > "$HMODE_FILE"
+export GATE_PRE='__round_waiting_detail() { printf "started %s\ngen g%s\n" "$(date +%s)" "$RANDOM$RANDOM" > "$(__round_file)"; }'
+gate_bg y sidA
+ck claim-refuses-replaced-board "running|0" "$(wait_rc y 1)|$(switched)" "the board is replaced by a new round after the waiting list was counted: no claim, no switch"
+gate_kill
+unset GATE_PRE
+fresh
+board "started 1000" "gen new"
+icx '__round_claim s1:5 '"$NOW"' old'; rc=$?
+ck claim-wrong-gen "1|" "$rc|$(grep '^switching' "$BOARD")" "__round_claim given another generation: 1, nothing written"
+icx '__round_claim s1:5 '"$NOW"' new'; rc=$?
+ck claim-right-gen "0" "$rc" "the same generation: taken"
+
+# F4: a failed compact (a main-agent tool call while compacting) puts the session on the board as skipped
+gfresh; sim sidA 300000; echo 'switch 3' > "$PLANNED_FILE"
+board "started $NOW" "session sidA compacting $NOW"
+mkdir -p "$IC_TMP_BASE/-x/sidA"
+printf 'phase=compacting\nkind=forced\nphase_at=%s\ndirty=0\nskip=0\nsuppress=0\nmux=tmux /s %%1\ninterrupted=1\nstop_pending=0\npc_pid=0\n' "$(date +%s)" > "$IC_TMP_BASE/-x/sidA/smart-compact-state"
+send sidA PreToolUse --arg tool_name Bash
+ck failed-compact-marks-skipped "session sidA skipped" "$(grep '^session sidA' "$BOARD" | cut -d' ' -f1-3)" "the forced flow sees a main-agent tool call while compacting: the compacting mark does not stay for 900 s"
+
+# F5: a gate does not turn a compacting session into skipped
+gfresh; echo sw2 > "$HMODE_FILE"; sim sidC 300000
+board "started $NOW" "session sidB compacting $NOW"
+gate_bg m sidB
+sleep 1.5
+ck skip-keeps-compacting "session sidB compacting" "$(grep '^session sidB' "$BOARD" | cut -d' ' -f1-3)" "a gate of a session the board has as compacting leaves that mark"
+gate_kill
+
+# F6: a paused gate asks the helper no more often than every SMART_COMPACT_ROUND_ASK_SEC (120 s)
+gfresh; echo sw2 > "$HMODE_FILE"; sim sidB 300000
+gate_bg p sidA
+sleep 4
+ck paused-gate-asks-rarely "1" "$(grep '^helper ' "$FAKE_LOG" | grep -vc -e 'helper accounts' -e 'helper planned')" "paused for 4 s (four polls): the helper was asked once"
+gate_kill
+
+# F6: both flows' signal handlers give the board's lock back before they take the state lock
+for spec in smart-compact-forced.sh:__hw_on_signal smart-compact-planned.sh:__on_signal; do
+  f="${spec%%:*}" fn="${spec##*:}"
+  body="$(sed -n "/^$fn() {/,/^}/p" "$T/hooks/$f")"
+  u="$(printf '%s\n' "$body" | grep -n '__round_unlock' | head -n1 | cut -d: -f1)"
+  l="$(printf '%s\n' "$body" | grep -n '__lock ' | head -n1 | cut -d: -f1)"
+  if [ -n "$u" ] && [ -n "$l" ] && [ "$u" -lt "$l" ]; then pass "signal-handler-unlocks-board-${f%.sh}" "$fn calls __round_unlock before __lock"; else bad "signal-handler-unlocks-board-${f%.sh}" "__round_unlock before __lock" "unlock line '$u', lock line '$l'"; fi
+done
+
+# F7: the gate and the roll call use one identity
+got="$(SMART_COMPACT_SELF='a b' bash -c '. "$1"; [ "$(__round_self)" = "gate-$$" ] && echo same; SMART_COMPACT_SELF=sidZ; __round_self' _ "$T/common-helpers.sh" | tr '\n' ' ')"
+ck round-self-identity "same sidZ" "$got" "no usable session id (empty or with a space): gate-<pid>; else the session id"
+
+# ---- the gate's planned mode (the planned switch flow takes part in a round) ----
+# __gate with mode planned asks the helper's `planned` query, marks its session compacted (it has just
+# compacted), switches at most once and returns 0 (switched), 1 (no switch) or 4 (abort_fn said stop).
+hnp() { grep '^helper ' "$FAKE_LOG" | grep -v 'helper accounts'; }
+gfresh; echo 'switch 2' > "$PLANNED_FILE"
+gate one sidA "" "" planned
+ck gate-planned-single-switches "0|1|absent||0" "$(cat "$T/g-one.rc")|$(switched)|$(has_board)|$(cat "$T/g-one.err")|$(hnp | grep -vc '^helper planned')" "alone: planned says switch 2, one cswap switch, the board is gone, nothing on stderr, every question was a planned one"
+
+gfresh; echo 'switch 2' > "$PLANNED_FILE"; sim sidB 300000
+gate_bg pm sidA "" "" planned
+sleep 1
+ck gate-planned-marks-compacted "1|0|running" "$(bd | grep -c '^session sidA compacted ')|$(switched)|$(wait_rc pm 0)" "sidB has to compact: the board has sidA as compacted, nothing is switched, the gate is still running"
+icx '__round_mark sidB compacted 1'
+ck gate-planned-waits-then-switches "0|1|absent" "$(wait_rc pm 8)|$(switched)|$(has_board)" "sidB compacted: the planned gate switches once and ends the round"
+
+gfresh; echo stay > "$PLANNED_FILE"
+gate st sidA "" "" planned
+ck gate-planned-stay-no-board "1|0|absent|1" "$(cat "$T/g-st.rc")|$(switched)|$(has_board)|$(hnp | grep -c '^helper planned')" "planned says stay: no switch, return 1, no round was started"
+for ans in error:boom '' ok unmanaged 'wait 10 10' 'switch' 'switch x'; do
+  gfresh; printf '%s\n' "$ans" > "$PLANNED_FILE"
+  GATE_TIMEOUT=15 gate pa sidA "" "" planned
+  ck "gate-planned-answer-[$ans]" "1|0|absent|" "$(cat "$T/g-pa.rc")|$(switched)|$(has_board)|$(cat "$T/g-pa.err")" "planned answers [$ans]: no switch, return 1, no round, nothing on stderr"
+done
+
+gfresh; echo 'switch 2' > "$PLANNED_FILE"; sim sidB 300000
+gate_bg gone sidA "" "" planned
+sleep 1.5
+# another process switches and ends the round, and the helper no longer wants a switch
+cswap switch 2 > /dev/null; rm -f "$BOARD"; echo stay > "$PLANNED_FILE"
+ck gate-planned-board-gone-reasks "1|1" "$(wait_rc gone 8)|$(switched)" "the board is gone while the gate waits: it asks planned again, hears stay and does not switch (one cswap switch in all)"
+
+gfresh; echo 'switch 2' > "$PLANNED_FILE"; sim sidB 300000
+export ABORT_FILE="$T/abort"; rm -f "$ABORT_FILE"
+export GATE_PRE='__ab() { [ ! -e "$ABORT_FILE" ]; }'
+gate_bg ab sidA "" __ab planned
+sleep 1.5
+: > "$ABORT_FILE"
+ck gate-planned-abort "4|0|absent" "$(wait_rc ab 8)|$(switched)|$(has_board)" "abort_fn says stop while waiting, nobody else is on the board: return 4, no switch, the board is gone (nothing is left of the round)"
+# the same with another session on the board: the round stays, without sidA's line
+gfresh; echo 'switch 2' > "$PLANNED_FILE"; board "started $NOW" "gen ab2" "session sidD compacting $(date +%s)"
+rm -f "$ABORT_FILE"
+gate_bg ab2 sidA "" __ab planned
+sleep 1.5
+: > "$ABORT_FILE"
+ck gate-planned-abort-others-stay "4|0|present|0|1" "$(wait_rc ab2 8)|$(switched)|$(has_board)|$(grep -c '^session sidA ' "$BOARD")|$(grep -c '^session sidD ' "$BOARD")" "abort_fn says stop while sidD is compacting: return 4, no switch, the board stays with sidD's line and without sidA's (it is working again)"
+# the abort comes right before the switch, with the claim held: the claim is given back, the round with no one on it goes
+gfresh; echo 'switch 2' > "$PLANNED_FILE"
+export ABORT_FILE="$T/abort2"; rm -f "$ABORT_FILE"
+export GATE_PRE='__ab() { [ ! -e "$ABORT_FILE" ]; }'
+# (the user types while the gate asks planned the second time, the question it asks once it holds the claim)
+export PLANNED_HOOK='n=$(cat "$HCOUNT.pq" 2>/dev/null || echo 0); echo $((n + 1)) > "$HCOUNT.pq"; [ "$n" != 1 ] || : > "$ABORT_FILE"'
+gate abc sidA "" __ab planned
+ck gate-planned-abort-before-switch "4|0|absent" "$(cat "$T/g-abc.rc")|$(switched)|$(has_board)" "abort_fn says stop when the claim is held, right before the switch: return 4, no switch, no claim and no board left"
+unset GATE_PRE ABORT_FILE PLANNED_HOOK
+
+# a failed planned switch goes on the board and the next candidate is tried, once
+gfresh; echo fail2 > "$HMODE_FILE"; export STUB_SWITCH_RC_2=1 FAILSW=2
+printf 'switch 2\n' > "$PLANNED_FILE"
+PLANNED_HOOK='case "$*" in *--exclude*2*) echo "switch 3" > "$PLANNED_FILE" ;; esac'
+export PLANNED_HOOK
+gate fl sidA "" "" planned
+ck gate-planned-failed-next "0|cswap switch 2 cswap switch 3|absent|" "$(cat "$T/g-fl.rc")|$(grep '^cswap switch' "$FAKE_LOG" | paste -sd' ')|$(has_board)|$(cat "$T/g-fl.err")" "cswap switch 2 fails: it goes on the failed list, the next planned question excludes it and names 3, which is switched to; nothing at all on stderr"
+unset PLANNED_HOOK
+
+# the gate in planned mode with a failed list of its own named again by the helper: no switch, no message
+gfresh; echo 'switch 2' > "$PLANNED_FILE"
+timeout 15 bash -c '. "$1"; __HWAP_HELPER="$2"; F=2; __gate "" "" F planned; echo "$?"' _ "$T/common-helpers.sh" "$T/hwap-helper.sh" > "$T/g-ex.rc" 2> "$T/g-ex.err"
+ck gate-planned-named-again "1|0||absent" "$(cat "$T/g-ex.rc")|$(switched)|$(cat "$T/g-ex.err")|$(has_board)" "the helper names an account that is on the caller's failed list: return 1, no switch, nothing on stderr"
+
+# ---- a planned switch with several sessions (through the hook entry) ----
+# Every hook of these rows runs with TMUX_PANE %3, so a key sent to any session shows as one `send-keys` in FAKE_LOG.
+# pstate <sid> <phase> [key=value...]: that session's state file as `sim` made it (the mux), in this phase
+pstate() {
+  local sid="$1" ph="$2"; shift 2
+  printf '%s\n' "phase=$ph" "phase_at=$(date +%s)" dirty=0 skip=0 suppress=0 'mux=tmux /s %1' "$@" > "$IC_TMP_BASE/-x/$sid/smart-compact-state"
+}
+keys() { grep -c ' send-keys ' "$FAKE_LOG"; }
+# hook_rcs <seconds> <pid>...: waits up to that long for each background hook, then sets HRCS to their exit
+# codes, space separated ("running" for one that did not end)
+hook_rcs() {
+  local t="$1" p r=''; shift
+  for p; do
+    if [ "$(hook_done "$p" "$t")" = done ]; then wait "$p"; r+="$? "; else r+="running "; fi
+  done
+  HRCS="${r% }"
+}
+hooks_kill() { pkill -f -- "$T/hooks/smart-compact" 2>/dev/null; sleep 0.3; }
+# waits for the background hook of `send ... &` (pid in $1) for $2 seconds: done or running
+hook_done() {
+  local i
+  for ((i = 0; i < $2 * 10; i++)); do kill -0 "$1" 2>/dev/null || break; sleep 0.1; done
+  kill -0 "$1" 2>/dev/null && echo running || echo done
+}
+# pc_start: sidA and sidB need a compact, sidA's planned flow is compacting and its PostCompact runs (APID)
+pc_start() {
+  gfresh; echo 'switch 2' > "$PLANNED_FILE"; sim sidA 300000; sim sidB 300000
+  # after the first switch the planned query says stay (as the real one does once the account is usable)
+  export PLANNED_HOOK='grep -q "^cswap switch" "$FAKE_LOG" && echo stay > "$PLANNED_FILE"'
+  pstate sidA compacting
+  send sidA PostCompact --arg trigger manual & APID=$!
+  KILLS+=("$APID")
+  sleep 2
+}
+pc_start
+ck planned-round-waits-for-busy "0|present|0|running" "$(switched)|$(has_board)|$(keys)|$(hook_done "$APID" 0)" "sidA's planned PostCompact, planned says switch 2, sidB is busy: after 2 s no cswap switch, the board is on, no key went to anyone"
+pstate sidB compacting
+send sidB PostCompact --arg trigger manual & BPID=$!
+KILLS+=("$BPID")
+hook_rcs 15 "$APID" "$BPID"
+ck planned-round-other-planned-joins "0 0|1|absent|2|" "$HRCS|$(switched)|$(has_board)|$(conts)|$(cat "$T/e-sidA" "$T/e-sidB")" "sidB compacts through the planned flow too: both PostCompact hooks end within 15 s, one cswap switch, the board is gone, both got the follow-up key"
+hooks_kill
+
+pc_start
+echo sw2 > "$HMODE_FILE"
+send sidB PreToolUse --arg tool_name Bash
+send sidB PreCompact --arg trigger manual
+send sidB PostCompact --arg trigger manual & BPID=$!
+KILLS+=("$BPID")
+hook_rcs 15 "$APID" "$BPID"
+ck planned-round-other-forced-joins "0 0|1|absent|2|" "$HRCS|$(switched)|$(has_board)|$(conts)|$(cat "$T/e-sidA" "$T/e-sidB")" "sidB reaches the limit and goes through the forced flow (PreToolUse, compact, PostCompact): both PostCompact hooks end within 15 s, one cswap switch, the board is gone, both got the follow-up key"
+hooks_kill
+
+# a planned PostCompact that finds a round already on (a forced one, made by sidB) joins it: it waits for sidB
+gfresh; sim sidA 300000; sim sidB 300000
+export PLANNED_HOOK='grep -q "^cswap switch" "$FAKE_LOG" && echo stay > "$PLANNED_FILE"'
+echo sw2 > "$HMODE_FILE"
+send sidB PreToolUse --arg tool_name Bash
+echo ok > "$HMODE_FILE"; echo 'switch 2' > "$PLANNED_FILE"
+pstate sidA compacting
+send sidA PostCompact --arg trigger manual & APID=$!
+KILLS+=("$APID")
+sleep 2
+ck planned-round-joins-existing-waits "running|0|present|0" "$(hook_done "$APID" 0)|$(switched)|$(has_board)|$(conts)" "sidB's forced round is on and sidB has not compacted: sidA's planned PostCompact (planned says switch 2) waits, no switch, no follow-up key"
+send sidB PreCompact --arg trigger manual
+send sidB PostCompact --arg trigger manual & BPID=$!
+KILLS+=("$BPID")
+hook_rcs 15 "$APID" "$BPID"
+ck planned-round-joins-existing-done "0 0|1|absent|2|" "$HRCS|$(switched)|$(has_board)|$(conts)|$(cat "$T/e-sidA" "$T/e-sidB")" "sidB compacted: both hooks end within 15 s, one cswap switch, the board is gone, both got the follow-up key"
+hooks_kill
+
+# a session the user interrupted (standby, suppress) or skipped is still on the list
+for kind in 'suppress=1' 'skip=1'; do
+  pc_start
+  pstate sidB standby "$kind"
+  sleep 2
+  ck "planned-round-${kind%=1}-still-waited" "0|present|running" "$(switched)|$(has_board)|$(hook_done "$APID" 0)" "sidB is in standby with $kind: sidA still waits, 2 s later nothing is switched"
+  icx '__round_mark sidB compacted 1'
+  hook_rcs 10 "$APID"
+  ck "planned-round-${kind%=1}-then-switches" "0|1|" "$HRCS|$(switched)|$(cat "$T/e-sidA")" "sidB compacted: sidA's hook switches once and ends"
+  hooks_kill
+done
+
+# the planned flow's armed and stopped start no round, though planned says `switch 2` and a session needs a compact
+gfresh; echo 'switch 2' > "$PLANNED_FILE"; sim sidA 300000; sim sidB 300000
+pstate sidA stopped
+send sidA PostToolUse --arg tool_name Read --argjson tool_input '{"file_path":"/etc/hostname"}'
+a1="$(sed -n 's/^phase=//p' "$IC_TMP_BASE/-x/sidA/smart-compact-state" | tail -n1)|$(has_board)"
+send sidA Stop --arg last_assistant_message '[[STOP_FOR_COMPACT]]' --argjson background_tasks '[]' --argjson session_crons '[]'
+a2="$(sed -n 's/^phase=//p' "$IC_TMP_BASE/-x/sidA/smart-compact-state" | tail -n1)|$(has_board)"
+ck planned-armed-no-round "armed|absent stopped|absent" "$a1 $a2" "stopped -> armed (a tool call) -> stopped (the marker): the board is never made"
+
+# the global throttle on planned when the helper says ok and a round is on: one question per ROUND_ASK_SEC
+gfresh; board "started $NOW" "gen thr"; echo 'switch 2' > "$PLANNED_FILE"
+for i in 1 2 3 4 5; do gate "th$i" sidC; done
+ck gate-ok-planned-throttled "0 0 0 0 0|1|present" "$(for i in 1 2 3 4 5; do cat "$T/g-th$i.rc"; done | paste -sd' ')|$(grep -c '^helper planned' "$FAKE_LOG")|$(has_board)" "a round is on, the helper says ok, planned says switch 2: five gates in the same second all let the turn through, planned was asked once, the board stays"
+ck gate-ok-planned-checked-written "1" "$(grep -c '^checked [0-9]*$' "$BOARD")" "the board has one checked line"
+sed -i "s/^checked .*/checked $((NOW - 121))/" "$BOARD"; echo stay > "$PLANNED_FILE"
+gate th6 sidC
+ck gate-ok-planned-due-again "0|2|absent" "$(cat "$T/g-th6.rc")|$(grep -c '^helper planned' "$FAKE_LOG")|$(has_board)" "the last question was 121 s ago: planned is asked again, says stay, and the board is gone"
+gfresh; board "started $NOW" "gen thr2" "checked $(( $(date +%s) - 115 ))"; echo stay > "$PLANNED_FILE"
+gate th7 sidC
+ck gate-ok-planned-not-due "0|0|present" "$(cat "$T/g-th7.rc")|$(grep -c '^helper planned' "$FAKE_LOG")|$(has_board)" "the last question was 115 s ago: planned is not asked, the board stays"
+
+# __round_check_due and the checked line
+fresh
+icx '__round_check_due 1000'; rc=$?
+ck check-due-no-board "1|absent" "$rc|$(has_board)" "no board: not due, nothing is made"
+board "started 900" "gen g" "session s1 compacted 950"
+icx '__round_check_due 1000'; rc=$?
+ck check-due-first "0|started 900
+checked 1000
+session s1 compacted 950" "$rc|$(bd)" "a board without a checked line is due, and the line is written (everything else stays)"
+icx '__round_check_due 1119'; rc=$?
+ck check-due-recent "1|checked 1000" "$rc|$(grep '^checked' "$BOARD")" "119 s later: not due, the line is untouched"
+icx '__round_check_due 1120'; rc=$?
+ck check-due-edge "0|checked 1120" "$rc|$(grep '^checked' "$BOARD")" "120 s later: due, the line is renewed"
+board "started 900" "checked 5000"
+icx '__round_check_due 1000'; rc=$?
+ck check-due-future-stamp "0|checked 1000" "$rc|$(grep '^checked' "$BOARD")" "a checked stamp later than now (the clock stepped back) is due, and is rewritten to now"
+board "started 900" "checked abc" "checked 1 2" "checked -5"
+got="$(icx '__round_read; printf "%s" "$RB_checked"')"
+ck round-read-checked-bad "0" "$got" "a checked line that is not a number, or has more fields, is skipped: 0"
+board "started 900" "checked 777"
+icx '__round_mark s1 compacted 800; __round_release me; __round_refresh me 900; __round_claim me 900'
+ck round-checked-survives-writes "checked 777" "$(grep '^checked' "$BOARD")" "a mark, a release and a claim write the board again and keep the checked line"
+
+# a cached `switch <n>` that another gate has since put on the board's failed list is asked for again (excluding it)
+# at once: the gate that holds the claim fails 2 and is stopped, the other must carry the round on to 3
+gfresh; echo 'switch 2' > "$PLANNED_FILE"; sim sidC 300000
+export STUB_SWITCH_RC_2=1 FAILSW=2
+export PLANNED_HOOK='case "$*" in *--exclude*2*) echo "switch 3" > "$PLANNED_FILE" ;; esac'
+export GATE_PRE='__ab() { ! grep -q "^cswap switch 2" "$FAKE_LOG"; }'
+gate_bg fa sidA "" __ab planned
+SMART_COMPACT_ROUND_POLL_SEC=5 gate_bg fb sidB "" "" planned
+sleep 2
+icx '__round_mark sidC compacted 1'
+ck gate-planned-failed-by-other-reasks "4|0|cswap switch 2 cswap switch 3|" "$(wait_rc fa 12)|$(wait_rc fb 15)|$(grep '^cswap switch' "$FAKE_LOG" | paste -sd' ')|$(cat "$T/g-fb.err")" "two planned waiters cache switch 2, the first holds the claim, fails 2 and is stopped: the other asks again with --exclude 2, and switches to 3 (rc 0)"
+unset GATE_PRE PLANNED_HOOK
+gfresh; echo fail23 > "$HMODE_FILE"; sim sidC 300000
+export STUB_SWITCH_RC_2=1 FAILSW=2
+export GATE_PRE='__ab() { ! grep -q "^cswap switch 2" "$FAKE_LOG"; }'
+gate_bg da sidA "" __ab
+SMART_COMPACT_ROUND_POLL_SEC=5 gate_bg db sidB
+sleep 2
+icx '__round_mark sidC compacted 1'
+ck gate-failed-by-other-reasks "4|0|cswap switch 2 cswap switch 3|" "$(wait_rc da 12)|$(wait_rc db 15)|$(grep '^cswap switch' "$FAKE_LOG" | paste -sd' ')|$(cat "$T/g-db.err")" "the same for the default gate: the other asks again with the failed account excluded and switches to 3, without the 'named again' message"
+unset GATE_PRE
+
+# an error from the helper while a planned gate is already waiting is no reason to stop waiting
+gfresh; echo 'switch 2' > "$PLANNED_FILE"; sim sidC 300000
+SMART_COMPACT_ROUND_ASK_SEC=2 gate_bg er sidA "" "" planned
+sleep 1
+echo error:x > "$PLANNED_FILE"
+sleep 4
+ck gate-planned-error-while-waiting-keeps-waiting "running|0|present" "$(wait_rc er 0)|$(switched)|$(has_board)" "the helper answers error:x at the gate's re-asks while it waits: it is still waiting, nothing switched"
+echo 'switch 2' > "$PLANNED_FILE"
+icx '__round_mark sidC compacted 1'
+ck gate-planned-error-while-waiting-switches "0|1" "$(wait_rc er 8)|$(switched)" "sidC compacted and the helper says switch 2 again: one cswap switch, rc 0"
+
+# ---- a round on holds every compact of a session in its PostCompact until the round is over ----
+# A compact the user typed, one Claude Code started by itself or one another session sent is not a compact of either
+# flow. While the board exists the forced flow's PostCompact holds it (phase waiting, kind forced, held 1, pc_pid its
+# own pid) and sends nothing when the round ends; the two flows' own compacts wait for the round too, before the
+# follow-up key. The planned query says `switch 2` in these rows, which is what keeps a round alive: sidB is busy
+# and has to compact first, and a hook that holds joins the round through the planned query like any other gate.
+# hs <sid> <key>: one key of that session's state file (the last line that has it)
+hs() { sed -n "s/^$2=//p" "$IC_TMP_BASE/-x/$1/smart-compact-state" | tail -n1; }
+# pcok <pid> <flow>: ok when the pid is alive and is that flow's script (what unhold will check)
+pcok() {
+  if [ -n "$1" ] && [ "$1" != 0 ] && kill -0 "$1" 2>/dev/null && tr '\0' ' ' < "/proc/$1/cmdline" 2>/dev/null | grep -q "smart-compact-$2.sh"; then echo ok; else echo "bad($1)"; fi
+}
+# hold_case <name> <trigger> <release> <board line>...: sidA gets the PostCompact of a compact that is none of its flows'
+# while the round is on and sidB has not compacted; <release> is how the round ends: mark (sidB compacts, planned
+# says stay, which ends the round through the gate) or delete (the board is deleted, planned says stay)
+hold_case() {
+  local name="$1" trig="$2" rel="$3"; shift 3
+  gfresh; echo 'switch 2' > "$PLANNED_FILE"; sim sidA 300000; sim sidB 300000
+  NOW=$(date +%s)
+  board "started $NOW" "$@"
+  send sidA PreCompact --arg trigger "$trig"
+  send sidA PostCompact --arg trigger "$trig" & APID=$!
+  KILLS+=("$APID")
+  sleep 2
+  ck "$name" "running|waiting|forced|1|ok|0|present" "$(hook_done "$APID" 0)|$(hs sidA phase)|$(hs sidA kind)|$(hs sidA held)|$(pcok "$(hs sidA pc_pid)" forced)|$(keys)|$(has_board)" "$trig compact, the round is on and sidB has not compacted: 2 s later the hook is still running, sidA is waiting (kind forced, held 1, pc_pid the forced flow's script), no key, the board stays"
+  echo stay > "$PLANNED_FILE"
+  case "$rel" in
+    mark) icx '__round_mark sidB compacted 1' ;;
+    delete) rm -f "$BOARD" ;;
+  esac
+  hook_rcs 6 "$APID"
+  ck "$name-released" "0|standby||0|0|0|" "$HRCS|$(hs sidA phase)|$(hs sidA kind)|$(hs sidA held)|$(hs sidA pc_pid)|$(keys)|$(cat "$T/e-sidA")" "the round ends ($rel): the hook ends within 6 s, rc 0, sidA is back in standby (held 0, pc_pid 0), no key at all, nothing on stderr"
+  hooks_kill
+}
+hold_case hold-manual manual mark
+hold_case hold-auto auto delete
+# the compact was sent for sidA by another session: the board has it as sent, PreCompact marks it compacting
+hold_case hold-sent manual delete "session sidA sent $NOW"
+
+# no board: the PostCompact of a foreign compact ends at once, the state is as it was, nobody is asked
+gfresh; sim sidA 300000; sim sidB 300000
+cp "$IC_TMP_BASE/-x/sidA/smart-compact-state" "$T/state-before"
+send sidA PostCompact --arg trigger manual & APID=$!
+KILLS+=("$APID")
+hook_rcs 3 "$APID"
+cmp -s "$T/state-before" "$IC_TMP_BASE/-x/sidA/smart-compact-state" && same=same || same=changed
+ck hold-no-board "0|same|0|0|" "$HRCS|$same|$(grep -c '^helper ' "$FAKE_LOG")|$(keys)|$(cat "$T/e-sidA")" "no board: the PostCompact of a foreign compact ends at once, the state file is the same, no helper call, no key"
+# (the board is gone before the hold starts: __round_hold returns at the first look, without a helper call)
+got="$(icx '__round_hold "" F; echo "$?"')"
+ck hold-no-board-direct "0|0" "$got|$(grep -c '^helper ' "$FAKE_LOG")" "__round_hold with no board returns 0 at once and asks nobody"
+
+# the round ends between PostCompact reading the board and the hold's first look: the planned question the hold
+# asks first deletes it, so the hook must end at once and not sleep a poll (15 s here) first
+gfresh; echo 'switch 2' > "$PLANNED_FILE"; sim sidA 300000; sim sidB 300000
+export PLANNED_HOOK='rm -f "$IC_TMP_BASE/smart-compact-round"; echo stay > "$PLANNED_FILE"'
+NOW=$(date +%s); board "started $NOW"
+SMART_COMPACT_ROUND_POLL_SEC=15 send sidA PostCompact --arg trigger manual & APID=$!
+KILLS+=("$APID")
+hook_rcs 1 "$APID"
+ck hold-round-ends-at-start "0|standby|0|" "$HRCS|$(hs sidA phase)|$(keys)|$(cat "$T/e-sidA")" "the board is deleted while the hold asks its first question: the hook ends within 1 s (a poll is 15 s), back in standby, no key"
+hooks_kill
+
+# the hook is the last one on the round (every waiter left): the planned question that says switch 2 makes it switch
+gfresh; echo 'switch 2' > "$PLANNED_FILE"; sim sidA 300000
+export PLANNED_HOOK='grep -q "^cswap switch" "$FAKE_LOG" && echo stay > "$PLANNED_FILE"'
+NOW=$(date +%s); board "started $NOW" "session sidA compacting $NOW"
+send sidA PostCompact --arg trigger manual & APID=$!
+KILLS+=("$APID")
+hook_rcs 8 "$APID"
+ck hold-last-participant-switches "0|1|absent|0|standby|" "$HRCS|$(switched)|$(has_board)|$(keys)|$(hs sidA phase)|$(cat "$T/e-sidA")" "only sidA is left on the round and planned says switch 2: the held hook switches once, the board is gone, no key, back in standby"
+hooks_kill
+
+# claude ends while the hook holds: the hook ends, standby, no key
+gfresh; echo 'switch 2' > "$PLANNED_FILE"; sim sidA 300000; sim sidB 300000
+sleep 300 & CP=$!; KILLS+=("$CP")
+NOW=$(date +%s); board "started $NOW"
+IC_CLAUDE_PID=$CP send sidA PostCompact --arg trigger manual & APID=$!
+KILLS+=("$APID")
+sleep 2
+w1="$(hook_done "$APID" 0)|$(hs sidA phase)"
+kill "$CP"; wait "$CP" 2>/dev/null
+hook_rcs 6 "$APID"
+ck hold-claude-gone "running|waiting 0|standby|0|0|" "$w1 $HRCS|$(hs sidA phase)|$(hs sidA held)|$(keys)|$(cat "$T/e-sidA")" "claude's process ends while the hook holds: the hook ends within 6 s, standby, held 0, no key"
+hooks_kill
+
+# the planned flow is armed when a foreign compact (the user's /compact) starts: its PreCompact takes the compact over
+# (__ic_takeover: standby, suppress=1), so the PostCompact finds standby and holds like any other. The hold's return to
+# standby must keep the suppress the takeover recorded (the user stepped in for this window), and sends no key.
+gfresh; echo 'switch 2' > "$PLANNED_FILE"; sim sidA 300000; sim sidB 300000
+NOW=$(date +%s); board "started $NOW"
+pstate sidA armed
+send sidA PreCompact --arg trigger manual
+t1="$(hs sidA phase)|$(hs sidA suppress)"
+send sidA PostCompact --arg trigger manual & APID=$!
+KILLS+=("$APID")
+sleep 2
+ck hold-armed-takeover "standby|1 running|waiting|forced|1|0" "$t1 $(hook_done "$APID" 0)|$(hs sidA phase)|$(hs sidA kind)|$(hs sidA held)|$(keys)" "sidA's planned flow is armed, the user's /compact: PreCompact takes it over (standby, suppress 1), PostCompact holds (waiting, kind forced, held 1), no key"
+echo stay > "$PLANNED_FILE"; rm -f "$BOARD"
+hook_rcs 6 "$APID"
+ck hold-armed-takeover-released "0|standby||0|1|0|" "$HRCS|$(hs sidA phase)|$(hs sidA kind)|$(hs sidA held)|$(hs sidA suppress)|$(keys)|$(cat "$T/e-sidA")" "the round ends: the hook ends, back in standby with held 0 and suppress still 1, no key, nothing on stderr"
+hooks_kill
+
+# the forced flow's own compact: the gate lets it through (the account is usable) but another session's planned round
+# is still on: the follow-up key waits for that round to end
+gfresh; echo 'switch 2' > "$PLANNED_FILE"; sim sidA 300000; sim sidB 300000
+NOW=$(date +%s); board "started $NOW"
+pstate sidA compacting kind=forced interrupted=1
+send sidA PostCompact --arg trigger manual & APID=$!
+KILLS+=("$APID")
+sleep 3
+ck hold-own-forced "running|waiting|forced|0|ok|0" "$(hook_done "$APID" 0)|$(hs sidA phase)|$(hs sidA kind)|$(hs sidA held)|$(pcok "$(hs sidA pc_pid)" forced)|$(conts)" "the forced flow's own compact, the gate returns but the round is still on: 3 s later the hook waits (waiting, pc_pid its own, held 0) and no 繼續 went out"
+echo stay > "$PLANNED_FILE"; rm -f "$BOARD"
+hook_rcs 6 "$APID"
+ck hold-own-forced-released "0|1|standby|" "$HRCS|$(conts)|$(hs sidA phase)|$(cat "$T/e-sidA")" "the round ends: the hook ends within 6 s and sends 繼續 once, back in standby"
+hooks_kill
+
+# the planned flow's own compact: planned says stay and the account is usable, yet the board stays (it was asked
+# less than ROUND_ASK_SEC ago): the follow-up key waits for the board to go, and pc_pid is the planned flow's pid
+gfresh; echo stay > "$PLANNED_FILE"; sim sidA 300000
+NOW=$(date +%s); board "started $NOW" "checked $NOW"
+pstate sidA compacting
+send sidA PostCompact --arg trigger manual & APID=$!
+KILLS+=("$APID")
+sleep 3
+ck hold-own-planned "running|waiting|planned|ok|0" "$(hook_done "$APID" 0)|$(hs sidA phase)|$(hs sidA kind)|$(pcok "$(hs sidA pc_pid)" planned)|$(conts)" "the planned flow's own compact, planned says stay, the board stays: 3 s later the hook waits (waiting, pc_pid the planned flow's own) and no 繼續 went out"
+rm -f "$BOARD"
+hook_rcs 6 "$APID"
+ck hold-own-planned-released "0|1|continuing|0|" "$HRCS|$(conts)|$(hs sidA phase)|$(hs sidA pc_pid)|$(cat "$T/e-sidA")" "the board is deleted: the hook ends within 6 s and sends 繼續 once (continuing, pc_pid back to 0)"
+hooks_kill
+
+# claude ends while the planned flow's own compact holds (here the gates have nothing left to wait for, so the
+# hold's own look at abort_fn is what ends it): the hook ends without a key
+gfresh; echo stay > "$PLANNED_FILE"; sim sidA 300000
+sleep 300 & CP=$!; KILLS+=("$CP")
+NOW=$(date +%s); board "started $NOW" "checked $NOW"
+pstate sidA compacting
+IC_CLAUDE_PID=$CP send sidA PostCompact --arg trigger manual & APID=$!
+KILLS+=("$APID")
+sleep 3
+w1="$(hook_done "$APID" 0)|$(hs sidA phase)"
+kill "$CP"; wait "$CP" 2>/dev/null
+hook_rcs 6 "$APID"
+ck hold-own-planned-claude-gone "running|waiting 0|0|" "$w1 $HRCS|$(conts)|$(cat "$T/e-sidA")" "claude's process ends while the planned flow's hook holds: it ends within 6 s without sending 繼續"
+hooks_kill
+unset PLANNED_HOOK
+
+# ---- smart-compact unhold lets go of a hook that holds ----
+# uh <query>: `smart-compact unhold <query>` against the sessions of these rows; rc in UR, stdout in UO, stderr in UE
+uh() { UO="$(SMART_COMPACT_HELPERS="$T/common-helpers.sh" bash "$SRC/smart-compact" unhold "$1" 2>"$T/u-err")"; UR=$?; UE="$(cat "$T/u-err")"; }
+# project <sid> <name>: the session's directory is /home/u/<name> (sim gives every session the same one)
+project() { sed -i "s#/home/u/proj#/home/u/$2#" "$(grep -l "\"sessionId\":\"$1\"" "$SD"/*.json)"; }
+
+# a foreign compact (the user's /compact) is held, the round is not over: unhold ends the hook, sends no key, and the
+# round goes on
+gfresh; echo 'switch 2' > "$PLANNED_FILE"; sim sidA 300000; project sidA alpha; sim sidB 300000; project sidB beta
+NOW=$(date +%s); board "started $NOW"
+send sidA PreCompact --arg trigger manual
+send sidA PostCompact --arg trigger manual & APID=$!
+KILLS+=("$APID")
+sleep 2
+w1="$(hook_done "$APID" 0)|$(hs sidA phase)"
+PC="$(hs sidA pc_pid)"
+uh alpha
+hook_rcs 3 "$APID"
+ck unhold-releases "running|waiting|0|unheld alpha (n): sent SIGTERM to $PC||1|standby|0|0|0|present|" "$w1|$UR|$UO|$UE|$HRCS|$(hs sidA phase)|$(hs sidA held)|$(hs sidA pc_pid)|$(keys)|$(has_board)|$(cat "$T/e-sidA")" "the hook holds sidA's foreign compact: unhold alpha exits 0 and says so, the hook ends within 3 s (rc 1, as on any SIGTERM), sidA is back in standby (held 0, pc_pid 0), no key, the board is still there"
+hooks_kill
+
+# the planned flow's own compact is held: unhold ends that hook too, and no 繼續 goes out
+gfresh; echo stay > "$PLANNED_FILE"; sim sidA 300000; project sidA alpha
+NOW=$(date +%s); board "started $NOW" "checked $NOW"
+pstate sidA compacting
+send sidA PostCompact --arg trigger manual & APID=$!
+KILLS+=("$APID")
+sleep 3
+w1="$(hook_done "$APID" 0)|$(hs sidA phase)"
+PC="$(hs sidA pc_pid)"
+uh alpha
+hook_rcs 3 "$APID"
+ck unhold-planned-own "running|waiting|0|unheld alpha (n): sent SIGTERM to $PC||1|standby|0|0|present|" "$w1|$UR|$UO|$UE|$HRCS|$(hs sidA phase)|$(hs sidA pc_pid)|$(conts)|$(has_board)|$(cat "$T/e-sidA")" "the planned flow's own compact is held: unhold alpha exits 0, the hook ends within 3 s, sidA is back in standby (pc_pid 0), no 繼續, the board stays"
+hooks_kill
+
+# the helper fails while a hook holds: the default gate inside the hold says nothing (its "skipping rate-limit gate for
+# this turn" is about a turn, and the hold goes on), and nothing is typed
+gfresh; echo err > "$HMODE_FILE"; echo stay > "$PLANNED_FILE"; sim sidA 300000; sim sidB 300000
+NOW=$(date +%s); board "started $NOW" "checked $NOW"
+send sidA PreCompact --arg trigger manual
+send sidA PostCompact --arg trigger manual & APID=$!
+KILLS+=("$APID")
+sleep 3
+w1="$(hook_done "$APID" 0)|$(hs sidA phase)|$(cat "$T/e-sidA")"
+rm -f "$BOARD"
+hook_rcs 6 "$APID"
+ck hold-helper-error-quiet "running|waiting| 0|0|" "$w1 $HRCS|$(keys)|$(cat "$T/e-sidA")" "the helper answers error:x to the hold's questions: 3 s later the hook still holds with nothing on stderr; the board is deleted, it ends, no key, nothing on stderr"
+hooks_kill
+
+# ---- a waiting session types /compact into the idle sessions whose cache is still hot ----
+# __round_nudge <now> (what the gate's waiting branch calls): for every session that is idle or at a
+# shell, needs a compact (hot cache, big context, a send target) and has no progress of its own on the
+# board, types `/compact <text>` and records `session <sid> sent <now>`. sidA is the caller (self),
+# sidB the session that is nudged: pane %5, whose screen the fake tmux takes from $FAKE_SCREEN_DIR.
+export FAKE_SCREEN_DIR="$T/screens"
+NTXT="$(icx 'printf %s "$SMART_COMPACT_NUDGE_COMPACT_TEXT"')"
+# nfresh [status] [context]: sidA (self, idle, hot, big) and sidB (given status, default idle) with an empty input box in %5
+nfresh() {
+  gfresh; rm -rf "${FAKE_SCREEN_DIR:?}"; mkdir -p "$FAKE_SCREEN_DIR"
+  cp "$T/screen-empty" "$FAKE_SCREEN_DIR/%5"; echo "2 1 0" > "$FAKE_SCREEN_DIR/%5.cursor"
+  sim sidA 300000 idle; sim sidB "${2:-300000}" "${1:-idle}" %5
+  NOW=$(date +%s)
+}
+# nudge <now>: __round_nudge as sidA, its rc in NRC
+nudge() { SMART_COMPACT_SELF=sidA icx "__round_nudge $1" 2>"$T/err"; NRC=$?; }
+# sent <pane>: how many /compact <text> went to that pane
+sent() { grep -cxF "tmux -S /s send-keys -l -t $1 /compact $NTXT" "$FAKE_LOG"; }
+# in_waiting <now>: whether __round_waiting lists sidB
+in_waiting() { waiting "$1"; case " $WAIT " in *" sidB "*) echo yes ;; *) echo no ;; esac; }
+# bstate <sid> <key=value>...: adds those keys to the session's state file
+bstate() { local f="$IC_TMP_BASE/-x/$1/smart-compact-state"; shift; printf '%s\n' "$@" >> "$f"; }
+# bsb: sidB's line on the board
+bsb() { bd | grep '^session sidB '; }
+# crs: the CR-only send-keys that went to %5; keys5: every send-keys that went to %5
+crs() { grep -c "send-keys -l -t %5 $CR\$" "$FAKE_LOG"; }
+keys5() { grep -c 'send-keys -l -t %5' "$FAKE_LOG"; }
+
+ck nudge-text "這次 compact 是因為這台機器要切換帳號，趁這個 session 的 cache 還熱先壓縮，不是使用者要求的。摘要請保留目前做到哪裡、完成了什麼，以及每一個還在等使用者回答的問題。compact 之後不要開始新的工作，等使用者的下一個指令。" "$NTXT" "the text __round_nudge types is the one the ticket gives"
+
+nfresh; board "started $NOW"
+nudge "$NOW"
+ck nudge-hot-idle "0|1|0|started $NOW
+session sidB sent $NOW" "$NRC|$(sent %5)|$(grep -c 'send-keys -l -t %1' "$FAKE_LOG")|$(bd)" "sidB idle and hot: one /compact <text> goes to its pane %5 (none to self's %1) and the board has sidB sent now"
+ck nudge-cr "1" "$(grep -c "send-keys -l -t %5 $CR\$" "$FAKE_LOG")" "the text is followed by a CR"
+
+nfresh shell; board "started $NOW"
+nudge "$NOW"
+ck nudge-shell "1|session sidB sent $NOW" "$(sent %5)|$(bsb)" "sidB at a shell gets it too"
+
+nfresh; SIM_AGE=7200 sim sidB 300000 idle %5; board "started $NOW"
+nudge "$NOW"
+ck nudge-cold "0|started $NOW|no" "$(sent %5)|$(bd)|$(in_waiting "$NOW")" "sidB's cache went cold 2 h ago: nothing is sent, the board is as it was, and sidB is not waited for"
+
+nfresh waiting; board "started $NOW"
+nudge "$NOW"
+ck nudge-waiting-status "0|started $NOW|yes" "$(sent %5)|$(bd)|$(in_waiting "$NOW")" "sidB sits at a dialog (status waiting): no key goes in, and it is still waited for"
+
+nfresh busy; board "started $NOW"
+nudge "$NOW"
+ck nudge-busy "0|started $NOW" "$(sent %5)|$(bd)" "sidB is busy: nothing is sent (its own gate deals with it)"
+
+nfresh idle 100000; board "started $NOW"
+nudge "$NOW"
+ck nudge-small-context "0|started $NOW" "$(sent %5)|$(bd)" "sidB's context is 100000, below the minimum: nothing is sent"
+
+nfresh; board "started $NOW"
+printf '%s\n❯%shello\n%s\n' "$RULE" "$NB" "$RULE" > "$FAKE_SCREEN_DIR/%5"; echo "8 1 0" > "$FAKE_SCREEN_DIR/%5.cursor"
+nudge "$NOW"
+ck nudge-draft "0|session sidB skipped $NOW|no" "$(keys5)|$(bsb)|$(in_waiting "$NOW")" "sidB's input box holds a draft: no key goes to %5, sidB is marked skipped now and the round does not wait for it"
+# the board says compacting by the time the lock is taken: the draft does not turn it into skipped
+nfresh; board "started $NOW"
+printf '%s\n❯%shello\n%s\n' "$RULE" "$NB" "$RULE" > "$FAKE_SCREEN_DIR/%5"; echo "8 1 0" > "$FAKE_SCREEN_DIR/%5.cursor"
+FAKE_ON_CAPTURE="printf 'started %s\nsession sidB compacting %s\n' $NOW $((NOW - 10)) > '$BOARD'" nudge "$NOW"
+ck nudge-draft-compacting-kept "0|session sidB compacting $((NOW - 10))" "$(keys5)|$(bsb)" "sidB turns compacting on the board after its draft was seen and before the lock is taken: the compacting mark stays, nothing is sent"
+# a nudge whose text went in but whose CR did not (__mux_send types the two in two calls): on tmux the box then
+# holds exactly the nudge, and only the CR is sent; any other draft is left alone
+half_sent() { printf '%s\n❯%s%s\n%s\n' "$RULE" "$NB" "$1" "$RULE" > "$FAKE_SCREEN_DIR/%5"; echo "8 1 0" > "$FAKE_SCREEN_DIR/%5.cursor"; }
+nfresh; board "started $NOW"; half_sent "/compact $NTXT"
+nudge "$NOW"
+ck nudge-half-sent-resubmitted "0|1|1|session sidB sent $NOW" "$(sent %5)|$(crs)|$(keys5)|$(bsb)" "sidB's box holds exactly the nudge (its CR was lost): one CR and nothing else goes to %5, no second /compact text, and sent is on the board"
+nfresh; board "started $NOW"; half_sent "/compact $NTXT but with something else after it"
+nudge "$NOW"
+ck nudge-other-draft-untouched "0|session sidB skipped $NOW|no" "$(keys5)|$(bsb)|$(in_waiting "$NOW")" "a different draft in sidB's box (it only starts like the nudge): no key goes to %5, it is a draft like any other (skipped, not waited for), no sent"
+nfresh; board "started $NOW" "session sidB sent $((NOW - 30))"; half_sent "/compact $NTXT"
+nudge "$NOW"
+ck nudge-half-sent-fresh "0|session sidB sent $((NOW - 30))" "$(keys5)|$(bsb)" "the half-sent nudge is there but sent is 30 s old: no CR yet"
+nfresh; board "started $NOW"; half_sent "/compact $NTXT"
+FAKE_FAIL_SEND_KEYS=1 nudge "$NOW"
+ck nudge-half-sent-cr-fails "0|started $NOW" "$(sent %5)|$(bd)" "the CR fails as well: sent is not recorded, the next lap tries again"
+
+nfresh; board "started $NOW"
+printf '%s\n❯%sTry something\n%s\n' "$RULE" "$NB" "$RULE" > "$FAKE_SCREEN_DIR/%5"
+nudge "$NOW"
+ck nudge-placeholder "1" "$(sent %5)" "a suggested placeholder in the box is not a draft: it is sent"
+nfresh; board "started $NOW"
+echo "no input box on this screen" > "$FAKE_SCREEN_DIR/%5"
+nudge "$NOW"
+ck nudge-unsure-kept "0|started $NOW|yes" "$(keys5)|$(bd)|$(in_waiting "$NOW")" "no input box to be seen (unsure): no key, no mark, and sidB is still waited for (the next lap looks again)"
+
+nfresh; board "started $NOW" "session sidB sent $((NOW - 30))"
+nudge "$NOW"
+ck nudge-sent-fresh "0|session sidB sent $((NOW - 30))|yes" "$(sent %5)|$(bsb)|$(in_waiting "$NOW")" "sent 30 s ago: not sent again, the stamp stays, and sidB is still waited for"
+nfresh; board "started $NOW" "session sidB sent $((NOW - 119))"
+nudge "$NOW"
+ck nudge-sent-edge-fresh "0" "$(sent %5)" "sent 119 s ago (the limit is 120): not sent again"
+nfresh; board "started $NOW" "session sidB sent $((NOW - 130))"
+nudge "$NOW"
+ck nudge-sent-expired "1|session sidB sent $NOW" "$(sent %5)|$(bsb)" "sent 130 s ago and still not compacting: sent once more, the stamp is now"
+nfresh; board "started $NOW" "session sidB sent $((NOW - 120))"
+nudge "$NOW"
+ck nudge-sent-edge-expired "1" "$(sent %5)" "sent exactly 120 s ago: sent again"
+
+for st in compacting compacted exempt skipped; do
+  nfresh; board "started $NOW" "session sidB $st $((NOW - 10))"
+  nudge "$NOW"
+  ck "nudge-board-$st" "0|session sidB $st $((NOW - 10))" "$(sent %5)|$(bsb)" "the board has sidB as $st: nothing is sent and the line is kept"
+done
+
+# a compacting mark older than SMART_COMPACT_COMPACT_TTL_SEC has failed (the roll call stops waiting for it by the
+# mark alone): an idle hot session with one is typed into again, one with a fresh mark is not
+nfresh; board "started $NOW" "session sidB compacting $((NOW - 901))"
+nudge "$NOW"
+ck nudge-compacting-expired "1|session sidB sent $NOW" "$(sent %5)|$(bsb)" "compacting 901 s ago and the session is idle and hot (standby): its compact never finished, so /compact is typed again and the board has sent now"
+nfresh; board "started $NOW" "session sidB compacting $((NOW - 899))"
+nudge "$NOW"
+ck nudge-compacting-edge-fresh "0|session sidB compacting $((NOW - 899))" "$(sent %5)|$(bsb)" "compacting 899 s ago (the limit is 900): nothing is sent, the mark stays"
+nfresh; board "started $NOW" "session sidB compacting $((NOW - 900))"
+nudge "$NOW"
+ck nudge-compacting-edge-expired "1" "$(sent %5)" "compacting exactly 900 s ago: sent again"
+
+# the session's own compact is already lined up or going: a second /compact would compact twice. The phase is
+# the one the statusline shows (an expired one reads as standby), and a stopped one that has not expired is about to
+# type its own /compact from idle_prompt
+for ph in queued to-compact stopping compacting waiting continuing; do
+  nfresh; board "started $NOW"; bstate sidB "phase=$ph" "kind=forced" "phase_at=$NOW" "pc_pid=$$"
+  nudge "$NOW"
+  ck "nudge-phase-$ph" "0|started $NOW" "$(sent %5)|$(bd)" "sidB's own phase is $ph: nothing is sent"
+done
+for ph in armed standby; do
+  nfresh; board "started $NOW"; bstate sidB "phase=$ph" "kind=planned" "phase_at=$NOW"
+  nudge "$NOW"
+  ck "nudge-phase-$ph" "1|session sidB sent $NOW" "$(sent %5)|$(bsb)" "sidB's own phase is $ph: sent (the planned flow's PreCompact takes over)"
+done
+nfresh; board "started $NOW"; bstate sidB "phase=stopped" "kind=planned" "phase_at=$NOW"
+nudge "$NOW"
+ck nudge-phase-stopped-young "0|started $NOW" "$(sent %5)|$(bd)" "sidB is stopped and young: its own idle_prompt is about to type /compact and 繼續, so nothing is sent"
+nfresh; board "started $NOW"; bstate sidB "phase=stopped" "kind=planned" "phase_at=$((NOW - 901))"
+nudge "$NOW"
+ck nudge-phase-stopped-old "1|session sidB sent $NOW" "$(sent %5)|$(bsb)" "sidB has been stopped for 901 s (the limit is 900): it reads as standby, sent"
+nfresh; board "started $NOW"; bstate sidB "phase=stopping" "kind=forced" "phase_at=$((NOW - 121))"
+nudge "$NOW"
+ck nudge-phase-stopping-expired "1|session sidB sent $NOW" "$(sent %5)|$(bsb)" "sidB has been stopping for 121 s (the limit is 120) and an idle session runs no hook to expire it: it reads as standby, sent"
+
+# a session id with a space in it cannot be put on the board: it gets no key
+nfresh busy; board "started $NOW"; sim "sid B" 300000 idle %5
+nudge "$NOW"
+ck nudge-sid-space "0|0|started $NOW" "$NRC|$(keys5)|$(bd)" "a session whose id has a space in it (and is otherwise a candidate): no key, no board line"
+
+nfresh; board "started $NOW"
+nudge "$NOW"
+ck nudge-self "0" "$(grep -c 'send-keys -l -t %1' "$FAKE_LOG")" "sidA, the caller, is idle and hot as well: nothing goes to its pane %1"
+
+nfresh; rm -f "$BOARD"
+nudge "$NOW"
+ck nudge-no-board "0|0|absent|absent|0" "$NRC|$(sent %5)|$([ -e "$BOARD" ] && echo present || echo absent)|$([ -e "$BOARD.lock" ] && echo present || echo absent)|$(grep -c capture-pane "$FAKE_LOG")" "no board: nothing is sent, no board and no lock file made, the panes are not even looked at"
+
+# the round ends between the pick and the send
+nfresh; board "started $NOW"
+FAKE_ON_CAPTURE="rm -f '$BOARD'" nudge "$NOW"
+ck nudge-board-gone "0|0|absent" "$NRC|$(sent %5)|$([ -e "$BOARD" ] && echo present || echo absent)" "the board is deleted after sidB is picked and before the lock is taken: nothing is sent, no board is made"
+
+nfresh; board "started $NOW"
+FAKE_FAIL_SEND_KEYS=1 nudge "$NOW"
+ck nudge-send-fails "0|1|started $NOW|yes" "$NRC|$(keys5)|$(bd)|$(in_waiting "$NOW")" "tmux fails to send: the send was tried once, sent is not recorded (the next lap tries again), rc is still 0"
+
+# two waiters (both sidA, so both pick only sidB) pick it together: the one that takes the lock second sees the first one's sent
+nfresh; board "started $NOW"
+export FAKE_ON_CAPTURE='sleep 0.5'
+SMART_COMPACT_SELF=sidA icx "__round_nudge $NOW" 2>/dev/null & n1=$!
+SMART_COMPACT_SELF=sidA icx "__round_nudge $NOW" 2>/dev/null & n2=$!
+wait "$n1" "$n2"
+unset FAKE_ON_CAPTURE
+ck nudge-two-waiters-one-send "1|session sidB sent $NOW" "$(sent %5)|$(bsb)" "two waiters (both sidA) pick sidB at the same time, both looking at its box before either sends: it gets one /compact, not two"
+
+# through the gate
+nfresh; echo sw2 > "$HMODE_FILE"
+gate_bg n1 sidA
+sleep 2
+w1="$(sent %5)|$(bd | grep -c '^session sidB sent ')"
+sleep 1
+ck nudge-from-gate "1|1|1|0|running" "$w1|$(sent %5)|$(switched)|$(wait_rc n1 0)" "a gate that waits for sidB (idle, hot) types one /compact into it within 2 s and puts sent on the board; one more lap (1 s) later it is still one, and the gate still waits"
+gate_kill
+
+nfresh; echo sw2 > "$HMODE_FILE"; echo 'switch 2' > "$PLANNED_FILE"
+gate_bg n2 sidA "" "" planned
+sleep 2
+w1="$(sent %5)|$(bd | grep -c '^session sidB sent ')"
+sleep 1
+ck nudge-from-planned-gate "1|1|1|0|running" "$w1|$(sent %5)|$(switched)|$(wait_rc n2 0)" "the same through a gate in planned mode: one /compact within 2 s, still one a lap later"
+gate_kill
+
+# nobody is waited for, another session just holds the right to switch: nothing is nudged
+nfresh; echo sw2 > "$HMODE_FILE"
+board "started $NOW" "switching sidZ $((NOW + 100))" "session sidB compacted $NOW"
+GATE_PRE='__round_nudge() { echo NUDGE-CALLED >> "$FAKE_LOG"; }' gate_bg n3 sidA
+sleep 2.5
+ck nudge-not-when-list-empty "running|0|0" "$(wait_rc n3 0)|$(grep -c NUDGE-CALLED "$FAKE_LOG")|$(grep -c capture-pane "$FAKE_LOG")" "the list is empty and another session holds the right to switch: the gate waits and __round_nudge is not called"
+gate_kill
+nfresh; echo sw2 > "$HMODE_FILE"
+GATE_PRE='__round_nudge() { echo NUDGE-CALLED >> "$FAKE_LOG"; }' gate_bg n4 sidA
+sleep 1.5
+ck nudge-called-when-list-not-empty "1" "$([ "$(grep -c NUDGE-CALLED "$FAKE_LOG")" -ge 1 ] && echo 1 || echo 0)" "the control: with sidB on the list the gate calls __round_nudge"
+gate_kill
+unset FAKE_SCREEN_DIR
+
+# ---- /smart-compact-exempt: a session leaves this round by its own word (the planned flow's UserPromptSubmit) ----
+# sfield <sid> <key>: the last value of that key in the session's state file; sstate <sid>: the whole file
+sfield() { sed -n "s/^$2=//p" "$IC_TMP_BASE/-x/$1/smart-compact-state" | tail -n1; }
+# as_waiting <self> <now>: the sorted list __round_waiting prints for that caller, space separated
+# ebd: a board the hook's gate leaves alone (a checked line that is not due: the gate would end a round the helper no longer asks for)
+ebd() { board "started $NOW" "gen ex" "checked $NOW"; }
+as_waiting() { local w; w="$(SMART_COMPACT_SELF="$1" icx "__round_waiting $2" 2>/dev/null | sort | tr '\n' ' ')"; printf '%s' "${w% }"; }
+gfresh; NOW=$(date +%s); sim sidA 300000; sim sidB 300000; ebd
+w0="$(as_waiting sidB "$NOW")"
+send sidA UserPromptSubmit --arg prompt "/smart-compact-exempt"
+line="$(bd | grep '^session sidA ')"; ep="${line##* }"
+ck exempt-skill-marks "sidA|session sidA exempt|yes|" "$w0|${line% *}|$([ "${ep:-0}" -ge "$NOW" ] 2>/dev/null && echo yes)|$(as_waiting sidB "$NOW")" "the board is on and sidA is on sidB's list: /smart-compact-exempt as sidA's prompt puts 'session sidA exempt <epoch>' on the board and the list has no sidA"
+gfresh; NOW=$(date +%s); sim sidA 300000; sim sidB 300000; ebd
+send sidA UserPromptSubmit --arg prompt "$(printf '<!-- smart-compact:exempt -->\n\nThe user ran /smart-compact-exempt. Reply with one sentence.')"
+ck exempt-skill-marker "exempt|" "$(bd | sed -n 's/^session sidA \([a-z]*\) .*/\1/p')|$(as_waiting sidB "$NOW")" "the prompt is the skill's expanded text (the marker comment): the same, sidA is exempt and not on the list"
+
+gfresh; sim sidA 300000; sim sidB 300000
+pstate sidA standby
+send sidA UserPromptSubmit --arg prompt "/smart-compact-exempt"
+ck exempt-skill-no-board "absent|standby|0|0|1" "$(has_board)|$(sfield sidA phase)|$(sfield sidA skip)|$(sfield sidA suppress)|$(sfield sidA dirty)" "no board: the prompt makes none, and sidA's state is as it was (standby, no skip, no suppress) but for dirty (it counts the prompt)"
+
+# the user is not speaking: the exemption does not take a stopped flow over, and does not touch skip or suppress
+gfresh; NOW=$(date +%s); sim sidA 300000; sim sidB 300000; ebd
+pstate sidA stopped skip=1 suppress=1 suppress_key=K
+send sidA UserPromptSubmit --arg prompt "/smart-compact-exempt"
+ck exempt-skill-stopped "stopped|1|1|K|session sidA exempt" "$(sfield sidA phase)|$(sfield sidA skip)|$(sfield sidA suppress)|$(sfield sidA suppress_key)|$(bd | grep '^session sidA' | cut -d' ' -f1-3)" "sidA's planned flow is stopped (skip and suppress set): /smart-compact-exempt leaves phase, skip and suppress as they were (it is not the user interrupting), and sidA is exempt on the board"
+
+# a gate that waits for sidC ends its wait one lap after sidC exempts itself
+gfresh; echo sw2 > "$HMODE_FILE"; NOW=$(date +%s); sim sidC 300000
+gate_bg ex sidA
+sleep 2
+w1="$(wait_rc ex 0)|$(switched)"
+send sidC UserPromptSubmit --arg prompt "/smart-compact-exempt"
+ck exempt-skill-ends-wait "running|0|0|1|absent" "$w1|$(wait_rc ex 4)|$(switched)|$(has_board)" "a gate waits for sidC (no switch after 2 s); sidC exempts itself: within two laps the gate returns 0, switches once and the round ends"
+gate_kill
+
+ck helper-not-under-lock "" "$(cat "$VIOL" 2>/dev/null)" "no helper call arrived while the board's lock was held"
+
+unset FAKE_SCREEN FAKE_CURSOR TMUX TMUX_PANE
+exit $fail

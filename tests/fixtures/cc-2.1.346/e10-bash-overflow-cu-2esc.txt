@@ -1,0 +1,31 @@
+  line 28
+  line 29
+  line 30
+  line 31
+  line 32
+  line 33
+  line 34
+  line 35
+  line 36
+  line 37
+  line 38
+  m
+
+  Did not run 1 call
+  ⎿  $ X=/tmp/a; touch "$X" && echo done
+  ⎿  Interrupted · What should Claude do instead?
+
+─── ↑ 30 more ──────────────────────────────────────────────────────────────────────────────────────
+  line 31
+  line 32
+  line 33
+  line 34
+  line 35
+  line 36
+  line 37
+  line 38
+  line 39
+  line 40
+────────────────────────────────────────────────────────────────────────────────────────────────────
+  ⏸ manual mode on
+cursor=9,27

@@ -63,9 +63,37 @@ run_gate() {
 }
 secs_between() { awk -v v="${1##*secs=}" -v lo="$2" -v hi="$3" 'BEGIN{exit !(v>=lo && v<=hi)}'; }
 
+# ---- __mux_type on screen: the text arrives verbatim through a register paste, never `stuff` ----
+# (stuff interprets $VAR, ^X and backslashes: ^M would submit the box). A stub screen of this test
+# keeps what readreg reads (the file is gone afterwards).
+mkdir -p "$T/scrstub"
+cat > "$T/scrstub/screen" <<'SCR'
+#!/usr/bin/env bash
+printf 'screen %s\n' "$*" >> "$SCR_LOG"
+prev2='' prev=''
+for a in "$@"; do
+  [ "$prev2" = readreg ] && cp "$a" "$SCR_LOG.reg-$prev"
+  prev2="$prev" prev="$a"
+done
+exit 0
+SCR
+chmod +x "$T/scrstub/screen"
+iso_guard "$T/scrstub:$PATH" "$T/scrstub"
+for txt in 'go to $HOME now' 'a ^M b ^C c' 'back\slash \\ and \n' "quotes ' and \" mixed" '先看 `ls` 再說'; do
+  rm -f "$T/scr.log"*; : > "$T/scr.log"
+  PATH="$T/scrstub:$PATH" SCR_LOG="$T/scr.log" bash -c '. "$1"; __mux_type screen 123.x 2 "$2"' _ "$T/common-helpers.sh" "$txt"
+  reg="$(ls "$T/scr.log.reg-"* 2>/dev/null | head -n1)"
+  got="$([ -n "$reg" ] && cat "$reg")"
+  [ "$got" = "$txt" ] && pass "mux-type-screen-verbatim [$txt]" "readreg gets the exact text" || bad "mux-type-screen-verbatim [$txt]" "$txt" "$got"
+  if grep -q -- '-X stuff' "$T/scr.log" || ! grep -q -- "-X paste ${reg##*reg-}\$" "$T/scr.log"; then
+    bad "mux-type-screen-paste [$txt]" "readreg then paste of that register, no stuff" "$(cat "$T/scr.log")"
+  else pass "mux-type-screen-paste [$txt]" "readreg then paste, no stuff (so no CR)"; fi
+done
+[ -z "$(find "$IC_TMP_BASE" -name 'ic-type.*' 2>/dev/null)" ] && pass mux-type-screen-tempfile-gone "the temp file is removed" || bad mux-type-screen-tempfile-gone "removed" "$(find "$IC_TMP_BASE" -name 'ic-type.*')"
+
 # ---- sourcing the library ----
 out="$(bash -c 'set -u; . "$1"; declare -F __field >/dev/null && echo has_field; echo "${SMART_COMPACT_WARN_TASKS}/${SMART_COMPACT_ARM_TASKS}/${SMART_COMPACT_MARKER}/${SMART_COMPACT_RATE_SAMPLES}/${SMART_COMPACT_HISTORY_PER_ACCOUNT}/${SMART_COMPACT_SENT_TTL_SEC}/${SMART_COMPACT_COMPACT_TTL_SEC}/${SMART_COMPACT_STOPPED_TTL_SEC}/${SMART_COMPACT_CONTINUE_TEXT}"' _ "$T/common-helpers.sh" 2>&1)"
-[ "$out" = '4/2/[[STOP_FOR_COMPACT]]/5/20/120/900/900/繼續' ] && pass source "set -u: no __field, constants defined, no output" || bad source "constants" "$out"
+[ "$out" = '4/2/[[STOP_FOR_COMPACT]]/5/20/120/900/80/繼續' ] && pass source "set -u: no __field, constants defined, no output" || bad source "constants" "$out"
 src_out="$(bash -c 'set -u; . "$1"' _ "$T/common-helpers.sh" 2>&1 </dev/null)"
 [ -z "$src_out" ] && pass source-quiet "sourcing prints nothing" || bad source-quiet "output" "$src_out"
 for v in PAUSE PLANNED_COMPACT CANCEL; do
@@ -521,9 +549,9 @@ seq_set ok
   && pass stamp-no-transcript "no transcript_path -> nothing written" || bad stamp-no-transcript "wrote" "$(find "$IC_TMP_BASE" -name 'turn_*')"
 
 # ---- state file ----
-KEYS="phase kind phase_at skip suppress suppress_key suppress_win suppress_resets dirty ledger ledger_done last_record_ledger armed_key armed_win armed_resets cheap_obs inputbox_fail pending_inject stop_pending interrupted pc_pid held mux"
+KEYS="phase kind phase_at skip skip_key skip_win skip_resets pause pause_obs user_compact suppress suppress_key suppress_win suppress_resets dirty ledger ledger_done last_record_ledger armed_key armed_win armed_resets cheap_obs inputbox_fail pending_inject stop_pending interrupted pc_pid pc_start held ahead mux"
 DUMP='for k in '"$KEYS"'; do n=IC_$k; printf "%s=%s\n" "$k" "${!n}"; done'
-DEFAULTS="$(printf '%s\n' phase=standby kind= phase_at=0 skip=0 suppress=0 suppress_key= suppress_win= suppress_resets=0 dirty=0 ledger= ledger_done=0 last_record_ledger= armed_key= armed_win= armed_resets=0 cheap_obs= inputbox_fail=0 pending_inject= stop_pending=0 interrupted=0 pc_pid=0 held=0 mux=)"
+DEFAULTS="$(printf '%s\n' phase=standby kind= phase_at=0 skip=0 skip_key= skip_win= skip_resets=0 pause=0 pause_obs= user_compact=0 suppress=0 suppress_key= suppress_win= suppress_resets=0 dirty=0 ledger= ledger_done=0 last_record_ledger= armed_key= armed_win= armed_resets=0 cheap_obs= inputbox_fail=0 pending_inject= stop_pending=0 interrupted=0 pc_pid=0 pc_start=0 held=0 ahead=0 mux=)"
 # sc '<script>': the script runs in a fresh bash with the library sourced under set -u
 sc() { bash -c 'set -u; . "$1"; shift; eval "$1"' _ "$T/common-helpers.sh" "$1"; }
 
@@ -533,16 +561,16 @@ out="$(sc "IC_phase=armed IC_dirty=7 IC_cheap_obs=old; __state_read '$T/sess/mis
 out="$(sc "__state_read ''; $DUMP" 2>&1)"
 [ "$out" = "$DEFAULTS" ] && pass state-no-dir "empty session dir -> defaults" || bad state-no-dir "got" "$out"
 
-sc "IC_phase=to-compact IC_phase_at=1700000000 IC_skip=1 IC_suppress=1 IC_suppress_key=sk IC_suppress_win=5h IC_suppress_resets=1700000500 IC_dirty=3 IC_ledger=/a/b/ledger.md IC_ledger_done=4 IC_last_record_ledger=/a/c/progress.md IC_armed_key=ak IC_armed_win=7d IC_armed_resets=1700009999 IC_cheap_obs='3 4  5=x' IC_inputbox_fail=2 IC_pending_inject='繼續 now' IC_kind=forced IC_stop_pending=1 IC_interrupted=1 IC_pc_pid=4242 IC_held=1 IC_mux='tmux /s/sock %3'; __state_write '$SD'"
+sc "IC_phase=to-compact IC_phase_at=1700000000 IC_skip=1 IC_skip_key=kk1 IC_skip_win=7d IC_skip_resets=1700000700 IC_pause=1 IC_pause_obs='k 1 2' IC_user_compact=1 IC_suppress=1 IC_suppress_key=sk IC_suppress_win=5h IC_suppress_resets=1700000500 IC_dirty=3 IC_ledger=/a/b/ledger.md IC_ledger_done=4 IC_last_record_ledger=/a/c/progress.md IC_armed_key=ak IC_armed_win=7d IC_armed_resets=1700009999 IC_cheap_obs='3 4  5=x' IC_inputbox_fail=2 IC_pending_inject='繼續 now' IC_kind=forced IC_stop_pending=1 IC_interrupted=1 IC_pc_pid=4242 IC_pc_start=987654 IC_held=1 IC_ahead=1 IC_mux='tmux /s/sock %3'; __state_write '$SD'"
 [ -f "$SD/smart-compact-state" ] && [ "$(ls -A "$SD" | wc -l)" = 1 ] && pass state-write "mkdir -p, one file, no temp left behind" || bad state-write "dir" "$(ls -A "$SD" 2>&1)"
-want="$(printf '%s\n' phase=to-compact kind=forced phase_at=1700000000 skip=1 suppress=1 suppress_key=sk suppress_win=5h suppress_resets=1700000500 dirty=3 ledger=/a/b/ledger.md ledger_done=4 last_record_ledger=/a/c/progress.md armed_key=ak armed_win=7d armed_resets=1700009999 'cheap_obs=3 4  5=x' inputbox_fail=2 'pending_inject=繼續 now' stop_pending=1 interrupted=1 pc_pid=4242 held=1 'mux=tmux /s/sock %3')"
+want="$(printf '%s\n' phase=to-compact kind=forced phase_at=1700000000 skip=1 skip_key=kk1 skip_win=7d skip_resets=1700000700 pause=1 'pause_obs=k 1 2' user_compact=1 suppress=1 suppress_key=sk suppress_win=5h suppress_resets=1700000500 dirty=3 ledger=/a/b/ledger.md ledger_done=4 last_record_ledger=/a/c/progress.md armed_key=ak armed_win=7d armed_resets=1700009999 'cheap_obs=3 4  5=x' inputbox_fail=2 'pending_inject=繼續 now' stop_pending=1 interrupted=1 pc_pid=4242 pc_start=987654 held=1 ahead=1 'mux=tmux /s/sock %3')"
 [ "$(sc "__state_read '$SD'; $DUMP")" = "$want" ] && pass state-roundtrip "every key survives write -> read (spaces, '=' and CJK in values)" || bad state-roundtrip "got" "$(sc "__state_read '$SD'; $DUMP")"
 [ "$(cat "$SD/smart-compact-state")" = "$want" ] && pass state-format "plain key=value lines" || bad state-format "file" "$(cat "$SD/smart-compact-state")"
 
 mkdir -p "$T/g"
 printf 'phase=bogus\n\nphase_at\n=x\nskip=1\ndirty=abc\nsuppress_key=kk\nunknown=zz\nsuppress_resets=-5\nlinewithout\nledger_done=x1\narmed_win=7d\ncheap_obs=a=b c\narme' > "$T/g/smart-compact-state"
 out="$(sc "__state_read '$T/g'; $DUMP" 2>&1)"
-want="$(printf '%s\n' phase=standby kind= phase_at=0 skip=1 suppress=0 suppress_key=kk suppress_win= suppress_resets=0 dirty=0 ledger= ledger_done=0 last_record_ledger= armed_key= armed_win=7d armed_resets=0 'cheap_obs=a=b c' inputbox_fail=0 pending_inject= stop_pending=0 interrupted=0 pc_pid=0 held=0 mux=)"
+want="$(printf '%s\n' phase=standby kind= phase_at=0 skip=1 skip_key= skip_win= skip_resets=0 pause=0 pause_obs= user_compact=0 suppress=0 suppress_key=kk suppress_win= suppress_resets=0 dirty=0 ledger= ledger_done=0 last_record_ledger= armed_key= armed_win=7d armed_resets=0 'cheap_obs=a=b c' inputbox_fail=0 pending_inject= stop_pending=0 interrupted=0 pc_pid=0 pc_start=0 held=0 ahead=0 mux=)"
 [ "$out" = "$want" ] && pass state-garbage "bogus phase, '=x', no-'=', non-numbers, unknown key, truncated tail -> defaults, rest kept, no output" || bad state-garbage "got" "$out"
 : > "$T/g/smart-compact-state"
 [ "$(sc "__state_read '$T/g'; $DUMP" 2>&1)" = "$DEFAULTS" ] && pass state-empty "empty file -> defaults" || bad state-empty "got" "$(sc "__state_read '$T/g'; $DUMP" 2>&1)"
@@ -591,10 +619,55 @@ sc "IC_phase=armed IC_dirty=2; __state_write '$T/g'"
 rm -f "$T/g/smart-compact-state"
 
 # __phase_set
-out="$(sc "IC_phase=armed IC_skip=1 IC_pending_inject=x IC_phase_at=5; b=\$(date +%s); __phase_set standby; a=\$(date +%s); echo \"\$IC_phase \$IC_skip [\$IC_pending_inject] \$((IC_phase_at>=b && IC_phase_at<=a))\"")"
-[ "$out" = "standby 0 [] 1" ] && pass setphase-standby "standby clears skip and pending_inject, stamps phase_at" || bad setphase-standby "got" "$out"
+out="$(sc "IC_phase=armed IC_skip=1 IC_skip_key=K IC_skip_win=5h IC_skip_resets=9 IC_pending_inject=x IC_phase_at=5; b=\$(date +%s); __phase_set standby; a=\$(date +%s); echo \"\$IC_phase \$IC_skip \$IC_skip_key \$IC_skip_win \$IC_skip_resets [\$IC_pending_inject] \$((IC_phase_at>=b && IC_phase_at<=a))\"")"
+[ "$out" = "standby 1 K 5h 9 [] 1" ] && pass setphase-standby "standby keeps the window's skip (#98), clears pending_inject, stamps phase_at" || bad setphase-standby "got" "$out"
 out="$(sc "IC_phase=armed IC_skip=1 IC_pending_inject=x; __phase_set to-compact; echo \"\$IC_phase \$IC_skip [\$IC_pending_inject]\"")"
 [ "$out" = "to-compact 1 []" ] && pass setphase-other "other phase keeps skip, clears pending_inject" || bad setphase-other "got" "$out"
+
+# __skip_holds <key> <r5> <r7> (#98): on the IC_* just read, 0 while /smart-compact-skip still holds for the account and
+# window of now (the window's reset within 3 s of the recorded one), 1 when there is no skip or it is for another
+# account or window; what cannot be compared (nothing recorded, or nothing known of now) holds
+# rows: <skip> <skip_key> <skip_win> <skip_resets> <key> <r5> <r7> <want rc>
+while read -r sk skey swin sres key r5 r7 want; do
+  [ "$skey" = - ] && skey=''; [ "$swin" = - ] && swin=''; [ "$key" = - ] && key=''; [ "$r5" = - ] && r5=''; [ "$r7" = - ] && r7=''
+  out="$(sc "IC_skip=$sk IC_skip_key='$skey' IC_skip_win='$swin' IC_skip_resets=$sres; __skip_holds '$key' '$r5' '$r7'; echo \$?")"
+  [ "$out" = "$want" ] && pass "skip-holds [$sk $skey $swin $sres | $key $r5 $r7]" "rc $want" || bad "skip-holds [$sk $skey $swin $sres | $key $r5 $r7]" "rc $want" "got $out"
+done <<'ROWS'
+0 K 5h 100 K 100 900 1
+1 K 5h 100 K 100 900 0
+1 K 5h 100 K 103 900 0
+1 K 5h 100 K 97 900 0
+1 K 5h 100 K 104 900 1
+1 K 5h 100 K 96 900 1
+1 K 5h 100 K 18100 900 1
+1 K 7d 900 K 18100 900 0
+1 K 7d 900 K 100 1500 1
+1 K 5h 100 L 100 900 1
+1 - - 0 L 100 900 0
+1 K 5h 100 - - - 0
+1 K 5h 100 K - 900 0
+1 K - 0 K 100 900 0
+1 K - 0 L 100 900 1
+ROWS
+# a key of `-` is the helper's `current` with no usage data (`none - 0 0 0 0`): nothing known, the skip holds, as
+# suppress does; a fourth argument is the helper's tolerance (its `current` line), 3 s without one
+# rows: <skip_resets> <key> <r5> <tol> <want rc>
+while read -r sres key r5 tol want; do
+  [ "$tol" = - ] && tol=''
+  out="$(sc "IC_skip=1 IC_skip_key=K IC_skip_win=5h IC_skip_resets=$sres; __skip_holds '$key' '$r5' 900 '$tol'; echo \$?")"
+  [ "$out" = "$want" ] && pass "skip-holds-tol [$sres | $key $r5 tol=$tol]" "rc $want" || bad "skip-holds-tol [$sres | $key $r5 tol=$tol]" "rc $want" "got $out"
+done <<'ROWS'
+100 - 0 - 0
+100 - 0 3 0
+100 K 105 5 0
+100 K 106 5 1
+100 K 95 5 0
+100 K 104 - 1
+100 K 101 0 1
+ROWS
+# __skip_clear: the skip and its window are gone (what resume, #97, calls)
+out="$(sc "IC_skip=1 IC_skip_key=K IC_skip_win=5h IC_skip_resets=9 IC_suppress=1; __skip_clear; echo \"\$IC_skip [\$IC_skip_key] [\$IC_skip_win] \$IC_skip_resets \$IC_suppress\"")"
+[ "$out" = "0 [] [] 0 1" ] && pass skip-clear "__skip_clear empties skip and its window, nothing else" || bad skip-clear "got" "$out"
 
 # kind follows the owner rule: standby clears it, a phase set from an empty kind makes it planned
 out="$(sc "IC_phase=standby IC_kind=''; __phase_set armed; echo \"\$IC_phase [\$IC_kind]\"")"
@@ -644,18 +717,31 @@ ttl_run() {  # ttl_run <phase> <age> -> "rc phase suppress key/win/resets skip"
   printf 'phase=%s\nphase_at=1700000000\nskip=1\ndirty=2\n%s\n' "$1" "$suppress_kw" > "$d/smart-compact-state"
   sc "__state_read '$d'; __phase_ttl_check $((1700000000 + $2)); r=\$?; echo \"\$r \$IC_phase \$IC_suppress \$IC_suppress_key/\$IC_suppress_win/\$IC_suppress_resets \$IC_skip \$IC_dirty\""
 }
-for row in "to-compact 120" "continuing 120" "compacting 900" "stopped 900"; do
+for row in "to-compact 120" "continuing 120" "compacting 900" "stopped 80"; do
   set -- $row
   [ "$(ttl_run "$1" "$2")" = "1 $1 0 //0 1 2" ] && pass "ttl-$1-edge" "$2 s -> unchanged" || bad "ttl-$1-edge" "got" "$(ttl_run "$1" "$2")"
-  [ "$(ttl_run "$1" "$(($2 + 1))")" = "0 standby 1 AK/5h/1700004000 0 2" ] && pass "ttl-$1-expired" "$(($2 + 1)) s -> standby, suppress=1, armed_* copied, skip cleared" || bad "ttl-$1-expired" "got" "$(ttl_run "$1" "$(($2 + 1))")"
+  [ "$(ttl_run "$1" "$(($2 + 1))")" = "0 standby 1 AK/5h/1700004000 1 2" ] && pass "ttl-$1-expired" "$(($2 + 1)) s -> standby, suppress=1, armed_* copied, the window's skip kept (#98)" || bad "ttl-$1-expired" "got" "$(ttl_run "$1" "$(($2 + 1))")"
 done
-for ph in armed waiting standby; do
+for ph in armed waiting standby paused; do
   [ "$(ttl_run "$ph" 864000)" = "1 $ph 0 //0 1 2" ] && pass "ttl-$ph-never" "10 days -> unchanged" || bad "ttl-$ph-never" "got" "$(ttl_run "$ph" 864000)"
 done
 ttl_forced="$T/ttlf"; mkdir -p "$ttl_forced"
 printf 'phase=compacting\nkind=forced\nphase_at=1700000000\n' > "$ttl_forced/smart-compact-state"
 [ "$(sc "__state_read '$ttl_forced'; __phase_ttl_check 1700864000; echo \"\$? \$IC_phase \$IC_kind\"")" = "1 compacting forced" ] && pass ttl-forced-owned "a forced-owned phase is not expired by the planned flow's TTL" || bad ttl-forced-owned "got" "$(sc "__state_read '$ttl_forced'; __phase_ttl_check 1700864000; echo \"\$? \$IC_phase \$IC_kind\"")"
 [ "$(ttl_run to-compact 119)" = "1 to-compact 0 //0 1 2" ] && pass ttl-young "well under the TTL -> unchanged" || bad ttl-young "got" "$(ttl_run to-compact 119)"
+
+# paused: a phase of the planned flow that is read back as it is (not dropped as unknown)
+d="$T/paused"; mkdir -p "$d"
+printf 'phase=paused\nkind=planned\npause=1\npause_obs=K 1 2\nuser_compact=1\n' > "$d/smart-compact-state"
+ck_out="$(sc "__state_read '$d'; echo \"\$IC_phase \$IC_kind \$IC_pause \$IC_pause_obs \$IC_user_compact\"")"
+[ "$ck_out" = "paused planned 1 K 1 2 1" ] && pass state-read-paused "paused, pause, pause_obs and user_compact are read back" || bad state-read-paused "paused planned 1 K 1 2 1" "$ck_out"
+# __phase_set: leaving paused uses the pause flag up; any other move (standby included) keeps it
+ps_run() { sc "IC_phase=$1 IC_kind=planned IC_pause=1 IC_user_compact=0; __phase_set $2; echo \"\$IC_phase \$IC_pause\""; }
+got="$(ps_run paused standby)|$(ps_run paused compacting)|$(ps_run paused paused)|$(ps_run continuing standby)|$(ps_run stopped armed)|$(ps_run armed stopped)"
+[ "$got" = "standby 0|compacting 0|paused 1|standby 1|armed 1|stopped 1" ] && pass phase-set-leaves-paused-clears-pause "only leaving paused clears pause" || bad phase-set-leaves-paused-clears-pause "standby 0|compacting 0|paused 1|standby 1|armed 1|stopped 1" "$got"
+# user_compact (a compact the user started from paused: no 繼續) belongs to one flow: standby clears it
+got="$(sc "IC_phase=waiting IC_kind=planned IC_user_compact=1; __phase_set standby; echo \$IC_user_compact")"
+[ "$got" = 0 ] && pass phase-set-standby-clears-user-compact "standby clears user_compact" || bad phase-set-standby-clears-user-compact "0" "$got"
 
 # __phase_display
 d="$T/disp"; mkdir -p "$d"
@@ -1175,6 +1261,12 @@ out="$(ibs '(3,20)/(80,24)+1024 +flow UTF-8 0(claude)' 'screen 123.x 2')"
 [ "$out" = empty ] && pass box-screen-empty "hardcopy bytes o\\xa0 between NUL rules, cursor col 3 -> empty" || bad box-screen-empty "got" "$out"
 grep -qE '^screen -S 123\.x -p 2 -X hardcopy /' "$FAKE_LOG" && grep -qxF 'screen -S 123.x -p 2 -Q info' "$FAKE_LOG" \
   && pass box-screen-target "hardcopy (absolute file) and -Q info aimed at -S <sty> -p <window>" || bad box-screen-target "log" "$(cat "$FAKE_LOG")"
+# (#102) screen 4.09 shows the answer of `-Q info` as a message and then stops updating the window
+# (output and typed keys) for msgwait (5 s): measured with the real Claude Code, a Ctrl+S sent right
+# after the hook read the box landed seconds late. So msgwait is 0 around the query, then screen's
+# default 5 again (screen cannot tell the old value), also when the query fails.
+mw="$(grep -oE -e '-X msgwait [0-9]+$' -e '-Q info$' "$FAKE_LOG" | paste -sd' ')"
+[ "$mw" = "-X msgwait 0 -Q info -X msgwait 5" ] && pass box-screen-info-msgwait "msgwait 0, -Q info, msgwait 5" || bad box-screen-info-msgwait "msgwait 0 -Q info msgwait 5" "$mw"
 hc="$(sed -n 's/^screen .* -X hardcopy //p' "$FAKE_LOG")"
 [[ "$hc" == "$IC_TMP_BASE"/* ]] && [ ! -e "$hc" ] && pass box-screen-tmpfile "hardcopy file under IC_TMP_BASE, removed afterwards" || bad box-screen-tmpfile "file" "$hc"
 sfix "$SH$SR\no\xa0Try \"fix lint errors\"\n$SR\n"
@@ -1200,10 +1292,46 @@ out="$(ibs '(3,20)/(80,24)+1024' 'screen 123.x 2')"
 sfix "$SH$SR\no\xa0\n$SR\n"
 out="$(FAKE_FAIL_CURSOR=1 ibs '(3,20)' 'screen 123.x 2')"
 [ "$out" = unsure ] && pass box-screen-no-cursor "-Q info fails -> unsure" || bad box-screen-no-cursor "got" "$out"
+last="$(grep -oE -e '-X msgwait [0-9]+$' -e '-Q info$' "$FAKE_LOG" | tail -n1)"
+[ "$last" = "-X msgwait 5" ] && pass box-screen-no-cursor-msgwait "-Q info fails -> msgwait back to 5" || bad box-screen-no-cursor-msgwait "-X msgwait 5" "$last"
 out="$(FAKE_SCREEN="$T/none" ibs '(3,20)' 'screen 123.x 2')"
 [ "$out" = unsure ] && pass box-screen-no-hardcopy "hardcopy never written -> unsure (after polling)" || bad box-screen-no-hardcopy "got" "$out"
 out="$(ibs '2 4' '')"
 [ "$out" = unsure ] && pass box-no-backend "no backend words -> unsure" || bad box-no-backend "got" "$out"
+
+# A queued message (#101): Claude Code 2.1.346 draws `⎿  Queued · ctrl+x ctrl+s to send now` above
+# the box, and an empty box reads `Press up to edit queued messages` with the cursor at column 2.
+# Nothing may be typed then: the state is queued, not placeholder (or draft).
+QL='  ⎿  Queued · ctrl+x ctrl+s to send now' QB='Press up to edit queued messages'
+tfix "${HIST[@]}" '❯ during-hook' "$QL" '' '✻ Puttering… (5s)' '  ⎿  Tip: x' '' "$RULE" "❯${NB}$QB" "$RULE" '  ? for shortcuts'
+out="$(ibs '2 10 0' 'tmux /tmp/s %3')"
+[ "$out" = queued ] && pass box-tmux-queued "Queued line above, the box shows the queued hint at col 2 -> queued" || bad box-tmux-queued "got" "$out"
+tfix "${HIST[@]}" '❯ during-hook' "$QL" '' "$RULE" "❯${NB}fix the bug" "$RULE" '  ? for shortcuts'
+out="$(ibs '13 7 0' 'tmux /tmp/s %3')"
+[ "$out" = queued ] && pass box-tmux-queued-draft "Queued line above a draft (the restored prompt) -> queued" || bad box-tmux-queued-draft "got" "$out"
+tfix "${HIST[@]}" '' "$RULE" "❯${NB}$QB" "$RULE" '  ? for shortcuts'
+out="$(ibs '2 5 0' 'tmux /tmp/s %3')"
+[ "$out" = queued ] && pass box-tmux-queued-hint-only "no Queued line in sight, the box shows the queued hint at col 2 -> queued" || bad box-tmux-queued-hint-only "got" "$out"
+out="$(ibs '34 5 0' 'tmux /tmp/s %3')"
+[ "$out" = draft ] && pass box-tmux-queued-hint-typed "the same words with the cursor after them (typed) -> draft" || bad box-tmux-queued-hint-typed "got" "$out"
+tfix "${HIST[@]}" '● it says ⎿ Queued · in the docs' '  Queued · ctrl+x' '' "$RULE" "❯${NB}" "$RULE" '  ? for shortcuts'
+out="$(ibs '2 7 0' 'tmux /tmp/s %3')"
+[ "$out" = empty ] && pass box-tmux-queued-lookalike "Queued not at the start of a ⎿ line -> empty" || bad box-tmux-queued-lookalike "got" "$out"
+# a tool result whose first line starts with `Queued · ` is drawn the same way, `  ⎿  ` and all: only
+# Claude Code's own line (`Queued · ctrl+x ctrl+s to send now`, or that cut short by a narrow pane) counts
+tfix "${HIST[@]}" '● Bash(cat notes.txt)' '  ⎿  Queued · send later' '' "$RULE" "❯${NB}" "$RULE" '  ? for shortcuts'
+out="$(ibs '2 7 0' 'tmux /tmp/s %3')"
+[ "$out" = empty ] && pass box-tmux-queued-tool-output "a tool result 'Queued · send later' under ⎿, empty box -> empty" || bad box-tmux-queued-tool-output "got" "$out"
+tfix "${HIST[@]}" '❯ during-hook' '  ⎿  Queued · ctrl+x' '' "$RULE" "❯${NB}fix" "$RULE" '  ? for shortcuts'
+out="$(ibs '5 7 0' 'tmux /tmp/s %3')"
+[ "$out" = queued ] && pass box-tmux-queued-narrow "the Queued line cut short (narrow pane) above a draft -> queued" || bad box-tmux-queued-narrow "got" "$out"
+# screen's hardcopy keeps one byte: ⎿ -> \xbf, · -> \xb7
+sfix "$SH  \xbf  Queued \xb7 ctrl+x ctrl+s to send now\n\n$SR\no\xa0Press up to edit queued messages\n$SR\n"
+out="$(ibs '(3,20)/(80,24)+1024' 'screen 123.x 2')"
+[ "$out" = queued ] && pass box-screen-queued "hardcopy Queued line and the queued hint, cursor col 3 -> queued" || bad box-screen-queued "got" "$out"
+sfix "$SH  \xbf  Queued \xb7 ctrl+x ctrl+s to send now\n\n$SR\no\xa0fix\n$SR\n"
+out="$(ibs '(7,20)/(80,24)+1024' 'screen 123.x 2')"
+[ "$out" = queued ] && pass box-screen-queued-draft "hardcopy Queued line above a draft -> queued" || bad box-screen-queued-draft "got" "$out"
 
 # ---- sending ----
 : > "$FAKE_LOG"
@@ -1619,6 +1747,85 @@ for row in "api:$((HT + 3600))" "away-later:$((HT + 3700))" "api-later:$((HT + 3
 done
 got="$(PATH="$CTX_NOPY" "$CTX_NOPY/bash" -c 'set -u; . "$1"; __cache_hot_until "$2"' _ "$T/common-helpers.sh" "$HOT/api" 2>&1)"
 [ "$got" = 0 ] && pass hot-nojq-nopython-cold "neither jq nor python -> 0 (cold)" || bad hot-nojq-nopython-cold "0" "got '$got'"
+
+# ---- __btw_last: the newest /btw of a session in Claude Code's history.jsonl ----
+# /btw writes no transcript record, only a history line (display, pastedContents, timestamp in ms, project, sessionId).
+# __btw_last <sessionId> prints that line's time in epoch seconds, nothing when there is none. The file is
+# SMART_COMPACT_HISTORY_FILE, by default <CLAUDE_CONFIG_DIR or ~/.claude>/history.jsonl. Synthetic lines only.
+BTW="$T/btw"; mkdir -p "$BTW"
+ck() { if [ "$2" = "$3" ]; then pass "$1" "$4"; else bad "$1" "$4" "want '$2', got '$3'"; fi; }
+# hl <display> <timestamp json> [sessionId]: one history line (sessionId sidH unless given; "-" leaves it out)
+hl() {
+  local sid=',"sessionId":"'"${3:-sidH}"'"'
+  [ "${3:-}" != - ] || sid=''
+  printf '{"display":"%s","pastedContents":{},"timestamp":%s,"project":"/home/u/proj"%s}\n' "$1" "$2" "$sid"
+}
+ms() { printf '%s%03d' "$1" "${2:-0}"; }
+{ hl "/btw what is X" "$(ms $((HT - 900)))"; hl "/btw and Y" "$(ms "$HT" 123)"; hl "hello" "$(ms $((HT + 50)))"; } > "$BTW/newest"
+{ hl "/btw mine" "$(ms "$HT")"; hl "/btw theirs" "$(ms $((HT + 500)))" sidO; } > "$BTW/other-session"
+{ hl "/btw mine" "$(ms "$HT")"; printf 'not json /btw at all\n{"display":"/btw x","sessionId":"sidH","timestamp":\n'; } > "$BTW/broken"
+{ hl "/btw mine" "$(ms "$HT")"; printf '{"display":"/btw x","pastedContents":{},"project":"/p","sessionId":"sidH"}\n'; } > "$BTW/no-timestamp"
+{ hl "/btw mine" "$(ms "$HT")"; hl "/btw x" '"2026-12-12T10:00:00Z"'; hl "/btw y" null; hl "/btw z" true; } > "$BTW/bad-timestamp"
+{ hl "/btw mine" "$(ms "$HT")"; hl "/btw x" "$(ms $((HT + 500)))" -; } > "$BTW/no-session"
+{ hl "/btw mine" "$(ms "$HT")"; printf '{"pastedContents":{},"timestamp":%s,"project":"/btw","sessionId":"sidH"}\n' "$(ms $((HT + 500)))"; } > "$BTW/no-display"
+{ hl "/btw mine" "$(ms "$HT")"; hl "/btwx" "$(ms $((HT + 500)))"; hl "ask about /btw" "$(ms $((HT + 600)))"; hl " /btw lead" "$(ms $((HT + 700)))"; } > "$BTW/not-btw"
+{ hl "/btw mine" "$(ms $((HT - 10)))"; hl "/btw" "$(ms "$HT")"; } > "$BTW/bare"
+{ hl "/btw mine" "$(ms "$HT")"; hl "/btw x" "$(ms $((HT + 500)))" | tr -d '\n'; } > "$BTW/partial"
+{ hl "/btw theirs" "$(ms "$HT")" sidO; hl "hello" "$(ms "$HT")"; } > "$BTW/none"
+{ hl "/btw mine" "$(ms "$HT")"; printf '[1,2]\n"/btw"\n{"display":"/btw x","timestamp":%s,"sessionId":["sidH"]}\n' "$(ms $((HT + 500)))"; } > "$BTW/not-object"
+: > "$BTW/empty"
+btw_rows="newest:$HT other-session:$HT broken:$HT no-timestamp:$HT bad-timestamp:$HT no-session:$HT no-display:$HT not-btw:$HT bare:$HT partial:$HT none: not-object:$HT empty: missing:"
+for row in $btw_rows; do
+  got="$(SMART_COMPACT_HISTORY_FILE="$BTW/${row%%:*}" ic __btw_last sidH 2>&1)"
+  ck "btw-${row%%:*}" "${row#*:}" "$got" "history '${row%%:*}': '${row#*:}'"
+  got="$(SMART_COMPACT_HISTORY_FILE="$BTW/${row%%:*}" PATH="$CTX_NOJQ" "$CTX_NOJQ/bash" -c 'set -u; . "$1"; __btw_last sidH' _ "$T/common-helpers.sh" 2>&1)"
+  ck "btw-nojq-${row%%:*}" "${row#*:}" "$got" "no jq (python 3): history '${row%%:*}' gives '${row#*:}' as well"
+done
+got="$(SMART_COMPACT_HISTORY_FILE="$BTW/newest" PATH="$CTX_NOPY" "$CTX_NOPY/bash" -c 'set -u; . "$1"; __btw_last sidH' _ "$T/common-helpers.sh" 2>&1)"
+ck btw-no-parser "" "$got" "neither jq nor python: nothing, nothing on stderr"
+got="$(SMART_COMPACT_HISTORY_FILE="$BTW" ic __btw_last sidH 2>&1)"
+ck btw-directory "" "$got" "the history path is a directory: nothing, nothing on stderr"
+if [ "$(id -u)" != 0 ]; then
+  cp "$BTW/newest" "$BTW/unreadable"; chmod 000 "$BTW/unreadable"
+  got="$(SMART_COMPACT_HISTORY_FILE="$BTW/unreadable" ic __btw_last sidH 2>&1)"
+  ck btw-unreadable "" "$got" "an unreadable history: nothing, nothing on stderr"
+else
+  echo "SKIP [btw-unreadable] running as root"
+fi
+cp "$BTW/newest" "$CLAUDE_CONFIG_DIR/history.jsonl"
+got="$(env -u SMART_COMPACT_HISTORY_FILE bash -c 'set -u; . "$1"; __btw_last sidH' _ "$T/common-helpers.sh" 2>&1)"
+ck btw-default-path "$HT" "$got" "no SMART_COMPACT_HISTORY_FILE: <CLAUDE_CONFIG_DIR>/history.jsonl is read"
+rm -f "$CLAUDE_CONFIG_DIR/history.jsonl"
+got="$(SMART_COMPACT_HISTORY_FILE="$BTW/newest" ic __btw_last '' 2>&1)"
+ck btw-empty-session "" "$got" "an empty sessionId: nothing"
+
+# __cache_hot_until <transcript> [<sessionId>]: the session's newest /btw counts as a request too, the latest of the three
+# wins. The sessionId defaults to the transcript's name (<sessionId>.jsonl). History that cannot be used: the transcript alone.
+{ h_api "$HT"; ctx_u; } > "$HOT/sidH.jsonl"
+{ ctx_u; h_asst "$HT"; } > "$HOT/sidA.jsonl"
+{ ctx_u; } > "$HOT/sidN.jsonl"
+cp "$HOT/sidH.jsonl" "$HOT/sidZ.jsonl"
+{ hl "/btw later" "$(ms $((HT + 300)))"; hl "/btw asst" "$(ms $((HT + 100)))" sidA; hl "/btw only" "$(ms "$HT")" sidN; hl "/btw other" "$(ms $((HT + 300)))" sidX; } > "$BTW/hot"
+{ hl "/btw earlier" "$(ms $((HT - 300)))"; } > "$BTW/hot-older"
+printf 'garbage /btw\n{"display":"/btw","sessionId":"sidH"\n' > "$BTW/hot-broken"
+while read -r name hist tp sid want; do
+  [ "$sid" != - ] || sid=''
+  got="$(SMART_COMPACT_HISTORY_FILE="$BTW/$hist" ic __cache_hot_until "$HOT/$tp" ${sid:+"$sid"} 2>&1)"
+  ck "hot-btw-$name" "$want" "$got" "transcript $tp, history $hist${sid:+, sessionId $sid}: $want"
+done <<ROWS
+later hot sidH.jsonl - $((HT + 300 + 3600))
+later-explicit-sid hot sidH.jsonl sidH $((HT + 300 + 3600))
+other-sid-named hot sidH.jsonl sidX $((HT + 300 + 3600))
+older hot-older sidH.jsonl - $((HT + 3600))
+over-assistant hot sidA.jsonl - $((HT + 100 + 3600))
+only-btw hot sidN.jsonl - $((HT + 3600))
+broken-history hot-broken sidH.jsonl - $((HT + 3600))
+missing-history nowhere sidH.jsonl - $((HT + 3600))
+other-session hot sidZ.jsonl - $((HT + 3600))
+ROWS
+got="$(SMART_COMPACT_HISTORY_FILE="$BTW/hot" PATH="$CTX_NOJQ" "$CTX_NOJQ/bash" -c 'set -u; . "$1"; __cache_hot_until "$2"' _ "$T/common-helpers.sh" "$HOT/sidH.jsonl" 2>&1)"
+ck hot-btw-nojq "$((HT + 300 + 3600))" "$got" "no jq (python 3): the later /btw counts as well"
+
 # a long transcript whose newest api-request is at the end is answered from the tail
 hbig="$HOT/big"; : > "$hbig"
 for _ in $(seq 1 2000); do printf '{"type":"user","isSidechain":false,"message":{"role":"user","content":"%s"}}\n' "$(head -c 20000 /dev/zero | tr '\0' x)"; done >> "$hbig"
@@ -1645,5 +1852,56 @@ for pp in jq python3; do
   { [ "$got" = $((HT + 3600)) ] && [ -z "$left" ] && awk -v a="$s" -v b="$e" 'BEGIN{exit !(b-a < 1.5)}'; } && pass "hot-producers-stopped-$pp" "back in $(awk -v a="$s" -v b="$e" 'BEGIN{printf "%.2f", b-a}') s, no yes, grep or $pp left 0.5 s later" || bad "hot-producers-stopped-$pp" "right answer within 1.5 s, nothing left" "left: ${left:-none}, got '$got'"
   for e in $left; do kill "${e%%:*}" 2>/dev/null; done
 done
+
+# ---- __stopped_ttl: stopped's timeout from Claude Code's idle_prompt threshold (closing review of #92) ----
+# The spec: messageIdleNotifThresholdMs (default 60000) plus 20 s. Claude Code 2.1.346 reads it from its global config,
+# <CLAUDE_CONFIG_DIR or ~>/.claude.json (the e2e scenario idle-after-block sets it there and measures it). Seconds are
+# rounded up; a value that is missing or not a non-negative number falls back to 80 (SMART_COMPACT_STOPPED_TTL_SEC).
+ck() { if [ "$2" = "$3" ]; then pass "$1" "$4"; else bad "$1" "$4" "want '$2', got '$3'"; fi; }
+STL="$T/stl"; mkdir -p "$STL"
+while IFS='|' read -r name json want; do
+  [ "$json" = MISSING ] && rm -f "$STL/.claude.json" || printf '%s\n' "$json" > "$STL/.claude.json"
+  got="$(CLAUDE_CONFIG_DIR="$STL" ic __stopped_ttl 2>&1)"
+  ck "stopped-ttl-$name" "$want" "$got" "~/.claude.json $json: stopped times out after $want s"
+  got="$(CLAUDE_CONFIG_DIR="$STL" PATH="$CTX_NOJQ" "$CTX_NOJQ/bash" -c 'set -u; . "$1"; __stopped_ttl' _ "$T/common-helpers.sh" 2>&1)"
+  ck "stopped-ttl-nojq-$name" "$want" "$got" "no jq (python 3): $json gives $want s as well"
+done <<'ROWS'
+default|{"theme":"dark"}|80
+missing-file|MISSING|80
+set-30s|{"messageIdleNotifThresholdMs":30000}|50
+set-90s|{"messageIdleNotifThresholdMs":90000}|110
+round-up|{"messageIdleNotifThresholdMs":1500}|22
+zero|{"messageIdleNotifThresholdMs":0}|20
+fraction|{"messageIdleNotifThresholdMs":2500.5}|23
+negative|{"messageIdleNotifThresholdMs":-5}|80
+string|{"messageIdleNotifThresholdMs":"30000"}|80
+null|{"messageIdleNotifThresholdMs":null}|80
+boolean|{"messageIdleNotifThresholdMs":true}|80
+nested|{"projects":{"x":{"messageIdleNotifThresholdMs":1000}}}|80
+broken|{"messageIdleNotifThresholdMs":30000|80
+not-object|[1,2]|80
+ROWS
+printf '{"messageIdleNotifThresholdMs":30000}\n' > "$STL/.claude.json"
+got="$(CLAUDE_CONFIG_DIR="$STL" PATH="$CTX_NOPY" "$CTX_NOPY/bash" -c 'set -u; . "$1"; __stopped_ttl' _ "$T/common-helpers.sh" 2>&1)"
+ck stopped-ttl-no-parser 80 "$got" "neither jq nor python: 80, nothing on stderr"
+mkdir -p "$STL/home"; printf '{"messageIdleNotifThresholdMs":10000}\n' > "$STL/home/.claude.json"
+got="$(env -u CLAUDE_CONFIG_DIR HOME="$STL/home" bash -c 'set -u; . "$1"; __stopped_ttl' _ "$T/common-helpers.sh" 2>&1)"
+ck stopped-ttl-home 30 "$got" "no CLAUDE_CONFIG_DIR: ~/.claude.json is read"
+# (closing review round 2, codex P2) the account's legacy <dir>/.config.json does not hide the setting: Claude Code
+# reads messageIdleNotifThresholdMs from .claude.json, so that is the file read, whatever else is next to it
+mkdir -p "$STL/cfgdir"; printf '{"messageIdleNotifThresholdMs":10000}\n' > "$STL/cfgdir/.claude.json"
+printf '{"oauthAccount":{"emailAddress":"a@x.com"}}\n' > "$STL/cfgdir/.config.json"
+got="$(CLAUDE_CONFIG_DIR="$STL/cfgdir" ic __stopped_ttl 2>&1)"
+ck stopped-ttl-config-json-beside 30 "$got" "a .config.json next to .claude.json (the setting only in .claude.json): 30 s, not 80"
+printf '{"messageIdleNotifThresholdMs":90000}\n' > "$STL/cfgdir/.config.json"; rm -f "$STL/cfgdir/.claude.json"
+got="$(CLAUDE_CONFIG_DIR="$STL/cfgdir" ic __stopped_ttl 2>&1)"
+ck stopped-ttl-config-json-only 80 "$got" "the setting only in .config.json: not read there, 80"
+# the planned flow's timeout rule uses it: stopped 51 s old with a 30 s threshold has expired, 49 s old has not
+printf '{"messageIdleNotifThresholdMs":30000}\n' > "$STL/.claude.json"
+for age in 49 51; do
+  got="$(CLAUDE_CONFIG_DIR="$STL" bash -c 'set -u; . "$1"; IC_kind=planned IC_phase=stopped IC_phase_at=$(( 1000 - $2 )) IC_armed_key=k IC_armed_win=5h IC_armed_resets=1; __phase_ttl_check 1000; echo "$? $IC_phase"' _ "$T/common-helpers.sh" "$age" 2>&1)"
+  ck "stopped-ttl-check-$age" "$([ "$age" = 51 ] && echo '0 standby' || echo '1 stopped')" "$got" "a 30 s threshold: stopped $age s old $([ "$age" = 51 ] && echo has || echo has not) expired (50 s)"
+done
+rm -rf "$STL"
 
 exit $fail

@@ -1,0 +1,31 @@
+● This is a longer assistant reply used to build up the conversation for the compact spike. It has
+  several sentences so that the transcript has some size. Nothing here matters.
+
+✻ Churned for 0s · done 6:37 PM
+
+❯ /compact
+  ⎿  Compacted (ctrl+o to see full summary)
+     PreCompact [python3 /home/user/spike/hook.py PreCompact] completed successfully
+     PostCompact [python3 /home/user/spike/hook.py PostCompact] completed successfully
+
+❯ /compact
+  ⎿  Compacted (ctrl+o to see full summary)
+     PreCompact [python3 /home/user/spike/hook.py PreCompact] completed successfully
+     PostCompact [python3 /home/user/spike/hook.py PostCompact] completed successfully
+
+❯ go1
+
+  Did not run 1 call
+  ⎿  $ X=/tmp/a; touch "$X" && echo done
+  ⎿  Interrupted · What should Claude do instead?
+
+❯ abc/compact x
+
+* Beaming…
+  ⎿  Tip: Send a message mid-task to steer Claude
+
+────────────────────────────────────────────────────────────────────────────────────────────────────
+❯ 
+────────────────────────────────────────────────────────────────────────────────────────────────────
+  ⏸ manual mode on · esc to interrupt
+cursor=2,27

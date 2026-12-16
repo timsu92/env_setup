@@ -16,7 +16,8 @@
 # It never blocks Claude Code, so it never exits 2. Its exit codes: 1 when a
 # SIGTERM/SIGHUP cancels PostCompact's wait (__on_signal), 0 on every other
 # path, a missing library included. Nothing goes to stdout except PostToolUse's
-# additionalContext JSON and SessionStart's one-line systemMessage.
+# additionalContext JSON, SessionStart's one-line systemMessage and UserPromptSubmit's block
+# of its own commands (/smart-compact-pause, /smart-compact-skip).
 set -u
 
 # The rc file of smart-compact.sh (#78): the entry hands this flow a path in
@@ -35,6 +36,9 @@ __RC_FILE="${SMART_COMPACT_RC_FILE-}" __RC_EXITING=0 __RC_CODE=
 unset SMART_COMPACT_RC_FILE
 exit() { local rc=$?; __RC_CODE="${1:-$rc}"; __RC_EXITING=1; builtin exit "$__RC_CODE"; }
 [ -z "$__RC_FILE" ] || trap '[ "$__RC_EXITING" = 0 ] || { printf "%s\n" "$__RC_CODE" > "$__RC_FILE"; } 2>/dev/null' EXIT
+# The entry's pid (smart-compact.sh, the registered hook), empty when this runs on its own.
+__ENTRY_PID="${SMART_COMPACT_ENTRY_PID-}"
+unset SMART_COMPACT_ENTRY_PID
 
 # Relative to this script (~/.claude/hooks/), so a moved ~/.claude keeps working.
 LIB="$(dirname "${BASH_SOURCE[0]}")/../common-helpers.sh"
@@ -123,27 +127,33 @@ __cs_leave() {
 # second argument also sets inputbox_fail=1 in the same write.
 # The helper and the budget run BEFORE the lock (the lock never spans them);
 # when the helper fails or the budget is unknown, armed_* is used instead.
-__ic_takeover() {
-  local expected="$1" fail="${2:-}" cur='' acc='' hist budget bwin='' key r5 r7
-  local s_key='' s_win='' s_resets=0
+# __takeover_window: the window a takeover suppresses, from the helper's current and the budget, in
+# TW_key, TW_win (5h or 7d; empty when unknown: the caller uses armed_* then) and TW_resets. Asks the
+# helper, so it runs before the lock.
+__takeover_window() {
+  local cur='' acc='' budget bwin key r5 r7
+  TW_key='' TW_win='' TW_resets=0
   if [ -x "$__HWAP_HELPER" ]; then
     cur="$("$__HWAP_HELPER" current 2>/dev/null)"
     acc="$("$__HWAP_HELPER" accounts 2>/dev/null)"
   fi
-  case "$cur" in error:*) cur='' ;; esac
+  case "$cur" in error:*|'') return 0 ;; esac
   __state_read "$SDIR"
-  hist="$(__hist_path)"
-  if [ -n "$cur" ]; then
-    budget="$(__budget_tasks "$hist" "$cur" "$acc")"
-    bwin="${budget#* }"
-    # `current` is: tag key p5 r5 p7 r7 ...
-    read -r _ key _ r5 _ r7 _ <<< "$cur"
-    case "$bwin" in
-      5h) s_key="$key" s_win=5h s_resets="$r5" ;;
-      7d) s_key="$key" s_win=7d s_resets="$r7" ;;
-      *) bwin='' ;;
-    esac
-  fi
+  budget="$(__budget_tasks "$(__hist_path)" "$cur" "$acc")"
+  bwin="${budget#* }"
+  # `current` is: tag key p5 r5 p7 r7 ...
+  read -r _ key _ r5 _ r7 _ <<< "$cur"
+  case "$bwin" in
+    5h) TW_key="$key" TW_win=5h TW_resets="$r5" ;;
+    7d) TW_key="$key" TW_win=7d TW_resets="$r7" ;;
+  esac
+  return 0
+}
+
+__ic_takeover() {
+  local expected="$1" fail="${2:-}" bwin s_key s_win s_resets
+  __takeover_window
+  bwin="$TW_win" s_key="$TW_key" s_win="$TW_win" s_resets="$TW_resets"
   __cs_lock || return 1
   __state_read "$SDIR"
   # The forced flow may have taken the phase meanwhile (an armed phase it
@@ -160,6 +170,19 @@ __ic_takeover() {
   __phase_set standby
   IC_suppress=1 IC_suppress_key="$s_key" IC_suppress_win="$s_win" IC_suppress_resets="${s_resets:-0}"
   [ -n "$fail" ] && IC_inputbox_fail=1
+  __state_write "$SDIR"
+  __cs_unlock
+  return 0
+}
+
+# __ic_pause <expected>: the flow stops before its compact (phase paused) and waits for the user:
+# only while the phase is still <expected> and this flow's (checked under the lock), else 1 and
+# nothing changes. No suppress: the user still wants the compact, only not now.
+__ic_pause() {
+  __cs_lock || return 1
+  __state_read "$SDIR"
+  if [ "$IC_phase" != "$1" ] || ! __planned_owns; then __cs_unlock; return 1; fi
+  __phase_set paused
   __state_write "$SDIR"
   __cs_unlock
   return 0
@@ -209,9 +232,11 @@ __on_session_start() {
   __lock "$LOCK" || return 0
   __state_read "$SDIR"
   if [ "$IC_mux" != "$mux" ]; then IC_mux="$mux"; changed=1; fi
-  if [ "$new" = 1 ] && { [ "$IC_phase" != standby ] || [ "$IC_skip" != 0 ] || [ "$IC_suppress" != 0 ] || [ -n "$IC_ledger" ] \
-     || [ -n "$IC_pending_inject" ] || [ "$IC_ledger_done" != 0 ]; }; then
+  if [ "$new" = 1 ] && { [ "$IC_phase" != standby ] || [ "$IC_skip" != 0 ] || [ -n "$IC_skip_key" ] || [ "$IC_suppress" != 0 ] || [ -n "$IC_ledger" ] \
+     || [ -n "$IC_pending_inject" ] || [ "$IC_ledger_done" != 0 ] || [ "$IC_pause" != 0 ] || [ -n "$IC_pause_obs" ]; }; then
     __phase_set standby
+    IC_pause=0 IC_pause_obs=''
+    __skip_clear
     IC_suppress=0 IC_suppress_key='' IC_suppress_win='' IC_suppress_resets=0 IC_ledger='' IC_ledger_done=0
     changed=1
   fi
@@ -219,20 +244,357 @@ __on_session_start() {
   __unlock
 }
 
+# __json_block <reason>: UserPromptSubmit's block on stdout. Claude Code shows the reason to the
+# user only: the model does not see the prompt or the reason, and no turn runs.
+__json_block() {
+  local t="${1//\\/\\\\}"
+  t="${t//\"/\\\"}"
+  printf '{"decision":"block","reason":"%s"}\n' "$t"
+}
+
+# __type_back <text>: puts <text> back into the input box (no CR): Claude Code clears a blocked
+# slash command from the box and does not put it back. Runs in the background, detached from the
+# hook's output, once the hook has ended (this flow, then the entry smart-compact.sh, which may still
+# be running the forced flow) and only on an empty box or a placeholder. It gives up on a hook still
+# running after SMART_COMPACT_TYPE_BACK_WAIT_SEC (a long one, or a pid reused), on a draft (the user
+# is typing again), on a box unreadable for SMART_COMPACT_TYPE_BACK_TRIES looks 0.2 s apart, and when
+# a later command's type-back replaced it. Text not typed back, a missing multiplexer included, is
+# left in <session dir>/smart-compact-typeback (__typeback_save). One line is typed, more lines are
+# pasted (__mux_put, #99), and a paste the hook got inside `<pasted_content>` wrappers goes back as
+# its text (__pasted_split).
+SMART_COMPACT_TYPE_BACK_TRIES="${SMART_COMPACT_TYPE_BACK_TRIES:-50}"
+SMART_COMPACT_TYPE_BACK_WAIT_SEC="${SMART_COMPACT_TYPE_BACK_WAIT_SEC:-30}"
+
+# (__typeback_save is in common-helpers.sh: the forced flow and __round_nudge keep text there too)
+
+
+__type_back() {
+  local text backend flow=$$ entry="$__ENTRY_PID" token
+  __pasted_split "$1"
+  text="$PASTED_TEXT"
+  local -a bw
+  # This command's type-back replaces any earlier one: a new token, and no stale recovery file.
+  token="$$.$RANDOM.$(date +%s%N)"
+  ( umask 077; mkdir -p "$SDIR" && printf '%s' "$token" > "$SDIR/smart-compact-typeback.token" ) 2>/dev/null
+  rm -f "$SDIR/smart-compact-typeback" 2>/dev/null
+  backend="$(__mux_backend)"
+  if [ -z "$backend" ]; then
+    echo "smart-compact: no tmux/screen, so the text after the command was not put back into the input box (kept in smart-compact-typeback)" >&2
+    __typeback_save "$text"
+    return 0
+  fi
+  read -r -a bw <<< "$backend"
+  (
+    trap - EXIT TERM HUP
+    __RC_FILE=''
+    keep() { __typeback_save "$text" "$token"; builtin exit 0; }
+    current() { [ "$(cat "$SDIR/smart-compact-typeback.token" 2>/dev/null)" = "$token" ]; }
+    # The hook has to be over first: Claude Code may not take keys into the box while it runs.
+    hook_over=0
+    for ((i = 0; i < SMART_COMPACT_TYPE_BACK_WAIT_SEC * 20; i++)); do
+      kill -0 "$flow" 2>/dev/null || { [ -n "$entry" ] && kill -0 "$entry" 2>/dev/null; } || { hook_over=1; break; }
+      sleep 0.05
+    done
+    [ "$hook_over" = 1 ] || keep
+    for ((i = 0; i < SMART_COMPACT_TYPE_BACK_TRIES; i++)); do
+      current || builtin exit 0   # a later command took over
+      case "$(__mux_inputbox_state "${bw[@]}")" in
+        empty|placeholder) __mux_put "${bw[@]}" "$text" || keep; builtin exit 0 ;;
+        draft) keep ;;
+      esac
+      sleep 0.2
+    done
+    keep
+  ) </dev/null >/dev/null 2>&1 &
+  disown 2>/dev/null || true
+}
+
+# /smart-compact-pause (__sc_command): sets the pause flag in any phase and blocks the prompt with a
+# one-line answer. stopped pauses at once; armed pauses when the agent stops (__on_stop); standby
+# keeps the flag for the next planned switch; both record the account and resets of now (pause_obs,
+# so a changed account or window drops it); a later phase of this flow (to-compact, compacting, waiting,
+# continuing) and a phase of the forced flow only keep the flag: this compact goes on. dirty is not
+# counted: a blocked prompt is no turn and uses nothing. Text typed after the command goes back
+# into the input box (__type_back).
+__on_pause_cmd() {
+  local prompt="$1" obs reply
+  __cheap_obs nohelper
+  obs="$OBS"
+  __lock "$LOCK" || return 0
+  __state_read "$SDIR"
+  IC_pause=1
+  reply="$SMART_COMPACT_PAUSE_REPLY_LATER"
+  if [ "$IC_phase" = standby ]; then
+    IC_pause_obs="$obs" reply="$SMART_COMPACT_PAUSE_REPLY_STANDBY"
+  elif __planned_owns; then
+    case "$IC_phase" in
+      # armed: the pause is for this flow, so it is tied to this account and these windows too
+      # (else the arming observation): a forced takeover that switches, or a reset that cancels
+      # armed, leaves a flag the next completion drops
+      armed) IC_pause_obs="${obs:-$IC_cheap_obs}" reply="$SMART_COMPACT_PAUSE_REPLY_ARMED" ;;
+      stopped) __phase_set paused; reply="$SMART_COMPACT_PAUSE_REPLY_PAUSED" ;;
+      paused) reply="$SMART_COMPACT_PAUSE_REPLY_PAUSED" ;;
+    esac
+  fi
+  __state_write "$SDIR"
+  __unlock
+  __json_block "$reply"
+  __cmd_rest_back "$prompt" /smart-compact-pause
+  return 0
+}
+
+# __cmd_rest <prompt> <command>: prints the text after the command word, without the blanks and
+# newlines around it (nothing when there is none).
+__cmd_rest() {
+  local rest
+  rest="${1#"${1%%[![:space:]]*}"}"
+  rest="${rest#"$2"}"
+  rest="${rest#"${rest%%[![:space:]]*}"}"
+  rest="${rest%"${rest##*[!$'\n']}"}"
+  printf '%s' "$rest"
+}
+
+# __cmd_rest_back <prompt> <command>: the text after the command word (__cmd_rest) goes back into the
+# input box (__type_back); nothing when there is none.
+__cmd_rest_back() {
+  local rest
+  rest="$(__cmd_rest "$1" "$2")"
+  [ -n "$rest" ] || return 0
+  __type_back "$rest"
+  return 0
+}
+
+# __release_waiting <pid> <start>: under the state lock, the planned flow's PostCompact that waits (its
+# pc_pid, started at pc_start) is let go the way `smart-compact unhold` does it: SIGTERM, only to a
+# live smart-compact-planned process with that start time (a pid given to another program since is
+# left alone; start 0 is not checked). The phase is taken over in the same lock (standby, suppress
+# from armed_* like __on_signal), so the PostCompact, which cannot take the lock meanwhile, never
+# reads `waiting` again: its handler finds standby and only exits, and a PostCompact that was about to
+# write `continuing` finds standby instead and sends nothing. The signal comes first, so the hook ends
+# before its gate's next look could see standby and leave the round: the session stays `compacted`
+# on the board (#101). A `cswap switch` that is running finishes first (__HOLD_SIGNALS). 1 when there
+# was nothing to signal (nothing changed).
+__release_waiting() {
+  local cmd
+  [ "${1:-0}" -gt 0 ] 2>/dev/null && [ "$1" != $$ ] || return 1
+  cmd="$({ tr '\0' ' ' < "/proc/$1/cmdline"; } 2>/dev/null)"
+  case "$cmd" in *smart-compact-planned*) ;; *) return 1 ;; esac
+  [ "${2:-0}" = 0 ] || [ "$(__proc_start "$1")" = "$2" ] || return 1
+  kill -TERM "$1" 2>/dev/null || return 1
+  __phase_set standby
+  IC_suppress=1 IC_suppress_key="$IC_armed_key" IC_suppress_win="$IC_armed_win" IC_suppress_resets="$IC_armed_resets"
+  return 0
+}
+
+# /smart-compact-skip (__sc_command): the planned switch is off for the rest of this window (#98). It
+# records the window like suppress (the account and the window the budget counts on, from the helper's
+# current; armed_* when that names none while the flow runs; else the 5h window of the account of now,
+# __obs_now, so that the skip still ends) and blocks the prompt with a one-line answer. By phase: armed
+# goes back to standby and queues the cancel text for the main agent's next tool call; stopped and
+# paused go back to standby; a later phase of this flow (to-compact, compacting, waiting, continuing) is
+# taken over like the user talking there (story 4: standby with suppress, and a waiting PostCompact
+# then leaves the round, __ic_wait_abort); a phase of the forced flow goes on (the forced switch is not
+# skipped). Within the window the flow does not arm (__on_post_tool_use) and the rounds leave this
+# session out (__session_skips). dirty is not counted: a blocked prompt is no turn. Text typed after the
+# command goes back into the input box (__cmd_rest_back).
+__on_skip_cmd() {
+  local prompt="$1" cur='' acc='' budget bwin='' key r5 r7 s_key='' s_win='' s_resets=0 obs reply
+  if [ -x "$__HWAP_HELPER" ]; then
+    cur="$("$__HWAP_HELPER" current 2>/dev/null)"
+    acc="$("$__HWAP_HELPER" accounts 2>/dev/null)"
+  fi
+  case "$cur" in error:*) cur='' ;; esac
+  __state_read "$SDIR"
+  if [ -n "$cur" ]; then
+    budget="$(__budget_tasks "$(__hist_path)" "$cur" "$acc")"
+    bwin="${budget#* }"
+    read -r _ key _ r5 _ r7 _ <<< "$cur"
+    case "$bwin" in
+      5h) s_key="$key" s_win=5h s_resets="$r5" ;;
+      7d) s_key="$key" s_win=7d s_resets="$r7" ;;
+      *) bwin='' ;;
+    esac
+  fi
+  obs="$(__obs_now)"
+  __lock "$LOCK" || return 0
+  __state_read "$SDIR"
+  if [ -z "$bwin" ]; then
+    if [ "$IC_phase" != standby ] && __planned_owns && [ -n "$IC_armed_key" ]; then
+      s_key="$IC_armed_key" s_win="$IC_armed_win" s_resets="$IC_armed_resets"
+    elif [ -n "$obs" ]; then
+      read -r s_key s_resets _ <<< "$obs"
+      s_win=5h
+    fi
+  fi
+  case "$s_resets" in ''|*[!0-9]*) s_resets=0 ;; esac
+  IC_skip=1 IC_skip_key="$s_key" IC_skip_win="$s_win" IC_skip_resets="$s_resets"
+  reply="$SMART_COMPACT_SKIP_REPLY"
+  if __planned_owns; then
+    case "$IC_phase" in
+      armed)
+        __phase_set standby
+        IC_pending_inject=cancel reply="$SMART_COMPACT_SKIP_REPLY_ARMED" ;;
+      stopped|paused)
+        __phase_set standby
+        reply="$SMART_COMPACT_SKIP_REPLY_STOPPED" ;;
+      to-compact|compacting|waiting|continuing)
+        # (the takeover's suppress: the same window, else armed_*, as __ic_takeover)
+        if [ -z "$bwin" ]; then s_key="$IC_armed_key" s_win="$IC_armed_win" s_resets="$IC_armed_resets"; fi
+        __phase_set standby
+        IC_suppress=1 IC_suppress_key="$s_key" IC_suppress_win="$s_win" IC_suppress_resets="${s_resets:-0}"
+        # (the compact may already run or be done: only the switch, the 繼續 and the round are off)
+        reply="$SMART_COMPACT_SKIP_REPLY_TAKEOVER" ;;
+    esac
+  fi
+  __state_write "$SDIR"
+  __unlock
+  __json_block "$reply"
+  __cmd_rest_back "$prompt" /smart-compact-skip
+  return 0
+}
+
+# __resume_preread: __on_resume_cmd's reading before the lock (into its locals): the phase as seen
+# (seen), and for a standby the helper, the budget and whether a completion now would arm (ready).
+__resume_preread() {
+  ready=0 pobs='' acc='' budget='' n='' bwin='' key='' r5='' r7='' backend='' hist=''
+  __cheap_obs nohelper
+  pobs="$OBS"   # (__obs_now alone, before the helper and the budget: what the lock compares against)
+  __state_read "$SDIR"
+  seen="$IC_phase"
+  __planned_owns || seen=forced
+  if [ "$seen" = paused ] && ! __obs_same "$OBS" "$IC_cheap_obs"; then seen=standby; fi
+  if [ "$seen" = standby ]; then
+    backend="$(__mux_backend)"
+    __get_cur
+    case "$CUR" in error:*|'') ;; *)
+      [ -x "$__HWAP_HELPER" ] && acc="$("$__HWAP_HELPER" accounts 2>/dev/null)"
+      hist="$(__hist_path)"
+      budget="$(__budget_tasks "$hist" "$CUR" "$acc")"
+      n="${budget%% *}" bwin="${budget#* }"
+      read -r _ key _ r5 _ r7 _ <<< "$CUR" ;;
+    esac
+    case "$n" in ''|*[!0-9]*) n='' ;; esac
+    if [ -n "$n" ] && [ "$n" -le "$SMART_COMPACT_ARM_TASKS" ] && [ -n "$backend" ] && __context_ready "$TPATH"; then
+      ready=1
+      [ -n "$OBS" ] || __cheap_obs
+    fi
+  fi
+  return 0
+}
+
+# /smart-compact-resume (__sc_command): clears pause, skip and suppress in any phase, then recomputes
+# from the phase, and blocks the prompt with a one-line answer:
+#   paused  -> stopped, unless the account or a window changed since the flow armed (__obs_same):
+#              that paused is over, and the resume goes on as from standby
+#   armed   -> stays armed (a pause given there is cancelled: the agent stops, the flow compacts)
+#   standby -> stopped when a completion now would arm (budget <= SMART_COMPACT_ARM_TASKS, a
+#              multiplexer, a context that reached SMART_COMPACT_MIN_CONTEXT), armed on this account
+#              and window like an arming; else it stays standby
+#   stopped -> stopped, its timer started again (__stopped_ttl from now)
+#   any other phase, and a phase of the forced flow: only the flags
+# A standby that would stop stays standby when the account or a window changed between the budget's
+# reading and the lock. stopped is then left to idle_prompt as after a turn: Claude Code sends one
+# after a blocked command too (spike on 2.1.346, #97; e2e idle-after-block), restarting its timer there, so nothing is typed
+# here. The helper, the budget and the transcript
+# are read before the lock, only when the phase may stop. dirty is not counted (no turn runs). Text
+# typed after the command goes back into the input box (__type_back), and then no idle_prompt comes
+# (typing keeps it away, and a box with a draft pauses a stopped): where the resume would end in
+# stopped or armed (decided under the lock, as below) it does nothing then, the state is left as it
+# was and the answer is SMART_COMPACT_RESUME_REPLY_TEXT (#107). Elsewhere text changes nothing.
+# The budget is read only for a phase seen as standby before the lock: when another hook made it
+# standby meanwhile, a resume with text lets the lock go and reads again (once); still not matching
+# then, it does nothing rather than clear the flags on a standby that may stop. Without text the
+# stale reading stands, as before: that standby stays standby.
+__on_resume_cmd() {
+  local prompt="$1" reply seen ready pobs nobs acc budget n bwin key r5 r7 backend hist
+  local text=0 goes tries=0 stale=0
+  [ -z "$(__cmd_rest "$prompt" /smart-compact-resume)" ] || text=1
+  while :; do
+    __resume_preread
+    __lock "$LOCK" || return 0
+    __state_read "$SDIR"
+    # (the phase as the resume takes it under the lock: paused whose account or window changed is standby)
+    goes=other
+    if __planned_owns; then
+      goes="$IC_phase"
+      if [ "$goes" = paused ] && ! __obs_same "$OBS" "$IC_cheap_obs"; then goes=standby; fi
+    fi
+    # (only with text: without it the resume stays as before, a stale budget leaves standby as it is)
+    [ "$text" = 1 ] && [ "$goes" = standby ] && [ "$seen" != standby ] || break
+    if [ "$tries" -ge 1 ]; then stale=1; break; fi
+    tries=$(( tries + 1 ))
+    __unlock
+  done
+  # The account and windows the budget was read for (OBS, before the lock) must still be the ones of
+  # now: another session may have switched the account, or a window reset, meanwhile, and then the
+  # budget no longer counts. __obs_now only reads files, so it may run under the lock; it is compared
+  # with its own reading at the start, before the helper and the budget (pobs). Unlike __obs_same's other callers this fails closed:
+  # a reading that is gone under the lock (an account with no usage hint yet) when there was one
+  # before is a change too. With no reading before the lock (no config or hint at all) there is
+  # nothing to compare.
+  if [ "$ready" = 1 ] && [ -n "$pobs" ]; then
+    nobs="$(__obs_now)"
+    if [ -z "$nobs" ] || ! __obs_same "$pobs" "$nobs"; then ready=0; fi
+  fi
+  # where this resume leads: paused goes on as stopped (its account and windows unchanged), a standby
+  # stops when ready; a standby whose budget was not read in time counts as stopping for text
+  if [ "$goes" = paused ]; then goes=stopped; fi
+  if [ "$goes" = standby ] && { [ "$ready" = 1 ] || [ "$stale" = 1 ]; }; then goes=stopped; fi
+  if [ "$text" = 1 ]; then
+    case "$goes" in stopped|armed)
+      __unlock
+      __json_block "$SMART_COMPACT_RESUME_REPLY_TEXT"
+      __cmd_rest_back "$prompt" /smart-compact-resume
+      return 0 ;;
+    esac
+  fi
+  IC_pause=0 IC_pause_obs=''
+  __skip_clear
+  IC_suppress=0 IC_suppress_key='' IC_suppress_win='' IC_suppress_resets=0
+  reply="$SMART_COMPACT_RESUME_REPLY_LATER"
+  if __planned_owns && [ "$IC_phase" = paused ]; then
+    if __obs_same "$OBS" "$IC_cheap_obs"; then __phase_set stopped; else __phase_set standby; fi
+  fi
+  if __planned_owns; then
+    case "$IC_phase" in
+      # (stopped's timer starts again: Claude Code's idle_prompt timer restarts at the blocked command,
+      # so the timeout from the first entry into stopped, __stopped_ttl, could run out before that idle_prompt comes)
+      stopped) __phase_set stopped; reply="$SMART_COMPACT_RESUME_REPLY_STOPPED" ;;
+      armed) reply="$SMART_COMPACT_RESUME_REPLY_ARMED" ;;
+      standby)
+        reply="$SMART_COMPACT_RESUME_REPLY_STANDBY"
+        if [ "$ready" = 1 ]; then
+          __phase_set stopped
+          IC_armed_key="$key" IC_armed_win="$bwin"
+          if [ "$bwin" = 7d ]; then IC_armed_resets="$r7"; else IC_armed_resets="$r5"; fi
+          IC_cheap_obs="$OBS"
+          reply="$SMART_COMPACT_RESUME_REPLY_STOPPED"
+        fi ;;
+    esac
+  fi
+  __state_write "$SDIR"
+  __unlock
+  __json_block "$reply"
+  __cmd_rest_back "$prompt" /smart-compact-resume
+  return 0
+}
+
 __on_prompt() {
-  local prompt first kind=other seen
+  local prompt kind=other seen released=0 cont=0 w_at w_key w_win w_res
   prompt="$(__field prompt)"
   # A background agent's hand-back or a background shell's completion notice
   # is not the user speaking.
   __is_handback "$prompt" && return 0
-  read -r first _ <<< "$prompt"
-  if [ "$first" = /smart-compact-skip ] || [[ "$prompt" == *'<!-- smart-compact:skip -->'* ]]; then
-    kind=skip
-  elif [ "$first" = /smart-compact-exempt ] || [[ "$prompt" == *'<!-- smart-compact:exempt -->'* ]]; then
-    kind=exempt
-  elif [ "$first" = /smart-compact-standby ] || [[ "$prompt" == *'<!-- smart-compact:standby -->'* ]]; then
-    kind=standby
-  elif [ "$prompt" = "$SMART_COMPACT_CONTINUE_TEXT" ]; then
+  case "$(__sc_command "$prompt")" in
+    pause) __on_pause_cmd "$prompt"; return 0 ;;
+    skip) __on_skip_cmd "$prompt"; return 0 ;;
+    resume) __on_resume_cmd "$prompt"; return 0 ;;
+  esac
+  # paused ends when the account or a window changed since the flow armed (__obs_same): looked
+  # at here, before the lock, only while paused
+  __state_read "$SDIR"
+  [ "$IC_phase" != paused ] || __cheap_obs nohelper
+  if [ "$prompt" = "$SMART_COMPACT_CONTINUE_TEXT" ]; then
     kind=continue
   fi
   # The forced switch flow sends the same 繼續 (and resubmits a prompt it blocked) after its own
@@ -245,14 +607,6 @@ __on_prompt() {
   __state_read "$SDIR"
   IC_dirty=$(( IC_dirty + 1 ))
   case "$kind" in
-    skip)
-      IC_skip=1 ;;
-    exempt)
-      # not the user speaking, and not about this flow: only the round's board hears of it (below)
-      ;;
-    standby)
-      case "$IC_phase" in armed|stopped) __phase_set standby ;; esac
-      IC_skip=0 IC_suppress=0 IC_suppress_key='' IC_suppress_win='' IC_suppress_resets=0 ;;
     continue)
       # Our own keyed 繼續 ends the flow. The same word typed in any other
       # phase is an ordinary prompt.
@@ -263,19 +617,55 @@ __on_prompt() {
         kind=other
       fi ;;
   esac
+  # The user talking after the agent stopped: the flow waits before its compact (paused) instead
+  # of giving the window up, so the compact can still come once the user is done.
+  if [ "$kind" = other ] && [ "$IC_phase" = stopped ] && __planned_owns; then __phase_set paused; fi
+  if [ "$kind" = other ] && [ "$IC_phase" = paused ] && __planned_owns && ! __obs_same "$OBS" "$IC_cheap_obs"; then
+    __phase_set standby
+  fi
   if __planned_owns; then seen="$IC_phase"; else seen=standby; fi
+  if [ "$kind" = other ] && [ "$seen" = waiting ] && __release_waiting "$IC_pc_pid" "$IC_pc_start"; then released=1; fi
+  # continuing is taken over in this same lock too, before any helper is asked (#101): the PostCompact
+  # that wrote it sends 繼續 only while it still reads its own continuing under the lock, so every moment
+  # between this prompt and that write is a window for 繼續 to go out on top of it. The suppress window is
+  # armed_* for now; the one the budget names (__takeover_window, which asks the helper) replaces it
+  # after the lock, below.
+  if [ "$kind" = other ] && [ "$seen" = continuing ]; then
+    __phase_set standby
+    IC_suppress=1 IC_suppress_key="$IC_armed_key" IC_suppress_win="$IC_armed_win" IC_suppress_resets="$IC_armed_resets"
+    released=1 cont=1
+    w_at="$IC_phase_at" w_key="$IC_suppress_key" w_win="$IC_suppress_win" w_res="$IC_suppress_resets"
+  fi
   __state_write "$SDIR"
   __unlock
-  # /smart-compact-exempt: this session is not waited for in the round that is on. Marked after the state lock
-  # is let go (the board's lock is never held with it), and nothing when there is no board.
-  [ "$kind" != exempt ] || __round_mark "$SMART_COMPACT_SELF" exempt "$(date +%s)"
-  # Any other prompt while the flow runs takes it over, except while armed: the
-  # user talking then does not cancel the flow. Every later phase (to-compact,
-  # compacting, waiting, continuing, stopped) still gives up. pending_inject
+  # The second half of the continuing takeover: the budget's window, written only over the standby this
+  # takeover wrote (the same phase_at and suppress fields, nothing else changed them since). A helper
+  # error or an unknown budget keeps armed_*, as __ic_takeover does.
+  if [ "$cont" = 1 ]; then
+    __takeover_window
+    if [ -n "$TW_win" ] && __lock "$LOCK"; then
+      __state_read "$SDIR"
+      if [ "$IC_phase" = standby ] && [ "$IC_phase_at" = "$w_at" ] && [ "$IC_suppress" = 1 ] \
+          && [ "$IC_suppress_key" = "$w_key" ] && [ "$IC_suppress_win" = "$w_win" ] && [ "$IC_suppress_resets" = "$w_res" ]; then
+        IC_suppress_key="$TW_key" IC_suppress_win="$TW_win" IC_suppress_resets="${TW_resets:-0}"
+        __state_write "$SDIR"
+      fi
+      __unlock
+    fi
+  fi
+  # Any other prompt while the flow runs takes it over, except while armed (the
+  # user talking then does not cancel the flow) and paused (stopped became paused
+  # above; the flow waits there for the user anyway). Every later phase
+  # (to-compact, compacting, waiting, continuing) still gives up. pending_inject
   # stays: it is a text a subagent call queued, delivered on the main agent's
   # next PostToolUse. The pause text, which a prompt may have made the agent
   # forget, is sent again on each completed task by the completion branch.
-  if [ "$kind" = other ] && [ "$seen" != standby ] && [ "$seen" != armed ]; then
+  # waiting was given up above already, together with its PostCompact (__release_waiting): this prompt
+  # comes during PostCompact only in a turn that auto-compacted (Claude Code fires UserPromptSubmit at
+  # Enter then; after a /compact it waits for the hook to end), and the session has compacted, so it
+  # stays `compacted` on the round's board instead of leaving the round, and the hook ends at once
+  # instead of at its next look (#101). With no live PostCompact to signal, the takeover is the plain one.
+  if [ "$kind" = other ] && [ "$released" = 0 ] && [ "$seen" != standby ] && [ "$seen" != armed ] && [ "$seen" != paused ]; then
     __ic_takeover nonstandby || true
   fi
 }
@@ -288,6 +678,12 @@ __on_precompact() {
   if [ "$IC_phase" = to-compact ] && __planned_owns && [ "$(__field trigger)" = manual ]; then
     # Our own /compact reached the CLI.
     __phase_set compacting
+    moved=1
+  elif [ "$IC_phase" = paused ] && __planned_owns; then
+    # The user's own /compact (or Claude Code's auto-compact) while the flow waited for them: it is
+    # the flow's compact, but the user goes on afterwards, so no 繼續 (user_compact).
+    __phase_set compacting
+    IC_user_compact=1
     moved=1
   fi
   if __planned_owns; then seen="$IC_phase"; else seen=standby; fi
@@ -313,62 +709,23 @@ __get_cur() {
   return 0
 }
 
-# __obs_key: the key (helper's rule: <email>-<organizationUuid or personal>,
-# [^A-Za-z0-9._@+-] -> _) of the account in the config file the statusline's
-# __oauth_email reads, same lookup order. Nothing when unknown.
-__obs_key() {
-  local home cfg py
-  home="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
-  if [ -f "$home/.config.json" ]; then
-    cfg="$home/.config.json"
-  else
-    cfg="${CLAUDE_CONFIG_DIR:-$HOME}/.claude.json"
-  fi
-  [ -f "$cfg" ] || return 0
-  if command -v jq >/dev/null 2>&1; then
-    jq -r 'def clean: tostring | gsub("[^A-Za-z0-9._@+-]"; "_");
-      (.oauthAccount // {}) as $a
-      | if ($a.emailAddress // "") == "" then empty
-        else "\($a.emailAddress | clean)-\(if ($a.organizationUuid // "") == "" then "personal" else ($a.organizationUuid | clean) end)" end' \
-      "$cfg" 2>/dev/null
-  else
-    py="$(__py)"
-    [ -n "$py" ] || return 0
-    IC_CFG="$cfg" "$py" - <<'PYEOF' 2>/dev/null
-import json, os, re
-def clean(x):
-    return re.sub(r'[^A-Za-z0-9._@+-]', '_', str(x))
-try:
-    with open(os.environ['IC_CFG'], encoding='utf-8') as f:
-        a = json.load(f).get('oauthAccount') or {}
-    e, o = a.get('emailAddress') or '', a.get('organizationUuid') or ''
-    if e:
-        print('%s-%s' % (clean(e), clean(o) if o else 'personal'), end='')
-except Exception:
-    pass
-PYEOF
-  fi
-}
-
-# __cheap_obs: OBS = "<key> <r5> <r7>" without asking cswap: the key from
+# __cheap_obs [nohelper]: OBS = "<key> <r5> <r7>" without asking cswap: the key from
 # __obs_key and the resets from its statusline usage hint. When either is
-# missing, the helper's `current` key and resets instead; empty when that
-# fails too.
+# missing, the helper's `current` key and resets instead (not with nohelper,
+# which must stay quick); empty when that fails too.
 OBS=''
 __cheap_obs() {
   local key r5='' r7='' _x
-  key="$(__obs_key)"
-  if [[ "$key" =~ ^[A-Za-z0-9._@+-]+$ ]]; then
-    { read -r _x r5 _x r7 _x < "${HWAP_HINT_DIR:-/tmp/claude-$(id -u)}/usage-$key"; } 2>/dev/null
-  fi
-  if ! [[ "$r5" =~ ^[0-9]+$ && "$r7" =~ ^[0-9]+$ ]]; then
+  OBS="$(__obs_now)"
+  if [ -z "$OBS" ]; then
+    [ "${1:-}" != nohelper ] || return 0
     __get_cur
-    OBS=''
     case "$CUR" in error:*|'') return 0 ;; esac
     read -r _x key _x r5 _x r7 _x <<< "$CUR"
     [ -n "$key" ] && [ "$key" != - ] || return 0
+    OBS="$key $r5 $r7"
   fi
-  OBS="$key $r5 $r7"
+  return 0
 }
 
 # Words of a tool_input text, one per line: split at quotes, blanks and
@@ -449,7 +806,7 @@ __inject() {
 
 __on_post_tool_use() {
   local sub=0 pend='' ledger hist='' pdir done latest record=0 completion=0 d0 res sw
-  local seen changed=0 acc budget n bwin backend key r5 r7 text='' kind='' ready
+  local seen changed=0 acc budget n bwin backend key r5 r7 tol='' text='' kind='' ready pobs
   [ -n "$(__field agent_id)" ] && sub=1
   __state_read "$SDIR"
   # The agent called a tool after it stopped: it is working again.
@@ -459,6 +816,21 @@ __on_post_tool_use() {
     if [ "$IC_phase" = stopped ] && __planned_owns; then __phase_set armed; __state_write "$SDIR"; fi
     __unlock
     return 0
+  fi
+  # paused (the agent works for the user): ends when the account or a window changed since the flow
+  # armed (main agent only, like armed's re-evaluation). Completions are still recorded below.
+  if [ "$IC_phase" = paused ] && [ "$sub" = 0 ]; then
+    __cheap_obs nohelper
+    if ! __obs_same "$OBS" "$IC_cheap_obs"; then
+      __lock "$LOCK" || return 0
+      __state_read "$SDIR"
+      if [ "$IC_phase" = paused ] && __planned_owns && ! __obs_same "$OBS" "$IC_cheap_obs"; then
+        __phase_set standby
+        __state_write "$SDIR"
+      fi
+      __unlock
+    fi
+    OBS=''
   fi
   # A text queued by a subagent call reaches the main agent now, if it still fits.
   if [ "$sub" = 0 ] && [ -n "$IC_pending_inject" ]; then
@@ -547,7 +919,7 @@ __on_post_tool_use() {
     n="${budget%% *}" bwin="${budget#* }"
     case "$n" in ''|*[!0-9]*) n='' ;; esac
     key='' r5='' r7=''
-    case "$CUR" in error:*|'') ;; *) read -r _ key _ r5 _ r7 _ <<< "$CUR" ;; esac
+    case "$CUR" in error:*|'') ;; *) read -r _ key _ r5 _ r7 _ _ _ tol _ <<< "$CUR" ;; esac
     backend="$(__mux_backend)"
     # Arming (standby to armed, below) needs a context that has reached
     # SMART_COMPACT_MIN_CONTEXT: below it a compact saves too little, and the
@@ -561,6 +933,19 @@ __on_post_tool_use() {
     __lock "$LOCK" || return 0
     __state_read "$SDIR"
     if [ "$IC_phase" = standby ] && [ "$seen" = standby ] && __planned_owns; then
+      # A pause given in standby is for this account and these windows (pause_obs): dropped once
+      # they changed. The observation is the cheap one, else the helper's current.
+      # A flag kept from a compact or a forced phase has none yet: it gets this observation, so a
+      # later change drops it too.
+      if [ "$IC_pause" = 1 ]; then
+        if [ -n "$OBS" ]; then pobs="$OBS"; elif [ -n "$key" ]; then pobs="$key $r5 $r7"; else pobs=''; fi
+        if [ -z "$IC_pause_obs" ]; then IC_pause_obs="$pobs"
+        else __obs_same "$IC_pause_obs" "$pobs" || IC_pause=0 IC_pause_obs=''; fi
+      fi
+      # The window's skip (/smart-compact-skip): no arming while it holds for the account and the
+      # windows of now (the helper's current, as suppress); once they changed it is dropped and this
+      # completion is evaluated as usual. Nothing known of now holds.
+      if [ "$IC_skip" = 1 ] && ! __skip_holds "$key" "$r5" "$r7" "$tol"; then __skip_clear; fi
       if [ "$IC_suppress" = 1 ]; then
         if [ -n "$IC_suppress_key" ]; then
           __suppress_holds "$IC_suppress_key" "$IC_suppress_win" "$IC_suppress_resets"
@@ -568,7 +953,7 @@ __on_post_tool_use() {
           __suppress_holds "$IC_armed_key" "$IC_armed_win" "$IC_armed_resets"
         fi || IC_suppress=0 IC_suppress_key='' IC_suppress_win='' IC_suppress_resets=0
       fi
-      if [ "$IC_suppress" = 0 ] && [ -n "$n" ] && [ "$n" -le "$SMART_COMPACT_ARM_TASKS" ] && [ -n "$backend" ] && [ "$ready" = 1 ]; then
+      if [ "$IC_suppress" = 0 ] && [ "$IC_skip" = 0 ] && [ -n "$n" ] && [ "$n" -le "$SMART_COMPACT_ARM_TASKS" ] && [ -n "$backend" ] && [ "$ready" = 1 ]; then
         __phase_set armed
         IC_armed_key="$key" IC_armed_win="$bwin"
         if [ "$bwin" = 7d ]; then IC_armed_resets="$r7"; else IC_armed_resets="$r5"; fi
@@ -614,7 +999,9 @@ __trim() {
 
 # The agent stopped. Its last message ends with the marker and nothing runs
 # in the background (both lists present and empty): armed -> stopped, a
-# repeated one refreshes stopped. Anything else sends stopped back to armed.
+# repeated one refreshes stopped, and with the pause flag (/smart-compact-pause)
+# either goes to paused instead. Anything else sends stopped back to armed.
+# paused is left alone: the agent works for the user there.
 # The forced switch flow's stop request asks for no marker, and it has already
 # turned an armed or stopped phase into its own queued, which this flow leaves
 # alone.
@@ -628,7 +1015,9 @@ __on_stop() {
   __state_read "$SDIR"
   if __planned_owns; then
     case "$IC_phase:$ok" in
-      armed:1|stopped:1) __phase_set stopped; __state_write "$SDIR" ;;
+      armed:1|stopped:1)
+        if [ "$IC_pause" = 1 ]; then __phase_set paused; else __phase_set stopped; fi
+        __state_write "$SDIR" ;;
       stopped:0) __phase_set armed; __state_write "$SDIR" ;;
     esac
   fi
@@ -639,15 +1028,15 @@ __on_stop() {
 # the budget says the paused window has room again. The helper and the budget
 # run first and the input box is checked last, right before the lock, so
 # nothing slow sits between the check and the keys. The lock only re-reads and
-# writes the phase, the keys go out after it. Outcomes by precedence: skip ->
-# nothing; no backend, a draft or an unsure box -> takeover; else the budget
-# picks the text.
+# writes the phase, the keys go out after it. Outcomes by precedence: no
+# backend or an unsure box -> takeover; a draft or a queued message (the user
+# is busy with something, #101) -> paused; else the budget picks the text.
 __on_notification() {
   local backend box cur='' acc='' budget n next text
   local -a bw
   [ "$(__field notification_type)" = idle_prompt ] || return 0
   __state_read "$SDIR"
-  [ "$IC_phase" = stopped ] && __planned_owns && [ "$IC_skip" = 0 ] || return 0
+  [ "$IC_phase" = stopped ] && __planned_owns || return 0
   backend="$(__mux_backend)"
   if [ -z "$backend" ]; then
     __ic_takeover stopped || true
@@ -667,7 +1056,7 @@ __on_notification() {
   box="$(__mux_inputbox_state "${bw[@]}")"
   case "$box" in
     empty|placeholder) ;;
-    draft) __ic_takeover stopped || true; return 0 ;;
+    draft|queued) __ic_pause stopped || true; return 0 ;;
     *) __ic_takeover stopped 1 || true; return 0 ;;
   esac
   if [ -n "$n" ] && [ "$n" -gt "$SMART_COMPACT_WARN_TASKS" ]; then
@@ -680,9 +1069,14 @@ __on_notification() {
   # A check that answered empty/placeholder resets inputbox_fail in this write
   # whatever the re-read finds.
   IC_inputbox_fail=0
-  # The forced switch flow turns stopped into its own queued under this lock,
-  # so this re-read is what keeps both from sending keys.
-  if [ "$IC_phase" != stopped ] || ! __planned_owns || [ "$IC_skip" != 0 ]; then
+  # The timeout is applied again here: stopped may have run out since __ttl_step
+  # (the helper and the box check take time), and from then on the statusline
+  # and other sessions read it as standby (they may nudge it), so typing our own
+  # /compact now could compact it twice. The forced switch flow turns stopped
+  # into its own queued, and /smart-compact-pause turns it into paused, under
+  # this lock, so this re-read is what keeps either from meeting our keys.
+  __phase_ttl_check "$(date +%s)" || true
+  if [ "$IC_phase" != stopped ] || ! __planned_owns; then
     __state_write "$SDIR"
     __unlock
     return 0
@@ -704,7 +1098,8 @@ __on_notification() {
 # asking the helper here would delay the exit. A signal inside a lock section
 # is only remembered and replayed by __cs_unlock.
 __on_signal() {
-  if [ "$__IC_IN_CS" = 1 ]; then __IC_SIGNALED=1; return 0; fi
+  # (also while __gate runs a switch: acted on once it is done, __release_signals -> __cs_leave)
+  if [ "$__IC_IN_CS" = 1 ] || [ "${__HOLD_SIGNALS:-0}" = 1 ]; then __IC_SIGNALED=1; return 0; fi
   # From here on a second signal only sets the flag; this path exits anyway.
   __IC_SIGNALED=0 __IC_IN_CS=1
   [ -n "${__SLEEP_PID:-}" ] && kill "$__SLEEP_PID" 2>/dev/null
@@ -771,7 +1166,8 @@ __pick_switch() {
 # round is over both send 繼續 (waiting -> continuing). The budget is not looked at
 # any more. __ic_wait_abort ends the hook without sending (gate or hold rc 4) once the
 # user or another hook took over or claude is gone. The input box is checked
-# last, right before the lock. Only this flow's own compact (compacting) is handled here: any other
+# last, right before the lock, and once more right before 繼續 (a queued message
+# either time: no 繼續, #101). Only this flow's own compact (compacting) is handled here: any other
 # compact while a round is on (the user's, Claude Code's own, another session's) is held by the forced
 # flow's PostCompact (__hw_hold_foreign), and this one does nothing for it.
 __on_post_compact() {
@@ -780,11 +1176,13 @@ __on_post_compact() {
   __state_read "$SDIR"
   [ "$IC_phase" = compacting ] && __planned_owns || return 0
   trap __on_signal TERM HUP
+  __ON_SIGNALS_RELEASED=__cs_leave   # a signal held during a switch (__HOLD_SIGNALS) is acted on once it is done
   __cs_lock || return 0
   __state_read "$SDIR"
   if [ "$IC_phase" != compacting ] || ! __planned_owns; then __cs_unlock; return 0; fi
   __phase_set waiting
   IC_pc_pid=$$   # the pid `smart-compact unhold` signals (cleared when this waiting ends: standby, or continuing below)
+  IC_pc_start="$(__proc_start $$)"; IC_pc_start="${IC_pc_start:-0}"
   __state_write "$SDIR"
   __cs_unlock
   __pick_switch || true
@@ -801,6 +1199,19 @@ __on_post_compact() {
   [ "$rc" = 4 ] && return 0
 
   __ic_wait_abort || return 0
+  # The user compacted from paused (user_compact): switched like the flow's own compact, but the
+  # user goes on by themselves, so the flow ends here without 繼續.
+  if [ "$IC_user_compact" = 1 ]; then
+    __cs_lock || return 0
+    __state_read "$SDIR"
+    if [ "$IC_phase" = waiting ] && __planned_owns; then
+      __phase_set standby
+      IC_suppress=0 IC_suppress_key='' IC_suppress_win='' IC_suppress_resets=0
+      __state_write "$SDIR"
+    fi
+    __cs_unlock
+    return 0
+  fi
   backend="$(__mux_backend)"
   if [ -z "$backend" ]; then
     __ic_takeover waiting || true
@@ -810,7 +1221,9 @@ __on_post_compact() {
   box="$(__mux_inputbox_state "${bw[@]}")"
   case "$box" in
     empty|placeholder) ;;
-    draft) __ic_takeover waiting || true; return 0 ;;
+    # (a queued message: the user sent something during this hook, which Claude Code sends once the
+    # hook is over; 繼續 would pile onto it, #101)
+    draft|queued) __ic_takeover waiting || true; return 0 ;;
     *) __ic_takeover waiting 1 || true; return 0 ;;
   esac
   __cs_lock || return 0
@@ -822,12 +1235,26 @@ __on_post_compact() {
     return 0
   fi
   __phase_set continuing
-  IC_pc_pid=0   # no longer waiting: nothing for `smart-compact unhold` to signal
+  IC_pc_pid=0 IC_pc_start=0   # no longer waiting: nothing for `smart-compact unhold` to signal
   __state_write "$SDIR"
   # The lock is released but signals stay deferred through the send, so the
   # text and its CR go out as a unit; a signal meanwhile is replayed after.
   __unlock
-  __mux_send "${bw[@]}" "$SMART_COMPACT_CONTINUE_TEXT" || true
+  # One more look right before the key: a message queued (or a draft typed) since the check above
+  # gets nothing on top of it, and the flow gives the session back (#101), with inputbox_fail when
+  # the box cannot be read any more, like the first look.
+  box="$(__mux_inputbox_state "${bw[@]}")"
+  case "$box" in
+    empty|placeholder) ;;
+    draft|queued) __cs_leave; __ic_takeover continuing || true; return 0 ;;
+    *) __cs_leave; __ic_takeover continuing 1 || true; return 0 ;;
+  esac
+  # 繼續 goes out under the lock, only while `continuing` is still this flow's: a prompt that came
+  # since (its UserPromptSubmit took the session over) gets nothing on top of it.
+  __lock "$LOCK" || { __cs_leave; return 0; }
+  __state_read "$SDIR"
+  if [ "$IC_phase" = continuing ] && __planned_owns; then __mux_send "${bw[@]}" "$SMART_COMPACT_CONTINUE_TEXT" || true; fi
+  __unlock
   __cs_leave
 }
 

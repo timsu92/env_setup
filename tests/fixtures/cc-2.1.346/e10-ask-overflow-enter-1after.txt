@@ -1,0 +1,31 @@
+  line 33
+  line 34
+  line 35
+  line 36
+  line 37
+  line 38
+  line 39
+  m
+
+❯ line 1
+  line 2
+  line 3
+  line 4
+  line 5
+  line 6
+  line 7
+  line 8
+  … +32 lines
+
+────────────────────────────────────────────────────────────────────────────────────────────────────
+  Ask · Color
+
+  Which color?
+  ❯ 1. Red
+       r
+    2. Blue
+       b
+    3. Type something else
+
+  ↑/↓ to navigate · enter to select · esc to cancel
+cursor=2,23

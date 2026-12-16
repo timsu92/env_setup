@@ -52,11 +52,14 @@
 #                               when the --stdin-resets value for that window
 #                               and cswap's reset are both non-zero and within
 #                               RATE_LIMIT_HINT_TOLERANCE_SEC, else 0.
-#   lastgood <age_s> <pct5> <resets5> <pct7> <resets7>
+#   lastgood <age_s> <pct5> <resets5> <pct7> <resets7> <key> <m5> <m7>
 #                               same fields, but from cswap's lastGoodUsage: the
 #                               active account's usageStatus isn't ok (say
 #                               token_expired) so cswap has no usage for it, yet
-#                               it still holds that account's own last numbers
+#                               it still holds that account's own last numbers.
+#                               <m5>/<m7> also need that lastGoodUsage reset to
+#                               lie in the future: a window that has reset since
+#                               is not the one Claude Code reports (#72).
 #   usage none                  no active account, or nothing to show: usageStatus
 #                               ok without usage/usageAgeSeconds, not ok without
 #                               a usable lastGoodUsage + lastGoodAgeSeconds, or
@@ -937,13 +940,14 @@ usage_line="usage none"
 if [ "$with_usage" = 1 ]; then
   if command -v jq >/dev/null 2>&1; then
     usage_line="$(printf '%s' "$json" | jq -r \
-      --argjson tol "$RATE_LIMIT_HINT_TOLERANCE_SEC" --argjson sr5 "$stdin_r5" --argjson sr7 "$stdin_r7" '
+      --argjson tol "$RATE_LIMIT_HINT_TOLERANCE_SEC" --argjson sr5 "$stdin_r5" --argjson sr7 "$stdin_r7" --argjson now "$now" '
       '"$JQ_TS_DEFS"'
       def rst($u; $k): ($u[$k] // {}).resetsAt | if . == null or . == "" then 0 else ts end;
       def line($tag; $u; $age):
         "\($tag) \($age | floor) \($u.fiveHour.pct // 0) \(rst($u; "fiveHour")) \($u.sevenDay.pct // 0) \(rst($u; "sevenDay"))";
       '"$JQ_KEY_DEFS"'
       def flag($s; $c): if $s != 0 and $c != 0 and (($s - $c) | fabs) <= $tol then 1 else 0 end;
+      def lgflag($s; $c): if $c > $now then flag($s; $c) else 0 end;
       ((.accounts // []) | map(select(.active == true)) | .[0]) as $a
       | if $a == null then "usage none"
         elif $a.usageStatus == "ok" then
@@ -952,6 +956,7 @@ if [ "$with_usage" = 1 ]; then
                + " \(key($a)) \(flag($sr5; rst($a.usage; "fiveHour"))) \(flag($sr7; rst($a.usage; "sevenDay")))" end
         elif ($a.lastGoodUsage | type) == "object" and $a.lastGoodUsage != {} and $a.lastGoodAgeSeconds != null
         then line("lastgood"; $a.lastGoodUsage; $a.lastGoodAgeSeconds)
+             + " \(key($a)) \(lgflag($sr5; rst($a.lastGoodUsage; "fiveHour"))) \(lgflag($sr7; rst($a.lastGoodUsage; "sevenDay")))"
         else "usage none" end
     ' 2>/dev/null)" || usage_line="usage none"
   else
@@ -980,6 +985,7 @@ def flag(s, c):
 tol = int(os.environ['HWAP_TOL'])
 sr5 = int(os.environ['HWAP_SR5'])
 sr7 = int(os.environ['HWAP_SR7'])
+now = int(os.environ['HWAP_NOW'])
 d = json.loads(os.environ['HWAP_JSON'])
 a = next((x for x in (d.get('accounts') or []) if x.get('active') is True), None)
 if a is None:
@@ -994,11 +1000,17 @@ elif a.get('usageStatus') == 'ok':
             return 0 if x is None or x == '' else ts(x)
         print('%s %s %d %d' % (line('usage', u, a['usageAgeSeconds']), key(a), flag(sr5, r('fiveHour')), flag(sr7, r('sevenDay'))), end='')
 elif isinstance(a.get('lastGoodUsage'), dict) and a['lastGoodUsage'] and a.get('lastGoodAgeSeconds') is not None:
-    print(line('lastgood', a['lastGoodUsage'], a['lastGoodAgeSeconds']), end='')
+    lg = a['lastGoodUsage']
+    def lr(k):
+        x = (lg.get(k) or {}).get('resetsAt')
+        return 0 if x is None or x == '' else ts(x)
+    def lgflag(s, c):
+        return flag(s, c) if c > now else 0
+    print('%s %s %d %d' % (line('lastgood', lg, a['lastGoodAgeSeconds']), key(a), lgflag(sr5, lr('fiveHour')), lgflag(sr7, lr('sevenDay'))), end='')
 else:
     print('usage none', end='')
 PYEOF
-    } | HWAP_JSON="$json" HWAP_TOL="$RATE_LIMIT_HINT_TOLERANCE_SEC" HWAP_SR5="$stdin_r5" HWAP_SR7="$stdin_r7" "$py" - 2>/dev/null)" || usage_line="usage none"
+    } | HWAP_JSON="$json" HWAP_TOL="$RATE_LIMIT_HINT_TOLERANCE_SEC" HWAP_SR5="$stdin_r5" HWAP_SR7="$stdin_r7" HWAP_NOW="$now" "$py" - 2>/dev/null)" || usage_line="usage none"
   fi
 fi
 emit "$out" "$usage_line"

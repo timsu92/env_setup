@@ -230,12 +230,24 @@ __planned_pause() {
   return 0
 }
 
-# Every event first expires an overdue phase, so the handlers below never see one.
+# Every event first expires an overdue phase, so the handlers below never see one. A waiting that expired
+# lost its PostCompact, whose gate can no longer leave the round: that is done here, and only when this
+# session has a line on the board, because a round just made may have no line yet and would read as empty.
 __ttl_step() {
+  # shellcheck disable=SC2086  # the board fields, split on purpose (__RB_VARS)
+  local $__RB_VARS
+  local seen
   __lock "$LOCK" || exit 0
   __state_read "$SDIR"
-  if __phase_ttl_check "$(date +%s)"; then __state_write "$SDIR"; fi
+  seen="$SC_phase"
+  if __phase_ttl_check "$(date +%s)"; then __state_write "$SDIR"; else seen=''; fi
   __unlock
+  [ "$seen" = waiting ] || return 0
+  __round_read
+  if [ "$RB_exists" = 1 ] && [ -n "$(__round_mark_of "$SMART_COMPACT_SELF")" ]; then
+    __round_leave "$SMART_COMPACT_SELF" "$RB_id"
+  fi
+  __round_list_drop
 }
 
 # __session_notice [<mux>]: SessionStart's one-line systemMessage on the mode, nothing for a headless claude.

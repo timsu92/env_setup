@@ -436,6 +436,33 @@ for ((i = 0; i < 50; i++)); do z="$(cat "$T/zombie" 2>/dev/null)"; [ -n "$z" ] &
 wait_state "$z" "$(pstart "$z")"
 send Stop
 st_all "ttl-waiting-zombie" "$GONE"
+# The timed-out waiting leaves the round the way its gate would have: its line goes, and the board too when nothing
+# is left of it (no line, no unexpired claim). Its own list file goes as well.
+BRD="$SC_TMP_BASE/smart-compact-round" ENDED="$SC_TMP_BASE/smart-compact-round.ended" LST="$SC_TMP_BASE/smart-compact-round-list.sess1"
+# board <line>...: a board (round g1) with these lines after started/gen, and this session's list file
+board() { local now; now=$(date +%s); mkdir -p "$SC_TMP_BASE"; { printf 'started %s\ngen g1\n' "$now"; [ "$#" -eq 0 ] || printf '%s\n' "$@"; } > "$BRD"
+  printf '%s g1\nsidZ\tp\t-\tbusy\t-\n' "$now" > "$LST"; }
+have() { [ -e "$1" ] && echo present || echo absent; }
+lines() { grep -v -e '^started ' -e '^gen ' "$BRD" 2>/dev/null | sed 's/ [0-9]*$//' | tr '\n' ';'; }
+wait_state "$PC_DEAD" 12345; board "session sess1 compacted $NOW" "session other compacting $NOW"
+send Stop
+ck "ttl-waiting-board-left" "standby|session other compacting;|absent" "$(st phase)|$(lines)|$(have "$LST")"
+wait_state "$PC_DEAD" 12345; board "session sess1 compacted $NOW"; rm -f "$ENDED"
+send Stop
+ck "ttl-waiting-board-deleted" "standby|absent|present|absent" "$(st phase)|$(have "$BRD")|$(have "$ENDED")|$(have "$LST")"
+# another session holds an unexpired claim: the line goes, the board stays
+wait_state "$PC_DEAD" 12345; board "switching other:4242 $(date +%s)" "session sess1 compacted $NOW"
+send Stop
+ck "ttl-waiting-board-claim-kept" "standby|switching other:4242;" "$(st phase)|$(lines)"
+# a board with no line of this session (a forced round just made, nobody on it yet) is not this session's to delete
+wait_state "$PC_DEAD" 12345; board; BEFORE="$(cat "$BRD")"
+send Stop
+ck "ttl-waiting-board-without-self" "standby|same" "$(st phase)|$([ "$(cat "$BRD" 2>/dev/null)" = "$BEFORE" ] && echo same || echo changed)"
+# a PostCompact that still runs keeps its waiting, its line and its list file
+wait_state "$CLEAN_PID" "$(pstart "$CLEAN_PID")"; board "session sess1 compacted $NOW"
+send Stop
+ck "ttl-waiting-alive-board-kept" "waiting|session sess1 compacted;|present" "$(st phase)|$(lines)|$(have "$LST")"
+rm -f "$BRD" "$LST"
 
 # ---- robustness ----
 for ev in Stop PostToolUse Notification PostCompact SessionStart UserPromptSubmit PreCompact Bogus; do

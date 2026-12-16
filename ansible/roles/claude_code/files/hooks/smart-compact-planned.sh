@@ -13,10 +13,28 @@
 # smart-compact.sh runs it on PostToolUse, Stop, Notification, PreCompact,
 # PostCompact, SessionStart and UserPromptSubmit (not PreToolUse), in parallel
 # with the forced flow.
-# It never blocks Claude Code: exit 0 on every path (never 2; PostCompact
-# exits 1 when cancelled by SIGTERM/SIGHUP), and nothing on stdout except
-# PostToolUse's additionalContext JSON and SessionStart's one-line systemMessage.
+# It never blocks Claude Code, so it never exits 2. Its exit codes: 1 when a
+# SIGTERM/SIGHUP cancels PostCompact's wait (__on_signal), 0 on every other
+# path, a missing library included. Nothing goes to stdout except PostToolUse's
+# additionalContext JSON and SessionStart's one-line systemMessage.
 set -u
+
+# The rc file of smart-compact.sh (#78): the entry hands this flow a path in
+# SMART_COMPACT_RC_FILE and prefers the code written there over what its `wait`
+# reports, which can be wrong when a signal races with this flow's exit.
+# The function below shadows the `exit` builtin on purpose: every exit of this
+# flow, a signal handler's `exit 1` and any exit added later included, stores
+# its code in __RC_CODE before it sets __RC_EXITING, and the EXIT trap writes
+# __RC_CODE (not $?) only when __RC_EXITING is set. A fatal signal this flow
+# does not trap also runs the EXIT trap, with a stale $? and no `exit` call, so
+# nothing is written and the entry keeps `wait`'s 128+n. One that lands inside
+# the function itself still finds the chosen code. Run on its own (no
+# SMART_COMPACT_RC_FILE) this writes nothing. The variable is not passed on to
+# the programs this flow starts.
+__RC_FILE="${SMART_COMPACT_RC_FILE-}" __RC_EXITING=0 __RC_CODE=
+unset SMART_COMPACT_RC_FILE
+exit() { local rc=$?; __RC_CODE="${1:-$rc}"; __RC_EXITING=1; builtin exit "$__RC_CODE"; }
+[ -z "$__RC_FILE" ] || trap '[ "$__RC_EXITING" = 0 ] || { printf "%s\n" "$__RC_CODE" > "$__RC_FILE"; } 2>/dev/null' EXIT
 
 # Relative to this script (~/.claude/hooks/), so a moved ~/.claude keeps working.
 LIB="$(dirname "${BASH_SOURCE[0]}")/../common-helpers.sh"

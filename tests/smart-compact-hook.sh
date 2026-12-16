@@ -36,6 +36,12 @@ printf '%s ran\n' "$n" >> "$FAKE_DIR/log"
 printf '%s' "$$" > "$FAKE_DIR/pid-$n"
 o="FAKE_${u}_OUT" rc="FAKE_${u}_RC" sl="FAKE_${u}_SLEEP" sr="FAKE_${u}_SIGRC"
 printf '%s' "${!o-}"
+# the entry's rc file, like the real flows: the exit code on the way out, or FAKE_<FLOW>_RCFILE in its
+# place (none: no file at all, like a flow that was killed before its EXIT trap could run)
+rf="FAKE_${u}_RCFILE"
+if [ -n "${SMART_COMPACT_RC_FILE-}" ] && [ "${!rf-}" != none ]; then
+  trap 'c=$?; printf "%s\n" "${!rf:-$c}" > "$SMART_COMPACT_RC_FILE"' EXIT
+fi
 # FAKE_<FLOW>_KILLPARENT=<signal>: signal the entry and end at once, so the signal and the exit race
 kp="FAKE_${u}_KILLPARENT"
 if [ -n "${!kp-}" ]; then trap '' TERM HUP; kill -s "${!kp}" "$PPID"; fi
@@ -59,7 +65,9 @@ run() {
   printf '%s' "$1" | "$ENTRY" >"$T/out" 2>"$T/err"; RC=$?
 }
 ran() { sort "$FAKE/log" | tr '\n' ' '; }
-fresh_env() { unset FAKE_PLANNED_OUT FAKE_FORCED_OUT FAKE_PLANNED_RC FAKE_FORCED_RC FAKE_PLANNED_SLEEP FAKE_FORCED_SLEEP FAKE_PLANNED_SIGRC FAKE_FORCED_SIGRC FAKE_PLANNED_KILLPARENT FAKE_FORCED_KILLPARENT; }
+# fresh_env: clears every knob of the fake flows (FAKE_PLANNED_*, FAKE_FORCED_*), new ones included;
+# FAKE_DIR, FAKE_LOG and FAKE_PANE_PID stay
+fresh_env() { local v; for v in ${!FAKE_PLANNED_@} ${!FAKE_FORCED_@}; do unset "$v"; done; }
 # same_bytes <name> <expected bytes> : $T/out equals them exactly
 same_bytes() {
   printf '%s' "$2" > "$T/exp"
@@ -153,6 +161,15 @@ FAKE_FORCED_RC=1 run "$(evj PreToolUse)";    ck "rc-pretooluse-forced1" "1" "$RC
 FAKE_PLANNED_RC=1 run "$(evj PreToolUse)";   ck "rc-pretooluse-planned-not-run" "0" "$RC"
 FAKE_PLANNED_RC=1 run "$(evj Notification)"; ck "rc-notification-planned1" "1" "$RC"
 FAKE_FORCED_RC=1 run "$(evj Notification)";  ck "rc-notification-forced-not-run" "0" "$RC"
+# the code a flow wrote to its rc file wins over the one `wait` reports (the file is what the flow chose)
+FAKE_PLANNED_RCFILE=9 run "$(evj Notification)"; ck "rc-file-wins-planned" "9" "$RC"
+FAKE_FORCED_RCFILE=8 run "$(evj PreToolUse)";    ck "rc-file-wins-forced" "8" "$RC"
+# no rc file (the flow died before its EXIT trap, e.g. SIGKILL, or a fatal signal it does not trap): the
+# code `wait` reports, and nothing about the missing file on stderr
+FAKE_PLANNED_RCFILE=none FAKE_PLANNED_RC=6 run "$(evj Notification)"
+ck "rc-file-missing-planned" "rc=6 err=" "rc=$RC err=$(cat "$T/err")"
+FAKE_FORCED_RCFILE=none FAKE_FORCED_RC=4 FAKE_PLANNED_RC=2 run "$(evj Stop)"
+ck "rc-file-missing-forced" "rc=4 err=" "rc=$RC err=$(cat "$T/err")"
 # the rc does not hide the output
 FAKE_FORCED_RC=1 FAKE_FORCED_OUT="$CTX_F"$'\n' FAKE_PLANNED_OUT="$CTX_P"$'\n' run "$PTU"
 ck "rc-with-merged-output" "rc=1 $MERGED" "rc=$RC $(cat "$T/out")"
@@ -217,7 +234,8 @@ ck "sig-early-no-output" "" "$(cat "$T/out" "$T/err")"
 ck "sig-early-tmp-clean" "" "$(ls -A "$T/tmp")"
 
 # the rc is the flow's own exit status when a signal races with its exit (30 rounds, the flow signals the
-# entry and exits 5 at the same time)
+# entry and exits 5 at the same time). `wait` alone reported 0 in about 1 round of 200 (#78), the rc file
+# the flow writes is what keeps this at 5
 got=""
 for ((i = 0; i < 30; i++)); do
   FAKE_PLANNED_KILLPARENT=TERM FAKE_PLANNED_RC=5 run "$(evj Notification)"; got+="$RC "
@@ -297,6 +315,7 @@ chmod +x "$REAL"/hooks/*.sh
 cat > "$REAL/hwap-helper.sh" <<'STUB'
 #!/usr/bin/env bash
 printf 'helper %s\n' "$*" >> "$FAKE_LOG"
+[ -z "${SMART_COMPACT_RC_FILE-}" ] || printf 'helper saw rc file\n' >> "$FAKE_LOG"
 case "${1:-}" in
   current) cat "$STUB_CURRENT" 2>/dev/null ;;
   accounts|planned) ;;
@@ -388,6 +407,52 @@ ck "real-pc-term-planned-waiting" "waiting/planned" "$(ic phase)/$(ic kind)"
 sleep 0.3; kill -TERM "$EP"; wait "$EP"; RC=$?
 ck "real-pc-term-planned" "rc=1 phase=standby kind= suppress=1 suppress_key=ARMK keys=" "rc=$RC phase=$(ic phase) kind=$(ic kind) suppress=$(ic suppress) suppress_key=$(ic suppress_key) keys=$(keys)"
 
+# 3. the rc file the entry hands each flow (SMART_COMPACT_RC_FILE), with the real flows run on their own. A flow
+# that exits writes its exit code there, and a signal trap's code and cleanup stay as they were. A flow killed by a
+# signal it does not trap writes nothing (its EXIT trap would only see a stale code), so the entry keeps `wait`'s.
+# rflow <flow> <event json file>: the flow in the background, its rc file $T/rcf; EP is its PID
+rflow() { rm -f "$T/rcf"; SMART_COMPACT_RC_FILE="$T/rcf" "$REAL/hooks/smart-compact-$1.sh" < "$2" > "$T/out" 2> "$T/err" & EP=$!; KILLS+=("$EP"); }
+rcf() { if [ -e "$T/rcf" ]; then cat "$T/rcf"; else printf none; fi; }
+reset; export STUB_GATE='printf "wait %s %s" $(( $(date +%s) + 600 )) $(( $(date +%s) + 500 ))'
+hw_state phase=compacting interrupted=1
+rflow forced "$T/pc.json"
+for _ in $(seq 50); do [ "$(hw phase)" = waiting ] && break; sleep 0.1; done
+sleep 0.3; kill -TERM "$EP"; wait "$EP"; RC=$?
+ck "real-rcfile-forced-signal-trap" "rc=1 file=1 standby" "rc=$RC file=$(rcf) $(hw phase)"
+reset; export STUB_GATE='printf "wait %s %s" $(( $(date +%s) + 600 )) $(( $(date +%s) + 500 ))'
+ic_state phase=compacting armed_key=ARMK armed_win=5h armed_resets=77
+rflow planned "$T/pc.json"
+for _ in $(seq 50); do [ "$(ic phase)/$(ic kind)" = waiting/planned ] && break; sleep 0.1; done
+sleep 0.3; kill -TERM "$EP"; wait "$EP"; RC=$?
+ck "real-rcfile-planned-signal-trap" "rc=1 file=1 phase=standby suppress=1" "rc=$RC file=$(rcf) phase=$(ic phase) suppress=$(ic suppress)"
+# the gate of PreToolUse traps no signal: TERM kills the forced flow, and no rc file is left
+reset; export STUB_GATE='printf "wait %s %s" $(( $(date +%s) + 600 )) $(( $(date +%s) + 500 ))'
+evreal PreToolUse > "$T/pre.json"
+rflow forced "$T/pre.json"
+for _ in $(seq 50); do grep -q '^helper' "$FAKE_LOG" && break; sleep 0.1; done
+sleep 0.3; kill -TERM "$EP"; wait "$EP"; RC=$?
+ck "real-rcfile-untrapped-signal-none" "rc=143 file=none" "rc=$RC file=$(rcf)"
+ck "real-rcfile-not-passed-on" "0" "$(grep -c 'saw rc file' "$FAKE_LOG")"
 unset STUB_GATE
+# a plain exit: the code it exits with
+reset; evreal Stop > "$T/stop.json"
+rflow forced "$T/stop.json"; wait "$EP"; RC=$?
+ck "real-rcfile-forced-exit" "rc=0 file=0" "rc=$RC file=$(rcf)"
+rflow planned "$T/stop.json"; wait "$EP"; RC=$?
+ck "real-rcfile-planned-exit" "rc=0 file=0" "rc=$RC file=$(rcf)"
+# an untrapped TERM inside the exit wrapper, right before `builtin exit`: the EXIT trap still writes the code the
+# flow chose, not the $? of the wrapper's own last step. The flows' rc-file lines are taken as they are and run in a
+# shell whose DEBUG trap (set -T reaches into functions) sends that TERM at exactly that command.
+for f in forced planned; do
+  sed -n '/^__RC_FILE=/,/ EXIT$/p' "$REAL/hooks/smart-compact-$f.sh" > "$T/rcblock.sh"
+  rm -f "$T/rcf"
+  SMART_COMPACT_RC_FILE="$T/rcf" bash -c 'set -T; . "$1"; trap '"'"'case "$BASH_COMMAND" in "builtin exit"*) kill -TERM $$ ;; esac'"'"' DEBUG; exit 3' _ "$T/rcblock.sh" 2>/dev/null; RC=$?
+  ck "real-rcfile-$f-term-inside-exit" "lines=4 rc=143 file=3" "lines=$(wc -l < "$T/rcblock.sh") rc=$RC file=$(rcf)"
+done
+# run on their own, without SMART_COMPACT_RC_FILE: nothing written, nothing on stderr
+for f in forced planned; do
+  reset; "$REAL/hooks/smart-compact-$f.sh" < "$T/stop.json" > "$T/out" 2> "$T/err"; RC=$?
+  ck "real-rcfile-$f-standalone" "rc=0 err=" "rc=$RC err=$(cat "$T/err")"
+done
 
 exit $fail

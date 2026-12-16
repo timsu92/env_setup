@@ -42,6 +42,13 @@
 # flow exits 1 only on the PreToolUse/UserPromptSubmit gate errors, where the
 # planned flow prints nothing, and the planned flow exits 1 only when
 # PostCompact is cancelled, where the forced flow prints nothing.
+# A flow's code is the one it wrote to its rc file (#78): this hands each flow
+# a path in SMART_COMPACT_RC_FILE ($TMP/rc-planned, $TMP/rc-forced) and the
+# flow's EXIT trap writes the code of its `exit` there. Only when there is no
+# such file, or it holds no number, does `wait`'s code count: a flow killed by
+# SIGKILL or by a signal it does not trap writes nothing. `wait` alone is not
+# enough, because a TERM/HUP that comes in the moment a flow exits non-zero
+# can make bash report 0 for it.
 #
 # Timeout: both flows now share the one timeout of the event's registration
 # (settings.json), so the planned flow's UserPromptSubmit gets 691200 s, and a
@@ -177,11 +184,11 @@ esac
 if [ -n "$SIG_PENDING" ]; then exit 143; fi
 
 if [ "$RUN_PLANNED" = 1 ]; then
-  "$BASH" "$DIR/smart-compact-planned.sh" < "$TMP/in" > "$TMP/out-planned" &
+  SMART_COMPACT_RC_FILE="$TMP/rc-planned" "$BASH" "$DIR/smart-compact-planned.sh" < "$TMP/in" > "$TMP/out-planned" &
   PID_PLANNED=$!
 fi
 if [ "$RUN_FORCED" = 1 ]; then
-  "$BASH" "$DIR/smart-compact-forced.sh" < "$TMP/in" > "$TMP/out-forced" &
+  SMART_COMPACT_RC_FILE="$TMP/rc-forced" "$BASH" "$DIR/smart-compact-forced.sh" < "$TMP/in" > "$TMP/out-forced" &
   PID_FORCED=$!
 fi
 
@@ -210,6 +217,16 @@ while [ -n "$PID_PLANNED$PID_FORCED" ]; do
   if [ "$WHO" = "$PID_PLANNED" ]; then RC_PLANNED=$RC; PID_PLANNED=""
   else RC_FORCED=$RC; PID_FORCED=""; fi
 done
+# __read_rc_file <file> <var>: <var> becomes the number in <file>, when it holds one.
+# The code a flow wrote there wins over the one `wait` reported (see "Exit
+# code" in the header).
+__read_rc_file() {
+  local v=""
+  { read -r v < "$1"; } 2>/dev/null
+  case "$v" in ''|*[!0-9]*) ;; *) printf -v "$2" '%s' "$v" ;; esac
+}
+__read_rc_file "$TMP/rc-planned" RC_PLANNED
+__read_rc_file "$TMP/rc-forced" RC_FORCED
 
 if [ -s "$TMP/out-planned" ] && [ -s "$TMP/out-forced" ]; then
   if __context_json "$TMP/out-forced" && __context_json "$TMP/out-planned" \

@@ -10,7 +10,7 @@ smart compact 的四份 spec (A 帳號判斷、B 兩種流程合併、C 多 sess
   - 強制流程看不懂輸入框時，直接切帳號、不 compact，這個 session 在新帳號全價重讀整段 context。同樣是「不能碰輸入框」，開著對話框時卻是等它
   - 計畫流程的 `waiting` 在 PostCompact 程序被殺掉之後一直停著，強制流程則會回到 `standby`。影片講的是後者，計畫流程沒做到
   - 強制流程自己在 `waiting` 時收到的 prompt 沒有記下來，PostCompact 之後還可能多送一次「繼續」
-  - 使用者接手之後自己 compact，或 `standby` 時的任何 compact，都不會切帳號，但 compact 剛做完正是切帳號最便宜的時候
+  - 使用者接手之後自己 compact，不會切帳號，但 compact 剛做完正是切帳號最便宜的時候
   - 窗口 reset 之後原帳號又能用，helper 仍說要切，而擋住大家的只剩在等使用者操作的 session 時，大家照樣一直等
   - pause (旗標與 `paused`) 會因為換了帳號或窗口而自動解除，但它是使用者要求的
   - lib 缺少時計畫流程靜靜地 `exit 0`，使用者看不出 hook 壞了
@@ -42,10 +42,10 @@ smart compact 的四份 spec (A 帳號判斷、B 兩種流程合併、C 多 sess
 4. 身為使用者，我希望看不懂輸入框的那段期間，別的 session compact 完會等它，這樣切帳號時它不會被丟下全價重讀
 5. 身為使用者，我希望計畫流程在 `waiting` 時 PostCompact 程序如果不見了，流程回到 `standby`，就像強制流程一樣，這樣 session 不會永遠卡在 `waiting`
 6. 身為使用者，我希望強制流程在自己的 `waiting` 期間收到我送的 prompt 時，記下這則 prompt，等切完帳號再送出，而且不會再多送一次「繼續」
-7. 身為使用者，我希望在 `standby` 時，不論是我手動 `/compact` 還是 Claude Code 的 auto-compact，compact 完都照計畫切換的規則問一次要不要換帳號，該換就換，因為 compact 剛做完時換帳號最便宜
-8. 身為使用者，我希望接手之後我自己 compact 時，也照上一條處理，不因為這個窗口已經不再計畫切換就不換帳號
-9. 身為使用者，我希望 7 與 8 這種 compact 換帳號時不送「繼續」，因為是我自己或 Claude Code 決定 compact 的
-10. 身為使用者，我希望下過 `/smart-compact-skip` 的 session，7 與 8 的 compact 也不開始計畫切換，因為我說了這個窗口別管它
+7. 身為使用者，我希望接手計畫切換之後，我自己手動 `/compact` 時，compact 完照計畫切換的規則問一次要不要換帳號，該換就換，不因為這個窗口已經不再計畫切換就不換，因為 compact 剛做完時換帳號最便宜
+8. 身為使用者，我希望只有上一條的情況會因為 compact 開始等待切換；平常 `standby` 時的手動 compact 與 Claude Code 的 auto-compact 不會，免得其他 session 被拉著一起等的次數變多
+9. 身為使用者，我希望 7 的 compact 換帳號時不送「繼續」，因為是我自己決定 compact 的
+10. 身為使用者，我希望下過 `/smart-compact-skip` 的 session，7 的 compact 也不開始計畫切換，因為我說了這個窗口別管它；已經有其他 session 在等待切換時，任何 compact 都照舊加入，等它 compact 完再一起切
 11. 身為使用者，我希望等待切換期間窗口 reset、原本的帳號又能用了，而擋住大家的只剩在等我操作的 session (開著對話框、`paused`、帶 pause 旗標) 時，就不切帳號，大家留在原帳號繼續工作
 12. 身為使用者，我希望 11 只在擋住的全都是等我操作的 session 時才放行；還有 session 在自己跑、等一下就會 compact 時，照原本的設計等它
 13. 身為使用者，我希望我下的 pause (旗標或 `paused`) 只有我能解除 (resume、skip、自己 compact、重開 session)，不會因為換了帳號或窗口就自動消失
@@ -93,12 +93,13 @@ smart compact 的四份 spec (A 帳號判斷、B 兩種流程合併、C 多 sess
   - status 顯示紅色「看不懂輸入框，無法送指令」
 - **計畫流程的 `waiting` 檢查 PostCompact 程序**：跟強制流程同一條規則，`waiting` 記下的 PostCompact 程序已經不在 (被 SIGKILL，trap 來不及跑) 就算逾時，處理同計畫流程其他 phase 的逾時：回到 `standby` 並設 suppress，離開登記板。statusline 的 phase 顯示用同一條規則
 - **強制流程自己的 `waiting` 收到 prompt**：照 #106 對 `held=1` 的做法，記下 prompt 並 block，等這次等待結束後送回，這時不再送「繼續」
-- **`standby` 時的 compact 也問要不要換帳號** (使用者 2026-12-16 確認)：
-  - 範圍是計畫流程擁有的 `standby` (含接手之後設了 suppress 的 `standby`) 遇到的任何 compact：使用者手動 `/compact` 與 Claude Code 的 auto-compact
+- **接手之後自己 compact 也問要不要換帳號** (使用者 2026-12-16 決定，同日縮小範圍)：
+  - 範圍只有「計畫流程被使用者接手 (to-compact 之後的階段說話，回到 `standby` 並設 suppress) 之後，同一個窗口內使用者手動 `/compact`」。要能分辨接手造成的 suppress 與逾時造成的 suppress，接手時另外記一個標記
+  - 平常 `standby` 時的手動 compact 與 Claude Code 的 auto-compact 維持現狀：不問 helper、不開始等待切換
   - PostCompact 照計畫流程 compact 完的規則問 helper 的 `planned`，回 `switch` 就開始或加入等待切換，照常切帳號；回 `stay` 什麼都不做
   - 不送「繼續」，跟 `paused` 時使用者自己 compact 一樣 (`user_compact`)
   - 這個窗口下過 skip 的 session 不這樣做
-  - 已經有等待切換在進行時，這種 compact 照舊由強制流程的 PostCompact 留住 (`__hw_hold_foreign` 那條)，不重複處理
+  - 已經有等待切換在進行時，任何 compact 照舊由強制流程的 PostCompact 留住 (`__hw_hold_foreign` 那條)，等這一次一起切，不重複處理
   - 不看 task 預算與 context 門檻，因為 compact 已經做完了
 - **窗口 reset 的特例** (使用者 2026-12-16 決定，選「只算等使用者操作的」)：等待切換中 gate 發現原帳號又能用、helper 的 `planned` 仍回 `switch` 時，名單上還沒 compact 的 session 全都是在等使用者操作的 (對話框開著、`paused`、帶 pause 旗標的 `standby`/`armed`)，就結束這次等待、不切帳號、所有 session 放行。名單上還有在自己跑的 session 時照原本的規則繼續等。名單空了照常切
 - **pause 只由使用者解除** (使用者 2026-12-16 決定)：pause 旗標與 `paused` 不再因帳號或窗口改變而清掉或當成沒有。解除的方式只剩 resume、skip、使用者自己 compact (`paused` 的離開方式)、`SessionStart` 的 startup/resume/clear，以及強制切換的升級。12-15 的裁決「帳號或窗口已經換了的旗標當成沒有」作廢
@@ -172,8 +173,8 @@ smart compact 的四份 spec (A 帳號判斷、B 兩種流程合併、C 多 sess
 ### 文件與影片
 
 - `docs/smart-compact.md` 照新行為與新檔案結構改寫，修好只寫分類名的小節標題，以及 review 指出的不一致 (被打斷時進 `paused`、skill 的數量與刪除、等待切換的帳號選擇、常數清單)。下 skip 時已在等待中的 session，照程式寫成「停止等待，登記板上那一行維持 `compacted`」
-- spec D 裡跟 pause 解除、`standby` 時 compact 不換帳號有關的段落直接改寫，並在 spec D 的 issue 留 comment
-- 介紹影片 (repo 外) 依新行為更新：強制流程看不懂輸入框、`standby` 時 compact 也會換帳號、窗口 reset 的特例、pause 只由使用者解除、計畫流程 `waiting` 的程序不見時回到 `standby`，並改正 8:43 的「一直等」(閒置的 session cache 冷了就不再等它，只有對話框開著的會一直等)
+- spec D 裡跟 pause 解除、接手之後自己 compact 不換帳號有關的段落直接改寫，並在 spec D 的 issue 留 comment
+- 介紹影片 (repo 外) 依新行為更新：強制流程看不懂輸入框、接手之後自己 compact 也會換帳號、窗口 reset 的特例、pause 只由使用者解除、計畫流程 `waiting` 的程序不見時回到 `standby`，並改正 8:43 的「一直等」(閒置的 session cache 冷了就不再等它，只有對話框開著的會一直等)
 - CLAUDE.md 的 commit type 加上 `test`
 
 ## Testing Decisions
@@ -181,7 +182,7 @@ smart compact 的四份 spec (A 帳號判斷、B 兩種流程合併、C 多 sess
 - **好的測試**：只看外部行為，也就是餵給 hook 的事件與它的輸出、送出的按鍵、state 與登記板的內容、CLI 與 statusline 的輸出，不測內部函式
 - **seam**：
   - 行為修正：沿用現有的 hook 測試 (`tests/` 底下的 smart-compact 各檔)。用 fake tmux/screen/cswap 對 hook 送事件，最高的 seam 是註冊的那支 `smart-compact.sh`
-  - 跟真的 Claude Code 互動才看得出來的 (輸入框看不懂時的等待與之後送出 `/compact`、`standby` 時手動 compact 換帳號)，加進 Docker 裡的端到端測試 (`tests/roles/claude_code/smart-compact-e2e.sh`)
+  - 跟真的 Claude Code 互動才看得出來的 (輸入框看不懂時的等待與之後送出 `/compact`、接手之後手動 compact 換帳號)，加進 Docker 裡的端到端測試 (`tests/roles/claude_code/smart-compact-e2e.sh`)
   - status：對 `smart-compact status` 的輸出做測試，有顏色與無顏色各一份，涵蓋說明對照表的每一列與優先順序
   - 結構整理：不新增 seam。整理前後全套測試都要通過，只允許改 source 路徑與改名，不改斷言。另外在 Docker 跑一次 role，第二次 `changed=0`，並確認只裝 statusline 時它照樣能用
 - **只在 Docker 裡跑**，本機不執行測試、hook、cswap 或 claude

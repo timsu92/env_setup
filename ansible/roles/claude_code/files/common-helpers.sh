@@ -23,6 +23,10 @@ SMART_COMPACT_STOPPING_TTL_SEC=120
 # ---- paths ----
 # These only print; callers mkdir.
 
+# __tmp_dir: the directory every temp file of smart compact lives under. A function, not a variable:
+# the tests set SC_TMP_BASE after sourcing.
+__tmp_dir() { printf '%s' "${SC_TMP_BASE:-/tmp/claude-$(id -u)}"; }
+
 # basename(dirname(transcript_path)): Claude Code's own name for the project
 # directory under ~/.claude/projects/. Empty when the input is empty.
 __translated_path() {
@@ -38,7 +42,7 @@ __session_dir() {
   local tp
   tp="$(__translated_path "${1:-}")"
   [ -n "$tp" ] && [ -n "${2:-}" ] || return 0
-  printf '%s' "${SC_TMP_BASE:-/tmp/claude-$(id -u)}/$tp/$2"
+  printf '%s' "$(__tmp_dir)/$tp/$2"
 }
 
 # A repo's identity regardless of worktree: the path of the shared git dir
@@ -61,7 +65,7 @@ __project_dir() {
   key="$(__repo_key "${1:-}")"
   [ -n "$key" ] || key="$(__translated_path "${2:-}")"
   [ -n "$key" ] || return 0
-  printf '%s' "${SC_TMP_BASE:-/tmp/claude-$(id -u)}/$key"
+  printf '%s' "$(__tmp_dir)/$key"
 }
 
 # ---- JSON ----
@@ -197,7 +201,7 @@ __obs_now() {
 }
 
 # ---- the round board, as far as the statusline reads it ----
-__round_file() { printf '%s/smart-compact-round' "${SC_TMP_BASE:-/tmp/claude-$(id -u)}"; }
+__round_file() { printf '%s/smart-compact-round' "$(__tmp_dir)"; }
 
 # __round_put <sessionId> <state> <epoch>: sets that session's line in RB_sessions (one per session).
 __round_put() {
@@ -263,7 +267,7 @@ __round_read() {
 # this one rule.
 __round_list_file() {
   case "${1:-}" in ''|*/*|*[[:space:]]*) return 1 ;; esac
-  printf '%s/smart-compact-round-list.%s' "${SC_TMP_BASE:-/tmp/claude-$(id -u)}" "$1"
+  printf '%s/smart-compact-round-list.%s' "$(__tmp_dir)" "$1"
 }
 
 # __round_list_read <sessionId> <id> <now>: the detail lines of that session's list file, only when

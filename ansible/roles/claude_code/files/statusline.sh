@@ -804,7 +804,8 @@ __rd_failed_text=""
 [ -z "$__rd_failed" ] || __rd_failed_text=" · switch failed: $__rd_failed"
 # The global hold file the gate writes. A session's checkpoint-hold-until, left
 # behind by an older version, is neither read nor deleted.
-__hold_file="${SC_TMP_BASE:-/tmp/claude-$(id -u)}/hwap-hold-until"
+__hold_file=''
+! declare -F __tmp_dir >/dev/null || __hold_file="$(__tmp_dir)/hwap-hold-until"
 if [ -z "$__resume_epoch" ] && [ -r "$__hold_file" ]; then
   __hold_until=""
   read -r __hold_until < "$__hold_file" 2>/dev/null

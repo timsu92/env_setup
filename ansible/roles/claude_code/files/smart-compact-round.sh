@@ -279,7 +279,7 @@ __round_mark() {
 }
 
 # __round_list_clear: deletes every list file. Called wherever the board is deleted.
-__round_list_clear() { rm -f "${SC_TMP_BASE:-/tmp/claude-$(id -u)}"/smart-compact-round-list.* 2>/dev/null; return 0; }
+__round_list_clear() { rm -f "$(__tmp_dir)"/smart-compact-round-list.* 2>/dev/null; return 0; }
 
 # __round_list_drop: deletes this session's own list file, wherever it leaves the wait the file
 # describes (a gate told to stop, the flows' signal handlers). Never fails.
@@ -308,7 +308,7 @@ __round_list_write() {
 
 # The ended marker gets a new value each time a board is deleted: a round made and deleted while a gate
 # waits for the helper leaves no board at either end, and only the marker tells.
-__round_ended_file() { printf '%s/smart-compact-round.ended' "${SC_TMP_BASE:-/tmp/claude-$(id -u)}"; }
+__round_ended_file() { printf '%s/smart-compact-round.ended' "$(__tmp_dir)"; }
 
 __round_ended_read() {
   local m=''

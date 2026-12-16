@@ -144,7 +144,7 @@ __mux_inputbox_state() {
       ;;
     screen)
       [ -n "${2:-}" ] && [ -n "${3:-}" ] || { printf unsure; return 0; }
-      __f="${SC_TMP_BASE:-/tmp/claude-$(id -u)}"
+      __f="$(__tmp_dir)"
       mkdir -p "$__f" 2>/dev/null && __f="$(mktemp "$__f/ic-hardcopy.XXXXXX" 2>/dev/null)" || { printf unsure; return 0; }
       if ! screen -S "$2" -p "$3" -X hardcopy "$__f" >/dev/null 2>&1; then
         rm -f "$__f"; printf unsure; return 0
@@ -223,7 +223,7 @@ __mux_type() {
   case "${1:-}" in
     tmux) tmux -S "$2" send-keys -l -t "$3" "$4" >/dev/null 2>&1 ;;
     screen)
-      __d="${SC_TMP_BASE:-/tmp/claude-$(id -u)}"
+      __d="$(__tmp_dir)"
       mkdir -p "$__d" 2>/dev/null && __f="$(mktemp "$__d/ic-type.XXXXXX" 2>/dev/null)" || return 1
       printf '%s' "$4" > "$__f" || { rm -f "$__f"; return 1; }
       screen -S "$2" -p "$3" -X readreg s "$__f" >/dev/null 2>&1 \
@@ -255,7 +255,7 @@ __mux_key() {
 # up under one byte per character; the rows do not and are left out.
 __mux_box_head_screen() {
   local __f __h __i
-  __f="${SC_TMP_BASE:-/tmp/claude-$(id -u)}"
+  __f="$(__tmp_dir)"
   mkdir -p "$__f" 2>/dev/null && __f="$(mktemp "$__f/ic-hardcopy.XXXXXX" 2>/dev/null)" || return 1
   if ! screen -S "$1" -p "$2" -X hardcopy "$__f" >/dev/null 2>&1; then rm -f "$__f"; return 1; fi
   for __i in 1 2 3 4 5 6 7 8 9 10; do
@@ -276,7 +276,7 @@ __mux_box_head_screen() {
 __mux_paste() {
   local __d __f __b __rc
   [ -n "$4" ] || return 1
-  __d="${SC_TMP_BASE:-/tmp/claude-$(id -u)}"
+  __d="$(__tmp_dir)"
   mkdir -p "$__d" 2>/dev/null && __f="$(mktemp "$__d/ic-paste.XXXXXX" 2>/dev/null)" || return 1
   case "${1:-}" in
     tmux)

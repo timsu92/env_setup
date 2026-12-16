@@ -58,7 +58,7 @@ __session_field() {
   [ -n "$tp" ] || return 0
   dir="$(__session_dir "$tp" "$1")"
   [ -n "$dir" ] || return 0
-  n="IC_$2"
+  n="SC_$2"
   ( __state_read "$dir"; printf '%s' "${!n:-}" )
 }
 

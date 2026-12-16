@@ -120,7 +120,7 @@ stash_box 'something else'; on_back "echo during-hook > '$CC/queued'; bash '$T/c
 ck fol-queued-no-continue "keys= note=yes" "keys=$(keys) note=$(log_has '繼續 not sent (input box: queued)')"
 
 # ---- review fixes ----
-# fol_claude <state args...>: fol, but the hook runs under a stand-in claude (no IC_CLAUDE_PID): the
+# fol_claude <state args...>: fol, but the hook runs under a stand-in claude (no SC_CLAUDE_PID): the
 # follower must find claude by itself, before its parent hook is gone
 fol_claude() {
   local p="$1" d="$2"; shift 2
@@ -165,7 +165,7 @@ ck fol-more-then-cr "<CR>" "$(keys)"
 # ---- a draft another session's nudge cleared out of the box (#100) ----
 # The nudge leaves the rows in this session's smart-compact-draft; the compact is not the forced flow's (standby),
 # so PostCompact holds while the round's board is there and compares the draft once it is over: a note, no key.
-BOARD="$IC_TMP_BASE/smart-compact-round"
+BOARD="$SC_TMP_BASE/smart-compact-round"
 export SMART_COMPACT_ROUND_POLL_SEC=1
 # board_clear: ends the round under the board's lock, as every delete in the library does: a plain rm can land between
 # the held hook's locked read and its write (its gate stamping `checked`), which puts the board back (#104)
@@ -175,7 +175,7 @@ board_clear() { bash -c '. "$1"; __round_clear' _ "$T/smart-compact-common.sh"; 
 nudged() {
   local mode="$1" b="$2" t; shift 2
   t="$(date +%s)"
-  reset; mkdir -p "$IC_TMP_BASE"
+  reset; mkdir -p "$SC_TMP_BASE"
   [ "$b" = - ] || printf 'started %s\n' "$t" > "$BOARD"
   printf '%s\n' "${STATE:-phase=standby}" > "$SDIR/smart-compact-state"
   { printf 'mode=%s\nreadable=1\n%s\n' "$mode" "${STAMP:-round=$t at=$t}"; printf '%s\n' "$@"; } > "$SDIR/smart-compact-draft"

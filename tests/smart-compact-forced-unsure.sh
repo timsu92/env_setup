@@ -163,7 +163,7 @@ bw_done
 ck unsure-taken-sessionstart "standby keys= dead" "$(hw phase) keys=$(keys) $(alive "$BW")"
 # claude is gone
 sleep 300 & CP=$!
-IC_CLAUDE_PID=$CP start
+SC_CLAUDE_PID=$CP start
 kill "$CP"; wait "$CP" 2>/dev/null
 bw_done
 ck unsure-claude-gone "keys= dead" "keys=$(keys) $(alive "$BW")"
@@ -193,7 +193,7 @@ ck unsure-race-fail-no-switch "keys=C-s switched= compacting kept=fix the bug" "
 # the session starts while that gate still waits for an account: the gate stops before it switches (the state is no
 # longer what the rollback left), and the new flow is left alone
 ROWS=('my draft'); start; ROWS=()
-rm -f "$IC_TMP_BASE/smart-compact-round"
+rm -f "$SC_TMP_BASE/smart-compact-round"
 : > "$CC/cs-noop"
 now=$(date +%s); seq_set "wait $((now + 5)) $((now + 4))" "switch 2" "switch 2" "switch 2"
 unsure_off
@@ -264,7 +264,7 @@ reset; cc_reset; unsure_on; seq_set "switch 2" "switch 2" "switch 2"
 printf 'mux=tmux %s %%3\n' "$T/sock" > "$SDIR/smart-compact-state"
 send PreToolUse --arg tool_name Bash
 BW="$(hw box_wait_pid)"; BW_PIDS+=("$BW")
-BOARD="$IC_TMP_BASE/smart-compact-round"
+BOARD="$SC_TMP_BASE/smart-compact-round"
 ck unsure-round-board "board=yes skipped=0 queued switched=" "board=$([ -e "$BOARD" ] && echo yes || echo no) skipped=$(grep -c '^session sess1 skipped' "$BOARD" 2>/dev/null) $(hw phase) switched=$(switched)"
 got="$(SMART_COMPACT_SELF=sidB bash -c 'SMART_COMPACT_HELPERS="$1" . "$2"; __round_waiting "$(date +%s)"' _ "$T/smart-compact-common.sh" "$SRC/smart-compact")"
 ck unsure-round-waited-for "sess1" "$got"

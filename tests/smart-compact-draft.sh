@@ -201,7 +201,7 @@ ck start-draft-hint-retype-four-lines "pastes=2 box=a${NL}b${NL}c${NL}dd ee ff b
 reset; cc_reset 'see [Pasted text #1 +20 lines]'; echo 'draft stashed' > "$CC/hint"; cc_draw; seq_set "switch 2" "switch 2" "switch 2"
 env -i sleep 3600 & GONE=$!
 printf '[ "$1" = 3 ] && kill %s\n' "$GONE" > "$CC/on-capture"
-IC_CLAUDE_PID=$GONE send PreToolUse --arg tool_name Bash
+SC_CLAUDE_PID=$GONE send PreToolUse --arg tool_name Bash
 wait "$GONE" 2>/dev/null
 ck start-draft-hint-wait-claude-gone "keys= switched=cswap switch 2" "keys=$(keys) switched=$(switched)"
 
@@ -225,7 +225,7 @@ ck start-dialog-stash-hint-draft "C-e C-u${NL}/compact${NL}<CR>${NL}half typed v
 reset; cc_reset 'half typed'; : > "$CC/dialog"; cc_draw; seq_set "switch 2" "switch 2" "switch 2"
 env -i sleep 3600 & GONE=$!
 printf '[ "$1" = 3 ] && kill %s\n' "$GONE" > "$CC/on-capture"
-IC_CLAUDE_PID=$GONE send PreToolUse --arg tool_name Bash
+SC_CLAUDE_PID=$GONE send PreToolUse --arg tool_name Bash
 wait "$GONE" 2>/dev/null
 ck start-dialog-claude-gone "keys= switched=cswap switch 2 box=half typed violations=" "keys=$(keys) switched=$(switched) box=$(cc_rows) violations=$(cat "$CC/violations" 2>/dev/null)"
 # ---- a queued message at the start (#106, story 43): /compact is queued behind it, no direct switch ----
@@ -351,7 +351,7 @@ ck start-screen-queued-compact "keys=/compact${NL}<CR> switched= state=queued ah
 reset; cc_reset 'something else'; echo 'draft stashed' > "$CC/hint"; cc_draw; seq_set "switch 2" "switch 2" "switch 2"
 env -i sleep 3600 & GONE=$!
 ( sleep 1; kill "$GONE" ) &
-IC_CLAUDE_PID=$GONE on_screen send PreToolUse --arg tool_name Bash
+SC_CLAUDE_PID=$GONE on_screen send PreToolUse --arg tool_name Bash
 wait "$GONE" 2>/dev/null
 ck start-screen-draft-hint-waits "keys= switched=cswap switch 2 box=something else" "keys=$(skeys) switched=$(switched) box=$(cc_rows)"
 # a blocked prompt put back by Claude Code: left in the box, no Enter (the box cannot be compared), a note
@@ -439,7 +439,7 @@ ck pc-prompt-pasted-two "keys=<CR> pastes=2" "keys=$(keys) pastes=$(pastes)"
 for c in 'count|fix [Pasted text #7 +9 lines]' 'number|fix [Pasted text #7 +4 lines] [Pasted text #8 +4 lines]'; do
   cc_reset "${c#*|}"
   env -i sleep 3600 & FOLLOWER_CLAUDE=$!
-  IC_CLAUDE_PID=$FOLLOWER_CLAUDE pc "$PP"
+  SC_CLAUDE_PID=$FOLLOWER_CLAUDE pc "$PP"
   ck "pc-prompt-pasted-mismatch-${c%%|*}" "keys= pastes=0" "keys=$(keys) pastes=$(pastes)"
   kill "$FOLLOWER_CLAUDE"; wait "$FOLLOWER_CLAUDE" 2>/dev/null; sleep 0.5
 done
@@ -467,7 +467,7 @@ ck pc-retype-gone-continue "keys=繼續${NL}<CR> note=yes" "keys=$(keys) note=$(
 cc_reset 'fix the bug'; printf '↓ 2 more' > "$CC/more"; cc_draw
 reset; hw_state phase=compacting interrupted=0; printf 'mode=retype\nreadable=1\nfix the bug\n' > "$SDIR/smart-compact-draft"
 env -i sleep 3600 & FOLLOWER_CLAUDE=$!
-IC_CLAUDE_PID=$FOLLOWER_CLAUDE send PostCompact --arg trigger manual
+SC_CLAUDE_PID=$FOLLOWER_CLAUDE send PostCompact --arg trigger manual
 ck pc-retype-unreadable-no-keys "" "$(keys)"
 # (the follower it left waiting stops once claude is gone)
 kill "$FOLLOWER_CLAUDE"; wait "$FOLLOWER_CLAUDE" 2>/dev/null; sleep 0.5
@@ -524,10 +524,10 @@ ck pc-queued-race-continue-control "繼續${NL}<CR> captures=2" "$(keys) capture
 # blocked like the one that starts the forced flow, the hold goes on, and once it is over the prompt goes
 # back by the blocked prompt's rules: a CR only when the box holds it as it was, a slash command (which
 # Claude Code does not put back) or a multi-line one put back first, nothing into a queued box or a dialog.
-BOARDF="$IC_TMP_BASE/smart-compact-round"
+BOARDF="$SC_TMP_BASE/smart-compact-round"
 # hold_on: a board, sidA in standby, the PostCompact of an auto-compact held in the background (HPID)
 hold_on() {
-  reset; mkdir -p "$IC_TMP_BASE"; printf 'started %s\n' "$(date +%s)" > "$BOARDF"
+  reset; mkdir -p "$SC_TMP_BASE"; printf 'started %s\n' "$(date +%s)" > "$BOARDF"
   jq -n --arg tp "$TP" '{session_id: "sess1", transcript_path: $tp, cwd: "/tmp", hook_event_name: "PostCompact", trigger: "auto"}' \
     | SMART_COMPACT_ROUND_POLL_SEC=0.2 "$T/hooks/smart-compact.sh" >"$T/hout" 2>"$T/herr" & HPID=$!
   local i; for ((i = 0; i < 50; i++)); do [ "$(hw held)" = 1 ] && break; sleep 0.1; done

@@ -38,7 +38,7 @@ __session_dir() {
   local tp
   tp="$(__translated_path "${1:-}")"
   [ -n "$tp" ] && [ -n "${2:-}" ] || return 0
-  printf '%s' "${IC_TMP_BASE:-/tmp/claude-$(id -u)}/$tp/$2"
+  printf '%s' "${SC_TMP_BASE:-/tmp/claude-$(id -u)}/$tp/$2"
 }
 
 # A repo's identity regardless of worktree: the path of the shared git dir
@@ -61,7 +61,7 @@ __project_dir() {
   key="$(__repo_key "${1:-}")"
   [ -n "$key" ] || key="$(__translated_path "${2:-}")"
   [ -n "$key" ] || return 0
-  printf '%s' "${IC_TMP_BASE:-/tmp/claude-$(id -u)}/$key"
+  printf '%s' "${SC_TMP_BASE:-/tmp/claude-$(id -u)}/$key"
 }
 
 # ---- JSON ----
@@ -76,19 +76,19 @@ __json_parser() {
 }
 
 # ---- state file and phase timeouts ----
-# <session dir>/smart-compact-state, key=value lines read into IC_<key> (the fields are in
+# <session dir>/smart-compact-state, key=value lines read into SC_<key> (the fields are in
 # docs/smart-compact.md). Readers take no lock: every write is a temp file plus mv.
 
 __IC_STATE_KEYS="phase kind phase_at skip skip_key skip_win skip_resets pause pause_obs user_compact suppress suppress_key suppress_win suppress_resets dirty ledger ledger_done last_record_ledger armed_key armed_win armed_resets cheap_obs inputbox_fail pending_inject stop_pending interrupted pc_pid pc_start held ahead box_wait_pid box_wait_start mux"
 __IC_STATE_NUMERIC=" phase_at skip skip_resets pause user_compact suppress suppress_resets dirty ledger_done armed_resets inputbox_fail stop_pending interrupted pc_pid pc_start held ahead box_wait_pid box_wait_start "
 
-# Sets every IC_<key>, with defaults for anything missing or malformed. Parsed line by line,
+# Sets every SC_<key>, with defaults for anything missing or malformed. Parsed line by line,
 # never sourced: values may hold spaces and are not trusted.
 __state_read() {
   local __k __line __v
-  IC_phase=standby IC_kind='' IC_phase_at=0 IC_skip=0 IC_skip_key='' IC_skip_win='' IC_skip_resets=0 IC_pause=0 IC_pause_obs='' IC_user_compact=0 IC_suppress=0 IC_suppress_key='' IC_suppress_win=''
-  IC_suppress_resets=0 IC_dirty=0 IC_ledger='' IC_ledger_done=0 IC_last_record_ledger='' IC_armed_key='' IC_armed_win='' IC_armed_resets=0
-  IC_cheap_obs='' IC_inputbox_fail=0 IC_pending_inject='' IC_stop_pending=0 IC_interrupted=0 IC_pc_pid=0 IC_pc_start=0 IC_held=0 IC_ahead=0 IC_box_wait_pid=0 IC_box_wait_start=0 IC_mux=''
+  SC_phase=standby SC_kind='' SC_phase_at=0 SC_skip=0 SC_skip_key='' SC_skip_win='' SC_skip_resets=0 SC_pause=0 SC_pause_obs='' SC_user_compact=0 SC_suppress=0 SC_suppress_key='' SC_suppress_win=''
+  SC_suppress_resets=0 SC_dirty=0 SC_ledger='' SC_ledger_done=0 SC_last_record_ledger='' SC_armed_key='' SC_armed_win='' SC_armed_resets=0
+  SC_cheap_obs='' SC_inputbox_fail=0 SC_pending_inject='' SC_stop_pending=0 SC_interrupted=0 SC_pc_pid=0 SC_pc_start=0 SC_held=0 SC_ahead=0 SC_box_wait_pid=0 SC_box_wait_start=0 SC_mux=''
   [ -n "${1:-}" ] && [ -r "$1/smart-compact-state" ] || return 0
   while IFS= read -r __line || [ -n "$__line" ]; do
     case "$__line" in *=*) ;; *) continue ;; esac
@@ -107,43 +107,43 @@ __state_read() {
     if [ "$__k" = kind ]; then
       case "$__v" in ''|planned|forced) ;; *) continue ;; esac
     fi
-    printf -v "IC_$__k" '%s' "$__v"
+    printf -v "SC_$__k" '%s' "$__v"
   done < "$1/smart-compact-state" 2>/dev/null
   # A stray write may leave standby with a kind; neither flow may then think it owns anything.
-  [ "$IC_phase" != standby ] || IC_kind=''
+  [ "$SC_phase" != standby ] || SC_kind=''
   return 0
 }
 
-# __skip_holds <key> <r5> <r7> [<tol>]: 0 while the skip in IC_* still holds for this account and
+# __skip_holds <key> <r5> <r7> [<tol>]: 0 while the skip in SC_* still holds for this account and
 # window (the reset of skip_win within <tol> seconds of skip_resets, 3 by default). What cannot be
 # compared holds, like suppress (__suppress_holds), so one helper call without data does not end the
 # user's skip.
 __skip_holds() {
   local r t="${4:-3}"
-  [ "${IC_skip:-0}" = 1 ] || return 1
-  [ -n "${IC_skip_key:-}" ] && [ -n "${1:-}" ] && [ "$1" != - ] || return 0
-  [ "$1" = "$IC_skip_key" ] || return 1
-  case "${IC_skip_win:-}" in 5h) r="${2:-}" ;; 7d) r="${3:-}" ;; *) return 0 ;; esac
+  [ "${SC_skip:-0}" = 1 ] || return 1
+  [ -n "${SC_skip_key:-}" ] && [ -n "${1:-}" ] && [ "$1" != - ] || return 0
+  [ "$1" = "$SC_skip_key" ] || return 1
+  case "${SC_skip_win:-}" in 5h) r="${2:-}" ;; 7d) r="${3:-}" ;; *) return 0 ;; esac
   [[ "$r" =~ ^[0-9]+$ ]] || return 0
   [[ "$t" =~ ^[0-9]+$ ]] || t=3
-  [ $(( r - IC_skip_resets )) -le "$t" ] && [ $(( IC_skip_resets - r )) -le "$t" ]
+  [ $(( r - SC_skip_resets )) -le "$t" ] && [ $(( SC_skip_resets - r )) -le "$t" ]
 }
 
-# __phase_set <new>: only changes IC_*; the caller writes. Standby clears kind, pc_pid, held and the
+# __phase_set <new>: only changes SC_*; the caller writes. Standby clears kind, pc_pid, held and the
 # forced flow's fields; any other phase fills in kind=planned when it is empty. Leaving `paused` uses
 # the pause flag up. A kept flag with no pause_obs yet takes the account and windows of now (__obs_now).
 __phase_set() {
-  [ "${IC_phase:-standby}" != paused ] || [ "$1" = paused ] || IC_pause=0 IC_pause_obs=''
-  IC_phase="$1"
-  IC_phase_at="$(date +%s)"
-  IC_pending_inject=''
+  [ "${SC_phase:-standby}" != paused ] || [ "$1" = paused ] || SC_pause=0 SC_pause_obs=''
+  SC_phase="$1"
+  SC_phase_at="$(date +%s)"
+  SC_pending_inject=''
   if [ "$1" = standby ]; then
-    [ "${IC_pause:-0}" != 1 ] || [ -n "${IC_pause_obs:-}" ] || IC_pause_obs="$(__obs_now)"
-    IC_user_compact=0
-    IC_kind=''
-    IC_stop_pending=0 IC_interrupted=0 IC_pc_pid=0 IC_pc_start=0 IC_held=0 IC_ahead=0 IC_box_wait_pid=0 IC_box_wait_start=0   # nothing the forced flow carried survives standby
-  elif [ -z "${IC_kind:-}" ]; then
-    IC_kind=planned
+    [ "${SC_pause:-0}" != 1 ] || [ -n "${SC_pause_obs:-}" ] || SC_pause_obs="$(__obs_now)"
+    SC_user_compact=0
+    SC_kind=''
+    SC_stop_pending=0 SC_interrupted=0 SC_pc_pid=0 SC_pc_start=0 SC_held=0 SC_ahead=0 SC_box_wait_pid=0 SC_box_wait_start=0   # nothing the forced flow carried survives standby
+  elif [ -z "${SC_kind:-}" ]; then
+    SC_kind=planned
   fi
   return 0
 }
@@ -169,12 +169,12 @@ __obs_key() {
   else
     py="$(__json_parser)" || return 0
     [ -n "$py" ] || return 0
-    IC_CFG="$cfg" "$py" - <<'PYEOF' 2>/dev/null
+    SC_CFG="$cfg" "$py" - <<'PYEOF' 2>/dev/null
 import json, os, re
 def clean(x):
     return re.sub(r'[^A-Za-z0-9._@+-]', '_', str(x))
 try:
-    with open(os.environ['IC_CFG'], encoding='utf-8') as f:
+    with open(os.environ['SC_CFG'], encoding='utf-8') as f:
         a = json.load(f).get('oauthAccount') or {}
     e, o = a.get('emailAddress') or '', a.get('organizationUuid') or ''
     if e:
@@ -197,7 +197,7 @@ __obs_now() {
 }
 
 # ---- the round board, as far as the statusline reads it ----
-__round_file() { printf '%s/smart-compact-round' "${IC_TMP_BASE:-/tmp/claude-$(id -u)}"; }
+__round_file() { printf '%s/smart-compact-round' "${SC_TMP_BASE:-/tmp/claude-$(id -u)}"; }
 
 # __round_put <sessionId> <state> <epoch>: sets that session's line in RB_sessions (one per session).
 __round_put() {
@@ -263,7 +263,7 @@ __round_read() {
 # this one rule.
 __round_list_file() {
   case "${1:-}" in ''|*/*|*[[:space:]]*) return 1 ;; esac
-  printf '%s/smart-compact-round-list.%s' "${IC_TMP_BASE:-/tmp/claude-$(id -u)}" "$1"
+  printf '%s/smart-compact-round-list.%s' "${SC_TMP_BASE:-/tmp/claude-$(id -u)}" "$1"
 }
 
 # __round_list_read <sessionId> <id> <now>: the detail lines of that session's list file, only when
@@ -291,18 +291,18 @@ __round_list_read() {
   printf '%s' "$out"
 }
 
-# __planned_owns: on IC_*, true when the planned flow may act on the phase: standby, or any phase
+# __planned_owns: on SC_*, true when the planned flow may act on the phase: standby, or any phase
 # the forced flow does not own. An empty kind outside standby counts as planned's, so a stray
 # state still gets its timeout.
 __planned_owns() {
-  [ "${IC_phase:-standby}" = standby ] || [ "${IC_kind:-}" != forced ]
+  [ "${SC_phase:-standby}" = standby ] || [ "${SC_kind:-}" != forced ]
 }
 
-# __forced_owns: on IC_*, true for kind=forced with one of the forced flow's phases. Any other
+# __forced_owns: on SC_*, true for kind=forced with one of the forced flow's phases. Any other
 # kind=forced (an armed phase, say) is nobody's.
 __forced_owns() {
-  [ "${IC_kind:-}" = forced ] || return 1
-  case "${IC_phase:-standby}" in queued|stopping|compacting|waiting) return 0 ;; *) return 1 ;; esac
+  [ "${SC_kind:-}" = forced ] || return 1
+  case "${SC_phase:-standby}" in queued|stopping|compacting|waiting) return 0 ;; *) return 1 ;; esac
 }
 
 # __stopped_ttl: stopped's timeout in seconds, Claude Code's messageIdleNotifThresholdMs (rounded
@@ -316,10 +316,10 @@ __stopped_ttl() {
       v="$(jq -r 'if type == "object" then .messageIdleNotifThresholdMs else null end
         | if type == "number" and . >= 0 then (. / 1000 | ceil) else empty end' "$cfg" 2>/dev/null)"
     else
-      v="$(IC_CFG="$cfg" "$py" - <<'PYEOF' 2>/dev/null
+      v="$(SC_CFG="$cfg" "$py" - <<'PYEOF' 2>/dev/null
 import json, math, os
 try:
-    with open(os.environ['IC_CFG'], encoding='utf-8') as f:
+    with open(os.environ['SC_CFG'], encoding='utf-8') as f:
         d = json.load(f)
     m = d.get('messageIdleNotifThresholdMs') if isinstance(d, dict) else None
     if isinstance(m, (int, float)) and not isinstance(m, bool) and m >= 0:
@@ -336,21 +336,21 @@ PYEOF
   esac
 }
 
-# __phase_ttl_check <now>: on IC_*, under the caller's lock. A planned phase that outlived its
+# __phase_ttl_check <now>: on SC_*, under the caller's lock. A planned phase that outlived its
 # timeout goes back to standby with suppress=1. armed_* is copied rather than asking the helper,
 # because the helper must not run under the lock. 0 when it expired one.
 __phase_ttl_check() {
   local ttl
   __planned_owns || return 1
-  case "$IC_phase" in
+  case "$SC_phase" in
     to-compact|continuing) ttl="$SMART_COMPACT_SENT_TTL_SEC" ;;
     compacting) ttl="$SMART_COMPACT_COMPACT_TTL_SEC" ;;
     stopped) ttl="$(__stopped_ttl)" ;;
     *) return 1 ;;
   esac
-  [ $(( $1 - IC_phase_at )) -gt "$ttl" ] || return 1
-  IC_suppress=1
-  IC_suppress_key="$IC_armed_key" IC_suppress_win="$IC_armed_win" IC_suppress_resets="$IC_armed_resets"
+  [ $(( $1 - SC_phase_at )) -gt "$ttl" ] || return 1
+  SC_suppress=1
+  SC_suppress_key="$SC_armed_key" SC_suppress_win="$SC_armed_win" SC_suppress_resets="$SC_armed_resets"
   __phase_set standby
   return 0
 }
@@ -369,7 +369,7 @@ __box_wait_alive() {
 }
 
 # __forced_expired <now> <phase> <phase_at> <pc_pid> [<box_wait_pid> [<box_wait_start>]]: the forced
-# flow's timeout rule, on values passed in (the hook has HW_*, the statusline IC_*). 0 when the phase
+# flow's timeout rule, on values passed in (the hook has HW_*, the statusline SC_*). 0 when the phase
 # outlived its timeout. A waiting whose PostCompact is gone has (SIGKILL runs no trap). queued has no
 # timeout, because a long tool call or a subagent may keep the turn going for any length of time.
 __forced_expired() {
@@ -386,18 +386,18 @@ __forced_expired() {
 }
 
 # __phase_display <session_dir> <now>: the phase the statusline shows, standby when it is expired or
-# there is no state. One read decides the owner and the phase, in a subshell so the caller's IC_*
+# there is no state. One read decides the owner and the phase, in a subshell so the caller's SC_*
 # stay untouched.
 __phase_display() {
   (
     __state_read "$1"
     if __forced_owns; then
-      if __forced_expired "$2" "$IC_phase" "$IC_phase_at" "$IC_pc_pid" "$IC_box_wait_pid" "$IC_box_wait_start"; then printf standby; else printf '%s' "$IC_phase"; fi
+      if __forced_expired "$2" "$SC_phase" "$SC_phase_at" "$SC_pc_pid" "$SC_box_wait_pid" "$SC_box_wait_start"; then printf standby; else printf '%s' "$SC_phase"; fi
     else
       # kind=forced with a planned-only phase is nobody's: it expires by the planned rules.
-      __planned_owns || IC_kind=planned
+      __planned_owns || SC_kind=planned
       __phase_ttl_check "$2" >/dev/null
-      printf '%s' "$IC_phase"
+      printf '%s' "$SC_phase"
     fi
   )
 }
@@ -460,7 +460,7 @@ __budget_tasks() {
     return 0
   fi
   [ -r "$__hist" ] || __hist=/dev/null
-  IC_ACC="$__acc" awk -F'\t' -v key="$__key" -v p5="$__p5" -v p7="$__p7" -v t5="$__thr5" -v t7="$__thr7" \
+  SC_ACC="$__acc" awk -F'\t' -v key="$__key" -v p5="$__p5" -v p7="$__p7" -v t5="$__thr5" -v t7="$__thr7" \
     -v nmax="${SMART_COMPACT_RATE_SAMPLES:-5}" '
     function isnum(x) { return x ~ /^[0-9]+([.][0-9]+)?$/ }
     function mean(arr, cnt,    i, from, sum, n) {
@@ -474,7 +474,7 @@ __budget_tasks() {
       return (thr - pct) / avg < 0 ? 0 : b
     }
     BEGIN {
-      n = split(ENVIRON["IC_ACC"], L, "\n")
+      n = split(ENVIRON["SC_ACC"], L, "\n")
       for (i = 1; i <= n; i++) {
         m = split(L[i], A, /[ \t]+/)
         if (m < 10) continue
@@ -529,10 +529,10 @@ __proc_comm() {
   printf '%s' "$__c"
 }
 
-# $IC_CLAUDE_PID when set, else the nearest ancestor of $$ named claude, else empty.
+# $SC_CLAUDE_PID when set, else the nearest ancestor of $$ named claude, else empty.
 __proc_claude_pid() {
   local __p="$$" __i
-  if [ -n "${IC_CLAUDE_PID:-}" ]; then printf '%s' "$IC_CLAUDE_PID"; return 0; fi
+  if [ -n "${SC_CLAUDE_PID:-}" ]; then printf '%s' "$SC_CLAUDE_PID"; return 0; fi
   for ((__i = 0; __i < 64; __i++)); do
     __p="$(__proc_ppid "$__p")" || return 0
     [ "$__p" -gt 1 ] || return 0

@@ -41,7 +41,7 @@ echo "$PLAN" > "$T/ledger/plan-path"
 OLD="$T/old"; mkdir -p "$OLD"
 printf 'Task 1: complete\nTask 2: complete\n' > "$OLD/progress.md"   # no plan-path, no header: plan unknown
 
-PROJ="$IC_TMP_BASE/-sl-proj"
+PROJ="$SC_TMP_BASE/-sl-proj"
 HIST="$PROJ/smart-compact-history"
 # hist <c5>: one history line for key k1 (fields: ts ledger done key p5 r5 p7 r7 dirty c5 c7 b5done b5pct b5r b7done b7pct b7r)
 hist() { mkdir -p "$PROJ"; printf '%s\t%s\t1\tk1\t0\t0\t0\t0\t0\t%s\t-\t-\t-\t-\t-\t-\t-\n' "$NOW" "$LEDGER" "$1" > "$HIST"; }
@@ -57,7 +57,7 @@ render() {
   local dir="${1:-deploy}"
   RAW="$(printf '{"session_id":"%s","transcript_path":"%s/%s.jsonl","model":{"display_name":"M"},"workspace":{"current_dir":"%s"}}' \
       "$SID" "$ISO/projects/-sl-proj" "$SID" "$T" |
-    env STATUSLINE_COLS=200 CLAUDE_CONFIG_DIR="$T/cfg" IC_CLAUDE_PID="$BARE_PID" ${BACKEND_ENV:-} \
+    env STATUSLINE_COLS=200 CLAUDE_CONFIG_DIR="$T/cfg" SC_CLAUDE_PID="$BARE_PID" ${BACKEND_ENV:-} \
         STUB_LOG="$T/log" STUB_DECISION=ok STUB_USAGE=none \
         STUB_CURRENT="${CURRENT:-usage k1 67 0 20 0 97 99 120 3}" STUB_ACCOUNTS="" \
         "$BASH_BIN" "$T/$dir/statusline.sh" 2>/dev/null)"
@@ -242,7 +242,7 @@ render; line3_is "all flags, ledger" '📋 2 left · budget 9 [armed] skip suppr
 # 12. A garbage state file renders and exits 0.
 new_session; printf '\377\000garbage\nphase=bogus\nledger\n=\n' > "$SDIR/smart-compact-state"
 RAW="$(printf '{"session_id":"%s","transcript_path":"%s/%s.jsonl","model":{"display_name":"M"}}' "$SID" "$ISO/projects/-sl-proj" "$SID" |
-  env STATUSLINE_COLS=200 CLAUDE_CONFIG_DIR="$T/cfg" IC_CLAUDE_PID="$BARE_PID" STUB_LOG="$T/log" STUB_DECISION=ok STUB_USAGE=none \
+  env STATUSLINE_COLS=200 CLAUDE_CONFIG_DIR="$T/cfg" SC_CLAUDE_PID="$BARE_PID" STUB_LOG="$T/log" STUB_DECISION=ok STUB_USAGE=none \
       STUB_CURRENT="usage k1 67 0 20 0 97 99 120 3" STUB_ACCOUNTS="" "$BASH_BIN" "$T/deploy/statusline.sh" 2>/dev/null)"; rc=$?
 [ "$rc" = 0 ] && has "$RAW" 'M' && ok "garbage state: renders, exit 0" || bad "garbage state" "rc=$rc"
 [ "$(printf '%s\n' "$RAW" | wc -l)" = 2 ] && ok "garbage state: no budget line" || bad "garbage state lines" "$RAW"
@@ -260,26 +260,26 @@ new_session; render
 new_session; echo $((NOW+640)) > "$SDIR/checkpoint-hold-until"
 render
 has "$TXT" 'Paused' && bad "session hold file ignored" "$TXT" || ok "session hold file ignored"
-# The global hold file is still read from the IC_TMP_BASE seam, with the session's file next to it.
-new_session; echo $((NOW+640)) > "$SDIR/checkpoint-hold-until"; echo $((NOW+3700)) > "$IC_TMP_BASE/hwap-hold-until"
+# The global hold file is still read from the SC_TMP_BASE seam, with the session's file next to it.
+new_session; echo $((NOW+640)) > "$SDIR/checkpoint-hold-until"; echo $((NOW+3700)) > "$SC_TMP_BASE/hwap-hold-until"
 render
-has "$TXT" 'Paused, resuming in 1h' && ok "global hold file via IC_TMP_BASE is read" || bad "global hold file" "$TXT"
-rm -f "$IC_TMP_BASE/hwap-hold-until"
+has "$TXT" 'Paused, resuming in 1h' && ok "global hold file via SC_TMP_BASE is read" || bad "global hold file" "$TXT"
+rm -f "$SC_TMP_BASE/hwap-hold-until"
 
 # 15. The round board (C7): the waiting gate's list file says what the round waits for.
 # The tests write the board and the list file themselves (no gate runs). The list file is
-# <IC_TMP_BASE>/smart-compact-round-list.<sid>: `<epoch> <board id>`, then one
+# <SC_TMP_BASE>/smart-compact-round-list.<sid>: `<epoch> <board id>`, then one
 # `<sid>\t<project>\t<name>\t<status>\t<waitingFor>` per session ("-" for an empty field).
-RBOARD="$IC_TMP_BASE/smart-compact-round"
+RBOARD="$SC_TMP_BASE/smart-compact-round"
 # rboard [failed]: a board with id g1 (and a failed line when given)
-rboard() { mkdir -p "$IC_TMP_BASE"; { printf 'started 1000\ngen g1\n'; [ -z "${1:-}" ] || printf 'failed %s\n' "$1"; } > "$RBOARD"; }
+rboard() { mkdir -p "$SC_TMP_BASE"; { printf 'started 1000\ngen g1\n'; [ -z "${1:-}" ] || printf 'failed %s\n' "$1"; } > "$RBOARD"; }
 # rlist <age> <id> <detail line>...: this session's list file, written <age> seconds ago
 rlist() { local age="$1" id="$2"; shift 2
-  { printf '%s %s\n' "$(( $(date +%s) - age ))" "$id"; [ "$#" -eq 0 ] || printf '%s\n' "$@"; } > "$IC_TMP_BASE/smart-compact-round-list.$SID"; }
+  { printf '%s %s\n' "$(( $(date +%s) - age ))" "$id"; [ "$#" -eq 0 ] || printf '%s\n' "$@"; } > "$SC_TMP_BASE/smart-compact-round-list.$SID"; }
 TB=$'\t'
 D_ALPHA="s-a${TB}alpha${TB}-${TB}busy${TB}-"
 D_BETA="s-b${TB}beta${TB}work${TB}waiting${TB}permission prompt"
-rreset() { rm -f "$IC_TMP_BASE"/smart-compact-round "$IC_TMP_BASE"/smart-compact-round-list.*; }
+rreset() { rm -f "$SC_TMP_BASE"/smart-compact-round "$SC_TMP_BASE"/smart-compact-round-list.*; }
 # the phase=waiting states: planned with a ledger, and forced without one
 wstate() { state phase=waiting kind=planned "phase_at=$((NOW-5))" "pc_pid=$$" "ledger=$LEDGER"; hist 3.3; }
 fstate() { state phase=waiting kind=forced "phase_at=$((NOW-5))" "pc_pid=$$" held=1; }
@@ -338,12 +338,12 @@ new_session; rboard; rlist 5 g1 "$D_ALPHA"; render
 LINE2="$(line2_of)"
 has "$LINE2" '⏸  Paused: waiting for 1 session to compact: alpha' && ok "round-paused-no-state" || bad "round-paused-no-state" "line2 '$LINE2'"
 # the round's text replaces "resuming in" while the gate waits for the round
-new_session; state phase=standby; rboard; rlist 5 g1 "$D_ALPHA"; echo $((NOW+640)) > "$IC_TMP_BASE/hwap-hold-until"; render
-LINE2="$(line2_of)"; rm -f "$IC_TMP_BASE/hwap-hold-until"
+new_session; state phase=standby; rboard; rlist 5 g1 "$D_ALPHA"; echo $((NOW+640)) > "$SC_TMP_BASE/hwap-hold-until"; render
+LINE2="$(line2_of)"; rm -f "$SC_TMP_BASE/hwap-hold-until"
 has "$LINE2" 'Paused: waiting for 1 session' && ! has "$LINE2" 'resuming in' && ok "round-paused-replaces-resuming" || bad "round-paused-replaces-resuming" "line2 '$LINE2'"
 # a session that waits itself keeps the resuming line (the account wait)
-new_session; fstate; rboard; rlist 5 g1 "$D_ALPHA"; echo $((NOW+640)) > "$IC_TMP_BASE/hwap-hold-until"; render
-LINE2="$(line2_of)"; rm -f "$IC_TMP_BASE/hwap-hold-until"
+new_session; fstate; rboard; rlist 5 g1 "$D_ALPHA"; echo $((NOW+640)) > "$SC_TMP_BASE/hwap-hold-until"; render
+LINE2="$(line2_of)"; rm -f "$SC_TMP_BASE/hwap-hold-until"
 has "$LINE2" 'Paused, resuming in' && ! has "$LINE2" 'Paused: waiting' && ok "round-waiting-keeps-resuming" || bad "round-waiting-keeps-resuming" "line2 '$LINE2'"
 # stale list or another round, standby: no Paused text
 new_session; state phase=standby; rboard; rlist 40 g1 "$D_ALPHA"; render
@@ -375,10 +375,10 @@ line3_is "round-failed-stale-list" '[switch failed: 2]'
 
 # no board: the list file alone changes nothing
 rreset; new_session; fstate; rlist 5 g1 "$D_ALPHA"; render; WITH="$SAME"
-rm -f "$IC_TMP_BASE"/smart-compact-round-list.*; render
+rm -f "$SC_TMP_BASE"/smart-compact-round-list.*; render
 [ "$SAME" = "$WITH" ] && ok "round-no-board" || bad "round-no-board" "with list: $WITH / without: $SAME"
 # a list file without a board never counts, even one that names no round
-rreset; new_session; fstate; printf '%s \n%s\n' "$(date +%s)" "$D_ALPHA" > "$IC_TMP_BASE/smart-compact-round-list.$SID"; render
+rreset; new_session; fstate; printf '%s \n%s\n' "$(date +%s)" "$D_ALPHA" > "$SC_TMP_BASE/smart-compact-round-list.$SID"; render
 line3_is "round-no-board-empty-id" ''
 new_session; state phase=standby; rlist 5 g1 "$D_ALPHA"; render
 has "$TXT" 'Paused' && bad "round-no-board-standby" "$TXT" || ok "round-no-board-standby"
@@ -386,7 +386,7 @@ has "$TXT" 'Paused' && bad "round-no-board-standby" "$TXT" || ok "round-no-board
 # a session id the writer would not write for is not looked up (it has no file name to look for)
 new_session; rboard; SID="$SID y"; rlist 5 g1 "$D_ALPHA"; render
 has "$TXT" 'Paused' && bad "round-sid-space" "$TXT" || ok "round-sid-space"
-new_session; rboard; SID="$SID/y"; mkdir -p "$IC_TMP_BASE/smart-compact-round-list.${SID%%/*}"; rlist 5 g1 "$D_ALPHA"; render
+new_session; rboard; SID="$SID/y"; mkdir -p "$SC_TMP_BASE/smart-compact-round-list.${SID%%/*}"; rlist 5 g1 "$D_ALPHA"; render
 has "$TXT" 'Paused' && bad "round-sid-slash" "$TXT" || ok "round-sid-slash"
 
 # names and reasons: long, with control characters

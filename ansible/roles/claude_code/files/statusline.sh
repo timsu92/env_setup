@@ -765,7 +765,7 @@ fi
 __ic_phase=standby
 if [ -n "$__ic_sdir" ] && declare -F __state_read >/dev/null && declare -F __phase_display >/dev/null; then
   __state_read "$__ic_sdir"
-  if [ "${IC_phase:-standby}" != standby ]; then __ic_phase="$(__phase_display "$__ic_sdir" "$(date +%s)")"; fi
+  if [ "${SC_phase:-standby}" != standby ]; then __ic_phase="$(__phase_display "$__ic_sdir" "$(date +%s)")"; fi
 fi
 # What the round board says about this session, in __rd_n (how many sessions its gate waits
 # for, 0 for none), __rd_text (the list of them) and __rd_failed (the accounts the round
@@ -804,7 +804,7 @@ __rd_failed_text=""
 [ -z "$__rd_failed" ] || __rd_failed_text=" · switch failed: $__rd_failed"
 # The global hold file the gate writes. A session's checkpoint-hold-until, left
 # behind by an older version, is neither read nor deleted.
-__hold_file="${IC_TMP_BASE:-/tmp/claude-$(id -u)}/hwap-hold-until"
+__hold_file="${SC_TMP_BASE:-/tmp/claude-$(id -u)}/hwap-hold-until"
 if [ -z "$__resume_epoch" ] && [ -r "$__hold_file" ]; then
   __hold_until=""
   read -r __hold_until < "$__hold_file" 2>/dev/null
@@ -876,25 +876,25 @@ if [ -n "$__ic_sdir" ] && declare -F __state_read >/dev/null && declare -F __bud
   # usage hint of now, __skip_holds) and suppressed go right after the label,
   # the failed input box check at the end.
   __ic_flags=""
-  [ "$IC_pause" != 1 ] || [ "$__ic_phase" = paused ] || __ic_flags+=" pause"
+  [ "$SC_pause" != 1 ] || [ "$__ic_phase" = paused ] || __ic_flags+=" pause"
   __ic_skip=0
-  if [ "$IC_skip" = 1 ] && declare -F __skip_holds >/dev/null; then
+  if [ "$SC_skip" = 1 ] && declare -F __skip_holds >/dev/null; then
     read -r __ic_sk __ic_s5 __ic_s7 _ <<< "$(__obs_now)"
     ! __skip_holds "${__ic_sk:-}" "${__ic_s5:-}" "${__ic_s7:-}" || __ic_skip=1
   fi
   [ "$__ic_skip" != 1 ] || __ic_flags+=" skip"
-  [ "$IC_suppress" != 1 ] || __ic_flags+=" suppressed"
+  [ "$SC_suppress" != 1 ] || __ic_flags+=" suppressed"
   __ic_boxfail=""
-  [ "$IC_inputbox_fail" != 1 ] || __ic_boxfail=" · input box check failed"
-  if [ -n "$IC_ledger" ] && [ -r "$IC_ledger" ]; then
-    __ic_plan="$(__ledger_plan "$IC_ledger")"
+  [ "$SC_inputbox_fail" != 1 ] || __ic_boxfail=" · input box check failed"
+  if [ -n "$SC_ledger" ] && [ -r "$SC_ledger" ]; then
+    __ic_plan="$(__ledger_plan "$SC_ledger")"
     __ic_total="$(__plan_total "$__ic_plan")"
     __ic_left="?"
     if [ "$__ic_total" -gt 0 ]; then
-      __ic_left=$(( __ic_total - $(__ledger_done "$IC_ledger") ))
+      __ic_left=$(( __ic_total - $(__ledger_done "$SC_ledger") ))
       [ "$__ic_left" -ge 0 ] || __ic_left=0
     fi
-    __ic_hist="$(__project_dir "$(dirname "$IC_ledger")" "$(__field 'transcript_path')")/smart-compact-history"
+    __ic_hist="$(__project_dir "$(dirname "$SC_ledger")" "$(__field 'transcript_path')")/smart-compact-history"
     __ic_cur=""; __ic_acc=""
     if [ -x "$HWAP_HELPER" ]; then
       __ic_cur="$("$HWAP_HELPER" current)"
@@ -918,7 +918,7 @@ if [ -n "$__ic_sdir" ] && declare -F __state_read >/dev/null && declare -F __bud
     __ic_text=""
     # (standby shows nothing, except a pause flag waiting for the next planned switch and the
     # window's skip, which lives in standby)
-    if [ "$__ic_phase" != standby ] || [ "$IC_pause" = 1 ] || [ "$__ic_skip" = 1 ]; then
+    if [ "$__ic_phase" != standby ] || [ "$SC_pause" = 1 ] || [ "$__ic_skip" = 1 ]; then
       __ic_text="$__ic_label$__ic_flags$__ic_boxfail"
       __ic_text="${__ic_text# }"
     fi

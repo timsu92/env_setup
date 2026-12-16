@@ -438,14 +438,14 @@ __hot_convert() {
 }
 
 # ---- state writes and locks ----
-# Writes every IC_<key> atomically (temp file in the same directory, then mv).
+# Writes every SC_<key> atomically (temp file in the same directory, then mv).
 __state_write() {
   local __k __n __v __tmp
   [ -n "${1:-}" ] || return 1
   mkdir -p "$1" 2>/dev/null || return 1
   __tmp="$(mktemp "$1/smart-compact-state.XXXXXX" 2>/dev/null)" || return 1
   for __k in $__IC_STATE_KEYS; do
-    __n="IC_$__k"
+    __n="SC_$__k"
     __v="${!__n:-}"
     printf '%s=%s\n' "$__k" "${__v//$'\n'/ }"
   done > "$__tmp" 2>/dev/null && mv -f "$__tmp" "$1/smart-compact-state" 2>/dev/null || { rm -f "$__tmp" 2>/dev/null; return 1; }
@@ -458,7 +458,7 @@ __session_skips() {
   [ -n "${1:-}" ] || return 1
   (
     __state_read "$1"
-    [ "$IC_skip" = 1 ] || exit 1
+    [ "$SC_skip" = 1 ] || exit 1
     read -r __k __r5 __r7 _ <<< "$(__obs_now)"
     __skip_holds "${__k:-}" "${__r5:-}" "${__r7:-}"
   )
@@ -481,8 +481,8 @@ __session_pause_flag() {
   [ -n "${1:-}" ] || return 1
   (
     __state_read "$1"
-    [ "$IC_pause" = 1 ] || exit 1
-    __obs_same "$IC_pause_obs" "$(__obs_now)"
+    [ "$SC_pause" = 1 ] || exit 1
+    __obs_same "$SC_pause_obs" "$(__obs_now)"
   )
 }
 
@@ -507,7 +507,7 @@ __unlock() {
 }
 
 # ---- processes and prompts ----
-# __proc_claude_alive: true while the claude process exists and is not a zombie. With IC_CLAUDE_START
+# __proc_claude_alive: true while the claude process exists and is not a zombie. With SC_CLAUDE_START
 # set, a process with another start time is a reused pid and counts as gone.
 __proc_claude_alive() {
   local __pid __s
@@ -516,7 +516,7 @@ __proc_claude_alive() {
   { read -r __s < "/proc/$__pid/stat"; } 2>/dev/null || return 1
   __s="${__s##*) }"
   [ "${__s%% *}" != Z ] || return 1
-  [ -z "${IC_CLAUDE_START:-}" ] || [ "$(__proc_start "$__pid")" = "$IC_CLAUDE_START" ]
+  [ -z "${SC_CLAUDE_START:-}" ] || [ "$(__proc_start "$__pid")" = "$SC_CLAUDE_START" ]
 }
 
 # __is_handback <prompt>: true for a prompt Claude Code submits itself (a background agent's hand-back,

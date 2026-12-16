@@ -325,13 +325,13 @@ exit 0
 STUB
 chmod +x "$REAL/hwap-helper.sh"
 export FAKE_LOG="$T/fake.log" STUB_CURRENT="$T/current"
-# IC_CLAUDE_PID: a process with an empty environment, so __mux_backend never reads the multiplexer of the shell that started the test
+# SC_CLAUDE_PID: a process with an empty environment, so __mux_backend never reads the multiplexer of the shell that started the test
 env -i sleep 3600 & CLEAN_PID=$!; KILLS+=("$CLEAN_PID")
-export IC_CLAUDE_PID=$CLEAN_PID FAKE_PANE_PID=$$
+export SC_CLAUDE_PID=$CLEAN_PID FAKE_PANE_PID=$$
 export TMUX="$T/sock,1,0" TMUX_PANE=%3
 REALENTRY="$REAL/hooks/smart-compact.sh"
 TP="$T/projects/-tmp-proj/sess1.jsonl"
-SDIR="$IC_TMP_BASE/-tmp-proj/sess1"
+SDIR="$SC_TMP_BASE/-tmp-proj/sess1"
 NOW=$(date +%s)
 R5=$((NOW + 9000)) R7=$((NOW + 90000))
 # the texts come from the library, not retyped here
@@ -351,7 +351,7 @@ state_file() {
 }
 hw_state() { state_file forced "$@"; }
 ic_state() { state_file planned "$@"; }
-reset() { rm -rf "$SDIR" "$IC_TMP_BASE/hwap-hold-until"; mkdir -p "$SDIR"; : > "$FAKE_LOG"; unset STUB_GATE; }
+reset() { rm -rf "$SDIR" "$SC_TMP_BASE/hwap-hold-until"; mkdir -p "$SDIR"; : > "$FAKE_LOG"; unset STUB_GATE; }
 ic() { sed -n "s/^$1=//p" "$SDIR/smart-compact-state" 2>/dev/null | tail -n1; }
 hw() { ic "$@"; }
 keys() { grep ' send-keys ' "$FAKE_LOG" 2>/dev/null; }

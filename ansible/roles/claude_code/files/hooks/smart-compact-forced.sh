@@ -24,9 +24,9 @@ fi
 
 # __box_render <width> < text: the rows the input box shows for the text, one per line.
 __box_render() {
-  IC_TXT="$(cat; printf x)" IC_W="$1" LC_ALL=C awk "$__BOX_AWK_U8"'
-    BEGIN { u8init(); t = ENVIRON["IC_TXT"]; t = substr(t, 1, length(t) - 1)
-      w = ENVIRON["IC_W"] + 0; if (w < 2) w = 2
+  SC_TXT="$(cat; printf x)" SC_W="$1" LC_ALL=C awk "$__BOX_AWK_U8"'
+    BEGIN { u8init(); t = ENVIRON["SC_TXT"]; t = substr(t, 1, length(t) - 1)
+      w = ENVIRON["SC_W"] + 0; if (w < 2) w = 2
       m = layout(t, w); for (k = 1; k <= m; k++) print ROWS[k] }'
 }
 
@@ -63,9 +63,9 @@ __hw_read() {
   [ -n "$SDIR" ] && [ -r "$HW_STATE" ] || return 0
   __state_read "$SDIR"
   __forced_owns || return 0
-  HW_phase="$IC_phase" HW_phase_at="$IC_phase_at" HW_stop_pending="$IC_stop_pending" HW_interrupted="$IC_interrupted"
-  [ "$IC_pc_pid" = 0 ] || HW_pc_pid="$IC_pc_pid"
-  HW_held="$IC_held" HW_ahead="$IC_ahead" HW_box_wait_pid="$IC_box_wait_pid" HW_box_wait_start="$IC_box_wait_start"
+  HW_phase="$SC_phase" HW_phase_at="$SC_phase_at" HW_stop_pending="$SC_stop_pending" HW_interrupted="$SC_interrupted"
+  [ "$SC_pc_pid" = 0 ] || HW_pc_pid="$SC_pc_pid"
+  HW_held="$SC_held" HW_ahead="$SC_ahead" HW_box_wait_pid="$SC_box_wait_pid" HW_box_wait_start="$SC_box_wait_start"
   return 0
 }
 
@@ -75,15 +75,15 @@ __hw_write() {
   [ -n "$SDIR" ] || return 1
   __state_read "$SDIR"
   if [ "$HW_phase" != idle ]; then
-    IC_phase="$HW_phase" IC_kind=forced IC_phase_at="$HW_phase_at"
-    IC_stop_pending="$HW_stop_pending" IC_interrupted="$HW_interrupted" IC_pc_pid="${HW_pc_pid:-0}" IC_held="$HW_held" IC_ahead="$HW_ahead"
-    IC_box_wait_pid="$HW_box_wait_pid" IC_box_wait_start="$HW_box_wait_start"
-  elif [ "$IC_kind" = forced ]; then
+    SC_phase="$HW_phase" SC_kind=forced SC_phase_at="$HW_phase_at"
+    SC_stop_pending="$HW_stop_pending" SC_interrupted="$HW_interrupted" SC_pc_pid="${HW_pc_pid:-0}" SC_held="$HW_held" SC_ahead="$HW_ahead"
+    SC_box_wait_pid="$HW_box_wait_pid" SC_box_wait_start="$HW_box_wait_start"
+  elif [ "$SC_kind" = forced ]; then
     # (the skip is not this flow's: it stays)
-    IC_phase=standby IC_kind='' IC_phase_at="$HW_phase_at"
+    SC_phase=standby SC_kind='' SC_phase_at="$HW_phase_at"
     # a pause flag given while this flow ran takes the account and windows of now (see __phase_set)
-    [ "$IC_pause" != 1 ] || [ -n "$IC_pause_obs" ] || IC_pause_obs="$(__obs_now)"
-    IC_stop_pending=0 IC_interrupted=0 IC_pc_pid=0 IC_held=0 IC_ahead=0 IC_box_wait_pid=0 IC_box_wait_start=0
+    [ "$SC_pause" != 1 ] || [ -n "$SC_pause_obs" ] || SC_pause_obs="$(__obs_now)"
+    SC_stop_pending=0 SC_interrupted=0 SC_pc_pid=0 SC_held=0 SC_ahead=0 SC_box_wait_pid=0 SC_box_wait_start=0
   else
     return 0
   fi
@@ -220,10 +220,10 @@ __hw_last_look() {
 __hw_late_ahead() {
   __lock "$HW_LOCK" || return 0
   __state_read "$SDIR"
-  if [ "$IC_kind" = forced ]; then
-    case "$IC_phase" in
-      queued) IC_ahead=1; __state_write "$SDIR" ;;
-      stopping) IC_phase=queued IC_phase_at="$(date +%s)" IC_ahead=0; __state_write "$SDIR" ;;
+  if [ "$SC_kind" = forced ]; then
+    case "$SC_phase" in
+      queued) SC_ahead=1; __state_write "$SDIR" ;;
+      stopping) SC_phase=queued SC_phase_at="$(date +%s)" SC_ahead=0; __state_write "$SDIR" ;;
     esac
   fi
   __unlock
@@ -249,7 +249,7 @@ __hw_start() {
   # This unlocked read only filters early; the decision is the locked re-read below.
   __state_read "$SDIR"
   if ! __forced_owns; then
-    case "$IC_phase" in standby|armed|stopped|paused) ;; *) return 1 ;; esac
+    case "$SC_phase" in standby|armed|stopped|paused) ;; *) return 1 ;; esac
   fi
   read -r -a bw <<< "$backend"
   if ! __hw_draft_plan "${bw[@]}"; then
@@ -261,33 +261,33 @@ __hw_start() {
   __lock "$HW_LOCK" || return 1
   __state_read "$SDIR"
   if __forced_owns; then __unlock; return 2; fi
-  case "$IC_phase" in standby|armed|stopped|paused) ;; *) __unlock; return 1 ;; esac
-  o_phase="$IC_phase" o_kind="$IC_kind" o_at="$IC_phase_at" o_pend="$IC_pending_inject"
-  o_pause="$IC_pause" o_pobs="$IC_pause_obs"
-  o_sup="$IC_suppress" o_skey="$IC_suppress_key" o_swin="$IC_suppress_win" o_sres="$IC_suppress_resets"
-  o_sp="$IC_stop_pending" o_int="$IC_interrupted" o_pc="$IC_pc_pid"
-  IC_kind=forced
+  case "$SC_phase" in standby|armed|stopped|paused) ;; *) __unlock; return 1 ;; esac
+  o_phase="$SC_phase" o_kind="$SC_kind" o_at="$SC_phase_at" o_pend="$SC_pending_inject"
+  o_pause="$SC_pause" o_pobs="$SC_pause_obs"
+  o_sup="$SC_suppress" o_skey="$SC_suppress_key" o_swin="$SC_suppress_win" o_sres="$SC_suppress_resets"
+  o_sp="$SC_stop_pending" o_int="$SC_interrupted" o_pc="$SC_pc_pid"
+  SC_kind=forced
   __phase_set queued
-  IC_stop_pending=0 IC_interrupted=0 IC_pc_pid=0 IC_ahead="$queued" IC_box_wait_pid=0 IC_box_wait_start=0
+  SC_stop_pending=0 SC_interrupted=0 SC_pc_pid=0 SC_ahead="$queued" SC_box_wait_pid=0 SC_box_wait_start=0
   # (this flow's pid holds the place until the follower's is in: a flow killed meanwhile leaves a phase
   # that times out)
-  [ "$unsure" = 0 ] || IC_box_wait_pid=$$ IC_box_wait_start="$(__proc_start $$)"
+  [ "$unsure" = 0 ] || SC_box_wait_pid=$$ SC_box_wait_start="$(__proc_start $$)"
   case "$o_phase" in
     armed|stopped|paused)
       # Leaving paused uses the pause flag up (__phase_set); one carried in armed or stopped stays for the
       # next planned switch.
-      IC_suppress=1 IC_suppress_key="$IC_armed_key" IC_suppress_win="$IC_armed_win" IC_suppress_resets="$IC_armed_resets" ;;
+      SC_suppress=1 SC_suppress_key="$SC_armed_key" SC_suppress_win="$SC_armed_win" SC_suppress_resets="$SC_armed_resets" ;;
   esac
   case "$kind" in
-    main|handback) IC_interrupted=1 ;;
-    sub) IC_stop_pending=1 ;;
+    main|handback) SC_interrupted=1 ;;
+    sub) SC_stop_pending=1 ;;
     prompt)
-      [ "$queued" = 0 ] && [ "$unsure" = 0 ] || IC_stop_pending=1
+      [ "$queued" = 0 ] && [ "$unsure" = 0 ] || SC_stop_pending=1
       tmp="$(mktemp "$HW_PROMPT.XXXXXX" 2>/dev/null)" \
         && { printf '%s' "$(__field prompt)" > "$tmp" && mv -f "$tmp" "$HW_PROMPT" || rm -f "$tmp"; } 2>/dev/null ;;
   esac
   # (the user's flags as this write leaves them: a rollback much later must not undo what the user said since)
-  n_flags="$IC_pause|$IC_pause_obs|$IC_suppress|$IC_suppress_key|$IC_suppress_win|$IC_suppress_resets"
+  n_flags="$SC_pause|$SC_pause_obs|$SC_suppress|$SC_suppress_key|$SC_suppress_win|$SC_suppress_resets"
   __hw_draft_write
   if ! __state_write "$SDIR"; then
     rm -f "$HW_PROMPT" "$HW_DRAFT" 2>/dev/null
@@ -360,17 +360,17 @@ __hw_undo() {
   local rc=1
   __lock "$HW_LOCK" || return 1
   __state_read "$SDIR"
-  if [ "$IC_kind" = forced ] && { { [ -z "${1:-}" ] && [ "$IC_phase" = queued ]; } \
-      || { [ -n "${1:-}" ] && [ "$IC_box_wait_pid" = "$1" ] && { [ "$IC_phase" = queued ] || [ "$IC_phase" = stopping ]; }; }; }; then
-    IC_phase="$o_phase" IC_kind="$o_kind" IC_phase_at="$o_at" IC_pending_inject="$o_pend"
-    if [ "$IC_pause|$IC_pause_obs|$IC_suppress|$IC_suppress_key|$IC_suppress_win|$IC_suppress_resets" = "$n_flags" ]; then
-      IC_pause="$o_pause" IC_pause_obs="$o_pobs"
-      IC_suppress="$o_sup" IC_suppress_key="$o_skey" IC_suppress_win="$o_swin" IC_suppress_resets="$o_sres"
-    elif [ "$o_phase" = paused ] && [ "$IC_pause" != 1 ]; then
-      IC_phase=stopped IC_phase_at="$(date +%s)"
+  if [ "$SC_kind" = forced ] && { { [ -z "${1:-}" ] && [ "$SC_phase" = queued ]; } \
+      || { [ -n "${1:-}" ] && [ "$SC_box_wait_pid" = "$1" ] && { [ "$SC_phase" = queued ] || [ "$SC_phase" = stopping ]; }; }; }; then
+    SC_phase="$o_phase" SC_kind="$o_kind" SC_phase_at="$o_at" SC_pending_inject="$o_pend"
+    if [ "$SC_pause|$SC_pause_obs|$SC_suppress|$SC_suppress_key|$SC_suppress_win|$SC_suppress_resets" = "$n_flags" ]; then
+      SC_pause="$o_pause" SC_pause_obs="$o_pobs"
+      SC_suppress="$o_sup" SC_suppress_key="$o_skey" SC_suppress_win="$o_swin" SC_suppress_resets="$o_sres"
+    elif [ "$o_phase" = paused ] && [ "$SC_pause" != 1 ]; then
+      SC_phase=stopped SC_phase_at="$(date +%s)"
     fi
-    IC_stop_pending="$o_sp" IC_interrupted="$o_int" IC_pc_pid="$o_pc" IC_ahead=0 IC_box_wait_pid=0 IC_box_wait_start=0
-    __state_write "$SDIR" && rc=0 HW_UNDO_MARK="$IC_phase|$IC_kind|$IC_phase_at"
+    SC_stop_pending="$o_sp" SC_interrupted="$o_int" SC_pc_pid="$o_pc" SC_ahead=0 SC_box_wait_pid=0 SC_box_wait_start=0
+    __state_write "$SDIR" && rc=0 HW_UNDO_MARK="$SC_phase|$SC_kind|$SC_phase_at"
   fi
   __unlock
   return "$rc"
@@ -378,12 +378,12 @@ __hw_undo() {
 
 # ---- an input box that cannot be read at the start ----
 
-# __hw_box_wait_mine <pid>: on a fresh read of the state (IC_*), true while the flow still waits for the
+# __hw_box_wait_mine <pid>: on a fresh read of the state (SC_*), true while the flow still waits for the
 # box with <pid> as its follower: kind=forced, queued or stopping, box_wait_pid <pid>.
 __hw_box_wait_mine() {
   __state_read "$SDIR"
-  [ "$IC_kind" = forced ] && [ "$IC_box_wait_pid" = "$1" ] || return 1
-  case "$IC_phase" in queued|stopping) return 0 ;; esac
+  [ "$SC_kind" = forced ] && [ "$SC_box_wait_pid" = "$1" ] || return 1
+  case "$SC_phase" in queued|stopping) return 0 ;; esac
   return 1
 }
 
@@ -392,7 +392,7 @@ __hw_box_wait_mine() {
 __hw_box_wait_handover() {
   __lock "$HW_LOCK" || return 1
   if __hw_box_wait_mine $$; then
-    IC_box_wait_pid="$1" IC_box_wait_start="$(__proc_start "$1")"
+    SC_box_wait_pid="$1" SC_box_wait_start="$(__proc_start "$1")"
     __state_write "$SDIR" || { __unlock; return 1; }
   else
     kill "$1" 2>/dev/null
@@ -410,7 +410,7 @@ __hw_spawn_box_wait() {
   cstart="$([ -n "$cpid" ] && __proc_start "$cpid")"
   ( set -m
     ( trap - EXIT TERM; trap '' HUP; __RC_FILE=''; __HW_IN_CS=0
-      IC_CLAUDE_PID="$cpid" IC_CLAUDE_START="$cstart"
+      SC_CLAUDE_PID="$cpid" SC_CLAUDE_START="$cstart"
       echo "smart-compact: box follower started (pid $BASHPID)" >&2
       __hw_box_wait "$@"; echo "smart-compact: box follower done" >&2 ) \
       </dev/null >>"$SDIR/smart-compact-restore.log" 2>&1 &
@@ -454,7 +454,7 @@ __hw_box_wait() {
 # left, so a flow that started since is not switched away from under it.
 __hw_fallback_ok() {
   __proc_claude_alive || return 1
-  [ "$(__state_read "$SDIR"; printf '%s|%s|%s' "$IC_phase" "$IC_kind" "$IC_phase_at")" = "$HW_UNDO_MARK" ]
+  [ "$(__state_read "$SDIR"; printf '%s|%s|%s' "$SC_phase" "$SC_kind" "$SC_phase_at")" = "$HW_UNDO_MARK" ]
 }
 
 # __hw_box_wait_last_look <backend words...>: the follower's BOX_BEFORE_SUBMIT: 1 when the flow no longer waits.
@@ -468,9 +468,9 @@ __hw_box_wait_last_look() {
 __hw_box_wait_sent() {
   __lock "$HW_LOCK" || return 0
   if __hw_box_wait_mine "$1"; then
-    IC_box_wait_pid=0 IC_box_wait_start=0
-    [ "$IC_phase" != stopping ] || IC_phase=queued IC_phase_at="$(date +%s)" IC_ahead=0
-    [ "$2" != 1 ] && [ "$HW_LATE_QUEUED" != 1 ] || IC_ahead=1
+    SC_box_wait_pid=0 SC_box_wait_start=0
+    [ "$SC_phase" != stopping ] || SC_phase=queued SC_phase_at="$(date +%s)" SC_ahead=0
+    [ "$2" != 1 ] && [ "$HW_LATE_QUEUED" != 1 ] || SC_ahead=1
     __state_write "$SDIR"
   fi
   __unlock
@@ -861,7 +861,7 @@ __hw_spawn_after() {
   cstart="$([ -n "$cpid" ] && __proc_start "$cpid")"
   ( set -m
     ( trap - EXIT TERM; trap '' HUP; __RC_FILE=''; __HW_IN_CS=0
-      IC_CLAUDE_PID="$cpid" IC_CLAUDE_START="$cstart"
+      SC_CLAUDE_PID="$cpid" SC_CLAUDE_START="$cstart"
       echo "smart-compact: restore follower started (pid $BASHPID)" >&2
       __hw_after "$@"; echo "smart-compact: restore follower done" >&2 ) \
       </dev/null >>"$SDIR/smart-compact-restore.log" 2>&1 & ) </dev/null >/dev/null 2>&1
@@ -903,7 +903,7 @@ __hw_hold_foreign() {
   trap __hw_on_signal TERM HUP
   __hw_cs_lock || return 0
   __state_read "$SDIR"
-  if [ "$IC_phase" != standby ]; then __unlock; __hw_cs_leave; __hw_foreign_draft; return 0; fi
+  if [ "$SC_phase" != standby ]; then __unlock; __hw_cs_leave; __hw_foreign_draft; return 0; fi
   __hw_read
   __hw_phase waiting
   HW_pc_pid=$$ HW_held=1

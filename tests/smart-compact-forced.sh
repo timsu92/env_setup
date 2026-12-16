@@ -9,10 +9,10 @@ source "$(dirname "${BASH_SOURCE[0]}")/lib/isolation.sh"
 source "$TESTS_DIR/lib/rows.sh"
 SRC="$TESTS_DIR/../ansible/roles/claude_code/files"
 T="$(mktemp -d)"
-# IC_CLAUDE_PID: a process the test owns with an empty environment, so __mux_backend
+# SC_CLAUDE_PID: a process the test owns with an empty environment, so __mux_backend
 # never picks up the multiplexer of the shell that started the test from /proc.
 env -i sleep 3600 & CLEAN_PID=$!
-export IC_CLAUDE_PID=$CLEAN_PID
+export SC_CLAUDE_PID=$CLEAN_PID
 # The fake tmux reports this shell as the pane pid, the parent of the claude stand-in.
 export FAKE_PANE_PID=$$
 KILLS=()
@@ -52,7 +52,7 @@ export STUB_SEQ="$T/seq"
 seq_set() { printf '%s\n' "$@" > "$STUB_SEQ"; }
 
 TP="$T/projects/-tmp-proj/sess1.jsonl"
-SDIR="$IC_TMP_BASE/-tmp-proj/sess1"
+SDIR="$SC_TMP_BASE/-tmp-proj/sess1"
 NOW=$(date +%s)
 L() { bash -c '. "$1"; n="$2"; printf %s "${!n}"' _ "$T/smart-compact-common.sh" "$1"; }
 STOP="$(L SMART_COMPACT_STOP_TEXT)" COMPACT="$(L SMART_COMPACT_FORCED_COMPACT_TEXT)" REASON="$(L SMART_COMPACT_BLOCK_REASON)"
@@ -77,7 +77,7 @@ ic_state() { state_file planned "$@"; }
 # there, so a row must not inherit the board of an earlier one)
 # NOW is taken again at every reset: a row's phase_at=$((NOW - age)) is compared with the clock when its
 # hook runs, and under load the whole file takes longer than the shortest TTL (stopped, 80 s) (#104)
-reset() { NOW=$(date +%s); rm -rf "$SDIR"; mkdir -p "$SDIR"; : > "$FAKE_LOG"; : > "$STUB_SEQ"; rm -f "$IC_TMP_BASE/smart-compact-round" "$IC_TMP_BASE/smart-compact-round.lock"; }
+reset() { NOW=$(date +%s); rm -rf "$SDIR"; mkdir -p "$SDIR"; : > "$FAKE_LOG"; : > "$STUB_SEQ"; rm -f "$SC_TMP_BASE/smart-compact-round" "$SC_TMP_BASE/smart-compact-round.lock"; }
 ic() { sed -n "s/^$1=//p" "$SDIR/smart-compact-state" 2>/dev/null | tail -n1; }
 hw() { ic "$@"; }
 # send <event> [jq --arg pairs]: runs the hook; RC, stdout in $T/out, stderr in $T/err
@@ -722,10 +722,10 @@ for _ in $(seq 50); do [ "$(hw phase)" = waiting ] && break; sleep 0.1; done
 pc_pid="$(hw pc_pid)"
 ck "pc-kill-waiting" "waiting alive parent=$PC" "$(hw phase) $(kill -0 "$pc_pid" 2>/dev/null && echo alive || echo dead) parent=$(awk '/^PPid:/ { print $2 }' "/proc/$pc_pid/status" 2>/dev/null)"
 # (a list file of this session's, as a waiting gate leaves it: it goes with the wait)
-mkdir -p "$IC_TMP_BASE"; printf '%s g1\nsidZ\tp\t-\tbusy\t-\n' "$(date +%s)" > "$IC_TMP_BASE/smart-compact-round-list.sess1"
+mkdir -p "$SC_TMP_BASE"; printf '%s g1\nsidZ\tp\t-\tbusy\t-\n' "$(date +%s)" > "$SC_TMP_BASE/smart-compact-round-list.sess1"
 sleep 0.3; kill -TERM "$PC"; wait "$PC"; RC=$?
 ck "pc-kill" "rc=1 standby keys=" "rc=$RC $(hw phase) keys=$(keys)"
-ck "list-dropped-on-signal-forced" "absent" "$([ -e "$IC_TMP_BASE/smart-compact-round-list.sess1" ] && echo present || echo absent)" "a TERM while the forced flow waits for an account: the session's list file is gone"
+ck "list-dropped-on-signal-forced" "absent" "$([ -e "$SC_TMP_BASE/smart-compact-round-list.sess1" ] && echo present || echo absent)" "a TERM while the forced flow waits for an account: the session's list file is gone"
 
 # ---- the round board: PreCompact/PostCompact mark this session's progress ----
 # Whoever sent the compact and whatever the flow is doing (here: standby), as long as the board
@@ -733,7 +733,7 @@ ck "list-dropped-on-signal-forced" "absent" "$([ -e "$IC_TMP_BASE/smart-compact-
 # flow is held while the board is there (__hw_hold_foreign, tests/smart-compact-round.sh has the rows
 # for the hold itself): these rows look at the board while it holds (the stub helper's planned answer
 # is never `stay`, so nothing here ends the round), then delete the board to let it go.
-BOARD="$IC_TMP_BASE/smart-compact-round"
+BOARD="$SC_TMP_BASE/smart-compact-round"
 export SMART_COMPACT_ROUND_POLL_SEC=1
 rb_mark() { grep -c "^session sess1 $1 [0-9][0-9]*\$" "$BOARD" 2>/dev/null; }
 rb_lines() { grep -c '^session ' "$BOARD" 2>/dev/null; }

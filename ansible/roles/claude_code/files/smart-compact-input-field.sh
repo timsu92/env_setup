@@ -11,10 +11,10 @@
 # "<hint> <more> <pasted>" and then the rows (prompt prefix or 2-space indent and trailing spaces
 # dropped). Byte-based (LC_ALL=C).
 __mux_box_scan() {
-  IC_P="$1" IC_R="$2" IC_M="${3:-}" IC_HINT="$SMART_COMPACT_STASH_HINT_RE" IC_MORE="$SMART_COMPACT_BOX_MORE_RE" \
-    IC_PASTED="$SMART_COMPACT_PASTED_RE" IC_SEND="$SMART_COMPACT_DIALOG_SEND_RE" \
-    IC_QUE="$SMART_COMPACT_QUEUED_RE" IC_QH="$SMART_COMPACT_QUEUED_HINT" IC_QH2="${SMART_COMPACT_QUEUED_HINT/·/$'\xb7'}" \
-    IC_QBOX="$SMART_COMPACT_QUEUED_BOX_RE" LC_ALL=C awk '
+  SC_P="$1" SC_R="$2" SC_M="${3:-}" SC_HINT="$SMART_COMPACT_STASH_HINT_RE" SC_MORE="$SMART_COMPACT_BOX_MORE_RE" \
+    SC_PASTED="$SMART_COMPACT_PASTED_RE" SC_SEND="$SMART_COMPACT_DIALOG_SEND_RE" \
+    SC_QUE="$SMART_COMPACT_QUEUED_RE" SC_QH="$SMART_COMPACT_QUEUED_HINT" SC_QH2="${SMART_COMPACT_QUEUED_HINT/·/$'\xb7'}" \
+    SC_QBOX="$SMART_COMPACT_QUEUED_BOX_RE" LC_ALL=C awk '
     function isrule(s,    t, n) { t = s; sub(/ +$/, "", t); n = 0
       while (index(t, R) == 1) { t = substr(t, length(R) + 1); n++ }
       return t == "" && n >= 8 }
@@ -27,13 +27,13 @@ __mux_box_scan() {
     # A border that shows "↑ N more" / "↓ N more": rules, a space, the marker.
     function ismore(s,    t, n) { t = s; n = 0
       while (index(t, R) == 1) { t = substr(t, length(R) + 1); n++ }
-      return n >= 3 && substr(t, 1, 1) == " " && t ~ ENVIRON["IC_MORE"] }
+      return n >= 3 && substr(t, 1, 1) == " " && t ~ ENVIRON["SC_MORE"] }
     function rtrim(s) { sub(/ +$/, "", s); return s }
     # The queued line: the head, then nothing or the start of the hint.
-    function isqueued(s,    t) { if (s !~ ENVIRON["IC_QUE"]) return 0
-      t = s; sub(ENVIRON["IC_QUE"], "", t); t = rtrim(t)
-      return t == "" || index(ENVIRON["IC_QH"], t) == 1 || index(ENVIRON["IC_QH2"], t) == 1 }
-    BEGIN { P = ENVIRON["IC_P"]; R = ENVIRON["IC_R"] }
+    function isqueued(s,    t) { if (s !~ ENVIRON["SC_QUE"]) return 0
+      t = s; sub(ENVIRON["SC_QUE"], "", t); t = rtrim(t)
+      return t == "" || index(ENVIRON["SC_QH"], t) == 1 || index(ENVIRON["SC_QH2"], t) == 1 }
+    BEGIN { P = ENVIRON["SC_P"]; R = ENVIRON["SC_R"] }
     { L[NR] = $0 }
     END {
       found = 0
@@ -57,15 +57,15 @@ __mux_box_scan() {
       hint1 = 0; dlg = 0
       for (k = bi - 2; k >= 1; k--) {
         if (L[k] ~ /^ *$/) continue
-        if (L[k] ~ /^          /) { if (L[k] ~ ENVIRON["IC_HINT"]) hint1 = 1; continue }
-        if (k == bi - 2) { if (L[k] ~ ENVIRON["IC_HINT"]) hint1 = 1; continue }
-        dlg = (L[k] ~ ENVIRON["IC_SEND"]); break
+        if (L[k] ~ /^          /) { if (L[k] ~ ENVIRON["SC_HINT"]) hint1 = 1; continue }
+        if (k == bi - 2) { if (L[k] ~ ENVIRON["SC_HINT"]) hint1 = 1; continue }
+        dlg = (L[k] ~ ENVIRON["SC_SEND"]); break
       }
       que = 0
       for (k = bi - 2; k >= 1; k--) if (isqueued(L[k])) { que = 1; break }
       r = L[bi]; qbox = 0
-      if (n == 1 && index(r, P) == 1) { r = substr(r, length(P) + 1); qbox = (rtrim(r) ~ ENVIRON["IC_QBOX"]) }
-      if (ENVIRON["IC_M"] == "rows") {
+      if (n == 1 && index(r, P) == 1) { r = substr(r, length(P) + 1); qbox = (rtrim(r) ~ ENVIRON["SC_QBOX"]) }
+      if (ENVIRON["SC_M"] == "rows") {
         hint = hint1
         more = (ismore(L[bi - 1]) || ismore(L[bj]))
         r = L[bi]; if (index(r, P) == 1) r = substr(r, length(P) + 1); else r = substr(r, 3)
@@ -75,11 +75,11 @@ __mux_box_scan() {
           rows = rows "\n" rtrim(r)
         }
         # (rows joined by a space: a placeholder wrapped at one of its spaces lost it)
-        pj = rows; gsub(/\n/, " ", pj); pasted = (pj ~ ENVIRON["IC_PASTED"])
+        pj = rows; gsub(/\n/, " ", pj); pasted = (pj ~ ENVIRON["SC_PASTED"])
         printf "%d %d %d\n%s\n", hint, more, pasted, rows
         exit
       }
-      if (ENVIRON["IC_M"] == "text") printf "%s", btext
+      if (ENVIRON["SC_M"] == "text") printf "%s", btext
       else printf "%d %d %d %d %d %d", n, row, has, dlg, que, qbox
     }'
 }
@@ -114,10 +114,10 @@ __mux_pane_width() {
 # __mux_dialog_scan < screen: 1 when the dialog footer holds SMART_COMPACT_DIALOG_HINT_RE (a dialog
 # that took the whole input area; only asked when no box was found), else 0.
 __mux_dialog_scan() {
-  IC_HINT="$SMART_COMPACT_DIALOG_HINT_RE" IC_N="$SMART_COMPACT_DIALOG_FOOTER_LINES" LC_ALL=C awk '
+  SC_HINT="$SMART_COMPACT_DIALOG_HINT_RE" SC_N="$SMART_COMPACT_DIALOG_FOOTER_LINES" LC_ALL=C awk '
     /[^ ]/ { L[++n] = $0 }
     END { d = 0
-      for (i = n; i >= 1 && i > n - ENVIRON["IC_N"]; i--) if (tolower(L[i]) ~ ENVIRON["IC_HINT"]) d = 1
+      for (i = n; i >= 1 && i > n - ENVIRON["SC_N"]; i--) if (tolower(L[i]) ~ ENVIRON["SC_HINT"]) d = 1
       print d }'
 }
 
@@ -144,7 +144,7 @@ __mux_inputbox_state() {
       ;;
     screen)
       [ -n "${2:-}" ] && [ -n "${3:-}" ] || { printf unsure; return 0; }
-      __f="${IC_TMP_BASE:-/tmp/claude-$(id -u)}"
+      __f="${SC_TMP_BASE:-/tmp/claude-$(id -u)}"
       mkdir -p "$__f" 2>/dev/null && __f="$(mktemp "$__f/ic-hardcopy.XXXXXX" 2>/dev/null)" || { printf unsure; return 0; }
       if ! screen -S "$2" -p "$3" -X hardcopy "$__f" >/dev/null 2>&1; then
         rm -f "$__f"; printf unsure; return 0
@@ -223,7 +223,7 @@ __mux_type() {
   case "${1:-}" in
     tmux) tmux -S "$2" send-keys -l -t "$3" "$4" >/dev/null 2>&1 ;;
     screen)
-      __d="${IC_TMP_BASE:-/tmp/claude-$(id -u)}"
+      __d="${SC_TMP_BASE:-/tmp/claude-$(id -u)}"
       mkdir -p "$__d" 2>/dev/null && __f="$(mktemp "$__d/ic-type.XXXXXX" 2>/dev/null)" || return 1
       printf '%s' "$4" > "$__f" || { rm -f "$__f"; return 1; }
       screen -S "$2" -p "$3" -X readreg s "$__f" >/dev/null 2>&1 \
@@ -255,7 +255,7 @@ __mux_key() {
 # up under one byte per character; the rows do not and are left out.
 __mux_box_head_screen() {
   local __f __h __i
-  __f="${IC_TMP_BASE:-/tmp/claude-$(id -u)}"
+  __f="${SC_TMP_BASE:-/tmp/claude-$(id -u)}"
   mkdir -p "$__f" 2>/dev/null && __f="$(mktemp "$__f/ic-hardcopy.XXXXXX" 2>/dev/null)" || return 1
   if ! screen -S "$1" -p "$2" -X hardcopy "$__f" >/dev/null 2>&1; then rm -f "$__f"; return 1; fi
   for __i in 1 2 3 4 5 6 7 8 9 10; do
@@ -276,7 +276,7 @@ __mux_box_head_screen() {
 __mux_paste() {
   local __d __f __b __rc
   [ -n "$4" ] || return 1
-  __d="${IC_TMP_BASE:-/tmp/claude-$(id -u)}"
+  __d="${SC_TMP_BASE:-/tmp/claude-$(id -u)}"
   mkdir -p "$__d" 2>/dev/null && __f="$(mktemp "$__d/ic-paste.XXXXXX" 2>/dev/null)" || return 1
   case "${1:-}" in
     tmux)
@@ -719,7 +719,7 @@ function layout(t, w,   nl, L, k, n, i, j, x, lw, rem) {
 # the same: a space typed at a full row's edge, extra spaces at a break, a newline where a wrap
 # could be.
 __box_unwrap() {
-  IC_TXT="$(cat; printf x)" IC_W="$1" IC_PASTED="$SMART_COMPACT_PASTED_RE" LC_ALL=C awk "$__BOX_AWK_U8"'
+  SC_TXT="$(cat; printf x)" SC_W="$1" SC_PASTED="$SMART_COMPACT_PASTED_RE" LC_ALL=C awk "$__BOX_AWK_U8"'
     function cells(s,   n, i, c) { n = u8split(s); c = 0; for (i = 1; i <= n; i++) c += WD[i]; return c }
     function firstwide(s) { return u8split(s) > 0 && WD[1] == 2 }
     function lastwide(s,   n) { n = u8split(s); return n > 0 && WD[n] == 2 }
@@ -727,12 +727,12 @@ __box_unwrap() {
     # joined(<k>): the rows joined by S[], with break <k> (0: none) joined with no space
     function joined(cut,   i, o) { o = R[1]; for (i = 1; i < n; i++) o = o (i == cut ? "" : S[i]) R[i + 1]; return o }
     function same(o,   i) { if (layout(o, w) != n) return 0; for (i = 1; i <= n; i++) if (ROWS[i] != R[i]) return 0; return 1 }
-    BEGIN { u8init(); t = ENVIRON["IC_TXT"]; t = substr(t, 1, length(t) - 1)
-      w = ENVIRON["IC_W"] + 0; if (w < 2) w = 2
+    BEGIN { u8init(); t = ENVIRON["SC_TXT"]; t = substr(t, 1, length(t) - 1)
+      w = ENVIRON["SC_W"] + 0; if (w < 2) w = 2
       n = split(t, R, "\n")
       if (n == 0) exit 1
       pj = R[1]; for (k = 2; k <= n; k++) pj = pj " " R[k]
-      if (pj ~ ENVIRON["IC_PASTED"]) exit 1
+      if (pj ~ ENVIRON["SC_PASTED"]) exit 1
       for (k = 1; k < n; k++) {
         c = cells(R[k]); full = c == w || (c == w - 1 && firstwide(R[k + 1]))
         if (index(R[k], " ") == 0 && full) S[k] = ""
@@ -769,8 +769,8 @@ __pasted_find() {
 # (__pasted_find's second field: its newlines, or - for one long line); rc 1
 # when it goes in as text. Characters, not bytes, are counted.
 __pasted_expect() {
-  IC_TXT="$1" LC_ALL=C awk "$__BOX_AWK_U8"'
-    BEGIN { u8init(); t = ENVIRON["IC_TXT"]; nl = gsub(/\n/, "&", t)
+  SC_TXT="$1" LC_ALL=C awk "$__BOX_AWK_U8"'
+    BEGIN { u8init(); t = ENVIRON["SC_TXT"]; nl = gsub(/\n/, "&", t)
       if (nl >= 3) { print nl; exit 0 }
       if (nl == 0 && u8split(t) > 800) { print "-"; exit 0 }
       exit 1 }'

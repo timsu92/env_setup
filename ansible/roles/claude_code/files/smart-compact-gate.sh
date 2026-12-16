@@ -14,7 +14,7 @@ __publish_hold_until() {
   # Display only, for the statusline in the buffer after a reset, when cswap already reports the
   # account as usable. Never read back, only written while actually waiting.
   local new="$1" dir file tmp
-  dir="${IC_TMP_BASE:-/tmp/claude-$(id -u)}"
+  dir="${SC_TMP_BASE:-/tmp/claude-$(id -u)}"
   file="$dir/hwap-hold-until"
   mkdir -p "$dir" 2>/dev/null || return 0
   tmp="$(mktemp "$file.XXXXXX" 2>/dev/null)" || return 0
@@ -28,11 +28,11 @@ __publish_hold_until() {
 __clear_hold_until() {
   # Called whenever a gate starts or finishes, so a file left by an interrupted gate (nothing runs on
   # SIGTERM) goes the next time any gate runs.
-  rm -f "${IC_TMP_BASE:-/tmp/claude-$(id -u)}/hwap-hold-until" 2>/dev/null
+  rm -f "${SC_TMP_BASE:-/tmp/claude-$(id -u)}/hwap-hold-until" 2>/dev/null
 }
 
 __cswap_add_failed_file() {
-  printf '%s/cswap-add-failed-at' "${IC_TMP_BASE:-/tmp/claude-$(id -u)}"
+  printf '%s/cswap-add-failed-at' "${SC_TMP_BASE:-/tmp/claude-$(id -u)}"
 }
 
 __cswap_add_failed() {
@@ -138,7 +138,7 @@ __helper_run() {
   # output goes through a file unlinked at once, so a gate ended by SIGTERM leaves nothing behind.
   local dir tmp wfd rfd rc=0
   __HELPER_OUT=''
-  dir="${IC_TMP_BASE:-/tmp/claude-$(id -u)}"
+  dir="${SC_TMP_BASE:-/tmp/claude-$(id -u)}"
   mkdir -p "$dir" 2>/dev/null
   if ! tmp="$(mktemp "$dir/hwap-helper-out.XXXXXX" 2>/dev/null)"; then
     # No foreground fallback: it would defer the caller's SIGTERM trap while `cswap list` hangs.

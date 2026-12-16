@@ -146,12 +146,12 @@ __session_need() {
 }
 
 # __session_mux <transcript_path> <sessionId>: the send target recorded in that session's state,
-# nothing when none. Read in a subshell, because a calling hook may hold its own state in IC_*.
+# nothing when none. Read in a subshell, because a calling hook may hold its own state in SC_*.
 __session_mux() {
   local dir
   dir="$(__session_dir "${1:-}" "${2:-}")"
   [ -n "$dir" ] || return 0
-  ( __state_read "$dir"; printf '%s' "$IC_mux" )
+  ( __state_read "$dir"; printf '%s' "$SC_mux" )
 }
 
 # __session_project <cwd>: the last part of the directory, or `-`. Forks nothing.
@@ -279,7 +279,7 @@ __round_mark() {
 }
 
 # __round_list_clear: deletes every list file. Called wherever the board is deleted.
-__round_list_clear() { rm -f "${IC_TMP_BASE:-/tmp/claude-$(id -u)}"/smart-compact-round-list.* 2>/dev/null; return 0; }
+__round_list_clear() { rm -f "${SC_TMP_BASE:-/tmp/claude-$(id -u)}"/smart-compact-round-list.* 2>/dev/null; return 0; }
 
 # __round_list_drop: deletes this session's own list file, wherever it leaves the wait the file
 # describes (a gate told to stop, the flows' signal handlers). Never fails.
@@ -308,7 +308,7 @@ __round_list_write() {
 
 # The ended marker gets a new value each time a board is deleted: a round made and deleted while a gate
 # waits for the helper leaves no board at either end, and only the marker tells.
-__round_ended_file() { printf '%s/smart-compact-round.ended' "${IC_TMP_BASE:-/tmp/claude-$(id -u)}"; }
+__round_ended_file() { printf '%s/smart-compact-round.ended' "${SC_TMP_BASE:-/tmp/claude-$(id -u)}"; }
 
 __round_ended_read() {
   local m=''
@@ -616,7 +616,7 @@ __round_waits_user() {
   [ -n "$tp" ] || return 1
   dir="$(__session_dir "$tp" "$1")"
   [ -n "$dir" ] || return 1
-  read -r ph kind pid start <<< "$(__state_read "$dir"; printf '%s %s %s %s' "$IC_phase" "${IC_kind:--}" "$IC_box_wait_pid" "$IC_box_wait_start")"
+  read -r ph kind pid start <<< "$(__state_read "$dir"; printf '%s %s %s %s' "$SC_phase" "${SC_kind:--}" "$SC_box_wait_pid" "$SC_box_wait_start")"
   case "$ph:$kind" in
     paused:*) return 0 ;;
     standby:*|armed:*) __session_pause_flag "$dir" ;;

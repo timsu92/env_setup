@@ -532,8 +532,9 @@ __on_prompt() {
       return 0 ;;
   esac
   __is_handback "$(__hook_field prompt)" && kind=handback
-  # The hold of a foreign compact: the user's prompt is kept and blocked, no gate, no turn.
-  if [ "$FORCED_phase" = waiting ] && [ "$FORCED_held" = 1 ] && [ "$kind" = prompt ] && __forced_hold_prompt; then return 0; fi
+  # A PostCompact waits (this flow's own compact or the hold of a foreign one): the user's prompt is kept
+  # and blocked, no gate, no turn.
+  if [ "$FORCED_phase" = waiting ] && [ "$kind" = prompt ] && __forced_hold_prompt; then return 0; fi
   __forced_gate "$kind" UserPromptSubmit
   # A blocked prompt starts no turn.
   [ "$FORCED_STARTED" = 1 ] && [ "$kind" = prompt ] && return 0
@@ -917,11 +918,11 @@ __forced_hold_foreign() {
   __forced_cs_leave
 }
 
-# __forced_hold_prompt: a prompt while the hold waits is kept and blocked, only while the hold is still on
-# (checked under the lock the held hook reads the file in); else 1 and it passes the gate. Claude
-# Code puts the prompt back only once the whole hook (the entry, which waits for the planned flow
-# too) is over, and the hold can end before that, so the entry's pid and start time go into
-# PROMPT_HOOK_FILE.
+# __forced_hold_prompt: a prompt while a PostCompact waits is kept and blocked, only while it still waits
+# (checked under the lock that PostCompact reads the file in); else 1 and it passes the gate. The prompt
+# takes 繼續's place (interrupted=0). Claude Code puts the prompt back only once the whole hook (the
+# entry, which waits for the planned flow too) is over, and the wait can end before that, so the
+# entry's pid and start time go into PROMPT_HOOK_FILE.
 __forced_hold_prompt() {
   local tmp hook=''
   case "$({ tr '\0' ' ' < "/proc/$PPID/cmdline"; } 2>/dev/null)" in
@@ -929,7 +930,7 @@ __forced_hold_prompt() {
   esac
   __lock "$LOCK" || return 1
   __forced_read
-  if [ "$FORCED_phase" != waiting ] || [ "$FORCED_held" != 1 ]; then __unlock; return 1; fi
+  if [ "$FORCED_phase" != waiting ]; then __unlock; return 1; fi
   tmp="$(mktemp "$PROMPT_FILE.XXXXXX" 2>/dev/null)" \
     && { printf '%s' "$(__hook_field prompt)" > "$tmp" && mv -f "$tmp" "$PROMPT_FILE" || { rm -f "$tmp"; false; }; } 2>/dev/null \
     || { __unlock; return 1; }
@@ -938,6 +939,7 @@ __forced_hold_prompt() {
     tmp="$(mktemp "$PROMPT_HOOK_FILE.XXXXXX" 2>/dev/null)" \
       && { printf '%s\n' "$hook" > "$tmp" && mv -f "$tmp" "$PROMPT_HOOK_FILE" || rm -f "$tmp"; } 2>/dev/null
   fi
+  if [ "$FORCED_interrupted" = 1 ]; then FORCED_interrupted=0; __forced_write; fi
   __unlock
   __emit_block "$SMART_COMPACT_BLOCK_REASON"
 }
@@ -1055,18 +1057,22 @@ __on_post_compact() {
   [ "$rc" = 4 ] && return 0
   __forced_wait_ok || return 0
 
-  FORCED_had_prompt=0 FORCED_prompt='' FORCED_draft_mode='' FORCED_draft_readable=0 FORCED_draft_rows=''
-  if [ -r "$PROMPT_FILE" ]; then FORCED_had_prompt=1; FORCED_prompt="$(cat "$PROMPT_FILE" 2>/dev/null)"; fi
+  backend="$(__mux_backend)"
+  __forced_cs_lock || return 0
+  __forced_read
+  if [ "$FORCED_phase" != waiting ]; then __unlock; __forced_cs_leave; return 0; fi
+  # (in the lock that goes idle, which deletes the files: a prompt blocked while it waited is read here)
+  FORCED_had_prompt=0 FORCED_prompt='' FORCED_prompt_hook='' FORCED_draft_mode='' FORCED_draft_readable=0 FORCED_draft_rows=''
+  if [ -r "$PROMPT_FILE" ]; then
+    FORCED_had_prompt=1; FORCED_prompt="$(cat "$PROMPT_FILE" 2>/dev/null)"
+    FORCED_prompt_hook="$(cat "$PROMPT_HOOK_FILE" 2>/dev/null)"
+  fi
   if [ -r "$DRAFT_FILE" ]; then
     FORCED_draft_mode="$(sed -n '1s/^mode=//p' "$DRAFT_FILE" 2>/dev/null)"
     FORCED_draft_readable="$(sed -n '2s/^readable=//p' "$DRAFT_FILE" 2>/dev/null)"
     # (a stamp line, which only a nudge's file has, is not a row)
     FORCED_draft_rows="$(sed '1,2d; 3{/^round=[^ ]* at=[0-9]*$/d}' "$DRAFT_FILE" 2>/dev/null)"
   fi
-  backend="$(__mux_backend)"
-  __forced_cs_lock || return 0
-  __forced_read
-  if [ "$FORCED_phase" != waiting ]; then __unlock; __forced_cs_leave; return 0; fi
   # Idle first: the text sent below must find no flow running. Going idle
   # clears interrupted, so __forced_resume reads the copy.
   FORCED_was_interrupted="$FORCED_interrupted"
@@ -1076,7 +1082,10 @@ __on_post_compact() {
   # Signals stay deferred through the send, so text and CR go out as a unit.
   if [ -n "$backend" ]; then
     read -r -a bw <<< "$backend"
-    __forced_resume "${bw[@]}"
+    [ "$FORCED_had_prompt" != 1 ] || __forced_prompt_hook_wait "${bw[@]}" || FORCED_had_prompt=0
+    if [ "$FORCED_had_prompt" = 1 ] || [ -n "$FORCED_draft_mode" ] || [ "$FORCED_was_interrupted" = 1 ]; then
+      __forced_resume "${bw[@]}"
+    fi
   fi
   __forced_cs_leave
 }

@@ -652,4 +652,85 @@ cc_reset; reset
 send UserPromptSubmit --arg prompt 'fix the bug'
 ck no-hold-prompt-passes "out= kept=" "out=$(out) kept=$(cat "$SDIR/smart-compact-prompt" 2>/dev/null)"
 
+# ---- a prompt while the forced flow's own PostCompact waits (#120) ----
+# The same as the hold above, but the compact is the forced flow's own (interrupted=1, held=0): the prompt is kept
+# and blocked, goes back by the blocked prompt's rules once the wait is over, and 繼續 never goes out after it.
+# own_on: a board, the forced flow's own compact, its PostCompact waiting in the background (HPID)
+own_on() {
+  reset; mkdir -p "$SC_TMP_BASE"; printf 'started %s\n' "$(date +%s)" > "$BOARDF"
+  hw_state phase=compacting interrupted=1
+  jq -n --arg tp "$TP" '{session_id: "sess1", transcript_path: $tp, cwd: "/tmp", hook_event_name: "PostCompact", trigger: "manual"}' \
+    | SMART_COMPACT_ROUND_POLL_SEC=0.2 "$T/hooks/smart-compact.sh" >"$T/hout" 2>"$T/herr" & HPID=$!
+  local i; for ((i = 0; i < 50; i++)); do [ "$(hw phase)" = waiting ] && break; sleep 0.1; done
+}
+cc_reset; own_on
+send UserPromptSubmit --arg prompt 'fix the bug'
+ck own-wait-prompt-blocked "out={\"decision\":\"block\",\"reason\":\"$REASON\"} kept=fix the bug phase=waiting held=0 interrupted=0 keys=" \
+  "out=$(out) kept=$(cat "$SDIR/smart-compact-prompt" 2>/dev/null) phase=$(hw phase) held=$(hw held) interrupted=$(hw interrupted) keys=$(keys)"
+put_back 'fix the bug'
+hold_off
+ck own-wait-prompt-resubmitted "end=done keys=<CR> sent=fix the bug phase=standby kept=" \
+  "end=$HELD_END keys=$(keys) sent=$(head -n1 "$CC/submitted" 2>/dev/null) phase=$(hw phase) kept=$(cat "$SDIR/smart-compact-prompt" 2>/dev/null)"
+# the user cleared the put-back prompt: neither the prompt nor 繼續
+cc_reset; own_on
+send UserPromptSubmit --arg prompt 'fix the bug'
+hold_off
+ck own-wait-prompt-cleared "keys= note=yes" "keys=$(keys) note=$(herr_has 'not resubmitted (input box: empty)')"
+# the hook that blocked the prompt does not end in time: not resubmitted, and no 繼續 either
+cc_reset; SMART_COMPACT_PROMPT_HOOK_WAIT_SEC=1 own_on; hook_race 30 0.5
+hold_off; kill "$SPID" 2>/dev/null; wait "$SPID" "$RPID" 2>/dev/null
+ck own-wait-prompt-hook-timeout "keys= note=yes" "keys=$(keys) note=$(herr_has 'not resubmitted (its UserPromptSubmit hook did not end)')"
+# the same while the box still shows the prompt as queued: that one note, nothing about the box
+cc_reset; SMART_COMPACT_PROMPT_HOOK_WAIT_SEC=1 own_on; hook_race 30 30
+hold_off; kill "$SPID" "$RPID" 2>/dev/null; wait "$SPID" "$RPID" 2>/dev/null
+ck own-wait-prompt-hook-timeout-queued "keys= notes=1" "keys=$(keys) notes=$(grep -c '^smart-compact: account switched' "$T/herr")"
+# a background agent's hand-back is not the user speaking: never blocked, and 繼續 still goes out
+cc_reset; own_on
+send UserPromptSubmit --arg prompt '<task-notification> done'
+ck own-wait-handback-not-blocked "out= kept= interrupted=1" "out=$(out) kept=$(cat "$SDIR/smart-compact-prompt" 2>/dev/null) interrupted=$(hw interrupted)"
+hold_off
+ck own-wait-handback-continue "keys=繼續${NL}<CR>" "keys=$(keys)"
+# (review focus) a TERM ends the wait (unhold): nothing sent, the prompt file gone, the prompt stays in the box
+cc_reset; own_on
+send UserPromptSubmit --arg prompt 'fix the bug'
+put_back 'fix the bug'
+kill -TERM "$(hw pc_pid)" 2>/dev/null
+for ((i = 0; i < 30; i++)); do kill -0 "$HPID" 2>/dev/null || break; sleep 0.1; done
+ck own-wait-prompt-term "keys= phase=standby box=fix the bug kept=" "keys=$(keys) phase=$(hw phase) box=$(cc_rows) kept=$(cat "$SDIR/smart-compact-prompt" 2>/dev/null)"
+hold_off
+# (review focus) SIGKILL: no trap runs, the prompt file stays until the next event finds the waiting expired; that
+# event's prompt then passes the gate as in standby
+cc_reset; own_on
+send UserPromptSubmit --arg prompt 'fix the bug'
+kill -KILL "$(hw pc_pid)" 2>/dev/null; kill -KILL "$HPID" 2>/dev/null; wait "$HPID" 2>/dev/null
+before="$(cat "$SDIR/smart-compact-prompt" 2>/dev/null)"; rm -f "$BOARDF"
+send UserPromptSubmit --arg prompt 'fix the bug'
+ck own-wait-prompt-killed "before=fix the bug out= kept= phase=standby keys=" \
+  "before=$before out=$(out) kept=$(cat "$SDIR/smart-compact-prompt" 2>/dev/null) phase=$(hw phase) keys=$(keys)"
+# (review focus) a queued message when the wait is over: neither the prompt nor 繼續
+cc_reset; own_on
+send UserPromptSubmit --arg prompt 'fix the bug'
+put_back 'fix the bug'; echo 'later' > "$CC/queued"; cc_draw
+hold_off
+ck own-wait-prompt-queued "keys= note=yes" "keys=$(keys) note=$(herr_has 'not resubmitted (input box: queued)')"
+# (review focus) two prompts: the last one is what goes back
+cc_reset; own_on
+send UserPromptSubmit --arg prompt 'first try'
+send UserPromptSubmit --arg prompt 'second try'
+ck own-wait-prompt-twice-kept "second try" "$(cat "$SDIR/smart-compact-prompt" 2>/dev/null)"
+put_back 'second try'
+hold_off
+ck own-wait-prompt-twice "keys=<CR> sent=second try" "keys=$(keys) sent=$(head -n1 "$CC/submitted" 2>/dev/null)"
+# (review focus) a slash command, which Claude Code does not put back: typed back, compared, a CR
+cc_reset; own_on
+send UserPromptSubmit --arg prompt '/review'
+hold_off
+ck own-wait-prompt-slash "keys=/review${NL}<CR> sent=/review" "keys=$(keys) sent=$(head -n1 "$CC/submitted" 2>/dev/null)"
+# (review focus) the user typed into the put-back prompt before the wait was over: neither the prompt nor 繼續
+cc_reset; own_on
+send UserPromptSubmit --arg prompt 'fix the bug'
+put_back 'fix the bug more'
+hold_off
+ck own-wait-prompt-edited "keys= box=fix the bug more note=yes" "keys=$(keys) box=$(cc_rows) note=$(herr_has 'not resubmitted (input box: differs)')"
+
 exit $fail

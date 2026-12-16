@@ -49,6 +49,7 @@ smart compact 的四份 spec (A 帳號判斷、B 兩種流程合併、C 多 sess
 11. 身為使用者，我希望等待切換期間窗口 reset、原本的帳號又能用了，而擋住大家的只剩在等我操作的 session (開著對話框、`paused`、帶 pause 旗標) 時，就不切帳號，大家留在原帳號繼續工作
 12. 身為使用者，我希望 11 只在擋住的全都是等我操作的 session 時才放行；還有 session 在自己跑、等一下就會 compact 時，照原本的設計等它
 13. 身為使用者，我希望我下的 pause (旗標或 `paused`) 只有我能解除 (resume、skip、自己 compact、重開 session)，不會因為換了帳號或窗口就自動消失
+14a. 身為使用者，我希望 cache 已經冷掉的 session 一律不被等，不論它在工作、卡在對話框還是閒置，因為切帳號時它反正要全價重讀
 14. 身為使用者，我希望 smart compact 的 lib 缺少時，計畫流程與強制流程都回報錯誤，這樣我看得到 hook 壞了，而不是它默默不做事
 
 ### status
@@ -103,6 +104,7 @@ smart compact 的四份 spec (A 帳號判斷、B 兩種流程合併、C 多 sess
   - 不看 task 預算與 context 門檻，因為 compact 已經做完了
 - **窗口 reset 的特例** (使用者 2026-12-16 決定，選「只算等使用者操作的」)：等待切換中 gate 發現原帳號又能用、helper 的 `planned` 仍回 `switch` 時，名單上還沒 compact 的 session 全都是在等使用者操作的 (對話框開著、`paused`、帶 pause 旗標的 `standby`/`armed`)，就結束這次等待、不切帳號、所有 session 放行。名單上還有在自己跑的 session 時照原本的規則繼續等。名單空了照常切
 - **pause 只由使用者解除** (使用者 2026-12-16 決定)：pause 旗標與 `paused` 不再因帳號或窗口改變而清掉或當成沒有。解除的方式只剩 resume、skip、使用者自己 compact (`paused` 的離開方式)、`SessionStart` 的 startup/resume/clear，以及強制切換的升級。12-15 的裁決「帳號或窗口已經換了的旗標當成沒有」作廢
+- **cache 冷了一律不等** (使用者 2026-12-16 決定)：點名判斷要不要等一個 session 時，cache 冷 (最後一次請求超過 cache 的有效時間) 就不等，不再只限 `idle`/`shell`。`busy` (例如一個工具跑了超過一小時) 與 `waiting` (卡在對話框) 的 session cache 冷了也不等，不替它送 `/compact`。強制流程的 gate 在它自己的事件照常處理它
 - **lib 缺少**：計畫流程與強制流程都 `exit 1` (Claude Code 當成不擋的錯誤顯示出來)
 
 ### status

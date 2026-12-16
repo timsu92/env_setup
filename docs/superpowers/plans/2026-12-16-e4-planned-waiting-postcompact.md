@@ -1,0 +1,48 @@
+# E4：計畫流程的 waiting 檢查 PostCompact 程序 Implementation Plan
+
+**Spec:** `docs/superpowers/specs/2026-12-16-smart-compact-cleanup-design.md` 〈行為修正〉的「計畫流程的 `waiting` 檢查 PostCompact 程序」
+
+**Ticket:** #119
+
+**Base:** `feat/115-smart-compact-cleanup` (8937a9d，已包含 E1 到 E3)
+
+**Goal:** 計畫流程 `waiting` 記下的 PostCompact 程序已經不在 (被 SIGKILL，trap 來不及跑) 時，下一個事件把它當成逾時：回到 `standby` 並設 suppress，把這個 session 那一行從登記板拿掉。statusline 用同一條規則顯示成 `standby`。兩個流程的 `waiting` 走同一條規則。
+
+## Acceptance criteria (逐字取自 #119)
+
+- [ ] 計畫流程 `waiting` 的 PostCompact 程序不在時，下一個事件 (或 statusline) 把它當成逾時：`standby` + suppress，登記板上的那一行被拿掉 (沒有別人時連登記板一起刪)
+- [ ] 程序還在時行為不變
+- [ ] 強制流程既有的同一條規則不變，兩者走同一份逾時表
+- [ ] hook 與 statusline 測試涵蓋；`docs/smart-compact.md` 更新
+
+## 做法
+
+1. **一條逾時規則** (`refactor`)：`common-helpers.sh` 的 `__forced_expired` 改成 `__phase_expired <planned|forced> <now> <phase> <phase_at> <pc_pid> <pc_start> [<box_wait_pid> [<box_wait_start>]]`，兩個流程與 statusline 都呼叫它，秒數仍查 `__phase_ttl`。`__phase_ttl_check` (計畫流程與 statusline) 改用它。這一步行為不變：`waiting` 的列仍只屬於強制流程
+2. **計畫流程的 `waiting` 看 PostCompact 程序** (`fix`，先寫測試)：`waiting` 的列不分流程，`pc_pid` 是 0 或那個程序不在就算逾時。「不在」用 E1 的 `__box_wait_alive` 的判斷 (殭屍算不在，有記開始時間時比對開始時間)，這個函式改名成 `__pid_alive`，因為它不再只看等框的程序。計畫流程傳 `pc_start`，強制流程沒有記開始時間，傳 0
+3. **逾時的 `waiting` 離開登記板** (`fix`，先寫測試)：計畫流程的 `__ttl_step` 把 `waiting` 改成 `standby` 之後，登記板上有這個 session 那一行時呼叫 `__round_leave` (帶當時登記板的 id，沒有別人、也沒有有效的切換權時連登記板一起刪)，再刪掉自己的名單檔。statusline 只顯示，不寫狀態也不碰登記板
+4. **文件**：`docs/smart-compact.md` 的狀態欄位 `pc_pid`、故事 7 的逾時表與〈PostCompact 程序被殺掉〉一節、故事 9 與故事 13、14 的離開名單方式、檔案表的逾時規則
+
+## 決策
+
+- Ruling: 兩個流程的 `waiting` 共用一列：`pc_pid` 是 0 或程序不在就逾時 — spec 說「跟強制流程同一條規則」，AC 說兩者走同一份逾時表，而計畫流程每條進入 `waiting` 的路徑都在同一次寫入記下 `pc_pid`，0 只會是壞掉的狀態 — 錯了的代價是某條沒記 `pc_pid` 的路徑 (目前沒有) 進入 `waiting` 後在下一個事件就被當成逾時
+- Ruling: 逾時表維持「`__phase_ttl` 管秒數，`__phase_expired` 管整張表」，不把程序的列塞進 `__phase_ttl` — `__phase_ttl` 的輸出是秒數，程序在不在不是秒數；兩個流程與 statusline 都只呼叫 `__phase_expired`，所以規則只有一份 — 錯了的代價是讀表的人要看兩個相鄰的函式
+- Ruling: `__forced_expired` 直接改名成 `__phase_expired` 並多一個流程參數，不留舊名字的包裝 — 留包裝就又是兩個入口；`tests/common-helpers.sh` 直接呼叫它的那兩列只改呼叫的名字與參數，不改斷言 — 錯了的代價是部署空檔 (新 hook、舊 `common-helpers.sh`) 的幾秒裡強制流程的逾時檢查找不到函式而當成沒逾時，下一個事件就恢復
+- Ruling: 殭屍算不在，兩個流程都是 — `__pid_alive` 已經這樣判斷 (E1)，共用一列就一起套用；強制流程的 `waiting` 原本用 `kill -0`，殭屍會被當成還在，PostCompact 已經結束卻永遠不逾時 — 錯了的代價沒有：殭屍已經結束，不會再做任何事。這是強制流程唯一的行為變化，加一列測試
+- Ruling: 強制流程不開始記 `pc_start` — AC 要強制流程的規則不變，強制流程的 `waiting` 一直只看 pid；計畫流程已經記 `pc_start`，比對開始時間就照 `box_wait_start` 的做法 (0 表示不知道，只看 pid) — 錯了的代價是強制流程的 PostCompact 被殺、pid 剛好被別的程序重用時，`waiting` 晚一點才逾時 (跟現在一樣)
+- Ruling: statusline 只顯示 `standby`，不寫狀態、不碰登記板，寫回與離開登記板在下一個 hook 事件 — spec 寫的是「statusline 的 phase 顯示用同一條規則」，statusline 從來不寫狀態檔 (`__phase_display` 在 subshell 裡)，而 statusline 每次重繪都拿機器鎖寫登記板會拖慢重繪 — 錯了的代價是 session 一直沒有事件時，登記板上那一行留到下一個事件
+- Ruling: 只有 `waiting` 的逾時離開登記板，其他 phase 的逾時照舊不碰登記板 — `waiting` 是唯一有 gate 在登記板上等的 phase，那個 gate 被殺掉就沒人替它離開；其他 phase 沒有自己的 gate 在等，`compacting` 的標記本來就 900 秒後只看點名 — 錯了的代價沒有，其他 phase 的行為不變
+- Ruling: 登記板上沒有這個 session 那一行時不呼叫 `__round_leave` — 強制切換開始的一輪在 `defer` 之後、`PreCompact` 之前登記板上可能一行都沒有，`__round_leave` 這時會把別人剛建立的登記板當成空的刪掉 — 錯了的代價是 PostCompact 被殺之前還沒登記自己 (`__round_mark` 拿不到鎖) 時，空的登記板留到別的 gate 清掉
+- Ruling: 「有沒有那一行」在 `__round_leave` 之前不拿鎖讀 — 能拿掉這一行的只有這個 session 自己的 gate，而它已經被殺了；別的 session 只拿掉自己那一行，登記板換掉時 `__round_leave` 比對 id 不會刪新的 — 錯了的代價是極短的空檔裡多寫一次登記板
+- Ruling: 逾時的 `waiting` 刪自己的名單檔，但不清全機共用的 `hwap-hold-until` — 名單檔是這個 session 自己的，被殺的 gate 沒刪；`hwap-hold-until` 是全機共用的，別的 session 的 gate 可能剛寫過，從另一個程序清掉會清到別人的 — 錯了的代價是被殺的 gate 剛寫的等待時間留到下一個 gate 清掉或時間過去
+- Ruling: 強制流程的 `waiting` 逾時照舊不離開登記板 — AC 要強制流程的規則不變，它在登記板上是 `compacted`，這一輪本來就不等它 — 錯了的代價沒有，跟現在一樣
+- Ruling: `__box_wait_alive` 改名成 `__pid_alive` — 它現在也判斷 PostCompact 程序，舊名字讀起來像只跟等框有關；部署空檔裡新的 round 讀到舊的 `common-helpers.sh` 時，等框的 session 在幾秒內被當成不是在等使用者，跟上一條同類 — 錯了的代價是名字再改一次
+
+## Review Focus
+
+這五個輸入最可能出事，而做法裡的基本列 (程序不在、程序還在) 沒有涵蓋，各補一列測試：
+
+1. **登記板上沒有自己那一行** (強制切換的一輪剛建立、還沒人登記)：逾時不能把它刪掉。測試列 `ttl-waiting-board-without-self`
+2. **登記板上只剩自己，但別人拿著還有效的切換權**：拿掉自己那一行，登記板留著。測試列 `ttl-waiting-board-claim-kept`
+3. **PID 被別的程序重用** (程序還活著，開始時間不同)：算不在。hook 與 statusline 各一列 `ttl-waiting-pid-reused`
+4. **PostCompact 成了殭屍** (結束了但沒人回收)：算不在。計畫流程的 hook 與 statusline 各一列 `ttl-waiting-zombie`，強制流程一列 `ttl-forced-waiting-zombie`
+5. **強制流程的 `waiting` 程序不在，而登記板上有它那一行**：照舊回到 `standby`，那一行維持 `compacted`。測試列 `ttl-forced-waiting-board-kept`

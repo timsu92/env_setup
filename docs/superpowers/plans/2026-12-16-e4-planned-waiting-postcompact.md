@@ -35,6 +35,8 @@
 - Ruling: 「有沒有那一行」在 `__round_leave` 之前不拿鎖讀 — 能拿掉這一行的只有這個 session 自己的 gate，而它已經被殺了；別的 session 只拿掉自己那一行，登記板換掉時 `__round_leave` 比對 id 不會刪新的 — 錯了的代價是極短的空檔裡多寫一次登記板
 - Ruling: 逾時的 `waiting` 刪自己的名單檔，但不清全機共用的 `hwap-hold-until` — 名單檔是這個 session 自己的，被殺的 gate 沒刪；`hwap-hold-until` 是全機共用的，別的 session 的 gate 可能剛寫過，從另一個程序清掉會清到別人的 — 錯了的代價是被殺的 gate 剛寫的等待時間留到下一個 gate 清掉或時間過去
 - Ruling: 強制流程的 `waiting` 逾時照舊不離開登記板 — AC 要強制流程的規則不變，它在登記板上是 `compacted`，這一輪本來就不等它 — 錯了的代價沒有，跟現在一樣
+- Ruling: 計畫流程測試的 `set_state` 給沒寫 `pc_pid` 的 `waiting` 一個活著的程序 (`CLEAN_PID`)，`tests/common-helpers.sh` 的 `ttl-waiting-never` 也帶 `pc_pid=$$` (執行時加的) — 約十列舊測試用沒有 `pc_pid` 的 `waiting` 代表「正在等的 PostCompact」，現在這種狀態會逾時；真正的 `waiting` 一定記了 `pc_pid`，強制流程的同類測試也早就帶 `pc_pid=$$`。斷言都沒改 — 錯了的代價是某列其實想測沒有 `pc_pid` 的 `waiting` 時被預設值蓋過，所以明寫 `pc_pid` 的列不加
+- Ruling: `waiting` 中 PostCompact 已經不在時使用者送出 prompt，suppress 的帳號與窗口改從 `armed_*` 複製，不再是接手時問 helper 得到的窗口 (執行時發現的) — 事件開頭的逾時檢查先把它變成 `standby`，跟其他 phase 的逾時一樣，prompt 照 `standby` 處理；`/smart-compact-skip` 在這時的回覆也變成 `standby` 的那一句 — 錯了的代價是 suppress 記的窗口可能是 `armed` 當時的 7d 而不是現在的 5h，直到帳號或那個窗口換了
 - Ruling: `__box_wait_alive` 改名成 `__pid_alive` — 它現在也判斷 PostCompact 程序，舊名字讀起來像只跟等框有關；部署空檔裡新的 round 讀到舊的 `common-helpers.sh` 時，等框的 session 在幾秒內被當成不是在等使用者，跟上一條同類 — 錯了的代價是名字再改一次
 
 ## Review Focus

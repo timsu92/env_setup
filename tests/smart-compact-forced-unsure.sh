@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Rows for the forced flow's start on an input box it cannot read (unsure, #116): the flow starts all the
 # same (queued, the stop request goes out) but types no /compact; a follower looks at the box every
-# SMART_COMPACT_BOX_POLL_SEC and types /compact once it can be read, the way __hw_start would have.
+# SMART_COMPACT_BOX_POLL_SEC and types /compact once it can be read, the way __forced_start would have.
 # The box is tests/lib/cc-box.sh's model; tmux's copy mode (its copy-mode knob) is what makes it unsure.
 # Usage: smart-compact-forced-unsure.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib/draft-hook.sh"
@@ -74,7 +74,7 @@ ck unsure-empty-precompact "compacting" "$(hw phase)"
 send PostCompact --arg trigger manual
 ck unsure-empty-postcompact "switched=cswap switch 2 keys=繼續${NL}<CR> phase=standby" "switched=$(switched) keys=$(keys) phase=$(hw phase)"
 
-# a draft in the box once it can be read: stashed first (Ctrl+S), then /compact, the draft file as __hw_start writes it
+# a draft in the box once it can be read: stashed first (Ctrl+S), then /compact, the draft file as __forced_start writes it
 ROWS=('my draft'); start; ROWS=()
 ck unsure-draft-waits "keys= phase=queued" "keys=$(keys) phase=$(hw phase)"
 unsure_off; bw_done
@@ -234,7 +234,7 @@ BW="$(hw box_wait_pid)"; BW_PIDS+=("$BW")
 ck unsure-detached "rc=0 out=$(ctx PreToolUse) follower=alive" "rc=$rc out=$got follower=$(alive "$BW")"
 ck unsure-follower-own-group "yes" "$(case "$BW" in ''|0) false ;; esac && [ "$(ps -o pgid= -p "$BW" | tr -d ' ')" = "$BW" ] && echo yes || echo "no: $(ps -o pid=,pgid= -p "$BW")")"
 
-# ---- the /compact cannot go in: the phase goes back, the switch is direct (as __hw_start does in the hook) ----
+# ---- the /compact cannot go in: the phase goes back, the switch is direct (as __forced_start does in the hook) ----
 ROWS=('my draft'); EXTRA=2 start; ROWS=()
 : > "$CC/cs-noop"
 unsure_off; bw_done

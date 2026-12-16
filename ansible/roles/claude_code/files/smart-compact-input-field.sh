@@ -415,9 +415,9 @@ __box_draft_read() {
   return 0
 }
 
-# __hw_box_cleared <backend words...>: waits up to 1 s for the box to read
+# __box_cleared <backend words...>: waits up to 1 s for the box to read
 # empty (or a placeholder: nothing typed).
-__hw_box_cleared() {
+__box_cleared() {
   local i
   for i in 1 2 3 4 5 6 7 8 9 10; do
     case "$(__mux_inputbox_state "$@")" in empty|placeholder) return 0 ;; esac
@@ -426,16 +426,16 @@ __hw_box_cleared() {
   return 1
 }
 
-# __hw_box_rows <backend words...>: the box's rows now (no header), or fails.
-__hw_box_rows() {
+# __box_rows <backend words...>: the box's rows now (no header), or fails.
+__box_rows() {
   local r
   r="$(__mux_box_read "$2" "$3")" || return 1
   case "$r" in *$'\n'*) printf '%s' "${r#*$'\n'}" ;; esac
 }
 
-# __hw_send_keys <backend words...> <key...>: at most 40 keys per send-keys call, because Claude Code
+# __box_send_keys <backend words...> <key...>: at most 40 keys per send-keys call, because Claude Code
 # ignores a whole send-keys of 64 keys or more.
-__hw_send_keys() {
+__box_send_keys() {
   local -a bw=("$1" "$2" "$3") k
   shift 3
   while [ "$#" -gt 0 ]; do
@@ -445,9 +445,9 @@ __hw_send_keys() {
   done
 }
 
-# __hw_rows_below <backend words...>: how many box rows are below the cursor's
+# __box_rows_below <backend words...>: how many box rows are below the cursor's
 # row (0 when it cannot be told).
-__hw_rows_below() {
+__box_rows_below() {
   local scr cur y n row
   scr="$(tmux -S "$2" capture-pane -p -t "$3" 2>/dev/null)" || { echo 0; return; }
   read -r _ cur _ <<< "$(tmux -S "$2" display-message -p -t "$3" '#{cursor_x} #{cursor_y} #{pane_in_mode}' 2>/dev/null)"
@@ -458,18 +458,18 @@ __hw_rows_below() {
   echo "$y"
 }
 
-# __hw_clear <backend words...>: empties a box holding BOX_DRAFT_ROWS. Ctrl+U deletes only what is
+# __box_clear <backend words...>: empties a box holding BOX_DRAFT_ROWS. Ctrl+U deletes only what is
 # before the cursor in its line, so the cursor goes to the last row first (one Down per row below it,
 # never more: Down on the last row recalls history) and to its end, then 2N-1 Ctrl+U. Whether Down
 # and Ctrl+E move by visual row is not known, so after each round another goes out only when what is
 # left is exactly the first rows of the draft: nothing the draft did not have is ever cleared. 1 when
 # it does not get empty.
-__hw_clear() {
+__box_clear() {
   local i k n below now left prevlen=-1 draft
   local -a keys
   draft=$'\n'"$BOX_DRAFT_ROWS"$'\n'
   for ((i = 0; i < 4; i++)); do
-    now="$(__hw_box_rows "$@")" || return 1
+    now="$(__box_rows "$@")" || return 1
     [ -n "${now//[$'\n ']/}" ] || return 0
     if [ "$i" -gt 0 ]; then
       left="$now"
@@ -481,13 +481,13 @@ __hw_clear() {
       prevlen=${#now}
     fi
     n="$(printf '%s\n' "$now" | wc -l)"
-    below="$(__hw_rows_below "$@")"
+    below="$(__box_rows_below "$@")"
     keys=()
     for ((k = 0; k < below; k++)); do keys+=(Down); done
     keys+=(C-e)
     for ((k = 1; k < 2 * n; k++)); do keys+=(C-u); done
-    __hw_send_keys "$@" "${keys[@]}" || return 1
-    __hw_box_cleared "$@" && return 0
+    __box_send_keys "$@" "${keys[@]}" || return 1
+    __box_cleared "$@" && return 0
   done
   return 1
 }
@@ -503,7 +503,7 @@ __box_submit() {
   [ -z "${BOX_BEFORE_SUBMIT:-}" ] || "$BOX_BEFORE_SUBMIT" "$@" || return 2
   if ! __mux_type "$@" "$t"; then
     # (read for up to 1 s, not once: a box still redrawing must not pass for one without <text>)
-    __hw_box_cleared "$@" && return 2
+    __box_cleared "$@" && return 2
     return 3
   fi
   __mux_cr "$@" && return 0
@@ -519,7 +519,7 @@ __box_stash_send() {
   local t="$1" rc
   shift
   __mux_key "$@" C-s || return 2
-  __hw_box_cleared "$@" || return 1
+  __box_cleared "$@" || return 1
   __box_submit "$t" "$@"; rc=$?
   [ "$rc" = 2 ] && __mux_key "$@" C-s
   return "$rc"
@@ -532,8 +532,8 @@ __box_stash_send() {
 __box_retype_send() {
   local t="$1" now rc
   shift
-  if ! __hw_clear "$@"; then
-    now="$(__hw_box_rows "$@")" && [ "$now" = "$BOX_DRAFT_ROWS" ] && return 1
+  if ! __box_clear "$@"; then
+    now="$(__box_rows "$@")" && [ "$now" = "$BOX_DRAFT_ROWS" ] && return 1
     __box_type_back "$@"
     return 1
   fi

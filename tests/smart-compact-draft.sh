@@ -520,7 +520,7 @@ ck pc-queued-race-continue-control "繼續${NL}<CR> captures=2" "$(keys) capture
 
 # ---- a prompt while the hold of a foreign compact waits (#106, story 44) ----
 # A round is on and a compact of neither flow ends (Claude Code's auto-compact in a turn, during which
-# UserPromptSubmit fires at Enter): __hw_hold_foreign holds the PostCompact. A prompt then is kept and
+# UserPromptSubmit fires at Enter): __forced_hold_foreign holds the PostCompact. A prompt then is kept and
 # blocked like the one that starts the forced flow, the hold goes on, and once it is over the prompt goes
 # back by the blocked prompt's rules: a CR only when the box holds it as it was, a slash command (which
 # Claude Code does not put back) or a multi-line one put back first, nothing into a queued box or a dialog.

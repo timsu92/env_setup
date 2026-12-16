@@ -868,7 +868,7 @@ ck paused-gate-asks-rarely "1" "$(grep '^helper ' "$FAKE_LOG" | grep -vc -e 'hel
 gate_kill
 
 # F6: both flows' signal handlers give the board's lock back before they take the state lock
-for spec in smart-compact-forced.sh:__hw_on_signal smart-compact-planned.sh:__on_signal; do
+for spec in smart-compact-forced.sh:__forced_on_signal smart-compact-planned.sh:__on_signal; do
   f="${spec%%:*}" fn="${spec##*:}"
   body="$(sed -n "/^$fn() {/,/^}/p" "$T/hooks/$f")"
   u="$(printf '%s\n' "$body" | grep -n '__round_unlock' | head -n1 | cut -d: -f1)"

@@ -601,7 +601,7 @@ ck "old-files-postcompact-untouched" "$sum0" "$(old_sum)"
 # another hook starts the flow inside the same window: this event passes
 # like one arriving while queued (a user prompt is not blocked, starts a turn
 # and carries a waiting stop request)
-# (under the state lock, as the other hook's __hw_start writes it: the entry runs the planned flow next to the forced
+# (under the state lock, as the other hook's __forced_start writes it: the entry runs the planned flow next to the forced
 # one, and an unlocked write can land inside the planned flow's locked read and write of the same file, which then
 # puts the old phase back, #104)
 printf '%s\n' "printf '%s\\n' phase=queued kind=forced phase_at=\$(date +%s) stop_pending=1 > '$SDIR/smart-compact-state'" > "$T/race-hw.sh"
@@ -730,7 +730,7 @@ ck "list-dropped-on-signal-forced" "absent" "$([ -e "$SC_TMP_BASE/smart-compact-
 # ---- the round board: PreCompact/PostCompact mark this session's progress ----
 # Whoever sent the compact and whatever the flow is doing (here: standby), as long as the board
 # is there. The hook's output and keys stay as they were. A PostCompact that is no compact of the
-# flow is held while the board is there (__hw_hold_foreign, tests/smart-compact-round.sh has the rows
+# flow is held while the board is there (__forced_hold_foreign, tests/smart-compact-round.sh has the rows
 # for the hold itself): these rows look at the board while it holds (the stub helper's planned answer
 # is never `stay`, so nothing here ends the round), then delete the board to let it go.
 BOARD="$SC_TMP_BASE/smart-compact-round"

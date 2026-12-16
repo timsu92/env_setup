@@ -768,7 +768,7 @@ __round_nudge() {
     __box_draft_write "${pick_dir[i]}/smart-compact-draft" "$claim_id" "$now"
     if [ "$act" = stash ]; then
       __box_stash_send "/compact $SMART_COMPACT_NUDGE_COMPACT_TEXT" "${mw[@]}" </dev/null >/dev/null 2>&1; rc=$?
-    elif got="$(__hw_box_rows "${mw[@]}" </dev/null 2>/dev/null)" && [ "$got" = "$BOX_DRAFT_ROWS" ]; then
+    elif got="$(__box_rows "${mw[@]}" </dev/null 2>/dev/null)" && [ "$got" = "$BOX_DRAFT_ROWS" ]; then
       BOX_SAVE_DIR="${pick_dir[i]}" __box_retype_send "/compact $SMART_COMPACT_NUDGE_COMPACT_TEXT" "${mw[@]}" </dev/null >/dev/null 2>&1; rc=$?
     else
       # (the box is not what was looked at any more, the user may be typing: the next lap looks again)

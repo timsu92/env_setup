@@ -291,6 +291,9 @@ run_nojq() {
 run_nojq "$(evj PreToolUse)";   ck "nojq-disp-PreToolUse" "forced ran " "$(ran)"
 run_nojq "$(evj Notification)"; ck "nojq-disp-Notification" "planned ran " "$(ran)"
 run_nojq "$(evj Stop)";         ck "nojq-disp-Stop" "forced ran planned ran " "$(ran)"
+# an input larger than one environment string may be (128 KB, e.g. a Write of a big file): the event still reads
+run_nojq "$(printf '{"hook_event_name":"PreToolUse","session_id":"s1","tool_input":{"content":"%s"}}' "$(head -c 200000 /dev/zero | tr '\0' a)")"
+ck "nojq-big-input-PreToolUse" "forced ran " "$(ran)"
 FAKE_FORCED_OUT="$CTX_F"$'\n' FAKE_PLANNED_OUT="$CTX_P"$'\n' run_nojq "$PTU"
 same_bytes "nojq-merge-bytes" "$MERGED"$'\n'
 ck "nojq-merge-quiet" "rc=0 err=" "rc=$RC err=$(cat "$T/err")"

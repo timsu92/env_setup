@@ -467,19 +467,20 @@ __unlock() {
 
 # ---- the hook input ----
 # __hook_field <key>: a top-level field of the hook input in INPUT as text, a nested value as compact
-# JSON. Nothing when it cannot be read.
+# JSON. Nothing when it cannot be read. python gets the input on stdin, not in an environment variable,
+# which Linux caps at 128 KB.
 __hook_field() {
   local py
   if command -v jq >/dev/null 2>&1; then
     printf '%s' "$INPUT" | jq -r --arg k "$1" '(.[$k] // empty) | if type == "string" then . else tojson end' 2>/dev/null
   else
     py="$(__json_parser)" || return 0
-    SC_INPUT="$INPUT" SC_KEY="$1" "$py" - <<'PYEOF' 2>/dev/null
-import json, os
-d = json.loads(os.environ.get('SC_INPUT', '{}') or '{}')
-v = d.get(os.environ.get('SC_KEY', ''), '')
-print(v if isinstance(v, str) else json.dumps(v, separators=(',', ':'), ensure_ascii=False), end='')
-PYEOF
+    printf '%s' "$INPUT" | SC_KEY="$1" "$py" -c '
+import json, os, sys
+d = json.loads(sys.stdin.read() or "{}")
+v = d.get(os.environ.get("SC_KEY", ""), "")
+print(v if isinstance(v, str) else json.dumps(v, separators=(",", ":"), ensure_ascii=False), end="")
+' 2>/dev/null
   fi
 }
 

@@ -37,6 +37,11 @@
 - Ruling: 強制流程的 `waiting` 逾時照舊不離開登記板 — AC 要強制流程的規則不變，它在登記板上是 `compacted`，這一輪本來就不等它 — 錯了的代價沒有，跟現在一樣
 - Ruling: 計畫流程測試的 `set_state` 給沒寫 `pc_pid` 的 `waiting` 一個活著的程序 (`CLEAN_PID`)，`tests/common-helpers.sh` 的 `ttl-waiting-never` 也帶 `pc_pid=$$` (執行時加的) — 約十列舊測試用沒有 `pc_pid` 的 `waiting` 代表「正在等的 PostCompact」，現在這種狀態會逾時；真正的 `waiting` 一定記了 `pc_pid`，強制流程的同類測試也早就帶 `pc_pid=$$`。斷言都沒改 — 錯了的代價是某列其實想測沒有 `pc_pid` 的 `waiting` 時被預設值蓋過，所以明寫 `pc_pid` 的列不加
 - Ruling: `waiting` 中 PostCompact 已經不在時使用者送出 prompt，suppress 的帳號與窗口改從 `armed_*` 複製，不再是接手時問 helper 得到的窗口 (執行時發現的) — 事件開頭的逾時檢查先把它變成 `standby`，跟其他 phase 的逾時一樣，prompt 照 `standby` 處理；`/smart-compact-skip` 在這時的回覆也變成 `standby` 的那一句 — 錯了的代價是 suppress 記的窗口可能是 `armed` 當時的 7d 而不是現在的 5h，直到帳號或那個窗口換了
+- Ruling: 殭屍程序算成已經死了，強制流程的 `waiting` 遇到殭屍也算 PostCompact 不在 (使用者 2026-12-16 決定) — 殭屍已經結束，不會再做任何事 — 錯了的代價沒有
+- Ruling: 逾時的離開只拿掉狀態仍是 `compacted` 的那一行，在機器鎖底下判斷 (`__round_leave` 的第三個參數，review 後加的) — 下一個事件是 `PreCompact` 時，entry 同時跑的強制流程可能先把這一行記成 `compacting`，拿掉它 (只剩它時連登記板) 會讓別人在它 compact 到一半時切帳號 — 錯了的代價是那一行剛好被記成別的狀態時留著，照那個狀態原本的規則過期
+- Ruling: `__round_leave` 在登記板不是 `<id>` 那一輪時什麼都不改，gate 的呼叫也一樣 (review 後加的) — 鎖外讀到的 id 可能已經被新一輪取代，舊的寫法先拿掉這一行才比對 id，會把新一輪裡這個 session 的標記拿掉；gate 帶的都是它自己那一輪的 id，新一輪的那一行不是它留下的 — 錯了的代價是 gate 離開時登記板剛好被換掉，它在新一輪的那一行 (如果有) 留著
+- Ruling: statusline 讀到的原始 phase 是 `waiting` 而顯示成逾時時不讀名單檔，兩個流程都是 (review 後加的) — 名單檔是被殺的 gate 寫的，它等的東西已經結束，這也讓「只顯示 `standby`」那條裁決成立 — 錯了的代價沒有，那個 session 的 gate 已經不在
+- Ruling: `smart-compact-common.sh` 檢查舊版 `common-helpers.sh` 改看這個版本需要的最新函式 `__pid_alive` (review 後加的) — 只看 `__tmp_dir` 擋不住 E3 的 `common-helpers.sh` 配 E4 的 hook — 錯了的代價是之後每次加函式都要記得換檢查的名字
 - Ruling: `__box_wait_alive` 改名成 `__pid_alive` — 它現在也判斷 PostCompact 程序，舊名字讀起來像只跟等框有關；部署空檔裡新的 round 讀到舊的 `common-helpers.sh` 時，等框的 session 在幾秒內被當成不是在等使用者，跟上一條同類 — 錯了的代價是名字再改一次
 
 ## Review Focus

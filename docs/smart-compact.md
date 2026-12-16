@@ -44,7 +44,7 @@ spec B 寫的是「兩支 hook 合併成一支、一個狀態機」，程式碼�
 - **相依只往一個方向**：gate 可以呼叫 round、input-field 與 common，round 可以呼叫 input-field 與 common，input-field 只呼叫 common。所以 `__round_hold` 呼叫 `__gate` 而放在 gate，失敗清單被 `__round_release` 呼叫而放在 round
 - **statusline 可以單獨安裝**：它只 source `common-helpers.sh`，`tasks/statusline.yml` 只部署這個檔與 `hwap-helper.sh`，其他四個檔由 `tasks/smart-compact.yml` 部署。entry hook 與 CLI 執行之前都檢查五個函式庫檔讀得到，讀不到時印出缺的檔名並以 1 結束。兩個流程單獨執行時也一樣，載入不了函式庫就印出訊息並以 1 結束，讓使用者看得出 hook 壞了
 - **部署順序**：`tasks/smart-compact.yml` 先部署四個新檔、hook 與 CLI，最後才換掉 `common-helpers.sh`，`tasks/main.yml` 也把它排在 `statusline.yml` 前面。從拆檔之前的版本升級時，舊的 hook 與 CLI 只 source `common-helpers.sh`，先換掉它的話，舊程式會找不到搬走的函式 (例如 `__gate`)
-- **部署空檔裡的新 hook**：換掉 `common-helpers.sh` 之前，新的 hook 與 CLI 會讀到舊的 `common-helpers.sh`。舊版的 `common-helpers.sh` 把狀態檔讀進 `IC_*`，新程式讀寫的是 `SC_*`，照樣寫回的話會把整份狀態寫成預設值。所以 `smart-compact-common.sh` 載入後檢查 `__tmp_dir` 在不在，不在就印出 `smart-compact: common-helpers.sh is older than smart-compact-common.sh` 並以 1 結束，什麼都不寫
+- **部署空檔裡的新 hook**：換掉 `common-helpers.sh` 之前，新的 hook 與 CLI 會讀到舊的 `common-helpers.sh`。舊版的 `common-helpers.sh` 把狀態檔讀進 `IC_*`，新程式讀寫的是 `SC_*`，照樣寫回的話會把整份狀態寫成預設值。所以 `smart-compact-common.sh` 載入後檢查它需要的最新函式 (現在是 `__pid_alive`) 在不在，比它早的版本單獨部署過的 `common-helpers.sh` 也擋得住，不在就印出 `smart-compact: common-helpers.sh is older than smart-compact-common.sh` 並以 1 結束，什麼都不寫
 - **部署空檔裡的舊 statusline**：`statusline.yml` 換上新的 statusline 之前，舊的 statusline 讀到新的 `common-helpers.sh`。它讀的 `IC_*` 不存在，在 `set -u` 底下中斷而只印出第一行。這只影響顯示，而且只持續到同一次 role 執行換上新的 statusline 為止
 - **函式庫沒有頂層程式**：五個檔只定義常數與函式，不設 `set`、trap，不讀 stdin，也不 `exit`，因為 statusline 在 `set -u` 底下 source `common-helpers.sh`，測試也直接 source 它們來呼叫函式。兩個流程與 CLI 被 source 時，在讀 stdin 或分派指令之前就 `return 0`
 
@@ -452,8 +452,8 @@ compact 後的 context 本來就還有約 83k 到 133k，context 不到 200000 �
 ### `PostCompact` 程序被殺掉時，兩個流程都在下一個事件回到 `standby`
 
 - **SIGTERM、SIGHUP**：見故事 4，兩個流程都會清理
-- **SIGKILL**：不會執行任何 trap。兩個流程都記了 `pc_pid`，下一個事件發現那個程序不在了就當成逾時 (上表)。statusline 用同一條規則，所以畫面上馬上顯示成 `standby`，但它不寫狀態檔也不碰登記板，這些等下一個事件。被殺的 gate 最後寫的名單檔在這之前還算新鮮 (35 秒內)，所以第二行可能短暫顯示 `⏸  Paused: waiting for …`，因為 phase 已經讀成 `standby`
-- **計畫流程也離開登記板**：被殺的 `PostCompact` 裡的 gate 沒辦法自己離開那一輪，所以逾時的那個事件替它做：登記板上有這個 session 那一行時拿掉它，登記板上沒有別的 session、也沒有還有效的切換權時連登記板一起刪 (只刪當時看到的 `gen`)，再刪掉自己的名單檔，跟 gate 發現 phase 不再是自己的 `waiting` 時一樣 (故事 9)。登記板上沒有這一行時不碰登記板，因為強制切換剛開始的一輪在第一個 session `PreCompact` 之前一行都沒有，看起來像空的。全機共用的 `hwap-hold-until` 不清，因為別的 session 的 gate 可能剛寫過。強制流程的 `waiting` 逾時不碰登記板，它那一行維持 `compacted`，這一輪本來就不等它
+- **SIGKILL**：不會執行任何 trap。兩個流程都記了 `pc_pid`，下一個事件發現那個程序不在了就當成逾時 (上表)。statusline 用同一條規則，所以畫面上馬上顯示成 `standby`，但它不寫狀態檔也不碰登記板，這些等下一個事件。被殺的 gate 最後寫的名單檔在下一個事件之前還在，也可能還算新鮮 (35 秒內)，所以 statusline 讀到的原始 phase 是 `waiting` 而顯示成逾時時不讀名單檔，第二行不顯示 `⏸  Paused: waiting for …`，第三行也沒有名單
+- **計畫流程也離開登記板**：被殺的 `PostCompact` 裡的 gate 沒辦法自己離開那一輪，所以逾時的那個事件替它做：登記板上這個 session 那一行還是被殺的 gate 留下的 `compacted` 時拿掉它 (在機器鎖底下確認，而且登記板要還是當時看到的那一輪，換成新的一輪就什麼都不改)，登記板上沒有別的 session、也沒有還有效的切換權時連登記板一起刪 (只刪當時看到的 `gen`)，再刪掉自己的名單檔，跟 gate 發現 phase 不再是自己的 `waiting` 時一樣 (故事 9)。登記板上沒有這一行時不碰登記板，因為強制切換剛開始的一輪在第一個 session `PreCompact` 之前一行都沒有，看起來像空的。那一行已經是別的狀態時也不碰，因為下一個事件是 `PreCompact` 時，entry 同時跑的強制流程可能已經把它記成 `compacting`，這一輪要等它 compact 完。全機共用的 `hwap-hold-until` 不清，因為別的 session 的 gate 可能剛寫過。強制流程的 `waiting` 逾時不碰登記板，它那一行維持 `compacted`，這一輪本來就不等它
 - **claude 本身結束**：兩個流程等待時都會檢查 claude 程序還在不在 (`__proc_claude_alive`)，不在就停止等待，不送任何東西
 
 ### 讀不到 transcript 時當成 context 夠大

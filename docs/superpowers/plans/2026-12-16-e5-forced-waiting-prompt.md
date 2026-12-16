@@ -33,6 +33,9 @@
 - Ruling: `PostCompact` 讀 prompt 移到回到 `standby` 的同一個鎖裡 — `__forced_hold_prompt` 在鎖裡確認 `waiting` 才保存，鎖外讀、鎖裡刪的舊順序會讓夾在中間被 block 的 prompt 既不在框裡被送出、也沒存下來 (Claude Code 仍會放回框裡) — 錯了的代價沒有，`__forced_hold_foreign` 已經這樣做
 - Ruling: 自己的 `waiting` 也等擋下 prompt 的 hook 結束 (`__forced_prompt_hook_wait`) — Claude Code 要等那個 `UserPromptSubmit` hook 整個結束才把 prompt 放回框裡，等待可能剛好在這之前結束，跟 `held=1` 同一個時間差。觸發流程的 prompt 沒有 `smart-compact-prompt-hook`，等待立刻通過 — 錯了的代價是最多多等 `SMART_COMPACT_PROMPT_HOOK_WAIT_SEC` 秒
 - Ruling: 草稿與等待期間的 prompt 同時存在時照現有的規則 (暫存的草稿交給背景程序比對 prompt) — 觸發流程的 prompt 與草稿同時存在本來就走這條路；Claude Code 把 prompt 放回框裡之後再還原暫存時框的樣子沒有實測，比對不同就不送 — 錯了的代價是這個組合下 prompt 留在框裡不送出 (有說明)
+- Ruling: 等不到擋下 prompt 的 hook 而放棄送回時，沒有草稿、`interrupted` 也是 0 就不再看框 (執行時發現的) — 原本接著 `__forced_resume` 會在框仍顯示 `queued` 時多留一行跟 prompt 無關的 `the draft was not checked` 說明；`__forced_foreign_after` 也是這樣略過 (測試列 `own-wait-prompt-hook-timeout-queued`) — 錯了的代價沒有，這時本來就什麼都不送
+- Ruling: 等擋下 prompt 的 hook 結束的那段 (最多 `SMART_COMPACT_PROMPT_HOOK_WAIT_SEC` 秒) 在延後處理 signal 的區段裡 (執行時確認的) — 跟 `held=1` 的 `__forced_foreign_after` 相同，送鍵的區段本來就延後 signal，讓文字與 Enter 一起送出 — 錯了的代價是這幾秒內的 `smart-compact unhold` 要等這段結束才生效
+- Ruling: 「`PostCompact` 讀檔與回到 `standby` 之間被 block 的 prompt」沒有測試列 (執行時決定的) — 那個空檔沒有可以插入的假程式 (`__mux_backend` 不截畫面)，改成跟 `__forced_hold_foreign` 相同的寫法，由閱讀確認 — 錯了的代價是那個空檔被 block 的 prompt 留在框裡不送出
 - Ruling: 測試放在 `tests/smart-compact-draft.sh`，接在 `held=1` 那一段後面 — 那裡有輸入框模型與在背景擋住 `PostCompact` 的寫法 (`hold_on`/`hold_off`)，新的列只換成強制流程自己的 `compacting` — 錯了的代價是讀測試的人要知道兩段寫法相近
 
 ## Review Focus

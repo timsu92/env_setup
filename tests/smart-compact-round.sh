@@ -320,6 +320,26 @@ icx '__round_leave sidA g1 compacted'
 ck leave-state-other-kept "same" "$([ "$(cat "$BOARD" 2>/dev/null)" = "$before" ] && echo same || echo "changed: $(cat "$BOARD" 2>/dev/null)")" "__round_leave ... compacted keeps a compacting line and the board"
 icx '__round_leave sidA g1 compacting'
 ck leave-state-match-removed "absent" "$([ -e "$BOARD" ] && echo present || echo absent)" "__round_leave ... compacting on its only line takes it off and deletes the board"
+# __round_turn <sid> <id> <from> <to> <now>: only this round's line in <from> becomes <to> at <now>; nothing else changes
+same_board() { [ "$(cat "$BOARD" 2>/dev/null)" = "$before" ] && echo same || echo "changed: $(cat "$BOARD" 2>/dev/null)"; }
+fresh; board "started $NOW" "gen g1" "switching sidB:42 $NOW" "session sidA compacted 100" "session sidZ compacting 200"
+icx '__round_turn sidA g1 compacted compacting 5000'
+ck turn-match "switching sidB:42 $NOW|session sidA compacting 5000|session sidZ compacting 200" \
+  "$(grep -e '^switching ' "$BOARD")|$(grep '^session sidA ' "$BOARD")|$(grep '^session sidZ ' "$BOARD")" "the compacted line of round g1 becomes compacting at the given time; the claim and the other line stay"
+fresh; board "started $NOW" "gen g2" "session sidA compacted 100"; before="$(cat "$BOARD")"
+icx '__round_turn sidA g1 compacted compacting 5000'
+ck turn-other-round-untouched "same" "$(same_board)" "a turn for a round that has been replaced leaves the new board as it is"
+for cur in compacting skipped; do
+  fresh; board "started $NOW" "gen g1" "session sidA $cur 100"; before="$(cat "$BOARD")"
+  icx '__round_turn sidA g1 compacted compacting 5000'
+  ck "turn-state-$cur-untouched" "same" "$(same_board)" "a line that is $cur, not compacted, is left as it is (its time too)"
+done
+fresh; board "started $NOW" "gen g1" "session sidZ compacting 200"; before="$(cat "$BOARD")"
+icx '__round_turn sidA g1 compacted compacting 5000'
+ck turn-no-line-untouched "same" "$(same_board)" "no line of the session: nothing is added"
+fresh
+icx '__round_turn sidA g1 compacted compacting 5000'
+ck turn-no-board "absent" "$([ -e "$BOARD" ] && echo present || echo absent)" "no board: none is made"
 
 # ---- the gate ----
 # __gate with a board: starts a round, pauses while other sessions have to compact, claims the right to

@@ -87,6 +87,9 @@ lib 缺少時 `exit 1` (`fix(claude)`) 先寫測試：直接執行兩個流程 s
 - Ruling: 只有「設 suppress 沿用 armed」抽成函式，清除 suppress 與用 helper 窗口設 suppress 的寫法不動 — AC 只列這一條，其他寫法各處的參數不同 — 錯了的代價是 `SC_suppress=0 ...` 這行還有幾處重複
 - Ruling: 測試檔自己的函式名 (`hw_state`、`ic_state`、`hw_all` 等) 不改 — 那是測試本身的整理，spec 列為 Out of Scope，AC 只要求測試用的環境變數跟著改 — 錯了的代價是測試裡還看得到舊前綴
 - Ruling: 單一流程的常數搬進 flow script，文件的常數表保留一張、改位置欄 — 使用者要找常數時還是看一張表，只是位置欄多了兩支 script — 錯了的代價是調整一個文案時要開那支 script
+- Ruling: `smart-compact-common.sh` 載入的 `common-helpers.sh` 沒有 `__tmp_dir` 時印出訊息並 `return 1`，流程因此以 1 結束 (執行時加的) — role 最後才換 `common-helpers.sh`，從 base 升級的那幾秒裡新的 hook 會讀到舊檔，舊檔把狀態讀進 `IC_*`，新的 `__state_write` 寫 `SC_*`，會把整份狀態寫成空值；這跟「lib 缺少時 exit 1」是同一類情況 — 錯了的代價是之後每次改 `common-helpers.sh` 的介面都要記得換檢查的函式名
+- Ruling: `__mux_type` 的 readreg 加 paste 也改用 `__screen_paste_reg` (執行時加的) — 跟 `__mux_paste` 是同一段指令，只差外面沒有 msgwait — 錯了的代價沒有
+- Ruling: 舊的 statusline 在部署空檔讀到新的 `common-helpers.sh` 時只印第一行，不另外處理，只寫進文件 (執行時發現的) — 舊的 statusline 是 base 的程式，改不到，而空檔只有同一次 role 執行裡的幾秒，影響只有顯示 — 錯了的代價是升級那幾秒 statusline 少兩行
 
 ## Review Focus
 

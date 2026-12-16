@@ -384,7 +384,8 @@ __gate() {
   # Usage: __gate [abort_fn] [defer] [failed_var] [mode]. Returns 0 when the active account is
   # usable, 3 when the helper failed (the caller decides what that means; the
   # message is already printed), 4 when abort_fn returned non-zero (it is
-  # called right before sleeping and right before each switch attempt), 5 when defer is 1
+  # called right before sleeping and right before each switch attempt, and, without defer and outside
+  # planned mode, before a `switch` answer touches the round board), 5 when defer is 1
   # and the helper named an account to switch to: nothing is switched (the
   # forced switch flow compacts first, then its PostCompact asks the helper again).
   # Blocks (never denies) until the active account is usable. Re-asks the
@@ -581,6 +582,11 @@ __gate() {
         # session that needs a compact, for an account that may already be the active one.
         # __round_start then makes nothing (2) and the helper is asked again (#82).
         board=0 claimed=0
+        # (a caller that may no longer switch does not touch the board either: its `skipped` would let the other
+        # sessions stop waiting for a flow of this session that started since, see the forced flow's __hw_fallback_ok)
+        if [ "$defer" != 1 ] && [ "$pl" = 0 ] && [ -n "$abort_fn" ] && ! "$abort_fn"; then
+          __round_list_drop; __clear_hold_until; return 4
+        fi
         now=$(date +%s)
         __round_start "$now" "$seen" "$seen_ended"; src=$?
         [ "$src" != 2 ] || continue

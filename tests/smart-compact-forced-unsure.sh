@@ -262,6 +262,26 @@ ck unsure-round-no-switch "rc=4 switched=" "rc=$rc switched=$(switched)"
 got="$(SMART_COMPACT_SELF=sidB bash -c '. "$1"; now=$(date +%s); d="$(__round_waiting_detail "$now")"; s="$(__sessions_scan)"
   __round_nudge_held "$now" "$d" "$s" sidB && echo held || echo free' _ "$T/common-helpers.sh")"
 ck unsure-round-nudge-not-held "free" "$got"
+# the follower's direct switch (a /compact that could not go in, rolled back) waits for an account; meanwhile a new
+# forced flow of the session starts a round and is queued. When the old gate gets its switch answer it stops before
+# it touches that board: no `skipped` for the session, so another session still waits for the new flow's compact
+[ "${#BW_PIDS[@]}" = 0 ] || kill "${BW_PIDS[@]}" 2>/dev/null
+reset; cc_reset 'my draft'; unsure_on; seq_set "switch 2"
+printf 'mux=tmux %s %%3\n' "$T/sock" > "$SDIR/smart-compact-state"
+send PreToolUse --arg tool_name Bash
+BW="$(hw box_wait_pid)"; BW_PIDS+=("$BW")
+rm -f "$BOARD"
+: > "$CC/cs-noop"
+now=$(date +%s); seq_set "wait $((now + 5)) $((now + 4))" "switch 2" "switch 2" "switch 2"
+unsure_off
+for ((i = 0; i < 100; i++)); do grep -q '^wait' "$STUB_SEQ" || break; sleep 0.1; done
+sleep 0.5
+printf 'started %s\n' "$(date +%s)" > "$BOARD"; hw_state phase=queued "mux=tmux $T/sock %3"
+bw_done
+ck unsure-fallback-board-untouched "switched= skipped=0 switching=0" \
+  "switched=$(switched) skipped=$(grep -c '^session sess1 skipped' "$BOARD" 2>/dev/null) switching=$(grep -c '^switching ' "$BOARD" 2>/dev/null)"
+got="$(SMART_COMPACT_SELF=sidB bash -c '. "$1"; __round_waiting "$(date +%s)"' _ "$T/common-helpers.sh")"
+ck unsure-fallback-new-flow-waited-for "sess1" "$got"
 kill "$LP" 2>/dev/null
 unset SMART_COMPACT_SESSIONS_DIR SMART_COMPACT_PROJECTS_DIR
 rm -f "$TP"

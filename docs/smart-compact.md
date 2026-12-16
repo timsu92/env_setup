@@ -71,7 +71,7 @@ spec B 寫的是「兩支 hook 合併成一支、一個狀態機」，程式碼�
 - **pending_inject**：subagent 的 tool call 觸發的注入 (`pause` 或 `cancel`)，留給主 agent 下一次 `PostToolUse` 帶出
 - **stop_pending、interrupted**：強制流程專用。`stop_pending=1` 表示停下指示還沒送到主 agent，`interrupted=1` 表示主 agent 確實被打斷了 (compact 後要送「繼續」)
 - **ahead**：強制流程專用。`ahead=1` 表示流程啟動時框上方已經有使用者排隊的訊息 (或 `queued` 時使用者又送出了訊息)，`/compact` 排在它後面，所以下一個 `Stop` 只是那則訊息之前的回合結束，phase 留在 `queued` (故事 2 的〈有排隊的訊息時照常排 `/compact`〉)
-- **box_wait_pid**：強制流程專用。啟動時看不懂輸入框，`/compact` 還沒打，這是等框看得懂的背景程序的 PID，0 是沒有。只在 `queued`、`stopping` 時有值，這兩個 phase 帶著它時，背景程序不在了才算逾時。`box_wait_start` 是那個程序的啟動時間，PID 被別的程序重複使用時認得出來 (0 表示不知道) (故事 2 的〈輸入框看不懂時照常要求停下，等框看得懂才打 `/compact`〉)
+- **box_wait_pid**：強制流程專用。啟動時看不懂輸入框，`/compact` 還沒打，這是等框看得懂的背景程序的 PID，0 是沒有。只在 `queued`、`stopping` 時有值，這兩個 phase 帶著它時，背景程序不在了才算逾時。`box_wait_start` 是那個程序的啟動時間，PID 被別的程序重複使用時認得出來 (0 表示不知道)。程序已經結束、只剩沒人回收的殭屍程序時也算不在 (故事 2 的〈輸入框看不懂時照常要求停下，等框看得懂才打 `/compact`〉)
 - **pc_pid**：正在 `waiting` 的 `PostCompact` 程序。spec B 時只有強制流程寫它，spec C 之後計畫流程的 `PostCompact` 也寫 (給 `smart-compact unhold` 用)
 - **inputbox_fail**：最近一次輸入框檢查無法判斷 (`unsure`)
 

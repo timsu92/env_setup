@@ -10,7 +10,14 @@ NOW=$(date +%s)
 ctx() { printf '{"hookSpecificOutput":{"hookEventName":"%s","additionalContext":"%s"}}' "$1" "$STOP"; }
 unsure_on() { : > "$CC/copy-mode"; cc_draw; }
 unsure_off() { rm -f "$CC/copy-mode"; cc_draw; }
-alive() { case "${1:-}" in ''|0) echo none ;; *) kill -0 "$1" 2>/dev/null && echo alive || echo dead ;; esac; }
+# alive <pid>: none (no pid), alive, or dead. A zombie is dead: it has exited, and whether it is reaped depends on
+# what the container's pid 1 does with orphans (bash reaps them, su as pid 1 does not), not on the follower
+alive() {
+  local st
+  case "${1:-}" in ''|0) echo none; return ;; esac
+  st="$({ read -r st < "/proc/$1/stat"; } 2>/dev/null; st="${st##*) }"; printf '%s' "${st%% *}")"
+  if [ -n "$st" ] && [ "$st" != Z ]; then echo alive; else echo dead; fi
+}
 # bw_done: waits (up to 20 s, a guard: a passing follower ends sooner) for the follower's last line
 bw_done() {
   local i
@@ -133,6 +140,14 @@ reset; cc_reset; hw_state phase=stopping phase_at=$((NOW - 200)) box_wait_pid=$C
 ck ttl-follower-pid-reused-display "standby" "$(disp)"
 send Stop
 ck ttl-follower-pid-reused "standby box_wait_pid=0" "$(hw phase) box_wait_pid=$(hw box_wait_pid)"
+# a follower that exited but was never reaped (a zombie: its parent is a pid 1 that does not wait for orphans) is gone
+bash -c 'sleep 0 & echo $! > "$1"; exec sleep 300' _ "$T/zombie" & ZP=$!
+for ((i = 0; i < 50; i++)); do z="$(cat "$T/zombie" 2>/dev/null)"; [ -n "$z" ] && [ "$(alive "$z")" = dead ] && [ -e "/proc/$z" ] && break; sleep 0.1; done
+reset; cc_reset; hw_state phase=stopping box_wait_pid="$z" box_wait_start="$(pstart "$z")"
+ck ttl-follower-zombie-display "standby" "$(disp)"
+send Stop
+ck ttl-follower-zombie "standby box_wait_pid=0" "$(hw phase) box_wait_pid=$(hw box_wait_pid)"
+kill "$ZP" 2>/dev/null
 
 # ---- the follower ends when the flow moves on without it, or claude is gone ----
 # the user's own /compact (or an auto-compact): the flow's compact all the same, the follower types nothing

@@ -421,7 +421,7 @@ gfresh() {
 # failed list is the gate's own); its return code goes to $T/g-<name>.rc
 gate() {
   rm -f "$T/g-$1.rc"
-  SMART_COMPACT_SELF="$2" ${GATE_TIMEOUT:+timeout "$GATE_TIMEOUT"} bash -c '. "$1"; eval "${GATE_PRE:-:}"; __HWAP_HELPER="$2"; __gate "${4:-}" "${3:-}" "" "${6:-}"; echo "$?" > "$5"' \
+  SMART_COMPACT_SELF="$2" ${GATE_TIMEOUT:+timeout "$GATE_TIMEOUT"} bash -c '. "$1"; eval "${GATE_PRE:-:}"; __HELPER_PATH="$2"; __gate "${4:-}" "${3:-}" "" "${6:-}"; echo "$?" > "$5"' \
     _ "$T/smart-compact-common.sh" "$T/hwap-helper.sh" "${3:-}" "${4:-}" "$T/g-$1.rc" "${5:-}" 2>"$T/g-$1.err"
 }
 gate_bg() { gate "$@" 2>/dev/null & GPID=$!; KILLS+=("$GPID"); disown "$GPID"; }
@@ -946,7 +946,7 @@ unset PLANNED_HOOK
 
 # the gate in planned mode with a failed list of its own named again by the helper: no switch, no message
 gfresh; echo 'switch 2' > "$PLANNED_FILE"
-timeout 15 bash -c '. "$1"; __HWAP_HELPER="$2"; F=2; __gate "" "" F planned; echo "$?"' _ "$T/smart-compact-common.sh" "$T/hwap-helper.sh" > "$T/g-ex.rc" 2> "$T/g-ex.err"
+timeout 15 bash -c '. "$1"; __HELPER_PATH="$2"; F=2; __gate "" "" F planned; echo "$?"' _ "$T/smart-compact-common.sh" "$T/hwap-helper.sh" > "$T/g-ex.rc" 2> "$T/g-ex.err"
 ck gate-planned-named-again "1|0||absent" "$(cat "$T/g-ex.rc")|$(switched)|$(cat "$T/g-ex.err")|$(has_board)" "the helper names an account that is on the caller's failed list: return 1, no switch, nothing on stderr"
 
 # A `switch` answer belongs to the round the gate looked at before it got the answer. When that round

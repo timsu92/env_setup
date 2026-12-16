@@ -179,9 +179,9 @@ __cs_leave() {
 __takeover_window() {
   local cur='' acc='' budget bwin key r5 r7
   TW_key='' TW_win='' TW_resets=0
-  if [ -x "$__HWAP_HELPER" ]; then
-    cur="$("$__HWAP_HELPER" current 2>/dev/null)"
-    acc="$("$__HWAP_HELPER" accounts 2>/dev/null)"
+  if [ -x "$__HELPER_PATH" ]; then
+    cur="$("$__HELPER_PATH" current 2>/dev/null)"
+    acc="$("$__HELPER_PATH" accounts 2>/dev/null)"
   fi
   case "$cur" in error:*|'') return 0 ;; esac
   __state_read "$SDIR"
@@ -406,9 +406,9 @@ __release_waiting() {
 # ends. dirty is not counted.
 __on_skip_cmd() {
   local prompt="$1" cur='' acc='' budget bwin='' key r5 r7 s_key='' s_win='' s_resets=0 obs reply
-  if [ -x "$__HWAP_HELPER" ]; then
-    cur="$("$__HWAP_HELPER" current 2>/dev/null)"
-    acc="$("$__HWAP_HELPER" accounts 2>/dev/null)"
+  if [ -x "$__HELPER_PATH" ]; then
+    cur="$("$__HELPER_PATH" current 2>/dev/null)"
+    acc="$("$__HELPER_PATH" accounts 2>/dev/null)"
   fi
   case "$cur" in error:*) cur='' ;; esac
   __state_read "$SDIR"
@@ -474,7 +474,7 @@ __resume_preread() {
     backend="$(__mux_backend)"
     __get_cur
     case "$CUR" in error:*|'') ;; *)
-      [ -x "$__HWAP_HELPER" ] && acc="$("$__HWAP_HELPER" accounts 2>/dev/null)"
+      [ -x "$__HELPER_PATH" ] && acc="$("$__HELPER_PATH" accounts 2>/dev/null)"
       hist="$(__hist_path)"
       budget="$(__budget_tasks "$hist" "$CUR" "$acc")"
       n="${budget%% *}" bwin="${budget#* }"
@@ -668,7 +668,7 @@ CUR='' CUR_ASKED=0
 __get_cur() {
   [ "$CUR_ASKED" = 1 ] && return 0
   CUR_ASKED=1
-  [ -x "$__HWAP_HELPER" ] && CUR="$("$__HWAP_HELPER" current 2>/dev/null)"
+  [ -x "$__HELPER_PATH" ] && CUR="$("$__HELPER_PATH" current 2>/dev/null)"
   return 0
 }
 
@@ -858,7 +858,7 @@ __on_post_tool_use() {
   if [ "$completion" = 1 ] || [ "$changed" = 1 ]; then
     __get_cur
     acc=''
-    [ -x "$__HWAP_HELPER" ] && acc="$("$__HWAP_HELPER" accounts 2>/dev/null)"
+    [ -x "$__HELPER_PATH" ] && acc="$("$__HELPER_PATH" accounts 2>/dev/null)"
     if [ -z "$hist" ]; then
       pdir="$(__project_dir "$CWD" "$TPATH")"
       hist=/dev/null
@@ -975,9 +975,9 @@ __on_notification() {
     return 0
   fi
   read -r -a bw <<< "$backend"
-  if [ -x "$__HWAP_HELPER" ]; then
-    cur="$("$__HWAP_HELPER" current 2>/dev/null)"
-    acc="$("$__HWAP_HELPER" accounts 2>/dev/null)"
+  if [ -x "$__HELPER_PATH" ]; then
+    cur="$("$__HELPER_PATH" current 2>/dev/null)"
+    acc="$("$__HELPER_PATH" accounts 2>/dev/null)"
   fi
   n=''
   case "$cur" in
@@ -1056,7 +1056,7 @@ __planned_wait_abort() {
 PC_FAILED=''
 __pick_switch() {
   local rc
-  [ -x "$__HWAP_HELPER" ] || return 1
+  [ -x "$__HELPER_PATH" ] || return 1
   __gate __planned_wait_abort '' PC_FAILED planned; rc=$?
   __SLEEP_PID=
   [ "$rc" = 0 ]

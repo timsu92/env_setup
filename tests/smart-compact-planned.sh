@@ -277,7 +277,7 @@ printf 'usage KEY1 50 %s 20 %s 97 99 120 3\n' $((NOW + 9000)) $((NOW + 90000)) >
 # ---- __planned_takeover with a stale expected phase changes nothing ----
 tk() {  # tk <expected> [arg]: runs the hook's __planned_takeover on the current state, prints its rc
   bash -c '
-    . "$1/smart-compact-common.sh"; __HWAP_HELPER="$1/hwap-helper.sh"
+    . "$1/smart-compact-common.sh"; __HELPER_PATH="$1/hwap-helper.sh"
     SDIR="$2" TPATH="$3" CWD="$4" LOCK="$2/smart-compact-state.lock"
     __PLANNED_IN_CS=0 __PLANNED_SIGNALED=0
     eval "$(sed -n "/^__cs_lock() {/,/^}/p; /^__cs_unlock() {/p; /^__cs_leave() {/,/^}/p; /^__hist_path() {/,/^}/p; /^__planned_takeover() {/,/^}/p" "$1/hooks/smart-compact-planned.sh")"

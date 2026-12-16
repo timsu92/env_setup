@@ -2,7 +2,7 @@
 set -u
 
 # Relative to this script (~/.claude/), shared with the smart compact hook scripts (hooks/smart-compact*.sh).
-HWAP_HELPER="$(dirname "${BASH_SOURCE[0]}")/hwap-helper.sh"
+__HELPER_PATH="$(dirname "${BASH_SOURCE[0]}")/hwap-helper.sh"
 # Path helpers for the turn stamps. Optional: without the library the stamps
 # are skipped and everything else still renders.
 __HELPERS_LIB="$(dirname "${BASH_SOURCE[0]}")/common-helpers.sh"
@@ -654,12 +654,12 @@ __stdin_p5="$five_hour_pct"; __stdin_p7="$seven_day_pct"
 __stdin_r5="$(__norm_int "$__five_resets")"; __stdin_r7="$(__norm_int "$__seven_resets")"
 # One hwap-helper.sh call per render: its first line is the pause/switch answer
 # used further down, its second line is the active cswap account's usage.
-__hwap=""
-__hwap_usage=""
-if [ -x "$HWAP_HELPER" ]; then
-  __hwap_out="$("$HWAP_HELPER" --with-usage --stdin-resets "$__stdin_r5" "$__stdin_r7")"
-  __hwap="${__hwap_out%%$'\n'*}"
-  case "$__hwap_out" in *$'\n'*) __hwap_usage="${__hwap_out#*$'\n'}" ;; esac
+__helper=""
+__helper_usage=""
+if [ -x "$__HELPER_PATH" ]; then
+  __helper_out="$("$__HELPER_PATH" --with-usage --stdin-resets "$__stdin_r5" "$__stdin_r7")"
+  __helper="${__helper_out%%$'\n'*}"
+  case "$__helper_out" in *$'\n'*) __helper_usage="${__helper_out#*$'\n'}" ;; esac
 fi
 # Where the numbers come from. Mid-turn, Claude Code's own are fresh. Idle, they
 # are frozen (and may even belong to the account before a switch), so use
@@ -668,7 +668,7 @@ fi
 # rather than showing a made-up 0%.
 __usage_age=""
 __usage_stale=0
-read -r __u_tag __u_age __u_p5 __u_r5 __u_p7 __u_r7 __u_key __u_m5 __u_m7 <<< "$__hwap_usage"
+read -r __u_tag __u_age __u_p5 __u_r5 __u_p7 __u_r7 __u_key __u_m5 __u_m7 <<< "$__helper_usage"
 if [ "$__turn_running" = 1 ]; then
   # Mid-turn Claude Code's numbers are on screen, and are also handed to the hook.
   # "lastgood" too: the helper flags its windows only against a
@@ -743,15 +743,15 @@ fi
 # when cswap already reports the account as usable again, so it is used only
 # when the helper doesn't say "wait" (or wasn't asked).
 __resume_epoch=""
-__hwap_error=""
-__hwap_unmanaged=0
-if [ ! -x "$HWAP_HELPER" ]; then
-  __hwap_error="hwap_helper_not_found"
+__helper_error=""
+__helper_unmanaged=0
+if [ ! -x "$__HELPER_PATH" ]; then
+  __helper_error="hwap_helper_not_found"
 else
-  case "$__hwap" in
-    error:*) __hwap_error="${__hwap#error:}" ;;
-    unmanaged) __hwap_unmanaged=1 ;;
-    wait\ *) read -r _ __resume_epoch _ <<< "$__hwap" ;;
+  case "$__helper" in
+    error:*) __helper_error="${__helper#error:}" ;;
+    unmanaged) __helper_unmanaged=1 ;;
+    wait\ *) read -r _ __resume_epoch _ <<< "$__helper" ;;
   esac
 fi
 # This session's directory, used by the third line below.
@@ -826,11 +826,11 @@ elif [ -n "$__resume_epoch" ]; then
   __out="$(__dur_human "$__wait_ms")"
   __emit '1;3;38;2;125;207;255' "⏸  Paused, resuming in $__out"
 fi
-if [ -n "$__hwap_error" ]; then
+if [ -n "$__helper_error" ]; then
   __repeat_char ' ' 1
-  __emit '1;38;2;224;104;104' "⚠ hwap error:$__hwap_error"
+  __emit '1;38;2;224;104;104' "⚠ hwap error:$__helper_error"
 fi
-if [ "$__hwap_unmanaged" = 1 ]; then
+if [ "$__helper_unmanaged" = 1 ]; then
   __repeat_char ' ' 1
   __emit '1;38;2;224;104;104' "⚠ not managed by cswap: run cswap add"
 fi
@@ -896,9 +896,9 @@ if [ -n "$__sc_sdir" ] && declare -F __state_read >/dev/null && declare -F __bud
     fi
     __sc_hist="$(__project_dir "$(dirname "$SC_ledger")" "$(__field 'transcript_path')")/smart-compact-history"
     __sc_cur=""; __sc_acc=""
-    if [ -x "$HWAP_HELPER" ]; then
-      __sc_cur="$("$HWAP_HELPER" current)"
-      __sc_acc="$("$HWAP_HELPER" accounts)"
+    if [ -x "$__HELPER_PATH" ]; then
+      __sc_cur="$("$__HELPER_PATH" current)"
+      __sc_acc="$("$__HELPER_PATH" accounts)"
     fi
     read -r __sc_n _ <<< "$(__budget_tasks "$__sc_hist" "${__sc_cur%%$'\n'*}" "$__sc_acc")"
     __sc_text="📋 $__sc_left left · budget "

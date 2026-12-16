@@ -56,7 +56,7 @@ acct() { printf '%s k%s %s 1 0 0 0 0 - -' "$1" "$1" "${2:-1}"; }
 run_gate() {
   local s e rc
   s=$(date +%s.%N)
-  bash -c '. "$1"; __HWAP_HELPER="$2"; __gate "${3:-}" "${4:-}"; echo "rc=$?"' _ "$T/smart-compact-common.sh" "$T/hwap-helper.sh" "${1:-}" "${2:-}" 2>"$T/err" >"$T/out"
+  bash -c '. "$1"; __HELPER_PATH="$2"; __gate "${3:-}" "${4:-}"; echo "rc=$?"' _ "$T/smart-compact-common.sh" "$T/hwap-helper.sh" "${1:-}" "${2:-}" 2>"$T/err" >"$T/out"
   e=$(date +%s.%N)
   rc="$(grep -o 'rc=[0-9]*' "$T/out")"
   printf '%s secs=%s' "$rc" "$(awk -v a="$s" -v b="$e" 'BEGIN{printf "%.1f", b-a}')"
@@ -102,8 +102,8 @@ for v in PAUSE PLANNED_COMPACT CANCEL; do
 done
 pause="$(bash -c '. "$1"; printf %s "$SMART_COMPACT_PAUSE_TEXT"' _ "$T/smart-compact-common.sh")"
 case "$pause" in *'`[[STOP_FOR_COMPACT]]`'*'`/loop`執行中'*) pass text-pause-ticks "backticks kept verbatim" ;; *) bad text-pause-ticks "ticks" "$pause" ;; esac
-[ "$(bash -c '. "$1"; printf %s "$__HWAP_HELPER"' _ "$T/smart-compact-common.sh")" = "$T/hwap-helper.sh" ] \
-  && pass helper-path "default __HWAP_HELPER sits next to the library" || bad helper-path "default" ""
+[ "$(bash -c '. "$1"; printf %s "$__HELPER_PATH"' _ "$T/smart-compact-common.sh")" = "$T/hwap-helper.sh" ] \
+  && pass helper-path "default __HELPER_PATH sits next to the library" || bad helper-path "default" ""
 
 # ---- __gate ----
 NOW=$(date +%s)
@@ -145,7 +145,7 @@ else bad gate-abort-ok "rc/timing/abort calls" "$r | abort calls: $(cat "$FAKE_L
 
 # SIGTERM during a long wait ends a subshell with a TERM trap at once
 NOW=$(date +%s); seq_set "wait $((NOW + 300)) $((NOW + 299))"
-( . "$T/smart-compact-common.sh"; __HWAP_HELPER="$T/hwap-helper.sh"; trap 'exit 0' TERM; __gate; exit 9 ) >/dev/null 2>&1 &
+( . "$T/smart-compact-common.sh"; __HELPER_PATH="$T/hwap-helper.sh"; trap 'exit 0' TERM; __gate; exit 9 ) >/dev/null 2>&1 &
 pid=$!
 sleep 0.7
 spid="$(pgrep -P "$pid" sleep)"  # the orphaned sleep, cleaned up below
@@ -157,7 +157,7 @@ d="$(awk -v a="$s" -v b="$e" 'BEGIN{printf "%.1f", b-a}')"
 # A wait whose <reset> is 0 (no account has a known reset) is slept to <resume>,
 # not capped at 2 minutes: the sleep subprocess is asked to sleep about 300 s.
 NOW=$(date +%s); seq_set "wait $((NOW + 300)) 0"
-( . "$T/smart-compact-common.sh"; __HWAP_HELPER="$T/hwap-helper.sh"; trap 'exit 0' TERM; __gate; exit 9 ) >/dev/null 2>&1 &
+( . "$T/smart-compact-common.sh"; __HELPER_PATH="$T/hwap-helper.sh"; trap 'exit 0' TERM; __gate; exit 9 ) >/dev/null 2>&1 &
 pid=$!
 sleep 0.7
 spid="$(pgrep -P "$pid" sleep)"
@@ -170,7 +170,7 @@ d="$(awk -v a="$s" -v b="$e" 'BEGIN{printf "%.1f", b-a}')"
 [ -n "$spid" ] && kill "$spid" 2>/dev/null
 # a known reset is still capped at 2 minutes
 NOW=$(date +%s); seq_set "wait $((NOW + 300)) $((NOW + 180))"
-( . "$T/smart-compact-common.sh"; __HWAP_HELPER="$T/hwap-helper.sh"; trap 'exit 0' TERM; __gate; exit 9 ) >/dev/null 2>&1 &
+( . "$T/smart-compact-common.sh"; __HELPER_PATH="$T/hwap-helper.sh"; trap 'exit 0' TERM; __gate; exit 9 ) >/dev/null 2>&1 &
 pid=$!
 sleep 0.7
 spid="$(pgrep -P "$pid" sleep)"
@@ -270,7 +270,7 @@ iso_guard "$NOTO_PATH" "$NOTO"
 PATH="$NOTO_PATH" command -v timeout >/dev/null 2>&1 && bad gate-add-no-timeout-setup "timeout still reachable" ""
 add_reset
 seq_set unmanaged ok
-PATH="$NOTO_PATH" "$(command -v bash)" -c '. "$1"; __HWAP_HELPER="$2"; __gate; echo "rc=$?"' _ "$T/smart-compact-common.sh" "$T/hwap-helper.sh" >"$T/out" 2>"$T/err"
+PATH="$NOTO_PATH" "$(command -v bash)" -c '. "$1"; __HELPER_PATH="$2"; __gate; echo "rc=$?"' _ "$T/smart-compact-common.sh" "$T/hwap-helper.sh" >"$T/out" 2>"$T/err"
 if grep -qx 'rc=0' "$T/out" && grep -q '^cswap add' "$FAKE_LOG" && [ ! -e "$FAILED_AT" ]; then
   pass gate-add-no-timeout "no timeout command on PATH -> cswap add still runs and succeeds"
 else bad gate-add-no-timeout "not added" "$(cat "$T/out") | $(cat "$FAKE_LOG") | $(cat "$T/err")"; fi
@@ -414,7 +414,7 @@ else bad gate-switch-ignore-term "timing/log (without kill-after ~8 s)" "$r | $(
 for what in switch helper; do
   : > "$FAKE_LOG"; seq_set "switch 3" "switch 3"
   if [ "$what" = switch ]; then export STUB_SWITCH_SLEEP=5; else export STUB_HELPER_SLEEP=5; fi
-  ( . "$T/smart-compact-common.sh"; __HWAP_HELPER="$T/hwap-helper.sh"; trap 'exit 0' TERM; __gate; exit 9 ) >/dev/null 2>&1 &
+  ( . "$T/smart-compact-common.sh"; __HELPER_PATH="$T/hwap-helper.sh"; trap 'exit 0' TERM; __gate; exit 9 ) >/dev/null 2>&1 &
   pid=$!
   sleep 0.7
   s=$(date +%s.%N); kill -TERM "$pid"; wait "$pid"; rc=$?; e=$(date +%s.%N)
@@ -460,11 +460,11 @@ else bad gate-add-busybox "stderr" "$r | $(cat "$T/err")"; fi
 # ---- __gate defer (hwap's compact-before-switch) ----
 : > "$FAKE_LOG"
 seq_set "switch 4"
-out="$(bash -c '. "$1"; __HWAP_HELPER="$2"; __gate "" 1; echo "rc=$?"' _ "$T/smart-compact-common.sh" "$T/hwap-helper.sh" 2>&1)"
+out="$(bash -c '. "$1"; __HELPER_PATH="$2"; __gate "" 1; echo "rc=$?"' _ "$T/smart-compact-common.sh" "$T/hwap-helper.sh" 2>&1)"
 [ "$out" = "rc=5" ] && ! grep -q '^cswap switch' "$FAKE_LOG" \
   && pass gate-defer "switch with defer -> rc 5, nothing switched" || bad gate-defer "rc=5" "$out $(cat "$FAKE_LOG")"
 seq_set "switch 4" "switch 4"
-out="$(STUB_ACCOUNTS="$(acct 4)" bash -c '. "$1"; __HWAP_HELPER="$2"; __gate; echo "rc=$?"' _ "$T/smart-compact-common.sh" "$T/hwap-helper.sh" 2>&1)"
+out="$(STUB_ACCOUNTS="$(acct 4)" bash -c '. "$1"; __HELPER_PATH="$2"; __gate; echo "rc=$?"' _ "$T/smart-compact-common.sh" "$T/hwap-helper.sh" 2>&1)"
 [ "$out" = "rc=0" ] && grep -qx 'cswap switch 4' "$FAKE_LOG" \
   && pass gate-no-defer "switch without defer -> switched as before" || bad gate-no-defer "rc=0" "$out $(cat "$FAKE_LOG")"
 

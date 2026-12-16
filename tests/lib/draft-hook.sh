@@ -33,7 +33,7 @@ export STUB_SEQ="$T/seq"
 seq_set() { printf '%s\n' "$@" > "$STUB_SEQ"; }
 TP="$T/projects/-tmp-proj/sess1.jsonl"
 SDIR="$SC_TMP_BASE/-tmp-proj/sess1"
-L() { bash -c '. "$1"; n="$2"; printf %s "${!n}"' _ "$T/smart-compact-common.sh" "$1"; }
+L() { bash -c '. "$1"; n="$2"; printf %s "${!n}"' _ "$T/hooks/smart-compact-forced.sh" "$1"; }
 COMPACT="$(L SMART_COMPACT_FORCED_COMPACT_TEXT)" REASON="$(L SMART_COMPACT_BLOCK_REASON)" STOP="$(L SMART_COMPACT_STOP_TEXT)"
 reset() { rm -rf "$SDIR"; mkdir -p "$SDIR"; : > "$FAKE_LOG"; : > "$STUB_SEQ"; rm -f "$SC_TMP_BASE/smart-compact-round"; }
 hw() { sed -n "s/^$1=//p" "$SDIR/smart-compact-state" 2>/dev/null | tail -n1; }

@@ -335,7 +335,7 @@ SDIR="$SC_TMP_BASE/-tmp-proj/sess1"
 NOW=$(date +%s)
 R5=$((NOW + 9000)) R7=$((NOW + 90000))
 # the texts come from the library, not retyped here
-L() { bash -c '. "$1"; n="$2"; printf %s "${!n}"' _ "$REAL/smart-compact-common.sh" "$1"; }
+L() { bash -c '. "$1"; . "$2"; n="$3"; printf %s "${!n}"' _ "$REAL/hooks/smart-compact-planned.sh" "$REAL/hooks/smart-compact-forced.sh" "$1"; }
 STOP="$(L SMART_COMPACT_STOP_TEXT)" PAUSE="$(L SMART_COMPACT_PAUSE_TEXT)"
 # neither text has a character JSON would escape, so they go into the expected JSON as they are
 case "$STOP$PAUSE" in *'"'*|*'\'*) bad "real-texts-plain" "no quote or backslash in the texts" "has one" ;; esac

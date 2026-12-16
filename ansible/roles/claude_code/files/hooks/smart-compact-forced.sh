@@ -17,6 +17,23 @@ else
 fi
 __rc_file_setup
 
+# ---- constants and texts only this flow uses (the shared ones are in smart-compact-common.sh) ----
+SMART_COMPACT_BOX_POLL_SEC="${SMART_COMPACT_BOX_POLL_SEC:-2}"
+
+# How long a stashed draft gets to come back after the PostCompact hook ended.
+SMART_COMPACT_RESTORE_WAIT_SEC="${SMART_COMPACT_RESTORE_WAIT_SEC:-10}"
+SMART_COMPACT_RESTORE_GIVEUP_SEC="${SMART_COMPACT_RESTORE_GIVEUP_SEC:-900}"
+
+# Claude Code puts a blocked prompt back only after its UserPromptSubmit hook ended: how long the
+# hold of a foreign compact waits for that before it gives the prompt up with a note.
+SMART_COMPACT_PROMPT_HOOK_WAIT_SEC="${SMART_COMPACT_PROMPT_HOOK_WAIT_SEC:-10}"
+
+# No [[STOP_FOR_COMPACT]] marker on purpose: the forced flow's start already turned an armed or
+# stopped planned flow into its own queued phase, which a Stop without the marker leaves alone.
+SMART_COMPACT_STOP_TEXT='帳號用量已到上限，系統已排定在這一輪結束時壓縮對話並切換帳號。這個工具呼叫或這則訊息處理完就立刻停下，不要再呼叫任何工具，也不要開始新的工作，用一句話說明目前做到哪裡就結束這一輪。背景的 subagent 與 shell 可以繼續跑，不用等它們結束。compact 之後系統會叫你繼續。'
+SMART_COMPACT_FORCED_COMPACT_TEXT='這次 compact 是因為帳號用量到上限，工作被中途打斷。摘要請保留正在進行的工作做到哪一步、下一步要做什麼、還在背景執行的 subagent 與 shell，以及每一個還在等使用者回答的問題。compact 之後依摘要接著做。'
+SMART_COMPACT_BLOCK_REASON='帳號用量已到上限，系統先壓縮對話並切換帳號，完成後會自動送出這則 prompt。'
+
 # __box_render <width> < text: the rows the input box shows for the text, one per line.
 __box_render() {
   SC_TXT="$(cat; printf x)" SC_W="$1" LC_ALL=C awk "$__BOX_AWK_U8"'

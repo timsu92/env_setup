@@ -1854,7 +1854,7 @@ nfresh; sim sidC 300000 idle %6; cp "$T/screen-empty" "$FAKE_SCREEN_DIR/%6"; ech
 board "started $NOW"; bstate sidB "phase=paused" "kind=planned" "phase_at=$NOW"
 once_inject "$RESUME_B"
 FAKE_ON_CAPTURE="$T/inject" nudge "$NOW"
-ck race-resume-paused-during-nudge "0|1|stopped|$(icx 'printf %s "$SMART_COMPACT_RESUME_REPLY_STOPPED"')" "$(bcompacts)|$(sent %6)|$(bfield phase)|$(jq -r .reason "$T/o-resume" 2>&1)" "sidB resumes while the nudge decides (at sidC's box check): sidC is sent, sidB nothing"
+ck race-resume-paused-during-nudge "0|1|stopped|$(bash -c '. "$1"; printf %s "$SMART_COMPACT_RESUME_REPLY_STOPPED"' _ "$T/hooks/smart-compact-planned.sh")" "$(bcompacts)|$(sent %6)|$(bfield phase)|$(jq -r .reason "$T/o-resume" 2>&1)" "sidB resumes while the nudge decides (at sidC's box check): sidC is sent, sidB nothing"
 bsend Notification --arg notification_type idle_prompt
 ck race-resume-paused-during-nudge-idle "1|to-compact" "$(bcompacts)|$(bfield phase)" "then sidB's own idle_prompt types the one /compact"
 # standby -> stopped after the nudge picked sidB (sidB's real resume, at sidB's box check: budget 2 from
@@ -1868,7 +1868,7 @@ printf '1\tL\t1\tKEY1\t10\t%s\t10\t%s\t0\t20\t-\t1\t10\t%s\t1\t10\t%s\n' $R5B $R
 once_inject "$RESUME_B"
 FAKE_ON_CAPTURE="$T/inject" nudge "$NOW"
 unset STUB_CURRENT_LINE
-ck race-resume-standby-during-nudge "1|stopped|KEY1|$(icx 'printf %s "$SMART_COMPACT_RESUME_REPLY_STOPPED"')" "$(bcompacts)|$(bfield phase)|$(bfield armed_key)|$(jq -r .reason "$T/o-resume" 2>&1)" "sidB's resume turns its standby into stopped after the nudge picked it: the nudge's /compact is sent"
+ck race-resume-standby-during-nudge "1|stopped|KEY1|$(bash -c '. "$1"; printf %s "$SMART_COMPACT_RESUME_REPLY_STOPPED"' _ "$T/hooks/smart-compact-planned.sh")" "$(bcompacts)|$(bfield phase)|$(bfield armed_key)|$(jq -r .reason "$T/o-resume" 2>&1)" "sidB's resume turns its standby into stopped after the nudge picked it: the nudge's /compact is sent"
 bsend PreCompact --arg trigger manual
 bsend Notification --arg notification_type idle_prompt
 ck race-resume-standby-during-nudge-idle "1|standby" "$(bcompacts)|$(bfield phase)" "sidB's PreCompact takes the stopped over and its idle_prompt sends nothing: one /compact in all"

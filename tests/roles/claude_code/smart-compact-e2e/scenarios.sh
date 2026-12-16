@@ -6,7 +6,7 @@ SCEN="${1:-}"
 L_REPO=/repo/ansible/roles/claude_code/files
 
 # The text of a smart compact library variable (the hook's own strings, so rows follow them)
-H() { bash -c '. "$1"; printf %s "${!2}"' _ "$CL/smart-compact-common.sh" "$1"; }
+H() { bash -c '. "$1"; . "$2"; printf %s "${!3}"' _ "$CL/hooks/smart-compact-planned.sh" "$CL/hooks/smart-compact-forced.sh" "$1"; }
 screen_has() { cap | grep -q "$1"; }
 turns_have() { turns | grep -qF "$1"; }
 turns_lack() { ! turns | grep -qF "$1"; }

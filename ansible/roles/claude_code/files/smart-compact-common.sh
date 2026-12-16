@@ -9,11 +9,7 @@ for __sc_lib in common-helpers.sh smart-compact-input-field.sh smart-compact-rou
 done
 unset __sc_dir __sc_lib
 
-# ---- constants (the statusline's own are in common-helpers.sh) ----
-SMART_COMPACT_ARM_TASKS=2
-SMART_COMPACT_MARKER='[[STOP_FOR_COMPACT]]'
-SMART_COMPACT_HISTORY_PER_ACCOUNT=20
-
+# ---- constants (the statusline's own are in common-helpers.sh, each flow's own in its script) ----
 # How often a waiting gate asks the helper again while it keeps its last "switch" answer.
 SMART_COMPACT_ROUND_ASK_SEC="${SMART_COMPACT_ROUND_ASK_SEC:-120}"
 
@@ -52,15 +48,6 @@ SMART_COMPACT_QUEUED_RE=$'^ *(⎿|\xbf) +Queued'
 SMART_COMPACT_QUEUED_HINT=' · ctrl+x ctrl+s to send now'
 SMART_COMPACT_QUEUED_BOX_RE='^Press up to edit queued messages *$'
 SMART_COMPACT_PASTED_RE='\[Pasted text #[0-9]+( \+[0-9]+ lines)?\]'
-SMART_COMPACT_BOX_POLL_SEC="${SMART_COMPACT_BOX_POLL_SEC:-2}"
-
-# How long a stashed draft gets to come back after the PostCompact hook ended.
-SMART_COMPACT_RESTORE_WAIT_SEC="${SMART_COMPACT_RESTORE_WAIT_SEC:-10}"
-SMART_COMPACT_RESTORE_GIVEUP_SEC="${SMART_COMPACT_RESTORE_GIVEUP_SEC:-900}"
-
-# Claude Code puts a blocked prompt back only after its UserPromptSubmit hook ended: how long the
-# hold of a foreign compact waits for that before it gives the prompt up with a note.
-SMART_COMPACT_PROMPT_HOOK_WAIT_SEC="${SMART_COMPACT_PROMPT_HOOK_WAIT_SEC:-10}"
 
 # ---- cswap limits (the tests override them through the environment) ----
 CSWAP_ADD_TIMEOUT_SEC="${CSWAP_ADD_TIMEOUT_SEC:-30}"
@@ -71,42 +58,11 @@ CSWAP_KILL_AFTER_SEC="${CSWAP_KILL_AFTER_SEC:-5}"
 CSWAP_ADD_RETRY_SEC="${CSWAP_ADD_RETRY_SEC:-600}"
 
 # ---- copy texts (single-quoted: they contain backticks and CJK) ----
-SMART_COMPACT_PAUSE_TEXT='目前用量接近上限，系統會在這個 task 結束後壓縮對話並切換帳號。請把當前 task 做完，不要開始下一個 task，如果當前 task 已經完成，就直接停下。如果有需要使用者決定或確認的事項，請先記著並等使用者詢問時提問，不要等待回答。完成後，在最後一則訊息的最後一行單獨寫上 `[[STOP_FOR_COMPACT]]`，然後停止，不要再呼叫工具。系統預期停止時沒有任何的 subagent、shell、timer、monitor、`/loop`執行中，因此如果有需要在 compact 後使用的請先讓他跑完，或是先讓系統 compact 後再重新執行。'
-SMART_COMPACT_PLANNED_COMPACT_TEXT='使用者目前不在場，不知道上次查看之後發生了什麼事。摘要請保留這幾個 task 過程中發現的事、完成了什麼與結果如何，以及每一個還在等使用者回答的問題，讓使用者回來問的時候答得出來。compact 之後不用先回報，依摘要接著做下一個 task。'
-SMART_COMPACT_CANCEL_TEXT='用量已經恢復，不需要停下了。請忽略先前的暫停要求，繼續正常工作，不用寫 [[STOP_FOR_COMPACT]]。'
 SMART_COMPACT_CONTINUE_TEXT='繼續'
-
-# What /smart-compact-pause answers (the block reason, shown to the user only), by where the flow is.
-SMART_COMPACT_PAUSE_REPLY_STANDBY='smart compact：下一次計畫切換會暫停在 compact 之前'
-SMART_COMPACT_PAUSE_REPLY_ARMED='smart compact：agent 做完這個 task 停下後會暫停，不會自動 compact'
-SMART_COMPACT_PAUSE_REPLY_PAUSED='smart compact：已暫停在 compact 之前，自己 /compact 時照常切帳號'
-SMART_COMPACT_PAUSE_REPLY_LATER='smart compact：這次 compact 照常進行，下一次計畫切換會暫停在 compact 之前'
-
-# What /smart-compact-skip answers (the block reason, shown to the user only), by where the flow is.
-SMART_COMPACT_SKIP_REPLY='smart compact：這個窗口不再計畫切換，一輪也不等這個 session，強制切換照舊'
-SMART_COMPACT_SKIP_REPLY_ARMED='smart compact：暫停取消了，agent 不會停下來 compact，這個窗口不再計畫切換'
-SMART_COMPACT_SKIP_REPLY_STOPPED='smart compact：這次的 compact 取消了，這個窗口不再計畫切換，一輪也不等這個 session'
-SMART_COMPACT_SKIP_REPLY_TAKEOVER='smart compact：這個窗口不再計畫切換，已經開始的 compact 照常完成，之後不換帳號也不送「繼續」，強制切換照舊，一輪也不等這個 session'
-
-# What /smart-compact-resume answers, by where it leaves the flow.
-SMART_COMPACT_RESUME_REPLY_STOPPED='smart compact：已恢復，接下來一段時間沒有打字就會自動 compact'
-SMART_COMPACT_RESUME_REPLY_ARMED='smart compact：已取消暫停，agent 做完這個 task 停下後會自動 compact'
-SMART_COMPACT_RESUME_REPLY_STANDBY='smart compact：已清掉暫停、skip 與 suppress，下一次計畫切換照常進行'
-SMART_COMPACT_RESUME_REPLY_LATER='smart compact：已清掉暫停、skip 與 suppress，這次的流程照常進行'
-
-# ... and when text typed after it went back into the box: the text keeps idle_prompt from coming, so
-# that resume does nothing.
-SMART_COMPACT_RESUME_REPLY_TEXT='smart compact：指令後面帶了文字，所以這次 resume 沒有生效，要恢復請單獨送出 /smart-compact-resume'
-
-# No [[STOP_FOR_COMPACT]] marker on purpose: the forced flow's start already turned an armed or
-# stopped planned flow into its own queued phase, which a Stop without the marker leaves alone.
-SMART_COMPACT_STOP_TEXT='帳號用量已到上限，系統已排定在這一輪結束時壓縮對話並切換帳號。這個工具呼叫或這則訊息處理完就立刻停下，不要再呼叫任何工具，也不要開始新的工作，用一句話說明目前做到哪裡就結束這一輪。背景的 subagent 與 shell 可以繼續跑，不用等它們結束。compact 之後系統會叫你繼續。'
-SMART_COMPACT_FORCED_COMPACT_TEXT='這次 compact 是因為帳號用量到上限，工作被中途打斷。摘要請保留正在進行的工作做到哪一步、下一步要做什麼、還在背景執行的 subagent 與 shell，以及每一個還在等使用者回答的問題。compact 之後依摘要接著做。'
 
 # Not the planned flow's text, which says the user is away and to go on: the user may well be at
 # this idle session, and nothing is typed into it after this compact.
 SMART_COMPACT_NUDGE_COMPACT_TEXT='這次 compact 是因為這台機器要切換帳號，趁這個 session 的 cache 還熱先壓縮，不是使用者要求的。摘要請保留目前做到哪裡、完成了什麼，以及每一個還在等使用者回答的問題。compact 之後不要開始新的工作，等使用者的下一個指令。'
-SMART_COMPACT_BLOCK_REASON='帳號用量已到上限，系統先壓縮對話並切換帳號，完成後會自動送出這則 prompt。'
 
 # ---- context size ----
 # __context_ready <transcript_path>: 0 when the main conversation's context (input, cache read and

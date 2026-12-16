@@ -54,7 +54,7 @@ seq_set() { printf '%s\n' "$@" > "$STUB_SEQ"; }
 TP="$T/projects/-tmp-proj/sess1.jsonl"
 SDIR="$SC_TMP_BASE/-tmp-proj/sess1"
 NOW=$(date +%s)
-L() { bash -c '. "$1"; n="$2"; printf %s "${!n}"' _ "$T/smart-compact-common.sh" "$1"; }
+L() { bash -c '. "$1"; n="$2"; printf %s "${!n}"' _ "$T/hooks/smart-compact-forced.sh" "$1"; }
 STOP="$(L SMART_COMPACT_STOP_TEXT)" COMPACT="$(L SMART_COMPACT_FORCED_COMPACT_TEXT)" REASON="$(L SMART_COMPACT_BLOCK_REASON)"
 
 # One file holds both flows' state. hw_state key=value...: the forced flow's phase in it

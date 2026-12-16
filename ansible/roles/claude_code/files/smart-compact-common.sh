@@ -109,21 +109,21 @@ __context_tokens() {
   return 0
 }
 
-# __scan_run <transcript_path> <scan function> [<last line>]: runs the scan in a process substitution
-# and puts its answers in __SCAN_OUT: the first line, or up to <last line>. 1 when it cannot read the
-# transcript or has no tool or parser. The stopping steps are those at __context_ready.
+# __scan_run <file> <scan function> [<last line>]: runs the scan of <file> (a transcript or the prompt
+# history) in a process substitution and puts its answers in __SCAN_OUT: the first line, or up to <last
+# line>. 1 when it cannot read the file or has no tool or parser. The stopping steps are those at __context_ready.
 __scan_run() {
-  local tp="${1:-}" fn="$2" last="${3:-}" py="" size1 size2 tries=0 c fd spid line
-  [ -n "$tp" ] && [ -f "$tp" ] && [ -r "$tp" ] || return 1
+  local file="${1:-}" fn="$2" last="${3:-}" py="" size1 size2 tries=0 c fd spid line
+  [ -n "$file" ] && [ -f "$file" ] && [ -r "$file" ] || return 1
   for c in tac tail wc grep head; do command -v "$c" >/dev/null 2>&1 || return 1; done
   py="$(__json_parser)" || return 1
   while :; do
-    size1="$(wc -c < "$tp" 2>/dev/null)"
+    size1="$(wc -c < "$file" 2>/dev/null)"
     __SCAN_OUT='' spid=''
     if [ -z "$last" ]; then
-      exec {fd}< <(exec 2>/dev/null; printf '%s\n' "$BASHPID"; "$fn" "$tp" "$py" | head -n1)
+      exec {fd}< <(exec 2>/dev/null; printf '%s\n' "$BASHPID"; "$fn" "$file" "$py" | head -n1)
     else
-      exec {fd}< <(exec 2>/dev/null; printf '%s\n' "$BASHPID"; "$fn" "$tp" "$py")
+      exec {fd}< <(exec 2>/dev/null; printf '%s\n' "$BASHPID"; "$fn" "$file" "$py")
     fi
     IFS= read -r spid <&"$fd" || true
     while IFS= read -r line <&"$fd"; do
@@ -133,7 +133,7 @@ __scan_run() {
     done
     exec {fd}<&-
     __context_stop "$spid"
-    size2="$(wc -c < "$tp" 2>/dev/null)"
+    size2="$(wc -c < "$file" 2>/dev/null)"
     [ "$size1" = "$size2" ] && break
     tries=$((tries + 1))
     [ "$tries" -lt 2 ] || break
@@ -176,11 +176,11 @@ __context_scan() {
 # __tail_lines <file>: the lines newest first. A last line without its newline is still being written
 # and tac would glue it to the one before it, so it is cut off.
 __tail_lines() {
-  local tp="$1" plen=0
-  [ -z "$(tail -c1 "$tp")" ] || plen="$(tail -n1 "$tp" | wc -c)"
+  local file="$1" plen=0
+  [ -z "$(tail -c1 "$file")" ] || plen="$(tail -n1 "$file" | wc -c)"
   plen="${plen//[[:space:]]/}"
   case "$plen" in ''|*[!0-9]*) plen=0 ;; esac
-  if [ "$plen" -gt 0 ]; then tac "$tp" | tail -c +"$((plen + 1))"; else tac "$tp"; fi
+  if [ "$plen" -gt 0 ]; then tac "$file" | tail -c +"$((plen + 1))"; else tac "$file"; fi
 }
 
 # __context_filter [<text>...]: stdin lines holding one of the texts. -a, so a tool result with binary

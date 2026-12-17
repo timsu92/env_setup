@@ -34,14 +34,14 @@
 3. **補 Review Focus 的測試** (先寫、確認會失敗的才算新行為，其餘是守住行為的列)
 4. **文件**：`docs/smart-compact.md` 的欄位表、故事 4 的 resume、故事 11 的 nudge 條件、故事 15 的窗口 reset 特例、故事 20 (phase 變化、第 2、7、9 點、〈pause 旗標什麼時候不見〉、〈帶著旗標的 `standby` 與 `armed`〉、最後一段的便宜比對)。spec D (`docs/superpowers/specs/2026-12-12-smart-compact-user-control-design.md`) 被推翻的段落直接改寫成現況並註明 spec E 推翻
 
-解除方式的既有測試 (行為不變，不改斷言)：resume `resume-cmd-paused`、`resume-cmd-armed-*`；skip `skip-cmd-paused`；使用者自己 compact `paused` 的 `PreCompact` 列 (`tests/smart-compact-planned.sh` 2248 行附近)；`SessionStart` `ss-pause-*`；強制切換的升級 `up-paused-*`、`up-<armed|stopped>-pause-flag-kept` (`tests/smart-compact-forced.sh`)。
+解除方式的既有測試 (除了 skip 之外行為不變，不改斷言)：resume `resume-cmd-paused`、`resume-cmd-armed-*`；skip `skip-cmd-paused`；使用者自己 compact `paused` 的 `PreCompact` 列 (`tests/smart-compact-planned.sh` 2248 行附近)；`SessionStart` `ss-pause-*`；強制切換的升級 `up-paused-*`、`up-<armed|stopped>-pause-flag-kept` (`tests/smart-compact-forced.sh`)。
 
 ## 決策
 
 - Ruling: `pause_obs` 整個拿掉，不留一個沒人讀的欄位 — 它唯一的用途就是判斷旗標過時；舊狀態檔的 `pause_obs` 行 `__state_read` 讀到不認得的鍵本來就跳過，下一次寫入就消失；部署空檔裡舊版 hook 讀到沒有 `pause_obs` 的旗標時，`__obs_same` 遇到空值回 0，也是當成有效，跟新規則一致 — 錯了的代價是 `tests/common-helpers.sh` 列舉欄位的斷言要跟著改 (只拿掉這個欄位，其他不動)，以及要是之後又想要「旗標屬於哪個窗口」得重新加回來
 - Ruling: 沒有新增 `common-helpers.sh` 的函式或欄位，`smart-compact-common.sh` 檢查舊版 lib 的那行不改 — 只拿掉欄位；新 hook 配舊 lib 時，舊的 `__phase_set` 照樣寫 `pause_obs`，新程式不讀它，沒有影響 — 錯了的代價是部署空檔內狀態檔多一行沒人讀的 `pause_obs`
 - Ruling: 強制切換的升級維持現狀：從 `paused` 升級時旗標用掉，從 `standby`/`armed`/`stopped` 升級時旗標留著，而且現在切完帳號也不丟 — AC 第 2 條要求解除方式的行為不變；spec D 故事 20 第 6 點的「強制切換的升級」本來就只是 `paused` 的離開方式，user story 13 列的解除方式也只有使用者的動作 — 錯了的代價是 `armed` 時下了 pause、之後強制切換換了帳號，新帳號的下一次計畫切換仍然停在 compact 之前，使用者要 resume 一次
-- Ruling: skip 維持現狀：從 `paused` 離開時旗標用掉，`standby`/`armed` 時旗標留在 skip 旁邊 — 同上，AC 要求行為不變；skip 本來就讓這個窗口的點名與 nudge 不等它 — 錯了的代價是 skip 的窗口結束之後，那個旗標讓下一次計畫切換停下
+- Ruling (task review 後由 controller 裁決，取代原本的「skip 維持現狀」)：skip 在任何 phase 都清掉 pause 旗標，不只在 `paused` 時 — spec 的 user story 13 與〈行為修正〉都把 skip 列為解除方式，沒有限定 phase；在 `standby`/`armed` 下 skip 而旗標留著的話，會讓下一個窗口的計畫切換停下，違反 user story 10 的「這個窗口別管它」 — 錯了的代價是使用者想要「這個窗口不切，下一個窗口還是先停下」時，要在下一個窗口再下一次 pause。測試列 `skip-cmd-pause-flag-*`
 - Ruling: `/smart-compact-resume` 從帳號或窗口換過的 `paused` 一律進入 `stopped`，不再照 `standby` 重算 — `paused` 不再因帳號或窗口而失效，就是一般的 `paused`；`stopped` 的 `idle_prompt` 本來就用當下的 helper 重算預算，有空間就送「繼續」，沒有才 `/compact` — 錯了的代價是 resume 之後多等一次 `idle_prompt`，而 `armed_*` 與 `cheap_obs` 還是舊帳號的 (只在這之後被接手時拿來寫 suppress，比對不到現在的帳號，不會誤擋)
 - Ruling: resume 撞時間的測試改從 `flock` 插入 — 原本的插入點 (`paused` 的 `__obs_same`) 隨行為一起拿掉，而撞時間的窗口 (讀完到拿鎖之間) 還在；`flock` 只在 `__lock` 呼叫，從計畫流程的第二次 `flock` (第一次是 `__ttl_step`) 插入正好落在這個窗口；不帶文字那列斷言 helper 沒被呼叫，所以插入落錯地方 (讀之前) 會失敗 — 錯了的代價是 `__ttl_step` 之外的地方先拿鎖時插入點會偏，測試失敗而不是假過
 

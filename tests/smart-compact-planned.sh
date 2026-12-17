@@ -2162,6 +2162,16 @@ for ph in queued stopping compacting waiting; do
   st_all "skip-cmd-forced-$ph" "phase=$ph kind=forced interrupted=1 $SKIP_WIN suppress=0 dirty=2"
   ck "skip-cmd-forced-$ph-block" "rc=0 $(blk "$S_STANDBY")" "rc=$RC $(outj)"
 done
+# the skip ends a pause flag in every phase, not only paused: this window is not to be touched, and a flag
+# left behind would pause the next window's planned switch
+for ph in standby armed to-compact; do
+  scmd phase=$ph kind=$([ $ph = standby ] || echo planned) pause=1 dirty=2
+  st_all "skip-cmd-pause-flag-$ph" "phase=standby skip=1 pause=0"
+done
+for ph in queued compacting; do
+  scmd phase=$ph kind=forced interrupted=1 pc_pid=$$ pause=1 dirty=2
+  st_all "skip-cmd-pause-flag-forced-$ph" "phase=$ph kind=forced skip=1 pause=0"
+done
 # the forced flow runs no gate for the command: the planned flow's block is the hook's only output
 export STUB_GATE='echo switch 2'
 scmd phase=standby
@@ -2412,19 +2422,19 @@ for how in ptu prompt; do
   st_all "paused-window-reset-$how" "phase=paused pause=1"
   cfg a@x.com
 done
-# a reset that moved by the helper's tolerance (3 s) is the same window
+# a reset moved by 3 s: paused stays
 printf '50 %s 20 %s\n' $((R5 + 2)) $R7 > "$HWAP_HINT_DIR/usage-a@x.com-org1"
 set_state phase=paused kind=planned pause=1 cheap_obs="$OBS_A"
 read_any
 st_all "paused-window-jitter-stays" "phase=paused pause=1"
 cfg a@x.com
-# a subagent's tool call does not look (like armed's re-evaluation, main agent only)
+# a subagent's tool call on another account: paused stays
 cfg b@x.com
 set_state phase=paused kind=planned pause=1 cheap_obs="$OBS_A"
 read_any --arg agent_id ag1
 st_all "paused-account-changed-subagent-stays" "phase=paused pause=1"
 cfg a@x.com
-# no observation at arming time (cheap_obs empty): nothing to compare, paused stays
+# no observation at arming time (cheap_obs empty), on another account: paused stays
 cfg b@x.com
 set_state phase=paused kind=planned pause=1 cheap_obs=
 read_any

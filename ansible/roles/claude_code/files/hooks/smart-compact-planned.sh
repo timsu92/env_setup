@@ -417,7 +417,7 @@ __release_waiting() {
 
 # /smart-compact-skip (story 4): the planned switch is off for the rest of this window. The window is
 # recorded like suppress; with none known, the 5h window of now (__obs_now), so that the skip still
-# ends. dirty is not counted.
+# ends. It ends a pause flag too, in any phase. dirty is not counted.
 __on_skip_cmd() {
   local prompt="$1" cur='' acc='' budget bwin='' key r5 r7 s_key='' s_win='' s_resets=0 obs reply
   if [ -x "$__HELPER_PATH" ]; then
@@ -449,6 +449,7 @@ __on_skip_cmd() {
   fi
   case "$s_resets" in ''|*[!0-9]*) s_resets=0 ;; esac
   SC_skip=1 SC_skip_key="$s_key" SC_skip_win="$s_win" SC_skip_resets="$s_resets"
+  SC_pause=0
   reply="$SMART_COMPACT_SKIP_REPLY"
   if __planned_owns; then
     case "$SC_phase" in
@@ -530,7 +531,8 @@ __on_resume_cmd() {
     nobs="$(__obs_now)"
     if [ -z "$nobs" ] || ! __obs_same "$pobs" "$nobs"; then ready=0; fi
   fi
-  # where this resume leads: paused goes on as stopped, a standby stops when ready; a standby whose budget was not read in time counts as stopping for text
+  # where this resume leads: paused goes on as stopped, a standby stops when ready; a standby whose
+  # budget was not read in time counts as stopping for text
   if [ "$goes" = paused ]; then goes=stopped; fi
   if [ "$goes" = standby ] && { [ "$ready" = 1 ] || [ "$stale" = 1 ]; }; then goes=stopped; fi
   if [ "$text" = 1 ]; then

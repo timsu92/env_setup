@@ -112,7 +112,7 @@ Spec issue：#92。
 | `/smart-compact-skip` | 這個窗口的計畫切換取消，每一輪都不等、不 nudge | `/smart-compact-exempt` skill |
 | `/smart-compact-resume` | 清掉 pause、skip、suppress 並馬上重算 | `/smart-compact-standby` |
 
-- **pause**：任何 phase 都設 pause 旗標。`stopped` 時立刻進入 `paused`，`armed` 時 agent 停下才進入，`standby` 時留到下一次計畫切換。強制流程不看這個旗標。旗標在流程從 `paused` 離開時用掉 (清掉)，`SessionStart`、resume 也清掉。帳號或窗口換了不清，旗標也不記帳號與窗口 (spec E #115 的〈pause 只由使用者解除〉推翻了原本的「帳號或窗口換了也清掉」)。`to-compact`、`compacting`、`waiting`、`continuing` 時下的 pause 只設旗標，這次的 compact 照常進行，旗標留到下一次計畫切換
+- **pause**：任何 phase 都設 pause 旗標。`stopped` 時立刻進入 `paused`，`armed` 時 agent 停下才進入，`standby` 時留到下一次計畫切換。強制流程不看這個旗標。旗標在流程從 `paused` 離開時用掉 (清掉)，`SessionStart`、resume、skip 也清掉 (skip 在任何 phase 都清，spec E #115 決定)。帳號或窗口換了不清，旗標也不記帳號與窗口 (spec E #115 的〈pause 只由使用者解除〉推翻了原本的「帳號或窗口換了也清掉」)。`to-compact`、`compacting`、`waiting`、`continuing` 時下的 pause 只設旗標，這次的 compact 照常進行，旗標留到下一次計畫切換
 - **skip**：記下這個窗口 (跟 suppress 用同樣的帳號與窗口鍵)。`armed` 時注入取消暫停的指示，`stopped`、`paused` 時回到 `standby`。`to-compact`、`compacting`、`waiting`、`continuing` 時照故事 4 使用者在那個 phase 說話的規則接手 (`waiting` 時也離開那一輪)，因為使用者要的就是這個窗口別再管它。窗口內：
   - 不進入 `armed`
   - 點名不把它列進名單，也不 nudge 它，不論一輪是誰發起的

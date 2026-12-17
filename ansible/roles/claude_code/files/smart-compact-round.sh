@@ -137,11 +137,9 @@ __session_need() {
          printf 'no context %s < %s\n' "$ctx" "$SMART_COMPACT_MIN_CONTEXT"; return 0
        fi ;;
   esac
-  case "$status" in
-    idle|shell)
-      case "$hot" in ''|*[!0-9]*) hot=0 ;; esac
-      if [ "$hot" -le "$now" ]; then printf 'no cache cold\n'; return 0; fi ;;
-  esac
+  # (whatever the status: a busy or waiting session with a cold cache pays the full read after a switch anyway)
+  case "$hot" in ''|*[!0-9]*) hot=0 ;; esac
+  if [ "$hot" -le "$now" ]; then printf 'no cache cold\n'; return 0; fi
   printf 'yes\n'
 }
 
@@ -702,19 +700,18 @@ __round_reset_dissolve() {
 }
 
 # __round_waits_user <sessionId>: 0 when that session waits for the user and will not compact by itself:
-# paused, standby or armed with a pause flag, or a forced flow waiting for an input box it
-# cannot read.
+# paused, or standby or armed with a pause flag. A forced flow waiting for an input box it cannot read
+# counts as working (#127).
 __round_waits_user() {
-  local transcript dir ph kind pid start
+  local transcript dir ph kind
   transcript="$(__session_transcript "${1:-}")"
   [ -n "$transcript" ] || return 1
   dir="$(__session_dir "$transcript" "$1")"
   [ -n "$dir" ] || return 1
-  read -r ph kind pid start <<< "$(__state_read "$dir"; printf '%s %s %s %s' "$SC_phase" "${SC_kind:--}" "$SC_box_wait_pid" "$SC_box_wait_start")"
+  read -r ph kind <<< "$(__state_read "$dir"; printf '%s %s' "$SC_phase" "${SC_kind:--}")"
   case "$ph:$kind" in
     paused:*) return 0 ;;
     standby:*|armed:*) __session_pause_flag "$dir" ;;
-    queued:forced|stopping:forced) [ "$pid" != 0 ] && __pid_alive "$pid" "$start" ;;
     *) return 1 ;;
   esac
 }

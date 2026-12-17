@@ -272,11 +272,10 @@ ck unsure-round-waited-for "sess1" "$got"
 # the wait at its first sleep) and switches nothing
 SMART_COMPACT_SELF=sidB SMART_COMPACT_ROUND_POLL_SEC=0.1 bash -c '. "$1"; __no() { return 1; }; __gate __no' _ "$T/smart-compact-common.sh" 2>/dev/null; rc=$?
 ck unsure-round-no-switch "rc=4 switched=" "rc=$rc switched=$(switched)"
-# like a session at a dialog, it does not hold back the nudges of idle sessions: it compacts only once the user
-# leaves the copy mode
+# it counts as a working session (#127): idle sessions wait for it to start compacting before they are nudged
 got="$(SMART_COMPACT_SELF=sidB bash -c '. "$1"; now=$(date +%s); d="$(__round_waiting_detail "$now")"; s="$(__sessions_scan)"
   __round_nudge_held "$now" "$d" "$s" sidB && echo held || echo free' _ "$T/smart-compact-common.sh")"
-ck unsure-round-nudge-not-held "free" "$got"
+ck unsure-round-nudge-held "held" "$got"
 # the follower's direct switch (a /compact that could not go in, rolled back) waits for an account; meanwhile a new
 # forced flow of the session starts a round and is queued. When the old gate gets its switch answer it stops before
 # it touches that board: no `skipped` for the session, so another session still waits for the new flow's compact

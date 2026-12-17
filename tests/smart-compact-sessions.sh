@@ -207,8 +207,11 @@ ck transcript-slash-id "" "$(ic __session_transcript '../projects/-a/sidT')" "an
 # ---- __session_need <status> <context> <hot_until> <mux> <now> ----
 need() { ic __session_need "$@"; }
 NOW=1000000
-ck need-busy-big "yes" "$(need busy 250000 0 'tmux /s %1' $NOW)" "busy, big context, has a mux -> yes (busy does not need a hot cache)"
-ck need-waiting "yes" "$(need waiting 250000 0 'tmux /s %1' $NOW)" "waiting -> yes, a session stuck at a dialog still has to wait"
+ck need-busy-big "yes" "$(need busy 250000 $((NOW + 60)) 'tmux /s %1' $NOW)" "busy, big context, hot cache, has a mux -> yes"
+ck need-busy-cold "no cache cold" "$(need busy 250000 $((NOW - 1)) 'tmux /s %1' $NOW)" "busy with a cold cache (a tool running for over an hour) -> no cache cold"
+ck need-busy-hot-edge "no cache cold" "$(need busy 250000 $NOW 'tmux /s %1' $NOW)" "busy, hot_until equal to now is cold, as for idle"
+ck need-waiting "yes" "$(need waiting 250000 $((NOW + 60)) 'tmux /s %1' $NOW)" "waiting with a hot cache -> yes, a session stuck at a dialog still has to wait"
+ck need-waiting-cold "no cache cold" "$(need waiting 250000 0 'tmux /s %1' $NOW)" "waiting with a cold cache -> no cache cold, the dialog is not waited for"
 ck need-idle-hot "yes" "$(need idle 250000 $((NOW + 60)) 'tmux /s %1' $NOW)" "idle with a hot cache -> yes"
 ck need-idle-cold "no cache cold" "$(need idle 250000 $((NOW - 1)) 'tmux /s %1' $NOW)" "idle, cache cold -> no cache cold"
 ck need-idle-hot-edge "no cache cold" "$(need idle 250000 $NOW 'tmux /s %1' $NOW)" "hot_until equal to now is cold (not greater than now)"
@@ -216,8 +219,8 @@ ck need-shell-cold "no cache cold" "$(need shell 250000 0 'tmux /s %1' $NOW)" "s
 ck need-shell-hot "yes" "$(need shell 250000 $((NOW + 60)) 'tmux /s %1' $NOW)" "shell with a hot cache -> yes"
 ck need-no-mux "no no tmux/screen" "$(need busy 250000 0 '' $NOW)" "no send target -> no no tmux/screen"
 ck need-small-context "no context 150000 < 200000" "$(need busy 150000 0 'tmux /s %1' $NOW)" "context 150000 -> no context 150000 < 200000"
-ck need-context-edge "yes" "$(need busy 200000 0 'tmux /s %1' $NOW)" "context equal to the threshold counts"
-ck need-context-unknown "yes" "$(need busy '' 0 'tmux /s %1' $NOW)" "an empty (unknown) context is not 0, it counts as reached"
+ck need-context-edge "yes" "$(need busy 200000 $((NOW + 60)) 'tmux /s %1' $NOW)" "context equal to the threshold counts"
+ck need-context-unknown "yes" "$(need busy '' $((NOW + 60)) 'tmux /s %1' $NOW)" "an empty (unknown) context is not 0, it counts as reached"
 ck need-status-starting "no status starting" "$(need starting 250000 0 'tmux /s %1' $NOW)" "status starting -> no status starting"
 ck need-status-empty "no status " "$(need '' 250000 0 'tmux /s %1' $NOW)" "an empty status -> no status "
 ck need-order-mux-first "no no tmux/screen" "$(need busy 100 0 '' $NOW)" "no mux and a small context -> the mux reason comes first"
@@ -286,6 +289,13 @@ btwl() { printf '{"display":"/btw %s","pastedContents":{},"timestamp":%s000,"pro
 SMART_COMPACT_HISTORY_FILE="$T/history.jsonl" sc status
 ck status-hot-btw "$(want_row "$P3" c n3 idle 250000 'hot 50m' screen yes)" "$(row_of "$P3")" "idle, transcript 2 h old, its own /btw 10 min ago: hot 50m and it needs a compact"
 rm -f "$T/history.jsonl"
+# a busy session or one at a dialog with a cold cache is not waited for either (#127)
+fresh; live; P1=$LP; live; P2=$LP
+srow "$P1" "$(pstart "$P1")" busy sidR4 /x/a n1 user; transcript sidR4 250000 7200; mux_state sidR4 "tmux /s %1"
+srow "$P2" "$LS" waiting sidR5 /x/b n2 user ',"waitingFor":"permission prompt"'; transcript sidR5 250000 7200; mux_state sidR5 "tmux /s %2"
+sc status
+ck status-busy-cold "$(want_row "$P1" a n1 busy 250000 cold tmux 'no: cache cold')" "$(row_of "$P1")" "busy with a cold cache -> no: cache cold"
+ck status-waiting-cold "$(want_row "$P2" b n2 'waiting:permission prompt' 250000 cold tmux 'no: cache cold')" "$(row_of "$P2")" "at a dialog with a cold cache -> no: cache cold"
 
 # cache heat by querySource: the assistant record is two hours old, so only the newer
 # api-request can keep the cache hot. With an outputStyle set, Claude Code writes
@@ -316,14 +326,15 @@ srow "$LP" "$LS" busy sidU1 /x/a n1 user
 sc status
 ck status-unknown-context "$(want_row "$LP" a n1 busy '?' cold - 'no: no transcript')" "$(row_of "$LP")" "no transcript found: context ?, cache cold, no mux, and the reason says so"
 # a transcript that cannot be read: the path is known, the context is not. An unknown
-# context counts as reached (as in __context_ready), so a busy session still needs a compact
+# context counts as reached (as in __context_ready), but the cache heat cannot be read either and
+# counts as cold, which rules out any status
 if [ "$(id -u)" != 0 ]; then
   fresh; live; P1=$LP; live; P2=$LP
   srow "$P1" "$(pstart "$P1")" busy sidU2 /x/a n1 user; transcript sidU2 250000 600; mux_state sidU2 "tmux /s %1"; chmod 000 "$T/projects/-x/sidU2.jsonl"
   srow "$P2" "$LS" idle sidU3 /x/b n2 user; transcript sidU3 250000 600; mux_state sidU3 "tmux /s %2"; chmod 000 "$T/projects/-x/sidU3.jsonl"
   sc status
   chmod 600 "$T/projects/-x/sidU2.jsonl" "$T/projects/-x/sidU3.jsonl"
-  ck status-unreadable-transcript-busy "$(want_row "$P1" a n1 busy '?' cold tmux yes)" "$(row_of "$P1")" "unreadable transcript, busy: context ?, cache cold, an unknown context counts as reached -> yes"
+  ck status-unreadable-transcript-busy "$(want_row "$P1" a n1 busy '?' cold tmux 'no: cache cold')" "$(row_of "$P1")" "unreadable transcript, busy: context ?, the cache cannot be read and counts as cold -> no: cache cold"
   ck status-unreadable-transcript-idle "$(want_row "$P2" b n2 idle '?' cold tmux 'no: cache cold')" "$(row_of "$P2")" "unreadable transcript, idle: context ?, no: cache cold"
 else
   echo "SKIP [status-unreadable-transcript-busy] running as root"

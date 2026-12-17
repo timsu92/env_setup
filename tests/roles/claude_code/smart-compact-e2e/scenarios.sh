@@ -532,6 +532,15 @@ s_probe_box_scroll() {
   tmux copy-mode -t "$PANE"; tmux send-keys -t "$PANE" -X scroll-up; tmux send-keys -t "$PANE" -X scroll-up; sleep 0.3
   note "E scrolled copy mode: mode=$(tmux display -p -t "$PANE" '#{pane_in_mode}') scroll=$(tmux display -p -t "$PANE" '#{scroll_position}')"
   tmux send-keys -t "$PANE" -X cancel; sleep 0.3; note "E cancel scrolled: mode=$(tmux display -p -t "$PANE" '#{pane_in_mode}') box=$(box | paste -sd'|')"
+  # F: how long Claude Code takes to redraw the box after one Ctrl+U (each key sent once the last one showed)
+  key C-u C-u C-u C-u C-u C-u C-u C-u C-u C-u C-u C-u C-u C-u C-u C-u C-u C-u C-u C-u; sleep 0.5
+  _type_lines 30; local before t0 ms all='' max=0
+  for i in $(seq 1 20); do
+    before="$(cap)"; t0=$(date +%s%N); key C-u
+    while [ "$(cap)" = "$before" ] && [ $(( ($(date +%s%N) - t0) / 1000000 )) -lt 5000 ]; do :; done
+    ms=$(( ($(date +%s%N) - t0) / 1000000 )); all+=" $ms"; [ "$ms" -le "$max" ] || max=$ms
+  done
+  note "F redraw after one Ctrl+U (ms):$all (max $max)"
   pass "$SCEN" "measured"
 }
 s_probe_long_line() {

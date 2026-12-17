@@ -1766,6 +1766,14 @@ ck nudge-draft-hint-more "session sidB sent $NOW|yes|mine|$(printf '%s\n' "${NT[
 mtall "${NT[0]}" '[Pasted text #1 +5 lines]' "${NT[@]:2}"
 mnudge "$NOW"
 ck nudge-draft-hint-tall-hidden-pasted "0|0|started $NOW|yes|$(printf '%s\n' "${NT[0]}" '[Pasted text #1 +5 lines]' "${NT[@]:2}")|" "$(k5 | grep -c 'C-u')|$(( $(k5 | grep -o '\bUp\b' | wc -l) - $(k5 | grep -o '\bDown\b' | wc -l) ))|$(bd)|$(in_waiting "$NOW")|$(cc_rows)|$(cat "$CC/violations" 2>/dev/null)" "a paste hidden above the screen: no Ctrl+U, as many Down as Up, no mark, still waited for, the box as it was"
+# the user types right after the first Ctrl+U: the clearing stops, what it cleared goes back, the whole draft is kept in
+# a copy that sidB's restore log names, and sidB is skipped (the rule for a box that Ctrl+U does not empty)
+mtall "${NT[@]}"; printf 'X' > "$CC/after-cu"; rm -f "$SC_TMP_BASE/-x/sidB"/smart-compact-draft-saved.*
+mnudge "$NOW"
+bcopy="$(ls "$SC_TMP_BASE/-x/sidB"/smart-compact-draft-saved.* 2>/dev/null)"
+ck nudge-draft-hint-tall-user-types "started $NOW
+session sidB skipped $NOW|$(printf '%s\n' "${NT[@]:0:7}")
+Xrow 8|$(printf '%s\n' "${NT[@]}")|yes" "$(bd)|$(cc_rows)|$(cat "$bcopy" 2>/dev/null)|$([ -n "$bcopy" ] && grep -qF "$bcopy" "$SC_TMP_BASE/-x/sidB/smart-compact-restore.log" 2>/dev/null && echo yes || echo no)" "the user types while sidB's tall draft is cleared: what was cleared goes back, sidB is skipped as when Ctrl+U does not empty the box, and a copy of the whole draft is named in sidB's restore log"
 # tmux's copy mode in sidB's pane: left with one -X cancel, then the nudge goes in as into any empty box
 mdraft; : > "$CC/copy-mode"; cc_draw
 mnudge "$NOW"

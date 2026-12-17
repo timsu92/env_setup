@@ -233,6 +233,34 @@ tall; printf 'X' > "$CC/after-cu"; seq_set "switch 2" "switch 2" "switch 2"
 send PreToolUse --arg tool_name Bash
 ck start-draft-hint-tall-user-types "compact=0 box=$(printf '%s\n' "${TALL[@]:0:11}")${NL}Xline 12 switched=cswap switch 2 violations=" \
   "compact=$(keys | grep -c '^/compact') box=$(cc_rows) switched=$(switched) violations=$(viol)"
+# ...and the whole draft is kept in a copy of its own as well, named in the note
+f="$(savedf)"
+ck start-draft-hint-tall-user-types-saved "saved=$(printf '%s\n' "${TALL[@]}") note=yes" \
+  "saved=$(cat "$f" 2>/dev/null) note=$([ -n "$f" ] && grep -qF "$f" "$T/err" && echo yes || echo "no: $(cat "$T/err")")"
+# the user types between the hook's look at the box and its next Ctrl+U (the session's activity time moves on):
+# the clearing stops before that key, what it cleared goes back, and the user's text is not cleared with it
+tall; printf 'X' > "$CC/before-cu"; seq_set "switch 2" "switch 2" "switch 2"
+send PreToolUse --arg tool_name Bash
+ck start-draft-hint-tall-user-types-before-cu "compact=0 box=$(printf '%s\n' "${TALL[@]:0:11}")${NL}Xline 12 saved=yes" \
+  "compact=$(keys | grep -c '^/compact') box=$(cc_rows) saved=$([ -n "$(savedf)" ] && echo yes || echo no)"
+# the user scrolls into copy mode while the box is cleared: copy mode is left before anything is typed back (in it
+# every key goes to copy mode), so what was cleared goes back whole, and the copy is kept
+tall; seq_set "switch 2" "switch 2" "switch 2"
+printf '%s\n' "grep -q ' send-keys -t %3 C-u' '$FAKE_LOG' && [ ! -e '$CC/cm' ] && { : > '$CC/cm'; : > '$CC/copy-mode'; bash '$T/cc.sh' draw; }; true" > "$CC/on-capture"
+send PreToolUse --arg tool_name Bash
+ck start-draft-hint-tall-copy-mode-midway "compact=0 box=$(printf '%s\n' "${TALL[@]}") saved=yes eaten=" \
+  "compact=$(keys | grep -c '^/compact') box=$(cc_rows) saved=$([ -n "$(savedf)" ] && echo yes || echo no) eaten=$(cat "$CC/eaten" 2>/dev/null)"
+# a draft that ends with an empty row: the newline it ends with is typed back too
+tall '' "${TALL[@]}" ''
+send PreToolUse --arg tool_name Bash
+ck start-draft-hint-tall-trailing-newline "compact=1 rows=13 last=empty violations=" \
+  "compact=$(keys | grep -c '^/compact') rows=$(wc -l < "$CC/rows") last=$([ -z "$(tail -n1 "$CC/rows")" ] && echo empty || tail -n1 "$CC/rows") violations=$(viol)"
+# the box's lock is taken by someone else right when the clearing starts (another hook reading the same box):
+# the clearing waits for it instead of giving the /compact up
+tall
+printf '%s\n' "[ \"\$(grep -c ' send-keys -t %3 Down' '$FAKE_LOG')\" -ge 4 ] && [ ! -e '$CC/held' ] && { : > '$CC/held'; ( exec 9>>'$SC_TMP_BASE/smart-compact-box-$(printf '%s %s' "$T/sock" %3 | cksum | cut -d' ' -f1).lock'; flock 9; sleep 1.5 ) </dev/null >/dev/null 2>&1 & }; true" > "$CC/on-capture"
+send PreToolUse --arg tool_name Bash
+tall_ok start-draft-hint-tall-clear-waits-lock
 # another process holds the box's lock: no key until it lets go
 tall; LF="$SC_TMP_BASE/smart-compact-box-$(printf '%s %s' "$T/sock" %3 | cksum | cut -d' ' -f1).lock"
 ( exec 9>>"$LF"; flock 9; sleep 1; echo RELEASED >> "$FAKE_LOG" ) & HOLD=$!; sleep 0.3

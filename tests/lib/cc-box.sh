@@ -25,13 +25,18 @@
 # holds its text: drawn above the box with Claude Code 2.1.346's `⎿  Queued ·`
 # line, and an empty box shows `Press up to edit queued messages`, cursor at
 # column 2; #101), copy-mode (the pane is in tmux's copy mode: the cursor
-# query says pane_in_mode 1; `send-keys -X cancel` leaves it), mode-stuck (a mode
+# query says pane_in_mode 1; `send-keys -X cancel` leaves it, and any other key or
+# typed text goes to copy mode, logged to $CC/eaten, as tmux does), mode-stuck (a mode
 # such as clock-mode that `-X cancel` cannot leave), view (the most rows the box
 # shows, 10 in Claude Code 2.1.346 at 30 lines: a taller box shows rows top..top+view-1
 # with top = clamp(cursor row - view/2, 0, rows - view), as measured, `─── ↑ N more`
 # on the top border and `─── ↓ M more` on the bottom one, and a first row shown that
 # is not the first row indented like a continuation row), placeholder (the grey
-# suggestion an empty box shows, cursor at column 2, until text is typed), on-capture (a script run before each capture,
+# suggestion an empty box shows, cursor at column 2, until text is typed),
+# before-cu (text the user types when the hook asks tmux for #{session_activity}
+# once a Ctrl+U has gone out, that is between its look at the box and its next
+# Ctrl+U; the session's activity time moves on then, as a client's key moves it),
+# on-capture (a script run before each capture,
 # with $CC/ncap counting captures). A key sent while dialog is set is logged to
 # $CC/violations. cc_draw writes the screen and the cursor
 # into $FAKE_SCREEN_DIR for pane $CC_PANE (default %3).
@@ -154,6 +159,12 @@ append() {  # text: appended to the last row
 }
 case "$1" in
   draw) draw; exit 0 ;;
+  query)
+    if [ -e "$CC/before-cu" ] && grep -q ' send-keys -t [^ ]* C-u' "$FAKE_LOG" 2>/dev/null; then
+      append "$(cat "$CC/before-cu")"; rm -f "$CC/before-cu"
+      date +%s > "$FAKE_SCREEN_DIR/${CC_PANE:-%3}.activity"; draw
+    fi
+    exit 0 ;;
   capture)
     n=$(( $(cat "$CC/ncap" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$CC/ncap"
     [ -e "$CC/on-capture" ] && bash "$CC/on-capture" "$n"
@@ -186,6 +197,7 @@ if [ "$xcmd" = 1 ]; then
   [ "${keys[*]}" = cancel ] && [ -e "$CC/copy-mode" ] || exit 1
   rm -f "$CC/copy-mode"; draw; exit 0
 fi
+if [ -e "$CC/copy-mode" ]; then echo "${keys[*]}" >> "$CC/eaten"; exit 0; fi
 if [ "$lit" = 1 ]; then
   t="${keys[-1]}"
   [ -e "$CC/dialog" ] && echo "typed while a dialog is open: $t" >> "$CC/violations"
@@ -251,12 +263,12 @@ fi
 case " ${keys[*]} " in *' C-u '*) [ -e "$CC/after-cu" ] && { append "$(cat "$CC/after-cu")"; rm -f "$CC/after-cu"; } ;; esac
 draw
 CCEOF
-export FAKE_ON_SEND="bash '$T/cc.sh' send \"\$@\"" FAKE_ON_CAPTURE="bash '$T/cc.sh' capture"
+export FAKE_ON_SEND="bash '$T/cc.sh' send \"\$@\"" FAKE_ON_CAPTURE="bash '$T/cc.sh' capture" FAKE_ON_QUERY="bash '$T/cc.sh' query"
 export FAKE_BUFFER_DIR="${FAKE_BUFFER_DIR:-$T/buffers}"; mkdir -p "$FAKE_BUFFER_DIR"
 # cc_reset [row...]: a fresh model with these rows in the box, no knobs
 cc_reset() {
   local sm=0; [ -e "$CC/screen-mode" ] && sm=1
-  rm -rf "$CC"; mkdir -p "$CC"; : > "$CC/rows"; [ "$sm" = 1 ] && : > "$CC/screen-mode"
+  rm -rf "$CC"; rm -f "$FAKE_SCREEN_DIR/${CC_PANE:-%3}.activity"; mkdir -p "$CC"; : > "$CC/rows"; [ "$sm" = 1 ] && : > "$CC/screen-mode"
   [ $# -gt 0 ] && printf '%s\n' "$@" > "$CC/rows"; cc_draw
 }
 cc_pasted() { mkdir -p "$CC/pastes"; printf '%s' "$2" > "$CC/pastes/$1"; [ "$(cat "$CC/paste-n" 2>/dev/null || echo 0)" -ge "$1" ] || echo "$1" > "$CC/paste-n"; }

@@ -71,7 +71,7 @@ spec B 寫的是「兩支 hook 合併成一支、一個狀態機」，程式碼�
 - **armed_key、armed_win、armed_resets**：進入 `armed` 時記下的帳號、預算依據的窗口與它的 reset 時間，之後設 suppress 時常從這裡複製
 - **dirty**：使用者送出的 prompt 與 compact 的次數，讓下一筆用量紀錄重新當成基準
 - **pending_inject**：subagent 的 tool call 觸發的注入 (`pause` 或 `cancel`)，留給主 agent 下一次 `PostToolUse` 帶出
-- **stop_pending、interrupted**：強制流程專用。`stop_pending=1` 表示停下指示還沒送到主 agent，`interrupted=1` 表示主 agent 確實被打斷了 (compact 後要送「繼續」)
+- **stop_pending、interrupted**：強制流程專用。`stop_pending=1` 表示停下指示還沒送到主 agent，`interrupted=1` 表示主 agent 確實被打斷了 (compact 後要送「繼續」)。`waiting` 時使用者送出的 prompt 被擋下保存時改回 0，因為那則 prompt 取代「繼續」(故事 4)
 - **ahead**：強制流程專用。`ahead=1` 表示流程啟動時框上方已經有使用者排隊的訊息 (或 `queued` 時使用者又送出了訊息)，`/compact` 排在它後面，所以下一個 `Stop` 只是那則訊息之前的回合結束，phase 留在 `queued` (故事 2 的〈有排隊的訊息時照常排 `/compact`〉)
 - **box_wait_pid**：強制流程專用。啟動時看不懂輸入框，`/compact` 還沒打，這是等框看得懂的背景程序的 PID，0 是沒有。只在 `queued`、`stopping` 時有值，這兩個 phase 帶著它時，背景程序不在了才算逾時。`box_wait_start` 是那個程序的啟動時間，PID 被別的程序重複使用時認得出來 (0 表示不知道)。程序已經結束、只剩沒人回收的殭屍程序時也算不在 (故事 2 的〈輸入框看不懂時照常要求停下，等框看得懂才打 `/compact`〉)
 - **pc_pid、pc_start**：正在 `waiting` 的 `PostCompact` 程序與它的啟動時間。兩個流程的 `waiting` 都記 `pc_pid`，給 `smart-compact unhold` 用，這個程序不在了 `waiting` 就逾時 (故事 7)。只有計畫流程記 `pc_start`，PID 被別的程序重複使用時認得出來 (0 表示不知道，強制流程一律是 0)
@@ -228,7 +228,7 @@ compact 後的 context 大約還有 83k 到 133k (system prompt、tool 定義、
 5. **主 agent 結束這個回合，`queued` → `stopping`**：`Stop` 事件時，強制流程不看標記，直接改成 `stopping`，第三行顯示 `[stopping]`。它也寫下 `turn_stop`，給 statusline 算回合時間。啟動時有排隊的訊息 (`ahead=1`) 時例外，見下面〈有排隊的訊息時照常排 `/compact`〉
 6. **compact 開始，`stopping` → `compacting`**：排隊的 `/compact` 約 0.1 秒後執行，`PreCompact` 把 phase 改成 `compacting`。`trigger` 是 `manual` 或 `auto` 都算數，因為不管是誰發起的，compact 的效果一樣
 7. **compact 完，`compacting` → `waiting`**：`PostCompact` 記下自己的 PID 到 `pc_pid`，再呼叫一次 gate，這次不帶 `defer`，所以 helper 說 `switch <n>` 就當場切換並確認。全部帳號都用完時就在這裡等 (第二行出現 `⏸  Paused`)。挑帳號用的是 gate 的規則 (分數最高的可用帳號，不看資料新舊)，不是計畫流程的 `planned` 查詢。有別的 session 還要 compact 時，這裡先等它們 (故事 10)，gate 放行之後如果還有一輪在進行，也先擋到那一輪結束才做步驟 8 (故事 14)
-8. **回到 `standby`，送「繼續」**：先把 phase 寫回 `standby`，讓接下來打入的文字不會撞到進行中的流程。因為 `interrupted=1`，輸入框是 `empty` 或 `placeholder` 時打入 `繼續`。框裡有草稿就不送，在 stderr 留下 `smart-compact: account switched after compact; 繼續 not sent (input box: draft)`。框裡是程式移開後回來的草稿時也一樣不送，而草稿是用 Ctrl+S 暫存的話，要等它回來才知道框是不是空的，所以這一步改由背景程序做 (見下一節)。這個「繼續」經過計畫流程的 `UserPromptSubmit` 時，phase 已經是 `standby`，所以只當成一般 prompt，`dirty` 加 1
+8. **回到 `standby`，送「繼續」**：先把 phase 寫回 `standby`，讓接下來打入的文字不會撞到進行中的流程。因為 `interrupted=1`，輸入框是 `empty` 或 `placeholder` 時打入 `繼續`。框裡有草稿就不送，在 stderr 留下 `smart-compact: account switched after compact; 繼續 not sent (input box: draft)`。框裡是程式移開後回來的草稿時也一樣不送，而草稿是用 Ctrl+S 暫存的話，要等它回來才知道框是不是空的，所以這一步改由背景程序做 (見下一節)。這個「繼續」經過計畫流程的 `UserPromptSubmit` 時，phase 已經是 `standby`，所以只當成一般 prompt，`dirty` 加 1。步驟 7 等待的期間使用者送出了 prompt 時，這一步改送回那則 prompt，不送「繼續」(故事 4 的〈強制切換期間的 prompt 在 compact 前照常送出，在等待時被擋下保存，等待結束後送回〉)
 
 ### 框裡有草稿時先暫存再 compact，草稿回來後只比對不送出
 
@@ -372,14 +372,14 @@ spec #92 只說 skip 記下這個窗口，沒說算不出窗口時怎麼辦，�
 
 **resume 與別的 session 的 nudge 同時發生**：nudge 只送給 phase 讀成 `standby` 或 `armed`、而且沒有帶著還有效的 pause 旗標的 session，`paused`、還沒逾時的 `stopped`，以及帶著旗標的 `standby` 與 `armed` 都不送 (故事 11)。resume 清掉 `standby` 或 `armed` 的旗標之後，下一圈的 nudge 就會照常送。所以 resume 把 `paused` 改成 `stopped` 不論落在 nudge 判斷之前或之中，nudge 都不送，`/compact` 只由這個 session 自己的 `idle_prompt` 送一次 (測試列 `race-resume-paused-before-nudge`、`race-resume-paused-during-nudge`)。`standby` 進入 `stopped` 剛好落在 nudge 選中它之後、送鍵之前時，nudge 的 `/compact` 照樣送出，而這個 session 的 `PreCompact` 看到不是自己送的 compact 就接手回到 `standby`，之後的 `idle_prompt` 什麼都不送，所以也只有一次 (`race-resume-standby-during-nudge`)。這要靠 nudge 的 `/compact` 比 `idle_prompt` 早到，而 nudge 打進閒置 session 的 `/compact` 會馬上執行，`idle_prompt` 則要等使用者 `messageIdleNotifThresholdMs` (預設一分鐘) 沒打字才發。
 
-### 強制切換放行使用者的 prompt，但流程照樣進行
+### 強制切換期間的 prompt 在 compact 前照常送出，在等待時被擋下保存，等待結束後送回
 
 強制切換沒有使用者指令，使用者也不能取消它。
 
 - **觸發的那則 prompt 被擋下**：見故事 2，切完帳號後自動送出
 - **`queued`、`stopping`、`compacting` 時說話**：prompt 照常送出，不跑 gate，也不擋。如果還有沒送到主 agent 的停下指示 (`stop_pending=1`)，就跟著這次 `UserPromptSubmit` 送出。計畫流程這邊只讓 `dirty` 加 1
 - **一輪進行中被擋住 (`held=1`) 時說話**：記下 prompt 並擋下，跟觸發流程的那則 prompt 一樣，等這一輪結束後照故事 2 的規則送回 (故事 14 的〈使用者對被擋住的 session 說話〉)
-- **自己的 `waiting` 時說話**：`UserPromptSubmit` 照沒有流程時一樣跑完整的 gate (不帶 `defer`)，帳號都用完就在這裡一起等，有可切的帳號就直接切。舊 spec 的理由是剛 compact 完，直接切幾乎不花錢。這時 `PostCompact` 仍在等，等到帳號可用後如果 `interrupted=1` 而輸入框是空的，還是會再打入一次「繼續」，跟使用者自己的 prompt 疊在一起，只有框上方還看得到排隊的訊息時才不送。測試沒有覆蓋這個組合
+- **自己的 `waiting` 時說話**：跟 `held=1` 時一樣記下 prompt 並擋下，不跑 gate，等 `PostCompact` 這次等待結束後照故事 2 的規則送回 (做法見故事 14 的〈使用者對被擋住的 session 說話〉)。強制流程自己打的 `/compact` 是手動 compact，之後打的字會排隊到 `PostCompact` hook 結束才送出 (那時框是 `queued`，所以也不送「繼續」)。只有這次 compact 其實是 auto-compact 時 (步驟 6 兩種 `trigger` 都算)，按 Enter 時就觸發 `UserPromptSubmit`，等帳號或等這一輪的期間才會收到 prompt。擋下時同一個鎖裡把 `interrupted` 改成 0，因為使用者的 prompt 取代了「繼續」，所以之後不論 prompt 有沒有送回 (使用者清空或改了框、框上方有排隊的訊息、擋下它的 hook 一直沒結束) 都不送「繼續」。觸發流程時存下的 prompt 也被新的這則蓋掉，只留最後一則。handback 不擋，照沒有流程時跑 gate，這次等待中沒有擋下使用者的 prompt 時，之後照常送「繼續」
 - **gate 正在睡 (故事 8)**：被擋住的是那一次 `PreToolUse` 或 `UserPromptSubmit` 的 hook。之後送出的 prompt 觸發自己的 `UserPromptSubmit` 時，也會跑自己的 gate 一起等
 
 ### 結束等待的方法是 kill
@@ -693,8 +693,8 @@ suppress 不會讓 session 離開名單，`/smart-compact-skip` 會 (故事 9)�
 
 **使用者對被擋住的 session 說話**：`PostCompact` hook 還在跑時使用者送出的 prompt，在使用者自己 `/compact` 之後要等 hook 結束才觸發 `UserPromptSubmit`，但 auto-compact 的回合中在按 Enter 時就觸發 (#101、#102 實測)，所以 hook 擋住期間可能收到 prompt。程式碼這樣處理：
 
-- **不屬於流程的 compact (`held=1`)**：跟強制流程啟動時擋下 prompt 一樣 (使用者 2026-12-13 決定，#106)。強制流程的 `UserPromptSubmit` 在狀態鎖底下確認還是 `waiting`、`held=1`，就把 prompt 原文存進 `smart-compact-prompt` 並輸出 block，不跑 gate，也不寫 `turn_start`。擋住的 hook 照樣等，這一輪結束、claude 還在時，它在回到 `standby` 的同一個鎖裡讀出這份 prompt (連同 nudge 移開的草稿)，放鎖之後照故事 2 的〈由使用者的 prompt 觸發時…〉送回。Claude Code 要等擋下 prompt 的那個 `UserPromptSubmit` hook 整個結束 (entry 也在等計畫流程) 才收到 block、把 prompt 放回框裡，而這一輪可能剛好在這之前結束，所以擋下時也把 entry 的 pid 與啟動時間存進 `smart-compact-prompt-hook`，送回前先等它結束 (最多 `SMART_COMPACT_PROMPT_HOOK_WAIT_SEC`，預設 10 秒，等不到就不送並在 stderr 留下說明)，再給還顯示 `queued` 的框最多 1 秒重畫。送回時：框裡跟原文相同才按 Enter，Claude Code 沒有放回的 (slash command) 先放回再比，多行的用貼上，送出前再看一次框，遇到 `queued` 或 `dialog` 時不送。擋住期間又送了一次 prompt 時，只留最後一次。handback 不擋，照下一條跑 gate。被 `smart-compact unhold` 或 kill 結束時什麼都不送，prompt 留在 Claude Code 放回的框裡。送回的 prompt 再經過 gate 時就算帳號還沒切 (例如這一輪是因為 `planned` 說 `stay` 而結束)，剛 compact 完的 context 不到 200000，強制流程不能再啟動，只會直接切帳號，不會再 compact 一次，所以不會繞圈 (測試列 `hold-resubmit-gate-switch`)
-- **強制流程自己的 compact**：強制流程的 `UserPromptSubmit` 不擋這則 prompt，跑一次完整的 gate (不帶 `defer`)。帳號可用就放行，agent 在舊帳號照常回應。帳號用完而 helper 回 `switch` 時，gate 把這個 session 記成 `skipped` (已經是 `compacted` 就不變) 並等名單，跟故事 10 的 C 一樣。擋住的 hook 照樣等，`interrupted=1` 而輸入框是空的時仍會打入「繼續」(同故事 4 的強制 `waiting`)
+- **不屬於流程的 compact (`held=1`)**：跟強制流程啟動時擋下 prompt 一樣 (使用者 2026-12-13 決定，#106)。強制流程的 `UserPromptSubmit` 在狀態鎖底下確認還是 `waiting`，就把 prompt 原文存進 `smart-compact-prompt` 並輸出 block，不跑 gate，也不寫 `turn_start`。擋住的 hook 照樣等，這一輪結束、claude 還在時，它在回到 `standby` 的同一個鎖裡讀出這份 prompt (連同 nudge 移開的草稿)，放鎖之後照故事 2 的〈由使用者的 prompt 觸發時…〉送回。Claude Code 要等擋下 prompt 的那個 `UserPromptSubmit` hook 整個結束 (entry 也在等計畫流程) 才收到 block、把 prompt 放回框裡，而這一輪可能剛好在這之前結束，所以擋下時也把 entry 的 pid 與啟動時間存進 `smart-compact-prompt-hook`，送回前先等它結束 (最多 `SMART_COMPACT_PROMPT_HOOK_WAIT_SEC`，預設 10 秒，等不到就不送並在 stderr 留下說明)，再給還顯示 `queued` 的框最多 1 秒重畫。送回時：框裡跟原文相同才按 Enter，Claude Code 沒有放回的 (slash command) 先放回再比，多行的用貼上，送出前再看一次框，遇到 `queued` 或 `dialog` 時不送。擋住期間又送了一次 prompt 時，只留最後一次。handback 不擋，照沒有流程時跑 gate。被 `smart-compact unhold` 或 kill 結束時什麼都不送，prompt 留在 Claude Code 放回的框裡。送回的 prompt 再經過 gate 時就算帳號還沒切 (例如這一輪是因為 `planned` 說 `stay` 而結束)，剛 compact 完的 context 不到 200000，強制流程不能再啟動，只會直接切帳號，不會再 compact 一次，所以不會繞圈 (測試列 `hold-resubmit-gate-switch`)
+- **強制流程自己的 compact**：跟上一條一樣記下 prompt 並擋下，`PostCompact` 等到帳號可用、這一輪也結束時，在回到 `standby` 的同一個鎖裡讀出它，先等擋下它的 hook 結束，再照故事 2 的規則送回。擋下時 `interrupted` 改成 0，所以不再送「繼續」(故事 4 的強制 `waiting`)。被 `smart-compact unhold` 或 kill 結束時同樣什麼都不送，SIGKILL 時下一個事件的逾時把保存的 prompt 刪掉 (故事 7) (測試列 `own-wait-prompt-*`)
 - **計畫流程自己的 compact**：同故事 4，使用者的 prompt 接手，回到 `standby` 並設 suppress，`PostCompact` 下一次檢查時結束，不送任何鍵
 
 **statusline**：被擋住的 session phase 是 `waiting`，statusline 不另外標出 `held`。擋住它的 hook 裡的 gate 正在等名單時，第三行是 `[waiting for N sessions to compact: …]`。那個 gate 沒在等名單時 (例如這一次 `planned` 回 `stay`，而登記板還在等全機每 120 秒一次的檢查來清)，第三行沒有標籤，畫面上看不出來。這時要用 `smart-compact status` 看 round 欄有沒有 `,held`。

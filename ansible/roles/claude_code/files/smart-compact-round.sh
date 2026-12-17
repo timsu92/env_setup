@@ -759,7 +759,9 @@ __round_nudge() {
   local now="${1:-0}" $__RB_VARS
   local self scan pid sid status waiting_for name name_source cwd roll transcript ctx hot mux need ph dir box i want got act ok claimed prev rc claim_id
   local detail="${2:-}" have_detail=0 held='' want_id="${3:-}"
-  local BOX_PLAN BOX_DRAFT_ROWS BOX_DRAFT_READABLE BOX_DRAFT_TEXT BOX_DRAFT_N DF_mode DF_readable DF_rid DF_at DF_text DF_saved DF_rows BOX_SAVED_PATH
+  local BOX_PLAN BOX_DRAFT_ROWS BOX_DRAFT_READABLE BOX_DRAFT_TEXT BOX_DRAFT_N BOX_DRAFT_TALL DF_mode DF_readable DF_rid DF_at DF_text DF_saved DF_rows BOX_SAVED_PATH
+  # (another session's box: tmux's copy mode is left before each look)
+  local BOX_LEAVE_COPY_MODE=1
   local -a pick_sid=() pick_mux=() pick_dir=() mw=()
   [ "$#" -lt 2 ] || have_detail=1
   want="$(printf '%s' "/compact $SMART_COMPACT_NUDGE_COMPACT_TEXT" | LC_ALL=C tr -d ' \t\r\n')"
@@ -858,7 +860,7 @@ __round_nudge() {
     __box_draft_write "${pick_dir[i]}/smart-compact-draft" "$claim_id" "$now"
     if [ "$act" = stash ]; then
       __box_stash_send "/compact $SMART_COMPACT_NUDGE_COMPACT_TEXT" "${mw[@]}" </dev/null >/dev/null 2>&1; rc=$?
-    elif got="$(__box_rows "${mw[@]}" </dev/null 2>/dev/null)" && [ "$got" = "$BOX_DRAFT_ROWS" ]; then
+    elif __box_unchanged "${mw[@]}" </dev/null 2>/dev/null; then
       BOX_SAVE_DIR="${pick_dir[i]}" __box_retype_send "/compact $SMART_COMPACT_NUDGE_COMPACT_TEXT" "${mw[@]}" </dev/null >/dev/null 2>&1; rc=$?
     else
       # (the box is not what was looked at any more, the user may be typing: the next lap looks again)

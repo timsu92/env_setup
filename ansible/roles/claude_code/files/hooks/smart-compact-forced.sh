@@ -15,6 +15,8 @@ __rc_file_setup
 
 # ---- constants and texts only this flow uses (the shared ones are in smart-compact-common.sh) ----
 SMART_COMPACT_BOX_POLL_SEC="${SMART_COMPACT_BOX_POLL_SEC:-2}"
+# Every look at this session's own box leaves tmux's copy mode first (__mux_inputbox_state).
+BOX_LEAVE_COPY_MODE=1
 
 # How long a stashed draft gets to come back after the PostCompact hook ended.
 SMART_COMPACT_RESTORE_WAIT_SEC="${SMART_COMPACT_RESTORE_WAIT_SEC:-10}"
@@ -167,15 +169,14 @@ __forced_draft_write() { __box_draft_write "$DRAFT_FILE"; }
 # typed since the plan, so what goes back is what is there now. The last look right before /compact
 # notes a message queued since __forced_start looked.
 __forced_act() {
-  local compact="/compact $SMART_COMPACT_FORCED_COMPACT_TEXT" now try
+  local compact="/compact $SMART_COMPACT_FORCED_COMPACT_TEXT" try
   local BOX_BEFORE_SUBMIT="${FORCED_BEFORE_SUBMIT:-__forced_last_look}"
   case "$BOX_PLAN" in
     none) "$BOX_BEFORE_SUBMIT" "$@" || return 2; __mux_send "$@" "$compact" ;;
     stash) __box_stash_send "$compact" "$@" ;;
     retype)
       for ((try = 0; ; try++)); do
-        now="$(__box_rows "$@")" || return 1
-        [ "$now" = "$BOX_DRAFT_ROWS" ] && break
+        __box_unchanged "$@" && break
         [ "$try" -lt 3 ] || return 1
         __forced_draft_plan "$@" || return 1
         __forced_draft_write

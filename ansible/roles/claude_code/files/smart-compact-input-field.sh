@@ -9,7 +9,8 @@
 # Prints "<box lines> <0-based line of the first one> <1 if text> <dialog> <queued> <queued box>", or
 # nothing with no box. With `text`, the box's text with every space removed instead. With `rows`,
 # "<hint> <more> <pasted>" and then the rows (prompt prefix or 2-space indent and trailing spaces
-# dropped). Byte-based (LC_ALL=C).
+# dropped). With `view`, "<box lines> <first line> <N of ↑ N more> <M of ↓ M more> <hint> <pasted>" and
+# then the rows. Byte-based (LC_ALL=C).
 __mux_box_scan() {
   SC_P="$1" SC_R="$2" SC_M="${3:-}" SC_HINT="$SMART_COMPACT_STASH_HINT_RE" SC_MORE="$SMART_COMPACT_BOX_MORE_RE" \
     SC_PASTED="$SMART_COMPACT_PASTED_RE" SC_SEND="$SMART_COMPACT_DIALOG_SEND_RE" \
@@ -65,7 +66,7 @@ __mux_box_scan() {
       for (k = bi - 2; k >= 1; k--) if (isqueued(L[k])) { que = 1; break }
       r = L[bi]; qbox = 0
       if (n == 1 && index(r, P) == 1) { r = substr(r, length(P) + 1); qbox = (rtrim(r) ~ ENVIRON["SC_QBOX"]) }
-      if (ENVIRON["SC_M"] == "rows") {
+      if (ENVIRON["SC_M"] == "rows" || ENVIRON["SC_M"] == "view") {
         hint = hint1
         more = (ismore(L[bi - 1]) || ismore(L[bj]))
         r = L[bi]; if (index(r, P) == 1) r = substr(r, length(P) + 1); else r = substr(r, 3)
@@ -76,7 +77,12 @@ __mux_box_scan() {
         }
         # (rows joined by a space: a placeholder wrapped at one of its spaces lost it)
         pj = rows; gsub(/\n/, " ", pj); pasted = (pj ~ ENVIRON["SC_PASTED"])
-        printf "%d %d %d\n%s\n", hint, more, pasted, rows
+        if (ENVIRON["SC_M"] == "rows") { printf "%d %d %d\n%s\n", hint, more, pasted, rows; exit }
+        # (the number after the arrow: 3 bytes of ↑ or ↓ and a space before it, " more" after it)
+        up = 0; down = 0
+        if (ismore(L[bi - 1]) && match(L[bi - 1], /↑ [0-9]+ more/)) up = substr(L[bi - 1], RSTART + 4, RLENGTH - 9) + 0
+        if (ismore(L[bj]) && match(L[bj], /↓ [0-9]+ more/)) down = substr(L[bj], RSTART + 4, RLENGTH - 9) + 0
+        printf "%d %d %d %d %d %d\n%s\n", n, row, up, down, hint, pasted, rows
         exit
       }
       if (ENVIRON["SC_M"] == "text") printf "%s", btext
@@ -133,10 +139,18 @@ __mux_inputbox_state() {
     tmux)
       [ -n "${2:-}" ] && [ -n "${3:-}" ] || { printf unsure; return 0; }
       __scr="$(tmux -S "$2" capture-pane -p -t "$3" 2>/dev/null)" || { printf unsure; return 0; }
-      # In copy mode the pane eats typed keys. screen's copy mode is not detected: keys sent there are
-      # lost and the flow's timeout takes it back to standby.
       __cur="$(tmux -S "$2" display-message -p -t "$3" '#{cursor_x} #{cursor_y} #{pane_in_mode}' 2>/dev/null)" || { printf unsure; return 0; }
       read -r __x __y __mode _ <<< "$__cur"
+      # In copy mode the pane eats typed keys. With BOX_LEAVE_COPY_MODE=1 copy mode's cancel goes out once:
+      # in no mode it fails and no key reaches Claude Code; a mode it cannot leave (clock-mode), or another
+      # one under it, stays unsure. screen's copy mode cannot be told from the outside (docs/smart-compact.md).
+      case "$__mode" in ''|0|*[!0-9]*) ;; *)
+        if [ "${BOX_LEAVE_COPY_MODE:-0}" = 1 ] && tmux -S "$2" send-keys -t "$3" -X cancel >/dev/null 2>&1; then
+          __scr="$(tmux -S "$2" capture-pane -p -t "$3" 2>/dev/null)" || { printf unsure; return 0; }
+          __cur="$(tmux -S "$2" display-message -p -t "$3" '#{cursor_x} #{cursor_y} #{pane_in_mode}' 2>/dev/null)" || { printf unsure; return 0; }
+          read -r __x __y __mode _ <<< "$__cur"
+        fi ;;
+      esac
       case "$__y" in ''|*[!0-9]*) printf unsure; return 0 ;; esac
       [ "$__mode" = 0 ] || { printf unsure; return 0; }
       __box="$(printf '%s\n' "$__scr" | __mux_box_scan $'\xe2\x9d\xaf\xc2\xa0' $'\xe2\x94\x80')"
@@ -333,12 +347,14 @@ __mux_put() {
 
 # __box_plan <backend words...>: one look at the box, the decision in BOX_PLAN: none, stash (a draft and
 # no stash hint) or retype (with the hint, Ctrl+S would overwrite the user's own stash). The rows go in
-# BOX_DRAFT_ROWS (BOX_DRAFT_N), BOX_DRAFT_READABLE says whether they are the whole text, BOX_DRAFT_TEXT is
-# the text to type back. On screen a draft with no hint is a stash with no rows. 0: decided. 2: not now
-# (a dialog, or a hinted draft that cannot be read whole). 1: no.
+# BOX_DRAFT_ROWS (BOX_DRAFT_N), BOX_DRAFT_READABLE says whether they can be compared with the screen later,
+# BOX_DRAFT_TEXT is the text to type back. A hinted draft taller than the box (tmux) is read whole by
+# __box_tall_scan, which moves the cursor, and BOX_DRAFT_TALL=1 then. On screen a draft with no hint is a
+# stash with no rows. 0: decided. 2: not now (a dialog, or a hinted draft that cannot be read whole).
+# 1: no.
 __box_plan() {
   local head rows hint more pasted w again
-  BOX_PLAN=none BOX_DRAFT_ROWS='' BOX_DRAFT_READABLE=0 BOX_DRAFT_TEXT='' BOX_DRAFT_N=0
+  BOX_PLAN=none BOX_DRAFT_ROWS='' BOX_DRAFT_READABLE=0 BOX_DRAFT_TEXT='' BOX_DRAFT_N=0 BOX_DRAFT_TALL=0
   for ((again = 0; again < 3; again++)); do
     case "$(__mux_inputbox_state "$@")" in
       empty|placeholder) BOX_PLAN=none; return 0 ;;
@@ -369,6 +385,12 @@ __box_plan() {
     if [ "$more" = 0 ] && [ "$pasted" = 0 ] && w="$(__mux_pane_width "$2" "$3")" \
       && BOX_DRAFT_TEXT="$(printf '%s' "$rows" | __box_unwrap $((w - 4)))"; then
       BOX_PLAN=retype BOX_DRAFT_READABLE=1
+      return 0
+    fi
+    # (the screen shows only part of it, so after the type-back it cannot be compared: readable=0)
+    if [ "$more" = 1 ] && [ "$pasted" = 0 ] && __box_tall_scan "$2" "$3" && w="$(__mux_pane_width "$2" "$3")" \
+      && BOX_DRAFT_TEXT="$(printf '%s' "$TS_ROWS" | __box_unwrap $((w - 4)))"; then
+      BOX_PLAN=retype BOX_DRAFT_TALL=1 BOX_DRAFT_ROWS="$TS_ROWS" BOX_DRAFT_N="$TS_N"
       return 0
     fi
     return 2
@@ -468,14 +490,15 @@ __box_rows_below() {
 }
 
 # __box_clear <backend words...>: empties a box holding BOX_DRAFT_ROWS. Ctrl+U deletes only what is
-# before the cursor in its line, so the cursor goes to the last row first (one Down per row below it,
-# never more: Down on the last row recalls history) and to its end, then 2N-1 Ctrl+U. Whether Down
-# and Ctrl+E move by visual row is not known, so after each round another goes out only when what is
-# left is exactly the first rows of the draft: nothing the draft did not have is ever cleared. 1 when
-# it does not get empty.
+# before the cursor in its screen row, so the cursor goes to the last row first (one Down per row below
+# it, never more: Down on the last row recalls history) and to its end, then 2N-1 Ctrl+U. After each
+# round another goes out only when what is left is exactly the first rows of the draft: nothing the
+# draft did not have is ever cleared. 1 when it does not get empty. A draft taller than the box goes to
+# __box_clear_tall.
 __box_clear() {
   local i k n below now left prevlen=-1 draft
   local -a keys
+  [ "${BOX_DRAFT_TALL:-0}" != 1 ] || { __box_clear_tall "$@"; return; }
   draft=$'\n'"$BOX_DRAFT_ROWS"$'\n'
   for ((i = 0; i < 4; i++)); do
     now="$(__box_rows "$@")" || return 1
@@ -498,6 +521,238 @@ __box_clear() {
     __box_send_keys "$@" "${keys[@]}" || return 1
     __box_cleared "$@" && return 0
   done
+  return 1
+}
+
+# ---- a draft taller than the box (`↑ N more` / `↓ M more` on its borders), tmux only ----
+# Moving the cursor scrolls hidden rows into the box and the counts follow; a cleared last row lets the
+# row above it scroll down (measured in docs/smart-compact.md). Every Up or Down count comes from the
+# counts, the box's rows and the cursor's row, and each move is checked on the screen before the next,
+# so the cursor never leaves the box: Up on the first row or Down on the last one does not do anything
+# fixed. A move that does not land as counted stops all moving. Two processes moving the same cursor
+# would break each other's counts, hence a lock per pane, never waited for.
+
+# __box_view <socket> <pane>: one capture and one cursor query into BV_n (box rows on screen), BV_row
+# (screen line of the first), BV_above/BV_below (the counts), BV_hint, BV_pasted, BV_rows, BV_x, BV_y,
+# BV_at (the cursor's row in the whole draft) and BV_total. 1 when there is no box, a mode is on or the
+# cursor is not in a box row.
+__box_view() {
+  local scr cur h
+  scr="$(tmux -S "$1" capture-pane -p -t "$2" 2>/dev/null)" || return 1
+  cur="$(tmux -S "$1" display-message -p -t "$2" '#{cursor_x} #{cursor_y} #{pane_in_mode}' 2>/dev/null)" || return 1
+  read -r BV_x BV_y BV_mode _ <<< "$cur"
+  h="$(printf '%s\n' "$scr" | __mux_box_scan $'\xe2\x9d\xaf\xc2\xa0' $'\xe2\x94\x80' view)"
+  [ -n "$h" ] || return 1
+  read -r BV_n BV_row BV_above BV_below BV_hint BV_pasted <<< "${h%%$'\n'*}"
+  case "$h" in *$'\n'*) BV_rows="${h#*$'\n'}" ;; *) BV_rows='' ;; esac
+  case "$BV_x$BV_y$BV_mode$BV_n$BV_row$BV_above$BV_below" in ''|*[!0-9]*) return 1 ;; esac
+  [ "$BV_mode" = 0 ] && [ "$BV_n" -ge 1 ] && [ "$BV_y" -ge "$BV_row" ] && [ "$BV_y" -lt $((BV_row + BV_n)) ] || return 1
+  BV_at=$((BV_above + BV_y - BV_row)) BV_total=$((BV_above + BV_n + BV_below))
+}
+
+# __box_view_rows: BV_rows into the array BVR, with the empty last rows a command substitution dropped.
+__box_view_rows() {
+  mapfile -t BVR <<< "$BV_rows"
+  while [ "${#BVR[@]}" -lt "$BV_n" ]; do BVR+=(''); done
+}
+
+# __box_key <socket> <pane>: the path, without suffix, of this pane's lock and paste mark.
+__box_key() { printf '%s/smart-compact-box-%s' "$(__tmp_dir)" "$(printf '%s %s' "$1" "$2" | cksum | cut -d' ' -f1)"; }
+
+# __box_lock <socket> <pane>: this pane's box lock (flock), not waited for: 1 when another process has it.
+__box_lock() {
+  local f fd
+  f="$(__box_key "$1" "$2").lock"
+  mkdir -p "${f%/*}" 2>/dev/null || return 1
+  { exec {fd}>>"$f"; } 2>/dev/null || return 1
+  flock -n "$fd" 2>/dev/null || { exec {fd}>&-; return 1; }
+  __BOX_LOCK_FD="$fd"
+}
+__box_unlock() {
+  local fd="${__BOX_LOCK_FD:-}"
+  [ -n "$fd" ] || return 0
+  flock -u "$fd" 2>/dev/null
+  exec {fd}>&-
+  __BOX_LOCK_FD=''
+}
+
+# __box_goto <socket> <pane> <row>: from BV_at (a fresh __box_view) to <row> of the draft by Up or Down,
+# then up to 1 s for the screen to show the cursor there with the same total. 1 otherwise, and the
+# caller moves no more: keys still on their way would add up with any count taken from this screen.
+__box_goto() {
+  local n k i total="$BV_total"
+  local -a keys=()
+  n=$(($3 - BV_at)) k=Down
+  [ "$n" -ge 0 ] || n=$((-n)) k=Up
+  for ((i = 0; i < n; i++)); do keys+=("$k"); done
+  [ "$n" = 0 ] || __box_send_keys tmux "$1" "$2" "${keys[@]}" || return 1
+  for ((i = 0; i < 10; i++)); do
+    __box_view "$1" "$2" && [ "$BV_total" = "$total" ] && [ "$BV_at" = "$3" ] && return 0
+    sleep 0.1
+  done
+  return 1
+}
+
+# __box_tall_scan <socket> <pane>: every row of a box taller than the screen, in TS_ROWS (TS_N rows),
+# read by moving the cursor to the first row and down again, n-1 rows a step, then back where it was.
+# 2: not now (the lock is taken, the box changed within 0.3 s, a move did not land, or the rows hold a
+# `[Pasted text …]`, whose text never was on the screen). A box found with one is marked by what the
+# screen shows then, and not read again while it shows the same.
+__box_tall_scan() {
+  local rc mark
+  TS_ROWS='' TS_N=0
+  __box_lock "$1" "$2" || return 2
+  mark="$(__box_key "$1" "$2").pasted"
+  __box_tall_scan_locked "$1" "$2"; rc=$?
+  __box_unlock
+  return "$rc"
+}
+__box_view_sum() { printf '%s %s %s %s %s\n%s' "$BV_above" "$BV_below" "$BV_x" "$BV_y" "$BV_n" "$BV_rows" | cksum; }
+__box_tall_scan_locked() {
+  local fp c t step i
+  local -A got=()
+  local -a BVR
+  __box_view "$1" "$2" || return 2
+  fp="$(__box_view_sum)"
+  [ "$fp" != "$(cat "$mark" 2>/dev/null)" ] || return 2
+  # (someone typing now would have keys land in another row once the cursor moves)
+  sleep 0.3
+  __box_view "$1" "$2" && [ "$(__box_view_sum)" = "$fp" ] || return 2
+  c=$BV_at t=$BV_total
+  [ "$t" -gt "$BV_n" ] || return 2
+  __box_tall_take || return 2
+  __box_goto "$1" "$2" 0 && __box_tall_take || return 2
+  step=$((BV_n - 1)); [ "$step" -ge 1 ] || step=1
+  while [ "$BV_at" -lt $((t - 1)) ]; do
+    i=$((BV_at + step)); [ "$i" -le $((t - 1)) ] || i=$((t - 1))
+    __box_goto "$1" "$2" "$i" && __box_tall_take || return 2
+  done
+  __box_goto "$1" "$2" "$c" || return 2
+  for ((i = 0; i < t; i++)); do
+    [ -n "${got[$i]+x}" ] || return 2
+    if [ "$i" = 0 ]; then TS_ROWS="${got[0]}"; else TS_ROWS+=$'\n'"${got[$i]}"; fi
+  done
+  TS_N=$t
+  if [[ "${TS_ROWS//$'\n'/ }" =~ $SMART_COMPACT_PASTED_RE ]]; then
+    __box_view_sum > "$mark" 2>/dev/null
+    TS_ROWS='' TS_N=0
+    return 2
+  fi
+  rm -f "$mark" 2>/dev/null
+  return 0
+}
+# __box_tall_take: the rows on screen into got[] by their row in the draft; 1 when one differs from
+# what an earlier screen showed there.
+__box_tall_take() {
+  local i
+  __box_view_rows
+  for ((i = 0; i < BV_n; i++)); do
+    if [ -n "${got[$((BV_above + i))]+x}" ]; then [ "${got[$((BV_above + i))]}" = "${BVR[i]}" ] || return 1; fi
+    got[$((BV_above + i))]="${BVR[i]}"
+  done
+}
+
+# __box_unchanged <backend words...>: true while the box still shows BOX_DRAFT_ROWS: all of them, or for
+# a tall draft the ones the counts say are on screen, with the same total.
+__box_unchanged() {
+  local now i
+  local -a d BVR
+  if [ "${BOX_DRAFT_TALL:-0}" != 1 ]; then
+    now="$(__box_rows "$@")" && [ "$now" = "$BOX_DRAFT_ROWS" ]
+    return
+  fi
+  [ "$1" = tmux ] && __box_view "$2" "$3" || return 1
+  mapfile -t d <<< "$BOX_DRAFT_ROWS"
+  [ "$BV_total" = "${#d[@]}" ] || return 1
+  __box_view_rows
+  for ((i = 0; i < BV_n; i++)); do [ "${BVR[i]}" = "${d[BV_above + i]}" ] || return 1; done
+}
+
+# __box_cells <text>: how many cells it takes (wide characters 2).
+__box_cells() {
+  SC_TXT="$1" LC_ALL=C awk "$__BOX_AWK_U8"'BEGIN { u8init(); n = u8split(ENVIRON["SC_TXT"]); c = 0
+    for (i = 1; i <= n; i++) c += WD[i]; print c }'
+}
+
+# __box_clear_tall <backend words...>: empties a box holding the tall draft BOX_DRAFT_ROWS from its last
+# row, one Ctrl+U at a time (the rule of __box_clear), as the rows above scroll down. A row that starts a
+# line takes two (its text, then the newline before it), a wrapped one goes with one: the breaks are
+# __box_unwrap's. After each key the box must show the draft's first rows, the last one perhaps just
+# emptied; anything else (the user typing) stops it and what it cleared is typed back, taking the last
+# key as done (a row twice rather than one lost), or kept with __box_save. 1 when it does not get empty.
+__box_clear_tall() {
+  local rc w seps
+  local -a d
+  [ "$1" = tmux ] || return 1
+  mapfile -t d <<< "$BOX_DRAFT_ROWS"
+  w="$(__mux_pane_width "$2" "$3")" || return 1
+  seps="$(printf '%s' "$BOX_DRAFT_ROWS" | __box_unwrap $((w - 4)) seps)" || return 1
+  __box_lock "$2" "$3" || return 1
+  __box_clear_tall_locked "$@"; rc=$?
+  __box_unlock
+  return "$rc"
+}
+__box_clear_tall_locked() {
+  local T=${#d[@]} R e R2 e2 i ok cells
+  local -a BVR
+  __box_unchanged "$@" || return 1
+  __box_goto "$2" "$3" $((T - 1)) || return 1
+  __mux_key "$@" C-e || return 1
+  cells="$(__box_cells "${d[T - 1]}")"
+  for ((i = 0, ok = 0; i < 10; i++)); do
+    __box_view "$2" "$3" && __box_tall_is "$T" 0 && [ "$BV_x" -ge $((2 + cells)) ] && { ok=1; break; }
+    sleep 0.1
+  done
+  [ "$ok" = 1 ] || return 1
+  R=$T e=0
+  [ -n "${d[R - 1]}" ] || e=1
+  while [ "$R" -gt 1 ] || [ "$e" = 0 ]; do
+    if [ "$e" = 1 ]; then R2=$((R - 1)) e2=0
+    elif [ "$R" = 1 ] || [ "${seps:R-2:1}" = n ]; then R2=$R e2=1
+    else R2=$((R - 1)) e2=0
+    fi
+    # (an empty row of the draft is one that has just been emptied)
+    [ "$e2" = 1 ] || [ -n "${d[R2 - 1]}" ] || e2=1
+    __mux_key "$@" C-u || { __box_tall_back "$@" "$R2" "$e2"; return 1; }
+    for ((i = 0, ok = 0; i < 10; i++)); do
+      if [ "$R2" = 1 ] && [ "$e2" = 1 ]; then
+        case "$(__mux_inputbox_state "$@")" in empty|placeholder) ok=1; break ;; esac
+      elif __box_view "$2" "$3" && __box_tall_is "$R2" "$e2" && [ $((BV_y - BV_row)) = $((BV_n - 1)) ]; then
+        ok=1; break
+      fi
+      sleep 0.1
+    done
+    [ "$ok" = 1 ] || { __box_tall_back "$@" "$R2" "$e2"; return 1; }
+    R=$R2 e=$e2
+  done
+  return 0
+}
+# __box_tall_is <R> <e>: the screen (a fresh __box_view) shows the draft's first <R> rows, the last
+# one emptied when <e> is 1, and nothing below them.
+__box_tall_is() {
+  local i r
+  [ "$BV_total" = "$1" ] && [ "$BV_below" = 0 ] || return 1
+  __box_view_rows
+  for ((i = 0; i < BV_n; i++)); do
+    r="${d[BV_above + i]}"
+    [ "$2" = 0 ] || [ $((BV_above + i)) != $(($1 - 1)) ] || r=''
+    [ "${BVR[i]}" = "$r" ] || return 1
+  done
+}
+# __box_tall_back <backend words...> <R> <e>: types back what clearing down to that state took out.
+# A wrapped row's space stays with the row above it, a newline goes with the row after it.
+__box_tall_back() {
+  local from k t=''
+  if [ "$5" = 1 ]; then from=$(($4 - 1)); else from=$4; fi
+  [ "$from" -lt "${#d[@]}" ] || return 0
+  [ "$5" = 1 ] || [ "$from" = 0 ] || [ "${seps:from-1:1}" != n ] || t=$'\n'
+  t+="${d[from]}"
+  for ((k = from + 1; k < ${#d[@]}; k++)); do
+    case "${seps:k-1:1}" in n) t+=$'\n' ;; s) t+=' ' ;; esac
+    t+="${d[k]}"
+  done
+  __mux_put "$1" "$2" "$3" "$t" && return 0
+  __box_save
   return 1
 }
 
@@ -542,6 +797,8 @@ __box_retype_send() {
   local t="$1" now rc
   shift
   if ! __box_clear "$@"; then
+    # (a tall draft's clearing typed back what it took out, or kept it)
+    [ "${BOX_DRAFT_TALL:-0}" != 1 ] || return 1
     now="$(__box_rows "$@")" && [ "$now" = "$BOX_DRAFT_ROWS" ] && return 1
     __box_type_back "$@"
     return 1
@@ -720,15 +977,16 @@ function layout(t, w,   nl, L, k, n, i, j, x, lw, rem) {
 }
 '
 
-# __box_unwrap <width> < rows: the text the rows show, or rc 1. A break is a hard cut when the row has
-# no space and is full, else a wrap at a dropped space, else a typed newline. Rows laid out at another
+# __box_unwrap <width> [seps] < rows: the text the rows show, or rc 1. With `seps`, one letter per break
+# instead: n (a typed newline), s (a wrap at a dropped space) or c (a hard cut). A break is a hard cut
+# when the row has no space and is full, else a wrap at a dropped space, else a typed newline. Rows laid out at another
 # width read their wraps as newlines, which is taken rather than waiting. The answer laid out again
 # must give the same rows. A full row with a space that could also be a cut is read as a cut when
 # both sides of the break are wide characters, else as a space. Three cases read wrong and lay out
 # the same: a space typed at a full row's edge, extra spaces at a break, a newline where a wrap
 # could be.
 __box_unwrap() {
-  SC_TXT="$(cat; printf x)" SC_W="$1" SC_PASTED="$SMART_COMPACT_PASTED_RE" LC_ALL=C awk "$__BOX_AWK_U8"'
+  SC_TXT="$(cat; printf x)" SC_W="$1" SC_SEPS="${2:-}" SC_PASTED="$SMART_COMPACT_PASTED_RE" LC_ALL=C awk "$__BOX_AWK_U8"'
     function cells(s,   n, i, c) { n = u8split(s); c = 0; for (i = 1; i <= n; i++) c += WD[i]; return c }
     function firstwide(s) { return u8split(s) > 0 && WD[1] == 2 }
     function lastwide(s,   n) { n = u8split(s); return n > 0 && WD[n] == 2 }
@@ -754,6 +1012,10 @@ __box_unwrap() {
       }
       out = joined(0)
       if (!same(out)) exit 1
+      if (ENVIRON["SC_SEPS"] == "seps") {
+        for (k = 1; k < n; k++) printf "%s", (S[k] == "\n" ? "n" : (S[k] == " " ? "s" : "c"))
+        exit 0
+      }
       printf "%s", out
     }'
 }

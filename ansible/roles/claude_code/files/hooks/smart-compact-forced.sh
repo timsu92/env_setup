@@ -72,8 +72,6 @@ __forced_write() {
   elif [ "$SC_kind" = forced ]; then
     # (the skip is not this flow's: it stays)
     SC_phase=standby SC_kind='' SC_phase_at="$FORCED_phase_at"
-    # a pause flag given while this flow ran takes the account and windows of now (see __phase_set)
-    [ "$SC_pause" != 1 ] || [ -n "$SC_pause_obs" ] || SC_pause_obs="$(__obs_now)"
     SC_stop_pending=0 SC_interrupted=0 SC_pc_pid=0 SC_held=0 SC_ahead=0 SC_box_wait_pid=0 SC_box_wait_start=0
   else
     return 0
@@ -223,7 +221,7 @@ __forced_start() {
   local kind="$1" backend tmp rc queued=0 unsure=0 fpid n_flags
   local BOX_QUEUED_OK=1
   local -a bw
-  local o_phase o_kind o_at o_sup o_skey o_swin o_sres o_pend o_sp o_int o_pc o_pause o_pobs
+  local o_phase o_kind o_at o_sup o_skey o_swin o_sres o_pend o_sp o_int o_pc o_pause
   [ -n "$SDIR" ] || return 1
   __context_ready "$(__hook_field transcript_path)" || return 1
   backend="$(__mux_backend)"
@@ -245,7 +243,7 @@ __forced_start() {
   if __forced_owns; then __unlock; return 2; fi
   case "$SC_phase" in standby|armed|stopped|paused) ;; *) __unlock; return 1 ;; esac
   o_phase="$SC_phase" o_kind="$SC_kind" o_at="$SC_phase_at" o_pend="$SC_pending_inject"
-  o_pause="$SC_pause" o_pobs="$SC_pause_obs"
+  o_pause="$SC_pause"
   o_sup="$SC_suppress" o_skey="$SC_suppress_key" o_swin="$SC_suppress_win" o_sres="$SC_suppress_resets"
   o_sp="$SC_stop_pending" o_int="$SC_interrupted" o_pc="$SC_pc_pid"
   SC_kind=forced
@@ -269,7 +267,7 @@ __forced_start() {
         && { printf '%s' "$(__hook_field prompt)" > "$tmp" && mv -f "$tmp" "$PROMPT_FILE" || rm -f "$tmp"; } 2>/dev/null ;;
   esac
   # (the user's flags as this write leaves them: a rollback much later must not undo what the user said since)
-  n_flags="$SC_pause|$SC_pause_obs|$SC_suppress|$SC_suppress_key|$SC_suppress_win|$SC_suppress_resets"
+  n_flags="$SC_pause|$SC_suppress|$SC_suppress_key|$SC_suppress_win|$SC_suppress_resets"
   __forced_draft_write
   if ! __state_write "$SDIR"; then
     rm -f "$PROMPT_FILE" "$DRAFT_FILE" 2>/dev/null
@@ -345,8 +343,8 @@ __forced_undo() {
   if [ "$SC_kind" = forced ] && { { [ -z "${1:-}" ] && [ "$SC_phase" = queued ]; } \
       || { [ -n "${1:-}" ] && [ "$SC_box_wait_pid" = "$1" ] && { [ "$SC_phase" = queued ] || [ "$SC_phase" = stopping ]; }; }; }; then
     SC_phase="$o_phase" SC_kind="$o_kind" SC_phase_at="$o_at" SC_pending_inject="$o_pend"
-    if [ "$SC_pause|$SC_pause_obs|$SC_suppress|$SC_suppress_key|$SC_suppress_win|$SC_suppress_resets" = "$n_flags" ]; then
-      SC_pause="$o_pause" SC_pause_obs="$o_pobs"
+    if [ "$SC_pause|$SC_suppress|$SC_suppress_key|$SC_suppress_win|$SC_suppress_resets" = "$n_flags" ]; then
+      SC_pause="$o_pause"
       SC_suppress="$o_sup" SC_suppress_key="$o_skey" SC_suppress_win="$o_swin" SC_suppress_resets="$o_sres"
     elif [ "$o_phase" = paused ] && [ "$SC_pause" != 1 ]; then
       SC_phase=stopped SC_phase_at="$(date +%s)"

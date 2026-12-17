@@ -1798,11 +1798,11 @@ pcmd() { set_state "$@"; : > "$FAKE_LOG"; SEND_CWD="$R" send UserPromptSubmit --
 pcmd_keep() { printf '%s\n' phase=standby phase_at="$(date +%s)" "$@" > "$SDIR/smart-compact-state"; : > "$FAKE_LOG"; SEND_CWD="$R" send UserPromptSubmit --arg prompt "${PCMD:-/smart-compact-pause}"; }
 pcmd phase=standby dirty=2
 st_all "pause-cmd-standby" "phase=standby pause=1 dirty=2"
-ck "pause-cmd-standby-obs" "$OBS_A" "$(st pause_obs)"
+ck "pause-cmd-standby-obs" "" "$(st pause_obs)"
 ck "pause-cmd-standby-block" "rc=0 $(blk "$R_STANDBY")" "rc=$RC $(outj)"
 pcmd phase=armed dirty=2 armed_key=KEY1
 st_all "pause-cmd-armed" "phase=armed pause=1 dirty=2"
-ck "pause-cmd-armed-obs" "$OBS_A" "$(st pause_obs)"
+ck "pause-cmd-armed-obs" "" "$(st pause_obs)"
 ck "pause-cmd-armed-block" "rc=0 $(blk "$R_ARMED")" "rc=$RC $(outj)"
 pcmd phase=stopped dirty=2
 st_all "pause-cmd-stopped" "phase=paused kind=planned pause=1 suppress=0 dirty=2"
@@ -1929,12 +1929,12 @@ rcmd phase=paused kind=planned dirty=2 cheap_obs="$OBS_A" $FLAGS
 st_all "resume-cmd-paused" "phase=stopped kind=planned $CLEARED dirty=2"
 ck "resume-cmd-paused-block" "rc=0 $(blk "$RS_STOPPED")" "rc=$RC $(outj)"
 ck "resume-cmd-paused-no-keys" "" "$(sent)"
-# paused, but the account changed since the flow armed: that paused is over, the resume recomputes
-# as from standby (budget 2 here, so stopped again, now on this account)
+# paused, and the account changed since the flow armed: still paused, so stopped like any paused (the
+# idle_prompt reads the budget again)
 cfg b@x.com
 rcmd phase=paused kind=planned cheap_obs="$OBS_A" armed_key=OLD $FLAGS
-st_all "resume-cmd-paused-obs-changed" "phase=stopped kind=planned armed_key=KEY1 armed_win=5h armed_resets=$R5 $CLEARED"
-ck "resume-cmd-paused-obs-changed-obs" "b@x.com-org1 $R5 $R7" "$(st cheap_obs)"
+st_all "resume-cmd-paused-obs-changed" "phase=stopped kind=planned armed_key=OLD $CLEARED"
+ck "resume-cmd-paused-obs-changed-obs" "$OBS_A" "$(st cheap_obs)"
 cfg a@x.com
 # armed with a pause: the pause is cancelled, armed stays (the agent stops and the flow compacts)
 rcmd phase=armed kind=planned armed_key=KEY1 dirty=2 $FLAGS
@@ -2047,15 +2047,15 @@ rtext resume-cmd-text-stopped phase=stopped kind=planned phase_at=$OLD_AT armed_
 rtext resume-cmd-text-standby-would-stop phase=standby phase_at=$OLD_AT $FLAGS
 # another hook makes the phase standby between the reading before the lock and the lock (paused with the same
 # account before, so no budget was read): the resume reads again for that standby, which would stop, so the text
-# still makes it do nothing. The change is injected right after the reading saw paused: at its __obs_same (an awk
-# wrapper first on PATH that rewrites the state once, then runs the real awk).
-mkdir -p "$T/awkbin"
-printf '#!/bin/bash\ncase "$*" in *"x = a - b"*) [ -e "%s" ] && { rm -f "%s"; printf "%%s\\n" phase=standby phase_at=%s dirty=0 %s > "%s"; } ;; esac\nexec %s "$@"\n' \
-  "$T/inject" "$T/inject" "$OLD_AT" "$FLAGS" "$SDIR/smart-compact-state" "$(command -v awk)" > "$T/awkbin/awk"
-chmod +x "$T/awkbin/awk"
+# still makes it do nothing. The change is injected right after the reading saw paused, when it takes the lock: a
+# flock wrapper first on PATH rewrites the state once, at the planned flow's second lock (the first is __ttl_step's)
+mkdir -p "$T/lockbin"
+printf '#!/bin/bash\nif [ -e "%s" ] && [ "${1:-}" != -u ] && tr "\\0" " " < /proc/$PPID/cmdline 2>/dev/null | grep -q smart-compact-planned.sh; then\n  n=$(( $(cat "%s.n" 2>/dev/null || echo 0) + 1 )); echo "$n" > "%s.n"\n  [ "$n" != 2 ] || { rm -f "%s" "%s.n"; printf "%%s\\n" phase=standby phase_at=%s dirty=0 %s > "%s"; }\nfi\nexec %s "$@"\n' \
+  "$T/inject" "$T/inject" "$T/inject" "$T/inject" "$T/inject" "$OLD_AT" "$FLAGS" "$SDIR/smart-compact-state" "$(command -v flock)" > "$T/lockbin/flock"
+chmod +x "$T/lockbin/flock"
 set_state phase=paused kind=planned phase_at=$OLD_AT cheap_obs="$OBS_A" armed_key=KEY1 $FLAGS
-: > "$FAKE_LOG"; : > "$T/inject"
-PATH="$T/awkbin:$PATH" SEND_CWD="$R" send UserPromptSubmit --arg prompt '/smart-compact-resume  then the docs '
+: > "$FAKE_LOG"; : > "$T/inject"; rm -f "$T/inject.n"
+PATH="$T/lockbin:$PATH" SEND_CWD="$R" send UserPromptSubmit --arg prompt '/smart-compact-resume  then the docs '
 ck "resume-cmd-text-standby-raced-injected" "yes" "$([ ! -e "$T/inject" ] && echo yes || echo no)"
 typer_gone
 st_all "resume-cmd-text-standby-raced" "phase=standby phase_at=$OLD_AT $FLAGS"
@@ -2063,13 +2063,13 @@ ck "resume-cmd-text-standby-raced-block" "$(blk "$RS_TEXT")" "$(outj)"
 # the same race without text: the resume is as before #107, no second reading (no helper call), the standby stays
 # standby and the flags go
 set_state phase=paused kind=planned phase_at=$OLD_AT cheap_obs="$OBS_A" armed_key=KEY1 $FLAGS
-: > "$FAKE_LOG"; : > "$T/inject"
-PATH="$T/awkbin:$PATH" SEND_CWD="$R" send UserPromptSubmit --arg prompt '/smart-compact-resume'
+: > "$FAKE_LOG"; : > "$T/inject"; rm -f "$T/inject.n"
+PATH="$T/lockbin:$PATH" SEND_CWD="$R" send UserPromptSubmit --arg prompt '/smart-compact-resume'
 ck "resume-cmd-standby-raced-injected" "yes" "$([ ! -e "$T/inject" ] && echo yes || echo no)"
 st_all "resume-cmd-standby-raced" "phase=standby $CLEARED"
 ck "resume-cmd-standby-raced-block" "$(blk "$RS_STANDBY")|0" "$(outj)|$(grep -c '^helper ' "$FAKE_LOG")"
 rtext resume-cmd-text-armed phase=armed kind=planned phase_at=$OLD_AT armed_key=KEY1 $FLAGS
-# paused whose account changed: it would recompute as standby, and that standby would stop
+# paused whose account changed: it is still paused and would go on as stopped
 cfg b@x.com
 rtext resume-cmd-text-paused-obs-changed phase=paused kind=planned phase_at=$OLD_AT cheap_obs="$OBS_A" armed_key=OLD $FLAGS
 cfg a@x.com
@@ -2082,12 +2082,13 @@ typer_gone
 st_all "resume-cmd-text-standby-changed-under-lock" "phase=standby $CLEARED"
 ck "resume-cmd-text-standby-changed-under-lock-block" "rc=0 $(blk "$RS_STANDBY")" "rc=$RC $(outj)"
 cfg a@x.com
-# paused whose account changed, recomputed as a standby that does not stop (budget over 2): the resume takes effect
+# paused whose account changed, with a budget over 2 on the new account: still a paused, which would go on as
+# stopped, so the text makes the resume do nothing
 seed 6; cfg b@x.com
 RCMD='/smart-compact-resume then the docs' rcmd phase=paused kind=planned cheap_obs="$OBS_A" armed_key=OLD $FLAGS
 typer_gone
-st_all "resume-cmd-text-paused-obs-changed-stays" "phase=standby kind= $CLEARED"
-ck "resume-cmd-text-paused-obs-changed-stays-block" "rc=0 $(blk "$RS_STANDBY")" "rc=$RC $(outj)"
+st_all "resume-cmd-text-paused-obs-changed-stays" "phase=paused kind=planned $FLAGS"
+ck "resume-cmd-text-paused-obs-changed-stays-block" "rc=0 $(blk "$RS_TEXT")" "rc=$RC $(outj)"
 cfg a@x.com; seed 20
 # where it resumes as without text: the flags go, the usual answer, the text is typed back
 seed 6
@@ -2391,8 +2392,8 @@ st_all "takeover-pc-planned-error-state" "phase=standby user_compact=0 pc_pid=0 
 : > "$T/accounts"; : > "$T/planned"
 unset FAKE_SCREEN FAKE_CURSOR
 
-# the account or the window the flow was armed on changed while paused: back to standby, flag gone.
-# Seen on the main agent's tool calls and on the user's prompts (cheap: .claude.json and the hint)
+# the account or the window the flow was armed on changed while paused: paused stays, only the user ends it.
+# Looked at on the main agent's tool calls and on the user's prompts
 cfg a@x.com
 for how in ptu prompt; do
   set_state phase=paused kind=planned pause=1 cheap_obs="$OBS_A" armed_key=KEY1 armed_win=5h armed_resets=$R5
@@ -2402,13 +2403,13 @@ for how in ptu prompt; do
   cfg b@x.com
   set_state phase=paused kind=planned pause=1 cheap_obs="$OBS_A" armed_key=KEY1 armed_win=5h armed_resets=$R5
   case $how in ptu) read_any ;; prompt) SEND_CWD="$R" send UserPromptSubmit --arg prompt "hi" ;; esac
-  st_all "paused-account-changed-$how" "phase=standby kind= pause=0 suppress=0"
+  st_all "paused-account-changed-$how" "phase=paused kind=planned pause=1 suppress=0"
   no_stdout "paused-account-changed-$how-quiet"
   cfg a@x.com
   printf '50 %s 20 %s\n' $((R5 + 18000)) $R7 > "$HWAP_HINT_DIR/usage-a@x.com-org1"
   set_state phase=paused kind=planned pause=1 cheap_obs="$OBS_A" armed_key=KEY1 armed_win=5h armed_resets=$R5
   case $how in ptu) read_any ;; prompt) SEND_CWD="$R" send UserPromptSubmit --arg prompt "hi" ;; esac
-  st_all "paused-window-reset-$how" "phase=standby pause=0"
+  st_all "paused-window-reset-$how" "phase=paused pause=1"
   cfg a@x.com
 done
 # a reset that moved by the helper's tolerance (3 s) is the same window
@@ -2430,72 +2431,73 @@ read_any
 st_all "paused-no-obs-stays" "phase=paused pause=1"
 cfg a@x.com
 
-# a pause given in standby waits for the next planned switch, unless the account or a window changed
-# since: then the completion arms as usual and the flag is dropped
+# a pause given in standby waits for the next planned switch, also when the account or a window changed
+# since (the completion arms as usual, the flag stays). No account or windows are recorded with it
 seed 20 1; ledger 1 2
 set_state phase=standby pause=1 pause_obs="$OBS_A"
 ptu Bash '{"command":"task-done docs/plan.md 2 abc -- true"}'
 st_all "pause-flag-standby-same-account" "phase=armed pause=1"
-ck "pause-flag-standby-same-account-obs" "$OBS_A" "$(st pause_obs)"
+ck "pause-flag-standby-same-account-obs" "" "$(st pause_obs)"
 seed 20 1; ledger 1 2
 set_state phase=standby pause=1 pause_obs="b@x.com-org1 $R5 $R7"
 ptu Bash '{"command":"task-done docs/plan.md 2 abc -- true"}'
-st_all "pause-flag-standby-account-changed" "phase=armed pause=0 pause_obs="
+st_all "pause-flag-standby-account-changed" "phase=armed pause=1 pause_obs="
 seed 20 1; ledger 1 2
 set_state phase=standby pause=1 pause_obs="a@x.com-org1 $((R5 - 18000)) $R7"
 ptu Bash '{"command":"task-done docs/plan.md 2 abc -- true"}'
-st_all "pause-flag-standby-window-reset" "phase=armed pause=0 pause_obs="
-# a flag kept from a later phase has no observation: it waits for the next planned switch
+st_all "pause-flag-standby-window-reset" "phase=armed pause=1 pause_obs="
+# a flag kept from a later phase: it waits for the next planned switch
 seed 20 1; ledger 1 2
 set_state phase=standby pause=1 pause_obs=
 ptu Bash '{"command":"task-done docs/plan.md 2 abc -- true"}'
 st_all "pause-flag-standby-no-obs" "phase=armed pause=1"
-ck "pause-flag-standby-no-obs-recorded" "$OBS_A" "$(st pause_obs)"
-# a flag without an observation (given during a compact) gets one at the first evaluated completion in
-# standby that does not arm, and is dropped once the account changes after that
+ck "pause-flag-standby-no-obs-recorded" "" "$(st pause_obs)"
+# a flag given during a compact stays through a completion in standby that does not arm, and through an
+# account change after that
 seed 6 1; ledger 1 2
 set_state phase=standby pause=1 pause_obs=
 ptu Bash '{"command":"task-done docs/plan.md 2 abc -- true"}'
 st_all "pause-flag-obs-recorded-no-arm" "phase=standby pause=1"
-ck "pause-flag-obs-recorded-no-arm-obs" "$OBS_A" "$(st pause_obs)"
+ck "pause-flag-obs-recorded-no-arm-obs" "" "$(st pause_obs)"
 cfg b@x.com; seed 20 1; ledger 1 2
 sed -i 's/^ledger_done=.*/ledger_done=0/' "$SDIR/smart-compact-state"   # (the same completion counts again)
 ptu Bash '{"command":"task-done docs/plan.md 2 abc -- true"}'
-st_all "pause-flag-obs-recorded-then-dropped" "phase=armed pause=0 pause_obs="
+st_all "pause-flag-obs-recorded-then-kept" "phase=armed pause=1 pause_obs="
 cfg a@x.com
-# a flag given during a compact (to-compact) is for the next planned switch: it takes the account and
-# windows of the moment this flow ends in standby (after its own switch), so a change before any later
-# completion still drops it
+# a flag given during a compact (to-compact) is for the next planned switch: it stays when this flow ends in
+# standby (after its own switch), and through a change before any later completion
 cfg a@x.com
 pcmd phase=to-compact kind=planned
 sed -i 's/^phase=to-compact$/phase=continuing/' "$SDIR/smart-compact-state"   # (compacted, switched, 繼續 typed)
 SEND_CWD="$R" send UserPromptSubmit --arg prompt "繼續"
 st_all "pause-flag-later-flow-end" "phase=standby pause=1"
-ck "pause-flag-later-flow-end-obs" "$OBS_A" "$(st pause_obs)"
+ck "pause-flag-later-flow-end-obs" "" "$(st pause_obs)"
 cfg b@x.com; seed 20 1; ledger 1 2
 ptu Bash '{"command":"task-done docs/plan.md 2 abc -- true"}'
-st_all "pause-flag-later-changed-before-completion" "phase=armed pause=0 pause_obs="
+st_all "pause-flag-later-changed-before-completion" "phase=armed pause=1 pause_obs="
 cfg a@x.com
-# the same for a flag given during the forced flow: its end (here its stopping timeout) records it
+# the same for a flag given during the forced flow: its end (here its stopping timeout) keeps it
 set_state phase=stopping kind=forced phase_at=$(( $(date +%s) - 200 )) pause=1 pause_obs=
 send Stop --arg last_assistant_message "x" --argjson background_tasks '[]' --argjson session_crons '[]'
 st_all "pause-flag-forced-end" "phase=standby pause=1"
-ck "pause-flag-forced-end-obs" "$OBS_A" "$(st pause_obs)"
+ck "pause-flag-forced-end-obs" "" "$(st pause_obs)"
 cfg b@x.com; seed 20 1; ledger 1 2
 ptu Bash '{"command":"task-done docs/plan.md 2 abc -- true"}'
-st_all "pause-flag-forced-changed-before-completion" "phase=armed pause=0 pause_obs="
+st_all "pause-flag-forced-changed-before-completion" "phase=armed pause=1 pause_obs="
 cfg a@x.com
 # armed + pause, then the forced flow takes the flow over and switches the account: back in standby
-# the flag is for the old account, so the next completion drops it instead of pausing the new window
+# the flag stays, so the next planned switch on the new account pauses too
 export FAKE_SCREEN="$T/screen-empty" FAKE_CURSOR="2 1 0"
 pcmd phase=armed armed_key=KEY1 armed_win=5h armed_resets=$R5
 sed -i 's/^phase=armed$/phase=standby/' "$SDIR/smart-compact-state"   # (the forced flow came and went)
 cfg b@x.com; seed 20 1; ledger 1 2
 ptu Bash '{"command":"task-done docs/plan.md 2 abc -- true"}'
-st_all "pause-flag-armed-forced-switch-dropped" "phase=armed pause=0 pause_obs="
+st_all "pause-flag-armed-forced-switch-kept" "phase=armed pause=1 pause_obs="
+stop "$MARK"
+st_all "pause-flag-armed-forced-switch-pauses" "phase=paused kind=planned pause=1"
 cfg a@x.com
 # armed + pause, then the window resets: the budget recovers and armed goes back to standby (cancel);
-# the next arming is in the new window and the flag is dropped
+# the next arming is in the new window and the flag stays
 pcmd phase=armed armed_key=KEY1 armed_win=5h armed_resets=$R5 ledger="$LEDP" cheap_obs="$OBS_A"
 printf '50 %s 20 %s\n' $((R5 + 18000)) $R7 > "$HWAP_HINT_DIR/usage-a@x.com-org1"
 seed 5 1; ledger 1 2
@@ -2503,7 +2505,23 @@ ptu Bash '{"command":"task-done docs/plan.md 2 abc -- true"}'
 st_all "pause-flag-armed-window-reset-cancel" "phase=standby pause=1"
 seed 20 2; ledger 1 2 3
 ptu Bash '{"command":"task-done docs/plan.md 3 abc -- true"}'
-st_all "pause-flag-armed-window-reset-dropped" "phase=armed pause=0 pause_obs="
+st_all "pause-flag-armed-window-reset-kept" "phase=armed pause=1 pause_obs="
+cfg a@x.com
+# a state file an older version wrote, with the flag's account (another one) in pause_obs: the flag holds, the
+# completion arms, pause_obs is gone once written, and the agent's stop pauses
+seed 20 1; ledger 1 2
+set_state phase=standby pause=1 pause_obs="b@x.com-org1 $R5 $R7"
+ptu Bash '{"command":"task-done docs/plan.md 2 abc -- true"}'
+st_all "pause-flag-old-state-file" "phase=armed pause=1"
+ck "pause-flag-old-state-file-no-obs-line" "0" "$(grep -c '^pause_obs=' "$SDIR/smart-compact-state")"
+stop "$MARK"
+st_all "pause-flag-old-state-file-pauses" "phase=paused kind=planned pause=1"
+# the flag next to a takeover's suppress of another account: the completion drops the suppress (the account
+# changed), the flag stays, and the flow arms
+cfg b@x.com; seed 20 1; ledger 1 2
+set_state phase=standby pause=1 suppress=1 suppress_key=KEY0 suppress_win=5h suppress_resets=$R5 suppress_takeover=1
+ptu Bash '{"command":"task-done docs/plan.md 2 abc -- true"}'
+st_all "pause-flag-suppress-account-changed" "phase=armed pause=1 suppress=0 suppress_takeover=0"
 cfg a@x.com
 unset FAKE_SCREEN FAKE_CURSOR
 

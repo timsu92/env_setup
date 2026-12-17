@@ -755,7 +755,7 @@ ck stale-round-after-switch "0|0|absent|1" "$(cat "$T/g-s.rc")|$(switched)|$(has
 # a failed switch is kept on the board for the rest of the round
 gfresh; echo fail2x > "$HMODE_FILE"; export STUB_SWITCH_RC_2=1 FAILSW=2
 gate f sidA
-ck failed-switch-not-retried "3|1|started failed 2" "$(cat "$T/g-f.rc")|$(switched)|$(bd | grep -v -e '^session' -e '^forced ' | tr '\n' ' ' | sed 's/started [0-9]*/started/; s/ *$//')" "cswap switch 2 fails: the round stays with failed 2 on it, and 2 is not tried again"
+ck failed-switch-not-retried "3|1|started failed 2 forced" "$(cat "$T/g-f.rc")|$(switched)|$(bd | grep -v '^session' | sed 's/^forced [0-9]*$/forced/' | tr '\n' ' ' | sed 's/started [0-9]*/started/; s/ *$//')" "cswap switch 2 fails: the round stays with failed 2 on it, and 2 is not tried again"
 ck failed-switch-excluded "helper|helper|helper --exclude 2" "$(grep '^helper ' "$FAKE_LOG" | grep -v 'helper accounts' | sed 's/ *$//' | paste -sd'|')" "the question after the failure carries --exclude 2"
 : > "$FAKE_LOG"; echo fail2 > "$HMODE_FILE"
 gate f2 sidB
@@ -1224,6 +1224,21 @@ send sidB PostCompact --arg trigger manual & BPID=$!
 KILLS+=("$BPID")
 hook_rcs 15 "$APID" "$BPID"
 ck planned-round-joins-existing-done "0 0|1|absent|2|" "$HRCS|$(switched)|$(has_board)|$(conts)|$(cat "$T/e-sidA" "$T/e-sidB")" "sidB compacted: both hooks end, one cswap switch, the board is gone, both got the follow-up key"
+hooks_kill
+# the same, but the window resets and sidB sits at a dialog instead: the round ends with no switch and sidA's
+# planned flow sends 繼續 on the old account
+gfresh; sim sidA 300000; sim sidB 300000
+echo sw2 > "$HMODE_FILE"
+send sidB PreToolUse --arg tool_name Bash
+echo ok > "$HMODE_FILE"; echo 'switch 2' > "$PLANNED_FILE"
+pstate sidA compacting
+SMART_COMPACT_ROUND_ASK_SEC=1 send sidA PostCompact --arg trigger manual & APID=$!
+KILLS+=("$APID")
+sleep 2
+w="$(hook_done "$APID" 0)"
+sed -i 's/"status":"busy"/"status":"waiting"/' "$SD/$(grep -l '"sidB"' "$SD"/*.json | xargs -n1 basename)"
+hook_rcs 15 "$APID"
+ck planned-waiting-reset-dissolve-continue "running|0|0|absent|1" "$w|$HRCS|$(switched)|$(has_board)|$(conts)" "sidA's planned PostCompact waits for sidB in sidB's forced round; the account is usable again and sidB goes to a dialog: sidA's hook ends, no switch, the board is gone, 繼續 goes out"
 hooks_kill
 
 # a session the user interrupted (standby, suppress) is still on the list

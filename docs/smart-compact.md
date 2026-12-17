@@ -45,6 +45,7 @@ spec B 寫的是「兩支 hook 合併成一支、一個狀態機」，程式碼�
 - **statusline 可以單獨安裝**：它只 source `common-helpers.sh`，`tasks/statusline.yml` 只部署這個檔與 `hwap-helper.sh`，其他四個檔由 `tasks/smart-compact.yml` 部署。entry hook 與 CLI 執行之前都檢查五個函式庫檔讀得到，讀不到時印出缺的檔名並以 1 結束。兩個流程單獨執行時也一樣，載入不了函式庫就印出訊息並以 1 結束，讓使用者看得出 hook 壞了
 - **部署順序**：`tasks/smart-compact.yml` 先部署四個新檔、hook 與 CLI，最後才換掉 `common-helpers.sh`，`tasks/main.yml` 也把它排在 `statusline.yml` 前面。從拆檔之前的版本升級時，舊的 hook 與 CLI 只 source `common-helpers.sh`，先換掉它的話，舊程式會找不到搬走的函式 (例如 `__gate`)
 - **部署空檔裡的新 hook**：換掉 `common-helpers.sh` 之前，新的 hook 與 CLI 會讀到舊的 `common-helpers.sh`。舊版的 `common-helpers.sh` 把狀態檔讀進 `IC_*`，新程式讀寫的是 `SC_*`，照樣寫回的話會把整份狀態寫成預設值。所以 `smart-compact-common.sh` 載入後檢查它需要的最新函式 (現在是 `__pid_alive`)、最新的狀態欄位 (`suppress_takeover`) 與最新的登記板欄位 (`__RB_VARS` 裡的 `RB_forced`) 在不在，比它早的版本單獨部署過的 `common-helpers.sh` 也擋得住，不在就印出 `smart-compact: common-helpers.sh is older than smart-compact-common.sh` 並以 1 結束，什麼都不寫
+- **部署前就在等的舊程序**：部署之前就在等名單的 gate 跑的是舊程式，它寫回登記板時會丟掉 `forced`，也不認得放行標記，所以那一輪可能不適用故事 15 的放行，或在放行之後重開一輪。這只會退回舊的行為 (一直等到名單清空或使用者介入)，重開 session 之後就恢復
 - **部署空檔裡的舊 statusline**：`statusline.yml` 換上新的 statusline 之前，舊的 statusline 讀到新的 `common-helpers.sh`。它讀的 `IC_*` 不存在，在 `set -u` 底下中斷而只印出第一行。這只影響顯示，而且只持續到同一次 role 執行換上新的 statusline 為止
 - **函式庫沒有頂層程式**：五個檔只定義常數與函式，不設 `set`、trap，不讀 stdin，也不 `exit`，因為 statusline 在 `set -u` 底下 source `common-helpers.sh`，測試也直接 source 它們來呼叫函式。兩個流程與 CLI 被 source 時，在讀 stdin 或分派指令之前就 `return 0`
 
@@ -746,7 +747,7 @@ suppress 不會讓 session 離開名單，`/smart-compact-skip` 會 (故事 9)�
 - **只有帳號用完過的一輪**：計畫切換開始的一輪帳號一直能用，沒有 reset 可言，照故事 12 等對話框 (測試列 `reset-not-forced-keeps-waiting`)
 - **等過這一輪的 planned gate 不重開一輪**：結束之後 `planned` 仍回 `switch`，在等名單的 planned gate 照平常的寫法看到登記板不見會重問、建一個新的登記板，又等同一批 session。所以 planned gate 記下它等過的登記板，看到登記板不見而放行標記正是那一輪時，直接回 1，跟 `planned` 說 `stay` 一樣 (測試列 `reset-dissolve-waiter-no-new-round`)。一般模式的 gate 不看這個標記，它重問的是自己的問題，回 `ok` 就放行，回 `switch` 代表帳號又到門檻，開新的一輪是對的
 - **等待中的 session 各自放行**：登記板不見之後走的路跟 `stay` 結束一輪時相同。強制流程自己的 compact 送「繼續」或送回被擋下的 prompt，計畫流程的 `waiting` 回到 gate 之後送「繼續」，不屬於流程的 compact 只送回被擋下的 prompt (測試列 `own-wait-prompt-reset-dissolve`、`own-wait-reset-dissolve-continue`)
-- **之後**：在等使用者的 session 被處理之後照常工作，它或別的 session 的計畫流程之後 compact 完，照故事 9 問 `planned`，可能開始一輪新的計畫切換
+- **之後**：已經啟動強制流程 (送出 `/compact` 或停下指示) 之後才跳出權限對話框的 session，放行之後它的 `/compact` 照樣執行，在原帳號 compact 一次而不切帳號。在等使用者的 session 被處理之後照常工作，它或別的 session 的計畫流程之後 compact 完，照故事 9 問 `planned`，可能開始一輪新的計畫切換
 - **判斷之後到拿鎖之間開始工作的 session**：只是開始工作、登記板上看不出來時照樣結束，它在原帳號繼續做，等下一次計畫流程 compact 完再問要不要切
 
 **statusline**：刪登記板時名單檔一起刪，所以 `⏸  Paused: waiting for …` 與 `[waiting for …]` 在下一次重繪就消失。gate 沒有每次都刪名單檔的出口 (例如 helper 出錯) 靠 35 秒的過期，所以舊清單最多多留 35 秒。
@@ -889,7 +890,7 @@ spec 只說「帳號或窗口換了」，沒有說怎麼發現，實作時用上
 
 ### 登記板的欄位一律經過 `__RB_VARS`，刪登記板一律經過 `__round_delete`
 
-- 要保留呼叫者 `RB_*` 變數的函式宣告 `local $__RB_VARS` (故意不加引號，讓它拆成多個字)，所以新增欄位只要改 `__RB_VARS` 與 `__round_read` 兩處，兩者都在 `common-helpers.sh`，寫回的 `__round_write` 在 `smart-compact-round.sh`
+- 要保留呼叫者 `RB_*` 變數的函式宣告 `local $__RB_VARS` (故意不加引號，讓它拆成多個字)，所以新增欄位要改三處：`common-helpers.sh` 的 `__RB_VARS` 與 `__round_read`，以及 `smart-compact-round.sh` 的 `__round_write`。新欄位是 `smart-compact-common.sh` 需要的最新登記板欄位時，也要把它的舊版檢查改看這個欄位
 - `__round_delete` 先寫新的結束標記再刪登記板與名單檔，結束標記寫不出來也照樣刪。`__round_dissolve` 在呼叫它之前先寫放行標記，放行標記寫不出來就不刪
 - 沒有合法 `started` 行的登記板當成沒有，但不刪掉，下一個寫入的人會整份重寫
 

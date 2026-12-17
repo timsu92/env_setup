@@ -170,9 +170,10 @@ __cs_leave() {
   return 0
 }
 
-# __planned_takeover <expected> [inputbox_fail]: the session was taken over or a step failed: standby with
-# suppress for the window the budget counts on, only while the phase still is <expected> (or
-# `nonstandby`) under the lock; else 1. The helper runs before the lock, which never spans it.
+# __planned_takeover <expected> [inputbox_fail] [user]: the session was taken over or a step failed: standby
+# with suppress for the window the budget counts on, only while the phase still is <expected> (or
+# `nonstandby`) under the lock; else 1. `user`: the user talking took it over (suppress_takeover). The
+# helper runs before the lock, which never spans it.
 # __takeover_window: that window in TW_key, TW_win and TW_resets (empty TW_win: use armed_*).
 __takeover_window() {
   local cur='' acc='' budget bwin key r5 r7
@@ -195,7 +196,7 @@ __takeover_window() {
 }
 
 __planned_takeover() {
-  local expected="$1" fail="${2:-}" bwin s_key s_win s_resets
+  local expected="$1" fail="${2:-}" who="${3:-}" bwin s_key s_win s_resets
   __takeover_window
   bwin="$TW_win" s_key="$TW_key" s_win="$TW_win" s_resets="$TW_resets"
   __cs_lock || return 1
@@ -211,7 +212,8 @@ __planned_takeover() {
     s_key="$SC_armed_key" s_win="$SC_armed_win" s_resets="$SC_armed_resets"
   fi
   __phase_set standby
-  SC_suppress=1 SC_suppress_key="$s_key" SC_suppress_win="$s_win" SC_suppress_resets="${s_resets:-0}"
+  SC_suppress=1 SC_suppress_key="$s_key" SC_suppress_win="$s_win" SC_suppress_resets="${s_resets:-0}" SC_suppress_takeover=0
+  [ "$who" != user ] || SC_suppress_takeover=1
   [ -n "$fail" ] && SC_inputbox_fail=1
   __state_write "$SDIR"
   __cs_unlock
@@ -289,7 +291,7 @@ __on_session_start() {
     __phase_set standby
     SC_pause=0 SC_pause_obs=''
     __skip_clear
-    SC_suppress=0 SC_suppress_key='' SC_suppress_win='' SC_suppress_resets=0 SC_ledger='' SC_ledger_done=0
+    SC_suppress=0 SC_suppress_key='' SC_suppress_win='' SC_suppress_resets=0 SC_suppress_takeover=0 SC_ledger='' SC_ledger_done=0
     changed=1
   fi
   [ "$changed" = 0 ] || __state_write "$SDIR"
@@ -407,6 +409,7 @@ __release_waiting() {
   kill -TERM "$1" 2>/dev/null || return 1
   __phase_set standby
   __suppress_from_armed
+  SC_suppress_takeover=1
   return 0
 }
 
@@ -457,7 +460,7 @@ __on_skip_cmd() {
         # (the takeover's suppress: the same window, else armed_*, as __planned_takeover)
         if [ -z "$bwin" ]; then s_key="$SC_armed_key" s_win="$SC_armed_win" s_resets="$SC_armed_resets"; fi
         __phase_set standby
-        SC_suppress=1 SC_suppress_key="$s_key" SC_suppress_win="$s_win" SC_suppress_resets="${s_resets:-0}"
+        SC_suppress=1 SC_suppress_key="$s_key" SC_suppress_win="$s_win" SC_suppress_resets="${s_resets:-0}" SC_suppress_takeover=0
         # (the compact may already run or be done: only the switch, the 繼續 and the round are off)
         reply="$SMART_COMPACT_SKIP_REPLY_TAKEOVER" ;;
     esac
@@ -544,7 +547,7 @@ __on_resume_cmd() {
   fi
   SC_pause=0 SC_pause_obs=''
   __skip_clear
-  SC_suppress=0 SC_suppress_key='' SC_suppress_win='' SC_suppress_resets=0
+  SC_suppress=0 SC_suppress_key='' SC_suppress_win='' SC_suppress_resets=0 SC_suppress_takeover=0
   reply="$SMART_COMPACT_RESUME_REPLY_LATER"
   if __planned_owns && [ "$SC_phase" = paused ]; then
     if __obs_same "$OBS" "$SC_cheap_obs"; then __phase_set stopped; else __phase_set standby; fi
@@ -600,7 +603,7 @@ __on_prompt() {
       # phase is an ordinary prompt.
       if [ "$SC_phase" = continuing ] && __planned_owns; then
         __phase_set standby
-        SC_suppress=0 SC_suppress_key='' SC_suppress_win='' SC_suppress_resets=0
+        SC_suppress=0 SC_suppress_key='' SC_suppress_win='' SC_suppress_resets=0 SC_suppress_takeover=0
       else
         kind=other
       fi ;;
@@ -619,6 +622,7 @@ __on_prompt() {
   if [ "$kind" = other ] && [ "$seen" = continuing ]; then
     __phase_set standby
     __suppress_from_armed
+    SC_suppress_takeover=1
     released=1 cont=1
     w_at="$SC_phase_at" w_key="$SC_suppress_key" w_win="$SC_suppress_win" w_res="$SC_suppress_resets"
   fi
@@ -641,7 +645,7 @@ __on_prompt() {
   # PostCompact was let go above: this prompt only comes during PostCompact in a turn that
   # auto-compacted, so the session stays `compacted` on the board.
   if [ "$kind" = other ] && [ "$released" = 0 ] && [ "$seen" != standby ] && [ "$seen" != armed ] && [ "$seen" != paused ]; then
-    __planned_takeover nonstandby || true
+    __planned_takeover nonstandby '' user || true
   fi
 }
 
@@ -895,7 +899,7 @@ __on_post_tool_use() {
           __suppress_holds "$SC_suppress_key" "$SC_suppress_win" "$SC_suppress_resets"
         else
           __suppress_holds "$SC_armed_key" "$SC_armed_win" "$SC_armed_resets"
-        fi || SC_suppress=0 SC_suppress_key='' SC_suppress_win='' SC_suppress_resets=0
+        fi || SC_suppress=0 SC_suppress_key='' SC_suppress_win='' SC_suppress_resets=0 SC_suppress_takeover=0
       fi
       if [ "$SC_suppress" = 0 ] && [ "$SC_skip" = 0 ] && [ -n "$n" ] && [ "$n" -le "$SMART_COMPACT_ARM_TASKS" ] && [ -n "$backend" ] && [ "$ready" = 1 ]; then
         __phase_set armed
@@ -1100,7 +1104,7 @@ __on_post_compact() {
     __state_read "$SDIR"
     if [ "$SC_phase" = waiting ] && __planned_owns; then
       __phase_set standby
-      SC_suppress=0 SC_suppress_key='' SC_suppress_win='' SC_suppress_resets=0
+      SC_suppress=0 SC_suppress_key='' SC_suppress_win='' SC_suppress_resets=0 SC_suppress_takeover=0
       __state_write "$SDIR"
     fi
     __cs_unlock

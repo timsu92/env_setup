@@ -12,8 +12,9 @@ done
 unset __sc_dir __sc_lib
 # The role replaces common-helpers.sh last, so for a moment an older one can sit next to this file. It
 # may read the state into other variable names, and a hook would then write back a state it never read.
-# The function checked is the newest one this library needs.
-declare -F __pid_alive >/dev/null || { echo "smart-compact: common-helpers.sh is older than smart-compact-common.sh" >&2; return 1; }
+# What is checked is the newest function and the newest state field this library needs.
+declare -F __pid_alive >/dev/null && [[ " ${__SC_STATE_KEYS:-} " == *" suppress_takeover "* ]] \
+  || { echo "smart-compact: common-helpers.sh is older than smart-compact-common.sh" >&2; return 1; }
 
 # ---- constants (the statusline's own are in common-helpers.sh, each flow's own in its script) ----
 # How often a waiting gate asks the helper again while it keeps its last "switch" answer.

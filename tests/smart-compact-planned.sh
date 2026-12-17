@@ -235,6 +235,7 @@ for ph in waiting to-compact compacting continuing; do
   set_state phase=$ph skip=1 pending_inject=x
   send UserPromptSubmit --arg prompt "do something else"
   st_all "takeover-$ph" "phase=standby suppress=1 skip=1 pending_inject="
+  ck "takeover-$ph-marked" "1" "$(st suppress_takeover)"
   no_stdout "takeover-$ph-quiet"
 done
 # stopped: the user talking pauses the flow before its compact instead of giving it up (no suppress);
@@ -277,6 +278,29 @@ set_state phase=continuing armed_key=ARMK armed_win=7d armed_resets=777
 send UserPromptSubmit --arg prompt "x"
 st_all "takeover-helper-error" "suppress_key=ARMK suppress_win=7d suppress_resets=777"
 printf 'usage KEY1 50 %s 20 %s 97 99 120 3\n' $((NOW + 9000)) $((NOW + 90000)) > "$T/current"
+
+# ---- only the user talking marks the suppress as a takeover's (suppress_takeover) ----
+# The suppress any other way sets, and every way that clears it, leaves the mark 0 (a stale 1 here shows it).
+set_state phase=to-compact phase_at=$(( $(date +%s) - 121 )) suppress_takeover=1 armed_key=ARMK
+send Stop
+st_all "takeover-mark-not-on-timeout" "phase=standby suppress=1 suppress_takeover=0"
+for ph in waiting continuing compacting; do
+  set_state phase=$ph suppress_takeover=1
+  send PreCompact --arg trigger manual
+  st_all "takeover-mark-not-on-foreign-compact-$ph" "phase=standby suppress=1 suppress_takeover=0"
+done
+set_state phase=to-compact suppress_takeover=1 armed_key=ARMK
+send UserPromptSubmit --arg prompt "/smart-compact-skip"
+st_all "takeover-mark-not-on-skip" "phase=standby suppress=1 skip=1 suppress_takeover=0"
+set_state phase=continuing suppress=1 suppress_key=K suppress_takeover=1
+send UserPromptSubmit --arg prompt "繼續"
+st_all "takeover-mark-cleared-by-continue" "phase=standby suppress=0 suppress_takeover=0"
+set_state phase=standby suppress=1 suppress_key=K suppress_takeover=1
+send UserPromptSubmit --arg prompt "/smart-compact-resume"
+st_all "takeover-mark-cleared-by-resume" "phase=standby suppress=0 suppress_takeover=0"
+set_state phase=standby suppress=1 suppress_key=K suppress_takeover=1
+send SessionStart --arg source startup
+st_all "takeover-mark-cleared-by-session-start" "phase=standby suppress=0 suppress_takeover=0"
 
 # ---- __planned_takeover with a stale expected phase changes nothing ----
 tk() {  # tk <expected> [arg]: runs the hook's __planned_takeover on the current state, prints its rc
@@ -539,6 +563,13 @@ for flow in planned forced; do
   printf '%s' '{"hook_event_name":"Stop","session_id":"s1"}' | "$BASH" "$T/hooks/smart-compact-$flow.sh" >"$T/out" 2>"$T/err"; rc=$?
   mv -f "$T/common-helpers.sh.off" "$T/common-helpers.sh"
   ck "older-common-helpers-newest-$flow" "rc=1 out= err=smart-compact: common-helpers.sh is older than smart-compact-common.sh" "rc=$rc out=$(cat "$T/out") err=$(cat "$T/err")"
+done
+# ... and one whose state has no suppress_takeover yet: the hook would neither read nor write it back
+for flow in planned forced; do
+  cp "$T/common-helpers.sh" "$T/common-helpers.sh.off"; sed -i 's/ suppress_takeover / /g' "$T/common-helpers.sh"
+  printf '%s' '{"hook_event_name":"Stop","session_id":"s1"}' | "$BASH" "$T/hooks/smart-compact-$flow.sh" >"$T/out" 2>"$T/err"; rc=$?
+  mv -f "$T/common-helpers.sh.off" "$T/common-helpers.sh"
+  ck "older-common-helpers-state-field-$flow" "rc=1 out= err=smart-compact: common-helpers.sh is older than smart-compact-common.sh" "rc=$rc out=$(cat "$T/out") err=$(cat "$T/err")"
 done
 # no jq: the Python fallback reads the same fields
 mkdir -p "$T/nojq"
@@ -1318,6 +1349,7 @@ ck "waiting-prompt-keeps-compacted" "compacted|1" "$BOARD_MARK"
 ck "waiting-prompt-hook-ended" "ended (ups rc=0 out=)" "$([ "$RC" != timeout ] && [ "$UPS_MS" -lt 5000 ] && echo ended || echo "still running ($RC, ${UPS_MS}ms)") (ups rc=$UPS_RC out=$(cat "$T/ups-out"))"
 ck "waiting-prompt-nothing-sent" "|" "$(switched)|$(sent)"
 st_all "waiting-prompt-standby" "phase=standby pc_pid=0"
+st_all "waiting-prompt-takeover-marked" "suppress=1 suppress_takeover=1"
 # (the same with a 1 s poll: a hook that only noticed the takeover at its next look would leave the round by
 # then; the prompt's SIGTERM gets there first, so the line stays)
 pchist 20 10; pc_cur $R5

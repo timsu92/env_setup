@@ -286,6 +286,12 @@ run "$PTU"
 mv -f "$FAKE/common-helpers.sh.off" "$FAKE/common-helpers.sh"
 ck "older-lib" "rc=1 ran= out=" "rc=$RC ran=$(ran) out=$(cat "$T/out")"
 ck "older-lib-message" "smart-compact: common-helpers.sh is older than smart-compact-common.sh" "$(cat "$T/err")"
+# one that has every function and state field but not the board's forced field
+fresh_env
+mv "$FAKE/common-helpers.sh" "$FAKE/common-helpers.sh.off"; sed '/^__RB_VARS=/s/ RB_forced//' "$FAKE/common-helpers.sh.off" > "$FAKE/common-helpers.sh"
+run "$PTU"
+mv -f "$FAKE/common-helpers.sh.off" "$FAKE/common-helpers.sh"
+ck "older-lib-no-forced" "rc=1 ran= err=smart-compact: common-helpers.sh is older than smart-compact-common.sh" "rc=$RC ran=$(ran) err=$(cat "$T/err")"
 
 # no jq: the event and the merge come from python3
 mkdir -p "$T/nojq"

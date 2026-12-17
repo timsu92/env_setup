@@ -733,4 +733,43 @@ put_back 'fix the bug more'
 hold_off
 ck own-wait-prompt-edited "keys= box=fix the bug more note=yes" "keys=$(keys) box=$(cc_rows) note=$(herr_has 'not resubmitted (input box: differs)')"
 
+# ---- the window reset while the forced flow's own PostCompact waits (#122) ----
+# The round was started by the account's limit (forced line), the account is usable again and planned still says
+# switch 2. sidB, another session, works at first; once it sits at a dialog nobody left works by itself, so the
+# round ends with no switch and the wait goes on by its own rules: the blocked prompt goes back, or 繼續.
+export SMART_COMPACT_SESSIONS_DIR="$T/sessions" SMART_COMPACT_PROJECTS_DIR="$T/projects" SMART_COMPACT_ROUND_ASK_SEC=1 STUB_PLANNED='switch 2'
+# reset_on: sidB busy with a big context and a mux, a forced board, the forced flow's own compact waiting (HPID)
+reset_on() {
+  reset; rm -rf "$T/sessions"; mkdir -p "$T/sessions" "$T/projects/-x" "$SC_TMP_BASE/-x/sidB"
+  sleep 300 & BPID=$!
+  printf '{"pid":%s,"sessionId":"sidB","cwd":"/tmp","procStart":"%s","entrypoint":"cli","status":"busy"}\n' "$BPID" "$(pstart "$BPID")" > "$T/sessions/$BPID.json"
+  printf '{"type":"assistant","isSidechain":false,"timestamp":"%s","message":{"usage":{"input_tokens":300000}}}\n' "$(date -u +%Y-%m-%dT%H:%M:%S.000Z)" > "$T/projects/-x/sidB.jsonl"
+  printf 'mux=tmux /s %%9\n' > "$SC_TMP_BASE/-x/sidB/smart-compact-state"
+  printf 'started %s\nforced %s\n' "$(date +%s)" "$(date +%s)" > "$BOARDF"
+  hw_state phase=compacting interrupted=1
+  jq -n --arg tp "$TP" '{session_id: "sess1", transcript_path: $tp, cwd: "/tmp", hook_event_name: "PostCompact", trigger: "manual"}' \
+    | SMART_COMPACT_ROUND_POLL_SEC=0.2 "$T/hooks/smart-compact.sh" >"$T/hout" 2>"$T/herr" & HPID=$!
+  local i; for ((i = 0; i < 50; i++)); do [ "$(hw phase)" = waiting ] && break; sleep 0.1; done
+}
+# to_dialog: sidB now sits at a dialog; waits up to 30 s for the held hook to end by itself
+to_dialog() {
+  sed -i 's/"status":"busy"/"status":"waiting"/' "$T/sessions/$BPID.json"
+  local i; for ((i = 0; i < 300; i++)); do kill -0 "$HPID" 2>/dev/null || break; sleep 0.1; done
+  kill -0 "$HPID" 2>/dev/null && HELD_END=running || HELD_END=done
+  [ -e "$BOARDF" ] && HELD_BOARD=present || HELD_BOARD=absent
+  hold_off; kill "$BPID" 2>/dev/null
+}
+cc_reset; reset_on
+sleep 1.5
+before="$(kill -0 "$HPID" 2>/dev/null && echo waits || echo ended)"
+send UserPromptSubmit --arg prompt 'fix the bug'
+put_back 'fix the bug'
+to_dialog
+ck own-wait-prompt-reset-dissolve "before=waits end=done board=absent keys=<CR> sent=fix the bug switched=" \
+  "before=$before end=$HELD_END board=$HELD_BOARD keys=$(keys) sent=$(head -n1 "$CC/submitted" 2>/dev/null) switched=$(switched)"
+cc_reset; reset_on
+to_dialog
+ck own-wait-reset-dissolve-continue "end=done board=absent keys=繼續${NL}<CR> switched=" "end=$HELD_END board=$HELD_BOARD keys=$(keys) switched=$(switched)"
+unset SMART_COMPACT_SESSIONS_DIR SMART_COMPACT_PROJECTS_DIR SMART_COMPACT_ROUND_ASK_SEC STUB_PLANNED
+
 exit $fail

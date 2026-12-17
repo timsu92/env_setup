@@ -196,7 +196,7 @@ __gate() {
   local abort_fn="${1:-}" defer="${2:-}" fv="${3:-}" mode="${4:-}" pl=0 hold_until=0 reset_at=0 add_tried=0 last_target='' __gate_failed=''
   # shellcheck disable=SC2086  # the board fields, split on purpose (__RB_VARS)
   local $__RB_VARS
-  local me pending='' have_pending=0 cached='' cached_id='' ask_at=0 scan_id stale
+  local me pending='' have_pending=0 cached='' cached_id='' ask_at=0 scan_id stale waited_id='' asked
   me="$(__round_token)"
   [ "$mode" != planned ] || pl=1
   # (any text after "switch " is taken for the account)
@@ -212,6 +212,10 @@ __gate() {
     __round_read
     seen=''
     [ "$RB_exists" = 0 ] || seen="$RB_id"
+    if [ "$pl" = 1 ] && [ -n "$waited_id" ] && [ "$RB_id" != "$waited_id" ] && [ "$(__round_dissolved_read)" = "$waited_id" ]; then
+      __round_list_drop; return 1
+    fi
+    asked=0
     failed="${!fv}"
     __failed_merge failed "$RB_failed"
     if [ "$have_pending" = 1 ]; then
@@ -228,7 +232,7 @@ __gate() {
       stale="$cached" cached=''
       __gate_ask "$pl" "$failed"
       result="$__HELPER_OUT"
-      ask_at=$(date +%s)
+      ask_at=$(date +%s) asked=1
       # A planned gate waiting for the round goes on when the helper fails: the wait can last hours and one
       # timed-out `cswap list` says nothing about it.
       if [ "$pl" = 1 ] && [ -n "$stale" ] && [ "$RB_id" = "$cached_id" ] && [[ "$result" == error:* ]] \
@@ -282,7 +286,7 @@ __gate() {
           __round_list_drop; __clear_hold_until; return 4
         fi
         now=$(date +%s)
-        __round_start "$now" "$seen" "$seen_ended"; src=$?
+        __round_start "$now" "$seen" "$seen_ended" "$(( 1 - pl ))"; src=$?
         [ "$src" != 2 ] || continue
         [ "$src" != 0 ] || board=1
         if [ "$defer" = 1 ]; then
@@ -316,6 +320,14 @@ __gate() {
             2)
               cached="$result" cached_id="$scan_id"
               __clear_hold_until
+              if [ "$pl" = 1 ]; then
+                waited_id="$scan_id"
+                # (planned mode only asks planned: in a forced round, its own question tells whether the window reset)
+                if [ "$asked" = 1 ] && [ "$RB_forced" != 0 ] && __gate_ask 0 "$failed" 2>/dev/null && [ "$__HELPER_OUT" = ok ]; then
+                  __round_reset_dissolve "$scan_id" "$(date +%s)" "$me"
+                  case $? in 0) __round_list_drop; return 1 ;; 2) continue ;; esac
+                fi
+              fi
               # (the list for the statusline: written every lap, and removed when it is empty)
               __round_list_write "$scan_id" "$(date +%s)" "$detail"
               # (only with a list: when the list is empty another session holds the right to switch, and
@@ -395,8 +407,9 @@ __gate() {
         last_target=''
         if [ "$result" = ok ] && [ "$RB_exists" = 1 ] && [ -x "$__HELPER_PATH" ]; then
           # A round is on and the account is usable: the planned query decides whether it is still wanted. The
-          # clear only applies to the board looked at before the question. On `switch`, maybe no gate waits for
-          # the list any more, so this one nudges.
+          # clear only applies to the board looked at before the question. On `switch`, a forced round in which
+          # only sessions that wait for the user are left ends here; otherwise maybe no gate waits for the list
+          # any more, so this one nudges.
           if __round_check_due "$(date +%s)"; then
             __gate_ask 1 "$failed"
             case "$__HELPER_OUT" in
@@ -406,8 +419,8 @@ __gate() {
                 # when it was replaced or a board was deleted meanwhile, nothing is nudged)
                 if [ "$(__round_ended_read)" = "$__CHECKED_ENDED" ] && __round_is "$__CHECKED_ID"; then
                   now=$(date +%s)
-                  detail="$(__round_waiting_detail "$now")"
-                  [ -z "$detail" ] || __round_nudge "$now" "$detail" "$__CHECKED_ID"
+                  __round_reset_dissolve "$__CHECKED_ID" "$now" "$me"; crc=$?
+                  [ "$crc" != 1 ] || [ -z "$__ROUND_DETAIL" ] || __round_nudge "$now" "$__ROUND_DETAIL" "$__CHECKED_ID"
                 fi ;;
             esac
           fi

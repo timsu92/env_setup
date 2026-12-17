@@ -98,6 +98,28 @@ board "started 1000"
 got="$(icx '__round_read; printf "%s|%s" "$RB_gen" "$RB_id"')"
 ck round-read-no-gen "|1000" "$got" "a board without a gen line (an older one) still reads, its identity is its started"
 
+# forced: when a gate's own question first said switch in this round (the account ran out)
+fresh
+icx '__round_start 1000 "" "" 1'; rc=$?
+ck round-start-forced "0|started 1000
+forced 1000" "$rc|$(bd)" "__round_start 1000 with forced 1 makes the board with a forced line"
+icx '__round_start 2000 "" "" 1'
+ck round-start-forced-kept "started 1000
+forced 1000" "$(bd)" "a second forced __round_start 2000 keeps the first forced time"
+board "started 1000" "gen g1" "session s1 compacted 1100"
+icx '__round_start 2000 g1 "" 1'; rc=$?
+ck round-start-forced-joins "0|started 1000
+forced 2000
+session s1 compacted 1100" "$rc|$(bd)" "a board with no forced line that a forced __round_start 2000 joins gets forced 2000"
+board "started 1000" "gen g1"
+icx '__round_start 2000 g1 "" 0'; rc=$?
+ck round-start-not-forced "0|started 1000" "$rc|$(bd)" "__round_start with forced 0 (the planned query's switch) writes no forced line"
+board "started 1000" "forced 1200" "forced x" "session s1 compacted 1300"
+got="$(icx '__round_read; printf "%s" "$RB_forced"; __round_mark s2 compacting 1400; __round_read; printf "|%s" "$RB_forced"')"
+ck round-read-forced "1200|1200" "$got" "__round_read gives RB_forced (a forced line that is not a number is skipped), and a write keeps it"
+board "started 1000"
+ck round-read-no-forced "0" "$(icx '__round_read; printf "%s" "$RB_forced"')" "no forced line: RB_forced is 0"
+
 fresh
 icx '__round_mark s1 compacting 1000'; rc=$?
 ck round-mark-only-when-exists "0|absent" "$rc|$([ -e "$BOARD" ] && echo present || echo absent)" "no board: __round_mark does not make one"
@@ -632,6 +654,100 @@ gfresh; board "started $NOW"; echo 'switch 3' > "$PLANNED_FILE"
 gate p sidA
 ck planned-switch-keeps-round "0|0|present" "$(cat "$T/g-p.rc")|$(switched)|$(has_board)" "ok but planned says switch 3: the gate lets the turn through and the board stays"
 
+# The window reset during a round the account's limit started (a forced line on the board), while planned still
+# says switch: when every session the round still waits for waits for the user, the round ends with no switch
+# rstate <sid> <line>...: adds lines to a session's state file (sim wrote its mux)
+rstate() { local f="$SC_TMP_BASE/-x/$1/smart-compact-state"; shift; printf '%s\n' "$@" >> "$f"; }
+# dissolved <id>: whether the dissolved marker names round <id>
+dissolved() { [ "$(cat "$SC_TMP_BASE/smart-compact-round.dissolved" 2>/dev/null)" = "$1" ] && echo yes || echo no; }
+# rboard [<line>...]: a forced board, round g1, sidA skipped; the helper says ok, planned says switch 3
+rboard() { gfresh; board "started $NOW" "gen g1" "forced $NOW" "session sidA skipped $NOW" "$@"; echo 'switch 3' > "$PLANNED_FILE"; }
+export GATE_TIMEOUT=60
+
+gfresh; echo sw2 > "$HMODE_FILE"; sim sidB 300000 waiting
+SMART_COMPACT_ROUND_ASK_SEC=2 gate_bg r sidA
+until_ok 10 '[ -e "$LISTA" ]'
+forced="$(grep -c '^forced ' "$BOARD")"
+echo 'switch 3' > "$PLANNED_FILE"; echo ok > "$HMODE_FILE"
+ck reset-dissolve-dialog "1|0|0|absent" "$forced|$(wait_rc r 8)|$(switched)|$(has_board)" "the gate's own question said switch 2 (the board gets a forced line), then ok with planned saying switch 3, sidB at a dialog: the gate returns 0, no switch, the board is gone"
+
+gfresh; echo 'switch 3' > "$PLANNED_FILE"; sim sidB 300000
+gate_bg mp sidA "" "" planned
+until_ok 10 '[ -e "$LISTA" ]'
+ck gate-planned-no-forced "present|0" "$(has_board)|$(grep -c '^forced ' "$BOARD")" "a round the planned query started has no forced line"
+gate_kill
+
+for c in paused pause-flag box-wait; do
+  rboard; sim sidB 300000 busy
+  case "$c" in
+    paused) rstate sidB phase=paused kind=planned "phase_at=$NOW" ;;
+    pause-flag) rstate sidB phase=armed kind=planned "phase_at=$NOW" pause=1 ;;
+    box-wait) live; rstate sidB phase=queued kind=forced "phase_at=$NOW" "box_wait_pid=$LP" "box_wait_start=$LS" ;;
+  esac
+  gate d sidA
+  ck "reset-dissolve-$c" "0|0|absent|yes" "$(cat "$T/g-d.rc")|$(switched)|$(has_board)|$(dissolved g1)" "sidB is busy but $c (waits for the user): the round ends, no switch, the dissolved marker names it"
+done
+
+rboard; sim sidB 300000 busy
+gate d sidA
+ck reset-busy-keeps-waiting "0|0|present|no" "$(cat "$T/g-d.rc")|$(switched)|$(has_board)|$(dissolved g1)" "sidB works by itself: the gate lets its turn through and the round goes on"
+rboard; sim sidB 300000 waiting; sim sidC 300000 busy %2
+gate d sidA
+ck reset-mixed-keeps-waiting "0|present" "$(switched)|$(has_board)" "sidB at a dialog, sidC working: the round goes on"
+rboard "session sidC compacting $NOW"; sim sidB 300000 waiting
+gate d sidA
+ck reset-compacting-keeps-waiting "0|present" "$(switched)|$(has_board)" "sidB at a dialog, sidC compacting on the board: the round goes on"
+rboard; sim sidB 300000 waiting; sim sidC 300000 busy %2
+gate d sidC
+ck reset-self-working-keeps-waiting "0|present" "$(switched)|$(has_board)" "the gate runs in sidC, which works and still has to compact (the list never names itself): the round goes on"
+gfresh; board "started $NOW" "gen g1" "session sidA compacted $NOW"; echo 'switch 3' > "$PLANNED_FILE"; sim sidB 300000 waiting
+gate d sidC
+ck reset-not-forced-keeps-waiting "0|present" "$(switched)|$(has_board)" "a round the planned query started (no forced line): sidB's dialog is waited for as before"
+rboard; echo stay > "$PLANNED_FILE"; sim sidB 300000 waiting
+gate d sidA
+ck reset-stay-ends-round "0|absent|no" "$(switched)|$(has_board)|$(dissolved g1)" "planned says stay: the round ends as before (no dissolved marker)"
+rboard
+gate d sidA
+r1="$(cat "$T/g-d.rc")|$(has_board)"
+gate p sidA "" "" planned
+ck reset-empty-list-switches "0|present|0|1|absent" "$r1|$(cat "$T/g-p.rc")|$(switched)|$(has_board)" "nobody left to wait for: nothing ends the round, and the planned gate switches as usual"
+
+# a planned gate that waits for the list asks its own question too, every time it asks planned again
+rboard; sim sidB 300000 waiting
+gate p sidC "" "" planned
+ck reset-dissolve-planned-waiter "1|0|absent|yes" "$(cat "$T/g-p.rc")|$(switched)|$(has_board)|$(dissolved g1)" "a planned gate in a forced round, its own question says ok, sidB at a dialog: it ends the round and returns 1, no switch"
+# a planned gate that waited for a round another gate ended does not start a new one (planned still says switch)
+rboard; sim sidB 300000 busy
+SMART_COMPACT_ROUND_ASK_SEC=600 gate_bg w sidC "" "" planned
+until_ok 10 '[ -e "$LISTF.sidC" ]'
+sed -i 's/"status":"busy"/"status":"waiting"/' "$SD"/*.json
+gate d sidA
+ck reset-dissolve-waiter-no-new-round "absent|1|absent|0" "$(has_board)|$(wait_rc w 8)|$(has_board)|$(switched)" "sidC's planned gate waits for sidB, sidB goes to a dialog, sidA's gate ends the round: sidC's gate returns 1 and makes no new board"
+
+# Review Focus: a session starts compacting after the roll call, before the lock
+rboard; sim sidB 300000 waiting
+export GATE_PRE='eval "$(declare -f __round_waiting_detail | sed "1s/^__round_waiting_detail/__wd0/")"; __round_waiting_detail() { __wd0 "$@"; __round_mark sidC compacting "$(date +%s)"; }'
+gate d sidA
+unset GATE_PRE
+ck reset-dissolve-board-changed "0|0|present|1|no" "$(cat "$T/g-d.rc")|$(switched)|$(has_board)|$(grep -c '^session sidC compacting' "$BOARD")|$(dissolved g1)" "sidC is marked compacting between the roll call and the lock: the round goes on"
+# Review Focus: two planned gates decide in the same lap: one ends the round, neither makes a new one
+rboard; echo sw2 > "$HMODE_FILE"; sim sidB 300000 waiting
+SMART_COMPACT_ROUND_ASK_SEC=2 gate_bg t1 sidC "" "" planned; SMART_COMPACT_ROUND_ASK_SEC=2 gate_bg t2 sidD "" "" planned
+until_ok 10 '[ -e "$LISTF.sidC" ] && [ -e "$LISTF.sidD" ]'
+echo ok > "$HMODE_FILE"
+ck reset-dissolve-two-gates "1|1|0|absent" "$(wait_rc t1 8)|$(wait_rc t2 8)|$(switched)|$(has_board)" "two planned gates wait, then the account is usable: both return 1, no switch, no board is made again"
+# Review Focus: the dialog closes while planned is asked
+rboard; sim sidB 300000 waiting
+export PLANNED_HOOK='sed -i "s/\"status\":\"waiting\"/\"status\":\"busy\"/" "$SMART_COMPACT_SESSIONS_DIR"/*.json'
+gate d sidA
+unset PLANNED_HOOK
+ck reset-dialog-closed-keeps-waiting "0|present" "$(switched)|$(has_board)" "sidB's dialog closes (busy) while planned is asked: the round goes on"
+# Review Focus: an idle session with a cold cache is not on the list, so it does not keep the round
+rboard; sim sidB 300000 waiting; SIM_AGE=4000 sim sidD 300000 idle %4
+gate d sidA
+ck reset-dissolve-cold-idle-ignored "0|absent|yes" "$(switched)|$(has_board)|$(dissolved g1)" "sidB at a dialog, sidD idle with a cold cache: the round ends"
+unset GATE_TIMEOUT
+
 gfresh; board "started $NOW"
 gate s sidA
 ck stale-round-after-switch "0|0|absent|1" "$(cat "$T/g-s.rc")|$(switched)|$(has_board)|$(grep -c '^helper planned' "$FAKE_LOG")" "a board is left over and the helper says ok, planned says stay: the gate clears it"
@@ -639,7 +755,7 @@ ck stale-round-after-switch "0|0|absent|1" "$(cat "$T/g-s.rc")|$(switched)|$(has
 # a failed switch is kept on the board for the rest of the round
 gfresh; echo fail2x > "$HMODE_FILE"; export STUB_SWITCH_RC_2=1 FAILSW=2
 gate f sidA
-ck failed-switch-not-retried "3|1|started failed 2" "$(cat "$T/g-f.rc")|$(switched)|$(bd | grep -v '^session' | tr '\n' ' ' | sed 's/started [0-9]*/started/; s/ *$//')" "cswap switch 2 fails: the round stays with failed 2 on it, and 2 is not tried again"
+ck failed-switch-not-retried "3|1|started failed 2" "$(cat "$T/g-f.rc")|$(switched)|$(bd | grep -v -e '^session' -e '^forced ' | tr '\n' ' ' | sed 's/started [0-9]*/started/; s/ *$//')" "cswap switch 2 fails: the round stays with failed 2 on it, and 2 is not tried again"
 ck failed-switch-excluded "helper|helper|helper --exclude 2" "$(grep '^helper ' "$FAKE_LOG" | grep -v 'helper accounts' | sed 's/ *$//' | paste -sd'|')" "the question after the failure carries --exclude 2"
 : > "$FAKE_LOG"; echo fail2 > "$HMODE_FILE"
 gate f2 sidB

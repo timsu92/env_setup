@@ -202,10 +202,6 @@ __round_unlock() {
   return 0
 }
 
-# A function that must leave the caller's board variables alone declares `local $__RB_VARS`
-# (unquoted on purpose), so a new field is added here and in __round_read, and nowhere else.
-__RB_VARS="RB_exists RB_started RB_failed RB_switching_sid RB_switching_at RB_sessions RB_gen RB_id RB_checked"
-
 # __round_mark_of <sessionId>: `<state> <epoch>` of that session in RB_sessions, or nothing. Always 0.
 __round_mark_of() {
   local s st e out=''
@@ -230,6 +226,7 @@ __round_write() {
     [ -z "$RB_failed" ] || printf 'failed %s\n' "$RB_failed"
     [ -z "$RB_switching_sid" ] || printf 'switching %s %s\n' "$RB_switching_sid" "$RB_switching_at"
     [ "$RB_checked" = 0 ] || printf 'checked %s\n' "$RB_checked"
+    [ "$RB_forced" = 0 ] || printf 'forced %s\n' "$RB_forced"
     while read -r s st e; do
       [ -z "$s" ] || printf 'session %s %s %s\n' "$s" "$st" "$e"
     done <<< "$RB_sessions"
@@ -243,10 +240,11 @@ __round_newgen() {
   RB_id="$RB_gen"
 }
 
-# __round_start <now> [<seen id> [<seen ended>]]: under the lock, creates the board when there is none.
-# 0 when a board exists afterwards, 1 when it could not be made. 2 when the round the caller saw is
-# over: that board is gone or replaced, or the ended marker changed (which also catches a round made
-# and deleted with no board at either end); nothing is made then.
+# __round_start <now> [<seen id> [<seen ended> [<forced>]]]: under the lock, creates the board when there
+# is none. 0 when a board exists afterwards, 1 when it could not be made. 2 when the round the caller saw
+# is over: that board is gone or replaced, or the ended marker changed (which also catches a round made
+# and deleted with no board at either end); nothing is made then. <forced> 1 (the gate's own question
+# said switch) sets the board's `forced` to <now> unless it has one.
 __round_start() {
   local rc=0
   __round_lock || return 1
@@ -257,6 +255,10 @@ __round_start() {
   elif [ "$RB_exists" = 0 ]; then
     RB_started="${1:-0}"
     __round_newgen
+    [ "${4:-0}" != 1 ] || RB_forced="${1:-0}"
+    __round_write || rc=1
+  elif [ "${4:-0}" = 1 ] && [ "$RB_forced" = 0 ]; then
+    RB_forced="${1:-0}"
     __round_write || rc=1
   fi
   __round_unlock
@@ -380,6 +382,45 @@ __round_clear_if() {
       rc=1
     else
       __round_delete
+    fi
+  fi
+  __round_unlock
+  return "$rc"
+}
+
+# The dissolved marker names the last round that ended with no switch because only sessions that wait
+# for the user were left (__round_dissolve): a planned gate that waited for that round must not ask
+# again and make a new board, since the planned query still says switch.
+__round_dissolved_file() { printf '%s/smart-compact-round.dissolved' "$(__tmp_dir)"; }
+
+__round_dissolved_read() {
+  local m=''
+  { read -r m < "$(__round_dissolved_file)"; } 2>/dev/null || true
+  printf '%s' "$m"
+}
+
+# __round_dissolve <id> <sessions> <token>: under the lock, ends round <id> with no switch, only while the
+# board is still that round, its session lines are still <sessions> (what the caller decided on) and no
+# other holder has an unexpired claim. The marker is written before the delete, so a reader that finds
+# the board gone finds the marker too; no marker, no delete. 0 when the board is gone afterwards.
+__round_dissolve() {
+  # shellcheck disable=SC2086  # the board fields, split on purpose (__RB_VARS)
+  local $__RB_VARS
+  local rc=1 now f tmp
+  now=$(date +%s)
+  __round_lock || return 1
+  __round_read
+  if [ "$RB_exists" = 1 ] && [ "$RB_id" = "${1:-}" ] && [ "$RB_sessions" = "${2:-}" ] \
+      && { [ -z "$RB_switching_sid" ] || [ "$RB_switching_sid" = "${3:-}" ] \
+        || [ $(( now - RB_switching_at )) -ge "$SMART_COMPACT_SWITCH_CLAIM_TTL_SEC" ]; }; then
+    f="$(__round_dissolved_file)"
+    if [ ! -d "$f" ] && tmp="$(mktemp "$f.XXXXXX" 2>/dev/null)"; then
+      if { printf '%s\n' "$RB_id" > "$tmp" && mv -f "$tmp" "$f"; } 2>/dev/null; then
+        __round_delete
+        rc=0
+      else
+        rm -f "$tmp" 2>/dev/null
+      fi
     fi
   fi
   __round_unlock
@@ -604,7 +645,7 @@ __round_nudge_open() {
 # one) has not started compacting. A session at a dialog or one that waits for the user does not hold
 # back: none of them compacts by itself, so the idle ones would wait until their cache is nearly cold.
 __round_nudge_held() {
-  local now="${1:-0}" sid status st e pid ssid sstatus roll transcript ctx hot mux need
+  local now="${1:-0}" sid status st e
   while IFS=$'\t' read -r sid _ _ status _; do
     [ -n "$sid" ] && [ "$status" = busy ] || continue
     read -r st e <<< "$(__round_mark_of "$sid")"
@@ -612,17 +653,52 @@ __round_nudge_held() {
     ! __round_waits_user "$sid" </dev/null 2>/dev/null || continue
     return 0
   done <<< "${2:-}"
-  read -r st e <<< "$(__round_mark_of "${4:-}")"
+  __round_self_working "$now" "${3:-}" "${4:-}"
+}
+
+# __round_self_working <now> <scan> <self>: 0 while that session (the caller's own, which the list never
+# names) still has to compact and works by itself: no mark on the board (the caller's RB_sessions) or only
+# `sent`, busy, needed by the roll call, not waiting for the user.
+__round_self_working() {
+  local now="${1:-0}" st e pid ssid sstatus roll transcript ctx hot mux need
+  read -r st e <<< "$(__round_mark_of "${3:-}")"
   case "$st" in ''|sent) ;; *) return 1 ;; esac
   while IFS=$'\t' read -r pid ssid sstatus _; do
-    [ "$ssid" = "${4:-}" ] && [ "$sstatus" = busy ] || continue
+    [ "$ssid" = "${3:-}" ] && [ "$sstatus" = busy ] || continue
     roll="$(__session_roll "$pid" "$ssid" "$sstatus" "$now" </dev/null 2>/dev/null)"
     IFS=$'\t' read -r transcript ctx hot mux need <<< "$roll"
     [ "$need" = yes ] || return 1
     ! __round_waits_user "$ssid" </dev/null 2>/dev/null || return 1
     return 0
-  done <<< "${3:-}"
+  done <<< "${2:-}"
   return 1
+}
+
+# __round_reset_dissolve <id> <now> <token>: for a gate that found the account usable while planned still
+# says switch. Round <id> ends with no switch (__round_dissolve) when it is forced and every session it
+# still waits for waits for the user (at a dialog, or __round_waits_user), none of them `compacting` on the
+# board, and this gate's own session does not work by itself. 0: ended. 1: it goes on, and __ROUND_DETAIL
+# holds the list that was looked at. 2: the board is gone or changed meanwhile.
+__ROUND_DETAIL=''
+
+__round_reset_dissolve() {
+  # shellcheck disable=SC2086  # the board fields, split on purpose (__RB_VARS)
+  local $__RB_VARS
+  local now="${2:-0}" snap sid status st e
+  __ROUND_DETAIL=''
+  __round_read
+  [ "$RB_exists" = 1 ] && [ "$RB_id" = "${1:-}" ] || return 2
+  snap="$RB_sessions"
+  __ROUND_DETAIL="$(__round_waiting_detail "$now")"
+  [ "$RB_forced" != 0 ] && [ -n "$__ROUND_DETAIL" ] || return 1
+  while IFS=$'\t' read -r sid _ _ status _; do
+    [ -n "$sid" ] || continue
+    read -r st e <<< "$(__round_mark_of "$sid")"
+    if [ "$st" = compacting ] && [ $(( now - e )) -lt "$SMART_COMPACT_COMPACT_TTL_SEC" ]; then return 1; fi
+    [ "$status" = waiting ] || __round_waits_user "$sid" </dev/null 2>/dev/null || return 1
+  done <<< "$__ROUND_DETAIL"
+  ! __round_self_working "$now" "$(__sessions_scan 2>/dev/null)" "$(__round_self)" || return 1
+  __round_dissolve "$1" "$snap" "${3:-}" || return 2
 }
 
 # __round_waits_user <sessionId>: 0 when that session waits for the user and will not compact by itself:

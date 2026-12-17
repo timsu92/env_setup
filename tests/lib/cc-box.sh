@@ -14,7 +14,8 @@
 # bottom border), cursor-off (the cursor sits this many characters before the
 # end of the last row) or cursor-row/cursor-col (its row and column; C-u
 # deletes what is before it in its row, or at column 0 joins the row to the one
-# above, C-e goes to the end of the row, Down one row down),
+# above, C-e goes to the end of the row, Down/Up one row down/up; Up on the first
+# row or Down on the last one is logged to $CC/violations: it would leave the box),
 # cs-noop / cu-noop (the key does nothing, as with a dialog
 # open), before-cs (text the user types right before C-s acts), after-cu (text
 # the user types right after C-u), dialog (a permission dialog is open, drawn
@@ -24,7 +25,13 @@
 # holds its text: drawn above the box with Claude Code 2.1.346's `⎿  Queued ·`
 # line, and an empty box shows `Press up to edit queued messages`, cursor at
 # column 2; #101), copy-mode (the pane is in tmux's copy mode: the cursor
-# query says pane_in_mode 1, so the box reads unsure), on-capture (a script run before each capture,
+# query says pane_in_mode 1; `send-keys -X cancel` leaves it), mode-stuck (a mode
+# such as clock-mode that `-X cancel` cannot leave), view (the most rows the box
+# shows, 10 in Claude Code 2.1.346 at 30 lines: a taller box shows rows top..top+view-1
+# with top = clamp(cursor row - view/2, 0, rows - view), as measured, `─── ↑ N more`
+# on the top border and `─── ↓ M more` on the bottom one, and a first row shown that
+# is not the first row indented like a continuation row), placeholder (the grey
+# suggestion an empty box shows, cursor at column 2, until text is typed), on-capture (a script run before each capture,
 # with $CC/ncap counting captures). A key sent while dialog is set is logged to
 # $CC/violations. cc_draw writes the screen and the cursor
 # into $FAKE_SCREEN_DIR for pane $CC_PANE (default %3).
@@ -60,22 +67,34 @@ draw() {
     if [ -e "$CC/hint" ]; then lines+=("$(cat "$CC/hint")"); else lines+=(''); fi
   elif [ -e "$CC/hint" ]; then lines+=("$(cat "$CC/hint")"); else lines+=(''); fi
   lines+=("$RULE")
+  local n top=0 h cr below=0 shown
+  n=${#rows[@]} h="$(cat "$CC/view" 2>/dev/null)"; [ -n "$h" ] || h=$n
+  cr="$(cat "$CC/cursor-row" 2>/dev/null)"; [ -n "$cr" ] || cr=$((n - 1))
+  if [ "$n" -gt "$h" ]; then
+    top=$((cr - h / 2)); [ "$top" -le $((n - h)) ] || top=$((n - h)); [ "$top" -ge 0 ] || top=0
+    below=$((n - h - top))
+  fi
+  if [ "$top" -gt 0 ]; then lines[-1]="─── ↑ $top more $RULE"; fi
   if [ "${#rows[@]}" = 0 ]; then
-    if [ -e "$CC/queued" ]; then lines+=("❯${NB}Press up to edit queued messages"); else lines+=("❯$NB"); fi
+    if [ -e "$CC/queued" ]; then lines+=("❯${NB}Press up to edit queued messages")
+    elif [ -e "$CC/placeholder" ]; then lines+=("❯$NB$(cat "$CC/placeholder")")
+    else lines+=("❯$NB"); fi
     y=$((${#lines[@]} - 1)); x=2
   else
-    lines+=("❯$NB${rows[0]}")
-    for r in "${rows[@]:1}"; do lines+=("  $r"); done
+    shown=("${rows[@]:top:h}")
+    if [ "$top" = 0 ]; then lines+=("❯$NB${shown[0]}"); else lines+=("  ${shown[0]}"); fi
+    for r in "${shown[@]:1}"; do lines+=("  $r"); done
     y=$((${#lines[@]} - 1)); last="${rows[-1]}"; x=$((2 + ${#last} - $(cat "$CC/cursor-off" 2>/dev/null || echo 0)))
     if [ -e "$CC/cursor-row" ]; then
-      y=$((${#lines[@]} - ${#rows[@]} + $(cat "$CC/cursor-row"))); x=$((2 + $(cat "$CC/cursor-col")))
+      y=$((${#lines[@]} - ${#shown[@]} + cr - top)); x=$((2 + $(cat "$CC/cursor-col")))
     fi
   fi
-  if [ -e "$CC/more" ]; then lines+=("$RULE $(cat "$CC/more") ─"); else lines+=("$RULE"); fi
+  if [ "$below" -gt 0 ]; then lines+=("─── ↓ $below more $RULE")
+  elif [ -e "$CC/more" ]; then lines+=("$RULE $(cat "$CC/more") ─"); else lines+=("$RULE"); fi
   # (a bash match, not a grep: draw runs on every key and capture)
   if [[ "${rows[*]}" == *'[Pasted text #'* ]]; then lines+=('  paste again to expand'); else lines+=('  ? for shortcuts'); fi
   printf '%s\n' "${lines[@]}" > "$FAKE_SCREEN_DIR/${CC_PANE:-%3}"
-  printf '%s %s %s\n' "$x" "$y" "$([ -e "$CC/copy-mode" ] && echo 1 || echo 0)" > "$FAKE_SCREEN_DIR/${CC_PANE:-%3}.cursor"
+  printf '%s %s %s\n' "$x" "$y" "$([ -e "$CC/copy-mode" ] || [ -e "$CC/mode-stuck" ] && echo 1 || echo 0)" > "$FAKE_SCREEN_DIR/${CC_PANE:-%3}.cursor"
   if [ -e "$CC/screen-mode" ]; then
     # (and the queued line's ⎿ and · as their low bytes, #101)
     sed -e "s/❯$NB/o$(printf '\xa0')/" -e 's/─/\x00/g' -e "s/⎿/$(printf '\xbf')/" -e "s/Queued ·/Queued $(printf '\xb7')/" \
@@ -127,6 +146,7 @@ paste() {
 }
 append() {  # text: appended to the last row
   local -a rows=()
+  rm -f "$CC/placeholder"
   [ -s "$CC/rows" ] && mapfile -t rows < "$CC/rows"
   [ "${#rows[@]}" = 0 ] && rows=('')
   rows[-1]+="$1"
@@ -156,11 +176,16 @@ case "$1" in
   *) exit 0 ;;
 esac
 shift
-lit=0 keys=()
+lit=0 xcmd=0 keys=()
 while [ $# -gt 0 ]; do
-  case "$1" in -l) lit=1 ;; -t) shift ;; *) keys+=("$1") ;; esac
+  case "$1" in -l) lit=1 ;; -X) xcmd=1 ;; -t) shift ;; *) keys+=("$1") ;; esac
   shift
 done
+if [ "$xcmd" = 1 ]; then
+  # (only copy mode's cancel; the fake tmux runs this only while the pane is in a mode)
+  [ "${keys[*]}" = cancel ] && [ -e "$CC/copy-mode" ] || exit 1
+  rm -f "$CC/copy-mode"; draw; exit 0
+fi
 if [ "$lit" = 1 ]; then
   t="${keys[-1]}"
   [ -e "$CC/dialog" ] && echo "typed while a dialog is open: $t" >> "$CC/violations"
@@ -203,7 +228,12 @@ for k in "${keys[@]}"; do
       printf '%s\n' "${rows[@]}" > "$CC/rows"; [ "${#rows[@]}" -gt 0 ] || : > "$CC/rows"
       continue ;;
     C-e) r="${rows[cr]:-}"; ccol=${#r}; moved=1 ;;
-    Down) [ "$cr" -lt $((${#rows[@]} - 1)) ] && cr=$((cr + 1)); r="${rows[cr]:-}"; [ "$ccol" -le "${#r}" ] || ccol=${#r}; moved=1 ;;
+    Down)
+      if [ "$cr" -lt $((${#rows[@]} - 1)) ]; then cr=$((cr + 1)); else echo "Down on the last row" >> "$CC/violations"; fi
+      r="${rows[cr]:-}"; [ "$ccol" -le "${#r}" ] || ccol=${#r}; moved=1 ;;
+    Up)
+      if [ "$cr" -gt 0 ]; then cr=$((cr - 1)); else echo "Up on the first row" >> "$CC/violations"; fi
+      r="${rows[cr]:-}"; [ "$ccol" -le "${#r}" ] || ccol=${#r}; moved=1 ;;
     C-u)
       [ -e "$CC/cu-noop" ] && continue
       [ "${#rows[@]}" -gt 0 ] || continue

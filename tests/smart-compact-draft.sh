@@ -175,10 +175,75 @@ wait_rows() {  # <name> <capture after which the box changes> <change script> <w
   send PreToolUse --arg tool_name Bash
   ck "$1" "$4 ncap>=$2" "$(keys) ncap>=$([ "$(cat "$CC/ncap")" -ge "$2" ] && echo "$2" || cat "$CC/ncap")"
 }
-cc_reset 'line 7' 'line 8'; echo 'draft stashed' > "$CC/hint"; printf '↓ 3 more' > "$CC/more"; cc_draw
-wait_rows start-draft-hint-wait-more 4 ": > '$CC/rows'; rm -f '$CC/hint' '$CC/more'" "/compact${NL}<CR>"
 cc_reset 'see [Pasted text #1 +20 lines]'; echo 'draft stashed' > "$CC/hint"; cc_draw
 wait_rows start-draft-hint-wait-pasted 4 "rm -f '$CC/hint'" "C-s${NL}/compact${NL}<CR>"
+# ---- a draft taller than the box under a hint (#128): every row read by moving the cursor (never out of the box),
+# then cleared one Ctrl+U at a time from the last row, /compact, typed back. The model's box shows 4 of the 12 rows
+# (an empty one among them) and logs any Up on the first row or Down on the last one as a violation ----
+TALL=(); for i in $(seq 1 12); do TALL+=("line $i"); done; TALL[5]=''
+tall() {  # [cursor row] [rows...]: these rows (default TALL) in a box that shows 4, the user's own stash under the hint
+  local cr="${1:-}"; shift 2>/dev/null
+  reset; if [ $# -gt 0 ]; then cc_reset "$@"; else cc_reset "${TALL[@]}"; fi
+  echo 4 > "$CC/view"; echo 'draft stashed' > "$CC/hint"; echo mine > "$CC/stash"
+  if [ -n "$cr" ]; then echo "$cr" > "$CC/cursor-row"; echo 0 > "$CC/cursor-col"; fi
+  cc_draw; seq_set "switch 2"
+}
+nkey() { keys | grep -o "\b$1\b" | wc -l; }
+moves() { echo "up=$(nkey Up) down=$(nkey Down) cu=$(nkey C-u)"; }
+viol() { cat "$CC/violations" 2>/dev/null; }
+tall_ok() {  # <name>: /compact went into an empty box, the draft is back as it was, the user's stash untouched, nothing left the box
+  ck "$1" "submitted=/compact $COMPACT${NL}<CR> box=$(printf '%s\n' "${TALL[@]}") stash=mine violations= state=queued" \
+    "submitted=$(cat "$CC/submitted" 2>/dev/null) box=$(cc_rows) stash=$(cc_stash) violations=$(viol) state=$(hw phase)"
+}
+tall; send PreToolUse --arg tool_name Bash
+tall_ok start-draft-hint-tall
+ck start-draft-hint-tall-file "mode=retype${NL}readable=0${NL}$(printf '%s\n' "${TALL[@]}")" "$(draft_file)"
+# (11 Up to the first row and 11 Down back to the last one to read it, then 11 newlines and 11 non-empty rows to clear:
+# the empty row takes one Ctrl+U, every other row two, the first row one)
+ck start-draft-hint-tall-keys "up=11 down=11 cu=22" "$(moves)"
+# the cursor in the middle, rows hidden above and below it
+tall 5; send PreToolUse --arg tool_name Bash
+tall_ok start-draft-hint-tall-middle
+# copy mode on top of it: left first
+tall; : > "$CC/copy-mode"; cc_draw; send PreToolUse --arg tool_name Bash
+tall_ok start-draft-hint-tall-copy-mode
+ck start-draft-hint-tall-copy-mode-first "-X cancel" "$(keys | head -n1)"
+# the box shows Claude Code's placeholder once it is empty: that is empty, not the user typing
+tall; echo 'Try "fix lint errors"' > "$CC/placeholder"; cc_draw; send PreToolUse --arg tool_name Bash
+tall_ok start-draft-hint-tall-placeholder
+# the user moves the cursor while the rows are read: that read stops (the cursor goes back by the counts the screen shows),
+# the next look reads it again
+tall; printf '[ "$1" = 6 ] && [ ! -e "%s/moved" ] && { : > "%s/moved"; echo 2 > "%s/cursor-row"; echo 0 > "%s/cursor-col"; bash "%s" draw; }; true\n' "$CC" "$CC" "$CC" "$CC" "$T/cc.sh" > "$CC/on-capture"
+send PreToolUse --arg tool_name Bash
+tall_ok start-draft-hint-tall-cursor-moved
+# the user's own paste hidden above the screen: nothing is cleared, the cursor goes back where it was, and the box is not
+# read again while it looks the same; once the user empties the box the flow goes on
+tall '' "${TALL[0]}" 'see [Pasted text #1 +5 lines]' "${TALL[@]:2}"
+printf '[ "$1" = 40 ] && { : > "%s/rows"; rm -f "%s/hint" "%s/view"; bash "%s" draw; }; true\n' "$CC" "$CC" "$CC" "$T/cc.sh" > "$CC/on-capture"
+send PreToolUse --arg tool_name Bash
+ck start-draft-hint-tall-hidden-pasted "up=11 down=11 cu=0 violations= last=/compact|<CR> stash=mine" "$(moves) violations=$(viol) last=$(keys | tail -n2 | paste -sd'|') stash=$(cc_stash)"
+# a paste on the screen: waited out as before, the cursor never moves
+tall '' "${TALL[@]:0:11}" 'see [Pasted text #1 +5 lines]'
+printf '[ "$1" = 10 ] && { : > "%s/rows"; rm -f "%s/hint" "%s/view"; bash "%s" draw; }; true\n' "$CC" "$CC" "$CC" "$T/cc.sh" > "$CC/on-capture"
+send PreToolUse --arg tool_name Bash
+ck start-draft-hint-tall-visible-pasted "up=0 down=0 cu=0 last=/compact|<CR>" "$(moves) last=$(keys | tail -n2 | paste -sd'|')"
+# the user types right after the first Ctrl+U: the clearing stops and what it cleared goes back, so no word is lost;
+# no /compact, the switch is direct
+tall; printf 'X' > "$CC/after-cu"; seq_set "switch 2" "switch 2" "switch 2"
+send PreToolUse --arg tool_name Bash
+ck start-draft-hint-tall-user-types "compact=0 box=$(printf '%s\n' "${TALL[@]:0:11}")${NL}Xline 12 switched=cswap switch 2 violations=" \
+  "compact=$(keys | grep -c '^/compact') box=$(cc_rows) switched=$(switched) violations=$(viol)"
+# another process holds the box's lock: no key until it lets go
+tall; LF="$SC_TMP_BASE/smart-compact-box-$(printf '%s %s' "$T/sock" %3 | cksum | cut -d' ' -f1).lock"
+( exec 9>>"$LF"; flock 9; sleep 1; echo RELEASED >> "$FAKE_LOG" ) & HOLD=$!; sleep 0.3
+send PreToolUse --arg tool_name Bash; wait "$HOLD"
+ck start-draft-hint-tall-locked "moves-before-release=0" "moves-before-release=$(sed -n '1,/^RELEASED$/p' "$FAKE_LOG" | grep -cE ' send-keys -t %3 .*(Up|Down|C-u)')"
+tall_ok start-draft-hint-tall-locked-then
+# after the compact the box still shows only part of the draft: not compared, said so, no follower left waiting
+tall; send PreToolUse --arg tool_name Bash
+send PreCompact --arg trigger manual; seq_set "switch 2" "switch 2"
+send PostCompact --arg trigger manual
+ck start-draft-hint-tall-postcompact "note=yes switched=cswap switch 2" "note=$(grep -q 'a draft is back in the input box (not compared' "$T/err" && echo yes || echo "no: $(cat "$T/err")") switched=$(switched)"
 # more than one line under a hint (#99): read back with its newlines, cleared, /compact, pasted back
 reset; cc_reset 'ab' 'cd ef'; echo 'draft stashed' > "$CC/hint"; cc_draw; seq_set "switch 2"
 send PreToolUse --arg tool_name Bash

@@ -2,14 +2,20 @@
 # Rows for the forced flow's start on an input box it cannot read (unsure, #116): the flow starts all the
 # same (queued, the stop request goes out) but types no /compact; a follower looks at the box every
 # SMART_COMPACT_BOX_POLL_SEC and types /compact once it can be read, the way __forced_start would have.
-# The box is tests/lib/cc-box.sh's model; tmux's copy mode (its copy-mode knob) is what makes it unsure.
+# The box is tests/lib/cc-box.sh's model; a mode that `send-keys -X cancel` cannot leave (its mode-stuck knob, like
+# tmux's clock-mode) is what makes it unsure. tmux's copy mode is left instead (#128): the last section.
 # Usage: smart-compact-forced-unsure.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib/draft-hook.sh"
 LOG="$SDIR/smart-compact-restore.log"
 NOW=$(date +%s)
 ctx() { printf '{"hookSpecificOutput":{"hookEventName":"%s","additionalContext":"%s"}}' "$1" "$STOP"; }
-unsure_on() { : > "$CC/copy-mode"; cc_draw; }
-unsure_off() { rm -f "$CC/copy-mode"; cc_draw; }
+# (every look sends the stuck mode one `-X cancel`, which fails there as tmux's does in clock-mode and is no key
+# for Claude Code, so keys leaves it out; the copy mode rows count it in the log)
+eval "all_$(declare -f keys)"
+keys() { all_keys | grep -vx -e '-X cancel'; }
+cancels() { grep -c ' send-keys -t %3 -X cancel$' "$FAKE_LOG"; }
+unsure_on() { : > "$CC/mode-stuck"; cc_draw; }
+unsure_off() { rm -f "$CC/mode-stuck"; cc_draw; }
 # alive <pid>: none (no pid), alive, or dead. A zombie is dead: it has exited, and whether it is reaped depends on
 # what the container's pid 1 does with orphans (bash reaps them, su as pid 1 does not), not on the follower
 alive() {
@@ -82,7 +88,7 @@ ck unsure-draft-compact "C-s${NL}/compact${NL}<CR>" "$(keys)"
 ck unsure-draft-file "mode=stash${NL}readable=1${NL}my draft" "$(draft_file)"
 ck unsure-draft-stashed "my draft" "$(cc_stash)"
 
-# a dialog after the copy mode: still waited out, no key until it is gone
+# a dialog after the stuck mode: still waited out, no key until it is gone
 start
 : > "$CC/dialog"; unsure_off; sleep 0.6
 ck unsure-dialog-waits "keys= phase=queued follower=alive" "keys=$(keys) phase=$(hw phase) follower=$(alive "$BW")"
@@ -241,6 +247,18 @@ unsure_off; bw_done
 ck unsure-fail-keys "C-s" "$(keys)"
 ck unsure-fail-switched "cswap switch 2" "$(switched)"
 ck unsure-fail-state "standby kind= box_wait_pid=0 draft=<none>" "$(hw phase) kind=$(hw kind) box_wait_pid=$(hw box_wait_pid) draft=$(draft_file)"
+
+# ---- tmux's copy mode (#128): left with one `-X cancel`, then the start goes on as with a readable box ----
+copy_start() {
+  reset; cc_reset "$@"; : > "$CC/copy-mode"; cc_draw; seq_set "switch 2"
+  send PreToolUse --arg tool_name Bash
+}
+copy_start
+ck copy-mode-empty "cancels=1 first=-X cancel keys=/compact${NL}<CR> phase=queued box_wait_pid=0 mode=gone" \
+  "cancels=$(cancels) first=$(all_keys | head -n1) keys=$(keys) phase=$(hw phase) box_wait_pid=$(hw box_wait_pid) mode=$([ -e "$CC/copy-mode" ] && echo still || echo gone)"
+ck copy-mode-empty-out "$(ctx PreToolUse)" "$(out)"
+copy_start 'my draft'
+ck copy-mode-draft "cancels=1 keys=C-s${NL}/compact${NL}<CR> stash=my draft box_wait_pid=0" "cancels=$(cancels) keys=$(keys) stash=$(cc_stash) box_wait_pid=$(hw box_wait_pid)"
 
 # ---- no tmux or screen: the direct switch, as before ----
 reset; cc_reset; unsure_on; seq_set "switch 2" "switch 2" "switch 2"

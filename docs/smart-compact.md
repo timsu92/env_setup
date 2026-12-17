@@ -66,7 +66,7 @@ spec B 寫的是「兩支 hook 合併成一支、一個狀態機」，程式碼�
   - `continuing`：計畫流程已經打入「繼續」，等它送達
 - **kind**：這個 phase 屬於哪種流程，`planned` 或 `forced`，`standby` 時是空的。計畫流程把 `kind=forced` 的 phase 一律看成 `standby`，強制流程也只認 `kind=forced` 而且 phase 是 `queued`、`stopping`、`compacting`、`waiting` 的狀態 (`__planned_owns`、`__forced_owns`)。強制流程在自己的程式裡把 `standby` 叫做 `idle`
 - **skip、skip_key、skip_win、skip_resets**：使用者用 `/smart-compact-skip` 取消這個窗口的計畫切換 (故事 4)，連同當時的帳號、窗口與它的 reset 時間記下來，鍵跟 suppress 一樣。帳號與那個窗口的 reset 時間沒變時 (`__skip_holds`)，計畫流程不進入 `armed`，一輪的點名也不列它、不 nudge 它。窗口或帳號換了就失效，`SessionStart` 與 `/smart-compact-resume` 也清掉它 (`__skip_clear`)，回到 `standby` 不會清它
-- **pause**：使用者用 `/smart-compact-pause` 設的旗標，計畫流程到 compact 之前改成進入 `paused`。流程離開 `paused` 時用掉，`SessionStart` 與 `/smart-compact-resume` 也清掉，回到 `standby`、帳號或窗口換了都不會清它 (故事 20)。舊版留下的 `pause_obs` 行讀的時候跳過，下一次寫入就消失
+- **pause**：使用者用 `/smart-compact-pause` 設的旗標，計畫流程到 compact 之前改成進入 `paused`。流程離開 `paused` 時用掉，`SessionStart`、`/smart-compact-resume` 與任何 phase 下的 `/smart-compact-skip` 也清掉，回到 `standby`、帳號或窗口換了都不會清它 (故事 20)。舊版留下的 `pause_obs` 行讀的時候跳過，下一次寫入就消失
 - **user_compact**：使用者在 `paused` 時自己 compact (或 auto-compact)，或接手之後自己手動 compact 的那一次流程，切完帳號不送「繼續」
 - **suppress**：計畫流程被接手或逾時後設的抑制旗標，連同 `suppress_key`/`suppress_win`/`suppress_resets` 記下當時的帳號與窗口。只要目前的帳號與那個窗口的 reset 時間沒變 (誤差在 helper 的 3 秒容許內)，計畫流程就不再進入 `armed`，帳號換了或窗口 reset 了才解除
 - **suppress_takeover**：這份 suppress 是使用者說話接手時設的 (1)，不是逾時、signal、skip 或流程自己放棄時設的 (0)。只有它是 1 時，同一個窗口內的手動 `/compact` 才會換帳號 (故事 4 的〈接手之後在同一個窗口自己 `/compact`…〉)。清掉 suppress 時一起清成 0，舊的狀態檔沒有這個欄位時讀成 0

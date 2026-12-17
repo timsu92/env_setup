@@ -65,16 +65,21 @@ e2e 新增的量測情境 `probe-box-scroll` (`tests/roles/claude_code/smart-com
 
 ## 決策
 
-- Ruling: 移動游標 (掃描與清除) 都在每個 pane 一把的 box lock (`flock -n`，`<暫存目錄>/smart-compact-box-<cksum>.lock`) 底下做，拿不到就當成這次讀不出完整原文 — 同一個框可能同時被主 agent 與 subagent 的兩個強制流程 hook，或兩個在等的 gate 的 nudge 看到，兩邊同時按 Up/Down，各自算好的次數就不準而會移出框 — 錯了的代價是拿不到鎖的一方多等一次 (強制流程 `SMART_COMPACT_BOX_POLL_SEC`，nudge 下一圈)
+- Ruling: 移動游標 (掃描與清除) 都在每個 pane 一把的 box lock (`flock`，`<暫存目錄>/smart-compact-box-<cksum>.lock`) 底下做。掃描拿不到鎖就當成這次讀不出完整原文 (強制流程 `SMART_COMPACT_BOX_POLL_SEC` 後再看，nudge 下一圈)；清除則最多等 10 秒 (review M2 後改)，因為走到清除時流程已經寫好 `queued`，拿不到鎖就得放棄整次 `/compact`、直接切帳號，而拿著鎖的只會是同一個框的另一次掃描，幾秒內一定放開 — 同一個框可能同時被主 agent 與 subagent 的兩個強制流程 hook，或兩個在等的 gate 的 nudge 看到，兩邊同時按 Up/Down，各自算好的次數就不準而會移出框 — 錯了的代價是清除最多晚 10 秒開始；10 秒還拿不到時照舊放棄這次 `/compact`
 - Ruling: 掃描在 `__box_plan` 裡做 (在拿 state lock 或登記板的 claim 之前)，掃完把游標移回原位 — `__box_plan` 的呼叫端原本就在拿鎖之前決定怎麼處理草稿，box lock 已經讓掃描不會互撞，移回原位讓掃描對使用者與之後的比對都像沒發生 — 錯了的代價是 claim 失敗的 nudge 也動過一次游標 (會移回原位)
 - Ruling: 掃描前先確認框 0.3 秒內沒變，掃到 paste 時記下當時畫面的指紋 (`smart-compact-box-<cksum>.pasted`)，畫面沒變就不再掃 — 使用者正在打字時移動游標會讓字打到別的行；強制流程每 2 秒重看、nudge 每一圈都看，不記的話游標會一直跳 — 錯了的代價是使用者把藏起來的 paste 刪掉又把畫面恢復成一模一樣時要等畫面變了才重掃
 - Ruling: 超出框高度時每按一次 Ctrl+U 就重讀一次框，而不是一次按 `2N-1` 次 — 使用者定下的規則是「Ctrl+U 只刪游標所在那一列、兩列要按三次」，一次一個鍵是同一套規則最細的做法，也就是 ticket 的「每清一行前後都重讀框」；而清到後面藏起來的行才捲進畫面，沒辦法先算好總次數 — 錯了的代價是 40 列的草稿要按約 80 次鍵、每次等重繪，大約幾秒
+- Ruling: 每個 Ctrl+U 之後最多等 `SMART_COMPACT_BOX_REDRAW_SEC` (預設 3 秒) 讓框重繪 (review M4 後從 1 秒放寬) — e2e `probe-box-scroll` 在閒置的 2.1.346 量到一次 Ctrl+U 到框重繪是 3 到 6 毫秒 (20 次)，忙著輸出的 session 會慢一些；這個上限只在對不上時才用滿，而逾時的代價是放棄 `/compact`、新帳號全價重讀，比多等幾秒貴得多 — 錯了的代價是使用者真的動了框而畫面又沒變成別的樣子時 (例如 Ctrl+U 被吃掉) 要多等到 3 秒才停下
+- Ruling: 每個 Ctrl+U 之前看 tmux 的 `#{session_activity}`，跟清除開始時 (移到最後一列之後、Ctrl+E 之前) 讀到的不同就停下並打回 (review I2) — Docker 實測：tmux 自己的 `send-keys` 不會動它，attach 的 client 收到按鍵才會動，`resize-window` 也不會；選它而不是 `#{client_activity}`，是因為 hook 沒有自己的 client，`display-message -t <pane>` 讀 session 的值最直接，也涵蓋接在同一個 session 的每個 client。不用「最近 1 到 2 秒」而用「跟開始時不同」，是因為使用者剛打完草稿就開始清時，前者會讓每次清除都停下 — 剩下的窗口：(1) 它只有秒的解析度，跟讀基準值同一秒內的按鍵看不出來；(2) 讀完 activity 到 Ctrl+U 抵達之間的幾十毫秒；(3) 從別的 session (grouped session) 打進同一個 pane 的鍵。落在這些窗口的字會被那個 Ctrl+U 連同那一列一起刪掉而偵測不到 — 錯了的代價是這種字仍可能少掉一兩個，但整份原文一定有備份 (下一條)
+- Ruling: 清除停下時一律先 `__box_save` 一份完整原文，再看框收不收得了字才打回：先退出 copy mode (copy mode 裡打的字都給 copy mode)，`__mux_inputbox_state` 是 `draft`、`empty` 或 `placeholder` 才打，其他 (`dialog`、`unsure`) 不打；打回之後框不是 `draft` 時 note 照「打不回去」寫 (review I1、I2) — 強制流程的 rc 1 會刪掉草稿檔，打回又可能被 copy mode 或對話框吃掉，備份是唯一不靠畫面的副本 — 錯了的代價是每次停下都多一個 0600 備份檔 (note 寫出路徑，不會自動刪)
+- Ruling: 停下時先看畫面還是不是按鍵之前的樣子：是的話 (例如那個 Ctrl+U 被 copy mode 吃掉) 從按鍵前的狀態算清掉的原文，不是才把最後一鍵當成已生效 — 減少 review I1 說的「多一列」— 錯了的代價是畫面剛好在按鍵前的樣子而鍵其實晚到時少打回一列，但整份原文有備份
 - Ruling: 每一列要按幾次 Ctrl+U 照 `__box_unwrap` 判斷的斷點決定：換行開頭的列 2 次 (清空、刪換行)，自動換行或硬切的續列 1 次 — 實測續列一次 Ctrl+U 就整列不見 — 錯了的代價是遇到 `__box_unwrap` 判斷錯的三種情況 (見它的註解) 時重讀對不上而停下，把清掉的打回去
-- Ruling: 中途停下時，把最後按的那個鍵當成已經生效來算清掉的原文 — 鍵沒生效時多打回一列 (重複)，鍵生效卻當成沒生效時會少一列 (弄丟)，寧可重複 — 錯了的代價是使用者剛好在打字的極少數情況下框裡有一列重複
+- Ruling: 中途停下而畫面已經不是按鍵前的樣子時，把最後按的那個鍵當成已經生效來算清掉的原文 — 鍵沒生效時多打回一列 (重複)，鍵生效卻當成沒生效時會少一列 (弄丟)，寧可重複 — 錯了的代價是使用者剛好在打字的極少數情況下框裡有一列重複
 - Ruling: 超出框高度的 retype 在草稿檔寫 `readable=0` — `readable` 在 `PostCompact` 的意思是「能在畫面上比對」，打回去的草稿仍然超出畫面，寫 1 的話 `PostCompact` 會交給背景程序等到 `SMART_COMPACT_RESTORE_GIVEUP_SEC` — 錯了的代價是這種草稿 compact 之後只確認框裡有草稿，不逐字比對 (它在 `/compact` 之後就已經由程式打回去)
 - Ruling: copy mode 的退出放在 `__mux_inputbox_state`，由呼叫端設 `BOX_LEAVE_COPY_MODE=1` 開啟 (強制流程的腳本全域、`__round_nudge` local)，只送一次 `-X cancel`，退出後仍在 mode (例如疊了別的 mode) 就是 `unsure` — 所有看框的地方都先經過它；強制流程包括 `PostCompact` 之後的比對與「繼續」，spec 寫的是「強制流程看自己的輸入框」— 錯了的代價是強制流程在 compact 之後比對草稿時也會退出使用者的 copy mode
 - Ruling: e2e `forced-unsure-box` 改用 tmux 的 clock-mode 讓框看不懂，最後用 `copy-mode -q` 退出 — copy mode 現在會自動退出，量到 clock-mode 的 `-X cancel` 退不出 — 錯了的代價是之後 tmux 讓 `-X cancel` 也能退出 clock-mode 時這個情境要換做法
 - Ruling: 不改 `smart-compact-common.sh` 檢查舊版 lib 的那一行 — 新函式都在 `smart-compact-input-field.sh`，role 在同一個 task 裡比 hook 先裝它，`common-helpers.sh` 沒有新東西；那一行加檢查反而會讓部署空檔裡「新的 `smart-compact-common.sh` 配還沒換的 `smart-compact-input-field.sh`」時舊 hook 回報錯誤 — 錯了的代價是部署空檔內舊 hook 配新 lib 時，比對超出框高度的草稿對不上而退回直接切帳號 (只有那幾秒)
+- Ruling: M3 維持每次退出 — 使用者裁決，平常不用 copy mode (用 full screen mode) — 若有人在等待期間要用 copy mode 會被踢出
 
 ## Review Focus
 
@@ -94,3 +99,16 @@ spec 暗示但原本的測試沒覆蓋、最可能出事的情況，每條一列
 | nudge 遇到 copy mode：退出再照常送 | `nudge-copy-mode` |
 | 計畫流程遇到 copy mode：不送 `-X cancel` | `planned-copy-mode-not-left` |
 | `-X cancel` 退不出 (clock-mode 之類)：照舊 `unsure` | `box-tmux-stuck-mode` |
+
+## 修正輪 1 (review I1、I2、M2、M4，Codex P2)
+
+每一項先補一列在修正前會失敗的測試 (修正前的程式配新測試，在 Docker 確認失敗)：
+
+| 問題 | 修正 | 測試列 |
+| --- | --- | --- |
+| P2：`$(…)` 吃掉草稿結尾的換行 | `__box_unwrap` 的輸出後面接 `x` 再去掉 | `start-draft-hint-tall-trailing-newline` |
+| I1：打回前沒確認 pane 收得了字 | `__box_tall_stop`：先存備份、退出 copy mode、框是 `draft`/`empty`/`placeholder` 才打回，打回後再看一次 | `start-draft-hint-tall-copy-mode-midway` (假框在 copy mode 時把鍵記進 `eaten`) |
+| I2 (a)：停下時完整原文沒有副本 | 停下一律 `__box_save`，強制流程與 nudge 的 note 寫出路徑 | `start-draft-hint-tall-user-types-saved`、`nudge-draft-hint-tall-user-types` |
+| I2 (b)(c)：Ctrl+U 之前剛打的字偵測不到 | 每個 Ctrl+U 前比對 `#{session_activity}`；假框新增 `before-cu` | `start-draft-hint-tall-user-types-before-cu` |
+| M2：清除拿不到鎖就放棄 `/compact` | 清除最多等鎖 10 秒 | `start-draft-hint-tall-clear-waits-lock` |
+| M4：每鍵只等 1 秒 | `SMART_COMPACT_BOX_REDRAW_SEC`，預設 3 秒 | (只放寬上限，沒有新行為可測) |

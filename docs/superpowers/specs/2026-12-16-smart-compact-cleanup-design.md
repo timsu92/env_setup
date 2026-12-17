@@ -103,6 +103,7 @@ smart compact 的四份 spec (A 帳號判斷、B 兩種流程合併、C 多 sess
   - 這個窗口下過 skip 的 session 不這樣做
   - 已經有等待切換在進行時，任何 compact 照舊由強制流程的 PostCompact 留住 (`__hw_hold_foreign` 那條)，等這一次一起切，不重複處理
   - 不看 task 預算與 context 門檻，因為 compact 已經做完了
+  - 流程在 `to-compact` 已經打了 `/compact`、使用者在它開始前剛好送出訊息而接手時 (流程檢查完框、按 Enter 前撞時間，流程只在閒置時打 `/compact`，平常不會排隊)，之後才執行的這個 `/compact` 也照這條處理 (使用者 2026-12-17 決定)。PreCompact 分得出這個 compact 是流程打的 (說明文字是 `SMART_COMPACT_PLANNED_COMPACT_TEXT`)，但不論是誰打的，compact 都已經發生了，所以趁這次問要不要換帳號
 - **窗口 reset 的特例** (使用者 2026-12-16 決定，選「只算等使用者操作的」)：等待切換中 gate 發現原帳號又能用、helper 的 `planned` 仍回 `switch` 時，名單上還沒 compact 的 session 全都是在等使用者操作的 (對話框開著、`paused`、帶 pause 旗標的 `standby`/`armed`)，就結束這次等待、不切帳號、所有 session 放行。名單上還有在自己跑的 session 時照原本的規則繼續等。名單空了照常切
 - **pause 只由使用者解除** (使用者 2026-12-16 決定)：pause 旗標與 `paused` 不再因帳號或窗口改變而清掉或當成沒有。解除的方式只剩 resume、skip、使用者自己 compact (`paused` 的離開方式)、`SessionStart` 的 startup/resume/clear，以及強制切換的升級。12-15 的裁決「帳號或窗口已經換了的旗標當成沒有」作廢
 - **cache 冷了一律不等** (使用者 2026-12-16 決定)：點名判斷要不要等一個 session 時，cache 冷 (最後一次請求超過 cache 的有效時間) 就不等，不再只限 `idle`/`shell`。`busy` (例如一個工具跑了超過一小時) 與 `waiting` (卡在對話框) 的 session cache 冷了也不等，不替它送 `/compact`。強制流程的 gate 在它自己的事件照常處理它

@@ -170,9 +170,10 @@ __cs_leave() {
   return 0
 }
 
-# __planned_takeover <expected> [inputbox_fail] [user]: the session was taken over or a step failed: standby
-# with suppress for the window the budget counts on, only while the phase still is <expected> (or
-# `nonstandby`) under the lock; else 1. `user`: the user talking took it over (suppress_takeover). The
+# __planned_takeover <expected> [inputbox_fail] [user|user-before-compact]: the session was taken over or a step
+# failed: standby with suppress for the window the budget counts on, only while the phase still is <expected> (or
+# `nonstandby`) under the lock; else 1. `user`: the user talking took it over (suppress_takeover);
+# `user-before-compact`: in to-compact, so a compact that started meanwhile goes on as the takeover's. The
 # helper runs before the lock, which never spans it.
 # __takeover_window: that window in TW_key, TW_win and TW_resets (empty TW_win: use armed_*).
 __takeover_window() {
@@ -211,14 +212,14 @@ __planned_takeover() {
   if [ -z "$bwin" ]; then
     s_key="$SC_armed_key" s_win="$SC_armed_win" s_resets="$SC_armed_resets"
   fi
-  if [ "$who" = user ] && [ "$SC_phase" = compacting ] && [ "$SC_user_compact" = 0 ]; then
-    # The flow's compact is already on: it goes on as the compact after a takeover (user_compact).
+  if [ "$who" = user-before-compact ] && [ "$SC_user_compact" = 0 ] && { [ "$SC_phase" = compacting ] || [ "$SC_phase" = waiting ]; }; then
+    # The flow's compact started since: it goes on as the compact after a takeover (user_compact).
     SC_user_compact=1 SC_pending_inject=''
   else
     __phase_set standby
   fi
   SC_suppress=1 SC_suppress_key="$s_key" SC_suppress_win="$s_win" SC_suppress_resets="${s_resets:-0}" SC_suppress_takeover=0
-  [ "$who" != user ] || SC_suppress_takeover=1
+  [ -z "$who" ] || SC_suppress_takeover=1
   [ -n "$fail" ] && SC_inputbox_fail=1
   __state_write "$SDIR"
   __cs_unlock
@@ -631,15 +632,24 @@ __on_prompt() {
     released=1 cont=1
     w_at="$SC_phase_at" w_key="$SC_suppress_key" w_win="$SC_suppress_win" w_res="$SC_suppress_resets"
   fi
+  # The flow's own compact already on is kept as the compact after a takeover (user_compact), also in this same
+  # lock: its PostCompact may move on to waiting before the budget's window is known.
+  if [ "$kind" = other ] && [ "$seen" = compacting ] && [ "$SC_user_compact" = 0 ]; then
+    SC_user_compact=1 SC_pending_inject=''
+    __suppress_from_armed
+    SC_suppress_takeover=1
+    released=1 cont=2
+    w_at="" w_key="$SC_suppress_key" w_win="$SC_suppress_win" w_res="$SC_suppress_resets"
+  fi
   __state_write "$SDIR"
   __unlock
-  # Only over the standby this takeover wrote.
-  if [ "$cont" = 1 ]; then
+  # Only over the suppress this takeover wrote (for continuing, only over its standby too).
+  if [ "$cont" != 0 ]; then
     __takeover_window
     if [ -n "$TW_win" ] && __lock "$LOCK"; then
       __state_read "$SDIR"
-      if [ "$SC_phase" = standby ] && [ "$SC_phase_at" = "$w_at" ] && [ "$SC_suppress" = 1 ] \
-          && [ "$SC_suppress_key" = "$w_key" ] && [ "$SC_suppress_win" = "$w_win" ] && [ "$SC_suppress_resets" = "$w_res" ]; then
+      if { [ "$cont" = 2 ] || { [ "$SC_phase" = standby ] && [ "$SC_phase_at" = "$w_at" ]; }; } \
+          && [ "$SC_suppress" = 1 ] && [ "$SC_suppress_takeover" = 1 ] && [ "$SC_suppress_key" = "$w_key" ] && [ "$SC_suppress_win" = "$w_win" ] && [ "$SC_suppress_resets" = "$w_res" ]; then
         SC_suppress_key="$TW_key" SC_suppress_win="$TW_win" SC_suppress_resets="${TW_resets:-0}"
         __state_write "$SDIR"
       fi
@@ -650,14 +660,17 @@ __on_prompt() {
   # PostCompact was let go above: this prompt only comes during PostCompact in a turn that
   # auto-compacted, so the session stays `compacted` on the board.
   if [ "$kind" = other ] && [ "$released" = 0 ] && [ "$seen" != standby ] && [ "$seen" != armed ] && [ "$seen" != paused ]; then
-    __planned_takeover nonstandby '' user || true
+    if [ "$seen" = to-compact ]; then __planned_takeover nonstandby '' user-before-compact || true
+    else __planned_takeover nonstandby '' user || true; fi
   fi
 }
 
-# __takeover_compact_due: on SC_*, whether a manual compact now is the one after a takeover (story 4): standby
-# with the takeover's suppress, no skip and no round (the forced flow's PostCompact holds a compact then).
+# __takeover_compact_due: on SC_*, whether a manual compact now is the one after a takeover (story 4): standby, or
+# still compacting a takeover's compact (a new compact means that one was cancelled), with the takeover's
+# suppress, no skip and no round (the forced flow's PostCompact holds a compact then).
 __takeover_compact_due() {
-  [ "$SC_phase" = standby ] && [ "$SC_suppress" = 1 ] && [ "$SC_suppress_takeover" = 1 ] && [ "$SC_skip" = 0 ] && ! __round_exists
+  { [ "$SC_phase" = standby ] || { [ "$SC_phase" = compacting ] && [ "$SC_user_compact" = 1 ] && __planned_owns; }; } \
+    && [ "$SC_suppress" = 1 ] && [ "$SC_suppress_takeover" = 1 ] && [ "$SC_skip" = 0 ] && ! __round_exists
 }
 
 __on_precompact() {

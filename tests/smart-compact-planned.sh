@@ -253,6 +253,15 @@ st_all "takeover-precompact-between" "phase=compacting user_compact=1 suppress=1
 set_state phase=compacting kind=planned user_compact=1
 send UserPromptSubmit --arg prompt "do something else"
 st_all "takeover-compacting-user-compact" "phase=standby user_compact=0 suppress=1"
+# ... and the compact is kept when its PostCompact moves on to waiting while the takeover asks the helper for its
+# window: the prompt's first lock already made it the takeover's compact
+set_state phase=compacting kind=planned armed_key=ARMK armed_win=5h armed_resets=9
+STUB_SIDE='[ "$1" = current ] && printf "phase=waiting\nkind=planned\npc_pid='"$CLEAN_PID"'\n" >> "'"$SDIR"'/smart-compact-state"; true' send UserPromptSubmit --arg prompt "do something else"
+st_all "takeover-compacting-then-waiting" "phase=waiting user_compact=1 suppress=1 suppress_takeover=1"
+# ... also when the prompt's first lock saw to-compact and both PreCompact and PostCompact ran during the helper
+set_state phase=to-compact armed_key=ARMK armed_win=5h armed_resets=9
+STUB_SIDE='[ "$1" = current ] && printf "phase=waiting\nkind=planned\npc_pid='"$CLEAN_PID"'\n" >> "'"$SDIR"'/smart-compact-state"; true' send UserPromptSubmit --arg prompt "do something else"
+st_all "takeover-to-compact-then-waiting" "phase=waiting user_compact=1 suppress=1 suppress_takeover=1"
 # stopped: the user talking pauses the flow before its compact instead of giving it up (no suppress);
 # paused stays paused, whatever the user says
 set_state phase=stopped skip=1 dirty=2 armed_key=K armed_win=5h armed_resets=123
@@ -2332,6 +2341,30 @@ set_state phase=to-compact armed_key=KEY1 armed_win=5h armed_resets=$R5; rm -f "
 PATH="$T/swapbin:$PATH" pflow planned PreCompact --arg trigger manual
 st_all "takeover-before-precompact-lock" "phase=compacting user_compact=1 suppress=1 suppress_takeover=1"
 ck "takeover-before-precompact-lock-swapped" "yes" "$([ "$(cat "$T/swap-n" 2>/dev/null)" -ge 3 ] && echo yes)"
+# ... it goes back once only: when the state changed again before the second lock (here: a timeout's standby, not
+# the takeover's), the compact is left alone and this time nothing switches
+cat > "$T/swapbin/flock" <<SWAP
+#!/bin/bash
+n=\$(( \$(cat "$T/swap-n" 2>/dev/null || echo 0) + 1 )); echo "\$n" > "$T/swap-n"
+[ "\$n" != 3 ] || cp "$T/swap-state" "$SDIR/smart-compact-state"
+[ "\$n" != 5 ] || cp "$T/swap-state2" "$SDIR/smart-compact-state"
+exec $(command -v flock) "\$@"
+SWAP
+set_state phase=standby $TKS suppress_takeover=0; cp "$SDIR/smart-compact-state" "$T/swap-state2"
+set_state phase=to-compact armed_key=KEY1 armed_win=5h armed_resets=$R5; rm -f "$T/swap-n"
+PATH="$T/swapbin:$PATH" pflow planned PreCompact --arg trigger manual
+st_all "takeover-before-precompact-lock-again" "phase=standby user_compact=0 suppress=1 suppress_takeover=0"
+ck "takeover-before-precompact-lock-again-swapped" "yes" "$([ "$(cat "$T/swap-n" 2>/dev/null)" -ge 5 ] && echo yes)"
+# A manual /compact while still compacting after a takeover (the compact before it was cancelled: Esc, or nothing
+# to compact, so no PostCompact came): that compact is over, so this one is the takeover's compact again
+set_state phase=compacting kind=planned phase_at=$(( $(date +%s) - 300 )) user_compact=1 $TKS suppress_takeover=1
+send PreCompact --arg trigger manual
+st_all "takeover-compact-after-cancelled" "phase=compacting kind=planned user_compact=1 $TKS suppress_takeover=1"
+ck "takeover-compact-after-cancelled-restarted" "yes" "$([ $(( $(date +%s) - $(st phase_at) )) -lt 60 ] && echo yes)"
+# ... but not the flow's own compact that was cancelled (user_compact=0): taken over as any other compact
+set_state phase=compacting kind=planned user_compact=0 $TKS suppress_takeover=1
+send PreCompact --arg trigger manual
+st_all "takeover-compact-after-cancelled-own" "phase=standby user_compact=0 suppress_takeover=0"
 # PostCompact of that compact: the planned query decides as after paused (switch: a round started or joined, the
 # account switched), never 繼續, and the flow ends in standby with the takeover's suppress as it was
 export FAKE_SCREEN="$T/screen-empty" FAKE_CURSOR="2 1 0"

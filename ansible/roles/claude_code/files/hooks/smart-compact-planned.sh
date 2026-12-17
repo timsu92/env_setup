@@ -649,18 +649,33 @@ __on_prompt() {
   fi
 }
 
+# __takeover_compact_due: on SC_*, whether a manual compact now is the one after a takeover (story 4): standby
+# with the takeover's suppress, no skip and no round (the forced flow's PostCompact holds a compact then).
+__takeover_compact_due() {
+  [ "$SC_phase" = standby ] && [ "$SC_suppress" = 1 ] && [ "$SC_suppress_takeover" = 1 ] && [ "$SC_skip" = 0 ] && ! __round_exists
+}
+
 __on_precompact() {
-  local seen moved=0
+  local seen moved=0 manual=0
+  [ "$(__hook_field trigger)" = manual ] && manual=1
+  # (the helper is asked before the lock, and only when it can matter)
+  __state_read "$SDIR"
+  [ "$manual" = 1 ] && __takeover_compact_due && __get_cur
   __lock "$LOCK" || return 0
   __state_read "$SDIR"
   SC_dirty=$(( SC_dirty + 1 ))
-  if [ "$SC_phase" = to-compact ] && __planned_owns && [ "$(__hook_field trigger)" = manual ]; then
+  if [ "$SC_phase" = to-compact ] && __planned_owns && [ "$manual" = 1 ]; then
     # Our own /compact reached the CLI.
     __phase_set compacting
     moved=1
   elif [ "$SC_phase" = paused ] && __planned_owns; then
     # The user's own /compact (or Claude Code's auto-compact) while the flow waited for them: it is
     # the flow's compact, but the user goes on afterwards, so no 繼續 (user_compact).
+    __phase_set compacting
+    SC_user_compact=1
+    moved=1
+  elif [ "$manual" = 1 ] && [ "$CUR_ASKED" = 1 ] && __takeover_compact_due && __stored_suppress_holds; then
+    # The same as from paused, in the window the takeover's suppress still holds for.
     __phase_set compacting
     SC_user_compact=1
     moved=1
@@ -764,6 +779,15 @@ __suppress_holds() {
   [ "$key" = "$1" ] || return 1
   case "$2" in 5h) r="$r5" ;; 7d) r="$r7" ;; *) return 0 ;; esac
   awk -v a="$r" -v b="$3" -v t="${tol:-3}" 'BEGIN { d = a - b; exit !(d <= t && -d <= t) }'
+}
+
+# __stored_suppress_holds: __suppress_holds for the suppress in SC_*, armed_* when it names no account.
+__stored_suppress_holds() {
+  if [ -n "$SC_suppress_key" ]; then
+    __suppress_holds "$SC_suppress_key" "$SC_suppress_win" "$SC_suppress_resets"
+  else
+    __suppress_holds "$SC_armed_key" "$SC_armed_win" "$SC_armed_resets"
+  fi
 }
 
 __on_post_tool_use() {
@@ -894,12 +918,8 @@ __on_post_tool_use() {
       fi
       # The skip: no arming while it holds; once the account or windows changed it is dropped.
       if [ "$SC_skip" = 1 ] && ! __skip_holds "$key" "$r5" "$r7" "$tol"; then __skip_clear; fi
-      if [ "$SC_suppress" = 1 ]; then
-        if [ -n "$SC_suppress_key" ]; then
-          __suppress_holds "$SC_suppress_key" "$SC_suppress_win" "$SC_suppress_resets"
-        else
-          __suppress_holds "$SC_armed_key" "$SC_armed_win" "$SC_armed_resets"
-        fi || SC_suppress=0 SC_suppress_key='' SC_suppress_win='' SC_suppress_resets=0 SC_suppress_takeover=0
+      if [ "$SC_suppress" = 1 ] && ! __stored_suppress_holds; then
+        SC_suppress=0 SC_suppress_key='' SC_suppress_win='' SC_suppress_resets=0 SC_suppress_takeover=0
       fi
       if [ "$SC_suppress" = 0 ] && [ "$SC_skip" = 0 ] && [ -n "$n" ] && [ "$n" -le "$SMART_COMPACT_ARM_TASKS" ] && [ -n "$backend" ] && [ "$ready" = 1 ]; then
         __phase_set armed
@@ -1097,14 +1117,15 @@ __on_post_compact() {
   [ "$rc" = 4 ] && return 0
 
   __planned_wait_abort || return 0
-  # The user compacted from paused (user_compact): switched like the flow's own compact, but the
-  # user goes on by themselves, so the flow ends here without 繼續.
+  # The user compacted from paused or after a takeover (user_compact): switched like the flow's own
+  # compact, but the user goes on by themselves, so the flow ends here without 繼續. A takeover's suppress
+  # stays as it was.
   if [ "$SC_user_compact" = 1 ]; then
     __cs_lock || return 0
     __state_read "$SDIR"
     if [ "$SC_phase" = waiting ] && __planned_owns; then
       __phase_set standby
-      SC_suppress=0 SC_suppress_key='' SC_suppress_win='' SC_suppress_resets=0 SC_suppress_takeover=0
+      [ "$SC_suppress_takeover" = 1 ] || SC_suppress=0 SC_suppress_key='' SC_suppress_win='' SC_suppress_resets=0
       __state_write "$SDIR"
     fi
     __cs_unlock

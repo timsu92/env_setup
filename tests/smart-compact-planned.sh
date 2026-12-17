@@ -2251,6 +2251,81 @@ st_all "paused-pc-stay-state" "phase=standby user_compact=0 pc_pid=0"
 : > "$T/accounts"; : > "$T/planned"
 unset FAKE_SCREEN FAKE_CURSOR
 
+# ---- a manual /compact after the user took the planned flow over (suppress_takeover) ----
+# While the takeover's suppress holds for the account and window of now, the user's /compact is the flow's
+# compact, as from paused: compacting with user_compact=1, whatever the budget and the context. Any other compact
+# in standby is left alone: Claude Code's auto-compact, one after the suppress of a timeout, one in another window
+# or account, one after a skip, and one while a round is on (the forced flow's PostCompact holds that one).
+pc_cur $R5
+TKS="suppress=1 suppress_key=KEY1 suppress_win=5h suppress_resets=$R5"
+set_state phase=standby $TKS suppress_takeover=1 dirty=1
+send PreCompact --arg trigger manual
+st_all "takeover-compact-manual" "phase=compacting kind=planned user_compact=1 $TKS suppress_takeover=1 dirty=2"
+no_stdout "takeover-compact-manual-quiet"
+set_state phase=standby $TKS suppress_takeover=0
+send PreCompact --arg trigger manual
+st_all "takeover-compact-timeout-suppress" "phase=standby user_compact=0"
+set_state phase=standby
+send PreCompact --arg trigger manual
+st_all "standby-compact-manual-unchanged" "phase=standby user_compact=0"
+set_state phase=standby
+send PreCompact --arg trigger auto
+st_all "standby-compact-auto-unchanged" "phase=standby user_compact=0"
+set_state phase=standby $TKS suppress_takeover=1
+send PreCompact --arg trigger auto
+st_all "takeover-compact-auto" "phase=standby user_compact=0 suppress_takeover=1"
+set_state phase=standby suppress=1 suppress_key=KEY1 suppress_win=5h suppress_resets=$((R5 - 18000)) suppress_takeover=1
+send PreCompact --arg trigger manual
+st_all "takeover-compact-window-reset" "phase=standby user_compact=0"
+set_state phase=standby suppress=1 suppress_key=KEY9 suppress_win=5h suppress_resets=$R5 suppress_takeover=1
+send PreCompact --arg trigger manual
+st_all "takeover-compact-account-changed" "phase=standby user_compact=0"
+set_state phase=standby $TKS suppress_takeover=1
+send UserPromptSubmit --arg prompt "/smart-compact-skip"
+send PreCompact --arg trigger manual
+st_all "takeover-skip-then-compact" "phase=standby user_compact=0 skip=1"
+board "session other compacting $(date +%s)"
+set_state phase=standby $TKS suppress_takeover=1
+send PreCompact --arg trigger manual
+st_all "takeover-compact-round-on" "phase=standby user_compact=0"
+rm -f "$BRD" "$LST" "$ENDED"
+# (the helper failing: the window counts as the same, as for suppress itself; the planned query decides after)
+printf 'error:cswap_failed\n' > "$T/current"
+set_state phase=standby $TKS suppress_takeover=1
+send PreCompact --arg trigger manual
+st_all "takeover-compact-helper-error" "phase=compacting user_compact=1"
+# (to-compact taken over, then the flow's own /compact runs: the hook cannot tell who typed it)
+pc_cur $R5
+set_state phase=to-compact armed_key=KEY1 armed_win=5h armed_resets=$R5
+send UserPromptSubmit --arg prompt "wait, one more thing"
+send PreCompact --arg trigger manual
+st_all "takeover-to-compact-then-compact" "phase=compacting user_compact=1 suppress=1 suppress_takeover=1"
+# PostCompact of that compact: the planned query decides as after paused (switch: a round started or joined, the
+# account switched), never 繼續, and the flow ends in standby with the takeover's suppress as it was
+export FAKE_SCREEN="$T/screen-empty" FAKE_CURSOR="2 1 0"
+pchist 20 10; pc_cur $R5
+printf 'usage KEY2 10 %s 20 %s 97 99 120 3\n' $R5 $R7 > "$T/current-alt"
+printf '1 KEY1 1 1 50 %s 20 %s 1 1\n2 KEY2 0 1 10 %s 20 %s 1 1\n' $R5 $R7 $R5 $R7 > "$T/accounts"
+echo 'switch 2' > "$T/planned"
+export STUB_SIDE="grep -q '^cswap switch 2' \"\$FAKE_LOG\" && cp \"$T/current-alt\" \"\$STUB_CURRENT\"; \"$T/apply-switch\""
+pc_bg user_compact=1 $TKS suppress_takeover=1; pc_wait 10
+unset STUB_SIDE
+ck "takeover-pc-switch" "0|cswap switch 2|" "$RC|$(switched)|$(sent)"
+st_all "takeover-pc-switch-state" "phase=standby kind= user_compact=0 pc_pid=0 $TKS suppress_takeover=1"
+no_stdout "takeover-pc-switch-quiet"
+pc_cur $R5
+printf '1 KEY1 1 1 50 %s 20 %s 1 1\n2 KEY2 0 1 10 %s 20 %s 1 1\n' $R5 $R7 $R5 $R7 > "$T/accounts"
+echo stay > "$T/planned"
+pc_bg user_compact=1 $TKS suppress_takeover=1; pc_wait 10
+ck "takeover-pc-stay" "0||" "$RC|$(switched)|$(sent)"
+st_all "takeover-pc-stay-state" "phase=standby user_compact=0 pc_pid=0 $TKS suppress_takeover=1"
+echo 'error:cswap_failed' > "$T/planned"
+pc_bg user_compact=1 $TKS suppress_takeover=1; pc_wait 10
+ck "takeover-pc-planned-error" "0||" "$RC|$(switched)|$(sent)"
+st_all "takeover-pc-planned-error-state" "phase=standby user_compact=0 pc_pid=0 $TKS suppress_takeover=1"
+: > "$T/accounts"; : > "$T/planned"
+unset FAKE_SCREEN FAKE_CURSOR
+
 # the account or the window the flow was armed on changed while paused: back to standby, flag gone.
 # Seen on the main agent's tool calls and on the user's prompts (cheap: .claude.json and the hint)
 cfg a@x.com

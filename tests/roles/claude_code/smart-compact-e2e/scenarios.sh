@@ -368,6 +368,48 @@ s_forced_overflow_draft() {
   ok "the draft was never submitted" turns_lack "line 40"
 }
 
+# ---- a manual /compact after the user took the planned flow over (story 4): the planned query switches ----
+# The planned flow is seeded in continuing (its 繼續 typed), the user's own words take it over (standby with the
+# takeover's suppress), and the user's /compact then switches like the flow's compact, with no 繼續. A /compact
+# before the takeover, in plain standby, switches nothing. The accounts have emails, so the suppress names a
+# real account and window, and plan tiers, so the planned query can say `switch 2`.
+_cur() { bash -c 'source "$1"; "$2" current' _ "$E/env.sh" "$CL/hwap-helper.sh"; }
+s_takeover_manual_compact() {
+  e2e_setup
+  e2e_usage 50
+  jq '.accounts[0].email = "one@e2e.test" | .accounts[1].email = "two@e2e.test"' "$E/cswap.json" > "$E/c.json" && mv "$E/c.json" "$E/cswap.json"
+  mkdir -p "$HOME/.local/share/claude-swap/configs"
+  local n
+  for n in 1 2; do
+    printf '{"oauthAccount":{"userRateLimitTier":"default_claude_max_5x"}}\n' > "$HOME/.local/share/claude-swap/configs/.claude-config-$n-e2e.json"
+  done
+  e2e_launch
+  turn "warm up"
+  submit "/compact"
+  wait_event 40 PostCompact 1 || bad "$SCEN" "PostCompact" "none in 40 s"
+  sleep 2; e2e_wait 20 idle
+  ok "a /compact in plain standby compacts and switches nothing" test "$(compacts)/$(switched)" = 1/0
+  local key r5 f
+  read -r _ key _ r5 _ <<< "$(_cur)"
+  note "helper current: key=$key r5=$r5"
+  f="$(ls /tmp/claude-"$(id -u)"/*/*/smart-compact-state)"
+  printf '%s\n' phase=continuing kind=planned "phase_at=$(date +%s)" "armed_key=$key" armed_win=5h "armed_resets=$r5" > "$f.tmp" && mv "$f.tmp" "$f"
+  turn "let me look at something first"
+  ok "the user's words took the flow over (standby, the takeover's suppress)" _state_has '^phase=standby$'
+  ok "...with suppress_takeover=1" _state_has '^suppress_takeover=1$'
+  ok "...for the active account" _state_has "^suppress_key=$key\$"
+  submit "/compact"
+  wait_event 40 PostCompact 2 || bad "$SCEN" "PostCompact" "no second one in 40 s"
+  sleep 3; e2e_wait 20 idle
+  snap after
+  ok "the /compact after the takeover compacted once more and switched once" test "$(compacts)/$(switched)" = 2/1
+  ok "account 2 is active afterwards" test "$(jq -r '.accounts[] | select(.active) | .number' "$E/cswap.json")" = 2
+  ok "no 繼續 reached the model" turns_lack '"繼續"'
+  ok "the flow is back in standby" _state_has '^phase=standby$'
+  ok "...with the takeover's suppress as it was" _state_has '^suppress_takeover=1$'
+  ok "the box is empty afterwards" box_empty
+}
+
 # ---- measurements ----
 s_probe_long_line() {
   e2e_setup; e2e_launch

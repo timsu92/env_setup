@@ -231,12 +231,37 @@ send UserPromptSubmit --arg prompt "do something else"
 st_all "prompt-armed-stays" "phase=armed suppress=0 skip=1 pending_inject=x dirty=3 armed_key=K"
 no_stdout "prompt-armed-stays-quiet"
 # (a takeover keeps the window's skip, #98: only SessionStart, a new window and resume end it)
-for ph in waiting to-compact compacting continuing; do
+for ph in waiting to-compact continuing; do
   set_state phase=$ph skip=1 pending_inject=x
   send UserPromptSubmit --arg prompt "do something else"
   st_all "takeover-$ph" "phase=standby suppress=1 skip=1 pending_inject="
+  ck "takeover-$ph-marked" "1" "$(st suppress_takeover)"
   no_stdout "takeover-$ph-quiet"
 done
+# compacting (the flow's own compact already on): the compact goes on as a takeover's compact, so its PostCompact
+# still asks the planned query and sends no 繼續 (user_compact); the suppress and the mark are the takeover's
+set_state phase=compacting kind=planned skip=1 pending_inject=x
+send UserPromptSubmit --arg prompt "do something else"
+st_all "takeover-compacting" "phase=compacting kind=planned user_compact=1 suppress=1 suppress_takeover=1 skip=1 pending_inject="
+no_stdout "takeover-compacting-quiet"
+# ... also when PreCompact moved to-compact to compacting between the prompt's first lock and its takeover (here:
+# while the takeover asks the helper for its window)
+set_state phase=to-compact armed_key=ARMK armed_win=5h armed_resets=9
+STUB_SIDE='[ "$1" = current ] && printf "phase=compacting\nkind=planned\n" >> "'"$SDIR"'/smart-compact-state"; true' send UserPromptSubmit --arg prompt "do something else"
+st_all "takeover-precompact-between" "phase=compacting user_compact=1 suppress=1 suppress_takeover=1"
+# ... but a user_compact already on (the user's compact from paused) is taken over as before
+set_state phase=compacting kind=planned user_compact=1
+send UserPromptSubmit --arg prompt "do something else"
+st_all "takeover-compacting-user-compact" "phase=standby user_compact=0 suppress=1"
+# ... and the compact is kept when its PostCompact moves on to waiting while the takeover asks the helper for its
+# window: the prompt's first lock already made it the takeover's compact
+set_state phase=compacting kind=planned armed_key=ARMK armed_win=5h armed_resets=9
+STUB_SIDE='[ "$1" = current ] && printf "phase=waiting\nkind=planned\npc_pid='"$CLEAN_PID"'\n" >> "'"$SDIR"'/smart-compact-state"; true' send UserPromptSubmit --arg prompt "do something else"
+st_all "takeover-compacting-then-waiting" "phase=waiting user_compact=1 suppress=1 suppress_takeover=1"
+# ... also when the prompt's first lock saw to-compact and both PreCompact and PostCompact ran during the helper
+set_state phase=to-compact armed_key=ARMK armed_win=5h armed_resets=9
+STUB_SIDE='[ "$1" = current ] && printf "phase=waiting\nkind=planned\npc_pid='"$CLEAN_PID"'\n" >> "'"$SDIR"'/smart-compact-state"; true' send UserPromptSubmit --arg prompt "do something else"
+st_all "takeover-to-compact-then-waiting" "phase=waiting user_compact=1 suppress=1 suppress_takeover=1"
 # stopped: the user talking pauses the flow before its compact instead of giving it up (no suppress);
 # paused stays paused, whatever the user says
 set_state phase=stopped skip=1 dirty=2 armed_key=K armed_win=5h armed_resets=123
@@ -277,6 +302,29 @@ set_state phase=continuing armed_key=ARMK armed_win=7d armed_resets=777
 send UserPromptSubmit --arg prompt "x"
 st_all "takeover-helper-error" "suppress_key=ARMK suppress_win=7d suppress_resets=777"
 printf 'usage KEY1 50 %s 20 %s 97 99 120 3\n' $((NOW + 9000)) $((NOW + 90000)) > "$T/current"
+
+# ---- only the user talking marks the suppress as a takeover's (suppress_takeover) ----
+# The suppress any other way sets, and every way that clears it, leaves the mark 0 (a stale 1 here shows it).
+set_state phase=to-compact phase_at=$(( $(date +%s) - 121 )) suppress_takeover=1 armed_key=ARMK
+send Stop
+st_all "takeover-mark-not-on-timeout" "phase=standby suppress=1 suppress_takeover=0"
+for ph in waiting continuing compacting; do
+  set_state phase=$ph suppress_takeover=1
+  send PreCompact --arg trigger manual
+  st_all "takeover-mark-not-on-foreign-compact-$ph" "phase=standby suppress=1 suppress_takeover=0"
+done
+set_state phase=to-compact suppress_takeover=1 armed_key=ARMK
+send UserPromptSubmit --arg prompt "/smart-compact-skip"
+st_all "takeover-mark-not-on-skip" "phase=standby suppress=1 skip=1 suppress_takeover=0"
+set_state phase=continuing suppress=1 suppress_key=K suppress_takeover=1
+send UserPromptSubmit --arg prompt "繼續"
+st_all "takeover-mark-cleared-by-continue" "phase=standby suppress=0 suppress_takeover=0"
+set_state phase=standby suppress=1 suppress_key=K suppress_takeover=1
+send UserPromptSubmit --arg prompt "/smart-compact-resume"
+st_all "takeover-mark-cleared-by-resume" "phase=standby suppress=0 suppress_takeover=0"
+set_state phase=standby suppress=1 suppress_key=K suppress_takeover=1
+send SessionStart --arg source startup
+st_all "takeover-mark-cleared-by-session-start" "phase=standby suppress=0 suppress_takeover=0"
 
 # ---- __planned_takeover with a stale expected phase changes nothing ----
 tk() {  # tk <expected> [arg]: runs the hook's __planned_takeover on the current state, prints its rc
@@ -539,6 +587,13 @@ for flow in planned forced; do
   printf '%s' '{"hook_event_name":"Stop","session_id":"s1"}' | "$BASH" "$T/hooks/smart-compact-$flow.sh" >"$T/out" 2>"$T/err"; rc=$?
   mv -f "$T/common-helpers.sh.off" "$T/common-helpers.sh"
   ck "older-common-helpers-newest-$flow" "rc=1 out= err=smart-compact: common-helpers.sh is older than smart-compact-common.sh" "rc=$rc out=$(cat "$T/out") err=$(cat "$T/err")"
+done
+# ... and one whose state has no suppress_takeover yet: the hook would neither read nor write it back
+for flow in planned forced; do
+  cp "$T/common-helpers.sh" "$T/common-helpers.sh.off"; sed -i 's/ suppress_takeover / /g' "$T/common-helpers.sh"
+  printf '%s' '{"hook_event_name":"Stop","session_id":"s1"}' | "$BASH" "$T/hooks/smart-compact-$flow.sh" >"$T/out" 2>"$T/err"; rc=$?
+  mv -f "$T/common-helpers.sh.off" "$T/common-helpers.sh"
+  ck "older-common-helpers-state-field-$flow" "rc=1 out= err=smart-compact: common-helpers.sh is older than smart-compact-common.sh" "rc=$rc out=$(cat "$T/out") err=$(cat "$T/err")"
 done
 # no jq: the Python fallback reads the same fields
 mkdir -p "$T/nojq"
@@ -1318,6 +1373,7 @@ ck "waiting-prompt-keeps-compacted" "compacted|1" "$BOARD_MARK"
 ck "waiting-prompt-hook-ended" "ended (ups rc=0 out=)" "$([ "$RC" != timeout ] && [ "$UPS_MS" -lt 5000 ] && echo ended || echo "still running ($RC, ${UPS_MS}ms)") (ups rc=$UPS_RC out=$(cat "$T/ups-out"))"
 ck "waiting-prompt-nothing-sent" "|" "$(switched)|$(sent)"
 st_all "waiting-prompt-standby" "phase=standby pc_pid=0"
+st_all "waiting-prompt-takeover-marked" "suppress=1 suppress_takeover=1"
 # (the same with a 1 s poll: a hook that only noticed the takeover at its next look would leave the round by
 # then; the prompt's SIGTERM gets there first, so the line stays)
 pchist 20 10; pc_cur $R5
@@ -2216,6 +2272,122 @@ echo stay > "$T/planned"
 pc_bg user_compact=1; pc_wait 10
 ck "paused-pc-stay" "0||" "$RC|$(switched)|$(sent)"
 st_all "paused-pc-stay-state" "phase=standby user_compact=0 pc_pid=0"
+: > "$T/accounts"; : > "$T/planned"
+unset FAKE_SCREEN FAKE_CURSOR
+
+# ---- a manual /compact after the user took the planned flow over (suppress_takeover) ----
+# While the takeover's suppress holds for the account and window of now, the user's /compact is the flow's
+# compact, as from paused: compacting with user_compact=1, whatever the budget and the context. Any other compact
+# in standby is left alone: Claude Code's auto-compact, one after the suppress of a timeout, one in another window
+# or account, one after a skip, and one while a round is on (the forced flow's PostCompact holds that one).
+pc_cur $R5
+TKS="suppress=1 suppress_key=KEY1 suppress_win=5h suppress_resets=$R5"
+set_state phase=standby $TKS suppress_takeover=1 dirty=1
+send PreCompact --arg trigger manual
+st_all "takeover-compact-manual" "phase=compacting kind=planned user_compact=1 $TKS suppress_takeover=1 dirty=2"
+no_stdout "takeover-compact-manual-quiet"
+set_state phase=standby $TKS suppress_takeover=0
+send PreCompact --arg trigger manual
+st_all "takeover-compact-timeout-suppress" "phase=standby user_compact=0"
+set_state phase=standby
+send PreCompact --arg trigger manual
+st_all "standby-compact-manual-unchanged" "phase=standby user_compact=0"
+set_state phase=standby
+send PreCompact --arg trigger auto
+st_all "standby-compact-auto-unchanged" "phase=standby user_compact=0"
+set_state phase=standby $TKS suppress_takeover=1
+send PreCompact --arg trigger auto
+st_all "takeover-compact-auto" "phase=standby user_compact=0 suppress_takeover=1"
+set_state phase=standby suppress=1 suppress_key=KEY1 suppress_win=5h suppress_resets=$((R5 - 18000)) suppress_takeover=1
+send PreCompact --arg trigger manual
+st_all "takeover-compact-window-reset" "phase=standby user_compact=0"
+set_state phase=standby suppress=1 suppress_key=KEY9 suppress_win=5h suppress_resets=$R5 suppress_takeover=1
+send PreCompact --arg trigger manual
+st_all "takeover-compact-account-changed" "phase=standby user_compact=0"
+set_state phase=standby $TKS suppress_takeover=1
+send UserPromptSubmit --arg prompt "/smart-compact-skip"
+send PreCompact --arg trigger manual
+st_all "takeover-skip-then-compact" "phase=standby user_compact=0 skip=1"
+board "session other compacting $(date +%s)"
+set_state phase=standby $TKS suppress_takeover=1
+send PreCompact --arg trigger manual
+st_all "takeover-compact-round-on" "phase=standby user_compact=0"
+rm -f "$BRD" "$LST" "$ENDED"
+# (the helper failing: the window counts as the same, as for suppress itself; the planned query decides after)
+printf 'error:cswap_failed\n' > "$T/current"
+set_state phase=standby $TKS suppress_takeover=1
+send PreCompact --arg trigger manual
+st_all "takeover-compact-helper-error" "phase=compacting user_compact=1"
+# (to-compact taken over, then the flow's own /compact runs: whoever typed it, the compact is happening, so the
+# account is switched on it)
+pc_cur $R5
+set_state phase=to-compact armed_key=KEY1 armed_win=5h armed_resets=$R5
+send UserPromptSubmit --arg prompt "wait, one more thing"
+send PreCompact --arg trigger manual
+st_all "takeover-to-compact-then-compact" "phase=compacting user_compact=1 suppress=1 suppress_takeover=1"
+# ... also when the takeover lands between PreCompact's first look (to-compact, so no helper asked) and its lock: it
+# asks the helper then and looks again. Pinned with a flock that writes the takeover's standby on its third call,
+# PreCompact's lock (the timeout check locks and unlocks first), on the planned flow alone.
+mkdir -p "$T/swapbin"
+cat > "$T/swapbin/flock" <<SWAP
+#!/bin/bash
+n=\$(( \$(cat "$T/swap-n" 2>/dev/null || echo 0) + 1 )); echo "\$n" > "$T/swap-n"
+[ "\$n" != 3 ] || cp "$T/swap-state" "$SDIR/smart-compact-state"
+exec $(command -v flock) "\$@"
+SWAP
+chmod +x "$T/swapbin/flock"
+set_state phase=standby $TKS suppress_takeover=1; cp "$SDIR/smart-compact-state" "$T/swap-state"
+set_state phase=to-compact armed_key=KEY1 armed_win=5h armed_resets=$R5; rm -f "$T/swap-n"
+PATH="$T/swapbin:$PATH" pflow planned PreCompact --arg trigger manual
+st_all "takeover-before-precompact-lock" "phase=compacting user_compact=1 suppress=1 suppress_takeover=1"
+ck "takeover-before-precompact-lock-swapped" "yes" "$([ "$(cat "$T/swap-n" 2>/dev/null)" -ge 3 ] && echo yes)"
+# ... it goes back once only: when the state changed again before the second lock (here: a timeout's standby, not
+# the takeover's), the compact is left alone and this time nothing switches
+cat > "$T/swapbin/flock" <<SWAP
+#!/bin/bash
+n=\$(( \$(cat "$T/swap-n" 2>/dev/null || echo 0) + 1 )); echo "\$n" > "$T/swap-n"
+[ "\$n" != 3 ] || cp "$T/swap-state" "$SDIR/smart-compact-state"
+[ "\$n" != 5 ] || cp "$T/swap-state2" "$SDIR/smart-compact-state"
+exec $(command -v flock) "\$@"
+SWAP
+set_state phase=standby $TKS suppress_takeover=0; cp "$SDIR/smart-compact-state" "$T/swap-state2"
+set_state phase=to-compact armed_key=KEY1 armed_win=5h armed_resets=$R5; rm -f "$T/swap-n"
+PATH="$T/swapbin:$PATH" pflow planned PreCompact --arg trigger manual
+st_all "takeover-before-precompact-lock-again" "phase=standby user_compact=0 suppress=1 suppress_takeover=0"
+ck "takeover-before-precompact-lock-again-swapped" "yes" "$([ "$(cat "$T/swap-n" 2>/dev/null)" -ge 5 ] && echo yes)"
+# A manual /compact while still compacting after a takeover (the compact before it was cancelled: Esc, or nothing
+# to compact, so no PostCompact came): that compact is over, so this one is the takeover's compact again
+set_state phase=compacting kind=planned phase_at=$(( $(date +%s) - 300 )) user_compact=1 $TKS suppress_takeover=1
+send PreCompact --arg trigger manual
+st_all "takeover-compact-after-cancelled" "phase=compacting kind=planned user_compact=1 $TKS suppress_takeover=1"
+ck "takeover-compact-after-cancelled-restarted" "yes" "$([ $(( $(date +%s) - $(st phase_at) )) -lt 60 ] && echo yes)"
+# ... but not the flow's own compact that was cancelled (user_compact=0): taken over as any other compact
+set_state phase=compacting kind=planned user_compact=0 $TKS suppress_takeover=1
+send PreCompact --arg trigger manual
+st_all "takeover-compact-after-cancelled-own" "phase=standby user_compact=0 suppress_takeover=0"
+# PostCompact of that compact: the planned query decides as after paused (switch: a round started or joined, the
+# account switched), never 繼續, and the flow ends in standby with the takeover's suppress as it was
+export FAKE_SCREEN="$T/screen-empty" FAKE_CURSOR="2 1 0"
+pchist 20 10; pc_cur $R5
+printf 'usage KEY2 10 %s 20 %s 97 99 120 3\n' $R5 $R7 > "$T/current-alt"
+printf '1 KEY1 1 1 50 %s 20 %s 1 1\n2 KEY2 0 1 10 %s 20 %s 1 1\n' $R5 $R7 $R5 $R7 > "$T/accounts"
+echo 'switch 2' > "$T/planned"
+export STUB_SIDE="grep -q '^cswap switch 2' \"\$FAKE_LOG\" && cp \"$T/current-alt\" \"\$STUB_CURRENT\"; \"$T/apply-switch\""
+pc_bg user_compact=1 $TKS suppress_takeover=1; pc_wait 10
+unset STUB_SIDE
+ck "takeover-pc-switch" "0|cswap switch 2|" "$RC|$(switched)|$(sent)"
+st_all "takeover-pc-switch-state" "phase=standby kind= user_compact=0 pc_pid=0 $TKS suppress_takeover=1"
+no_stdout "takeover-pc-switch-quiet"
+pc_cur $R5
+printf '1 KEY1 1 1 50 %s 20 %s 1 1\n2 KEY2 0 1 10 %s 20 %s 1 1\n' $R5 $R7 $R5 $R7 > "$T/accounts"
+echo stay > "$T/planned"
+pc_bg user_compact=1 $TKS suppress_takeover=1; pc_wait 10
+ck "takeover-pc-stay" "0||" "$RC|$(switched)|$(sent)"
+st_all "takeover-pc-stay-state" "phase=standby user_compact=0 pc_pid=0 $TKS suppress_takeover=1"
+echo 'error:cswap_failed' > "$T/planned"
+pc_bg user_compact=1 $TKS suppress_takeover=1; pc_wait 10
+ck "takeover-pc-planned-error" "0||" "$RC|$(switched)|$(sent)"
+st_all "takeover-pc-planned-error-state" "phase=standby user_compact=0 pc_pid=0 $TKS suppress_takeover=1"
 : > "$T/accounts"; : > "$T/planned"
 unset FAKE_SCREEN FAKE_CURSOR
 

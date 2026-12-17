@@ -184,7 +184,7 @@ smart compact 的四份 spec (A 帳號判斷、B 兩種流程合併、C 多 sess
 
 - `docs/smart-compact.md` 照新行為與新檔案結構改寫，修好只寫分類名的小節標題，以及 review 指出的不一致 (被打斷時進 `paused`、skill 的數量與刪除、等待切換的帳號選擇、常數清單)。下 skip 時已在等待中的 session，照程式寫成「停止等待，登記板上那一行維持 `compacted`」
 - spec D 裡跟 pause 解除、接手之後自己 compact 不換帳號有關的段落直接改寫，並在 spec D 的 issue 留 comment
-- 介紹影片 (repo 外) 依新行為更新，架構、觀眾與製作流程照 E11 (#126) 的本文：強制流程看不懂輸入框、接手之後自己 compact 也會換帳號、窗口 reset 的特例 (只用在帳號用完過的一輪)、pause 只由使用者解除、計畫流程 `waiting` 的程序不見時回到 `standby`、cache 冷了一律不等、copy mode 自動退出、草稿的清除與一行一行讀下來，並改正 8:43 的「一直等」(閒置的 session cache 冷了就不再等它，只有對話框開著的會一直等)
+- 介紹影片 (repo 外) 依新行為更新，架構、觀眾與製作流程照 E11 (#126) 的本文：強制流程看不懂輸入框、接手之後自己 compact 也會換帳號、窗口 reset 的特例 (只用在帳號用完過的一輪)、pause 只由使用者解除、計畫流程 `waiting` 的程序不見時回到 `standby`、cache 冷了一律不等、copy mode 自動退出、草稿的清除與一行一行讀下來，並改正 8:43 的「一直等」(cache 冷了的 session 不論閒置、在工作還是對話框開著都不再等它，對話框開著的也只等到它的 cache 冷掉)
 - CLAUDE.md 的 commit type 加上 `test`
 
 ## Testing Decisions

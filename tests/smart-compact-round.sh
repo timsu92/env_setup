@@ -281,6 +281,19 @@ board "started $NOW" "session sidB compacted 5"
 got="$(icx 'RB_exists=7 RB_sessions=mine SC_phase=armed; __round_waiting '"$NOW"' >/dev/null; echo "$RB_exists|$RB_sessions|$SC_phase"')"
 ck waiting-keeps-callers-vars "7|mine|armed" "$got" "__round_waiting leaves the caller's RB_* and SC_* as they were"
 
+# a cache gone cold rules a session out whatever its status: busy (a tool running for over an hour), at a dialog,
+# or a forced flow that waits for an input box it cannot read
+fresh; sim sidA 300000; SIM_AGE=4000 sim sidB 300000 busy
+waiting "$NOW"
+ck waiting-busy-cold-excluded "sidA" "$WAIT" "sidB is busy but its last request was 4000 s ago: only sidA is waited for"
+fresh; sim sidA 300000; SIM_AGE=4000 sim sidB 300000 waiting
+waiting "$NOW"
+ck waiting-dialog-cold-excluded "sidA" "$WAIT" "sidB sits at a dialog with a cache 4000 s old: only sidA is waited for"
+fresh; sim sidA 300000; SIM_AGE=4000 sim sidB 300000 busy
+printf '%s\n' phase=queued kind=forced "phase_at=$NOW" "box_wait_pid=$LP" "box_wait_start=$LS" >> "$SC_TMP_BASE/-x/sidB/smart-compact-state"
+waiting "$NOW"
+ck waiting-box-wait-cold-excluded "sidA" "$WAIT" "sidB's forced flow waits for its input box, but its cache is 4000 s old: only sidA is waited for"
+
 # ---- __round_waiting_detail: the list with what the statusline shows for each ----
 # <sid> TAB <project> TAB <name> TAB <status> TAB <waitingFor>, for the same sessions, in the same order, as __round_waiting
 TAB=$'\t'
@@ -677,15 +690,22 @@ until_ok 10 '[ -e "$LISTA" ]'
 ck gate-planned-no-forced "present|0" "$(has_board)|$(grep -c '^forced ' "$BOARD")" "a round the planned query started has no forced line"
 gate_kill
 
-for c in paused pause-flag box-wait; do
+for c in paused pause-flag; do
   rboard; sim sidB 300000 busy
   case "$c" in
     paused) rstate sidB phase=paused kind=planned "phase_at=$NOW" ;;
     pause-flag) rstate sidB phase=armed kind=planned "phase_at=$NOW" pause=1 ;;
-    box-wait) live; rstate sidB phase=queued kind=forced "phase_at=$NOW" "box_wait_pid=$LP" "box_wait_start=$LS" ;;
   esac
   gate d sidA
   ck "reset-dissolve-$c" "0|0|absent|yes" "$(cat "$T/g-d.rc")|$(switched)|$(has_board)|$(dissolved g1)" "sidB is busy but $c (waits for the user): the round ends, no switch, the dissolved marker names it"
+done
+# a forced flow that waits for an input box it cannot read does not wait for the user, busy or stopped (idle): its
+# follower types the /compact once it can read the box, so the round goes on
+for st in busy idle; do
+  rboard; sim sidB 300000 "$st"
+  live; rstate sidB phase=queued kind=forced "phase_at=$NOW" "box_wait_pid=$LP" "box_wait_start=$LS"
+  gate d sidA
+  ck "reset-dissolve-box-wait-$st" "0|0|present|no" "$(cat "$T/g-d.rc")|$(switched)|$(has_board)|$(dissolved g1)" "sidB is $st and its forced flow waits for its input box: it does not wait for the user, the round goes on"
 done
 
 # a flag an older version tied to the window before the reset: still waits for the user, so the round ends
@@ -755,6 +775,13 @@ ck reset-dialog-closed-keeps-waiting "0|present" "$(switched)|$(has_board)" "sid
 rboard; sim sidB 300000 waiting; SIM_AGE=4000 sim sidD 300000 idle %4
 gate d sidA
 ck reset-dissolve-cold-idle-ignored "0|absent|yes" "$(switched)|$(has_board)|$(dissolved g1)" "sidB at a dialog, sidD idle with a cold cache: the round ends"
+# a busy session or one at a dialog whose cache is cold is not on the list either: the other session's compact switches
+for st in waiting busy; do
+  gfresh; echo sw2 > "$HMODE_FILE"; board "started $NOW" "gen c1" "session sidA compacted $NOW"; SIM_AGE=4000 sim sidB 300000 "$st"
+  gate c sidA
+  case "$st" in waiting) n=dialog ;; *) n=$st ;; esac
+  ck "cold-$n-switches" "0|1|absent" "$(cat "$T/g-c.rc")|$(switched)|$(has_board)" "sidA compacted, sidB $st with a cache 4000 s old: sidA's gate switches, the board is gone"
+done
 unset GATE_TIMEOUT
 
 gfresh; board "started $NOW"
@@ -2058,6 +2085,20 @@ ck nudge-held-by-busy "0|0|started $NOW" "$NRC|$(sent %5)|$(bd)" "sidB idle with
 SIM_AGE=3000 nfresh; sim sidC 300000 busy %6; board "started $NOW"
 nudge "$NOW"
 ck nudge-soon-cold-despite-busy "1|0|session sidB sent $NOW" "$(sent %5)|$(sent %6)|$(bsb)" "sidB's last request was 50 min ago (10 min left, at most 18 % of the hour): it is sent at once although sidC is busy, and nothing goes to sidC"
+# a busy session whose cache is cold is not on the list, so it holds nothing back
+nfresh; SIM_AGE=4000 sim sidC 300000 busy %6; board "started $NOW"
+nudge "$NOW"
+ck nudge-busy-cold-does-not-hold "1|0|session sidB sent $NOW" "$(sent %5)|$(sent %6)|$(bsb)" "sidC is busy but its last request was 4000 s ago: sidB is sent at once, nothing goes to sidC"
+# a forced flow that waits for an input box it cannot read counts as working while busy (#127), not once it has stopped
+for st in busy idle; do
+  nfresh; sim sidC 300000 "$st" %6; board "started $NOW"
+  bstate sidC phase=queued kind=forced "phase_at=$NOW" "box_wait_pid=$LP" "box_wait_start=$LS"
+  nudge "$NOW"
+  case "$st" in
+    busy) ck nudge-held-by-box-wait "0|0|started $NOW" "$(sent %5)|$(sent %6)|$(bd)" "sidC is busy and its forced flow waits for its input box: sidB is not sent, the board is as it was" ;;
+    idle) ck nudge-box-wait-idle-does-not-hold "1|0|session sidB sent $NOW" "$(sent %5)|$(sent %6)|$(bsb)" "sidC waits for its input box but has stopped (idle): it holds nothing back, and its queued phase is not nudged" ;;
+  esac
+done
 for st in compacting compacted exempt skipped; do
   nfresh; sim sidC 300000 busy %6; board "started $NOW" "session sidC $st $((NOW - 10))"
   nudge "$NOW"

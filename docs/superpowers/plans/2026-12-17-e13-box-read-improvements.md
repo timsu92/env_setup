@@ -54,7 +54,7 @@ e2e 新增的量測情境 `probe-box-scroll` (`tests/roles/claude_code/smart-com
 3. **超出框高度的草稿** (`fix`)，都在 `smart-compact-input-field.sh`：
    - `__mux_box_scan` 新增 `view` 模式：框在畫面上的列數、第一列、`↑`/`↓` 的數字、暫存提示、paste，接著各列
    - `__box_view`：一次截畫面加游標，填 `BV_*`
-   - `__box_tall_scan`：在 box lock 底下，先確認框 0.3 秒內沒變，再照 `↑ N`、游標位置算出 Up 的次數移到第一列，每次往下 `顯示列數 - 1` 列，邊走邊收，最後移回原位。每一步都確認游標真的在算好的那一列、總列數沒變，不對就停下並移回原位。收到的列有 `[Pasted text …]` 就記下這時畫面的指紋，回 2
+   - `__box_tall_scan`：在 box lock 底下，先確認框 0.3 秒內沒變，再照 `↑ N`、游標位置算出 Up 的次數移到第一列，每次往下 `顯示列數 - 1` 列，邊走邊收，最後移回原位。每一步都確認游標真的在算好的那一列、總列數沒變，不對就停下、之後不再移動 (還在路上的鍵會跟從畫面算出的次數疊在一起)。收到的列有 `[Pasted text …]` 就記下這時畫面的指紋，回 2
    - `__box_plan`：暫存提示 + `more=1` + 畫面上沒有 paste + tmux 時呼叫 `__box_tall_scan`，拿到完整的列就用 `__box_unwrap` 拼成原文，`BOX_PLAN=retype`、`BOX_DRAFT_TALL=1`
    - `__box_unchanged`：送鍵前比對框還是 plan 時的樣子。超出框高度時比對畫面上的列是不是完整列裡 `↑ N` 開始的那一段
    - `__box_clear_tall`：在 box lock 底下，Down 到最後一列 (次數 `↓ M + 框裡游標下面的列數`)、Ctrl+E，之後每次一個 Ctrl+U，每按一次就重讀，確認剩下的是草稿的前幾列 (最後一列可能剛被清成空的)。不對就停下，把清掉的原文打回去 (`__mux_put`，打不回去就 `__box_save`)
@@ -85,7 +85,7 @@ spec 暗示但原本的測試沒覆蓋、最可能出事的情況，每條一列
 | 游標在框的中間 (上下都有藏起來的行) 時掃描與清除，Up/Down 次數剛好、沒有移出框 | `start-draft-hint-tall-middle` (`violations` 必須是空的) |
 | 藏起來的 `[Pasted text …]` 在畫面外：一個鍵都不刪，游標回原位，畫面沒變時不再掃 | `start-draft-hint-tall-hidden-pasted`、`-rescan` |
 | 清到一半使用者打字：停下、把清掉的原文打回去，字不少 | `start-draft-hint-tall-user-types` |
-| 掃描到一半使用者移動了游標 (位置跟算好的不同)：停下、不清、游標回原位 | `start-draft-hint-tall-cursor-moved` |
+| 掃描到一半使用者移動了游標 (位置跟算好的不同)：停下、不清、不再移動，下一次重新讀 | `start-draft-hint-tall-cursor-moved` |
 | box lock 被別人拿著：不移動游標，當成讀不出完整原文 | `start-draft-hint-tall-locked` |
 | 清空時 Claude Code 顯示 placeholder：當成清空，不當成使用者打字 | `start-draft-hint-tall-placeholder` |
 | copy mode 而框裡有暫存提示與超出框高度的草稿：退出、掃描、送出 | `start-draft-hint-tall-copy-mode` |

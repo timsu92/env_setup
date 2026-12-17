@@ -211,7 +211,12 @@ __planned_takeover() {
   if [ -z "$bwin" ]; then
     s_key="$SC_armed_key" s_win="$SC_armed_win" s_resets="$SC_armed_resets"
   fi
-  __phase_set standby
+  if [ "$who" = user ] && [ "$SC_phase" = compacting ] && [ "$SC_user_compact" = 0 ]; then
+    # The flow's compact is already on: it goes on as the compact after a takeover (user_compact).
+    SC_user_compact=1 SC_pending_inject=''
+  else
+    __phase_set standby
+  fi
   SC_suppress=1 SC_suppress_key="$s_key" SC_suppress_win="$s_win" SC_suppress_resets="${s_resets:-0}" SC_suppress_takeover=0
   [ "$who" != user ] || SC_suppress_takeover=1
   [ -n "$fail" ] && SC_inputbox_fail=1
@@ -658,11 +663,18 @@ __takeover_compact_due() {
 __on_precompact() {
   local seen moved=0 manual=0
   [ "$(__hook_field trigger)" = manual ] && manual=1
-  # (the helper is asked before the lock, and only when it can matter)
+  # The helper is asked before the lock, and only when it can matter. A takeover that lands between this look
+  # and the lock makes the lock go back for it, once.
   __state_read "$SDIR"
   [ "$manual" = 1 ] && __takeover_compact_due && __get_cur
   __lock "$LOCK" || return 0
   __state_read "$SDIR"
+  if [ "$manual" = 1 ] && [ "$CUR_ASKED" = 0 ] && __takeover_compact_due; then
+    __unlock
+    __get_cur
+    __lock "$LOCK" || return 0
+    __state_read "$SDIR"
+  fi
   SC_dirty=$(( SC_dirty + 1 ))
   if [ "$SC_phase" = to-compact ] && __planned_owns && [ "$manual" = 1 ]; then
     # Our own /compact reached the CLI.

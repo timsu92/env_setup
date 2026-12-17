@@ -700,8 +700,7 @@ __round_reset_dissolve() {
 }
 
 # __round_waits_user <sessionId>: 0 when that session waits for the user and will not compact by itself:
-# paused, or standby or armed with a pause flag. A forced flow waiting for an input box it cannot read
-# counts as working.
+# paused, or standby or armed with a pause flag.
 __round_waits_user() {
   local transcript dir ph kind
   transcript="$(__session_transcript "${1:-}")"

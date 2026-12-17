@@ -42,6 +42,9 @@
 - Ruling: `compacting` (`user_compact=0`，流程自己的 compact) 時說話，phase 維持 `compacting` 並設 `user_compact=1` 與接手的 suppress，不再回到 `standby` (Codex review 的 P2，順序二) — 撞時間時 `PreCompact` 可能先把 `to-compact` 改成 `compacting`，接手再寫 `standby` 就蓋掉它，`PostCompact` 看到 `standby` 不問 helper，跟上一條的決定不一致；手動 compact 期間的 prompt 要等 hook 結束才觸發 (spike E6)，所以實際上只有這種撞時間會走到 — 錯了的代價是 compact 期間說話不再取消這次換帳號 (照樣不送「繼續」)。`paused` 時使用者自己 compact 的那次 (`user_compact=1`) 照舊回到 `standby`
 - Ruling: `PreCompact` 拿鎖之前看到 `to-compact` 而沒問 helper，鎖底下卻已經是接手的 `standby` 時，放掉鎖去問 helper，再拿鎖重新判斷一次 (Codex review 的 P2，順序一) — helper 不能在鎖底下問；只重來一次，因為第二次之間再變的只會是更新的接手或逾時，照鎖底下的狀態處理即可 — 錯了的代價是極少數連續撞時間時這次不換帳號 (跟 E6 之前一樣)
 - Ruling: 舊版 lib 的檢查看 `__SC_STATE_KEYS` 有沒有 `suppress_takeover`，`__pid_alive` 的檢查也留著 — 這個版本在 `common-helpers.sh` 加的是 state 欄位而不是函式，舊的 `common-helpers.sh` 不認得這個欄位時，新的 hook 讀不到它 (`set -u` 下直接出錯) 而且會寫回一份沒有記號的 state — 錯了的代價是之後加欄位或函式都要記得改這一行
+- Ruling: prompt 第一次拿鎖時看到流程自己的 `compacting` (`user_compact=0`)，就在同一個鎖裡改成接手的 compact (`user_compact=1`、suppress 先用 `armed_*`、`suppress_takeover=1`)，放鎖之後才換上 budget 的窗口；第一次看到 `to-compact` 而接手寫入時已經是 `compacting` 或 `waiting` 的也保留 (Codex 複審的 P2) — 只在第二次拿鎖時判斷的話，helper 問到一半時 `PostCompact` 已經進入 `waiting`，接手改寫成 `standby` 就讓 `planned` 的切換中止。`waiting` 只在第一次看到 `to-compact` 時保留，第一次就看到 `waiting` 的照舊放開 `PostCompact` — 錯了的代價是撞時間時說的話不再取消這次換帳號 (照樣不送「繼續」)
+- Ruling: 取消的 compact 卡在接手的 `compacting` (`user_compact=1`、`suppress_takeover=1`) 時，新的手動 compact 照樣當成接手之後的 compact，phase 重新從 `compacting` 開始 (re-review N-1) — Claude Code 同時只跑一個 compact，新的 `PreCompact` 就是上一次已經結束的可靠證據；說話時 hook 分不出 compact 是在跑還是取消了，所以說話照一般規則處理，不另外猜 — 錯了的代價沒有，那個 compact 不會再有 `PostCompact`
+- Ruling: `PreCompact` 放鎖重來只有一次，第二次拿鎖時又對不上 (例如逾時寫了不是接手的 `standby`) 就照鎖內的狀態處理，這次不換帳號 (測試列 `takeover-before-precompact-lock-again`) — 連續撞時間極少見，多重來幾次也不保證 — 錯了的代價是那次不換帳號，跟 E6 之前一樣
 
 ## Review Focus
 

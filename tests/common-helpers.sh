@@ -549,9 +549,9 @@ seq_set ok
   && pass stamp-no-transcript "no transcript_path -> nothing written" || bad stamp-no-transcript "wrote" "$(find "$SC_TMP_BASE" -name 'turn_*')"
 
 # ---- state file ----
-KEYS="phase kind phase_at skip skip_key skip_win skip_resets pause pause_obs user_compact suppress suppress_key suppress_win suppress_resets suppress_takeover dirty ledger ledger_done last_record_ledger armed_key armed_win armed_resets cheap_obs inputbox_fail pending_inject stop_pending interrupted pc_pid pc_start held ahead box_wait_pid box_wait_start mux"
+KEYS="phase kind phase_at skip skip_key skip_win skip_resets pause user_compact suppress suppress_key suppress_win suppress_resets suppress_takeover dirty ledger ledger_done last_record_ledger armed_key armed_win armed_resets cheap_obs inputbox_fail pending_inject stop_pending interrupted pc_pid pc_start held ahead box_wait_pid box_wait_start mux"
 DUMP='for k in '"$KEYS"'; do n=SC_$k; printf "%s=%s\n" "$k" "${!n}"; done'
-DEFAULTS="$(printf '%s\n' phase=standby kind= phase_at=0 skip=0 skip_key= skip_win= skip_resets=0 pause=0 pause_obs= user_compact=0 suppress=0 suppress_key= suppress_win= suppress_resets=0 suppress_takeover=0 dirty=0 ledger= ledger_done=0 last_record_ledger= armed_key= armed_win= armed_resets=0 cheap_obs= inputbox_fail=0 pending_inject= stop_pending=0 interrupted=0 pc_pid=0 pc_start=0 held=0 ahead=0 box_wait_pid=0 box_wait_start=0 mux=)"
+DEFAULTS="$(printf '%s\n' phase=standby kind= phase_at=0 skip=0 skip_key= skip_win= skip_resets=0 pause=0 user_compact=0 suppress=0 suppress_key= suppress_win= suppress_resets=0 suppress_takeover=0 dirty=0 ledger= ledger_done=0 last_record_ledger= armed_key= armed_win= armed_resets=0 cheap_obs= inputbox_fail=0 pending_inject= stop_pending=0 interrupted=0 pc_pid=0 pc_start=0 held=0 ahead=0 box_wait_pid=0 box_wait_start=0 mux=)"
 # sc '<script>': the script runs in a fresh bash with the library sourced under set -u
 sc() { bash -c 'set -u; . "$1"; shift; eval "$1"' _ "$T/hooks/smart-compact-planned.sh" "$1"; }
 
@@ -561,16 +561,16 @@ out="$(sc "SC_phase=armed SC_dirty=7 SC_cheap_obs=old; __state_read '$T/sess/mis
 out="$(sc "__state_read ''; $DUMP" 2>&1)"
 [ "$out" = "$DEFAULTS" ] && pass state-no-dir "empty session dir -> defaults" || bad state-no-dir "got" "$out"
 
-sc "SC_phase=to-compact SC_phase_at=1700000000 SC_skip=1 SC_skip_key=kk1 SC_skip_win=7d SC_skip_resets=1700000700 SC_pause=1 SC_pause_obs='k 1 2' SC_user_compact=1 SC_suppress=1 SC_suppress_key=sk SC_suppress_win=5h SC_suppress_resets=1700000500 SC_suppress_takeover=1 SC_dirty=3 SC_ledger=/a/b/ledger.md SC_ledger_done=4 SC_last_record_ledger=/a/c/progress.md SC_armed_key=ak SC_armed_win=7d SC_armed_resets=1700009999 SC_cheap_obs='3 4  5=x' SC_inputbox_fail=2 SC_pending_inject='繼續 now' SC_kind=forced SC_stop_pending=1 SC_interrupted=1 SC_pc_pid=4242 SC_pc_start=987654 SC_held=1 SC_ahead=1 SC_box_wait_pid=777 SC_box_wait_start=888 SC_mux='tmux /s/sock %3'; __state_write '$SD'"
+sc "SC_phase=to-compact SC_phase_at=1700000000 SC_skip=1 SC_skip_key=kk1 SC_skip_win=7d SC_skip_resets=1700000700 SC_pause=1 SC_user_compact=1 SC_suppress=1 SC_suppress_key=sk SC_suppress_win=5h SC_suppress_resets=1700000500 SC_suppress_takeover=1 SC_dirty=3 SC_ledger=/a/b/ledger.md SC_ledger_done=4 SC_last_record_ledger=/a/c/progress.md SC_armed_key=ak SC_armed_win=7d SC_armed_resets=1700009999 SC_cheap_obs='3 4  5=x' SC_inputbox_fail=2 SC_pending_inject='繼續 now' SC_kind=forced SC_stop_pending=1 SC_interrupted=1 SC_pc_pid=4242 SC_pc_start=987654 SC_held=1 SC_ahead=1 SC_box_wait_pid=777 SC_box_wait_start=888 SC_mux='tmux /s/sock %3'; __state_write '$SD'"
 [ -f "$SD/smart-compact-state" ] && [ "$(ls -A "$SD" | wc -l)" = 1 ] && pass state-write "mkdir -p, one file, no temp left behind" || bad state-write "dir" "$(ls -A "$SD" 2>&1)"
-want="$(printf '%s\n' phase=to-compact kind=forced phase_at=1700000000 skip=1 skip_key=kk1 skip_win=7d skip_resets=1700000700 pause=1 'pause_obs=k 1 2' user_compact=1 suppress=1 suppress_key=sk suppress_win=5h suppress_resets=1700000500 suppress_takeover=1 dirty=3 ledger=/a/b/ledger.md ledger_done=4 last_record_ledger=/a/c/progress.md armed_key=ak armed_win=7d armed_resets=1700009999 'cheap_obs=3 4  5=x' inputbox_fail=2 'pending_inject=繼續 now' stop_pending=1 interrupted=1 pc_pid=4242 pc_start=987654 held=1 ahead=1 box_wait_pid=777 box_wait_start=888 'mux=tmux /s/sock %3')"
+want="$(printf '%s\n' phase=to-compact kind=forced phase_at=1700000000 skip=1 skip_key=kk1 skip_win=7d skip_resets=1700000700 pause=1 user_compact=1 suppress=1 suppress_key=sk suppress_win=5h suppress_resets=1700000500 suppress_takeover=1 dirty=3 ledger=/a/b/ledger.md ledger_done=4 last_record_ledger=/a/c/progress.md armed_key=ak armed_win=7d armed_resets=1700009999 'cheap_obs=3 4  5=x' inputbox_fail=2 'pending_inject=繼續 now' stop_pending=1 interrupted=1 pc_pid=4242 pc_start=987654 held=1 ahead=1 box_wait_pid=777 box_wait_start=888 'mux=tmux /s/sock %3')"
 [ "$(sc "__state_read '$SD'; $DUMP")" = "$want" ] && pass state-roundtrip "every key survives write -> read (spaces, '=' and CJK in values)" || bad state-roundtrip "got" "$(sc "__state_read '$SD'; $DUMP")"
 [ "$(cat "$SD/smart-compact-state")" = "$want" ] && pass state-format "plain key=value lines" || bad state-format "file" "$(cat "$SD/smart-compact-state")"
 
 mkdir -p "$T/g"
 printf 'phase=bogus\n\nphase_at\n=x\nskip=1\ndirty=abc\nsuppress_key=kk\nunknown=zz\nsuppress_resets=-5\nlinewithout\nledger_done=x1\narmed_win=7d\ncheap_obs=a=b c\narme' > "$T/g/smart-compact-state"
 out="$(sc "__state_read '$T/g'; $DUMP" 2>&1)"
-want="$(printf '%s\n' phase=standby kind= phase_at=0 skip=1 skip_key= skip_win= skip_resets=0 pause=0 pause_obs= user_compact=0 suppress=0 suppress_key=kk suppress_win= suppress_resets=0 suppress_takeover=0 dirty=0 ledger= ledger_done=0 last_record_ledger= armed_key= armed_win=7d armed_resets=0 'cheap_obs=a=b c' inputbox_fail=0 pending_inject= stop_pending=0 interrupted=0 pc_pid=0 pc_start=0 held=0 ahead=0 box_wait_pid=0 box_wait_start=0 mux=)"
+want="$(printf '%s\n' phase=standby kind= phase_at=0 skip=1 skip_key= skip_win= skip_resets=0 pause=0 user_compact=0 suppress=0 suppress_key=kk suppress_win= suppress_resets=0 suppress_takeover=0 dirty=0 ledger= ledger_done=0 last_record_ledger= armed_key= armed_win=7d armed_resets=0 'cheap_obs=a=b c' inputbox_fail=0 pending_inject= stop_pending=0 interrupted=0 pc_pid=0 pc_start=0 held=0 ahead=0 box_wait_pid=0 box_wait_start=0 mux=)"
 [ "$out" = "$want" ] && pass state-garbage "bogus phase, '=x', no-'=', non-numbers, unknown key, truncated tail -> defaults, rest kept, no output" || bad state-garbage "got" "$out"
 : > "$T/g/smart-compact-state"
 [ "$(sc "__state_read '$T/g'; $DUMP" 2>&1)" = "$DEFAULTS" ] && pass state-empty "empty file -> defaults" || bad state-empty "got" "$(sc "__state_read '$T/g'; $DUMP" 2>&1)"
@@ -734,8 +734,11 @@ printf 'phase=compacting\nkind=forced\nphase_at=1700000000\n' > "$ttl_forced/sma
 # paused: a phase of the planned flow that is read back as it is (not dropped as unknown)
 d="$T/paused"; mkdir -p "$d"
 printf 'phase=paused\nkind=planned\npause=1\npause_obs=K 1 2\nuser_compact=1\n' > "$d/smart-compact-state"
-ck_out="$(sc "__state_read '$d'; echo \"\$SC_phase \$SC_kind \$SC_pause \$SC_pause_obs \$SC_user_compact\"")"
-[ "$ck_out" = "paused planned 1 K 1 2 1" ] && pass state-read-paused "paused, pause, pause_obs and user_compact are read back" || bad state-read-paused "paused planned 1 K 1 2 1" "$ck_out"
+ck_out="$(sc "__state_read '$d'; echo \"\$SC_phase \$SC_kind \$SC_pause \$SC_user_compact\"")"
+[ "$ck_out" = "paused planned 1 1" ] && pass state-read-paused "paused, pause and user_compact are read back" || bad state-read-paused "paused planned 1 1" "$ck_out"
+# the pause_obs line an older version wrote is not a field any more: not read, gone once the file is written again
+ck_out="$(sc "__state_read '$d'; echo \"\${SC_pause_obs-unset}\"; __state_write '$d'")|$(grep -c '^pause_obs=' "$d/smart-compact-state")|$(sed -n 's/^pause=//p' "$d/smart-compact-state")"
+[ "$ck_out" = "unset|0|1" ] && pass state-read-old-pause-obs "an old pause_obs line is skipped and dropped on write, the flag stays" || bad state-read-old-pause-obs "unset|0|1" "$ck_out"
 # __phase_set: leaving paused uses the pause flag up; any other move (standby included) keeps it
 ps_run() { sc "SC_phase=$1 SC_kind=planned SC_pause=1 SC_user_compact=0; __phase_set $2; echo \"\$SC_phase \$SC_pause\""; }
 got="$(ps_run paused standby)|$(ps_run paused compacting)|$(ps_run paused paused)|$(ps_run continuing standby)|$(ps_run stopped armed)|$(ps_run armed stopped)"

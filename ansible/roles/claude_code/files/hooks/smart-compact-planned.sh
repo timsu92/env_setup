@@ -293,9 +293,9 @@ __on_session_start() {
   __state_read "$SDIR"
   if [ "$SC_mux" != "$mux" ]; then SC_mux="$mux"; changed=1; fi
   if [ "$new" = 1 ] && { [ "$SC_phase" != standby ] || [ "$SC_skip" != 0 ] || [ -n "$SC_skip_key" ] || [ "$SC_suppress" != 0 ] || [ -n "$SC_ledger" ] \
-     || [ -n "$SC_pending_inject" ] || [ "$SC_ledger_done" != 0 ] || [ "$SC_pause" != 0 ] || [ -n "$SC_pause_obs" ]; }; then
+     || [ -n "$SC_pending_inject" ] || [ "$SC_ledger_done" != 0 ] || [ "$SC_pause" != 0 ]; }; then
     __phase_set standby
-    SC_pause=0 SC_pause_obs=''
+    SC_pause=0
     __skip_clear
     SC_suppress=0 SC_suppress_key='' SC_suppress_win='' SC_suppress_resets=0 SC_suppress_takeover=0 SC_ledger='' SC_ledger_done=0
     changed=1
@@ -355,20 +355,16 @@ __type_back() {
 
 # /smart-compact-pause (story 20). dirty is not counted: a blocked prompt is no turn.
 __on_pause_cmd() {
-  local prompt="$1" obs reply
-  __cheap_obs nohelper
-  obs="$OBS"
+  local prompt="$1" reply
   __lock "$LOCK" || return 0
   __state_read "$SDIR"
   SC_pause=1
   reply="$SMART_COMPACT_PAUSE_REPLY_LATER"
   if [ "$SC_phase" = standby ]; then
-    SC_pause_obs="$obs" reply="$SMART_COMPACT_PAUSE_REPLY_STANDBY"
+    reply="$SMART_COMPACT_PAUSE_REPLY_STANDBY"
   elif __planned_owns; then
     case "$SC_phase" in
-      # armed: tied to this account and these windows too, so a forced switch or a reset that cancels armed
-      # leaves a flag the next completion drops
-      armed) SC_pause_obs="${obs:-$SC_cheap_obs}" reply="$SMART_COMPACT_PAUSE_REPLY_ARMED" ;;
+      armed) reply="$SMART_COMPACT_PAUSE_REPLY_ARMED" ;;
       stopped) __phase_set paused; reply="$SMART_COMPACT_PAUSE_REPLY_PAUSED" ;;
       paused) reply="$SMART_COMPACT_PAUSE_REPLY_PAUSED" ;;
     esac
@@ -421,7 +417,7 @@ __release_waiting() {
 
 # /smart-compact-skip (story 4): the planned switch is off for the rest of this window. The window is
 # recorded like suppress; with none known, the 5h window of now (__obs_now), so that the skip still
-# ends. dirty is not counted.
+# ends. It ends a pause flag too, in any phase. dirty is not counted.
 __on_skip_cmd() {
   local prompt="$1" cur='' acc='' budget bwin='' key r5 r7 s_key='' s_win='' s_resets=0 obs reply
   if [ -x "$__HELPER_PATH" ]; then
@@ -453,6 +449,7 @@ __on_skip_cmd() {
   fi
   case "$s_resets" in ''|*[!0-9]*) s_resets=0 ;; esac
   SC_skip=1 SC_skip_key="$s_key" SC_skip_win="$s_win" SC_skip_resets="$s_resets"
+  SC_pause=0
   reply="$SMART_COMPACT_SKIP_REPLY"
   if __planned_owns; then
     case "$SC_phase" in
@@ -487,7 +484,6 @@ __resume_preread() {
   __state_read "$SDIR"
   seen="$SC_phase"
   __planned_owns || seen=forced
-  if [ "$seen" = paused ] && ! __obs_same "$OBS" "$SC_cheap_obs"; then seen=standby; fi
   if [ "$seen" = standby ]; then
     backend="$(__mux_backend)"
     __get_cur
@@ -521,12 +517,8 @@ __on_resume_cmd() {
     __resume_preread
     __lock "$LOCK" || return 0
     __state_read "$SDIR"
-    # (paused whose account or window changed counts as standby)
     goes=other
-    if __planned_owns; then
-      goes="$SC_phase"
-      if [ "$goes" = paused ] && ! __obs_same "$OBS" "$SC_cheap_obs"; then goes=standby; fi
-    fi
+    __planned_owns && goes="$SC_phase"
     # (only with text: without it a stale budget leaves standby as it is)
     [ "$text" = 1 ] && [ "$goes" = standby ] && [ "$seen" != standby ] || break
     if [ "$tries" -ge 1 ]; then stale=1; break; fi
@@ -539,8 +531,8 @@ __on_resume_cmd() {
     nobs="$(__obs_now)"
     if [ -z "$nobs" ] || ! __obs_same "$pobs" "$nobs"; then ready=0; fi
   fi
-  # where this resume leads: paused goes on as stopped (its account and windows unchanged), a standby
-  # stops when ready; a standby whose budget was not read in time counts as stopping for text
+  # where this resume leads: paused goes on as stopped, a standby stops when ready; a standby whose
+  # budget was not read in time counts as stopping for text
   if [ "$goes" = paused ]; then goes=stopped; fi
   if [ "$goes" = standby ] && { [ "$ready" = 1 ] || [ "$stale" = 1 ]; }; then goes=stopped; fi
   if [ "$text" = 1 ]; then
@@ -551,13 +543,11 @@ __on_resume_cmd() {
       return 0 ;;
     esac
   fi
-  SC_pause=0 SC_pause_obs=''
+  SC_pause=0
   __skip_clear
   SC_suppress=0 SC_suppress_key='' SC_suppress_win='' SC_suppress_resets=0 SC_suppress_takeover=0
   reply="$SMART_COMPACT_RESUME_REPLY_LATER"
-  if __planned_owns && [ "$SC_phase" = paused ]; then
-    if __obs_same "$OBS" "$SC_cheap_obs"; then __phase_set stopped; else __phase_set standby; fi
-  fi
+  if __planned_owns && [ "$SC_phase" = paused ]; then __phase_set stopped; fi
   if __planned_owns; then
     case "$SC_phase" in
       # (Claude Code restarts its idle_prompt timer at the blocked command, so the first timeout could run
@@ -591,10 +581,6 @@ __on_prompt() {
     skip) __on_skip_cmd "$prompt"; return 0 ;;
     resume) __on_resume_cmd "$prompt"; return 0 ;;
   esac
-  # paused ends when the account or a window changed since the flow armed (__obs_same): looked
-  # at here, before the lock, only while paused
-  __state_read "$SDIR"
-  [ "$SC_phase" != paused ] || __cheap_obs nohelper
   if [ "$prompt" = "$SMART_COMPACT_CONTINUE_TEXT" ]; then
     kind=continue
   fi
@@ -617,9 +603,6 @@ __on_prompt() {
   # The user talking after the agent stopped: the flow waits before its compact (paused) instead
   # of giving the window up, so the compact can still come once the user is done.
   if [ "$kind" = other ] && [ "$SC_phase" = stopped ] && __planned_owns; then __phase_set paused; fi
-  if [ "$kind" = other ] && [ "$SC_phase" = paused ] && __planned_owns && ! __obs_same "$OBS" "$SC_cheap_obs"; then
-    __phase_set standby
-  fi
   if __planned_owns; then seen="$SC_phase"; else seen=standby; fi
   if [ "$kind" = other ] && [ "$seen" = waiting ] && __release_waiting "$SC_pc_pid" "$SC_pc_start"; then released=1; fi
   # continuing is taken over in this same lock, before any helper is asked: the PostCompact sends 繼續
@@ -817,7 +800,7 @@ __stored_suppress_holds() {
 
 __on_post_tool_use() {
   local sub=0 pend='' ledger hist='' pdir done latest record=0 completion=0 d0 res sw
-  local seen changed=0 acc budget n bwin backend key r5 r7 tol='' text='' kind='' ready pobs
+  local seen changed=0 acc budget n bwin backend key r5 r7 tol='' text='' kind='' ready
   [ -n "$(__hook_field agent_id)" ] && sub=1
   __state_read "$SDIR"
   # The agent called a tool after it stopped: it is working again.
@@ -827,21 +810,6 @@ __on_post_tool_use() {
     if [ "$SC_phase" = stopped ] && __planned_owns; then __phase_set armed; __state_write "$SDIR"; fi
     __unlock
     return 0
-  fi
-  # paused (the agent works for the user): ends when the account or a window changed since the flow
-  # armed (main agent only, like armed's re-evaluation). Completions are still recorded below.
-  if [ "$SC_phase" = paused ] && [ "$sub" = 0 ]; then
-    __cheap_obs nohelper
-    if ! __obs_same "$OBS" "$SC_cheap_obs"; then
-      __lock "$LOCK" || return 0
-      __state_read "$SDIR"
-      if [ "$SC_phase" = paused ] && __planned_owns && ! __obs_same "$OBS" "$SC_cheap_obs"; then
-        __phase_set standby
-        __state_write "$SDIR"
-      fi
-      __unlock
-    fi
-    OBS=''
   fi
   # A text queued by a subagent call reaches the main agent now, if it still fits.
   if [ "$sub" = 0 ] && [ -n "$SC_pending_inject" ]; then
@@ -934,13 +902,6 @@ __on_post_tool_use() {
     __lock "$LOCK" || return 0
     __state_read "$SDIR"
     if [ "$SC_phase" = standby ] && [ "$seen" = standby ] && __planned_owns; then
-      # A pause given in standby is for this account and these windows; a flag kept from a compact or a
-      # forced phase has none yet and gets this observation.
-      if [ "$SC_pause" = 1 ]; then
-        if [ -n "$OBS" ]; then pobs="$OBS"; elif [ -n "$key" ]; then pobs="$key $r5 $r7"; else pobs=''; fi
-        if [ -z "$SC_pause_obs" ]; then SC_pause_obs="$pobs"
-        else __obs_same "$SC_pause_obs" "$pobs" || SC_pause=0 SC_pause_obs=''; fi
-      fi
       # The skip: no arming while it holds; once the account or windows changed it is dropped.
       if [ "$SC_skip" = 1 ] && ! __skip_holds "$key" "$r5" "$r7" "$tol"; then __skip_clear; fi
       if [ "$SC_suppress" = 1 ] && ! __stored_suppress_holds; then

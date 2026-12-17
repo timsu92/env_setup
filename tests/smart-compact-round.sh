@@ -688,6 +688,15 @@ for c in paused pause-flag box-wait; do
   ck "reset-dissolve-$c" "0|0|absent|yes" "$(cat "$T/g-d.rc")|$(switched)|$(has_board)|$(dissolved g1)" "sidB is busy but $c (waits for the user): the round ends, no switch, the dissolved marker names it"
 done
 
+# a flag an older version tied to the window before the reset: still waits for the user, so the round ends
+rboard; sim sidB 300000 busy
+rstate sidB phase=armed kind=planned "phase_at=$NOW" pause=1 "pause_obs=a@x.com-org1 $((NOW - 9000)) $((NOW + 90000))"
+printf '{"oauthAccount":{"emailAddress":"a@x.com","organizationUuid":"org1"}}\n' > "$CLAUDE_CONFIG_DIR/.claude.json"
+printf '50 %s 20 %s\n' $((NOW + 9000)) $((NOW + 90000)) > "$HWAP_HINT_DIR/usage-a@x.com-org1"
+gate d sidA
+ck reset-dissolve-pause-flag-old-window "0|0|absent|yes" "$(cat "$T/g-d.rc")|$(switched)|$(has_board)|$(dissolved g1)" "sidB is busy, armed with a pause flag of the window before the reset: it waits for the user, the round ends, no switch"
+rm -f "$CLAUDE_CONFIG_DIR/.claude.json" "$HWAP_HINT_DIR/usage-a@x.com-org1"
+
 rboard; sim sidB 300000 busy
 gate d sidA
 ck reset-busy-keeps-waiting "0|0|present|no" "$(cat "$T/g-d.rc")|$(switched)|$(has_board)|$(dissolved g1)" "sidB works by itself: the gate lets its turn through and the round goes on"
@@ -1899,9 +1908,8 @@ ck nudge-skip-busy-does-not-hold "1" "$(sent %5)" "sidC (busy, skipped) holds no
 nfresh; board "started $NOW" "session sidB compacting $((NOW - 10))"; bstate sidB phase=compacting kind=forced phase_at=$NOW skip=1 skip_key=a@x.com-org1 skip_win=5h skip_resets=$SK_R5
 ck waiting-skip-own-compact-counted "sidB" "$(selfw)" "sidB skipped the window but its forced compact is on the board (compacting 10 s ago): the round waits for it to finish"
 # the pause flag (/smart-compact-pause) in standby or armed (the user's decision of 2026-12-15): treated as paused, so no
-# /compact and nothing on the board, but the round still waits for the session. A flag whose account or window has
-# changed (pause_obs against the account the statusline reads and its usage hint, __obs_same) is stale and counts as
-# none; one that cannot be compared (no pause_obs) counts as set.
+# /compact and nothing on the board, but the round still waits for the session. Only the user ends the flag: a
+# pause_obs an older version recorded for another account or window changes nothing.
 PO="a@x.com-org1 $SK_R5 $SK_R7"
 # rows: <name> <phase> <state fields, | separated, ~ for a space inside a value> <want sent>
 while read -r name ph fields want_sent; do
@@ -1915,9 +1923,9 @@ done <<ROWS
 pause-flag-standby standby pause=1|pause_obs=a@x.com-org1~$SK_R5~$SK_R7 0
 pause-flag-armed armed pause=1|pause_obs=a@x.com-org1~$SK_R5~$SK_R7 0
 pause-flag-no-obs standby pause=1 0
-pause-flag-other-account standby pause=1|pause_obs=b@x.com-org1~$SK_R5~$SK_R7 1
-pause-flag-old-window standby pause=1|pause_obs=a@x.com-org1~$((SK_R5 - 18000))~$SK_R7 1
-pause-flag-armed-other-account armed pause=1|pause_obs=b@x.com-org1~$SK_R5~$SK_R7 1
+pause-flag-other-account standby pause=1|pause_obs=b@x.com-org1~$SK_R5~$SK_R7 0
+pause-flag-old-window standby pause=1|pause_obs=a@x.com-org1~$((SK_R5 - 18000))~$SK_R7 0
+pause-flag-armed-other-account armed pause=1|pause_obs=b@x.com-org1~$SK_R5~$SK_R7 0
 pause-flag-off standby pause=0|pause_obs=a@x.com-org1~$SK_R5~$SK_R7 1
 ROWS
 # the flag is set after the pick and before the key (at the box check): the look under the lock sees it, no key, no mark
@@ -1932,10 +1940,18 @@ for ph in standby armed; do
 done
 nfresh; sim sidC 300000 busy %6; bstate sidC phase=armed kind=planned phase_at=$NOW pause=1 "pause_obs=b@x.com-org1 $SK_R5 $SK_R7"; board "started $NOW"
 nudge "$NOW"
-ck nudge-pause-flag-stale-holds "0" "$(sent %5)" "sidC is busy and armed with a pause flag of another account (stale): it holds sidB back as any busy session"
+ck nudge-pause-flag-old-account-does-not-hold "1|0" "$(sent %5)|$(sent %6)" "sidC is busy and armed with a pause flag an older version tied to another account: it still holds nothing back, sidB is sent and sidC gets nothing"
 nfresh; sim sidA 300000 busy %7; bstate sidA phase=standby phase_at=$NOW pause=1 "pause_obs=$PO"; board "started $NOW"
 nudge "$NOW"
 ck nudge-self-pause-flag-does-not-hold "1" "$(sent %5)" "sidA, the caller, is busy with the pause flag: it holds nothing back, sidB is sent"
+# the flag was set on account a, then the account the statusline reads became b (its hint too): still no /compact
+nfresh; board "started $NOW"; bstate sidB phase=standby phase_at=$NOW pause=1
+printf '{"oauthAccount":{"emailAddress":"b@x.com","organizationUuid":"org1"}}\n' > "$CLAUDE_CONFIG_DIR/.claude.json"
+printf '50 %s 20 %s\n' $((SK_R5 + 18000)) $SK_R7 > "$HWAP_HINT_DIR/usage-b@x.com-org1"
+nudge "$NOW"
+ck nudge-pause-flag-account-switched "0|started $NOW|yes" "$(sent %5)|$(bd | tail -1)|$(in_waiting "$NOW")" "sidB idle and hot with the pause flag, the account switched since: no /compact, the round waits for it"
+printf '{"oauthAccount":{"emailAddress":"a@x.com","organizationUuid":"org1"}}\n' > "$CLAUDE_CONFIG_DIR/.claude.json"
+rm -f "$HWAP_HINT_DIR/usage-b@x.com-org1"
 rm -f "$CLAUDE_CONFIG_DIR/.claude.json" "$HWAP_HINT_DIR/usage-a@x.com-org1"
 
 # a session id with a space in it cannot be put on the board: it gets no key

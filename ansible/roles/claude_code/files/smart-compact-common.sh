@@ -445,8 +445,7 @@ __session_pause_flag() {
   [ -n "${1:-}" ] || return 1
   (
     __state_read "$1"
-    [ "$SC_pause" = 1 ] || exit 1
-    __obs_same "$SC_pause_obs" "$(__obs_now)"
+    [ "$SC_pause" = 1 ]
   )
 }
 

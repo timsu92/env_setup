@@ -759,7 +759,7 @@ __round_nudge() {
   local now="${1:-0}" $__RB_VARS
   local self scan pid sid status waiting_for name name_source cwd roll transcript ctx hot mux need ph dir box i want got act ok claimed prev rc claim_id
   local detail="${2:-}" have_detail=0 held='' want_id="${3:-}"
-  local BOX_PLAN BOX_DRAFT_ROWS BOX_DRAFT_READABLE BOX_DRAFT_TEXT BOX_DRAFT_N BOX_DRAFT_TALL DF_mode DF_readable DF_rid DF_at DF_text DF_saved DF_rows BOX_SAVED_PATH
+  local BOX_PLAN BOX_DRAFT_ROWS BOX_DRAFT_READABLE BOX_DRAFT_TEXT BOX_DRAFT_N BOX_DRAFT_TALL BOX_TALL_BACK DF_mode DF_readable DF_rid DF_at DF_text DF_saved DF_rows BOX_SAVED_PATH
   # (another session's box: tmux's copy mode is left before each look)
   local BOX_LEAVE_COPY_MODE=1
   local -a pick_sid=() pick_mux=() pick_dir=() mw=()
@@ -882,8 +882,13 @@ __round_nudge() {
     rm -f "${pick_dir[i]}/smart-compact-draft" 2>/dev/null
     # (no compact is coming, so no PostCompact will name the copy of a draft that could not be typed back: the note
     # goes into that session's restore log, where the forced flow's follower writes its notes too)
-    [ -z "$BOX_SAVED_PATH" ] || printf 'smart-compact: a nudge cleared the draft out of the input box and could not type it back; it is kept in %s\n' \
-      "$BOX_SAVED_PATH" >> "${pick_dir[i]}/smart-compact-restore.log" 2>/dev/null
+    if [ -n "$BOX_SAVED_PATH" ] && [ "${BOX_TALL_BACK:-0}" = 1 ]; then
+      printf 'smart-compact: a nudge stopped clearing the draft (the input box changed) and typed back what it cleared; the whole draft is also kept in %s\n' \
+        "$BOX_SAVED_PATH" >> "${pick_dir[i]}/smart-compact-restore.log" 2>/dev/null
+    elif [ -n "$BOX_SAVED_PATH" ]; then
+      printf 'smart-compact: a nudge cleared the draft out of the input box and could not type it back; it is kept in %s\n' \
+        "$BOX_SAVED_PATH" >> "${pick_dir[i]}/smart-compact-restore.log" 2>/dev/null
+    fi
     __round_nudge_unclaim "$sid" "$now" "$rc" "$prev" "$claim_id" || return 0
   done
   return 0

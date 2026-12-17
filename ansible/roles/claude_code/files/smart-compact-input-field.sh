@@ -354,7 +354,7 @@ __mux_put() {
 # 1: no.
 __box_plan() {
   local head rows hint more pasted w again
-  BOX_PLAN=none BOX_DRAFT_ROWS='' BOX_DRAFT_READABLE=0 BOX_DRAFT_TEXT='' BOX_DRAFT_N=0 BOX_DRAFT_TALL=0
+  BOX_PLAN=none BOX_DRAFT_ROWS='' BOX_DRAFT_READABLE=0 BOX_DRAFT_TEXT='' BOX_DRAFT_N=0 BOX_DRAFT_TALL=0 BOX_TALL_BACK=0
   for ((again = 0; again < 3; again++)); do
     case "$(__mux_inputbox_state "$@")" in
       empty|placeholder) BOX_PLAN=none; return 0 ;;
@@ -388,9 +388,10 @@ __box_plan() {
       return 0
     fi
     # (the screen shows only part of it, so after the type-back it cannot be compared: readable=0)
+    # (an x after the text keeps the newlines a draft ends with, which a command substitution drops)
     if [ "$more" = 1 ] && [ "$pasted" = 0 ] && __box_tall_scan "$2" "$3" && w="$(__mux_pane_width "$2" "$3")" \
-      && BOX_DRAFT_TEXT="$(printf '%s' "$TS_ROWS" | __box_unwrap $((w - 4)))"; then
-      BOX_PLAN=retype BOX_DRAFT_TALL=1 BOX_DRAFT_ROWS="$TS_ROWS" BOX_DRAFT_N="$TS_N"
+      && BOX_DRAFT_TEXT="$(printf '%s' "$TS_ROWS" | __box_unwrap $((w - 4)) && printf x)" && [ -n "$BOX_DRAFT_TEXT" ]; then
+      BOX_PLAN=retype BOX_DRAFT_TALL=1 BOX_DRAFT_ROWS="$TS_ROWS" BOX_DRAFT_N="$TS_N" BOX_DRAFT_TEXT="${BOX_DRAFT_TEXT%x}"
       return 0
     fi
     return 2
@@ -559,13 +560,14 @@ __box_view_rows() {
 # __box_key <socket> <pane>: the path, without suffix, of this pane's lock and paste mark.
 __box_key() { printf '%s/smart-compact-box-%s' "$(__tmp_dir)" "$(printf '%s %s' "$1" "$2" | cksum | cut -d' ' -f1)"; }
 
-# __box_lock <socket> <pane>: this pane's box lock (flock), not waited for: 1 when another process has it.
+# __box_lock <socket> <pane> [<seconds>]: this pane's box lock (flock), waited for up to <seconds> (default
+# not at all): 1 when another process still has it.
 __box_lock() {
   local f fd
   f="$(__box_key "$1" "$2").lock"
   mkdir -p "${f%/*}" 2>/dev/null || return 1
   { exec {fd}>>"$f"; } 2>/dev/null || return 1
-  flock -n "$fd" 2>/dev/null || { exec {fd}>&-; return 1; }
+  if [ -n "${3:-}" ]; then flock -w "$3" "$fd" 2>/dev/null; else flock -n "$fd" 2>/dev/null; fi || { exec {fd}>&-; return 1; }
   __BOX_LOCK_FD="$fd"
 }
 __box_unlock() {
@@ -678,8 +680,11 @@ __box_cells() {
 # row, one Ctrl+U at a time (the rule of __box_clear), as the rows above scroll down. A row that starts a
 # line takes two (its text, then the newline before it), a wrapped one goes with one: the breaks are
 # __box_unwrap's. After each key the box must show the draft's first rows, the last one perhaps just
-# emptied; anything else (the user typing) stops it and what it cleared is typed back, taking the last
-# key as done (a row twice rather than one lost), or kept with __box_save. 1 when it does not get empty.
+# emptied, within SMART_COMPACT_BOX_REDRAW_SEC; and before each key the session's activity time must not
+# have moved since the clearing began (a key from a client: the user typing, which the screen shows too
+# late when it lands right before a Ctrl+U). Anything else stops it (__box_tall_stop). The lock is waited
+# for: whoever has it is reading the box and lets go within seconds. 1 when it does not get empty.
+SMART_COMPACT_BOX_REDRAW_SEC="${SMART_COMPACT_BOX_REDRAW_SEC:-3}"
 __box_clear_tall() {
   local rc w seps
   local -a d
@@ -687,16 +692,25 @@ __box_clear_tall() {
   mapfile -t d <<< "$BOX_DRAFT_ROWS"
   w="$(__mux_pane_width "$2" "$3")" || return 1
   seps="$(printf '%s' "$BOX_DRAFT_ROWS" | __box_unwrap $((w - 4)) seps)" || return 1
-  __box_lock "$2" "$3" || return 1
+  __box_lock "$2" "$3" 10 || return 1
   __box_clear_tall_locked "$@"; rc=$?
   __box_unlock
   return "$rc"
 }
+# __box_activity <socket> <pane>: the time (s) a client of the pane's session last had a key; nothing
+# when tmux does not say. tmux's own send-keys does not move it.
+__box_activity() {
+  local a
+  a="$(tmux -S "$1" display-message -p -t "$2" '#{session_activity}' 2>/dev/null)" || return 0
+  case "$a" in ''|*[!0-9]*) return 0 ;; esac
+  printf '%s' "$a"
+}
 __box_clear_tall_locked() {
-  local T=${#d[@]} R e R2 e2 i ok cells
+  local T=${#d[@]} R e R2 e2 i ok cells act0 tries
   local -a BVR
   __box_unchanged "$@" || return 1
   __box_goto "$2" "$3" $((T - 1)) || return 1
+  act0="$(__box_activity "$2" "$3")"
   __mux_key "$@" C-e || return 1
   cells="$(__box_cells "${d[T - 1]}")"
   for ((i = 0, ok = 0; i < 10; i++)); do
@@ -704,6 +718,7 @@ __box_clear_tall_locked() {
     sleep 0.1
   done
   [ "$ok" = 1 ] || return 1
+  tries=$(( ${SMART_COMPACT_BOX_REDRAW_SEC%.*} * 10 )); [ "$tries" -ge 10 ] || tries=10
   R=$T e=0
   [ -n "${d[R - 1]}" ] || e=1
   while [ "$R" -gt 1 ] || [ "$e" = 0 ]; do
@@ -713,8 +728,9 @@ __box_clear_tall_locked() {
     fi
     # (an empty row of the draft is one that has just been emptied)
     [ "$e2" = 1 ] || [ -n "${d[R2 - 1]}" ] || e2=1
-    __mux_key "$@" C-u || { __box_tall_back "$@" "$R2" "$e2"; return 1; }
-    for ((i = 0, ok = 0; i < 10; i++)); do
+    [ "$(__box_activity "$2" "$3")" = "$act0" ] || { __box_tall_stop "$@" "$R" "$e"; return 1; }
+    __mux_key "$@" C-u || { __box_tall_stop "$@" "$R" "$e" "$R2" "$e2"; return 1; }
+    for ((i = 0, ok = 0; i < tries; i++)); do
       if [ "$R2" = 1 ] && [ "$e2" = 1 ]; then
         case "$(__mux_inputbox_state "$@")" in empty|placeholder) ok=1; break ;; esac
       elif __box_view "$2" "$3" && __box_tall_is "$R2" "$e2" && [ $((BV_y - BV_row)) = $((BV_n - 1)) ]; then
@@ -722,7 +738,7 @@ __box_clear_tall_locked() {
       fi
       sleep 0.1
     done
-    [ "$ok" = 1 ] || { __box_tall_back "$@" "$R2" "$e2"; return 1; }
+    [ "$ok" = 1 ] || { __box_tall_stop "$@" "$R" "$e" "$R2" "$e2"; return 1; }
     R=$R2 e=$e2
   done
   return 0
@@ -739,6 +755,22 @@ __box_tall_is() {
     [ "${BVR[i]}" = "$r" ] || return 1
   done
 }
+# __box_tall_stop <backend words...> <R> <e> [<R2> <e2>]: the clearing stopped in state <R> <e>, or, with
+# <R2> <e2>, while a key that leads there was on its way. The whole draft is kept first (__box_save,
+# BOX_SAVED_PATH). Copy mode is left (keys typed in it go to copy mode), and only a box that takes text
+# (draft, empty or placeholder) gets back what was cleared: from <R> <e> when the screen still shows
+# it (the key never reached Claude Code), else from <R2> <e2> (a row twice rather than one lost).
+# BOX_TALL_BACK is 1 when that went back and the box then reads as a draft.
+__box_tall_stop() {
+  local R="$4" e="$5" st
+  BOX_TALL_BACK=0
+  __box_save
+  case "$(BOX_LEAVE_COPY_MODE=1 __mux_inputbox_state "$1" "$2" "$3")" in draft|empty|placeholder) ;; *) return 0 ;; esac
+  if [ -n "${6:-}" ] && ! { __box_view "$2" "$3" && __box_tall_is "$R" "$e"; }; then R="$6" e="$7"; fi
+  __box_tall_back "$1" "$2" "$3" "$R" "$e" || return 0
+  st="$(__mux_inputbox_state "$1" "$2" "$3")"
+  [ "$st" != draft ] || BOX_TALL_BACK=1
+}
 # __box_tall_back <backend words...> <R> <e>: types back what clearing down to that state took out.
 # A wrapped row's space stays with the row above it, a newline goes with the row after it.
 __box_tall_back() {
@@ -751,9 +783,7 @@ __box_tall_back() {
     case "${seps:k-1:1}" in n) t+=$'\n' ;; s) t+=' ' ;; esac
     t+="${d[k]}"
   done
-  __mux_put "$1" "$2" "$3" "$t" && return 0
-  __box_save
-  return 1
+  __mux_put "$1" "$2" "$3" "$t"
 }
 
 # __box_submit <text> <backend words...>: types <text> into a box the caller has just emptied, then a

@@ -310,6 +310,8 @@ __forced_sent() {
   if [ -n "$BOX_SAVED_PATH" ]; then
     if [ "$rc" = 3 ]; then
       echo "smart-compact: /compact was typed but its Enter did not go through; the draft was not typed back and is kept in $BOX_SAVED_PATH" >&2
+    elif [ "${BOX_TALL_BACK:-0}" = 1 ]; then
+      echo "smart-compact: clearing the draft stopped (the input box changed); what was cleared is typed back, and the whole draft is also kept in $BOX_SAVED_PATH" >&2
     else
       echo "smart-compact: the draft could not be typed back into the input box; it is kept in $BOX_SAVED_PATH" >&2
     fi

@@ -212,12 +212,16 @@ __round_put() {
   RB_sessions="${out}$1 $2 $3"
 }
 
-# __round_read: reads the board into RB_*; RB_exists is 0 or 1, RB_checked 0 when the board has
-# none, RB_sessions one `<sessionId> <state> <epoch>` per line. Always 0, prints nothing. Without
-# the lock the result is only good for a decision that can be taken back.
+# A function that must leave the caller's board variables alone declares `local $__RB_VARS`
+# (unquoted on purpose), so a new field is added here and in __round_read, and nowhere else.
+__RB_VARS="RB_exists RB_started RB_failed RB_switching_sid RB_switching_at RB_sessions RB_gen RB_id RB_checked RB_forced"
+
+# __round_read: reads the board into RB_*; RB_exists is 0 or 1, RB_checked and RB_forced 0 when the
+# board has none, RB_sessions one `<sessionId> <state> <epoch>` per line. Always 0, prints nothing.
+# Without the lock the result is only good for a decision that can be taken back.
 __round_read() {
   local file line kw a b c extra have=0
-  RB_exists=0 RB_started=0 RB_failed='' RB_switching_sid='' RB_switching_at=0 RB_sessions='' RB_gen='' RB_id='' RB_checked=0
+  RB_exists=0 RB_started=0 RB_failed='' RB_switching_sid='' RB_switching_at=0 RB_sessions='' RB_gen='' RB_id='' RB_checked=0 RB_forced=0
   file="$(__round_file)"
   [ -f "$file" ] && [ -r "$file" ] || return 0
   while IFS= read -r line || [ -n "$line" ]; do
@@ -245,6 +249,10 @@ __round_read() {
         case "$a" in ''|*[!0-9]*) continue ;; esac
         [ "${#a}" -le 15 ] && [ -z "$b" ] || continue
         RB_checked=$((10#$a)) ;;
+      forced)
+        case "$a" in ''|*[!0-9]*) continue ;; esac
+        [ "${#a}" -le 15 ] && [ -z "$b" ] || continue
+        RB_forced=$((10#$a)) ;;
       session)
         case "$b" in compacting|compacted|exempt|sent|skipped) ;; *) continue ;; esac
         case "$c" in ''|*[!0-9]*) continue ;; esac
@@ -256,7 +264,7 @@ __round_read() {
     RB_exists=1
     RB_id="${RB_gen:-$RB_started}"
   else
-    RB_started=0 RB_failed='' RB_switching_sid='' RB_switching_at=0 RB_sessions='' RB_gen='' RB_id='' RB_checked=0
+    RB_started=0 RB_failed='' RB_switching_sid='' RB_switching_at=0 RB_sessions='' RB_gen='' RB_id='' RB_checked=0 RB_forced=0
   fi
   return 0
 }

@@ -22,6 +22,8 @@ if [ "${1:-}" = accounts ]; then
   if grep -q '^cswap switch 2' "$FAKE_LOG"; then a1=0 a2=1; else a1=1 a2=0; fi
   printf '1 k1 %s 1 0 0 0 0 - -\n2 k2 %s 1 0 0 0 0 - -\n' "$a1" "$a2"; exit 0
 fi
+# STUB_PLANNED: the answer to the `planned` query (else "ok", which planned mode does not act on)
+if [ "${1:-}" = planned ] && [ -n "${STUB_PLANNED:-}" ]; then printf '%s' "$STUB_PLANNED"; exit 0; fi
 if { [ -z "${1:-}" ] || [ "$1" = --exclude ]; } && [ -s "$STUB_SEQ" ]; then
   head -n1 "$STUB_SEQ"; sed -i 1d "$STUB_SEQ"
 else

@@ -35,16 +35,17 @@ spec B 寫的是「兩支 hook 合併成一支、一個狀態機」，程式碼�
 
 | 檔案 | 部署到 | 放什麼 | 誰 source 它 |
 |---|---|---|---|
-| `common-helpers.sh` | `~/.claude/` | statusline 也要用的：路徑 (暫存目錄只由 `__tmp_dir` 算)、狀態檔讀取與 `__phase_set`、phase 顯示與逾時規則 (兩個流程的逾時表只有 `__phase_expired` 一份，秒數查 `__phase_ttl`)、登記板的讀取與名單檔、ledger 與預算、程序與 tmux/screen 的判斷，以及 statusline 也讀的常數 | `statusline.sh`、`smart-compact-common.sh` |
+| `common-helpers.sh` | `~/.claude/` | statusline 也要用的：路徑 (暫存目錄只由 `__tmp_dir` 算)、狀態檔讀取與 `__phase_set`、phase 顯示與逾時規則 (兩個流程的逾時表只有 `__phase_expired` 一份，秒數查 `__phase_ttl`)、登記板的讀取 (`__round_read` 與欄位清單 `__RB_VARS`) 與名單檔、ledger 與預算、程序與 tmux/screen 的判斷，以及 statusline 也讀的常數 | `statusline.sh`、`smart-compact-common.sh` |
 | `smart-compact-common.sh` | `~/.claude/` | 兩個流程與 CLI 共用的常數與文字、context 與 cache 熱度的 transcript 掃描、狀態檔寫入與鎖、程序與 prompt 的判斷、讀 hook 輸入的 `__hook_field`、hook 輸出的 JSON、流程的結束碼包裝 (`__rc_file_setup`)。它依序 source `common-helpers.sh` 與下面三個檔 | entry hook、兩個流程、CLI |
 | `smart-compact-input-field.sh` | `~/.claude/` | 輸入框的判斷、送鍵、草稿的移開與打回、貼上、文字排版 | `smart-compact-common.sh` |
-| `smart-compact-round.sh` | `~/.claude/` | 失敗清單、點名、登記板的寫入與切換權、nudge | `smart-compact-common.sh` |
+| `smart-compact-round.sh` | `~/.claude/` | 失敗清單、點名、登記板的寫入與切換權、nudge、窗口 reset 後結束一輪 (`__round_reset_dissolve`) | `smart-compact-common.sh` |
 | `smart-compact-gate.sh` | `~/.claude/` | gate、`cswap`、呼叫 helper (`__HELPER_PATH` 用自己的目錄找 `hwap-helper.sh`)、一輪結束前擋住 compact 的 `__round_hold` | `smart-compact-common.sh` |
 
 - **相依只往一個方向**：gate 可以呼叫 round、input-field 與 common，round 可以呼叫 input-field 與 common，input-field 只呼叫 common。所以 `__round_hold` 呼叫 `__gate` 而放在 gate，失敗清單被 `__round_release` 呼叫而放在 round
 - **statusline 可以單獨安裝**：它只 source `common-helpers.sh`，`tasks/statusline.yml` 只部署這個檔與 `hwap-helper.sh`，其他四個檔由 `tasks/smart-compact.yml` 部署。entry hook 與 CLI 執行之前都檢查五個函式庫檔讀得到，讀不到時印出缺的檔名並以 1 結束。兩個流程單獨執行時也一樣，載入不了函式庫就印出訊息並以 1 結束，讓使用者看得出 hook 壞了
 - **部署順序**：`tasks/smart-compact.yml` 先部署四個新檔、hook 與 CLI，最後才換掉 `common-helpers.sh`，`tasks/main.yml` 也把它排在 `statusline.yml` 前面。從拆檔之前的版本升級時，舊的 hook 與 CLI 只 source `common-helpers.sh`，先換掉它的話，舊程式會找不到搬走的函式 (例如 `__gate`)
-- **部署空檔裡的新 hook**：換掉 `common-helpers.sh` 之前，新的 hook 與 CLI 會讀到舊的 `common-helpers.sh`。舊版的 `common-helpers.sh` 把狀態檔讀進 `IC_*`，新程式讀寫的是 `SC_*`，照樣寫回的話會把整份狀態寫成預設值。所以 `smart-compact-common.sh` 載入後檢查它需要的最新函式 (現在是 `__pid_alive`) 在不在，比它早的版本單獨部署過的 `common-helpers.sh` 也擋得住，不在就印出 `smart-compact: common-helpers.sh is older than smart-compact-common.sh` 並以 1 結束，什麼都不寫
+- **部署空檔裡的新 hook**：換掉 `common-helpers.sh` 之前，新的 hook 與 CLI 會讀到舊的 `common-helpers.sh`。舊版的 `common-helpers.sh` 把狀態檔讀進 `IC_*`，新程式讀寫的是 `SC_*`，照樣寫回的話會把整份狀態寫成預設值。所以 `smart-compact-common.sh` 載入後檢查它需要的最新函式 (現在是 `__pid_alive`)、最新的狀態欄位 (`suppress_takeover`) 與最新的登記板欄位 (`__RB_VARS` 裡的 `RB_forced`) 在不在，比它早的版本單獨部署過的 `common-helpers.sh` 也擋得住，不在就印出 `smart-compact: common-helpers.sh is older than smart-compact-common.sh` 並以 1 結束，什麼都不寫
+- **部署前就在等的舊程序**：部署之前就在等名單的 gate 跑的是舊程式，它寫回登記板時會丟掉 `forced`，也不認得放行標記，所以那一輪可能不適用故事 15 的放行，或在放行之後重開一輪。這只會退回舊的行為 (一直等到名單清空或使用者介入)，重開 session 之後就恢復
 - **部署空檔裡的舊 statusline**：`statusline.yml` 換上新的 statusline 之前，舊的 statusline 讀到新的 `common-helpers.sh`。它讀的 `IC_*` 不存在，在 `set -u` 底下中斷而只印出第一行。這只影響顯示，而且只持續到同一次 role 執行換上新的 statusline 為止
 - **函式庫沒有頂層程式**：五個檔只定義常數與函式，不設 `set`、trap，不讀 stdin，也不 `exit`，因為 statusline 在 `set -u` 底下 source `common-helpers.sh`，測試也直接 source 它們來呼叫函式。兩個流程與 CLI 被 source 時，在讀 stdin 或分派指令之前就 `return 0`
 
@@ -148,6 +149,7 @@ hook 不能執行 slash command，所以 smart compact 用 tmux 的 `send-keys` 
   - `started <epoch>`：這一輪開始的時間，沒有這一行就當成沒有登記板
   - `gen <值>`：這一輪自己的世代值 (pid、亂數與微秒時間)。刪登記板時只刪自己看到的那個 `gen`，所以舊的判斷不會刪掉別人剛建立的一輪
   - `checked <epoch>`：帳號可用時，上一次有 gate 問 helper 的 `planned` 查詢「這一輪還需要嗎」的時間。全機每 120 秒最多問一次
+  - `forced <epoch>`：這一輪第一次有 gate 自己的問題 (不是 `planned` 查詢) 得到 `switch`、也就是發現目前帳號到了門檻的時間，在那個 gate 建立或加入登記板時寫入。只有帶著這一行的一輪適用故事 15 的〈窗口 reset 後只剩等使用者操作的 session 時，不切帳號直接放行〉
   - `failed <n,n>`：這一輪切換失敗的帳號
   - `switching <sessionId>:<pid> <epoch>`：拿著切換權的 gate 行程與它最後續期的時間
   - `session <sessionId> <state> <epoch>`：一個 session 這一輪的進度，`state` 是下面其中之一
@@ -159,6 +161,7 @@ hook 不能執行 slash command，所以 smart compact 用 tmux 的 `send-keys` 
 - **機器鎖**：`smart-compact-round.lock` 上的 `flock`，只在讀寫登記板的那一下拿著，process 死掉時 kernel 自動釋放。helper、點名、`cswap`、sleep 都在鎖外，也從不跟 session 的狀態鎖同時拿
 - **切換權**：名單空了的 gate 在鎖底下寫 `switching`。只有在登記板還是它點名時那個 `gen`、沒有別人拿著不到 120 秒的切換權、也沒有別的 session 在 900 秒內標成 `compacting` 時才拿得到。同一個 session 的兩個 gate 行程 (例如 subagent 的 `PreToolUse` 與 `PostCompact`) 是兩個持有者
 - **結束標記**：`/tmp/claude-<uid>/smart-compact-round.ended`，每刪一份登記板就換一個新值 (寫法跟 `gen` 一樣)，讓 gate 認出它等答案的期間有一輪結束了 (見故事的〈舊答案不會開新的一輪〉)
+- **放行標記**：`/tmp/claude-<uid>/smart-compact-round.dissolved`，記最後一個因為只剩等使用者操作的 session 而不切帳號就結束的一輪的 `gen` (故事 15)。在刪登記板之前、同一把機器鎖底下寫入，寫不出來就不結束
 - **名單檔**：`/tmp/claude-<uid>/smart-compact-round-list.<sessionId>`，在等名單的 gate 每一圈 (15 秒) 寫一次自己 session 的檔。第一行是 `<epoch> <登記板的 gen>`，之後每一行是一個還要等的 session (`sessionId`、專案、名稱、`status`、`waitingFor`)。只給 statusline 讀，`gen` 對不上或超過 35 秒 (兩圈加 5 秒) 沒更新就不算，這個判斷集中在 `__round_list_read`。名單檔跟登記板一樣用 `mktemp` 建立，權限是 0600，因為裡面有 sessionId、名稱與對話框的原因
 - **`held`**：狀態檔的新欄位。一輪進行中，一個不屬於任何流程的 compact (使用者的 `/compact`、auto-compact、別的 session 送的) 結束時，強制流程把 phase 設成 `waiting`、`kind=forced`、`held=1`，`pc_pid` 是擋住它的 `PostCompact` hook (故事 14)。計畫流程自己的 `waiting` 現在也記 `pc_pid`，讓 `smart-compact unhold` 找得到要送訊號的程序
 
@@ -651,7 +654,7 @@ D 的框裡有使用者打到一半的字時，送鍵的 gate 跟強制流程一
 情境是 E 在 tmux 裡停在權限確認的對話框，Claude Code 紀錄的 `status` 是 `waiting`，`waitingFor` 寫著在等什麼。
 
 - **不送鍵**：依 spec C 從 Claude Code 程式碼查到的行為，對話框會吃掉按鍵，Enter 會核准 tool，數字會直接選中選項 (例如存成永久的權限規則)。所以 `__round_nudge` 只挑 `idle`/`shell`，從不對 `waiting` 的 session 打字，cache 熱不熱都一樣
-- **仍然在名單上**：點名對 `waiting` 不看 cache 熱度，只要有 `mux`、context 夠大就要等。不過它不擋其他閒置 session 的 nudge，因為它不會自己 compact (故事 11 步驟 2)
+- **仍然在名單上**：點名對 `waiting` 不看 cache 熱度，只要有 `mux`、context 夠大就要等。不過它不擋其他閒置 session 的 nudge，因為它不會自己 compact (故事 11 步驟 2)。帳號到門檻而開始的一輪在窗口 reset 之後，名單上只剩這種 session 時不再等它，見故事 15 的〈窗口 reset 後只剩等使用者操作的 session 時，不切帳號直接放行〉
 - **使用者回應對話框之後**：tool 照常執行。強制切換開始的一輪，E 的下一個 `PreToolUse` 會得到 `switch`，照故事 10 的 B 被拉進來。計畫切換開始的一輪，E 繼續工作，直到它以故事 9 步驟 5 的任一方式 compact
 - **使用者不想處理時**：在另一個終端機下 `smart-compact exempt <E>` (故事 18)，因為 E 停在對話框，打不了 `/smart-compact-skip`
 
@@ -727,9 +730,25 @@ suppress 不會讓 session 離開名單，`/smart-compact-skip` 會 (故事 9)�
 
 - **需要切換的定義**：目前帳號用完了，或 `planned` 查詢說有更好的帳號，兩者都不成立就是不再需要
 - **由 `ok` 觸發檢查**：gate 得到 `ok` 而登記板存在時，問 `planned`，回 `stay` 就刪掉登記板，回 `switch` 或錯誤就留著，自己都照常放行。這個問題全機每 120 秒最多問一次 (登記板的 `checked`)，因為一輪等的 session 每個 tool 事件都會跑 gate
-- **典型情況是等待期間窗口 reset**：在等名單的 gate 最多每 120 秒重問 helper 一次，聽到 `ok` 就接著問 `planned`，`stay` 就結束這一輪並放行 (測試列 `window-reset-ends-round`)。所以帳號恢復之後最多多停 2 分鐘
+- **典型情況是等待期間窗口 reset**：在等名單的 gate 最多每 120 秒重問 helper 一次，聽到 `ok` 就接著問 `planned`，`stay` 就結束這一輪並放行 (測試列 `window-reset-ends-round`)。所以帳號恢復之後最多多停 2 分鐘。`planned` 回 `switch` 時見下一節
 - **所有 session 一起放行**：登記板刪掉之後，其他在等的 gate 下一圈 (最多 15 秒) 發現登記板不見了，重問 helper 得到 `ok` 就放行，被擋住的 hook 也跟著結束。不論登記板上還有誰都一樣，因為已經沒有要切的帳號，也就沒有理由再等。自己流程的 compact 在原帳號送「繼續」，不屬於流程的什麼都不送。另外，帳號可用時登記板從來不擋 `PreToolUse`、`UserPromptSubmit` 的 gate，它擋的只有切換本身，以及 compact 完的 session 的後續鍵 (故事 14)
 - **殘留的登記板**：沒有任何 session 在等的登記板 (例如結束一輪的 session 死了，故事 17)，也由下一個得到 `ok` 的 gate 清掉 (測試列 `stale-round-after-switch`)
+
+### 窗口 reset 後只剩等使用者操作的 session 時，不切帳號直接放行
+
+帳號到門檻而開始的一輪 (登記板有 `forced`)，等待期間窗口 reset、原帳號又能用了，`planned` 卻仍說有更好的帳號 (`switch`)。這時一輪本來會等名單上每個 session compact 完再切，但卡在對話框、`paused` 或帶著 pause 旗標的 session 要等使用者回來才會動，大家就一直等。所以 (使用者 2026-12-16 決定)：
+
+- **名單上全都在等使用者操作時結束這一輪**：等使用者操作指的是 Claude Code 紀錄的 `status` 是 `waiting` (對話框開著)，或 `__round_waits_user` 成立 (`paused`、`standby`/`armed` 帶著還有效的 pause 旗標、強制流程在等看不懂的輸入框)，跟故事 11 步驟 2 不擋 nudge 的是同一批。登記板上 900 秒內的 `compacting` 不算，因為它 compact 完就能切。做判斷的 gate 自己的 session 如果還需要 compact 而在工作，也不結束，因為點名從不列出自己 (規則跟 nudge 的「送鍵的 gate 自己的 session 也算」相同，`__round_self_working`)
+- **結束的方式**：在機器鎖底下確認登記板還是同一輪、`session` 那幾行跟點名前讀到的完全相同 (點名之後有人開始 compact、compact 完或被豁免都會改到它們)、沒有別人拿著還有效的切換權，先寫放行標記再刪登記板 (`__round_dissolve`)。不切帳號，不寫 suppress，也不改任何 session 的狀態
+- **名單上還有自己會動的 session 時照原本的規則等**：在工作的、閒置而 cache 還熱的 (會被 nudge)、剛被送了 `/compact` 的，都會自己 compact，等它們 compact 完再切 (測試列 `reset-busy-keeps-waiting`、`reset-mixed-keeps-waiting`)
+- **名單空了照常切**：沒有人要等，就照上一節由拿到切換權的 gate 切 (測試列 `reset-empty-list-switches`)
+- **`planned` 回 `stay`**：照上一節結束這一輪，跟這條無關
+- **誰判斷**：一般模式的 gate 在上一節「得到 `ok`、輪到它問 `planned`」而答案是 `switch` 時先判斷，不結束才照舊 nudge，全機每 120 秒最多一次。強制的一輪 reset 之後，被擋住的 `PostCompact` 都在 `__round_hold` 的 planned gate 裡等，名單上的 session 之後才停到對話框的話，沒有一般模式的 gate 會再判斷，所以 planned 模式等名單的 gate 每次真的重問 `planned` (每 120 秒一次) 而登記板有 `forced` 時，也問一次 gate 自己的問題，回 `ok` 就同樣判斷 (測試列 `reset-dissolve-planned-waiter`)
+- **只有帳號用完過的一輪**：計畫切換開始的一輪帳號一直能用，沒有 reset 可言，照故事 12 等對話框 (測試列 `reset-not-forced-keeps-waiting`)
+- **等過這一輪的 planned gate 不重開一輪**：結束之後 `planned` 仍回 `switch`，在等名單的 planned gate 照平常的寫法看到登記板不見會重問、建一個新的登記板，又等同一批 session。所以 planned gate 記下它等過的登記板，看到登記板不見而放行標記正是那一輪時，直接回 1，跟 `planned` 說 `stay` 一樣 (測試列 `reset-dissolve-waiter-no-new-round`)。一般模式的 gate 不看這個標記，它重問的是自己的問題，回 `ok` 就放行，回 `switch` 代表帳號又到門檻，開新的一輪是對的
+- **等待中的 session 各自放行**：登記板不見之後走的路跟 `stay` 結束一輪時相同。強制流程自己的 compact 送「繼續」或送回被擋下的 prompt，計畫流程的 `waiting` 回到 gate 之後送「繼續」，不屬於流程的 compact 只送回被擋下的 prompt (測試列 `own-wait-prompt-reset-dissolve`、`own-wait-reset-dissolve-continue`)
+- **之後**：已經啟動強制流程 (送出 `/compact` 或停下指示) 之後才跳出權限對話框的 session，放行之後它的 `/compact` 照樣執行，在原帳號 compact 一次而不切帳號。在等使用者的 session 被處理之後照常工作，它或別的 session 的計畫流程之後 compact 完，照故事 9 問 `planned`，可能開始一輪新的計畫切換
+- **判斷之後到拿鎖之間開始工作的 session**：只是開始工作、登記板上看不出來時照樣結束，它在原帳號繼續做，等下一次計畫流程 compact 完再問要不要切
 
 **statusline**：刪登記板時名單檔一起刪，所以 `⏸  Paused: waiting for …` 與 `[waiting for …]` 在下一次重繪就消失。gate 沒有每次都刪名單檔的出口 (例如 helper 出錯) 靠 35 秒的過期，所以舊清單最多多留 35 秒。
 
@@ -839,7 +858,7 @@ pid   project  name  status                     context  cache    mux     compac
 4. **`paused` 期間**：
    - `idle_prompt` 什麼都不做，`paused` 也沒有逾時，使用者離開很久回來，流程還在等他
    - 使用者說話、agent 呼叫 tool 或停下 (有沒有標記都一樣)，phase 都維持 `paused`，因為 agent 現在是在替使用者做事。task 完成照樣記進歷史
-   - 點名照樣等它，因為它活著、cache 熱、context 夠大，切帳號會讓它全價重讀。cache 冷了點名自然不等它
+   - 點名照樣等它，因為它活著、cache 熱、context 夠大，切帳號會讓它全價重讀。cache 冷了點名自然不等它。帳號到門檻而開始的一輪在窗口 reset 之後只剩這種 session 時例外，見故事 15 的〈窗口 reset 後只剩等使用者操作的 session 時，不切帳號直接放行〉
    - 不被 nudge (故事 11)，因為使用者明確說了先不要。`standby` 或 `armed` 時帶著還有效的旗標也一樣 (見下面〈帶著旗標的 `standby` 與 `armed` 跟 `paused` 一樣不被 nudge〉)
 5. **使用者自己 `/compact`，或 Claude Code 的 auto-compact**：`PreCompact` 時計畫流程把它當成自己的 compact，phase 變成 `compacting`，設 `user_compact=1`，pause 旗標用掉 (`trigger` 是 `manual` 或 `auto` 都一樣)。之後的 `PostCompact` 跟故事 1 步驟 8、9 一樣，進入 `waiting`、問 `planned`、加入或開始一輪 (故事 9)、照常切帳號、過 gate，一輪還在的話擋到它結束 (故事 14)。差別是最後不送「繼續」，直接回到 `standby` 並清掉 suppress，因為是使用者自己要 compact 的，接下來他自己說
 6. **帳號到門檻**：強制流程的啟動條件 (故事 2 步驟 2) 也允許 `paused`，升級跟 `stopped` 一樣 (故事 3)，設 suppress，pause 旗標用掉。被擋下的 prompt 照故事 2 保存
@@ -871,8 +890,8 @@ spec 只說「帳號或窗口換了」，沒有說怎麼發現，實作時用上
 
 ### 登記板的欄位一律經過 `__RB_VARS`，刪登記板一律經過 `__round_delete`
 
-- 要保留呼叫者 `RB_*` 變數的函式宣告 `local $__RB_VARS` (故意不加引號，讓它拆成多個字)，所以新增欄位只要改 `__RB_VARS` 與 `__round_read` 兩處
-- `__round_delete` 先寫新的結束標記再刪登記板與名單檔，結束標記寫不出來也照樣刪
+- 要保留呼叫者 `RB_*` 變數的函式宣告 `local $__RB_VARS` (故意不加引號，讓它拆成多個字)，所以新增欄位要改三處：`common-helpers.sh` 的 `__RB_VARS` 與 `__round_read`，以及 `smart-compact-round.sh` 的 `__round_write`。新欄位是 `smart-compact-common.sh` 需要的最新登記板欄位時，也要把它的舊版檢查改看這個欄位
+- `__round_delete` 先寫新的結束標記再刪登記板與名單檔，結束標記寫不出來也照樣刪。`__round_dissolve` 在呼叫它之前先寫放行標記，放行標記寫不出來就不刪
 - 沒有合法 `started` 行的登記板當成沒有，但不刪掉，下一個寫入的人會整份重寫
 
 ### 草稿檔 `smart-compact-draft` 一行一個欄位，最後是框裡原本的每一行

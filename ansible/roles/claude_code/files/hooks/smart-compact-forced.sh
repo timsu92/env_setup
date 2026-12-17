@@ -1103,7 +1103,7 @@ LOCK="$SDIR/smart-compact-state.lock"
 PROMPT_FILE="$SDIR/smart-compact-prompt"
 # The draft this flow cleared out of the box before its /compact (format in docs/smart-compact.md).
 DRAFT_FILE="$SDIR/smart-compact-draft"
-# `<pid> <start>` of the entry that ran the UserPromptSubmit hook which blocked a prompt during a hold.
+# `<pid> <start>` of the entry that ran the UserPromptSubmit hook which blocked a prompt while a PostCompact waited.
 PROMPT_HOOK_FILE="$SDIR/smart-compact-prompt-hook"
 
 case "$EVENT" in

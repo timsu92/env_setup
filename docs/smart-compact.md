@@ -228,7 +228,7 @@ compact 後的 context 大約還有 83k 到 133k (system prompt、tool 定義、
 5. **主 agent 結束這個回合，`queued` → `stopping`**：`Stop` 事件時，強制流程不看標記，直接改成 `stopping`，第三行顯示 `[stopping]`。它也寫下 `turn_stop`，給 statusline 算回合時間。啟動時有排隊的訊息 (`ahead=1`) 時例外，見下面〈有排隊的訊息時照常排 `/compact`〉
 6. **compact 開始，`stopping` → `compacting`**：排隊的 `/compact` 約 0.1 秒後執行，`PreCompact` 把 phase 改成 `compacting`。`trigger` 是 `manual` 或 `auto` 都算數，因為不管是誰發起的，compact 的效果一樣
 7. **compact 完，`compacting` → `waiting`**：`PostCompact` 記下自己的 PID 到 `pc_pid`，再呼叫一次 gate，這次不帶 `defer`，所以 helper 說 `switch <n>` 就當場切換並確認。全部帳號都用完時就在這裡等 (第二行出現 `⏸  Paused`)。挑帳號用的是 gate 的規則 (分數最高的可用帳號，不看資料新舊)，不是計畫流程的 `planned` 查詢。有別的 session 還要 compact 時，這裡先等它們 (故事 10)，gate 放行之後如果還有一輪在進行，也先擋到那一輪結束才做步驟 8 (故事 14)
-8. **回到 `standby`，送「繼續」**：先把 phase 寫回 `standby`，讓接下來打入的文字不會撞到進行中的流程。因為 `interrupted=1`，輸入框是 `empty` 或 `placeholder` 時打入 `繼續`。框裡有草稿就不送，在 stderr 留下 `smart-compact: account switched after compact; 繼續 not sent (input box: draft)`。框裡是程式移開後回來的草稿時也一樣不送，而草稿是用 Ctrl+S 暫存的話，要等它回來才知道框是不是空的，所以這一步改由背景程序做 (見下一節)。這個「繼續」經過計畫流程的 `UserPromptSubmit` 時，phase 已經是 `standby`，所以只當成一般 prompt，`dirty` 加 1。步驟 7 等待的期間使用者送出了 prompt 時，這一步改送回那則 prompt，不送「繼續」(故事 4 的〈強制切換放行使用者的 prompt，但流程照樣進行〉)
+8. **回到 `standby`，送「繼續」**：先把 phase 寫回 `standby`，讓接下來打入的文字不會撞到進行中的流程。因為 `interrupted=1`，輸入框是 `empty` 或 `placeholder` 時打入 `繼續`。框裡有草稿就不送，在 stderr 留下 `smart-compact: account switched after compact; 繼續 not sent (input box: draft)`。框裡是程式移開後回來的草稿時也一樣不送，而草稿是用 Ctrl+S 暫存的話，要等它回來才知道框是不是空的，所以這一步改由背景程序做 (見下一節)。這個「繼續」經過計畫流程的 `UserPromptSubmit` 時，phase 已經是 `standby`，所以只當成一般 prompt，`dirty` 加 1。步驟 7 等待的期間使用者送出了 prompt 時，這一步改送回那則 prompt，不送「繼續」(故事 4 的〈強制切換期間的 prompt 在 compact 前照常送出，在等待時被擋下保存，等待結束後送回〉)
 
 ### 框裡有草稿時先暫存再 compact，草稿回來後只比對不送出
 
@@ -372,14 +372,14 @@ spec #92 只說 skip 記下這個窗口，沒說算不出窗口時怎麼辦，�
 
 **resume 與別的 session 的 nudge 同時發生**：nudge 只送給 phase 讀成 `standby` 或 `armed`、而且沒有帶著還有效的 pause 旗標的 session，`paused`、還沒逾時的 `stopped`，以及帶著旗標的 `standby` 與 `armed` 都不送 (故事 11)。resume 清掉 `standby` 或 `armed` 的旗標之後，下一圈的 nudge 就會照常送。所以 resume 把 `paused` 改成 `stopped` 不論落在 nudge 判斷之前或之中，nudge 都不送，`/compact` 只由這個 session 自己的 `idle_prompt` 送一次 (測試列 `race-resume-paused-before-nudge`、`race-resume-paused-during-nudge`)。`standby` 進入 `stopped` 剛好落在 nudge 選中它之後、送鍵之前時，nudge 的 `/compact` 照樣送出，而這個 session 的 `PreCompact` 看到不是自己送的 compact 就接手回到 `standby`，之後的 `idle_prompt` 什麼都不送，所以也只有一次 (`race-resume-standby-during-nudge`)。這要靠 nudge 的 `/compact` 比 `idle_prompt` 早到，而 nudge 打進閒置 session 的 `/compact` 會馬上執行，`idle_prompt` 則要等使用者 `messageIdleNotifThresholdMs` (預設一分鐘) 沒打字才發。
 
-### 強制切換放行使用者的 prompt，但流程照樣進行
+### 強制切換期間的 prompt 在 compact 前照常送出，在等待時被擋下保存，等待結束後送回
 
 強制切換沒有使用者指令，使用者也不能取消它。
 
 - **觸發的那則 prompt 被擋下**：見故事 2，切完帳號後自動送出
 - **`queued`、`stopping`、`compacting` 時說話**：prompt 照常送出，不跑 gate，也不擋。如果還有沒送到主 agent 的停下指示 (`stop_pending=1`)，就跟著這次 `UserPromptSubmit` 送出。計畫流程這邊只讓 `dirty` 加 1
 - **一輪進行中被擋住 (`held=1`) 時說話**：記下 prompt 並擋下，跟觸發流程的那則 prompt 一樣，等這一輪結束後照故事 2 的規則送回 (故事 14 的〈使用者對被擋住的 session 說話〉)
-- **自己的 `waiting` 時說話**：跟 `held=1` 時一樣記下 prompt 並擋下，不跑 gate，等 `PostCompact` 這次等待結束後照故事 2 的規則送回 (做法見故事 14 的〈使用者對被擋住的 session 說話〉)。auto-compact 的回合中，按 Enter 時就觸發 `UserPromptSubmit`，所以等帳號或等這一輪的期間收得到 prompt。擋下時同一個鎖裡把 `interrupted` 改成 0，因為使用者的 prompt 取代了「繼續」，所以之後不論 prompt 有沒有送回 (使用者清空或改了框、框上方有排隊的訊息、擋下它的 hook 一直沒結束) 都不送「繼續」。觸發流程時存下的 prompt 也被新的這則蓋掉，只留最後一則。handback 不擋，照沒有流程時跑 gate，之後照常送「繼續」
+- **自己的 `waiting` 時說話**：跟 `held=1` 時一樣記下 prompt 並擋下，不跑 gate，等 `PostCompact` 這次等待結束後照故事 2 的規則送回 (做法見故事 14 的〈使用者對被擋住的 session 說話〉)。強制流程自己打的 `/compact` 是手動 compact，之後打的字會排隊到 `PostCompact` hook 結束才送出 (那時框是 `queued`，所以也不送「繼續」)。只有這次 compact 其實是 auto-compact 時 (步驟 6 兩種 `trigger` 都算)，按 Enter 時就觸發 `UserPromptSubmit`，等帳號或等這一輪的期間才會收到 prompt。擋下時同一個鎖裡把 `interrupted` 改成 0，因為使用者的 prompt 取代了「繼續」，所以之後不論 prompt 有沒有送回 (使用者清空或改了框、框上方有排隊的訊息、擋下它的 hook 一直沒結束) 都不送「繼續」。觸發流程時存下的 prompt 也被新的這則蓋掉，只留最後一則。handback 不擋，照沒有流程時跑 gate，這次等待中沒有擋下使用者的 prompt 時，之後照常送「繼續」
 - **gate 正在睡 (故事 8)**：被擋住的是那一次 `PreToolUse` 或 `UserPromptSubmit` 的 hook。之後送出的 prompt 觸發自己的 `UserPromptSubmit` 時，也會跑自己的 gate 一起等
 
 ### 結束等待的方法是 kill

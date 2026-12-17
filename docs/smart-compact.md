@@ -742,7 +742,7 @@ suppress 不會讓 session 離開名單，`/smart-compact-skip` 會 (故事 9)�
 
 - **名單上全都在等使用者操作時結束這一輪**：等使用者操作指的是 Claude Code 紀錄的 `status` 是 `waiting` (對話框開著)，或 `__round_waits_user` 成立 (`paused`、`standby`/`armed` 帶著 pause 旗標)，跟故事 11 步驟 2 不擋 nudge 的是同一批。登記板上 900 秒內的 `compacting` 不算，因為它 compact 完就能切。做判斷的 gate 自己的 session 如果還需要 compact 而在工作，也不結束，因為點名從不列出自己 (規則跟 nudge 的「送鍵的 gate 自己的 session 也算」相同，`__round_self_working`)
 - **結束的方式**：在機器鎖底下確認登記板還是同一輪、`session` 那幾行跟點名前讀到的完全相同 (點名之後有人開始 compact、compact 完或被豁免都會改到它們)、沒有別人拿著還有效的切換權，先寫放行標記再刪登記板 (`__round_dissolve`)。不切帳號，不寫 suppress，也不改任何 session 的狀態
-- **名單上還有自己會動的 session 時照原本的規則等**：在工作的 (包括強制流程在等輸入框看得懂的，測試列 `reset-dissolve-box-wait`)、閒置而 cache 還熱的 (會被 nudge)、剛被送了 `/compact` 的，都會自己 compact，等它們 compact 完再切 (測試列 `reset-busy-keeps-waiting`、`reset-mixed-keeps-waiting`)
+- **名單上還有自己會動的 session 時照原本的規則等**：在工作的、強制流程在等輸入框看得懂的 (不論 `status` 是 `busy` 還是已經停下的 `idle`，因為背景程序看得懂框之後會自己打 `/compact`，測試列 `reset-dissolve-box-wait-busy`、`reset-dissolve-box-wait-idle`)、閒置而 cache 還熱的 (會被 nudge)、剛被送了 `/compact` 的，都會自己 compact，等它們 compact 完再切 (測試列 `reset-busy-keeps-waiting`、`reset-mixed-keeps-waiting`)
 - **名單空了照常切**：沒有人要等，就照上一節由拿到切換權的 gate 切 (測試列 `reset-empty-list-switches`)
 - **`planned` 回 `stay`**：照上一節結束這一輪，跟這條無關
 - **誰判斷**：一般模式的 gate 在上一節「得到 `ok`、輪到它問 `planned`」而答案是 `switch` 時先判斷，不結束才照舊 nudge，全機每 120 秒最多一次。強制的一輪 reset 之後，被擋住的 `PostCompact` 都在 `__round_hold` 的 planned gate 裡等，名單上的 session 之後才停到對話框的話，沒有一般模式的 gate 會再判斷，所以 planned 模式等名單的 gate 每次真的重問 `planned` (每 120 秒一次) 而登記板有 `forced` 時，也問一次 gate 自己的問題，回 `ok` 就同樣判斷 (測試列 `reset-dissolve-planned-waiter`)

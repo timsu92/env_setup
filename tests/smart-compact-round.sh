@@ -699,11 +699,14 @@ for c in paused pause-flag; do
   gate d sidA
   ck "reset-dissolve-$c" "0|0|absent|yes" "$(cat "$T/g-d.rc")|$(switched)|$(has_board)|$(dissolved g1)" "sidB is busy but $c (waits for the user): the round ends, no switch, the dissolved marker names it"
 done
-# a forced flow that waits for an input box it cannot read counts as working: the round goes on as for any busy session
-rboard; sim sidB 300000 busy
-live; rstate sidB phase=queued kind=forced "phase_at=$NOW" "box_wait_pid=$LP" "box_wait_start=$LS"
-gate d sidA
-ck reset-dissolve-box-wait "0|0|present|no" "$(cat "$T/g-d.rc")|$(switched)|$(has_board)|$(dissolved g1)" "sidB is busy and its forced flow waits for its input box: it does not wait for the user, the round goes on"
+# a forced flow that waits for an input box it cannot read does not wait for the user, busy or stopped (idle): its
+# follower types the /compact once it can read the box, so the round goes on
+for st in busy idle; do
+  rboard; sim sidB 300000 "$st"
+  live; rstate sidB phase=queued kind=forced "phase_at=$NOW" "box_wait_pid=$LP" "box_wait_start=$LS"
+  gate d sidA
+  ck "reset-dissolve-box-wait-$st" "0|0|present|no" "$(cat "$T/g-d.rc")|$(switched)|$(has_board)|$(dissolved g1)" "sidB is $st and its forced flow waits for its input box: it does not wait for the user, the round goes on"
+done
 
 # a flag an older version tied to the window before the reset: still waits for the user, so the round ends
 rboard; sim sidB 300000 busy

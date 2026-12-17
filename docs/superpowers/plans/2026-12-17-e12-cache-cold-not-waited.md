@@ -27,7 +27,7 @@
 
 1. **測試先改成新的預期並確認失敗** (`test`)：
    - `tests/smart-compact-sessions.sh`：`need-busy-cold`、`need-waiting-cold`、`need-busy-hot-edge` 新增；原本拿 `hot_until=0` 測其他條件的 `busy`/`waiting` 列 (`need-busy-big`、`need-waiting`、`need-context-edge`、`need-context-unknown`) 改成 cache 熱，讓它們繼續測原本的條件；`status-busy-cold` 新增 (AC 5)；`status-unreadable-transcript-busy` 改成 `no: cache cold`
-   - `tests/smart-compact-round.sh`：`waiting-busy-cold-excluded`、`waiting-dialog-cold-excluded`、`cold-dialog-switches`、`cold-busy-switches`、`nudge-busy-cold-does-not-hold`、`nudge-held-by-box-wait`、`nudge-box-wait-idle-does-not-hold`、`waiting-box-wait-cold-excluded` 新增；`reset-dissolve-box-wait` 從迴圈拿出來，預期改成跟 `reset-busy-keeps-waiting` 一樣 (gate 放行、這一輪繼續、沒有放行標記)
+   - `tests/smart-compact-round.sh`：`waiting-busy-cold-excluded`、`waiting-dialog-cold-excluded`、`cold-dialog-switches`、`cold-busy-switches`、`nudge-busy-cold-does-not-hold`、`nudge-held-by-box-wait`、`nudge-box-wait-idle-does-not-hold`、`waiting-box-wait-cold-excluded` 新增；`reset-dissolve-box-wait` 從迴圈拿出來，拆成 `reset-dissolve-box-wait-busy` 與 `reset-dissolve-box-wait-idle` (review 後拆開)，預期改成跟 `reset-busy-keeps-waiting` 一樣 (gate 放行、這一輪繼續、沒有放行標記)
    - `tests/smart-compact-forced-unsure.sh`：`unsure-round-nudge-not-held` 改名 `unsure-round-nudge-held`，預期改成 `held`
 2. **改程式** (`fix`)：
    - `__session_need`：cache 冷的判斷不再限 `idle`/`shell`，順序維持 status、mux、context、cache
@@ -38,7 +38,7 @@
 
 - Ruling: 原因文字維持 `cache cold`，只拿掉 status 的限制 — AC 5 在 E9 之前要的就是 compact 欄的 `no: cache cold`，callers 只比 `yes` — 錯了的代價是 E9 要另外把這個原因對應到說明文字 (它本來就要做)
 - Ruling: 讀不出 cache 熱度 (transcript 讀不到、時間不是數字) 的 `busy`/`waiting` 跟 `idle` 一樣當成冷 — `__cache_hot_until` 讀不出就回 0，分不出「冷」與「不知道」；要分得改它的介面，而 spec 的規則只有「冷了就不等」 — 錯了的代價是 transcript 讀不到的工作中 session 不再被等，切帳號後全價重讀 (原本這種 session 被當成要等)
-- Ruling: 等輸入框的 session 照 `__round_nudge_held` 原本的規則：只有 `status` 是 `busy` 的才擋 nudge，`idle` 的 (停下指示已經讓它停下) 不擋 — spec 寫「照原本的規則把它算成正在工作的 session」，原本的規則就是只看 `busy`；`idle` 的它不會自己 compact，擋下只會讓閒置 session 等到 cache 快冷 — 錯了的代價是停下來等輸入框的 session 不擋別人的 nudge，閒置 session 比它早 compact。測試列 `nudge-box-wait-idle-does-not-hold`
+- Ruling: 等輸入框的 session 照 `__round_nudge_held` 原本的規則：只有 `status` 是 `busy` 的才擋 nudge，`idle` 的 (停下指示已經讓它停下) 不擋 — spec 寫「照原本的規則把它算成正在工作的 session」，原本的規則就是只看 `busy`；`idle` 的已經停下，`/compact` 要等使用者讓框變得看得懂之後才由背景程序打出，什麼時候會發生無法預期，擋下的話閒置 session 可能等到 cache 快冷 — 錯了的代價是停下來等輸入框的 session 不擋別人的 nudge，閒置 session 比它早 compact。測試列 `nudge-box-wait-idle-does-not-hold`
 - Ruling: gate 自己的 session (`__round_self_working`) 跟著同一條規則：cache 冷的不算在工作，不擋 nudge，也不擋窗口 reset 的結束 — 它經過同一個 `__session_need`，spec 說強制流程的 gate 在它自己的事件照常處理它 — 錯了的代價是 gate 自己的 session 跑了一小時以上的工具時，閒置 session 比它早被 nudge
 - Ruling: 沒有新增 lib 函式或 state 欄位，`smart-compact-common.sh` 檢查舊版 lib 的那行不改 — 只改兩個函式的判斷 — 錯了的代價是部署空檔內舊 lib 配新 hook 時仍照舊規則點名，下一次 `install_hooks` 就一致
 - Ruling: `unsure-round-nudge-not-held` 改名為 `unsure-round-nudge-held` — 預期反過來後舊名字會誤導；AC 要的是改成新預期 — 錯了的代價是找舊列名時要看這份 plan

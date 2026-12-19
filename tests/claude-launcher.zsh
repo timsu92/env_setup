@@ -114,13 +114,13 @@ for ct in truecolor 24bit; do
   reset; COLORTERM=$ct CLAUDE_LAUNCHER_ASSUME_TTY=1 claude >/dev/null
   lines=("${(@f)$(log)}")
   [[ "$lines[1]" == *"<env> <CLAUDE_CODE_NO_FLICKER=1> <CLAUDE_CODE_TMUX_TRUECOLOR=1> <$claude_path>" \
-     && "$lines[-1]" == "tmux <attach-session> <-t> <=claude-"*">" ]] \
-    && ok "COLORTERM=$ct: TMUX_TRUECOLOR=1 for claude" || bad "COLORTERM=$ct" "$(log | tr '\n' '|')"
+     && "$lines[-1]" == "tmux <-T> <RGB> <attach-session> <-t> <=claude-"*">" ]] \
+    && ok "COLORTERM=$ct: TMUX_TRUECOLOR=1 for claude, RGB for this client" || bad "COLORTERM=$ct" "$(log | tr '\n' '|')"
 done
 for ct in '' 256color; do
   reset; COLORTERM=$ct CLAUDE_LAUNCHER_ASSUME_TTY=1 claude >/dev/null
-  [[ "$(log)" != *TRUECOLOR* ]] \
-    && ok "COLORTERM='$ct': no TMUX_TRUECOLOR" || bad "COLORTERM='$ct'" "$(log | tr '\n' '|')"
+  [[ "$(log)" != *TRUECOLOR* && "$(log)" != *'<RGB>'* ]] \
+    && ok "COLORTERM='$ct': no TMUX_TRUECOLOR, no RGB" || bad "COLORTERM='$ct'" "$(log | tr '\n' '|')"
 done
 
 # tmux reads an argument ending in `;` as a command separator: each reaches tmux escaped

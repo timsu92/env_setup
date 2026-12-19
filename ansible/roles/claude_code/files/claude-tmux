@@ -48,8 +48,13 @@ done
 # Always the fullscreen renderer: under tmux the terminal's own scrollback no longer holds the
 # conversation, and scrolling with tmux's copy mode would swallow the keys the hook types.
 env_args=(CLAUDE_CODE_NO_FLICKER=1)
-# Claude Code drops to 256 colours inside tmux unless told otherwise.
-[[ $COLORTERM == (truecolor|24bit) ]] && env_args+=(CLAUDE_CODE_TMUX_TRUECOLOR=1)
+# Claude Code drops to 256 colours inside tmux unless told otherwise, and tmux before 3.6 does
+# not read the client's COLORTERM, so this client is told it takes 24-bit colour (-T RGB).
+client_args=()
+if [[ $COLORTERM == (truecolor|24bit) ]]; then
+  env_args+=(CLAUDE_CODE_TMUX_TRUECOLOR=1)
+  client_args=(-T RGB)
+fi
 
 # The number is the interactive shell's pid, not this script's.
 name="claude-$PPID-$(date +%s)"
@@ -63,4 +68,4 @@ pane=$("$tmux_bin" new-session -d -s "$name" -P -F '#{pane_id}' -- \
 "$tmux_bin" set-option -p -t "$pane" @claude_launcher 1 \; \
   bind-key -n C-z if-shell -F '#{@claude_launcher}' suspend-client 'send-keys C-z' >/dev/null 2>&1
 
-exec "$tmux_bin" attach-session -t "=$name"
+exec "$tmux_bin" "${client_args[@]}" attach-session -t "=$name"

@@ -47,5 +47,5 @@ _Avoid_: held、hold、凍住
 _Avoid_: 單獨說「草稿」(分不出是哪一種)、未送草稿
 
 **暫存草稿**:
-使用者用 Ctrl+S 存進 Claude Code 暫存位的內容，畫面上顯示 `draft stashed`，再按一次 Ctrl+S 或送出任何訊息時會回到輸入框 (`draft restored`)。暫存位一次只放一份。
+使用者用 Ctrl+S 存進 Claude Code 暫存位的內容，畫面上顯示 `draft stashed`。暫存位一次只放一份。
 _Avoid_: 已存草稿、stash (只在指 Ctrl+S 這個動作或暫存位本身時用)

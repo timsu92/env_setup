@@ -677,7 +677,7 @@ D 的框裡有使用者打到一半的字時，送鍵的 gate 跟強制流程一
 
 ## 13. 點名只等活著、有 tmux/screen、context 夠大的互動 session，看不懂紀錄時退回單一 session
 
-點名排除的 session 不在名單上，`__session_need` 回的原因如下，`smart-compact status` 的說明欄把它寫成灰色的中文 (故事 18 的對照表)：
+點名排除的 session 不在名單上，`__session_need` 回的原因如下。`smart-compact status` 的說明欄不讀這些原因，而是另外判斷，寫成灰色的中文 (故事 18 的對照表)：
 
 - **沒有 tmux/screen**：原因是 `no tmux/screen`。不等它，也不替它送鍵。它的 gate 跟故事 10 的 C 一樣記成 `skipped` 並暫停到名單清空，以前這種 session 會當場切帳號，搶在別人 compact 之前
 - **部署後還沒重開的 session**：`mux` 在 `SessionStart` 才寫，所以 spec C 部署當下已經開著的 session，到下一次 `SessionStart` (startup、resume、clear 或 compact) 之前都算成沒有 tmux/screen
@@ -849,6 +849,7 @@ pid   專案      Claude                     context  cache     smart compact   
 - **黃色只給會被等的 session**：「會被等」是有一輪時點名名單上有它，沒有一輪時點名條件會列它 (cache 熱、context 夠大、有 tmux/screen、沒有 skip)。cache 冷的 `paused` 或對話框不會被等 (故事 11)，所以往下取到灰色的「cache 已冷」，phase 仍寫在 `smart compact` 欄。豁免的也一樣
 - **灰色不給 `waiting`**：compact 完的 context 一定不到 200000，`waiting` 的 session 已經 compact 了，不算「不參與」
 - **灰色的 cache、context、tmux/screen 各自判斷**：點名的 `__session_need` 只回第一個原因 (先看 context 再看 cache)，說明照表格順序，所以兩邊對 context 小而 cache 冷的 session 原因不同
+- **對齊用 `column`，locale 不是 UTF-8 時改在 C.UTF-8 跑**：輸出是終端機而且有 `column` 時才對齊。`column` 依 locale 解讀位元組，在 `C`/POSIX 這種不是 UTF-8 的 locale 會把中文印成 `\xe5…`，所以這時改用 `LC_ALL=C.UTF-8` 跑它，系統沒有 C.UTF-8 時就不對齊，直接印 tab 分隔 (測試列 `status-column-c-locale`)
 - **讀框只看不動**：判斷草稿時讀一次 pane 的畫面，不退出 copy mode，也不送任何鍵
 - **說明不超過 25 個中文字寬**：測試列 `status-desc-width` 量所有測試看到的說明
 - spec E 的對照表沒有 `continuing`、找不到 transcript、`Claude` 欄不明、`exempt`、沒有草稿的 `skipped`、沒有一輪的 `waiting` 與登記板上的 `/compact sent`/`compacting`，實作時照現況補上，否則會掉到綠色的「正常運作」

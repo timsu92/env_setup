@@ -245,7 +245,8 @@ __sc_status_rows() {
   done < <(__sessions_scan)
 }
 
-# __sc_status [column] [color]: `column` aligns the table, not the line before it.
+# __sc_status [column|column-c-utf8] [color]: `column` aligns the table, not the line before it; column-c-utf8 runs it
+# in C.UTF-8.
 __sc_status() {
   # shellcheck disable=SC2086  # the board fields, split on purpose (__RB_VARS)
   local $__RB_VARS
@@ -264,6 +265,8 @@ __sc_status() {
   fi
   if [ "$align" = column ]; then
     __sc_status_rows "$color" | column -t -s $'\t'
+  elif [ "$align" = column-c-utf8 ]; then
+    __sc_status_rows "$color" | LC_ALL=C.UTF-8 column -t -s $'\t'
   else
     __sc_status_rows "$color"
   fi
@@ -407,7 +410,14 @@ case "${1:-}" in
   status)
     __sc_align='' __sc_color=''
     if [ -t 1 ]; then
-      ! command -v column >/dev/null 2>&1 || __sc_align=column
+      if command -v column >/dev/null 2>&1; then
+        # (column reads the Chinese as characters of the locale and prints \xe5... in one that is not UTF-8)
+        if [ "$(locale charmap 2>/dev/null)" = UTF-8 ]; then
+          __sc_align=column
+        elif locale -a 2>/dev/null | grep -qiE '^c\.utf-?8$'; then
+          __sc_align=column-c-utf8
+        fi
+      fi
       [ -n "${NO_COLOR:-}" ] || __sc_color=color
     fi
     __sc_status "$__sc_align" "$__sc_color"

@@ -90,7 +90,7 @@ spec B 寫的是「兩支 hook 合併成一支、一個狀態機」，程式碼�
 
 > spec F 會改寫
 
-hook 不能執行 slash command，所以 smart compact 用 tmux 的 `send-keys` 或 screen 的 `stuff` 把 `/compact <摘要指示>` 或「繼續」打進 Claude Code 的輸入框。這需要 session 跑在 tmux 或 screen 裡 (launcher `claude-screen` 會把互動 session 包進 screen，VS Code 的終端機除外)。每次送鍵前先截取畫面判斷輸入框：
+hook 不能執行 slash command，所以 smart compact 用 tmux 的 `send-keys` 或 screen 的 `stuff` 把 `/compact <摘要指示>` 或「繼續」打進 Claude Code 的輸入框。這需要 session 跑在 tmux 或 screen 裡，平常打 `claude` 就會由啟動器開在 tmux 裡 (見下一節)。每次送鍵前先截取畫面判斷輸入框：
 
 - `empty`：只有一行，游標在提示符號後面
 - `placeholder`：同上，但框裡是 Claude Code 建議的灰字，打字會取代它
@@ -129,6 +129,18 @@ hook 不能執行 slash command，所以 smart compact 用 tmux 的 `send-keys` 
 - **認出 placeholder** (`__pasted_find`)：從框的每一行找出 `[Pasted text #N +M lines]` 與 `[Pasted text #N]`，兩種寫法都認，行與行之間用一個空白接起來再找，因為 placeholder 本身有空白，可能在空白處被換到下一行
 
 `SessionStart` (`startup`、`resume`、`clear`) 時 hook 會用 `systemMessage` 印出一行 `smart-compact: tmux mode`、`smart-compact: screen mode` 或 `smart-compact: disabled (not in tmux or screen)`。
+
+### 打 `claude` 就開在 tmux 裡，Ctrl+Z 暫停的是 tmux client
+
+role 部署 `~/.local/bin/claude-tmux` 與 zsh 片段 `65-claude-tmux.zsh` (`alias claude=claude-tmux`)，所以使用者照常打 `claude`，不在 tmux 裡時啟動器就在 tmux 的預設 server 開一個 session 跑 Claude Code，再 attach 過去：
+
+- **session 名稱**：`claude-<shell 的 pid>-<時間>`。detach (prefix `d`) 或關掉 terminal 之後 Claude Code 照跑，`tmux ls` 看得到，`tmux attach -t <名稱>` 接回。Claude Code 結束時 session 跟著結束，外層 shell 回來
+- **直接執行、不包 tmux**：已經在 tmux 裡、在 VS Code 的終端機 (Claude Code 靠 `TERM_PROGRAM=vscode` 認出 VS Code，tmux 會把它換掉)、stdin 或 stdout 不是 tty、非互動的子指令 (`-p`、`--version`、`mcp` 等)、機器上沒有 tmux，或者 tmux 開不了 session。在 screen 裡打 `claude` 一樣包一層 tmux
+- **Ctrl+Z**：Claude Code 直接當 pane 的程序時，它的 process group 沒有 shell 管，kernel 會丟掉它送給自己的 SIGTSTP，畫面停在「已暫停」卻沒有停 (實測)。所以啟動器在自己開的 pane 設 pane option `@claude_launcher`，並對 server 下 `bind -n C-z if -F '#{@claude_launcher}' suspend-client 'send-keys C-z'`：在這個 pane 按 Ctrl+Z 暫停的是 tmux client，外層 shell 回來、Claude Code 照跑，`fg` 接回。使用者自己的 session、同一個 session 另開的 window 或 pane 沒有標記，Ctrl+Z 原樣送進去。從自己的 tmux 用 choose-tree (prefix `s`) 或 `switch-client` 切進 claude session 時，Ctrl+Z 一樣暫停的是正在看的那個 client，也就是使用者自己的 tmux client (由 terminal 直接啟動、沒有 shell 管的 client 收不到暫停，按了沒有反應)，要回自己的 session 就用 `switch-client` 切回去，不要按 Ctrl+Z。綁定每次啟動都重下一次，不會累積，使用者在 tmux.conf 自己綁的 C-z 會被蓋掉
+- **client 暫停期間 hook 照樣送鍵**：hook 用 pane 的 `TMUX`/`TMUX_PANE` 直接對 server 下指令，不經過 client，所以強制流程在 client 暫停時一樣能 compact、切帳號、放回輸入框草稿 (`tests/roles/claude_code/claude-tmux-launcher.sh` 的 `forced`)
+- **設給 Claude Code 的環境**：一律 `CLAUDE_CODE_NO_FLICKER=1`，因為 tmux 接管了 terminal 的 scrollback，用 tmux 的 copy mode 捲動會吃掉 hook 打的字。外層 `COLORTERM` 是 `truecolor`/`24bit` 時再加 `CLAUDE_CODE_TMUX_TRUECOLOR=1` (否則 Claude Code 在 tmux 裡自己降成 256 色)，並用 `tmux -T RGB attach` 告訴 tmux 這個 client 收得了 24-bit 顏色，因為 tmux 3.6 以前不看 client 的 `COLORTERM`。其他環境變數不處理：session 拿的是 server 的環境，server 由別的 shell 先開起來時，啟動器所在 shell 的變數不會帶進去
+- **參數**：原樣傳給 claude。tmux 會把結尾是 `;` 的參數當成命令分隔，所以啟動器把結尾的 `;` 改成 `\;`，tmux 解析時還原
+- **是 script 不是 function**：zsh function 裡的前景 job 被 Ctrl+Z 停住時，zsh 會分出一個停住的自己來跑完 function，job 表多一筆，`fg` 會接回錯的 job。script 最後 `exec tmux attach`，外層 shell 看到的 job 就是 tmux client 本身
 
 ### 點名從 Claude Code 的 session 紀錄算出這一輪還要等誰
 

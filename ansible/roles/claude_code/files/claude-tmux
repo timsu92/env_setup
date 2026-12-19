@@ -1,0 +1,71 @@
+#!/usr/bin/env zsh
+# Run interactive Claude Code sessions inside tmux (a session on the default server), so the
+# smart compact hook can send keys to them and the session survives a closed terminal.
+# `tmux ls` lists them as claude-<shell pid>-<time>, `tmux attach -t <name>` reattaches after a
+# detach. Ctrl-Z in Claude Code's pane suspends the tmux client back to the outer shell (`fg`
+# reattaches): Claude Code as a pane's own process cannot stop itself, because its process group
+# is orphaned and the kernel drops its SIGTSTP.
+#
+# This is a script behind `alias claude=claude-tmux` (interactive/65-claude-tmux.zsh) and not a
+# shell function on purpose: when a foreground job is stopped inside a zsh function, zsh forks a
+# stopped copy of itself to finish the function and keeps it in the job table. That copy adds a
+# second "suspended" line on every Ctrl-Z and makes a plain `fg` resume the wrong job.
+# Ending in `exec tmux attach` makes the job the shell sees stopped the tmux client itself.
+emulate -R zsh
+
+# Already inside tmux, or not a terminal session: nothing to wrap. Also not in a VS Code
+# terminal: claude keys VS Code-specific behaviour off TERM_PROGRAM=vscode, which tmux replaces.
+# The smart compact hook then finds no tmux and says at session start that it is disabled.
+if [[ -n $TMUX || $TERM_PROGRAM == vscode ]] \
+  || [[ -z $CLAUDE_LAUNCHER_ASSUME_TTY && ! ( -t 0 && -t 1 ) ]]; then
+  exec claude "$@"
+fi
+
+# Flags and subcommands that never open the interactive UI.
+for arg in "$@"; do
+  case $arg in
+    -p|--print|-h|--help|-v|--version|mcp|plugin|plugins|auth|update|upgrade|install|doctor|migrate-installer|setup-token|config|auto-mode|gateway|import|logs|purge|respawn|rm|stop|kill|ultrareview)
+      exec claude "$@"
+      ;;
+  esac
+done
+
+# The path as found on PATH, never its realpath: the process must stay named `claude`.
+claude_bin=$(whence -p claude)
+tmux_bin=$(whence -p tmux)
+if [[ -z $claude_bin || -z $tmux_bin ]]; then
+  exec claude "$@"
+fi
+
+# tmux reads an argument ending in `;` as a command separator, and turns a trailing `\;` back
+# into `;`.
+args=()
+for arg in "$@"; do
+  [[ $arg == *';' ]] && arg="${arg%;}\;"
+  args+=("$arg")
+done
+
+# Always the fullscreen renderer: under tmux the terminal's own scrollback no longer holds the
+# conversation, and scrolling with tmux's copy mode would swallow the keys the hook types.
+env_args=(CLAUDE_CODE_NO_FLICKER=1)
+# Claude Code drops to 256 colours inside tmux unless told otherwise, and tmux before 3.6 does
+# not read the client's COLORTERM, so this client is told it takes 24-bit colour (-T RGB).
+client_args=()
+if [[ $COLORTERM == (truecolor|24bit) ]]; then
+  env_args+=(CLAUDE_CODE_TMUX_TRUECOLOR=1)
+  client_args=(-T RGB)
+fi
+
+# The number is the interactive shell's pid, not this script's.
+name="claude-$PPID-$(date +%s)"
+
+# `env` also keeps the command at two or more words, so tmux execs it without a shell.
+pane=$("$tmux_bin" new-session -d -s "$name" -P -F '#{pane_id}' -- \
+  env "${env_args[@]}" "$claude_bin" "${args[@]}") || exec claude "$@"
+
+# Ctrl-Z suspends the client only in the pane marked here; anywhere else on the server (the
+# user's own sessions, other panes of this one) it goes to the pane as usual.
+"$tmux_bin" set-option -p -t "$pane" @claude_launcher 1 \; \
+  bind-key -n C-z if-shell -F '#{@claude_launcher}' suspend-client 'send-keys C-z' >/dev/null 2>&1
+
+exec "$tmux_bin" "${client_args[@]}" attach-session -t "=$name"

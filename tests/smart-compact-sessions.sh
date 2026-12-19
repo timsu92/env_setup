@@ -354,6 +354,7 @@ fresh; live
 srow "$LP" "$LS" busy sidU1 /x/a n1 user
 sc status
 ck status-unknown-context "$(want_row "$LP" 'a (n1)' busy '?' 冷 standby "$D_NO_TRANSCRIPT")" "$(row_of "$LP")" "no transcript found: context ?, cache 冷, and the no-transcript row (before the cache row)"
+cck status-unknown-context "$LP" "$D_NO_TRANSCRIPT"
 # a transcript that cannot be read: the path is known, the context is not; the cache heat cannot be read either
 if [ "$(id -u)" != 0 ]; then
   fresh; live; P1=$LP; live; P2=$LP
@@ -373,7 +374,35 @@ NOWS="$(date +%s)"
 # one <sessionId> <status> [extra json]: a fresh list with that session alone, its pid in LP
 one() { rm -rf "$T/projects" "$SC_TMP_BASE"; mkdir -p "$SC_TMP_BASE"; fresh; live; srow "$LP" "$LS" "$2" "$1" /x/p - derived "${3:-}"; transcript "$1" "${CTX:-300000}" "${AGO:-600}"; }
 # expl <label> <smart compact> <說明> <what>: checks fields 6 and 7 of LP's row after a status call
-expl() { sc status; ck "$1" "$2|$3" "$(col_of "$LP" 6)|$(col_of "$LP" 7)" "$4"; }
+ESC=$'\e'
+# color_of <說明>: the SGR color of that row of the table (red 31, yellow 33, blue 34, gray 90, green 32)
+color_of() {
+  case "$1" in
+    "$D_TIMEOUT"|"$D_BOX"|"$D_DRAFT") echo 31 ;;
+    "$D_PAUSED"|"$D_DIALOG") echo 33 ;;
+    "$D_STOPPED"|"$D_COMPACTING"|"$D_CONTINUING") echo 34 ;;
+    "$D_SKIP"|"$D_NO_TRANSCRIPT"|"$D_COLD"|"$D_CONTEXT"|"$D_NO_MUX"|"$D_STATUS"|"$D_EXEMPT"|"$D_SKIPPED") echo 90 ;;
+    "$D_WAITING_ROUND"|"$D_WAITING"|"$D_ARMED"|"$D_STANDBY") echo 32 ;;
+    *) echo '?' ;;
+  esac
+}
+# tty_sc [env...]: status on a pty, \r dropped
+tty_sc() {
+  TTY_OUT="$(env "$@" SHELL=/bin/bash SMART_COMPACT_HELPERS="$T/smart-compact-common.sh" script -qec "bash '$SC' status" /dev/null 2>"$T/err" | tr -d '\r')"
+}
+# tty_row <pid>: the line of TTY_OUT that starts with that pid (tab or spaces after it, column may align it)
+tty_row() { printf '%s\n' "$TTY_OUT" | grep -E "^$1[[:space:]]"; }
+# cck <label> <pid> <說明>: the same status on a pty, that row's 說明 wrapped in its color and a reset
+cck() {
+  local r code
+  command -v script >/dev/null 2>&1 || { bad "$1-color" "script (util-linux) to make a pty" "not installed"; return; }
+  code="$(color_of "$3")"
+  tty_sc
+  r="$(tty_row "$2")"
+  case "$r" in *"${ESC}[${code}m${3}${ESC}[0m") pass "$1-color" "on a terminal: the 說明 in color $code" ;;
+    *) bad "$1-color" "the 說明 in color $code" "$r" ;; esac
+}
+expl() { sc status; ck "$1" "$2|$3" "$(col_of "$LP" 6)|$(col_of "$LP" 7)" "$4"; cck "$1" "$LP" "$3"; }
 # a sleep standing in for a background process that is still there; DEAD a pid that has ended
 live; BGP=$LP
 sleep 0.2 & DEAD=$!; wait "$DEAD"
@@ -459,19 +488,12 @@ CTX=50000 one sidP9 idle; sstate sidP9 phase=waiting kind=planned "phase_at=$NOW
 expl status-waiting-small-context waiting "$D_WAITING" "waiting with a small context (it has compacted): the gray rows do not apply to waiting"
 
 # color: only on a terminal (a pty from script) and without NO_COLOR
-ESC=$'\e'
 rm -rf "$T/projects" "$SC_TMP_BASE"; mkdir -p "$SC_TMP_BASE"; fresh
 live; CR=$LP; srow "$CR" "$LS" idle sidC1 /x/r - derived; transcript sidC1 300000 600; sstate sidC1 inputbox_fail=1
 live; CY=$LP; srow "$CY" "$LS" idle sidC2 /x/y - derived; transcript sidC2 300000 600; sstate sidC2 pause=1
 live; CB=$LP; srow "$CB" "$LS" idle sidC3 /x/b - derived; transcript sidC3 300000 600; sstate sidC3 phase=stopped kind=planned "phase_at=$NOWS"
 live; CG=$LP; srow "$CG" "$LS" idle sidC4 /x/g - derived; transcript sidC4 300000 600; sstate sidC4 skip=1
 live; CN=$LP; srow "$CN" "$LS" busy sidC5 /x/n - derived; transcript sidC5 300000 600; sstate sidC5
-# tty_sc [env...]: status on a pty, \r dropped
-tty_sc() {
-  TTY_OUT="$(env "$@" SHELL=/bin/bash SMART_COMPACT_HELPERS="$T/smart-compact-common.sh" script -qec "bash '$SC' status" /dev/null 2>"$T/err" | tr -d '\r')"
-}
-# tty_row <pid>: the line of TTY_OUT that starts with that pid (tab or spaces after it, column may align it)
-tty_row() { printf '%s\n' "$TTY_OUT" | grep -E "^$1[[:space:]]"; }
 if command -v script >/dev/null 2>&1; then
   tty_sc
   ok=1 got=''
@@ -500,6 +522,18 @@ if command -v script >/dev/null 2>&1; then
     *) bad status-no-color-empty "colored" "$(tty_row "$CR")" ;; esac
 else
   bad status-color-tty "script (util-linux) to make a pty" "not installed"
+fi
+# column reads the bytes as characters of the locale: in a locale that is not UTF-8 it prints the Chinese as \xe5...
+# A column of our own records the charmap it runs under and passes the table through.
+CB="$T/colbin"; mkdir -p "$CB"
+printf '#!/bin/sh\nlocale charmap > "%s/charmap" 2>/dev/null\nexec cat\n' "$CB" > "$CB/column"; chmod +x "$CB/column"
+if command -v script >/dev/null 2>&1; then
+  rm -f "$CB/charmap"
+  tty_sc PATH="$CB:$PATH" LANG=C LC_ALL=C
+  ck status-column-c-locale "UTF-8|1" "$(cat "$CB/charmap" 2>/dev/null || echo not-called)|$(tty_row "$CR" | grep -c "$D_BOX")" "LC_ALL=C on a terminal with column: column runs under a UTF-8 charmap, and the 說明 is the text itself"
+  rm -f "$CB/charmap"
+  tty_sc PATH="$CB:$PATH" LC_ALL=C.UTF-8
+  ck status-column-utf8-locale "UTF-8" "$(cat "$CB/charmap" 2>/dev/null || echo not-called)" "a UTF-8 locale: column runs in it"
 fi
 sc status
 case "$SC_OUT" in *"$ESC"*) bad status-no-color-pipe "no escape into a pipe" "$SC_OUT" ;;
@@ -741,6 +775,7 @@ round_board "started $RSTART" "session sidB compacting $RNOW" "session sidC exem
 sc status
 ck status-round-column "standby · compacting|standby · exempt|standby · to compact|standby" "$(col_of "$PB" 6)|$(col_of "$PC" 6)|$(col_of "$PD" 6)|$(col_of "$PE" 6)" "the board's mark after ' · ' when it has one; to compact for one the round waits for with none; nothing for one that takes no part (sidE's context is too small)"
 ck status-round-column-desc "$D_COMPACTING|$D_EXEMPT|$D_STANDBY|$D_CONTEXT" "$(col_of "$PB" 7)|$(col_of "$PC" 7)|$(col_of "$PD" 7)|$(col_of "$PE" 7)" "a compacting mark: blue compacting; exempt: gray exempt row; to compact and busy: standby; sidE: context"
+cck status-round-column-desc-compacting "$PB" "$D_COMPACTING"; cck status-round-column-desc-exempt "$PC" "$D_EXEMPT"; cck status-round-column-desc-context "$PE" "$D_CONTEXT"
 ck status-round-column-row "$(want_row "$PD" delta busy 300000 '熱 50 分' 'standby · to compact' "$D_STANDBY")|$(rline "$RTIME" 2)" "$(row_of "$PD")|$(printf '%s\n' "$SC_OUT" | head -n1)" "the row has the same seven fields, and the two the round waits for (sidB compacting, sidD) are counted"
 round_board "started $RSTART" "session sidB sent $RNOW"
 sc status
@@ -751,9 +786,11 @@ rstart; live; PX=$LP; srow "$PX" "$LS" waiting sidX /x/ex - derived ',"waitingFo
 round_board "started $RSTART" "session sidX exempt $RNOW"
 sc status
 ck status-exempt-dialog "standby · exempt|$D_EXEMPT" "$(col_of "$PX" 6)|$(col_of "$PX" 7)" "exempt and at a dialog: the gray exempt row, not the yellow dialog"
+cck status-exempt-dialog "$PX" "$D_EXEMPT"
 round_board "started $RSTART"
 sc status
 ck status-round-dialog "standby · to compact|$D_DIALOG" "$(col_of "$PX" 6)|$(col_of "$PX" 7)" "the same session waited for by the round: the yellow dialog row"
+cck status-round-dialog "$PX" "$D_DIALOG"
 
 # held: its phase is waiting and its pc_pid is a live smart-compact process
 rstart; rsess sidB /x/beta two user; PB=$LP
@@ -761,6 +798,7 @@ round_board "started $RSTART" "session sidB compacted $RNOW"
 holder; wstate sidB phase=waiting kind=forced held=1 pc_pid=$HP
 sc status
 ck status-round-held "waiting · compacted,held|$D_WAITING_ROUND" "$(col_of "$PB" 6)|$(col_of "$PB" 7)" "sidB is held until the round is over (its hook is alive): ,held after the board's mark, and the green waiting row of a round (no mux in its state: the gray rows do not apply to waiting)"
+cck status-round-held "$PB" "$D_WAITING_ROUND"
 wstate sidB phase=standby kind=forced pc_pid=$HP
 sc status
 ck status-round-not-held-phase "standby · compacted" "$(col_of "$PB" 6)" "a smart-compact pid but the phase is not waiting: no ,held"
@@ -810,6 +848,7 @@ sstate sidW phase=waiting kind=planned "phase_at=$RNOW" "pc_pid=$BGP"
 round_board "started $RSTART" "session sidW compacted $RNOW"
 sc status
 ck status-round-waiting "waiting · compacted|$D_WAITING_ROUND" "$(col_of "$PW" 6)|$(col_of "$PW" 7)" "waiting, compacted on the board, context 50000: the green waiting row of a round"
+cck status-round-waiting "$PW" "$D_WAITING_ROUND"
 
 # skipped on the board: red when the box still holds a draft (the nudge could not clear it), gray when it does not
 export FAKE_SCREEN_DIR="$T/screens"; rm -rf "$FAKE_SCREEN_DIR"; mkdir -p "$FAKE_SCREEN_DIR"
@@ -819,9 +858,11 @@ round_board "started $RSTART" "session sidB skipped $RNOW"
 printf '%s\n❯%shello\n%s\n' "$RULE" "$NB" "$RULE" > "$FAKE_SCREEN_DIR/%1"; echo "8 1 0" > "$FAKE_SCREEN_DIR/%1.cursor"
 sc status
 ck status-round-skipped-draft "standby · skipped|$D_DRAFT" "$(col_of "$PB" 6)|$(col_of "$PB" 7)" "skipped, and the pane's input box holds a draft: the red draft row"
+cck status-round-skipped-draft "$PB" "$D_DRAFT"
 printf '%s\n❯%s\n%s\n' "$RULE" "$NB" "$RULE" > "$FAKE_SCREEN_DIR/%1"; echo "2 1 0" > "$FAKE_SCREEN_DIR/%1.cursor"
 sc status
 ck status-round-skipped-plain "standby · skipped|$D_SKIPPED" "$(col_of "$PB" 6)|$(col_of "$PB" 7)" "skipped, and the box is empty: the gray skipped row"
+cck status-round-skipped-plain "$PB" "$D_SKIPPED"
 unset FAKE_SCREEN_DIR
 rm -rf "$SC_TMP_BASE"; mkdir -p "$SC_TMP_BASE"
 

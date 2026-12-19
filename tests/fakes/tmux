@@ -29,8 +29,6 @@
 # read and `paste-buffer` of a buffer never loaded print a message to stderr, exit 1
 # and do not run the script. The script's own exit status is ignored for all three.
 # `paste-buffer -d` deletes that buffer once it is pasted (after the script ran), as tmux does.
-# `display-message ... '#{session_activity}'` runs $FAKE_ON_QUERY (when set) the way $FAKE_ON_CAPTURE runs,
-# then prints the pane's $FAKE_SCREEN_DIR/<pane>.activity, else $FAKE_SESSION_ACTIVITY, else 0.
 # `send-keys -X <command>` (a copy mode command) fails like tmux's `not in a mode` while the
 # pane's cursor answer says pane_in_mode 0; in a mode it runs $FAKE_ON_SEND and exits with the
 # script's status (0 with no script), so a model can say whether the command left the mode.
@@ -98,13 +96,6 @@ for ((n = 1; n <= $#; n++)); do
     display-message)
       if [ "${*: -1}" = '#{pane_width}' ]; then
         [ "${FAKE_FAIL_CURSOR:-}" = 1 ] && exit 1; printf '%s\n' "${FAKE_PANE_WIDTH:-100}"; exit 0
-      fi
-      if [ "${*: -1}" = '#{session_activity}' ]; then
-        [ -n "${FAKE_ON_QUERY:-}" ] && bash -c "$FAKE_ON_QUERY"
-        if [ -n "${FAKE_SCREEN_DIR:-}" ] && [ -n "$target" ] && [ -r "$FAKE_SCREEN_DIR/$target.activity" ]; then
-          cat "$FAKE_SCREEN_DIR/$target.activity"
-        else printf '%s\n' "${FAKE_SESSION_ACTIVITY:-0}"; fi
-        exit 0
       fi
       if [ "${*: -1}" = '#{pane_pid}' ]; then
         [ "${FAKE_FAIL_PANE_PID:-}" = 1 ] && exit 1; printf '%s\n' "${FAKE_PANE_PID:-}"; exit 0

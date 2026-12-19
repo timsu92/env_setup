@@ -33,9 +33,11 @@
 # on the top border and `─── ↓ M more` on the bottom one, and a first row shown that
 # is not the first row indented like a continuation row), placeholder (the grey
 # suggestion an empty box shows, cursor at column 2, until text is typed),
-# before-cu (text the user types when the hook asks tmux for #{session_activity}
-# once a Ctrl+U has gone out, that is between its look at the box and its next
-# Ctrl+U; the session's activity time moves on then, as a client's key moves it),
+# before-cu (text the user types right before the next C-u acts: it lands in the
+# row that C-u clears), after-cu-edit (`<row> <text>`: right after the next C-u,
+# the user adds the text to that row, 0-based, and the cursor stays where it was),
+# after-cu-cursor (`<n> <col>`: right after the n-th C-u the cursor goes to that
+# column of its row),
 # on-capture (a script run before each capture,
 # with $CC/ncap counting captures). A key sent while dialog is set is logged to
 # $CC/violations. cc_draw writes the screen and the cursor
@@ -159,12 +161,6 @@ append() {  # text: appended to the last row
 }
 case "$1" in
   draw) draw; exit 0 ;;
-  query)
-    if [ -e "$CC/before-cu" ] && grep -q ' send-keys -t [^ ]* C-u' "$FAKE_LOG" 2>/dev/null; then
-      append "$(cat "$CC/before-cu")"; rm -f "$CC/before-cu"
-      date +%s > "$FAKE_SCREEN_DIR/${CC_PANE:-%3}.activity"; draw
-    fi
-    exit 0 ;;
   capture)
     n=$(( $(cat "$CC/ncap" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$CC/ncap"
     [ -e "$CC/on-capture" ] && bash "$CC/on-capture" "$n"
@@ -248,6 +244,7 @@ for k in "${keys[@]}"; do
       r="${rows[cr]:-}"; [ "$ccol" -le "${#r}" ] || ccol=${#r}; moved=1 ;;
     C-u)
       [ -e "$CC/cu-noop" ] && continue
+      if [ -e "$CC/before-cu" ] && [ "${#rows[@]}" -gt 0 ]; then rows[cr]+="$(cat "$CC/before-cu")"; ccol=${#rows[cr]}; rm -f "$CC/before-cu"; fi
       [ "${#rows[@]}" -gt 0 ] || continue
       if [ "$ccol" -gt 0 ]; then rows[cr]="${rows[cr]:ccol}"; ccol=0
       elif [ "$cr" -gt 0 ]; then
@@ -261,14 +258,26 @@ if [ "$moved" = 1 ]; then
   else printf '%s\n' "${rows[@]}" > "$CC/rows"; echo "$cr" > "$CC/cursor-row"; echo "$ccol" > "$CC/cursor-col"; fi
 fi
 case " ${keys[*]} " in *' C-u '*) [ -e "$CC/after-cu" ] && { append "$(cat "$CC/after-cu")"; rm -f "$CC/after-cu"; } ;; esac
+case " ${keys[*]} " in *' C-u '*)
+  if [ -e "$CC/after-cu-edit" ]; then
+    read -r er et < "$CC/after-cu-edit"; rm -f "$CC/after-cu-edit"
+    mapfile -t rows < "$CC/rows"; rows[er]+="$et"; printf '%s\n' "${rows[@]}" > "$CC/rows"
+  fi
+  if [ -e "$CC/after-cu-cursor" ]; then
+    read -r cn cc < "$CC/after-cu-cursor"
+    if [ "$(grep -c ' send-keys -t [^ ]* C-u' "$FAKE_LOG" 2>/dev/null)" -ge "$cn" ]; then
+      rm -f "$CC/after-cu-cursor"; echo "$cc" > "$CC/cursor-col"; [ -e "$CC/cursor-row" ] || echo $(( $(wc -l < "$CC/rows") - 1 )) > "$CC/cursor-row"
+    fi
+  fi ;;
+esac
 draw
 CCEOF
-export FAKE_ON_SEND="bash '$T/cc.sh' send \"\$@\"" FAKE_ON_CAPTURE="bash '$T/cc.sh' capture" FAKE_ON_QUERY="bash '$T/cc.sh' query"
+export FAKE_ON_SEND="bash '$T/cc.sh' send \"\$@\"" FAKE_ON_CAPTURE="bash '$T/cc.sh' capture"
 export FAKE_BUFFER_DIR="${FAKE_BUFFER_DIR:-$T/buffers}"; mkdir -p "$FAKE_BUFFER_DIR"
 # cc_reset [row...]: a fresh model with these rows in the box, no knobs
 cc_reset() {
   local sm=0; [ -e "$CC/screen-mode" ] && sm=1
-  rm -rf "$CC"; rm -f "$FAKE_SCREEN_DIR/${CC_PANE:-%3}.activity"; mkdir -p "$CC"; : > "$CC/rows"; [ "$sm" = 1 ] && : > "$CC/screen-mode"
+  rm -rf "$CC"; mkdir -p "$CC"; : > "$CC/rows"; [ "$sm" = 1 ] && : > "$CC/screen-mode"
   [ $# -gt 0 ] && printf '%s\n' "$@" > "$CC/rows"; cc_draw
 }
 cc_pasted() { mkdir -p "$CC/pastes"; printf '%s' "$2" > "$CC/pastes/$1"; [ "$(cat "$CC/paste-n" 2>/dev/null || echo 0)" -ge "$1" ] || echo "$1" > "$CC/paste-n"; }

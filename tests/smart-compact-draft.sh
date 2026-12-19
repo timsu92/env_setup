@@ -237,11 +237,24 @@ ck start-draft-hint-tall-user-types "compact=0 box=$(printf '%s\n' "${TALL[@]:0:
 f="$(savedf)"
 ck start-draft-hint-tall-user-types-saved "saved=$(printf '%s\n' "${TALL[@]}") note=yes" \
   "saved=$(cat "$f" 2>/dev/null) note=$([ -n "$f" ] && grep -qF "$f" "$T/err" && echo yes || echo "no: $(cat "$T/err")")"
-# the user types between the hook's look at the box and its next Ctrl+U (the session's activity time moves on):
-# the clearing stops before that key, what it cleared goes back, and the user's text is not cleared with it
-tall; printf 'X' > "$CC/before-cu"; seq_set "switch 2" "switch 2" "switch 2"
+# the window the screen cannot see: a key that lands between the hook's look at the box and its next Ctrl+U goes
+# into the row that Ctrl+U clears, so the box then looks as expected and the clearing goes on; that key is lost
+# (docs/smart-compact.md), the draft itself comes back whole after the /compact
+tall; printf 'X' > "$CC/before-cu"
 send PreToolUse --arg tool_name Bash
-ck start-draft-hint-tall-user-types-before-cu "compact=0 box=$(printf '%s\n' "${TALL[@]:0:11}")${NL}Xline 12 saved=yes" \
+ck start-draft-hint-tall-user-types-before-cu "compact=1 box=$(printf '%s\n' "${TALL[@]}")" "compact=$(keys | grep -c '^/compact') box=$(cc_rows)"
+# the user changes another row the box shows (the cursor back where it was): the whole box is compared after each
+# key, so the clearing stops, what it cleared goes back, and the copy is kept
+tall; printf '9 Z\n' > "$CC/after-cu-edit"; seq_set "switch 2" "switch 2" "switch 2"
+send PreToolUse --arg tool_name Bash
+EDIT=("${TALL[@]}"); EDIT[9]+='Z'
+ck start-draft-hint-tall-user-edits-other-row "compact=0 box=$(printf '%s\n' "${EDIT[@]}") saved=yes" \
+  "compact=$(keys | grep -c '^/compact') box=$(cc_rows) saved=$([ -n "$(savedf)" ] && echo yes || echo no)"
+# the cursor leaves the end of the last row (the user pressed Left): the next Ctrl+U would clear only part of it, so
+# the clearing stops; the cleared text goes back at the end of the box (Ctrl+E first), not into the middle of a row
+tall; printf '2 3\n' > "$CC/after-cu-cursor"; seq_set "switch 2" "switch 2" "switch 2"
+send PreToolUse --arg tool_name Bash
+ck start-draft-hint-tall-cursor-left "compact=0 box=$(printf '%s\n' "${TALL[@]}") saved=yes" \
   "compact=$(keys | grep -c '^/compact') box=$(cc_rows) saved=$([ -n "$(savedf)" ] && echo yes || echo no)"
 # the user scrolls into copy mode while the box is cleared: copy mode is left before anything is typed back (in it
 # every key goes to copy mode), so what was cleared goes back whole, and the copy is kept

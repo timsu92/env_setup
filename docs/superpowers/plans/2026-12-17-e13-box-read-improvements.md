@@ -70,8 +70,9 @@ e2e 新增的量測情境 `probe-box-scroll` (`tests/roles/claude_code/smart-com
 - Ruling: 掃描前先確認框 0.3 秒內沒變，掃到 paste 時記下當時畫面的指紋 (`smart-compact-box-<cksum>.pasted`)，畫面沒變就不再掃 — 使用者正在打字時移動游標會讓字打到別的行；強制流程每 2 秒重看、nudge 每一圈都看，不記的話游標會一直跳 — 錯了的代價是使用者把藏起來的 paste 刪掉又把畫面恢復成一模一樣時要等畫面變了才重掃
 - Ruling: 超出框高度時每按一次 Ctrl+U 就重讀一次框，而不是一次按 `2N-1` 次 — 使用者定下的規則是「Ctrl+U 只刪游標所在那一列、兩列要按三次」，一次一個鍵是同一套規則最細的做法，也就是 ticket 的「每清一行前後都重讀框」；而清到後面藏起來的行才捲進畫面，沒辦法先算好總次數 — 錯了的代價是 40 列的草稿要按約 80 次鍵、每次等重繪，大約幾秒
 - Ruling: 每個 Ctrl+U 之後最多等 `SMART_COMPACT_BOX_REDRAW_SEC` (預設 3 秒) 讓框重繪 (review M4 後從 1 秒放寬) — e2e `probe-box-scroll` 在閒置的 2.1.346 量到一次 Ctrl+U 到框重繪是 3 到 6 毫秒 (20 次)，忙著輸出的 session 會慢一些；這個上限只在對不上時才用滿，而逾時的代價是放棄 `/compact`、新帳號全價重讀，比多等幾秒貴得多 — 錯了的代價是使用者真的動了框而畫面又沒變成別的樣子時 (例如 Ctrl+U 被吃掉) 要多等到 3 秒才停下
-- Ruling: 每個 Ctrl+U 之前看 tmux 的 `#{session_activity}`，跟清除開始時 (移到最後一列之後、Ctrl+E 之前) 讀到的不同就停下並打回 (review I2) — Docker 實測：tmux 自己的 `send-keys` 不會動它，attach 的 client 收到按鍵才會動，`resize-window` 也不會；選它而不是 `#{client_activity}`，是因為 hook 沒有自己的 client，`display-message -t <pane>` 讀 session 的值最直接，也涵蓋接在同一個 session 的每個 client。不用「最近 1 到 2 秒」而用「跟開始時不同」，是因為使用者剛打完草稿就開始清時，前者會讓每次清除都停下 — 剩下的窗口：(1) 它只有秒的解析度，跟讀基準值同一秒內的按鍵看不出來；(2) 讀完 activity 到 Ctrl+U 抵達之間的幾十毫秒；(3) 從別的 session (grouped session) 打進同一個 pane 的鍵。落在這些窗口的字會被那個 Ctrl+U 連同那一列一起刪掉而偵測不到 — 錯了的代價是這種字仍可能少掉一兩個，但整份原文一定有備份 (下一條)
+- Ruling: 使用者剛好在清除時打字，只靠畫面判斷：每個 Ctrl+U 之後重讀框，整個看得見的框 (每一列，不只游標那一列) 都要是草稿的前幾列、總列數對、下面沒有藏起來的列，游標在最後一列的行尾 (`BV_x` 至少是 2 加上那一列的寬度)，不符就停下走 `__box_tall_stop` (修正輪 2，使用者決定，取代修正輪 1 的 activity 檢查) — 不用 tmux 的 activity：`#{session_activity}` 是整個 session 的訊號、`#{client_activity}` 是整個 client 的，使用者在同一個 session 的別的 window 打字也會讓清除停下而放棄 `/compact`，而且它本來就只把窗口縮小幾毫秒 — 剩下的窗口：重讀框之後到 Ctrl+U 抵達之間 (幾十毫秒) 打的鍵，會落在 Ctrl+U 要清的那一列，跟那一列一起被刪掉，畫面看起來仍然符合預期，所以偵測不到，備份裡也沒有這個鍵 (備份是清除前讀到的原文)。使用者接著打的字會在下一次重讀時被發現而停下，所以損失最多是那一個窗口裡的鍵 (測試列 `start-draft-hint-tall-user-types-before-cu` 記錄這個行為)
 - Ruling: 清除停下時一律先 `__box_save` 一份完整原文，再看框收不收得了字才打回：先退出 copy mode (copy mode 裡打的字都給 copy mode)，`__mux_inputbox_state` 是 `draft`、`empty` 或 `placeholder` 才打，其他 (`dialog`、`unsure`) 不打；打回之後框不是 `draft` 時 note 照「打不回去」寫 (review I1、I2) — 強制流程的 rc 1 會刪掉草稿檔，打回又可能被 copy mode 或對話框吃掉，備份是唯一不靠畫面的副本 — 錯了的代價是每次停下都多一個 0600 備份檔 (note 寫出路徑，不會自動刪)
+- Ruling: 停下時只在游標位於框的最後一列時才按 Ctrl+E 再打回，否則只留備份 (修正輪 2) — 游標在別列時打回去的字會插進草稿中間，而移到最後一列要按 Down，次數不可靠時寧可不動 — 錯了的代價是使用者把游標移到別列時，清掉的部分要從備份手動貼回
 - Ruling: 停下時先看畫面還是不是按鍵之前的樣子：是的話 (例如那個 Ctrl+U 被 copy mode 吃掉) 從按鍵前的狀態算清掉的原文，不是才把最後一鍵當成已生效 — 減少 review I1 說的「多一列」— 錯了的代價是畫面剛好在按鍵前的樣子而鍵其實晚到時少打回一列，但整份原文有備份
 - Ruling: 每一列要按幾次 Ctrl+U 照 `__box_unwrap` 判斷的斷點決定：換行開頭的列 2 次 (清空、刪換行)，自動換行或硬切的續列 1 次 — 實測續列一次 Ctrl+U 就整列不見 — 錯了的代價是遇到 `__box_unwrap` 判斷錯的三種情況 (見它的註解) 時重讀對不上而停下，把清掉的打回去
 - Ruling: 中途停下而畫面已經不是按鍵前的樣子時，把最後按的那個鍵當成已經生效來算清掉的原文 — 鍵沒生效時多打回一列 (重複)，鍵生效卻當成沒生效時會少一列 (弄丟)，寧可重複 — 錯了的代價是使用者剛好在打字的極少數情況下框裡有一列重複
@@ -109,6 +110,14 @@ spec 暗示但原本的測試沒覆蓋、最可能出事的情況，每條一列
 | P2：`$(…)` 吃掉草稿結尾的換行 | `__box_unwrap` 的輸出後面接 `x` 再去掉 | `start-draft-hint-tall-trailing-newline` |
 | I1：打回前沒確認 pane 收得了字 | `__box_tall_stop`：先存備份、退出 copy mode、框是 `draft`/`empty`/`placeholder` 才打回，打回後再看一次 | `start-draft-hint-tall-copy-mode-midway` (假框在 copy mode 時把鍵記進 `eaten`) |
 | I2 (a)：停下時完整原文沒有副本 | 停下一律 `__box_save`，強制流程與 nudge 的 note 寫出路徑 | `start-draft-hint-tall-user-types-saved`、`nudge-draft-hint-tall-user-types` |
-| I2 (b)(c)：Ctrl+U 之前剛打的字偵測不到 | 每個 Ctrl+U 前比對 `#{session_activity}`；假框新增 `before-cu` | `start-draft-hint-tall-user-types-before-cu` |
+| I2 (b)(c)：Ctrl+U 之前剛打的字偵測不到 | 修正輪 1 曾改成每個 Ctrl+U 前比對 `#{session_activity}`，修正輪 2 由使用者否決並拿掉，改為只看畫面 (見下節) | `start-draft-hint-tall-user-types-before-cu` (現在記錄偵測不到的窗口) |
 | M2：清除拿不到鎖就放棄 `/compact` | 清除最多等鎖 10 秒 | `start-draft-hint-tall-clear-waits-lock` |
 | M4：每鍵只等 1 秒 | `SMART_COMPACT_BOX_REDRAW_SEC`，預設 3 秒 | (只放寬上限，沒有新行為可測) |
+
+## 修正輪 2 (使用者否決 activity 檢查，改為只看畫面)
+
+| 改動 | 測試列 |
+| --- | --- |
+| 拿掉 `__box_activity` 與 Ctrl+U 前的 activity 比對，fake tmux 與假框拿掉相關的查詢 | `start-draft-hint-tall-user-types-before-cu` 改成記錄剩下的窗口：鍵落在要清的那一列而被一起刪掉，清除照常完成 |
+| 每個 Ctrl+U 之後的重讀：原本就比對整個看得見的框 (`__box_tall_is` 逐列比對、總列數、下面沒有藏起來的列)，補上游標必須在最後一列行尾 | `start-draft-hint-tall-user-edits-other-row` (守住行為的列：改了別列就停下)、`start-draft-hint-tall-cursor-left` (修正前會失敗) |
+| 停下打回前，游標在最後一列才按 Ctrl+E 再打，否則只留備份 | `start-draft-hint-tall-cursor-left` |

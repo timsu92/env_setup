@@ -39,10 +39,10 @@ __translated_path() {
 
 # <base>/<translated>/<sid>; empty when either part is empty.
 __session_dir() {
-  local tp
-  tp="$(__translated_path "${1:-}")"
-  [ -n "$tp" ] && [ -n "${2:-}" ] || return 0
-  printf '%s' "$(__tmp_dir)/$tp/$2"
+  local translated
+  translated="$(__translated_path "${1:-}")"
+  [ -n "$translated" ] && [ -n "${2:-}" ] || return 0
+  printf '%s' "$(__tmp_dir)/$translated/$2"
 }
 
 # A repo's identity regardless of worktree: the path of the shared git dir

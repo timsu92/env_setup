@@ -826,7 +826,7 @@ pid   專案      Claude                     context  cache     smart compact   
 | 情況 | 說明 | 顏色 |
 |---|---|---|
 | 狀態檔是 `compacting`，但已超過 900 秒 | compact 超過 15 分鐘沒結束，可能失敗了 | 紅 |
-| 強制流程在 `queued`/`stopping` 等框看得懂 (故事 2 的〈輸入框看不懂時…〉)，或 `inputbox_fail=1` | 看不懂輸入框，無法送指令 | 紅 |
+| 強制流程在 `queued`/`stopping` 等框看得懂 (故事 2 的〈輸入框看不懂時…〉) | 看不懂輸入框，無法送指令 | 紅 |
 | 登記板上是 `skipped`，而框裡現在有草稿 (nudge 清不掉草稿，見故事 11) | 輸入框的草稿清不掉，無法送 compact | 紅 |
 | `paused`，或帶 pause 旗標的 `standby`/`armed`，而且會被等 | 已暫停計畫切換，別的 session 會等它進行下一步 | 黃 |
 | 對話框開著，而且會被等 | 有對話框，其他 session 會等它處理完 | 黃 |
@@ -839,8 +839,8 @@ pid   專案      Claude                     context  cache     smart compact   
 | context 不到 200000 | context < 200k，不需要 compact | 灰 |
 | 沒有 tmux 或 screen | 不在 tmux/screen 裡，無法自動 compact | 灰 |
 | `Claude` 欄不是 `busy`、`waiting`、`idle`、`shell` | Claude Code 的狀態不明，不參與 compact | 灰 |
-| 登記板上是 `exempt` | 已豁免，這一輪不會被等 | 灰 |
-| 登記板上是 `skipped` (框裡沒有草稿) | 這一輪不參與，不會被等 | 灰 |
+| 登記板上是 `exempt` | 已豁免，這次切帳號前不會等它 | 灰 |
+| 登記板上是 `skipped` (框裡沒有草稿) | 這次切帳號前不會等它 | 灰 |
 | `waiting`，有一輪在進行 | 已 compact，等大家好了一起切帳號 | 綠 |
 | `waiting`，沒有一輪 | 已 compact，等可以用的帳號 | 綠 |
 | `armed` (沒有 pause 旗標) | 這個 task 做完會 compact 並切帳號 | 綠 |
@@ -850,9 +850,11 @@ pid   專案      Claude                     context  cache     smart compact   
 - **灰色不給 `waiting`**：compact 完的 context 一定不到 200000，`waiting` 的 session 已經 compact 了，不算「不參與」
 - **灰色的 cache、context、tmux/screen 各自判斷**：點名的 `__session_need` 只回第一個原因 (先看 context 再看 cache)，說明照表格順序，所以兩邊對 context 小而 cache 冷的 session 原因不同
 - **對齊用 `column`，locale 不是 UTF-8 時改在 C.UTF-8 跑**：輸出是終端機而且有 `column` 時才對齊。`column` 依 locale 解讀位元組，在 `C`/POSIX 這種不是 UTF-8 的 locale 會把中文印成 `\xe5…`，所以這時改用 `LC_ALL=C.UTF-8` 跑它，系統沒有 C.UTF-8 時就不對齊，直接印 tab 分隔 (測試列 `status-column-c-locale`)
+- **計畫流程放手留下的 `inputbox_fail` 不進說明欄**：計畫流程看不懂框而放手時記下 `inputbox_fail=1`，要等它下一次看框成功才清掉，而放手之後的 suppress 期間它不會再看框，所以這個紀錄常常留一整個窗口。說明欄只寫現在的狀態，所以它只在 statusline 第三行顯示 `input box check failed` (使用者 2026-12-19 決定)
+- **說明欄不用「一輪」**：跟表格上方那一行一樣寫成「這次切帳號」，因為使用者不記得「一輪」是什麼
 - **讀框只看不動**：判斷草稿時讀一次 pane 的畫面，不退出 copy mode，也不送任何鍵
 - **說明不超過 25 個中文字寬**：測試列 `status-desc-width` 量所有測試看到的說明
-- spec E 的對照表沒有 `continuing`、找不到 transcript、`Claude` 欄不明、`exempt`、沒有草稿的 `skipped`、沒有一輪的 `waiting` 與登記板上的 `/compact sent`/`compacting`，實作時照現況補上，否則會掉到綠色的「正常運作」
+- **找不到 transcript 排在 cache 冷之前**：spec E 的對照表把它排在 cache 冷之後，但找不到 transcript 時 cache 一定算冷，照那個順序這一列永遠顯示不出來，所以程式把它提前，說明寫的是原因而不是結果
 
 ### 有人在等它，就在那個 session 下 skip，或從任何終端機豁免它
 

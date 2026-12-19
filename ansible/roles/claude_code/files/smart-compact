@@ -149,7 +149,7 @@ __sc_explain() {
   if [ "$raw" = compacting ] && [ "$ph" = standby ]; then
     printf '31 compact 超過 %s 分鐘沒結束，可能失敗了' "$(( SMART_COMPACT_COMPACT_TTL_SEC / 60 ))"; return
   fi
-  if { [ "$kind" = forced ] && [ "$box_wait" != 0 ] && { [ "$ph" = queued ] || [ "$ph" = stopping ]; }; } || [ "$box_fail" = 1 ]; then
+  if [ "$kind" = forced ] && [ "$box_wait" != 0 ] && { [ "$ph" = queued ] || [ "$ph" = stopping ]; }; then
     printf '31 看不懂輸入框，無法送指令'; return
   fi
   if [ "$mst" = skipped ] && [ "$mux" != - ]; then
@@ -186,8 +186,8 @@ __sc_explain() {
   if [ "$mux" = - ]; then printf '90 不在 tmux/screen 裡，無法自動 compact'; return; fi
   case "$status" in busy|waiting|idle|shell) ;; *) printf '90 Claude Code 的狀態不明，不參與 compact'; return ;; esac
   case "$mst" in
-    exempt) printf '90 已豁免，這一輪不會被等'; return ;;
-    skipped) printf '90 這一輪不參與，不會被等'; return ;;
+    exempt) printf '90 已豁免，這次切帳號前不會等它'; return ;;
+    skipped) printf '90 這次切帳號前不會等它'; return ;;
   esac
   if [ "$ph" = armed ] && [ "$pause" != 1 ]; then printf '32 這個 task 做完會 compact 並切帳號'; return; fi
   printf '32 正常運作'
@@ -197,7 +197,7 @@ __sc_explain() {
 # last field only, so `column` still aligns the others.
 __sc_status_rows() {
   local pid sid status waiting_for name name_source cwd _rest transcript ctx hot mux need now cache project claude
-  local dir raw kind pause box_wait box_fail ph shown skip waited board_value explain
+  local dir raw kind pause box_wait ph shown skip waited board_value explain
   now="$(date +%s)"
   printf 'pid\t專案\tClaude\tcontext\tcache\tsmart compact\t說明\n'
   while IFS=$'\t' read -r pid sid status waiting_for name name_source cwd _rest; do
@@ -215,7 +215,7 @@ __sc_status_rows() {
     fi
     dir=''
     [ "$transcript" = - ] || dir="$(__session_dir "$transcript" "$sid")"
-    read -r raw kind pause box_wait box_fail <<< "$(__state_read "$dir"; printf '%s %s %s %s %s' "$SC_phase" "${SC_kind:--}" "$SC_pause" "$SC_box_wait_pid" "$SC_inputbox_fail")"
+    read -r raw kind pause box_wait <<< "$(__state_read "$dir"; printf '%s %s %s %s' "$SC_phase" "${SC_kind:--}" "$SC_pause" "$SC_box_wait_pid")"
     ph=standby
     [ -z "$dir" ] || ph="$(__phase_display "$dir" "$now")"
     skip=0

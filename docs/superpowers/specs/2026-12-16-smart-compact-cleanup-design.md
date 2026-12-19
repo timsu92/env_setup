@@ -137,10 +137,10 @@ smart compact 的四份 spec (A 帳號判斷、B 兩種流程合併、C 多 sess
 | `to-compact`、`compacting` (強制流程的 `queued`、`stopping` 同)，或登記板上是 `/compact sent`、`compacting` | 正在 compact | 藍 |
 | `continuing` | 已 compact，正在送「繼續」 | 藍 |
 | 這個窗口下過 skip | 已 skip，用量重置前不會被等 | 灰 |
+| 找不到 transcript | 讀不到對話紀錄，不參與 compact | 灰 |
 | cache 冷 | cache 已冷，不參與 compact | 灰 |
 | context 不足 | context < 200k，不需要 compact | 灰 |
 | 沒有 tmux 或 screen | 不在 tmux/screen 裡，無法自動 compact | 灰 |
-| 找不到 transcript | 讀不到對話紀錄，不參與 compact | 灰 |
 | `Claude` 欄不是 `busy`、`waiting`、`idle`、`shell` | Claude Code 的狀態不明，不參與 compact | 灰 |
 | 登記板上是 `exempt` | 已豁免，這次切帳號前不會等它 | 灰 |
 | 登記板上是 `skipped` (框裡沒有草稿) | 這次切帳號前不會等它 | 灰 |

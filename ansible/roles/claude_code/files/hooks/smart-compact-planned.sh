@@ -177,18 +177,16 @@ __cs_leave() {
 # helper runs before the lock, which never spans it.
 # __takeover_window: that window in TW_key, TW_win and TW_resets (empty TW_win: use armed_*).
 __takeover_window() {
-  local cur='' acc='' budget bwin key r5 r7
+  local acc='' budget bwin key r5 r7
   TW_key='' TW_win='' TW_resets=0
-  if [ -x "$__HELPER_PATH" ]; then
-    cur="$("$__HELPER_PATH" current 2>/dev/null)"
-    acc="$("$__HELPER_PATH" accounts 2>/dev/null)"
-  fi
-  case "$cur" in error:*|'') return 0 ;; esac
+  __get_cur
+  [ -x "$__HELPER_PATH" ] && acc="$("$__HELPER_PATH" accounts 2>/dev/null)"
+  case "$CUR" in error:*|'') return 0 ;; esac
   __state_read "$SDIR"
-  budget="$(__budget_tasks "$(__hist_path)" "$cur" "$acc")"
+  budget="$(__budget_tasks "$(__hist_path)" "$CUR" "$acc")"
   bwin="${budget#* }"
   # `current` is: tag key p5 r5 p7 r7 ...
-  read -r _ key _ r5 _ r7 _ <<< "$cur"
+  read -r _ key _ r5 _ r7 _ <<< "$CUR"
   case "$bwin" in
     5h) TW_key="$key" TW_win=5h TW_resets="$r5" ;;
     7d) TW_key="$key" TW_win=7d TW_resets="$r7" ;;
@@ -419,23 +417,9 @@ __release_waiting() {
 # recorded like suppress; with none known, the 5h window of now (__obs_now), so that the skip still
 # ends. It ends a pause flag too, in any phase. dirty is not counted.
 __on_skip_cmd() {
-  local prompt="$1" cur='' acc='' budget bwin='' key r5 r7 s_key='' s_win='' s_resets=0 obs reply
-  if [ -x "$__HELPER_PATH" ]; then
-    cur="$("$__HELPER_PATH" current 2>/dev/null)"
-    acc="$("$__HELPER_PATH" accounts 2>/dev/null)"
-  fi
-  case "$cur" in error:*) cur='' ;; esac
-  __state_read "$SDIR"
-  if [ -n "$cur" ]; then
-    budget="$(__budget_tasks "$(__hist_path)" "$cur" "$acc")"
-    bwin="${budget#* }"
-    read -r _ key _ r5 _ r7 _ <<< "$cur"
-    case "$bwin" in
-      5h) s_key="$key" s_win=5h s_resets="$r5" ;;
-      7d) s_key="$key" s_win=7d s_resets="$r7" ;;
-      *) bwin='' ;;
-    esac
-  fi
+  local prompt="$1" bwin s_key s_win s_resets obs reply
+  __takeover_window
+  bwin="$TW_win" s_key="$TW_key" s_win="$TW_win" s_resets="$TW_resets"
   obs="$(__obs_now)"
   __lock "$LOCK" || return 0
   __state_read "$SDIR"
@@ -971,7 +955,7 @@ __on_stop() {
 # idle_prompt while stopped: /compact, or 繼續 when the budget has room again. The box is checked last,
 # right before the lock, so nothing slow sits between the check and the keys.
 __on_notification() {
-  local backend box cur='' acc='' budget n next text
+  local backend box acc='' budget n next text
   local -a bw
   [ "$(__hook_field notification_type)" = idle_prompt ] || return 0
   __state_read "$SDIR"
@@ -982,14 +966,12 @@ __on_notification() {
     return 0
   fi
   read -r -a bw <<< "$backend"
-  if [ -x "$__HELPER_PATH" ]; then
-    cur="$("$__HELPER_PATH" current 2>/dev/null)"
-    acc="$("$__HELPER_PATH" accounts 2>/dev/null)"
-  fi
+  __get_cur
+  [ -x "$__HELPER_PATH" ] && acc="$("$__HELPER_PATH" accounts 2>/dev/null)"
   n=''
-  case "$cur" in
+  case "$CUR" in
     error:*|'') ;;
-    *) budget="$(__budget_tasks "$(__hist_path)" "$cur" "$acc")"; n="${budget%% *}" ;;
+    *) budget="$(__budget_tasks "$(__hist_path)" "$CUR" "$acc")"; n="${budget%% *}" ;;
   esac
   case "$n" in ''|*[!0-9]*) n='' ;; esac
   box="$(__mux_inputbox_state "${bw[@]}")"

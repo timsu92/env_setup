@@ -28,7 +28,7 @@ _Avoid_: 門檻切換、hwap 切換
 
 **一輪**:
 整台機器的一次切帳號，從某個 session 真的要切帳號開始 (目前帳號用完，或計畫切換 compact 完發現有更好的帳號)，到切完帳號或不再需要切為止。登記板以一輪為單位。
-_Avoid_: round、切換週期
+_Avoid_: round、切換週期。使用者看到的文字 (`smart-compact status`、statusline、note) 不用這個詞，寫「這次切帳號」
 
 **登記板**:
 一輪期間的機器層級紀錄，記下每個 session 在這一輪 compact 的進度。還有需要 compact 的 session 沒完成時，任何 session 都不能切帳號。

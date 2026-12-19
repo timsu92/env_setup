@@ -120,6 +120,15 @@ p_shell() {
   tmux kill-window -t "=$SESS:1"; sleep 0.5
   e2e_wait 5 box_is "$draft" || bad "$SCEN" "back in claude's window" "$(cap | tail -5 | tr '\n' '|')"
 
+  # a pane split off claude's pane has no marker either
+  local sp; sp="$(tmux split-window -t "$CPANE" -P -F '#{pane_id}')"; sleep 1
+  tmux send-keys -t "$sp" "sleep 100" Enter; sleep 0.5; key C-z; sleep 1
+  if [[ "$(client_stat "$SESS")" != T* ]] && tmux capture-pane -p -t "$sp" | grep -q 'Stopped.*sleep 100'; then
+    pass "$SCEN" "pane split off claude's: Ctrl+Z stops the job, client keeps running"
+  else bad "$SCEN" "split pane: Ctrl+Z" "client $(client_stat "$SESS"), pane: $(tmux capture-pane -p -t "$sp" | grep -v '^$' | tail -3 | tr '\n' '|')"; fi
+  tmux kill-pane -t "$sp"; sleep 0.5
+  e2e_wait 5 box_is "$draft" || bad "$SCEN" "back in claude's pane" "$(cap | tail -5 | tr '\n' '|')"
+
   # the user's own session, attached from a second outer terminal
   O -f /dev/null new-session -d -s o2 -x 100 -y 20 "env -u TMUX -u TMUX_PANE tmux attach -t =mine"; sleep 1
   O send-keys -t o2 "sleep 100" Enter; sleep 0.5; O send-keys -t o2 C-z; sleep 1

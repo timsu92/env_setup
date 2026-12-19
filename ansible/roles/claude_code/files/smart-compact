@@ -42,12 +42,14 @@ for __sc_lib in "$__sc_helpers" "$__sc_dir/common-helpers.sh" "$__sc_dir/smart-c
                 "$__sc_dir/smart-compact-round.sh" "$__sc_dir/smart-compact-gate.sh"; do
   if [ ! -r "$__sc_lib" ]; then
     echo "smart-compact: cannot read $__sc_lib" >&2
+    # sourced (the tests do): fail the `.` instead of ending the shell that sourced it
+    [ "${BASH_SOURCE[0]}" = "$0" ] || return 1
     exit 1
   fi
 done
 unset __sc_dir __sc_lib
 # shellcheck source=/dev/null
-. "$__sc_helpers" || exit 1
+. "$__sc_helpers" || { [ "${BASH_SOURCE[0]}" = "$0" ] || return 1; exit 1; }
 
 # __session_field <sessionId> <key>: one state key of that session, as __state_read reads it; nothing when
 # its state directory is not known. In a subshell, without a lock.

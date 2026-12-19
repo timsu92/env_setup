@@ -12,10 +12,10 @@ unset SMART_COMPACT_ENTRY_PID
 
 # Relative to this script (~/.claude/hooks/), so a moved ~/.claude keeps working.
 LIB="$(dirname "${BASH_SOURCE[0]}")/../smart-compact-common.sh"
+# Sourced (the tests do), a missing library fails the `.` instead of ending the shell that sourced it.
 # shellcheck source=../smart-compact-common.sh
-[ -r "$LIB" ] || { echo "smart-compact: smart-compact-common.sh not found" >&2; exit 1; }
-. "$LIB" || exit 1
-__rc_file_setup
+[ -r "$LIB" ] || { echo "smart-compact: smart-compact-common.sh not found" >&2; [ "${BASH_SOURCE[0]}" = "$0" ] || return 1; exit 1; }
+. "$LIB" || { [ "${BASH_SOURCE[0]}" = "$0" ] || return 1; exit 1; }
 
 # ---- constants and texts only this flow uses (the shared ones are in smart-compact-common.sh) ----
 SMART_COMPACT_ARM_TASKS=2
@@ -1162,6 +1162,7 @@ __on_post_compact() {
 
 # Sourced (the tests do), this file only defines its functions.
 if [ "${BASH_SOURCE[0]}" != "$0" ]; then return 0; fi
+__rc_file_setup
 
 INPUT="$(cat)"
 

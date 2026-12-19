@@ -547,6 +547,11 @@ sc status
 ck status-no-sessions-empty-dir "$HEADER|0|" "$SC_OUT|$SC_RC|$(cat "$T/err")" "an empty sessions directory -> only the header, rc 0, no error"
 SC_OUT="$(SMART_COMPACT_SESSIONS_DIR="$T/nowhere" SMART_COMPACT_HELPERS="$T/smart-compact-common.sh" bash "$SC" status 2>"$T/err")"; SC_RC=$?
 ck status-no-sessions-missing-dir "$HEADER|0|" "$SC_OUT|$SC_RC|$(cat "$T/err")" "a sessions directory that is not there -> only the header, rc 0, no error"
+# no library: run, it exits 1; sourced (the tests do), it fails the `.` with 1 and the shell that sourced it goes on
+SC_OUT="$(SMART_COMPACT_HELPERS="$T/nowhere/smart-compact-common.sh" bash "$SC" status 2>"$T/err")"; SC_RC=$?
+ck cli-no-lib-run "|1|smart-compact: cannot read $T/nowhere/smart-compact-common.sh" "$SC_OUT|$SC_RC|$(cat "$T/err")" "the library is not there: nothing on stdout, rc 1, the missing file on stderr"
+SC_OUT="$(SMART_COMPACT_HELPERS="$T/nowhere/smart-compact-common.sh" bash -c '. "$1"; printf "rc=%s alive" "$?"' _ "$SC" 2>/dev/null)"
+ck cli-no-lib-sourced "rc=1 alive" "$SC_OUT" "sourced without the library: the . fails with 1, the sourcing shell is not ended"
 fresh; live; P1=$LP; live; P2=$LP
 srow "$P1" "$(pstart "$P1")" busy sidX1 /x/a n1 user
 srow "$P2" "$LS" busy sidX2 /x/b n2 user; sed -i 's/"entrypoint":"cli"/"entrypoint":"sdk-cli"/' "$SD/$P2.json"

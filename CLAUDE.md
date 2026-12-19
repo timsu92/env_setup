@@ -248,4 +248,4 @@ Any role whose shell integration renders Unicode/nerd-font glyphs or otherwise d
 
 ## Commit message convention
 
-Commits mostly follow `type(scope): summary` (Conventional Commits–ish), where `type` is `feat`/`fix`/`refactor`/`perf`/`docs` and `scope` is the affected role — often abbreviated (`claude` for `claude_code`, `gh` for `github_cli`). Cross-cutting changes omit the scope (`feat: uv`). Match this style for new commits.
+Commits mostly follow `type(scope): summary` (Conventional Commits–ish), where `type` is `feat`/`fix`/`refactor`/`perf`/`docs`/`test` and `scope` is the affected role — often abbreviated (`claude` for `claude_code`, `gh` for `github_cli`). Cross-cutting changes omit the scope (`feat: uv`). Match this style for new commits.

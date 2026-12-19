@@ -531,7 +531,8 @@ __box_clear() {
 # counts, the box's rows and the cursor's row, and each move is checked on the screen before the next,
 # so the cursor never leaves the box: Up on the first row or Down on the last one does not do anything
 # fixed. A move that does not land as counted stops all moving. Two processes moving the same cursor
-# would break each other's counts, hence a lock per pane, never waited for.
+# would break each other's counts, hence a lock per pane: a scan never waits for it, a clearing waits
+# up to 10 seconds.
 
 # __box_view <socket> <pane>: one capture and one cursor query into BV_n (box rows on screen), BV_row
 # (screen line of the first), BV_above/BV_below (the counts), BV_hint, BV_pasted, BV_rows, BV_x, BV_y,
@@ -718,7 +719,7 @@ __box_clear_tall_locked() {
     sleep 0.1
   done
   [ "$ok" = 1 ] || return 1
-  tries=$(( ${SMART_COMPACT_BOX_REDRAW_SEC%.*} * 10 )); [ "$tries" -ge 10 ] || tries=10
+  tries=${SMART_COMPACT_BOX_REDRAW_SEC%%[!0-9]*}; tries=$(( 10#${tries:-0} * 10 )); [ "$tries" -ge 10 ] || tries=10
   R=$T e=0
   [ -n "${d[R - 1]}" ] || e=1
   while [ "$R" -gt 1 ] || [ "$e" = 0 ]; do

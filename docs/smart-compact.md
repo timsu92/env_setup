@@ -880,11 +880,11 @@ pid   專案      Claude                     context  cache     smart compact   
 - **`/smart-compact-skip`**：在被等的 session 裡打 (故事 4)。這個窗口內點名不列它，在等名單的 gate 下一圈 (最多 15 秒) 就不再等它 (測試列 `planned-round-skip-not-waited`)，它也不會被 nudge，不論一輪是誰發起的，之後的每一輪也一樣，直到窗口或帳號換了。它不在登記板上留標記，所以 `smart compact` 欄不接 ` · `，只接 ` +skip`，說明是灰色的「已 skip，用量重置前不會被等」。跟以前的 `/smart-compact-exempt` 不同，它也取消這個窗口的計畫切換，作用到窗口結束而不只當下一輪。強制切換照舊，它的帳號用完時一樣被拉進強制切換，它自己 compact 時登記板記 `compacting`，這一輪也等它 compact 完 (測試列 `skip-forced-still-runs`、`waiting-skip-own-compact-counted`)
 - **沒有記下帳號的 skip**：下 skip 時 helper 與 statusline 讀的帳號都不知道 (或狀態檔是升級前留下的、只有 `skip=1`)，skip 就沒有帳號與窗口可比，一直有效到 `SessionStart` 或 resume 為止。這段期間每一輪都不等這個 session、不 nudge 它，計畫切換也一直不會進入 `armed`，statusline 第三行的 ` skip` 會一直在
 - **`smart-compact exempt <session>`**：在任何終端機打，適合卡在很長的 tool 裡、卡在對話框 (故事 12)，或人不在那個 session 前面的情況：
-  - 沒有進行中的一輪時印 `smart-compact: no round is on`，以 1 結束。這個檢查在解析 `<session>` 之前，所以打錯名稱也不會被指出
+  - 沒有進行中的一輪時印 `smart-compact: no account switch is waiting`，以 1 結束。這個檢查在解析 `<session>` 之前，所以打錯名稱也不會被指出
   - `<session>` 對不到任何 session 時印 `smart-compact: no session matches <session>`，對到好幾個時列出候選 (`<專案> (<名稱>) pid <pid>`)，照著打 pid 就能指定。兩種都以 2 結束
-  - 對到被擋住的 session 時豁免幫不上忙，所以 stderr 印出 `… has already compacted and is held until the round ends; smart-compact unhold <session> lets it go`，以 1 結束
-  - 登記板上已經是 `compacted` 而沒被擋住時印 `… has already compacted; the round does not wait for it`，以 0 結束，登記板不變。spec 說不論原本是什麼都改成 `exempt`，程式碼不蓋掉 `compacted`
-  - 其他情況 (`to compact`、`compacting`、`/compact sent`、`skipped` 或沒有記錄) 記成 `exempt`，印 `exempted <專案> (<名稱>) from this round`
+  - 對到被擋住的 session 時豁免幫不上忙，所以 stderr 印出 `… has already compacted and is held until the account switch is over; smart-compact unhold <session> lets it go`，以 1 結束
+  - 登記板上已經是 `compacted` 而沒被擋住時印 `… has already compacted; this account switch does not wait for it`，以 0 結束，登記板不變。spec 說不論原本是什麼都改成 `exempt`，程式碼不蓋掉 `compacted`
+  - 其他情況 (`to compact`、`compacting`、`/compact sent`、`skipped` 或沒有記錄) 記成 `exempt`，印 `exempted <專案> (<名稱>) from this account switch`
 - **豁免之後**：在等名單的 gate 下一圈 (最多 15 秒) 點名時就不再等它。豁免只算這一輪，下一輪重新點名。被豁免的 session 之後如果還是 compact 了，`PreCompact` 會把 `exempt` 改成 `compacting`，這一輪又要等它 compact 完，它的 `PostCompact` 也會被擋住
 
 ### 它在等別人，就用 `smart-compact unhold` 放開它

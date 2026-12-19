@@ -2549,6 +2549,32 @@ set_state phase=paused kind=planned pause=1
 send SessionStart --arg source compact
 st_all "ss-pause-compact-unchanged" "phase=paused pause=1"
 
+# __suppress_holds <key> <win> <resets>, on CUR (the helper's `current`): 0 while the stored account and window
+# still match, the reset within the tolerance `current` carries (3 s without one), 1 when not; nothing stored,
+# nothing known of now (no line, an error, key -) or a window other than 5h/7d holds
+# rows: <key>;<win>;<resets>;<CUR>;<want rc>
+while IFS=';' read -r skey swin sres cur want; do
+  out="$(bash -c '. "$1"; CUR="$5"; __suppress_holds "$2" "$3" "$4"; echo $?' _ "$T/hooks/smart-compact-planned.sh" "$skey" "$swin" "$sres" "$cur")"
+  ck "suppress-holds [$skey $swin $sres | $cur]" "$want" "$out"
+done <<'ROWS'
+;5h;100;usage K 10 100 20 900 80 90 60 3;0
+K;5h;100;;0
+K;5h;100;error:cswap_failed;0
+K;5h;100;none - 0 0 0 0 80 90 60 3;0
+K;5h;100;usage L 10 100 20 900 80 90 60 3;1
+K;5h;100;usage K 10 103 20 900 80 90 60 3;0
+K;5h;100;usage K 10 97 20 900 80 90 60 3;0
+K;5h;100;usage K 10 104 20 900 80 90 60 3;1
+K;5h;100;usage K 10 96 20 900 80 90 60 3;1
+K;7d;900;usage K 10 100 20 900 80 90 60 3;0
+K;7d;900;usage K 10 900 20 100 80 90 60 3;1
+K;;0;usage K 10 100 20 900 80 90 60 3;0
+K;5h;100;usage K 10 105 20 900 80 90 60 5;0
+K;5h;100;usage K 10 106 20 900 80 90 60 5;1
+K;5h;100;usage K 10 104 20 900;1
+K;5h;100;usage K 10 103 20 900;0
+ROWS
+
 unset TMUX TMUX_PANE
 
 exit $fail

@@ -775,18 +775,13 @@ __is_sdd_ledger() {
   [[ "$d" == */.superpowers/sdd || "${d%/*}" == */.superpowers/sdd ]]
 }
 
-# __suppress_holds <key> <win> <resets>: 0 while the stored account and
-# window still match `current` (resets within the helper's tolerance).
-# Nothing stored, or `current` unknown, also holds.
+# __suppress_holds <key> <win> <resets>: 0 while the stored account and window still match `current`
+# (__window_holds, with the helper's tolerance). `current` unknown also holds.
 __suppress_holds() {
-  local key r5 r7 tol r
-  [ -n "$1" ] || return 0
+  local key r5 r7 tol
   case "$CUR" in error:*|'') return 0 ;; esac
   read -r _ key _ r5 _ r7 _ _ _ tol _ <<< "$CUR"
-  [ -n "$key" ] && [ "$key" != - ] || return 0
-  [ "$key" = "$1" ] || return 1
-  case "$2" in 5h) r="$r5" ;; 7d) r="$r7" ;; *) return 0 ;; esac
-  awk -v a="$r" -v b="$3" -v t="${tol:-3}" 'BEGIN { d = a - b; exit !(d <= t && -d <= t) }'
+  __window_holds "$1" "$2" "$3" "$key" "$r5" "$r7" "$tol"
 }
 
 # __stored_suppress_holds: __suppress_holds for the suppress in SC_*, armed_* when it names no account.

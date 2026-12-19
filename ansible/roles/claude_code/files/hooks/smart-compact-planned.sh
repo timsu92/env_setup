@@ -54,6 +54,11 @@ __skip_clear() {
   SC_skip=0 SC_skip_key='' SC_skip_win='' SC_skip_resets=0
 }
 
+# __suppress_clear: drops the suppress and its window from SC_*; the caller holds the lock and writes.
+__suppress_clear() {
+  SC_suppress=0 SC_suppress_key='' SC_suppress_win='' SC_suppress_resets=0 SC_suppress_takeover=0
+}
+
 # ---- history ----
 # __history_latest <hist> <ledger>: the newest history line for that ledger, or empty.
 __history_latest() {
@@ -295,7 +300,8 @@ __on_session_start() {
     __phase_set standby
     SC_pause=0
     __skip_clear
-    SC_suppress=0 SC_suppress_key='' SC_suppress_win='' SC_suppress_resets=0 SC_suppress_takeover=0 SC_ledger='' SC_ledger_done=0
+    __suppress_clear
+    SC_ledger='' SC_ledger_done=0
     changed=1
   fi
   [ "$changed" = 0 ] || __state_write "$SDIR"
@@ -529,7 +535,7 @@ __on_resume_cmd() {
   fi
   SC_pause=0
   __skip_clear
-  SC_suppress=0 SC_suppress_key='' SC_suppress_win='' SC_suppress_resets=0 SC_suppress_takeover=0
+  __suppress_clear
   reply="$SMART_COMPACT_RESUME_REPLY_LATER"
   if __planned_owns && [ "$SC_phase" = paused ]; then __phase_set stopped; fi
   if __planned_owns; then
@@ -579,7 +585,7 @@ __on_prompt() {
       # phase is an ordinary prompt.
       if [ "$SC_phase" = continuing ] && __planned_owns; then
         __phase_set standby
-        SC_suppress=0 SC_suppress_key='' SC_suppress_win='' SC_suppress_resets=0 SC_suppress_takeover=0
+        __suppress_clear
       else
         kind=other
       fi ;;
@@ -884,7 +890,7 @@ __on_post_tool_use() {
       # The skip: no arming while it holds; once the account or windows changed it is dropped.
       if [ "$SC_skip" = 1 ] && ! __skip_holds "$key" "$r5" "$r7" "$tol"; then __skip_clear; fi
       if [ "$SC_suppress" = 1 ] && ! __stored_suppress_holds; then
-        SC_suppress=0 SC_suppress_key='' SC_suppress_win='' SC_suppress_resets=0 SC_suppress_takeover=0
+        __suppress_clear
       fi
       if [ "$SC_suppress" = 0 ] && [ "$SC_skip" = 0 ] && [ -n "$n" ] && [ "$n" -le "$SMART_COMPACT_ARM_TASKS" ] && [ -n "$backend" ] && [ "$ready" = 1 ]; then
         __phase_set armed
@@ -1088,7 +1094,7 @@ __on_post_compact() {
     __state_read "$SDIR"
     if [ "$SC_phase" = waiting ] && __planned_owns; then
       __phase_set standby
-      [ "$SC_suppress_takeover" = 1 ] || SC_suppress=0 SC_suppress_key='' SC_suppress_win='' SC_suppress_resets=0
+      [ "$SC_suppress_takeover" = 1 ] || __suppress_clear
       __state_write "$SDIR"
     fi
     __cs_unlock

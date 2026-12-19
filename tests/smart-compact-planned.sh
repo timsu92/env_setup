@@ -124,9 +124,9 @@ printf 'usage KEY1 50 %s 20 %s 97 99 120 3\n' $((NOW + 9000)) $((NOW + 90000)) >
 # This hook's claude stand-in has no multiplexer in its environment, so the plain case is disabled.
 NOTICE_OFF='{"systemMessage":"smart-compact: disabled (not in tmux or screen)"}'
 for src in startup resume clear; do
-  set_state phase=armed suppress=1 skip=1 skip_key=K skip_win=5h skip_resets=9 ledger=x dirty=1 armed_key=K
+  set_state phase=armed suppress=1 suppress_key=K suppress_win=5h suppress_resets=5 suppress_takeover=1 skip=1 skip_key=K skip_win=5h skip_resets=9 ledger=x dirty=1 armed_key=K
   send SessionStart --arg source "$src"
-  st_all "ss-$src" "phase=standby suppress=0 skip=0 skip_key= skip_win= skip_resets=0 ledger= dirty=1"
+  st_all "ss-$src" "phase=standby suppress=0 suppress_key= suppress_win= suppress_resets=0 suppress_takeover=0 skip=0 skip_key= skip_win= skip_resets=0 ledger= dirty=1"
   ck "ss-$src-notice" "rc=0 out=$NOTICE_OFF" "rc=$RC out=$(cat "$T/out")"
 done
 # the window's skip alone is something of an old flow too (#98)
@@ -1922,8 +1922,8 @@ kill "$EPID"; wait "$EPID" 2>/dev/null
 RS_STOPPED="$(txt SMART_COMPACT_RESUME_REPLY_STOPPED)" RS_ARMED="$(txt SMART_COMPACT_RESUME_REPLY_ARMED)"
 RS_STANDBY="$(txt SMART_COMPACT_RESUME_REPLY_STANDBY)" RS_LATER="$(txt SMART_COMPACT_RESUME_REPLY_LATER)"
 ck "resume-replies-one-line" "4 0" "$(for r in "$RS_STOPPED" "$RS_ARMED" "$RS_STANDBY" "$RS_LATER"; do [ -n "$r" ] && echo x; done | wc -l | tr -d ' ') $(printf '%s' "$RS_STOPPED$RS_ARMED$RS_STANDBY$RS_LATER" | tr -cd '\n' | wc -c | tr -d ' ')"
-FLAGS="skip=1 skip_key=K skip_win=5h skip_resets=9 suppress=1 suppress_key=K suppress_win=5h suppress_resets=5 pause=1 pause_obs=x"
-CLEARED="pause=0 pause_obs= skip=0 skip_key= skip_win= skip_resets=0 suppress=0 suppress_key= suppress_win= suppress_resets=0"
+FLAGS="skip=1 skip_key=K skip_win=5h skip_resets=9 suppress=1 suppress_key=K suppress_win=5h suppress_resets=5 suppress_takeover=1 pause=1 pause_obs=x"
+CLEARED="pause=0 pause_obs= skip=0 skip_key= skip_win= skip_resets=0 suppress=0 suppress_key= suppress_win= suppress_resets=0 suppress_takeover=0"
 # rcmd <state...>: /smart-compact-resume (or $RCMD) from that state, through the entry
 # shellcheck disable=SC2086  # $FLAGS: several key=value words on purpose
 rcmd() { PCMD="${RCMD:-/smart-compact-resume}" pcmd "$@"; }

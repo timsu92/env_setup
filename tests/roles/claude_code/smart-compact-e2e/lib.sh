@@ -93,8 +93,7 @@ e2e_usage() {
 }
 
 # e2e_launch [tmux|screen] [width] [height]: claude in ~/work. screen runs inside the tmux
-# pane with TMUX unset, so the hooks see screen only and the test still reads the real
-# screen through tmux (screen's own hardcopy keeps one byte per character).
+# pane with TMUX unset, so the hooks see no tmux and the test still reads the screen through tmux.
 e2e_launch() {
   local mux="${1:-tmux}" w="${2:-100}" h="${3:-30}"
   if [ "$mux" = screen ]; then

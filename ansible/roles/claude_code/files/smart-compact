@@ -13,16 +13,16 @@ __sc_usage() {
 Usage: smart-compact status
        smart-compact unhold <session>
        smart-compact exempt <session>
-  status   list the Claude Code sessions on this machine: project, name,
-           status, context size, cache heat, send target, and whether the
-           session needs a compact before an account switch (else why not).
-           While a round of account switches is on, a line before the table
-           says since when and for how many sessions it waits (and which
-           accounts would not switch), and the last column, round, says what
-           it does with the session: to compact, compacting, /compact sent,
-           compacted, exempt, skipped (a session it does not wait for, with
-           "input draft" when that is why) or - (takes no part), then ,held
-           when its compact is held back (see unhold)
+  status   list the Claude Code sessions on this machine, one row each:
+           pid, project (and the name you gave it), Claude Code's own status,
+           context size, cache heat, the smart compact phase with its flags
+           (+pause, +skip) and where the session is in a round of account
+           switches (after " · ": to compact, /compact sent, compacting,
+           compacted, exempt, skipped, then ,held when its compact is held
+           back, see unhold), and a note on what the session is doing now.
+           While a round is on, a line before the table says since when it
+           waits and for how many sessions. The note is colored on a
+           terminal unless NO_COLOR is set
   unhold   let go of a session whose compact is held back until the round of
            account switches is over: <session> is its project, the name you
            gave it, its pid or its session id. The held hook stops and the
@@ -122,68 +122,134 @@ __sc_round_load() {
   sc_waiting="$(__round_waiting "$1" </dev/null 2>/dev/null)"
 }
 
-# __sc_round_value <sessionId> <now> <mux>: the round column for that session.
+# __sc_round_value <sessionId> <now>: where that session is in the round, for the smart compact column: the
+# board's mark (`/compact sent` for sent, a stale `compacting` is none), `to compact` when the roll call
+# waits for it with none, then `,held` when its PostCompact holds. Nothing when it takes no part.
 __sc_round_value() {
-  local st e value=- held_pid mw=() box
+  local st e value='' held_pid
   read -r st e <<< "$(__round_mark_of "$1")"
   if [ -n "$st" ]; then
     value="$st"
-    if [ "$st" = compacting ] && [ $(( ${2:-0} - ${e:-0} )) -ge "$SMART_COMPACT_COMPACT_TTL_SEC" ] 2>/dev/null; then value=-; fi
+    if [ "$st" = compacting ] && [ $(( ${2:-0} - ${e:-0} )) -ge "$SMART_COMPACT_COMPACT_TTL_SEC" ] 2>/dev/null; then value=''; fi
   fi
-  if [ "$value" = - ]; then
-    case $'\n'"$sc_waiting"$'\n' in *$'\n'"$1"$'\n'*) value=waiting ;; esac
+  if [ -z "$value" ]; then
+    case $'\n'"$sc_waiting"$'\n' in *$'\n'"$1"$'\n'*) value='to compact' ;; esac
   fi
-  case "$value" in
-    waiting) value='to compact' ;;
-    sent) value='/compact sent' ;;
-    skipped)
-      read -ra mw <<< "${3:--}"
-      if [ "${mw[0]:--}" != - ]; then
-        box="$(__mux_inputbox_state "${mw[@]}" </dev/null 2>/dev/null)"
-        [ "$box" != draft ] || value='skipped: input draft'
-      fi
-      ;;
-  esac
-  if __sc_is_held "$1"; then value="$value,held"; fi
+  [ "$value" != sent ] || value='/compact sent'
+  if __sc_is_held "$1"; then value="${value:+$value,}held"; fi
   printf '%s' "$value"
 }
 
+# __sc_explain: "<SGR color> <說明>" of one row of __sc_status_rows, from its locals. The table, and why some
+# rows look only at sessions the round would wait for, is in docs/smart-compact.md: the first row that
+# applies, red before yellow before blue before gray before green.
+__sc_explain() {
+  local mst box mw=()
+  case "$board_value" in '/compact sent'*) mst=sent ;; *) mst="${board_value%%,*}" ;; esac
+  if [ "$raw" = compacting ] && [ "$ph" = standby ]; then
+    printf '31 compact 超過 %s 分鐘沒結束，可能失敗了' "$(( SMART_COMPACT_COMPACT_TTL_SEC / 60 ))"; return
+  fi
+  if { [ "$kind" = forced ] && [ "$box_wait" != 0 ] && { [ "$ph" = queued ] || [ "$ph" = stopping ]; }; } || [ "$box_fail" = 1 ]; then
+    printf '31 看不懂輸入框，無法送指令'; return
+  fi
+  if [ "$mst" = skipped ] && [ "$mux" != - ]; then
+    read -ra mw <<< "$mux"
+    box="$(__mux_inputbox_state "${mw[@]}" </dev/null 2>/dev/null)"
+    if [ "$box" = draft ]; then printf '31 輸入框的草稿清不掉，無法送 compact'; return; fi
+  fi
+  if [ "$waited" = 1 ]; then
+    case "$ph" in
+      paused) printf '33 已暫停計畫切換，別的 session 會等它進行下一步'; return ;;
+      standby|armed) if [ "$pause" = 1 ]; then printf '33 已暫停計畫切換，別的 session 會等它進行下一步'; return; fi ;;
+    esac
+    if [ "$status" = waiting ]; then printf '33 有對話框，其他 session 會等它處理完'; return; fi
+  fi
+  case "$ph" in
+    stopped) printf '34 agent 停下了，閒置一陣子後 compact'; return ;;
+    to-compact|compacting|queued|stopping) printf '34 正在 compact'; return ;;
+    continuing) printf '34 已 compact，正在送「繼續」'; return ;;
+  esac
+  case "$mst" in sent|compacting) printf '34 正在 compact'; return ;; esac
+  if [ "$ph" = waiting ]; then
+    if [ "$RB_exists" = 1 ]; then printf '32 已 compact，等大家好了一起切帳號'; else printf '32 已 compact，等可以用的帳號'; fi
+    return
+  fi
+  if [ "$skip" = 1 ]; then printf '90 已 skip，用量重置前不會被等'; return; fi
+  if [ -z "$transcript" ] || [ "$transcript" = - ]; then printf '90 讀不到對話紀錄，不參與 compact'; return; fi
+  if ! [ "${hot:-0}" -gt "$now" ] 2>/dev/null; then printf '90 cache 已冷，不參與 compact'; return; fi
+  case "$ctx" in
+    ''|*[!0-9]*) ;;
+    *) if [ "${#ctx}" -le 15 ] && [ "$ctx" -lt "$SMART_COMPACT_MIN_CONTEXT" ]; then
+         printf '90 context < %sk，不需要 compact' "$(( SMART_COMPACT_MIN_CONTEXT / 1000 ))"; return
+       fi ;;
+  esac
+  if [ "$mux" = - ]; then printf '90 不在 tmux/screen 裡，無法自動 compact'; return; fi
+  case "$status" in busy|waiting|idle|shell) ;; *) printf '90 Claude Code 的狀態不明，不參與 compact'; return ;; esac
+  case "$mst" in
+    exempt) printf '90 已豁免，這一輪不會被等'; return ;;
+    skipped) printf '90 這一輪不參與，不會被等'; return ;;
+  esac
+  if [ "$ph" = armed ] && [ "$pause" != 1 ]; then printf '32 這個 task 做完會 compact 並切帳號'; return; fi
+  printf '32 正常運作'
+}
+
+# __sc_status_rows [color]: the header and one row per session; `color` wraps each 說明 in its SGR color, the
+# last field only, so `column` still aligns the others.
 __sc_status_rows() {
-  local pid sid status waiting_for name name_source cwd _rest transcript ctx hot mux need now cache shown_name shown_status shown_mux
+  local pid sid status waiting_for name name_source cwd _rest transcript ctx hot mux need now cache project claude
+  local dir raw kind pause box_wait box_fail ph shown skip waited board_value explain
   now="$(date +%s)"
-  printf 'pid\tproject\tname\tstatus\tcontext\tcache\tmux\tcompact'
-  if [ "$RB_exists" = 1 ]; then printf '\tround'; fi
-  printf '\n'
+  printf 'pid\t專案\tClaude\tcontext\tcache\tsmart compact\t說明\n'
   while IFS=$'\t' read -r pid sid status waiting_for name name_source cwd _rest; do
     [ -n "$pid" ] || continue
     IFS=$'\t' read -r transcript ctx hot mux need <<< "$(__session_roll "$pid" "$sid" "$status" "$now")"
+    project="$(__session_project "$cwd")"
+    [ "$name_source" != user ] || [ "$name" = - ] || project+=" ($name)"
+    claude="$status"
+    [ "$waiting_for" = - ] || claude="$status:$waiting_for"
     [ "$ctx" != - ] || ctx='?'
     if [ "${hot:-0}" -gt "$now" ] 2>/dev/null; then
-      cache="hot $(( (hot - now + 59) / 60 ))m"
+      cache="熱 $(( (hot - now + 59) / 60 )) 分"
     else
-      cache=cold
+      cache=冷
     fi
-    shown_name=-
-    [ "$name_source" = user ] && [ "$name" != - ] && shown_name="$name"
-    shown_status="$status"
-    [ "$waiting_for" = - ] || shown_status="$status:$waiting_for"
-    shown_mux="${mux%% *}"
-    case "$need" in
-      yes) ;;
-      *) need="no: ${need#no }" ;;
-    esac
-    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s' \
-      "$pid" "$(__session_project "$cwd")" "$shown_name" "$shown_status" "$ctx" "$cache" "$shown_mux" "$need"
-    if [ "$RB_exists" = 1 ]; then printf '\t%s' "$(__sc_round_value "$sid" "$now" "$mux")"; fi
-    printf '\n'
+    dir=''
+    [ "$transcript" = - ] || dir="$(__session_dir "$transcript" "$sid")"
+    read -r raw kind pause box_wait box_fail <<< "$(__state_read "$dir"; printf '%s %s %s %s %s' "$SC_phase" "${SC_kind:--}" "$SC_pause" "$SC_box_wait_pid" "$SC_inputbox_fail")"
+    ph=standby
+    [ -z "$dir" ] || ph="$(__phase_display "$dir" "$now")"
+    skip=0
+    [ -z "$dir" ] || ! __session_skips "$dir" || skip=1
+    board_value=''
+    if [ "$RB_exists" = 1 ]; then
+      board_value="$(__sc_round_value "$sid" "$now")"
+      waited=0
+      case $'\n'"$sc_waiting"$'\n' in *$'\n'"$sid"$'\n'*) waited=1 ;; esac
+    else
+      waited=0
+      [ "$need" != yes ] || [ "$skip" = 1 ] || waited=1
+    fi
+    # (a compact that timed out shows as standby in the statusline; here it is named, next to its 說明)
+    shown="$ph"
+    [ "$raw" != compacting ] || [ "$ph" != standby ] || shown=compacting
+    [ "$pause" != 1 ] || [ "$ph" = paused ] || shown+=' +pause'
+    [ "$skip" != 1 ] || shown+=' +skip'
+    [ -z "$board_value" ] || shown+=" · $board_value"
+    explain="$(__sc_explain)"
+    if [ "${1:-}" = color ]; then
+      explain=$'\e['"${explain%% *}m${explain#* }"$'\e[0m'
+    else
+      explain="${explain#* }"
+    fi
+    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$pid" "$project" "$claude" "$ctx" "$cache" "$shown" "$explain"
   done < <(__sessions_scan)
 }
 
-# __sc_status [column]: `column` aligns the table, not the line before it.
+# __sc_status [column] [color]: `column` aligns the table, not the line before it.
 __sc_status() {
   # shellcheck disable=SC2086  # the board fields, split on purpose (__RB_VARS)
   local $__RB_VARS
-  local sc_waiting n=0 line
+  local sc_waiting n=0 line align="${1:-}" color="${2:-}"
   __sc_round_load "$(date +%s)"
   if [ "$RB_exists" = 1 ]; then
     [ -z "$sc_waiting" ] || n="$(printf '%s\n' "$sc_waiting" | wc -l)"
@@ -192,19 +258,14 @@ __sc_status() {
     else
       line="$(date -d "@$RB_started" '+%m-%d %H:%M')"
     fi
-    line="round of account switches since $line: waiting for $n session"
-    [ "$n" -eq 1 ] || line+=s
-    if [ -n "$RB_failed" ]; then
-      line+="; switch failed for account"
-      case "$RB_failed" in *,*) line+=s ;; esac
-      line+=" $RB_failed"
-    fi
+    line="等其他 session compact 完再一起切帳號：$line 開始，還在等 $n 個"
+    [ -z "$RB_failed" ] || line+="，帳號 $RB_failed 切換失敗"
     printf '%s\n' "$line"
   fi
-  if [ "${1:-}" = column ]; then
-    __sc_status_rows | column -t -s $'\t'
+  if [ "$align" = column ]; then
+    __sc_status_rows "$color" | column -t -s $'\t'
   else
-    __sc_status_rows
+    __sc_status_rows "$color"
   fi
 }
 
@@ -344,11 +405,12 @@ case "${1:-}" in
     exit $?
     ;;
   status)
-    if [ -t 1 ] && command -v column >/dev/null 2>&1; then
-      __sc_status column
-    else
-      __sc_status
+    __sc_align='' __sc_color=''
+    if [ -t 1 ]; then
+      ! command -v column >/dev/null 2>&1 || __sc_align=column
+      [ -n "${NO_COLOR:-}" ] || __sc_color=color
     fi
+    __sc_status "$__sc_align" "$__sc_color"
     ;;
   ''|-h|--help)
     __sc_usage

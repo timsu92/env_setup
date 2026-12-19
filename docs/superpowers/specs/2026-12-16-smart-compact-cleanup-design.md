@@ -129,21 +129,31 @@ smart compact 的四份 spec (A 帳號判斷、B 兩種流程合併、C 多 sess
 | 情況 | 說明 | 顏色 |
 |---|---|---|
 | compacting 逾時 | compact 超過 15 分鐘沒結束，可能失敗了 | 紅 |
-| 輸入框看不懂 | 看不懂輸入框，無法送指令 | 紅 |
+| 強制流程正在等看不懂的輸入框 | 看不懂輸入框，無法送指令 | 紅 |
 | 草稿暫存與清除後輸入框仍不是空的 | 輸入框的草稿清不掉，無法送 compact | 紅 |
 | `paused`，或帶 pause 旗標的 `standby`/`armed` | 已暫停計畫切換，別的 session 會等他進行下一步 | 黃 |
 | 對話框開著 | 有對話框，其他 session 會等它處理完 | 黃 |
 | `stopped` | agent 停下了，閒置一陣子後 compact | 藍 |
-| `to-compact`、`compacting` (強制流程的 `queued`、`stopping` 同) | 正在 compact | 藍 |
+| `to-compact`、`compacting` (強制流程的 `queued`、`stopping` 同)，或登記板上是 `/compact sent`、`compacting` | 正在 compact | 藍 |
+| `continuing` | 已 compact，正在送「繼續」 | 藍 |
 | 這個窗口下過 skip | 已 skip，用量重置前不會被等 | 灰 |
 | cache 冷 | cache 已冷，不參與 compact | 灰 |
 | context 不足 | context < 200k，不需要 compact | 灰 |
 | 沒有 tmux 或 screen | 不在 tmux/screen 裡，無法自動 compact | 灰 |
-| `waiting` 且已 compact | 已 compact，等大家好了一起切帳號 | 綠 |
+| 找不到 transcript | 讀不到對話紀錄，不參與 compact | 灰 |
+| `Claude` 欄不是 `busy`、`waiting`、`idle`、`shell` | Claude Code 的狀態不明，不參與 compact | 灰 |
+| 登記板上是 `exempt` | 已豁免，這次切帳號前不會等它 | 灰 |
+| 登記板上是 `skipped` (框裡沒有草稿) | 這次切帳號前不會等它 | 灰 |
+| `waiting`，有一輪在進行 | 已 compact，等大家好了一起切帳號 | 綠 |
+| `waiting`，沒有一輪 | 已 compact，等可以用的帳號 | 綠 |
 | `armed` (沒有 pause 旗標) | 這個 task 做完會 compact 並切帳號 | 綠 |
 | `standby` | 正常運作 | 綠 |
 
-- 同時符合好幾條時取顏色最優先的一條，順序是紅 > 黃 > 藍 > 灰 > 綠，同色依表格順序。文字與顏色來自同一條
+- 同時符合好幾條時取顏色最優先的一條，順序是紅 > 黃 > 藍 > 灰 > 綠，同色依表格順序。文字與顏色來自同一條。每條都看現在的狀態符不符合，狀態沒有更新就維持上次的結果
+- 黃色的兩列只用在別的 session 真的會等它的時候，cache 冷或已豁免的不算，不符合就往下取 (使用者 2026-12-19 確認，E9)
+- phase 是 `waiting` 時不套用灰色的列，所以 compact 完、context 變小之後顯示綠色的「已 compact，等大家好了一起切帳號」(使用者 2026-12-19 確認，E9)
+- 計畫流程讀不到框而放手留下的失敗紀錄 (`inputbox_fail`) 不進說明欄，只在 statusline 顯示 `input box check failed` (使用者 2026-12-19 決定，E9)
+- 說明欄不用「一輪」這個詞，使用者不記得它是什麼，改寫成「這次切帳號」(使用者 2026-12-19 決定，E9)
 - 只在 stdout 是 terminal 而且沒有 `NO_COLOR` 時上色
 - 現有的 `mux`、`compact` 兩欄的資訊併進說明欄 (沒有 tmux/screen、不參與的原因)
 

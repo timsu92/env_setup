@@ -1056,8 +1056,8 @@ __box_unwrap() {
 # order (M is - for `[Pasted text #N]`). The rows are joined by a space, so a
 # placeholder wrapped at one of its spaces is found too.
 __pasted_find() {
-  LC_ALL=C awk '{ t = (NR == 1 ? $0 : t " " $0) }
-    END { while (match(t, /\[Pasted text #[0-9]+( \+[0-9]+ lines)?\]/)) {
+  SC_PASTED="$SMART_COMPACT_PASTED_RE" LC_ALL=C awk '{ t = (NR == 1 ? $0 : t " " $0) }
+    END { while (match(t, ENVIRON["SC_PASTED"])) {
         s = substr(t, RSTART + 14, RLENGTH - 15); t = substr(t, RSTART + RLENGTH)
         n = s; sub(/ .*/, "", n); m = "-"
         if (index(s, "+")) { m = s; sub(/^[0-9]+ \+/, "", m); sub(/ lines$/, "", m) }

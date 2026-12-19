@@ -144,17 +144,18 @@ __typeback_save() {
   ) 2>/dev/null
 }
 
-# __hist_path: the history file of the project the stored ledger (else the
-# cwd) belongs to; /dev/null when the project directory is unknown. Reads the
-# state the caller just read into SC_*.
-__hist_path() {
+# __hist_of <dir>: the history file of the project <dir> belongs to; /dev/null when the project
+# directory is unknown.
+__hist_of() {
   local pdir
-  if [ -n "$SC_ledger" ]; then
-    pdir="$(__project_dir "$(dirname "$SC_ledger")" "$TPATH")"
-  else
-    pdir="$(__project_dir "$CWD" "$TPATH")"
-  fi
+  pdir="$(__project_dir "$1" "$TPATH")"
   if [ -n "$pdir" ]; then printf '%s/smart-compact-history' "$pdir"; else printf /dev/null; fi
+}
+
+# __hist_path: __hist_of the stored ledger's directory, else of the cwd. Reads the state the caller
+# just read into SC_*.
+__hist_path() {
+  if [ -n "$SC_ledger" ]; then __hist_of "$(dirname "$SC_ledger")"; else __hist_of "$CWD"; fi
 }
 
 # Signal deferral (only PostCompact installs the trap): a signal between __cs_lock and __cs_unlock only
@@ -784,7 +785,7 @@ __stored_suppress_holds() {
 }
 
 __on_post_tool_use() {
-  local sub=0 pend='' ledger hist='' pdir done latest record=0 completion=0 d0 res sw
+  local sub=0 pend='' ledger hist='' done latest record=0 completion=0 d0 res sw
   local seen changed=0 acc budget n bwin backend key r5 r7 tol='' text='' kind='' ready
   [ -n "$(__hook_field agent_id)" ] && sub=1
   __state_read "$SDIR"
@@ -822,9 +823,8 @@ __on_post_tool_use() {
   # A completion: the done count grew past the history and past ledger_done, so one the history skipped
   # is not evaluated again on every call. A lower count (a recreated ledger) is a new baseline, once.
   if [ -n "$ledger" ] && [ -r "$ledger" ]; then
-    pdir="$(__project_dir "$(dirname "$ledger")" "$TPATH")"
-    if [ -n "$pdir" ]; then
-      hist="$pdir/smart-compact-history"
+    hist="$(__hist_of "$(dirname "$ledger")")"
+    if [ "$hist" != /dev/null ]; then
       done="$(__ledger_done "$ledger")"
       case "$done" in ''|*[!0-9]*) done=0 ;; esac
       latest="$(__history_latest "$hist" "$ledger" | awk -F'\t' '{ print $3 }')"
@@ -867,11 +867,8 @@ __on_post_tool_use() {
     __get_cur
     acc=''
     [ -x "$__HELPER_PATH" ] && acc="$("$__HELPER_PATH" accounts 2>/dev/null)"
-    if [ -z "$hist" ]; then
-      pdir="$(__project_dir "$CWD" "$TPATH")"
-      hist=/dev/null
-      [ -n "$pdir" ] && hist="$pdir/smart-compact-history"
-    fi
+    # no ledger, or its project is unknown: the cwd's
+    case "$hist" in ''|/dev/null) hist="$(__hist_of "$CWD")" ;; esac
     case "$CUR" in error:*|'') budget='unknown -' ;; *) budget="$(__budget_tasks "$hist" "$CUR" "$acc")" ;; esac
     n="${budget%% *}" bwin="${budget#* }"
     case "$n" in ''|*[!0-9]*) n='' ;; esac

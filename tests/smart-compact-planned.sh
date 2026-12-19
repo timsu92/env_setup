@@ -332,7 +332,7 @@ tk() {  # tk <expected> [arg]: runs the hook's __planned_takeover on the current
     . "$1/smart-compact-common.sh"; __HELPER_PATH="$1/hwap-helper.sh"
     SDIR="$2" TPATH="$3" CWD="$4" LOCK="$2/smart-compact-state.lock"
     __PLANNED_IN_CS=0 __PLANNED_SIGNALED=0
-    eval "$(sed -n "/^__cs_lock() {/,/^}/p; /^__cs_unlock() {/p; /^__cs_leave() {/,/^}/p; /^__hist_path() {/,/^}/p; /^__planned_takeover() {/,/^}/p" "$1/hooks/smart-compact-planned.sh")"
+    eval "$(sed -n "/^__cs_lock() {/,/^}/p; /^__cs_unlock() {/p; /^__cs_leave() {/,/^}/p; /^__hist_of() {/,/^}/p; /^__hist_path() {/,/^}/p; /^__planned_takeover() {/,/^}/p" "$1/hooks/smart-compact-planned.sh")"
     __planned_takeover "${@:5}"; echo "rc=$?"' _ "$T" "$SDIR" "$TP" "$T/cwd" "$@"
 }
 set_state phase=armed dirty=2 armed_key=ARMK

@@ -1144,6 +1144,10 @@ idle empty "2 1 0"
 ck "idle-unsure-cursor-nothing-sent" "" "$(sent)"
 st_all "idle-unsure-cursor-takeover" "phase=standby suppress=1 inputbox_fail=1"
 unset FAKE_FAIL_CURSOR
+# tmux's copy mode (#128): the planned flow typing into its own session does not leave it, so it is unsure as before
+idle empty "2 1 1"
+ck "planned-copy-mode-not-left" "" "$(sent)"
+st_all "planned-copy-mode-takeover" "phase=standby suppress=1 inputbox_fail=1"
 idle none "2 1 0"
 ck "idle-unsure-nobox-nothing-sent" "" "$(sent)"
 st_all "idle-unsure-nobox-takeover" "phase=standby suppress=1 inputbox_fail=1"

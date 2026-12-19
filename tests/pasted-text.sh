@@ -93,14 +93,13 @@ done
 # ---- __mux_paste / __mux_put against the box model (tests/lib/cc-box.sh) ----
 export FAKE_LOG="$T/log"
 source "$TESTS_DIR/lib/cc-box.sh"
-# put <backend> <text>: __mux_put into pane %3 (tmux socket S, or screen 1.x window 0)
+# put tmux <text>: __mux_put into pane %3 of tmux socket S
 put() {
   : > "$FAKE_LOG"
-  if [ "$1" = tmux ]; then bash -c '. "$1"; __mux_put tmux S %3 "$2"' _ "$LIB" "$2"
-  else bash -c '. "$1"; __mux_put screen 1.x 0 "$2"' _ "$LIB" "$2"; fi
+  bash -c '. "$1"; __mux_put tmux S %3 "$2"' _ "$LIB" "$2"
   RC=$?
 }
-calls() { sed -e 's/^tmux -S S //' -e 's/^screen -S 1.x -p 0 //' -e 's/smart-compact-paste-[0-9a-z.]*/<buf>/g' -e "s|$SC_TMP_BASE/ic-paste\.[A-Za-z0-9]*|<file>|g" "$FAKE_LOG"; }
+calls() { sed -e 's/^tmux -S S //' -e 's/smart-compact-paste-[0-9a-z.]*/<buf>/g' -e "s|$SC_TMP_BASE/ic-paste\.[A-Za-z0-9]*|<file>|g" "$FAKE_LOG"; }
 cc_reset; printf 'mine' > "$FAKE_BUFFER_DIR/mine"
 put tmux 'one line'
 ck put-one-line "rc=0 send-keys -l -t %3 one line|one line" "rc=$RC $(calls)|$(cc_rows)"
@@ -123,17 +122,6 @@ ck put-load-fails "rc=1 delete-buffer -b <buf>" "rc=$RC $(calls | grep -v -e loa
 ck put-load-fails-no-temp "" "$(ls "$SC_TMP_BASE" | grep ic-paste)"
 cc_reset; put tmux ''
 ck put-empty "rc=1 calls=" "rc=$RC calls=$(calls)"
-# screen: markers inside the register file, msgwait 0 before the register is read, then paste; no stuff
-cc_screen; cc_reset; rm -f "$FAKE_BUFFER_DIR"/screen-*; put screen $'two\nlines'
-ck put-screen-calls "rc=0 -X msgwait 0${NL}-X readreg s <file>${NL}-X paste s${NL}-X msgwait 5" "rc=$RC $(calls)"
-ck put-screen-markers "$(printf '\033[200~two\nlines\033[201~')" "$(cat "$FAKE_BUFFER_DIR/screen-paste.1")"
-ck put-screen-box "two${NL}lines|" "$(cc_rows)|$(cat "$CC/submitted" 2>/dev/null)"
-ck put-screen-no-temp "" "$(ls "$SC_TMP_BASE" | grep ic-paste)"
-# (review round 1) msgwait goes back to screen's default 5 on every path, a failed read or paste included
-for c in readreg paste; do
-  cc_reset; FAKE_FAIL_SCREEN_CMD=$c put screen $'two\nlines'
-  ck "put-screen-$c-fails-msgwait-back" "rc=1 last=-X msgwait 5" "rc=$RC last=$(calls | tail -n1)"
-done
 # a retype-pending draft file (#100's nudge) keeps a multi-line text, backslashes included (#99)
 for txt in $'two\nlines' $'a\\nb\\\\c\nd' 'one line'; do
   got="$(bash -c '. "$1"; BOX_PLAN=retype-pending BOX_DRAFT_READABLE=1 BOX_DRAFT_ROWS="r1" BOX_DRAFT_TEXT="$2"

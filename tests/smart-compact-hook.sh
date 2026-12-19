@@ -395,7 +395,7 @@ mkdir -p "$T/nojq"
 for b in bash dirname basename cat date mktemp mv rm mkdir flock sed awk head id python3 tr git cp sleep wc; do
   p="$(command -v "$b")" && ln -sf "$p" "$T/nojq/$b"
 done
-for c in tmux screen cswap; do ln -sf "$TESTS_DIR/fakes/$c" "$T/nojq/$c"; done
+for c in tmux cswap; do ln -sf "$TESTS_DIR/fakes/$c" "$T/nojq/$c"; done
 iso_guard "$T/nojq" "$T/nojq"
 reset; hw_state phase=queued stop_pending=1 pending_inject=pause
 evreal PostToolUse > "$T/ptu.json"

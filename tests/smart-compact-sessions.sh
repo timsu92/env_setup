@@ -143,7 +143,7 @@ ck scan-waiting-for "$(want_line "$LP" sidW waiting "approve Bash now" - derived
 # no jq: python3 gives the same
 NOJQ="$T/nojq"; mkdir -p "$NOJQ"
 for b in bash python3 sleep cat dirname date tac tail grep wc head; do ln -sf "$(command -v "$b")" "$NOJQ/$b"; done
-for b in tmux screen cswap; do ln -sf "$TESTS_DIR/fakes/$b" "$NOJQ/$b"; done
+for b in tmux cswap; do ln -sf "$TESTS_DIR/fakes/$b" "$NOJQ/$b"; done
 iso_guard "$NOJQ" "$NOJQ"
 if PATH="$NOJQ" command -v jq >/dev/null 2>&1; then bad scan-nojq-setup "jq still reachable" ""; fi
 ic_nojq() { PATH="$NOJQ" "$NOJQ/bash" -c 'set -u; . "$1"; shift; "$@"' _ "$T/smart-compact-common.sh" "$@"; }
@@ -176,7 +176,7 @@ ck scan-nojq-kind-interactive-only "$(want_line "$K1" sidKi busy - "fix bug" use
 # neither jq nor python: nothing, rc 0
 NOPY="$T/nopy"; mkdir -p "$NOPY"
 for b in bash sleep cat dirname; do ln -sf "$(command -v "$b")" "$NOPY/$b"; done
-for b in tmux screen cswap; do ln -sf "$TESTS_DIR/fakes/$b" "$NOPY/$b"; done
+for b in tmux cswap; do ln -sf "$TESTS_DIR/fakes/$b" "$NOPY/$b"; done
 iso_guard "$NOPY" "$NOPY"
 SCAN_OUT="$(PATH="$NOPY" "$NOPY/bash" -c 'set -u; . "$1"; __sessions_scan' _ "$T/smart-compact-common.sh" 2>"$T/err")"; SCAN_RC=$?
 ck scan-no-parser "|0|" "$SCAN_OUT|$SCAN_RC|$(cat "$T/err")" "neither jq nor python: nothing printed, rc 0, no error"
@@ -217,13 +217,13 @@ ck need-idle-cold "no cache cold" "$(need idle 250000 $((NOW - 1)) 'tmux /s %1' 
 ck need-idle-hot-edge "no cache cold" "$(need idle 250000 $NOW 'tmux /s %1' $NOW)" "hot_until equal to now is cold (not greater than now)"
 ck need-shell-cold "no cache cold" "$(need shell 250000 0 'tmux /s %1' $NOW)" "shell, cache cold -> no cache cold"
 ck need-shell-hot "yes" "$(need shell 250000 $((NOW + 60)) 'tmux /s %1' $NOW)" "shell with a hot cache -> yes"
-ck need-no-mux "no no tmux/screen" "$(need busy 250000 0 '' $NOW)" "no send target -> no no tmux/screen"
+ck need-no-mux "no no tmux" "$(need busy 250000 0 '' $NOW)" "no send target -> no no tmux"
 ck need-small-context "no context 150000 < 200000" "$(need busy 150000 0 'tmux /s %1' $NOW)" "context 150000 -> no context 150000 < 200000"
 ck need-context-edge "yes" "$(need busy 200000 $((NOW + 60)) 'tmux /s %1' $NOW)" "context equal to the threshold counts"
 ck need-context-unknown "yes" "$(need busy '' $((NOW + 60)) 'tmux /s %1' $NOW)" "an empty (unknown) context is not 0, it counts as reached"
 ck need-status-starting "no status starting" "$(need starting 250000 0 'tmux /s %1' $NOW)" "status starting -> no status starting"
 ck need-status-empty "no status " "$(need '' 250000 0 'tmux /s %1' $NOW)" "an empty status -> no status "
-ck need-order-mux-first "no no tmux/screen" "$(need busy 100 0 '' $NOW)" "no mux and a small context -> the mux reason comes first"
+ck need-order-mux-first "no no tmux" "$(need busy 100 0 '' $NOW)" "no mux and a small context -> the mux reason comes first"
 ck need-order-status-first "no status starting" "$(need starting 100 0 '' $NOW)" "a bad status and no mux -> the status reason comes first"
 ck need-order-context-before-cache "no context 100 < 200000" "$(need idle 100 0 'tmux /s %1' $NOW)" "small context and cold cache -> the context reason comes first"
 ck need-now-garbage "yes" "$(ic __session_need idle 250000 100 'tmux /s %1' abc 2>&1)" "a now that is no number counts as 0: no error on stderr, and a hot_until of 100 is after it -> yes"
@@ -251,7 +251,7 @@ D_SKIP='已 skip，用量重置前不會被等'
 D_NO_TRANSCRIPT='讀不到對話紀錄，不參與 compact'
 D_COLD='cache 已冷，不參與 compact'
 D_CONTEXT='context < 200k，不需要 compact'
-D_NO_MUX='不在 tmux/screen 裡，無法自動 compact'
+D_NO_MUX='不在 tmux 裡，無法自動 compact'
 D_STATUS='Claude Code 的狀態不明，不參與 compact'
 D_EXEMPT='已豁免，這次切帳號前不會等它'
 D_SKIPPED='這次切帳號前不會等它'
@@ -306,11 +306,20 @@ ck status-waiting-for "$(want_row "$LP" 'env_setup (fix-it)' 'waiting:permission
 fresh; live; P1=$LP; live; P2=$LP; live; P3=$LP
 srow "$P1" "$(pstart "$P1")" busy sidR1 /x/a n1 user; transcript sidR1 250000 600
 srow "$P2" "$(pstart "$P2")" busy sidR2 /x/b n2 user; transcript sidR2 150000 600; mux_state sidR2 "tmux /s %2"
-srow "$P3" "$LS" idle sidR3 /x/c n3 user; transcript sidR3 250000 7200; mux_state sidR3 "screen 1.pts-0.h 2"
+srow "$P3" "$LS" idle sidR3 /x/c n3 user; transcript sidR3 250000 7200; mux_state sidR3 "tmux /s %3"
 sc status
-ck status-reason-no-mux "$(want_row "$P1" 'a (n1)' busy 250000 '熱 50 分' standby "$D_NO_MUX")" "$(row_of "$P1")" "no send target -> the no tmux/screen row"
+ck status-reason-no-mux "$(want_row "$P1" 'a (n1)' busy 250000 '熱 50 分' standby "$D_NO_MUX")" "$(row_of "$P1")" "no send target -> the no tmux row"
 ck status-reason-context "$(want_row "$P2" 'b (n2)' busy 150000 '熱 50 分' standby "$D_CONTEXT")" "$(row_of "$P2")" "a small context -> the context row"
 ck status-reason-cache-cold "$(want_row "$P3" 'c (n3)' idle 250000 冷 standby "$D_COLD")" "$(row_of "$P3")" "idle with a cold cache -> the cache row, cache says 冷"
+
+fresh; live
+srow "$LP" "$LS" busy sidR6 /x/a n1 user; transcript sidR6 250000 600; mux_state sidR6 "screen 1.pts-0.h 2"
+sc status
+ck status-reason-stale-screen-mux "$(want_row "$LP" 'a (n1)' busy 250000 '熱 50 分' standby "$D_NO_MUX")" "$(row_of "$LP")" "mux=screen … left in the state -> the no tmux row"
+fresh; live; P1=$LP; live; P2=$LP; live; P3=$LP
+srow "$P1" "$(pstart "$P1")" busy sidR1 /x/a n1 user; transcript sidR1 250000 600
+srow "$P2" "$(pstart "$P2")" busy sidR2 /x/b n2 user; transcript sidR2 150000 600; mux_state sidR2 "tmux /s %2"
+srow "$P3" "$LS" idle sidR3 /x/c n3 user; transcript sidR3 250000 7200; mux_state sidR3 "tmux /s %3"
 
 # /btw leaves no transcript record, only a history line: the same idle session with a /btw of its own 10 minutes ago is hot
 # (another session's newer /btw does not count). The history path comes from SMART_COMPACT_HISTORY_FILE.
@@ -455,7 +464,7 @@ expl status-skip 'standby +skip' "$D_SKIP" "a skip of this window: +skip, gray s
 CTX=100000 one sidT12 busy; sstate sidT12
 expl status-context standby "$D_CONTEXT" "context 100000: gray context row"
 one sidT13 busy
-expl status-no-mux standby "$D_NO_MUX" "no state file, so no mux: gray no tmux/screen row"
+expl status-no-mux standby "$D_NO_MUX" "no state file, so no mux: gray no tmux row"
 one sidT14 starting; sstate sidT14
 expl status-unknown-status standby "$D_STATUS" "Claude's status is starting: gray status row"
 
@@ -973,7 +982,12 @@ ck roll-no-transcript "-	-	0	-	no no transcript" "$got" "no transcript: context 
 transcript sidK2 150000 600
 got="$(roll sidK2 busy "$NOW2")"
 IFS=$'\t' read -r r_tp r_ctx r_hot r_mux r_need <<< "$got"
-ck roll-no-mux "150000|-|no no tmux/screen" "$r_ctx|$r_mux|$r_need" "a transcript but no state: mux -, the need keeps __session_need's reason (no mux comes before the context)"
+ck roll-no-mux "150000|-|no no tmux" "$r_ctx|$r_mux|$r_need" "a transcript but no state: mux -, the need keeps __session_need's reason (no mux comes before the context)"
+# a session whose state still holds the mux written before smart compact dropped screen
+transcript sidK3 300000 600; mux_state sidK3 "screen 1.pts-0.h 2"
+got="$(roll sidK3 busy "$NOW2")"
+IFS=$'\t' read -r r_tp r_ctx r_hot r_mux r_need <<< "$got"
+ck roll-stale-screen-mux "300000|-|no no tmux" "$r_ctx|$r_mux|$r_need" "mux=screen … in the state counts as no tmux: not waited for"
 ck roll-bad-status "no status starting" "$(roll sidK1 starting "$NOW2" | cut -f5)" "the need is __session_need's, with the status given"
 
 # every 說明 printed by the status calls above fits in 25 Chinese characters (50 columns)

@@ -2,10 +2,9 @@
 # sending keys, clearing and typing back a draft, pasting, laying out its text).
 
 # ---- reading the box and sending keys ----
-# __mux_box_scan <prompt prefix> <rule char> < screen: the last line starting with the prefix whose
+# __mux_box_scan <prompt prefix> <rule char> < capture: the last line starting with the prefix whose
 # line above is a rule and that is followed, after continuation lines, by another rule. A rule starts
-# at column 0 and is at least 8 rule chars, because under screen's lossy hardcopy a CJK character
-# such as 一/丁 has the same low byte as ─, and a short or indented run of them is draft text.
+# at column 0 and is at least 8 rule chars, because a short or indented run of them is draft text.
 # Prints "<box lines> <0-based line of the first one> <1 if text> <dialog> <queued> <queued box>", or
 # nothing with no box. With `text`, the box's text with every space removed instead. With `rows`,
 # "<hint> <more> <pasted>" and then the rows (prompt prefix or 2-space indent and trailing spaces
@@ -14,7 +13,7 @@
 __mux_box_scan() {
   SC_P="$1" SC_R="$2" SC_M="${3:-}" SC_HINT="$SMART_COMPACT_STASH_HINT_RE" SC_MORE="$SMART_COMPACT_BOX_MORE_RE" \
     SC_PASTED="$SMART_COMPACT_PASTED_RE" SC_SEND="$SMART_COMPACT_DIALOG_SEND_RE" \
-    SC_QUE="$SMART_COMPACT_QUEUED_RE" SC_QH="$SMART_COMPACT_QUEUED_HINT" SC_QH2="${SMART_COMPACT_QUEUED_HINT/·/$'\xb7'}" \
+    SC_QUE="$SMART_COMPACT_QUEUED_RE" SC_QH="$SMART_COMPACT_QUEUED_HINT" \
     SC_QBOX="$SMART_COMPACT_QUEUED_BOX_RE" LC_ALL=C awk '
     function isrule(s,    t, n) { t = s; sub(/ +$/, "", t); n = 0
       while (index(t, R) == 1) { t = substr(t, length(R) + 1); n++ }
@@ -33,7 +32,7 @@ __mux_box_scan() {
     # The queued line: the head, then nothing or the start of the hint.
     function isqueued(s,    t) { if (s !~ ENVIRON["SC_QUE"]) return 0
       t = s; sub(ENVIRON["SC_QUE"], "", t); t = rtrim(t)
-      return t == "" || index(ENVIRON["SC_QH"], t) == 1 || index(ENVIRON["SC_QH2"], t) == 1 }
+      return t == "" || index(ENVIRON["SC_QH"], t) == 1 }
     BEGIN { P = ENVIRON["SC_P"]; R = ENVIRON["SC_R"] }
     { L[NR] = $0 }
     END {
@@ -91,8 +90,7 @@ __mux_box_scan() {
 }
 
 # __mux_box_text <tmux socket> <pane>: the box's text with every space removed (wrapping and the
-# continuation indent only add spaces), for comparing with a known text. tmux only: screen's hardcopy
-# keeps one byte per character. Fails with no box.
+# continuation indent only add spaces), for comparing with a known text. Fails with no box.
 __mux_box_text() {
   local __scr __t
   __scr="$(tmux -S "$1" capture-pane -p -t "$2" 2>/dev/null)" || return 1
@@ -101,7 +99,7 @@ __mux_box_text() {
   printf '%s' "$__t"
 }
 
-# __mux_box_read <tmux socket> <pane>: one capture through __mux_box_scan's `rows`. tmux only.
+# __mux_box_read <tmux socket> <pane>: one capture through __mux_box_scan's `rows`.
 __mux_box_read() {
   local __scr __t
   __scr="$(tmux -S "$1" capture-pane -p -t "$2" 2>/dev/null)" || return 1
@@ -117,7 +115,7 @@ __mux_pane_width() {
   printf '%s' "$__w"
 }
 
-# __mux_dialog_scan < screen: 1 when the dialog footer holds SMART_COMPACT_DIALOG_HINT_RE (a dialog
+# __mux_dialog_scan < capture: 1 when the dialog footer holds SMART_COMPACT_DIALOG_HINT_RE (a dialog
 # that took the whole input area; only asked when no box was found), else 0.
 __mux_dialog_scan() {
   SC_HINT="$SMART_COMPACT_DIALOG_HINT_RE" SC_N="$SMART_COMPACT_DIALOG_FOOTER_LINES" LC_ALL=C awk '
@@ -128,13 +126,12 @@ __mux_dialog_scan() {
 }
 
 # __mux_inputbox_state <backend words...>: empty, placeholder, draft, dialog, queued or unsure. One box
-# line with the cursor right after the prompt (tmux: col 2, 0-based; screen: col 3, 1-based) is empty
-# or a suggested placeholder; anything else in a box is a draft. screen's hardcopy keeps only the low
-# byte of each character and a CJK character can split a row, so screen never compares rows. Every
-# caller treats dialog like unsure. With BOX_QUEUED_OK=1 (only the forced flow's start, whose
-# /compact is meant to queue behind the message) a queued message does not count.
+# line with the cursor right after the prompt (col 2, 0-based) is empty or a suggested placeholder;
+# anything else in a box is a draft. Every caller treats dialog like unsure. With BOX_QUEUED_OK=1 (only
+# the forced flow's start, whose /compact is meant to queue behind the message) a queued message does
+# not count.
 __mux_inputbox_state() {
-  local __scr __cur __box __n __row __has __x __y='' __mode='' __f __i __at_prompt=0 __dlg=0 __que=0 __qbox=0 __rc=0
+  local __scr __cur __box __n __row __has __x __y='' __mode='' __at_prompt=0 __dlg=0 __que=0 __qbox=0
   case "${1:-}" in
     tmux)
       [ -n "${2:-}" ] && [ -n "${3:-}" ] || { printf unsure; return 0; }
@@ -143,7 +140,7 @@ __mux_inputbox_state() {
       read -r __x __y __mode _ <<< "$__cur"
       # In copy mode the pane eats typed keys. With BOX_LEAVE_COPY_MODE=1 copy mode's cancel goes out once:
       # in no mode it fails and no key reaches Claude Code; a mode it cannot leave (clock-mode), or another
-      # one under it, stays unsure. screen's copy mode cannot be told from the outside (docs/smart-compact.md).
+      # one under it, stays unsure.
       case "$__mode" in ''|0|*[!0-9]*) ;; *)
         if [ "${BOX_LEAVE_COPY_MODE:-0}" = 1 ] && tmux -S "$2" send-keys -t "$3" -X cancel >/dev/null 2>&1; then
           __scr="$(tmux -S "$2" capture-pane -p -t "$3" 2>/dev/null)" || { printf unsure; return 0; }
@@ -156,25 +153,6 @@ __mux_inputbox_state() {
       __box="$(printf '%s\n' "$__scr" | __mux_box_scan $'\xe2\x9d\xaf\xc2\xa0' $'\xe2\x94\x80')"
       [ -n "$__box" ] || __dlg="$(printf '%s\n' "$__scr" | __mux_dialog_scan)"
       ;;
-    screen)
-      [ -n "${2:-}" ] && [ -n "${3:-}" ] || { printf unsure; return 0; }
-      __f="$(__tmp_dir)"
-      mkdir -p "$__f" 2>/dev/null && __f="$(mktemp "$__f/ic-hardcopy.XXXXXX" 2>/dev/null)" || { printf unsure; return 0; }
-      if ! screen -S "$2" -p "$3" -X hardcopy "$__f" >/dev/null 2>&1; then
-        rm -f "$__f"; printf unsure; return 0
-      fi
-      for __i in 1 2 3 4 5 6 7 8 9 10; do
-        [ -s "$__f" ] && break
-        sleep 0.1
-      done
-      __box="$(tr '\000' '\001' < "$__f" 2>/dev/null | __mux_box_scan $'o\xa0' $'\001')"
-      [ -n "$__box" ] || __dlg="$(__mux_dialog_scan < "$__f" 2>/dev/null)"
-      rm -f "$__f"
-      # A keystroke between the hardcopy and this query moves the cursor off column 3: draft.
-      __cur="$(__screen_msgwait0 "$2" "$3" screen -S "$2" -p "$3" -Q info 2>/dev/null)"; __rc=$?
-      [ "$__rc" = 0 ] || { printf unsure; return 0; }
-      __x="$(printf '%s' "$__cur" | sed -n '1s/^(\([0-9]*\),[0-9]*).*/\1/p')"
-      ;;
     *) printf unsure; return 0 ;;
   esac
   case "$__x" in ''|*[!0-9]*) printf unsure; return 0 ;; esac
@@ -183,11 +161,7 @@ __mux_inputbox_state() {
   read -r __n __row __has __dlg __que __qbox <<< "$__box"
   [ "$__dlg" = 1 ] && { printf dialog; return 0; }
   [ "$__que" = 1 ] && [ "${BOX_QUEUED_OK:-0}" != 1 ] && { printf queued; return 0; }
-  if [ "$1" = tmux ]; then
-    [ "$__x" = 2 ] && [ "$__y" = "$__row" ] && __at_prompt=1
-  else
-    [ "$__x" = 3 ] && __at_prompt=1
-  fi
+  [ "$__x" = 2 ] && [ "$__y" = "$__row" ] && __at_prompt=1
   if [ "$__qbox" = 1 ] && [ "$__at_prompt" = 1 ]; then
     if [ "${BOX_QUEUED_OK:-0}" = 1 ]; then printf empty; else printf queued; fi
     return 0
@@ -200,16 +174,12 @@ __mux_inputbox_state() {
 }
 
 # __mux_send <backend words...> <text>: types <text> and then CR as two calls (one tmux call turned the
-# CR into a newline). screen's stuff treats \ as an escape, so each one is doubled. The backend's rc.
+# CR into a newline). The backend's rc.
 __mux_send() {
   case "${1:-}" in
     tmux)
       tmux -S "$2" send-keys -l -t "$3" "$4" >/dev/null 2>&1 || return
       tmux -S "$2" send-keys -l -t "$3" $'\r' >/dev/null 2>&1
-      ;;
-    screen)
-      screen -S "$2" -p "$3" -X stuff "${4//\\/\\\\}" >/dev/null 2>&1 || return
-      screen -S "$2" -p "$3" -X stuff $'\r' >/dev/null 2>&1
       ;;
     *) return 1 ;;
   esac
@@ -219,86 +189,32 @@ __mux_send() {
 __mux_cr() {
   case "${1:-}" in
     tmux) tmux -S "$2" send-keys -l -t "$3" $'\r' >/dev/null 2>&1 ;;
-    screen) screen -S "$2" -p "$3" -X stuff $'\r' >/dev/null 2>&1 ;;
     *) return 1 ;;
   esac
 }
 
 # __mux_type <backend words...> <text>: types one line into the box without a CR (a newline would
-# submit). On screen it goes through register s: `stuff` would expand $VAR and turn ^M into a CR, and
-# the user's paste buffer `.` stays untouched. The backend's rc.
+# submit). The backend's rc.
 __mux_type() {
-  local __f __d __rc
   case "$4" in *$'\n'*|'') return 1 ;; esac
   case "${1:-}" in
     tmux) tmux -S "$2" send-keys -l -t "$3" "$4" >/dev/null 2>&1 ;;
-    screen)
-      __d="$(__tmp_dir)"
-      mkdir -p "$__d" 2>/dev/null && __f="$(mktemp "$__d/ic-type.XXXXXX" 2>/dev/null)" || return 1
-      printf '%s' "$4" > "$__f" || { rm -f "$__f"; return 1; }
-      __screen_paste_reg "$2" "$3" "$__f"; __rc=$?
-      rm -f "$__f"
-      return "$__rc" ;;
     *) return 1 ;;
   esac
 }
 
-# __mux_key <backend words...> <key...>: named keys in one call. On screen only C-s, C-u and C-e, each
-# `stuff`ed as its control character.
+# __mux_key <backend words...> <key...>: named keys in one call.
 __mux_key() {
-  local __s="$2" __p="$3" __k __t=''
+  local __s="$2" __p="$3"
   case "${1:-}" in
     tmux) shift 3; tmux -S "$__s" send-keys -t "$__p" "$@" >/dev/null 2>&1 ;;
-    screen)
-      shift 3
-      for __k in "$@"; do
-        case "$__k" in C-s) __t+=$'\x13' ;; C-u) __t+=$'\x15' ;; C-e) __t+=$'\x05' ;; *) return 1 ;; esac
-      done
-      [ -n "$__t" ] || return 1
-      screen -S "$__s" -p "$__p" -X stuff "$__t" >/dev/null 2>&1 ;;
     *) return 1 ;;
   esac
-}
-
-# __mux_box_head_screen <sty> <window>: the `rows` header of a screen hardcopy. Its ASCII parts hold
-# up under one byte per character; the rows do not and are left out.
-__mux_box_head_screen() {
-  local __f __h __i
-  __f="$(__tmp_dir)"
-  mkdir -p "$__f" 2>/dev/null && __f="$(mktemp "$__f/ic-hardcopy.XXXXXX" 2>/dev/null)" || return 1
-  if ! screen -S "$1" -p "$2" -X hardcopy "$__f" >/dev/null 2>&1; then rm -f "$__f"; return 1; fi
-  for __i in 1 2 3 4 5 6 7 8 9 10; do
-    [ -s "$__f" ] && break
-    sleep 0.1
-  done
-  __h="$(tr '\000' '\001' < "$__f" 2>/dev/null | __mux_box_scan $'o\xa0' $'\001' rows | head -n1)"
-  rm -f "$__f"
-  [ -n "$__h" ] || return 1
-  printf '%s\n' "$__h"
-}
-
-# __screen_msgwait0 <sty> <window> <command...>: runs <command> with screen's msgwait at 0, then back at
-# screen's default 5, and returns <command>'s rc. screen shows a query's answer or a paste as a message
-# and stops updating the window for msgwait (5 s); msgwait cannot be queried, so the user's own value
-# cannot be put back.
-__screen_msgwait0() {
-  local __rc
-  screen -S "$1" -p "$2" -X msgwait 0 >/dev/null 2>&1
-  "${@:3}"; __rc=$?
-  screen -S "$1" -p "$2" -X msgwait 5 >/dev/null 2>&1
-  return "$__rc"
-}
-
-# __screen_paste_reg <sty> <window> <file>: <file> into register s, then pasted.
-__screen_paste_reg() {
-  screen -S "$1" -p "$2" -X readreg s "$3" >/dev/null 2>&1 \
-    && screen -S "$1" -p "$2" -X paste s >/dev/null 2>&1
 }
 
 # __mux_paste <backend words...> <text>: <text> as one bracketed paste, so its newlines do not submit.
-# tmux: a named buffer of this process, deleted afterwards, so the user's own buffers are untouched.
-# screen: the file carries the paste markers itself (screen's paste adds none) and goes through
-# register s, not the paste buffer `.`. The backend's rc.
+# A named buffer of this process, deleted afterwards, so the user's own buffers are untouched. The
+# backend's rc.
 __mux_paste() {
   local __d __f __b __rc
   [ -n "$4" ] || return 1
@@ -311,9 +227,6 @@ __mux_paste() {
       tmux -S "$2" load-buffer -b "$__b" "$__f" >/dev/null 2>&1 \
         && tmux -S "$2" paste-buffer -p -d -b "$__b" -t "$3" >/dev/null 2>&1; __rc=$?
       [ "$__rc" = 0 ] || tmux -S "$2" delete-buffer -b "$__b" >/dev/null 2>&1 ;;
-    screen)
-      printf '\033[200~%s\033[201~' "$4" > "$__f" || { rm -f "$__f"; return 1; }
-      __screen_msgwait0 "$2" "$3" __screen_paste_reg "$2" "$3" "$__f"; __rc=$? ;;
     *) __rc=1 ;;
   esac
   rm -f "$__f"
@@ -321,12 +234,12 @@ __mux_paste() {
 }
 
 # __mux_put <backend words...> <text>: puts <text> back into the box without a CR: typed when one line,
-# else pasted. On tmux, a paste that shows as a placeholder is pasted once more when the placeholder is
+# else pasted. A paste that shows as a placeholder is pasted once more when the placeholder is
 # there (up to 1 s), which expands it in place. 1 on an empty text or a failed send.
 __mux_put() {
   local __m __c0 __c __i
   case "$4" in '') return 1 ;; *$'\n'*) ;; *) __mux_type "$@"; return ;; esac
-  if [ "$1" != tmux ] || ! __m="$(__pasted_expect "$4")"; then
+  if ! __m="$(__pasted_expect "$4")"; then
     __mux_paste "$@"; return
   fi
   __c0="$(__mux_box_read "$2" "$3" | tail -n +2 | __pasted_find | grep -c " $__m\$")"
@@ -343,15 +256,14 @@ __mux_put() {
 # Shared by the forced flow (its own box) and __round_nudge (another session's). Ctrl+S is a one-slot
 # stash and pressed on an empty box pops it, so a caller sends it at most once per compact, after it
 # has won its lock. These work on the caller's BOX_PLAN and BOX_DRAFT_* (a caller other than the forced
-# flow makes them local). On screen only the box state and the stash hint are read, never the rows.
+# flow makes them local).
 
 # __box_plan <backend words...>: one look at the box, the decision in BOX_PLAN: none, stash (a draft and
 # no stash hint) or retype (with the hint, Ctrl+S would overwrite the user's own stash). The rows go in
 # BOX_DRAFT_ROWS (BOX_DRAFT_N), BOX_DRAFT_READABLE says whether they can be compared with the screen later,
-# BOX_DRAFT_TEXT is the text to type back. A hinted draft taller than the box (tmux) is read whole by
-# __box_tall_scan, which moves the cursor, and BOX_DRAFT_TALL=1 then. On screen a draft with no hint is a
-# stash with no rows. 0: decided. 2: not now (a dialog, or a hinted draft that cannot be read whole).
-# 1: no.
+# BOX_DRAFT_TEXT is the text to type back. A hinted draft taller than the box is read whole by
+# __box_tall_scan, which moves the cursor, and BOX_DRAFT_TALL=1 then. 0: decided. 2: not now (a
+# dialog, or a hinted draft that cannot be read whole). 1: no.
 __box_plan() {
   local head rows hint more pasted w again
   BOX_PLAN=none BOX_DRAFT_ROWS='' BOX_DRAFT_READABLE=0 BOX_DRAFT_TEXT='' BOX_DRAFT_N=0 BOX_DRAFT_TALL=0 BOX_TALL_BACK=0
@@ -362,13 +274,6 @@ __box_plan() {
       dialog) return 2 ;;
       *) return 1 ;;
     esac
-    if [ "$1" = screen ]; then
-      head="$(__mux_box_head_screen "$2" "$3")" || return 1
-      read -r hint more pasted <<< "$head"
-      [ "$hint" = 1 ] && return 2
-      BOX_PLAN=stash
-      return 0
-    fi
     [ "$1" = tmux ] || return 1
     rows="$(__mux_box_read "$2" "$3")" || return 1
     head="${rows%%$'\n'*}"

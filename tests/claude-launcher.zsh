@@ -35,7 +35,7 @@ chmod +x "$ISO/stub/real/claude-real" "$ISO/stub/tmux"
 ln -s "$ISO/stub/real/claude-real" "$ISO/stub/claude"
 FILES_DIR="${TESTS_DIR:h}/ansible/roles/claude_code/files"
 export PATH="$ISO/stub:$TESTS_DIR/fakes:$FILES_DIR:$PATH"
-for c in tmux screen cswap claude; do
+for c in tmux cswap claude; do
   p="$(command -v $c)"
   [[ "$p" == "$TESTS_DIR"/fakes/* || "$p" == "$ISO"/stub/* ]] || { echo "ISOLATION: '$c' resolves to '${p:-nothing}'" >&2; exit 2; }
 done

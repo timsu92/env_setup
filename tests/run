@@ -4,7 +4,7 @@
 unset TMUX TMUX_PANE STY WINDOW CLAUDECODE
 TESTS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 export PATH="$TESTS_DIR/fakes:$PATH"
-for c in tmux screen cswap; do
+for c in tmux cswap; do
   p="$(command -v "$c")"
   [[ "$p" == "$TESTS_DIR"/fakes/* ]] || { echo "ISOLATION: '$c' resolves to '${p:-nothing}', not tests/fakes" >&2; exit 2; }
 done

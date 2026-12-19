@@ -433,67 +433,13 @@ reset; cc_reset 'half typed'; echo during-turn > "$CC/queued"; : > "$CC/cs-noop"
 send PreToolUse --arg tool_name Bash
 ck start-queued-cannot-start "keys=C-s switched=cswap switch 2 state=standby ahead=0" "keys=$(keys) switched=$(switched) state=$(hw phase) ahead=$(hw ahead)"
 
-# ---- screen (#99): the box model behind the fake screen (hardcopy, cursor, stuff and paste) ----
-# skeys: what went to the screen window, one line each: a stuffed text (^S as C-s, a CR as <CR>), a paste
-skeys() {
-  sed -n -e 's/^screen -S [^ ]* -p 0 -X stuff //p' -e 's/^screen -S [^ ]* -p 0 -X paste \(.*\)/paste \1/p' "$FAKE_LOG" \
-    | sed -e "s|^/compact $COMPACT\$|/compact|" -e "s/\x13/C-s/" -e "s/\r/<CR>/"
-}
-# on_screen <command...>: runs it with the session in screen instead of tmux
-on_screen() { (unset TMUX TMUX_PANE; export STY="$$.x" WINDOW=0; "$@"); }
-cc_screen
-# a draft with no stash hint is stashed as on tmux: Ctrl+S (stuffed), /compact once the box is empty;
-# the rows are not compared afterwards (the hardcopy keeps one byte per character)
-reset; cc_reset 'something else'; seq_set "switch 2"
-on_screen send PreToolUse --arg tool_name Bash
-# (/compact goes in through the register like any typed text, __box_submit's __mux_type, then a stuffed CR)
-ck start-screen-draft-stash "keys=C-s${NL}paste s${NL}<CR> stash=something else state=queued sent=/compact $COMPACT" "keys=$(skeys) stash=$(cc_stash) state=$(hw phase) sent=$(head -n1 "$CC/submitted" 2>/dev/null)"
-ck start-screen-draft-stash-file "mode=stash${NL}readable=0" "$(draft_file | head -n2)"
-# a queued message on screen (#106; the hardcopy keeps ⎿ and · as \xbf and \xb7): /compact is stuffed behind it
-reset; cc_reset; echo during-turn > "$CC/queued"; : > "$CC/busy"; cc_draw; seq_set "switch 2"
-on_screen send PreToolUse --arg tool_name Bash
-ck start-screen-queued-compact "keys=/compact${NL}<CR> switched= state=queued ahead=1" "keys=$(skeys) switched=$(switched) state=$(hw phase) ahead=$(hw ahead)"
-# a stash hint on screen: the text cannot be read back for sure, so the hook waits (here until claude is gone)
-reset; cc_reset 'something else'; echo 'draft stashed' > "$CC/hint"; cc_draw; seq_set "switch 2" "switch 2" "switch 2"
-env -i sleep 3600 & GONE=$!
-( sleep 1; kill "$GONE" ) &
-SC_CLAUDE_PID=$GONE on_screen send PreToolUse --arg tool_name Bash
-wait "$GONE" 2>/dev/null
-ck start-screen-draft-hint-waits "keys= switched=cswap switch 2 box=something else" "keys=$(skeys) switched=$(switched) box=$(cc_rows)"
-# a blocked prompt put back by Claude Code: left in the box, no Enter (the box cannot be compared), a note
-cc_reset 'fix the bug'; reset; hw_state phase=compacting; printf 'fix the bug' > "$SDIR/smart-compact-prompt"
-on_screen send PostCompact --arg trigger manual
-ck pc-screen-prompt-left "keys= note=yes box=fix the bug" "keys=$(skeys) note=$(grep -q 'left in the input box, not resubmitted (screen' "$T/err" && echo yes || cat "$T/err") box=$(cc_rows)"
-# a slash command (not put back): pasted back with the markers and msgwait 0, still no Enter
-cc_reset; reset; hw_state phase=compacting; printf '%s' $'/review\nthe diff' > "$SDIR/smart-compact-prompt"
-rm -f "$FAKE_BUFFER_DIR"/screen-*
-on_screen send PostCompact --arg trigger manual
-# (the msgwait 0 / 5 pair around each `-Q info`, #102, is left out: pastes_mw lists the rest in order)
-pastes_mw() { grep -o -e '-X msgwait [0-9]*$' -e '-Q info$' -e '-X readreg' -e '-X paste' "$FAKE_LOG" | sed 's/^-[XQ] //' | paste -sd' ' | sed 's/msgwait 0 info msgwait 5 *//g; s/ *$//'; }
-ck pc-screen-slash-pasted "keys=paste s msgwait=1 box=/review${NL}the diff sent= note=yes" "keys=$(skeys) msgwait=$(pastes_mw | grep -o 'msgwait 0' | wc -l) box=$(cc_rows) sent=$(cat "$CC/submitted" 2>/dev/null) note=$(grep -q 'put back into the input box, not resubmitted (screen' "$T/err" && echo yes || cat "$T/err")"
-ck pc-screen-slash-markers "$(printf '\033[200~/review\nthe diff\033[201~')" "$(cat "$FAKE_BUFFER_DIR/screen-paste.1" 2>/dev/null)"
-ck pc-screen-slash-msgwait-first "msgwait 0 readreg paste msgwait 5" "$(pastes_mw)"
-# a one-line slash command: typed back through the register, no Enter
-cc_reset; reset; hw_state phase=compacting; printf '/review it' > "$SDIR/smart-compact-prompt"
-on_screen send PostCompact --arg trigger manual
-ck pc-screen-slash-one-line "keys=paste s box=/review it sent=" "keys=$(skeys) box=$(cc_rows) sent=$(cat "$CC/submitted" 2>/dev/null)"
-# the user cleared the put-back prompt: nothing typed
-cc_reset; reset; hw_state phase=compacting; printf 'fix it' > "$SDIR/smart-compact-prompt"
-on_screen send PostCompact --arg trigger manual
-ck pc-screen-prompt-cleared "keys= note=yes" "keys=$(skeys) note=$(grep -q 'not resubmitted (input box: empty)' "$T/err" && echo yes || cat "$T/err")"
-# a queued message on screen (#101; the hardcopy keeps ⎿ and · as \xbf and \xb7): nothing put back
-cc_reset; echo during-hook > "$CC/queued"; cc_draw; reset; hw_state phase=compacting; printf '/review it' > "$SDIR/smart-compact-prompt"
-on_screen send PostCompact --arg trigger manual
-ck pc-screen-queued "keys= note=yes" "keys=$(skeys) note=$(grep -q 'not resubmitted (input box: queued)' "$T/err" && echo yes || cat "$T/err")"
-# queued after the look that chose to put the slash command back (capture 2), before the put (the last look, 3)
-cc_reset; reset; hw_state phase=compacting; printf '/review it' > "$SDIR/smart-compact-prompt"
-printf '[ "$1" -ge 3 ] && [ ! -e "%s" ] && { echo during-hook > "%s"; bash "%s" draw; }; true\n' "$CC/queued" "$CC/queued" "$T/cc.sh" > "$CC/on-capture"
-on_screen send PostCompact --arg trigger manual
-ck pc-screen-queued-race "keys= note=yes" "keys=$(skeys) note=$(grep -q 'not resubmitted (input box: queued)' "$T/err" && echo yes || cat "$T/err")"
-cc_reset; reset; hw_state phase=compacting; printf '/review it' > "$SDIR/smart-compact-prompt"
-on_screen send PostCompact --arg trigger manual
-ck pc-screen-queued-race-control "keys=paste s captures=3" "keys=$(skeys) captures=$(cat "$CC/ncap")"
-cc_noscreen
+# ---- claude run in screen without the launcher: no tmux, so the direct switch and no key ----
+# (a stub screen that only records calls is first on PATH: nothing may run it)
+mkdir -p "$T/scrstub"; printf '#!/usr/bin/env bash\necho "screen $*" >> "%s"\n' "$T/scr.log" > "$T/scrstub/screen"; chmod +x "$T/scrstub/screen"
+reset; : > "$T/scr.log"; cc_reset 'something else'; seq_set "switch 2" "switch 2" "switch 2"
+(unset TMUX TMUX_PANE; export STY="$$.x" WINDOW=0 PATH="$T/scrstub:$PATH"; send PreToolUse --arg tool_name Bash)
+ck start-in-screen-direct-switch "keys= switched=cswap switch 2 box=something else sent= screen=" \
+  "keys=$(keys) switched=$(switched) box=$(cc_rows) sent=$(cat "$CC/submitted" 2>/dev/null) screen=$(cat "$T/scr.log")"
 
 # ---- PostCompact without a stash: the box already holds what it will hold ----
 # pc <prompt|-> <state args...>: a forced compacting with this blocked prompt, PostCompact run (helper: ok, no switch)

@@ -913,7 +913,7 @@ if [ -n "$__sc_sdir" ] && declare -F __state_read >/dev/null && declare -F __bud
     [ -z "$__sc_label" ] || __sc_text+=" $__sc_label"
     __sc_text+="$__sc_flags"
     if [ "$__sc_warn" = 1 ] && declare -F __mux_backend >/dev/null && [ -z "$(__mux_backend)" ]; then
-      __sc_text+=" · no auto-compact: no tmux/screen"
+      __sc_text+=" · no auto-compact: no tmux"
     fi
     __sc_text+="$__sc_boxfail"
   else

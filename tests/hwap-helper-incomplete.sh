@@ -14,7 +14,7 @@ trap 'rm -rf "$T" "$ISO"' EXIT
 # The fake cswap (tests/fakes/cswap) serves $STUB_JSON.
 mkdir -p "$T/nojq"
 for b in bash date python3 cat; do ln -s "$(command -v $b)" "$T/nojq/$b"; done
-for b in cswap tmux screen; do ln -s "$TESTS_DIR/fakes/$b" "$T/nojq/$b"; done
+for b in cswap tmux; do ln -s "$TESTS_DIR/fakes/$b" "$T/nojq/$b"; done
 iso_guard "$PATH"; iso_guard "$T/nojq" "$T/nojq"
 
 HD="$T/hints"; CFG="$T/cfg"

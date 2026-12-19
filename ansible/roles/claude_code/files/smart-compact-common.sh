@@ -50,9 +50,8 @@ SMART_COMPACT_DIALOG_HINT_RE='do you want to proceed\?|tab to amend|esc to cance
 SMART_COMPACT_DIALOG_FOOTER_LINES=3
 
 # The whole line must be Claude Code's, because a tool result whose first line starts with `Queued`
-# is drawn under the same `  ⎿  `. A narrow pane may cut the hint. \xbf and \xb7 are what screen's
-# hardcopy keeps of ⎿ and ·.
-SMART_COMPACT_QUEUED_RE=$'^ *(⎿|\xbf) +Queued'
+# is drawn under the same `  ⎿  `. A narrow pane may cut the hint.
+SMART_COMPACT_QUEUED_RE='^ *⎿ +Queued'
 SMART_COMPACT_QUEUED_HINT=' · ctrl+x ctrl+s to send now'
 SMART_COMPACT_QUEUED_BOX_RE='^Press up to edit queued messages *$'
 SMART_COMPACT_PASTED_RE='\[Pasted text #[0-9]+( \+[0-9]+ lines)?\]'

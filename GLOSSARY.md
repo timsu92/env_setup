@@ -41,3 +41,11 @@ _Avoid_: leave、drop、跳過
 **擋住**:
 一輪進行中 compact 完的 session，smart compact 不替它送後續的「繼續」或被擋下的 prompt，一直等到這一輪結束 (切完帳號，或不再需要切)。不論那次 compact 是誰發起的都一樣，因為在舊帳號繼續做事的 session 很快又要因為切帳號而全價重讀。擋住的只是這些後續動作，不是使用者自己送的 prompt。使用者可以用 unhold 提早放開它，放開後它回到待命，這一輪也不再等它。
 _Avoid_: held、hold、凍住
+
+**輸入框草稿**:
+使用者打在 Claude Code 輸入框裡、還沒送出的內容。Claude Code 畫面上叫它 draft。
+_Avoid_: 單獨說「草稿」(分不出是哪一種)、未送草稿
+
+**暫存草稿**:
+使用者用 Ctrl+S 存進 Claude Code 暫存位的內容，畫面上顯示 `draft stashed`，再按一次 Ctrl+S 或送出任何訊息時會回到輸入框 (`draft restored`)。暫存位一次只放一份。
+_Avoid_: 已存草稿、stash (只在指 Ctrl+S 這個動作或暫存位本身時用)

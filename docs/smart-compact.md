@@ -854,7 +854,7 @@ pid   專案      Claude                     context  cache     smart compact   
 - **說明欄不用「一輪」**：跟表格上方那一行一樣寫成「這次切帳號」，因為使用者不記得「一輪」是什麼
 - **讀框只看不動**：判斷草稿時讀一次 pane 的畫面，不退出 copy mode，也不送任何鍵
 - **說明不超過 25 個中文字寬**：測試列 `status-desc-width` 量所有測試看到的說明
-- **找不到 transcript 排在 cache 冷之前**：spec E 的對照表把它排在 cache 冷之後，但找不到 transcript 時 cache 一定算冷，照那個順序這一列永遠顯示不出來，所以程式把它提前，說明寫的是原因而不是結果
+- **找不到 transcript 排在 cache 冷之前**：找不到 transcript 時 cache 一定算冷，排在後面的話這一列永遠顯示不出來，所以排在前面，說明寫的是原因而不是結果
 
 ### 有人在等它，就在那個 session 下 skip，或從任何終端機豁免它
 

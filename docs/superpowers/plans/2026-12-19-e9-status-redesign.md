@@ -68,7 +68,7 @@
 - Ruling (使用者 2026-12-19 確認): 黃色兩列只在這個 session「會被等」時套用，不會被等時往下找 — 黃色的定義是「別人在等它而要我處理」(user story 17)，說明文字也寫「別的 session 會等它」；E12 之後 cache 冷的 session 不論對話框或 pause 都不被等，豁免、skip 的也不被等，照字面套用會寫出不是事實的說明，違反 story 16 — 錯了的代價是 cache 冷而 `paused` 的 session 說明是灰色的「cache 已冷」，要看 `smart compact` 欄的 `paused` 才知道它暫停了
 - Ruling (使用者 2026-12-19 確認): 灰色列在 phase 是 `waiting` 時不套用 — compact 完 context 一定小於 200k，照順序灰壓綠的話「已 compact，等大家好了一起切帳號」永遠顯示不出來；`waiting` 的 session 已經 compact 了，「不參與 compact」不是事實 — 錯了的代價是強制流程不顧 skip 而 compact 完的 session 顯示綠色而不是「已 skip」
 - Ruling: 灰色的 cache 冷、context 不足、沒有 tmux/screen 各自判斷，不沿用 `__session_need` 的單一原因 — `__session_need` 先看 context 再看 cache，對照表是 cache 冷在前；各自判斷才能照表格順序 — 錯了的代價是兩個地方各寫一次門檻判斷，改 `__session_need` 的條件時要記得這裡
-- Ruling: 照現況補上對照表少的列 (8、10、14、15、16、18，以及 7 的登記板標記) — spec 寫成之後這些狀態仍然存在，沒有列就會掉到綠色的「正常運作」，不是事實；文字只描述現況 — 錯了的代價是多幾列文字要維護
+- Ruling: 照現況補上對照表少的列 (之後已由使用者確認收進 spec E 的對照表) (8、10、14、15、16、18，以及 7 的登記板標記) — spec 寫成之後這些狀態仍然存在，沒有列就會掉到綠色的「正常運作」，不是事實；文字只描述現況 — 錯了的代價是多幾列文字要維護
 - ~~Ruling: 紅色「看不懂輸入框」同時涵蓋強制流程等框 (E1) 與 `inputbox_fail=1`~~ 已由使用者 2026-12-19 推翻：紅色只在強制流程正在等看不懂的輸入框時出現，`inputbox_fail` 不進說明欄，只在 statusline 顯示。測試列 `status-inputbox-fail-not-red`、`status-inputbox-fail-dialog`
 - Ruling: 紅色「草稿清不掉」的判斷是登記板上 `skipped` 加上框裡現在有草稿，跟舊版的 `skipped: input draft` 同一條 — 登記板只記 `skipped`，沒有記原因；nudge 清不掉草稿時記 `skipped` (`__round_nudge_unclaim` 的 rc 1)，gate 自己不能 compact 時也記 `skipped`，只有前者框裡會留著草稿 — 錯了的代價是 gate 記成 `skipped` 的 session 剛好框裡有草稿時也顯示紅色
 - Ruling: 逾時的 `compacting` 在 `smart compact` 欄顯示 `compacting`，不像 statusline 顯示 `standby` — 說明寫「compact 超過 15 分鐘沒結束」，旁邊寫 `standby` 會互相矛盾 — 錯了的代價是 status 與 statusline 對同一個 session 顯示不同的 phase
@@ -80,7 +80,7 @@
 - Ruling: 沒有新增 lib 函式或 state 欄位，`smart-compact-common.sh` 檢查舊版 lib 的那一行不改 — 全部改在 `smart-compact` 這個 CLI — 錯了的代價是無
 
 - 修正輪 2 (使用者 2026-12-19)：`exempt` 與沒有草稿的 `skipped` 的說明改成「已豁免，這次切帳號前不會等它」「這次切帳號前不會等它」，說明欄不用「一輪」；被等的 busy/idle 維持「正常運作」，不加新列
-- Ruling: 找不到 transcript 排在 cache 冷之前，跟 spec E 更新後的表格順序 (cache 冷在前) 不同 — 找不到 transcript 時 `hot` 一定是 0，照 spec 的順序這一列永遠顯示不出來，spec 列了它就表示要能顯示 — 錯了的代價是找不到 transcript 的 session 顯示「讀不到對話紀錄」而不是「cache 已冷」
+- Ruling: 找不到 transcript 排在 cache 冷之前 (spec E 的對照表已改成同樣的順序) — 找不到 transcript 時 `hot` 一定是 0，排在後面這一列永遠顯示不出來 — 錯了的代價是找不到 transcript 的 session 顯示「讀不到對話紀錄」而不是「cache 已冷」
 - Ruling (修正輪 1)：`column` 只在 locale 的 charmap 是 UTF-8 時直接跑，否則有 C.UTF-8 就用 `LC_ALL=C.UTF-8` 跑，沒有就印 tab 分隔 — `column` 在 C/POSIX locale 會把中文印成 `\xe5…` — 錯了的代價是系統沒有 C.UTF-8 時不對齊
 
 ## Review Focus

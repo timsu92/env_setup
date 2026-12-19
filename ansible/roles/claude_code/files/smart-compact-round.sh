@@ -125,7 +125,7 @@ __sessions_scan() {
 # __session_need <status> <context> <hot_until> <mux> <now>: "yes" when the session would have to
 # compact before a switch, else "no <reason>", checked in this order. An empty context counts as
 # reached, as in __context_ready. Callers test only `yes` against `no *`: the reason is text for a
-# person (smart-compact status prints it) and can change.
+# person and can change (smart-compact status judges the reasons of its note on its own).
 __session_need() {
   local status="${1:-}" ctx="${2:-}" hot="${3:-}" mux="${4:-}" now="${5:-0}"
   case "$now" in ''|*[!0-9]*) now=0 ;; esac

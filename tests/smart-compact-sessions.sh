@@ -231,8 +231,34 @@ ck need-hot-garbage "no cache cold" "$(need idle 250000 abc 'tmux /s %1' $NOW)" 
 
 # ---- smart-compact status ----
 SC="$SRC/smart-compact"
-sc() { SC_OUT="$(SMART_COMPACT_HELPERS="${SC_HELPERS:-$T/smart-compact-common.sh}" bash "$SC" "$@" 2>"$T/err")"; SC_RC=$?; }
-HEADER="pid${TAB}project${TAB}name${TAB}status${TAB}context${TAB}cache${TAB}mux${TAB}compact"
+# DESCS: every 說明 a status call printed, for the width check at the end
+DESCS="$T/descs"; : > "$DESCS"
+sc() {
+  SC_OUT="$(SMART_COMPACT_HELPERS="${SC_HELPERS:-$T/smart-compact-common.sh}" bash "$SC" "$@" 2>"$T/err")"; SC_RC=$?
+  [ "${1:-}" != status ] || printf '%s\n' "$SC_OUT" | awk -F'\t' 'NF == 7 && NR > 1 && $1 != "pid" { print $7 }' >> "$DESCS"
+}
+HEADER="pid${TAB}專案${TAB}Claude${TAB}context${TAB}cache${TAB}smart compact${TAB}說明"
+# the 說明 of each row of the table in docs/smart-compact.md
+D_TIMEOUT='compact 超過 15 分鐘沒結束，可能失敗了'
+D_BOX='看不懂輸入框，無法送指令'
+D_DRAFT='輸入框的草稿清不掉，無法送 compact'
+D_PAUSED='已暫停計畫切換，別的 session 會等它進行下一步'
+D_DIALOG='有對話框，其他 session 會等它處理完'
+D_STOPPED='agent 停下了，閒置一陣子後 compact'
+D_COMPACTING='正在 compact'
+D_CONTINUING='已 compact，正在送「繼續」'
+D_SKIP='已 skip，用量重置前不會被等'
+D_NO_TRANSCRIPT='讀不到對話紀錄，不參與 compact'
+D_COLD='cache 已冷，不參與 compact'
+D_CONTEXT='context < 200k，不需要 compact'
+D_NO_MUX='不在 tmux/screen 裡，無法自動 compact'
+D_STATUS='Claude Code 的狀態不明，不參與 compact'
+D_EXEMPT='已豁免，這次切帳號前不會等它'
+D_SKIPPED='這次切帳號前不會等它'
+D_WAITING_ROUND='已 compact，等大家好了一起切帳號'
+D_WAITING='已 compact，等可以用的帳號'
+D_ARMED='這個 task 做完會 compact 並切帳號'
+D_STANDBY='正常運作'
 # srow <pid> <procStart> <status> <sessionId> <cwd> <name> <nameSource> [extra json members, leading comma]
 srow() {
   printf '{"pid":%s,"sessionId":"%s","cwd":"%s","procStart":"%s","entrypoint":"cli","name":"%s","nameSource":"%s","status":"%s"%s}\n' \
@@ -249,9 +275,13 @@ transcript() {
 }
 # mux_state <sessionId> <mux>: the state file the hook of that session would have written
 mux_state() { mkdir -p "$SC_TMP_BASE/-x/$1"; printf 'mux=%s\n' "$2" > "$SC_TMP_BASE/-x/$1/smart-compact-state"; }
+# sstate <sessionId> <key=value>...: that session's state file with a tmux mux and the given keys
+sstate() { local sid="$1"; shift; mkdir -p "$SC_TMP_BASE/-x/$sid"; printf '%s\n' "mux=tmux /s %1" "$@" > "$SC_TMP_BASE/-x/$sid/smart-compact-state"; }
 # row_of <pid>: the line of status output that starts with the pid
 row_of() { printf '%s\n' "$SC_OUT" | awk -F'\t' -v p="$1" '$1 == p'; }
-want_row() { printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s' "$@"; }
+# col_of <pid> <n>: field <n> of that row
+col_of() { row_of "$1" | cut -f"$2"; }
+want_row() { printf '%s\t%s\t%s\t%s\t%s\t%s\t%s' "$@"; }
 rm -rf "$T/projects" "$SC_TMP_BASE"; mkdir -p "$SC_TMP_BASE"
 
 fresh; live
@@ -259,43 +289,43 @@ srow "$LP" "$LS" busy sidS1 /x/env_setup fix-it user
 transcript sidS1 300000 600; mux_state sidS1 "tmux /s %1"
 sc status
 ck status-header-and-row "$HEADER
-$(want_row "$LP" env_setup fix-it busy 300000 'hot 50m' tmux yes)|0|" "$SC_OUT|$SC_RC|$(cat "$T/err")" "header, then pid project name status context cache mux compact, tab separated"
+$(want_row "$LP" 'env_setup (fix-it)' busy 300000 '熱 50 分' standby "$D_STANDBY")|0|" "$SC_OUT|$SC_RC|$(cat "$T/err")" "header, then pid, project (the user's name), Claude, context, cache, smart compact, 說明, tab separated"
 
 fresh; live
 srow "$LP" "$LS" busy sidS2 /x/env_setup "fix it" derived
 transcript sidS2 300000 600; mux_state sidS2 "tmux /s %1"
 sc status
-ck status-derived-name-hidden "$(want_row "$LP" env_setup - busy 300000 'hot 50m' tmux yes)" "$(row_of "$LP")" "nameSource derived -> the name column is -"
+ck status-derived-name-hidden "$(want_row "$LP" env_setup busy 300000 '熱 50 分' standby "$D_STANDBY")" "$(row_of "$LP")" "nameSource derived -> the project alone"
 
 fresh; live
 srow "$LP" "$LS" waiting sidS3 /x/env_setup fix-it user ',"waitingFor":"permission prompt"'
 transcript sidS3 300000 600; mux_state sidS3 "tmux /s %1"
 sc status
-ck status-waiting-for "$(want_row "$LP" env_setup fix-it 'waiting:permission prompt' 300000 'hot 50m' tmux yes)" "$(row_of "$LP")" "waitingFor follows the status, and a waiting session needs a compact"
+ck status-waiting-for "$(want_row "$LP" 'env_setup (fix-it)' 'waiting:permission prompt' 300000 '熱 50 分' standby "$D_DIALOG")" "$(row_of "$LP")" "waitingFor follows the status as it is; a session at a dialog with a hot cache would be waited for: the dialog row"
 
 fresh; live; P1=$LP; live; P2=$LP; live; P3=$LP
 srow "$P1" "$(pstart "$P1")" busy sidR1 /x/a n1 user; transcript sidR1 250000 600
 srow "$P2" "$(pstart "$P2")" busy sidR2 /x/b n2 user; transcript sidR2 150000 600; mux_state sidR2 "tmux /s %2"
 srow "$P3" "$LS" idle sidR3 /x/c n3 user; transcript sidR3 250000 7200; mux_state sidR3 "screen 1.pts-0.h 2"
 sc status
-ck status-reason-no-mux "$(want_row "$P1" a n1 busy 250000 'hot 50m' - 'no: no tmux/screen')" "$(row_of "$P1")" "no send target -> the reason is written"
-ck status-reason-context "$(want_row "$P2" b n2 busy 150000 'hot 50m' tmux 'no: context 150000 < 200000')" "$(row_of "$P2")" "a small context -> the reason is written"
-ck status-reason-cache-cold "$(want_row "$P3" c n3 idle 250000 cold screen 'no: cache cold')" "$(row_of "$P3")" "idle with a cold cache -> the reason is written, cache says cold"
+ck status-reason-no-mux "$(want_row "$P1" 'a (n1)' busy 250000 '熱 50 分' standby "$D_NO_MUX")" "$(row_of "$P1")" "no send target -> the no tmux/screen row"
+ck status-reason-context "$(want_row "$P2" 'b (n2)' busy 150000 '熱 50 分' standby "$D_CONTEXT")" "$(row_of "$P2")" "a small context -> the context row"
+ck status-reason-cache-cold "$(want_row "$P3" 'c (n3)' idle 250000 冷 standby "$D_COLD")" "$(row_of "$P3")" "idle with a cold cache -> the cache row, cache says 冷"
 
 # /btw leaves no transcript record, only a history line: the same idle session with a /btw of its own 10 minutes ago is hot
 # (another session's newer /btw does not count). The history path comes from SMART_COMPACT_HISTORY_FILE.
 btwl() { printf '{"display":"/btw %s","pastedContents":{},"timestamp":%s000,"project":"/x/c","sessionId":"%s"}\n' "$1" "$(( $(date +%s) - $2 ))" "$3"; }
 { btwl mine 600 sidR3; btwl theirs 60 sidR1; } > "$T/history.jsonl"
 SMART_COMPACT_HISTORY_FILE="$T/history.jsonl" sc status
-ck status-hot-btw "$(want_row "$P3" c n3 idle 250000 'hot 50m' screen yes)" "$(row_of "$P3")" "idle, transcript 2 h old, its own /btw 10 min ago: hot 50m and it needs a compact"
+ck status-hot-btw "$(want_row "$P3" 'c (n3)' idle 250000 '熱 50 分' standby "$D_STANDBY")" "$(row_of "$P3")" "idle, transcript 2 h old, its own /btw 10 min ago: 熱 50 分"
 rm -f "$T/history.jsonl"
-# a busy session or one at a dialog with a cold cache is not waited for either (#127)
+# a busy session or one at a dialog with a cold cache is not waited for either: no yellow for the dialog
 fresh; live; P1=$LP; live; P2=$LP
 srow "$P1" "$(pstart "$P1")" busy sidR4 /x/a n1 user; transcript sidR4 250000 7200; mux_state sidR4 "tmux /s %1"
 srow "$P2" "$LS" waiting sidR5 /x/b n2 user ',"waitingFor":"permission prompt"'; transcript sidR5 250000 7200; mux_state sidR5 "tmux /s %2"
 sc status
-ck status-busy-cold "$(want_row "$P1" a n1 busy 250000 cold tmux 'no: cache cold')" "$(row_of "$P1")" "busy with a cold cache -> no: cache cold"
-ck status-waiting-cold "$(want_row "$P2" b n2 'waiting:permission prompt' 250000 cold tmux 'no: cache cold')" "$(row_of "$P2")" "at a dialog with a cold cache -> no: cache cold"
+ck status-busy-cold "$(want_row "$P1" 'a (n1)' busy 250000 冷 standby "$D_COLD")" "$(row_of "$P1")" "busy with a cold cache -> the cache row"
+ck status-waiting-cold "$(want_row "$P2" 'b (n2)' 'waiting:permission prompt' 250000 冷 standby "$D_COLD")" "$(row_of "$P2")" "at a dialog with a cold cache: nobody waits for it, so the cache row, not the dialog"
 
 # cache heat by querySource: the assistant record is two hours old, so only the newer
 # api-request can keep the cache hot. With an outputStyle set, Claude Code writes
@@ -311,34 +341,205 @@ fresh; live; P1=$LP; live; P2=$LP
 srow "$P1" "$(pstart "$P1")" idle sidQ1 /x/a n1 user; transcript_qs sidQ1 250000 600 7200 'repl_main_thread:outputStyle:Explanatory'; mux_state sidQ1 "tmux /s %1"
 srow "$P2" "$LS" idle sidQ2 /x/b n2 user; transcript_qs sidQ2 250000 600 7200 'repl_main_thread_x'; mux_state sidQ2 "tmux /s %2"
 sc status
-ck status-hot-output-style "$(want_row "$P1" a n1 idle 250000 'hot 50m' tmux yes)" "$(row_of "$P1")" "querySource repl_main_thread:outputStyle:<name> is the main thread: the cache is hot"
-ck status-hot-other-prefix "$(want_row "$P2" b n2 idle 250000 cold tmux 'no: cache cold')" "$(row_of "$P2")" "querySource repl_main_thread_x is not the main thread: the cache is cold"
+ck status-hot-output-style "$(want_row "$P1" 'a (n1)' idle 250000 '熱 50 分' standby "$D_STANDBY")" "$(row_of "$P1")" "querySource repl_main_thread:outputStyle:<name> is the main thread: the cache is hot"
+ck status-hot-other-prefix "$(want_row "$P2" 'b (n2)' idle 250000 冷 standby "$D_COLD")" "$(row_of "$P2")" "querySource repl_main_thread_x is not the main thread: the cache is cold"
 # the same two transcripts without jq
 hot_nj() { ic_nojq __cache_hot_until "$T/projects/-x/$1.jsonl" 2>&1; }
 nq1="$(hot_nj sidQ1)"; nq2="$(hot_nj sidQ2)"; nnow="$(date +%s)"
 ck status-hot-output-style-nojq "hot|cold" "$([ "$nq1" -gt "$nnow" ] && echo hot || echo cold)|$([ "$nq2" -gt "$nnow" ] && echo hot || echo cold)" "without jq (python 3 reads them): the outputStyle request is hot, repl_main_thread_x is not"
 
 # no transcript to be found: the context is ? (not 0) and the cache is cold. Without the
-# transcript's path the session's state directory is not known either, so there is no mux
-# and nothing to compact with
+# transcript's path the session's state directory is not known either, so the phase is standby
 fresh; live
 srow "$LP" "$LS" busy sidU1 /x/a n1 user
 sc status
-ck status-unknown-context "$(want_row "$LP" a n1 busy '?' cold - 'no: no transcript')" "$(row_of "$LP")" "no transcript found: context ?, cache cold, no mux, and the reason says so"
-# a transcript that cannot be read: the path is known, the context is not. An unknown
-# context counts as reached (as in __context_ready), but the cache heat cannot be read either and
-# counts as cold, which rules out any status
+ck status-unknown-context "$(want_row "$LP" 'a (n1)' busy '?' 冷 standby "$D_NO_TRANSCRIPT")" "$(row_of "$LP")" "no transcript found: context ?, cache 冷, and the no-transcript row (before the cache row)"
+cck status-unknown-context "$LP" "$D_NO_TRANSCRIPT"
+# a transcript that cannot be read: the path is known, the context is not; the cache heat cannot be read either
 if [ "$(id -u)" != 0 ]; then
   fresh; live; P1=$LP; live; P2=$LP
   srow "$P1" "$(pstart "$P1")" busy sidU2 /x/a n1 user; transcript sidU2 250000 600; mux_state sidU2 "tmux /s %1"; chmod 000 "$T/projects/-x/sidU2.jsonl"
   srow "$P2" "$LS" idle sidU3 /x/b n2 user; transcript sidU3 250000 600; mux_state sidU3 "tmux /s %2"; chmod 000 "$T/projects/-x/sidU3.jsonl"
   sc status
   chmod 600 "$T/projects/-x/sidU2.jsonl" "$T/projects/-x/sidU3.jsonl"
-  ck status-unreadable-transcript-busy "$(want_row "$P1" a n1 busy '?' cold tmux 'no: cache cold')" "$(row_of "$P1")" "unreadable transcript, busy: context ?, the cache cannot be read and counts as cold -> no: cache cold"
-  ck status-unreadable-transcript-idle "$(want_row "$P2" b n2 idle '?' cold tmux 'no: cache cold')" "$(row_of "$P2")" "unreadable transcript, idle: context ?, no: cache cold"
+  ck status-unreadable-transcript-busy "$(want_row "$P1" 'a (n1)' busy '?' 冷 standby "$D_COLD")" "$(row_of "$P1")" "unreadable transcript, busy: context ?, the cache counts as cold"
+  ck status-unreadable-transcript-idle "$(want_row "$P2" 'b (n2)' idle '?' 冷 standby "$D_COLD")" "$(row_of "$P2")" "unreadable transcript, idle: context ?, the cache row"
 else
   echo "SKIP [status-unreadable-transcript-busy] running as root"
 fi
+
+# ---- smart-compact status: the phase, the flags and the table of 說明 ----
+# one session per check: busy, 300000 tokens, a hot cache and a tmux mux unless said otherwise. NOWS is now.
+NOWS="$(date +%s)"
+# one <sessionId> <status> [extra json]: a fresh list with that session alone, its pid in LP
+one() { rm -rf "$T/projects" "$SC_TMP_BASE"; mkdir -p "$SC_TMP_BASE"; fresh; live; srow "$LP" "$LS" "$2" "$1" /x/p - derived "${3:-}"; transcript "$1" "${CTX:-300000}" "${AGO:-600}"; }
+# expl <label> <smart compact> <說明> <what>: checks fields 6 and 7 of LP's row after a status call
+ESC=$'\e'
+# color_of <說明>: the SGR color of that row of the table (red 31, yellow 33, blue 34, gray 90, green 32)
+color_of() {
+  case "$1" in
+    "$D_TIMEOUT"|"$D_BOX"|"$D_DRAFT") echo 31 ;;
+    "$D_PAUSED"|"$D_DIALOG") echo 33 ;;
+    "$D_STOPPED"|"$D_COMPACTING"|"$D_CONTINUING") echo 34 ;;
+    "$D_SKIP"|"$D_NO_TRANSCRIPT"|"$D_COLD"|"$D_CONTEXT"|"$D_NO_MUX"|"$D_STATUS"|"$D_EXEMPT"|"$D_SKIPPED") echo 90 ;;
+    "$D_WAITING_ROUND"|"$D_WAITING"|"$D_ARMED"|"$D_STANDBY") echo 32 ;;
+    *) echo '?' ;;
+  esac
+}
+# tty_sc [env...]: status on a pty, \r dropped
+tty_sc() {
+  TTY_OUT="$(env "$@" SHELL=/bin/bash SMART_COMPACT_HELPERS="$T/smart-compact-common.sh" script -qec "bash '$SC' status" /dev/null 2>"$T/err" | tr -d '\r')"
+}
+# tty_row <pid>: the line of TTY_OUT that starts with that pid (tab or spaces after it, column may align it)
+tty_row() { printf '%s\n' "$TTY_OUT" | grep -E "^$1[[:space:]]"; }
+# cck <label> <pid> <說明>: the same status on a pty, that row's 說明 wrapped in its color and a reset
+cck() {
+  local r code
+  command -v script >/dev/null 2>&1 || { bad "$1-color" "script (util-linux) to make a pty" "not installed"; return; }
+  code="$(color_of "$3")"
+  tty_sc
+  r="$(tty_row "$2")"
+  case "$r" in *"${ESC}[${code}m${3}${ESC}[0m") pass "$1-color" "on a terminal: the 說明 in color $code" ;;
+    *) bad "$1-color" "the 說明 in color $code" "$r" ;; esac
+}
+expl() { sc status; ck "$1" "$2|$3" "$(col_of "$LP" 6)|$(col_of "$LP" 7)" "$4"; cck "$1" "$LP" "$3"; }
+# a sleep standing in for a background process that is still there; DEAD a pid that has ended
+live; BGP=$LP
+sleep 0.2 & DEAD=$!; wait "$DEAD"
+
+# red
+one sidT1 idle; sstate sidT1 phase=compacting kind=planned "phase_at=$((NOWS - 1000))"
+expl status-compacting-timeout compacting "$D_TIMEOUT" "compacting for longer than SMART_COMPACT_COMPACT_TTL_SEC: compacting stays in the column (not standby), red timeout row"
+one sidT1b idle; sstate sidT1b phase=compacting kind=forced "phase_at=$((NOWS - 1000))"
+expl status-compacting-timeout-forced compacting "$D_TIMEOUT" "the forced flow's compacting times out the same way"
+one sidT2 idle; sstate sidT2 phase=queued kind=forced "phase_at=$NOWS" "box_wait_pid=$BGP" box_wait_start=0
+expl status-box-wait queued "$D_BOX" "the forced flow waits for the box (its background process is alive): red box row"
+one sidT2b idle; sstate sidT2b phase=stopping kind=forced "phase_at=$NOWS" "box_wait_pid=$BGP" box_wait_start=0
+expl status-box-wait-stopping stopping "$D_BOX" "stopping with the box wait: red box row too"
+one sidT2c idle; sstate sidT2c inputbox_fail=1
+expl status-inputbox-fail-not-red standby "$D_STANDBY" "inputbox_fail=1 alone (the planned flow let go of a box it could not read): not red, the statusline alone says so"
+one sidT2e waiting ',"waitingFor":"permission prompt"'; sstate sidT2e inputbox_fail=1
+expl status-inputbox-fail-dialog standby "$D_DIALOG" "inputbox_fail=1 and a dialog the round would wait for: the yellow dialog row"
+one sidT2d idle; sstate sidT2d phase=queued kind=forced "phase_at=$NOWS" "box_wait_pid=$DEAD" box_wait_start=0
+expl status-box-wait-gone standby "$D_STANDBY" "the box wait's process has ended: queued times out to standby, no red row"
+
+# yellow
+one sidT4 idle; sstate sidT4 phase=paused kind=planned "phase_at=$NOWS" pause=1
+expl status-paused paused "$D_PAUSED" "paused: yellow pause row, and no +pause next to paused"
+one sidT4b idle; sstate sidT4b pause=1
+expl status-pause-flag-standby 'standby +pause' "$D_PAUSED" "standby with the pause flag: +pause, yellow pause row"
+one sidT4c busy; sstate sidT4c phase=armed kind=planned "phase_at=$NOWS" pause=1
+expl status-pause-flag-armed 'armed +pause' "$D_PAUSED" "armed with the pause flag: +pause, yellow pause row"
+one sidT4d idle; sstate sidT4d pause=1 'pause_obs=other@x 1 2'
+printf '{"oauthAccount":{"emailAddress":"now@x"}}\n' > "$CLAUDE_CONFIG_DIR/.claude.json"
+expl status-pause-flag-other-account 'standby +pause' "$D_PAUSED" "a pause flag from another account (an old pause_obs line) still holds: yellow"
+rm -f "$CLAUDE_CONFIG_DIR/.claude.json"
+AGO=7200 one sidT4e idle; sstate sidT4e phase=paused kind=planned "phase_at=$NOWS"
+expl status-paused-cold-not-yellow paused "$D_COLD" "paused with a cold cache: nobody waits for it, so the gray cache row, the column still says paused"
+one sidT5 waiting ',"waitingFor":"permission prompt"'; sstate sidT5
+expl status-dialog standby "$D_DIALOG" "at a dialog with a hot cache: yellow dialog row"
+
+# blue
+one sidT6 idle; sstate sidT6 phase=stopped kind=planned "phase_at=$NOWS"
+expl status-stopped stopped "$D_STOPPED" "stopped: blue stopped row"
+for ph in to-compact:planned compacting:planned queued:forced stopping:forced compacting:forced; do
+  one "sidT7-${ph%%:*}" busy; sstate "sidT7-${ph%%:*}" "phase=${ph%%:*}" "kind=${ph#*:}" "phase_at=$NOWS"
+  expl "status-compacting-$ph" "${ph%%:*}" "$D_COMPACTING" "${ph%%:*} of the ${ph#*:} flow: blue compacting row"
+done
+one sidT8 busy; sstate sidT8 phase=continuing kind=planned "phase_at=$NOWS"
+expl status-continuing continuing "$D_CONTINUING" "continuing: blue continuing row"
+
+# gray
+one sidT9 busy; sstate sidT9 skip=1
+expl status-skip 'standby +skip' "$D_SKIP" "a skip of this window: +skip, gray skip row"
+CTX=100000 one sidT12 busy; sstate sidT12
+expl status-context standby "$D_CONTEXT" "context 100000: gray context row"
+one sidT13 busy
+expl status-no-mux standby "$D_NO_MUX" "no state file, so no mux: gray no tmux/screen row"
+one sidT14 starting; sstate sidT14
+expl status-unknown-status standby "$D_STATUS" "Claude's status is starting: gray status row"
+
+# green
+one sidT18 idle; sstate sidT18 phase=waiting kind=planned "phase_at=$NOWS" "pc_pid=$BGP"
+expl status-waiting-no-round waiting "$D_WAITING" "waiting with no board (its PostCompact is alive): green waiting-for-an-account row"
+one sidT19 busy; sstate sidT19 phase=armed kind=planned "phase_at=$NOWS"
+expl status-armed armed "$D_ARMED" "armed with no pause flag: green armed row"
+one sidT20 busy; sstate sidT20
+expl status-standby standby "$D_STANDBY" "standby: green"
+one sidT21 busy; sstate sidT21 phase=armed kind=planned "phase_at=$NOWS" skip=1
+expl status-armed-skip 'armed +skip' "$D_SKIP" "armed with a skip: armed +skip"
+
+# priority: red > yellow > blue > gray > green, and the table's order within a color
+one sidP1 waiting ',"waitingFor":"permission prompt"'; sstate sidP1 phase=queued kind=forced "phase_at=$NOWS" "box_wait_pid=$BGP" box_wait_start=0
+expl status-prio-red-over-yellow queued "$D_BOX" "the forced flow waits for the box and a dialog is open: red beats yellow"
+one sidP2 idle; sstate sidP2 phase=compacting kind=planned "phase_at=$((NOWS - 1000))" pause=1
+expl status-prio-red-over-pause 'compacting +pause' "$D_TIMEOUT" "compacting timed out with a pause flag: red beats yellow"
+one sidP3 waiting ',"waitingFor":"permission prompt"'; sstate sidP3 phase=stopped kind=planned "phase_at=$NOWS"
+expl status-prio-yellow-over-blue stopped "$D_DIALOG" "stopped and at a dialog: yellow beats blue"
+one sidP4 waiting ',"waitingFor":"permission prompt"'; sstate sidP4 pause=1
+expl status-prio-yellow-order 'standby +pause' "$D_PAUSED" "a pause flag and a dialog: the pause row comes first in the table"
+one sidP5 busy; sstate sidP5 phase=queued kind=forced "phase_at=$NOWS" skip=1
+expl status-prio-blue-over-gray 'queued +skip' "$D_COMPACTING" "the forced flow runs despite a skip: blue beats gray"
+CTX=100000 AGO=7200 one sidP6 idle; sstate sidP6
+expl status-prio-gray-order standby "$D_COLD" "a small context and a cold cache: the cache row comes first in the table"
+AGO=7200 one sidP7 idle; sstate sidP7 skip=1
+expl status-prio-gray-skip-first 'standby +skip' "$D_SKIP" "a skip and a cold cache: the skip row comes first"
+AGO=7200 one sidP8 busy; sstate sidP8 phase=armed kind=planned "phase_at=$NOWS"
+expl status-prio-gray-over-green armed "$D_COLD" "armed with a cold cache: gray beats green"
+CTX=50000 one sidP9 idle; sstate sidP9 phase=waiting kind=planned "phase_at=$NOWS" "pc_pid=$BGP"
+expl status-waiting-small-context waiting "$D_WAITING" "waiting with a small context (it has compacted): the gray rows do not apply to waiting"
+
+# color: only on a terminal (a pty from script) and without NO_COLOR
+rm -rf "$T/projects" "$SC_TMP_BASE"; mkdir -p "$SC_TMP_BASE"; fresh
+live; CR=$LP; srow "$CR" "$LS" idle sidC1 /x/r - derived; transcript sidC1 300000 600; sstate sidC1 phase=queued kind=forced "phase_at=$NOWS" "box_wait_pid=$BGP" box_wait_start=0
+live; CY=$LP; srow "$CY" "$LS" idle sidC2 /x/y - derived; transcript sidC2 300000 600; sstate sidC2 pause=1
+live; CB=$LP; srow "$CB" "$LS" idle sidC3 /x/b - derived; transcript sidC3 300000 600; sstate sidC3 phase=stopped kind=planned "phase_at=$NOWS"
+live; CG=$LP; srow "$CG" "$LS" idle sidC4 /x/g - derived; transcript sidC4 300000 600; sstate sidC4 skip=1
+live; CN=$LP; srow "$CN" "$LS" busy sidC5 /x/n - derived; transcript sidC5 300000 600; sstate sidC5
+if command -v script >/dev/null 2>&1; then
+  tty_sc
+  ok=1 got=''
+  for pc in "$CR:31:$D_BOX" "$CY:33:$D_PAUSED" "$CB:34:$D_STOPPED" "$CG:90:$D_SKIP" "$CN:32:$D_STANDBY"; do
+    p="${pc%%:*}" rest="${pc#*:}"; code="${rest%%:*}" text="${rest#*:}"
+    r="$(tty_row "$p")"
+    case "$r" in *"${ESC}[${code}m${text}${ESC}[0m") ;; *) ok=0; got+="[$r] " ;; esac
+  done
+  [ "$ok" = 1 ] && pass status-color-tty "on a terminal each 說明 is wrapped in its color (red 31, yellow 33, blue 34, gray 90, green 32) and a reset" \
+    || bad status-color-tty "each 說明 in its color" "$got"
+  # the escapes are only around the last field: with them taken out of it, nothing is left
+  ok=1 got=''
+  while IFS= read -r line; do
+    stripped="${line%%"${ESC}["[0-9]*}"
+    case "$stripped" in *"$ESC"*) ok=0; got+="[$line] " ;; esac
+    rest="${line#"$stripped"}"
+    [ -z "$rest" ] || [[ "$rest" =~ ^${ESC}\[[0-9]+m[^${ESC}]*${ESC}\[0m$ ]] || { ok=0; got+="[$line] "; }
+  done <<< "$TTY_OUT"
+  [ "$ok" = 1 ] && pass status-color-only-last-column "no escape before the 說明, and the 說明 is one color and one reset" \
+    || bad status-color-only-last-column "escapes in the 說明 only" "$got"
+  tty_sc NO_COLOR=1
+  case "$TTY_OUT" in *"$ESC"*) bad status-no-color-env "no escape with NO_COLOR=1" "$TTY_OUT" ;; *)
+    [ -n "$(tty_row "$CR")" ] && pass status-no-color-env "NO_COLOR=1 on a terminal: no escape at all" || bad status-no-color-env "the rows" "$TTY_OUT" ;; esac
+  tty_sc NO_COLOR=
+  case "$(tty_row "$CR")" in *"${ESC}[31m${D_BOX}${ESC}[0m") pass status-no-color-empty "an empty NO_COLOR is no NO_COLOR: colored" ;;
+    *) bad status-no-color-empty "colored" "$(tty_row "$CR")" ;; esac
+else
+  bad status-color-tty "script (util-linux) to make a pty" "not installed"
+fi
+# column reads the bytes as characters of the locale: in a locale that is not UTF-8 it prints the Chinese as \xe5...
+# A column of our own records the charmap it runs under and passes the table through.
+CB="$T/colbin"; mkdir -p "$CB"
+printf '#!/bin/sh\nlocale charmap > "%s/charmap" 2>/dev/null\nexec cat\n' "$CB" > "$CB/column"; chmod +x "$CB/column"
+if command -v script >/dev/null 2>&1; then
+  rm -f "$CB/charmap"
+  tty_sc PATH="$CB:$PATH" LANG=C LC_ALL=C
+  ck status-column-c-locale "UTF-8|1" "$(cat "$CB/charmap" 2>/dev/null || echo not-called)|$(tty_row "$CR" | grep -c "$D_BOX")" "LC_ALL=C on a terminal with column: column runs under a UTF-8 charmap, and the 說明 is the text itself"
+  rm -f "$CB/charmap"
+  tty_sc PATH="$CB:$PATH" LC_ALL=C.UTF-8
+  ck status-column-utf8-locale "UTF-8" "$(cat "$CB/charmap" 2>/dev/null || echo not-called)" "a UTF-8 locale: column runs in it"
+fi
+sc status
+case "$SC_OUT" in *"$ESC"*) bad status-no-color-pipe "no escape into a pipe" "$SC_OUT" ;;
+  *) ck status-no-color-pipe "$D_BOX" "$(col_of "$CR" 7)" "stdout is a pipe: no escape, the plain 說明" ;; esac
 
 # nothing to list
 fresh
@@ -351,7 +552,7 @@ srow "$P1" "$(pstart "$P1")" busy sidX1 /x/a n1 user
 srow "$P2" "$LS" busy sidX2 /x/b n2 user; sed -i 's/"entrypoint":"cli"/"entrypoint":"sdk-cli"/' "$SD/$P2.json"
 srow 1 12345 busy sidX3 /x/c n3 user
 sc status
-ck status-only-live-cli "$(want_row "$P1" a n1 busy '?' cold - 'no: no transcript')" "$(printf '%s\n' "$SC_OUT" | tail -n +2)" "an SDK session and a pid whose procStart differs (pid 1 here) are not in the list"
+ck status-only-live-cli "$(want_row "$P1" 'a (n1)' busy '?' 冷 standby "$D_NO_TRANSCRIPT")" "$(printf '%s\n' "$SC_OUT" | tail -n +2)" "an SDK session and a pid whose procStart differs (pid 1 here) are not in the list"
 
 # the command line
 USAGE_LINE="Usage: smart-compact"
@@ -540,13 +741,13 @@ sc unhold alpha
 ck unhold-reused-pid "1||alpha: not held|yes" "$SC_RC|$SC_OUT|$(cat "$T/err")|$(kill -0 "$P2" 2>/dev/null && echo yes)" "waiting, the pid is alive but is a sleep (the pid was reused): rc 1, and that program is still alive"
 
 # ---- smart-compact status: the round ----
-# With a board, status says where the round is: a line before the header and a last column `round`. Without one,
-# it prints what it always did.
-HEADER_R="$HEADER${TAB}round"
-want_rowr() { want_row "${@:1:8}"; printf '\t%s' "$9"; }
+# With a board, a line before the header says what it waits for, the smart compact column says where each session is on
+# it, and the 說明 can say so. Without one, there is no such line.
 RSTART=1700000000
 RTIME="$(date -d "@$RSTART" "+%m-%d %H:%M")"   # (RSTART is not today: month-day and time)
 RNOW="$(date +%s)"
+# rline <time> <n> [failed]: the line before the header
+rline() { printf '等其他 session compact 完再一起切帳號：%s 開始，還在等 %s 個' "$1" "$2"; [ -z "${3:-}" ] || printf '，帳號 %s 切換失敗' "$3"; }
 # rsess <sessionId> <cwd> [name] [nameSource] [context]: a live session that needs a compact (busy, a hot
 # cache, a mux, 300000 tokens unless said otherwise), its pid in LP
 rsess() {
@@ -558,88 +759,120 @@ rstart() { rm -rf "$T/projects" "$SC_TMP_BASE"; mkdir -p "$SC_TMP_BASE"; fresh; 
 
 rstart; rsess sidN1 /x/alpha one user; PN=$LP
 sc status
-ck status-no-board-unchanged "$HEADER
-$(want_row "$PN" alpha one busy 300000 'hot 50m' tmux yes)|0|" "$SC_OUT|$SC_RC|$(cat "$T/err")" "no board: no summary line, no round column, the rows as they were"
+ck status-no-board "$HEADER
+$(want_row "$PN" 'alpha (one)' busy 300000 '熱 50 分' standby "$D_STANDBY")|0|" "$SC_OUT|$SC_RC|$(cat "$T/err")" "no board: no line before the header, and nothing after the phase"
 
 rstart; rsess sidB /x/beta two user; PB=$LP; rsess sidC /x/gamma; PC=$LP
 round_board "started $RSTART" "session sidC exempt $RNOW"
 sc status
-ck status-round-summary "round of account switches since $RTIME: waiting for 1 session
-$HEADER_R|0|" "$(printf '%s\n' "$SC_OUT" | head -n2)|$SC_RC|$(cat "$T/err")" "a board, sidB to wait for and sidC exempt: the first line says since when and how many are waited for, then the header, whose last column is round"
+ck status-round-summary "$(rline "$RTIME" 1)
+$HEADER|0|" "$(printf '%s\n' "$SC_OUT" | head -n2)|$SC_RC|$(cat "$T/err")" "a board, sidB to wait for and sidC exempt: the line says since when and how many are still waited for, then the same header"
 round_board "started $RSTART" "failed 2,3" "session sidC exempt $RNOW"
 sc status
-ck status-round-failed "round of account switches since $RTIME: waiting for 1 session; switch failed for accounts 2,3" "$(printf '%s\n' "$SC_OUT" | head -n1)" "the board has failed accounts: the first line carries them after the count"
+ck status-round-failed "$(rline "$RTIME" 1 2,3)" "$(printf '%s\n' "$SC_OUT" | head -n1)" "the board has failed accounts: the line names them after the count"
 
 rstart; rsess sidB /x/beta two user; PB=$LP; rsess sidC /x/gamma; PC=$LP
 rsess sidD /x/delta; PD=$LP; rsess sidE /x/eps - derived 100000; PE=$LP
 round_board "started $RSTART" "session sidB compacting $RNOW" "session sidC exempt $RNOW"
 sc status
-ck status-round-column "compacting|exempt|to compact|-" "$(row_of "$PB" | cut -f9)|$(row_of "$PC" | cut -f9)|$(row_of "$PD" | cut -f9)|$(row_of "$PE" | cut -f9)" "the board's mark when it has one; waiting for one with none that the round waits for; - for one that does not take part (sidE's context is too small)"
-ck status-round-column-row "$(want_rowr "$PD" delta - busy 300000 'hot 50m' tmux yes 'to compact')|round of account switches since $RTIME: waiting for 2 sessions" "$(row_of "$PD")|$(printf '%s\n' "$SC_OUT" | head -n1)" "the row is the status row with the round value last, and the two the round waits for (sidB compacting, sidD) are counted"
+ck status-round-column "standby · compacting|standby · exempt|standby · to compact|standby" "$(col_of "$PB" 6)|$(col_of "$PC" 6)|$(col_of "$PD" 6)|$(col_of "$PE" 6)" "the board's mark after ' · ' when it has one; to compact for one the round waits for with none; nothing for one that takes no part (sidE's context is too small)"
+ck status-round-column-desc "$D_COMPACTING|$D_EXEMPT|$D_STANDBY|$D_CONTEXT" "$(col_of "$PB" 7)|$(col_of "$PC" 7)|$(col_of "$PD" 7)|$(col_of "$PE" 7)" "a compacting mark: blue compacting; exempt: gray exempt row; to compact and busy: standby; sidE: context"
+cck status-round-column-desc-compacting "$PB" "$D_COMPACTING"; cck status-round-column-desc-exempt "$PC" "$D_EXEMPT"; cck status-round-column-desc-context "$PE" "$D_CONTEXT"
+ck status-round-column-row "$(want_row "$PD" delta busy 300000 '熱 50 分' 'standby · to compact' "$D_STANDBY")|$(rline "$RTIME" 2)" "$(row_of "$PD")|$(printf '%s\n' "$SC_OUT" | head -n1)" "the row has the same seven fields, and the two the round waits for (sidB compacting, sidD) are counted"
 round_board "started $RSTART" "session sidB sent $RNOW"
 sc status
-ck status-round-marks "/compact sent|to compact" "$(row_of "$PB" | cut -f9)|$(row_of "$PD" | cut -f9)" "sent is shown as it is on the board"
+ck status-round-sent "standby · /compact sent|$D_COMPACTING|standby · to compact" "$(col_of "$PB" 6)|$(col_of "$PB" 7)|$(col_of "$PD" 6)" "sent is shown as /compact sent, and the 說明 says it is compacting"
+
+# a session at a dialog that is exempt is not waited for: no yellow
+rstart; live; PX=$LP; srow "$PX" "$LS" waiting sidX /x/ex - derived ',"waitingFor":"permission prompt"'; transcript sidX 300000 600; mux_state sidX "tmux /s %1"
+round_board "started $RSTART" "session sidX exempt $RNOW"
+sc status
+ck status-exempt-dialog "standby · exempt|$D_EXEMPT" "$(col_of "$PX" 6)|$(col_of "$PX" 7)" "exempt and at a dialog: the gray exempt row, not the yellow dialog"
+cck status-exempt-dialog "$PX" "$D_EXEMPT"
+round_board "started $RSTART"
+sc status
+ck status-round-dialog "standby · to compact|$D_DIALOG" "$(col_of "$PX" 6)|$(col_of "$PX" 7)" "the same session waited for by the round: the yellow dialog row"
+cck status-round-dialog "$PX" "$D_DIALOG"
 
 # held: its phase is waiting and its pc_pid is a live smart-compact process
 rstart; rsess sidB /x/beta two user; PB=$LP
 round_board "started $RSTART" "session sidB compacted $RNOW"
 holder; wstate sidB phase=waiting kind=forced held=1 pc_pid=$HP
 sc status
-ck status-round-held "compacted,held" "$(row_of "$PB" | cut -f9)" "sidB is held until the round is over (its hook is alive): ,held after the board's mark"
+ck status-round-held "waiting · compacted,held|$D_WAITING_ROUND" "$(col_of "$PB" 6)|$(col_of "$PB" 7)" "sidB is held until the round is over (its hook is alive): ,held after the board's mark, and the green waiting row of a round (no mux in its state: the gray rows do not apply to waiting)"
+cck status-round-held "$PB" "$D_WAITING_ROUND"
 wstate sidB phase=standby kind=forced pc_pid=$HP
 sc status
-ck status-round-not-held-phase "compacted" "$(row_of "$PB" | cut -f9)" "a smart-compact pid but the phase is not waiting: no ,held"
+ck status-round-not-held-phase "standby · compacted" "$(col_of "$PB" 6)" "a smart-compact pid but the phase is not waiting: no ,held"
 sleep 0.2 & DP=$!; wait "$DP"
 wstate sidB phase=waiting kind=planned pc_pid=$DP
 sc status
-ck status-round-not-held-dead "compacted" "$(row_of "$PB" | cut -f9)" "waiting, but the pid it records has ended: no ,held"
+ck status-round-not-held-dead "standby · compacted" "$(col_of "$PB" 6)" "waiting, but the pid it records has ended: no ,held (and waiting has timed out to standby)"
 round_board "started $RSTART"
 wstate sidB phase=waiting kind=forced held=1 pc_pid=$HP "mux=tmux /s %1"   # (the state file holds the mux, and no mux is no need)
 sc status
-ck status-round-held-waiting "to compact,held" "$(row_of "$PB" | cut -f9)" "held on top of waiting (no mark on the board)"
+ck status-round-held-waiting "waiting · to compact,held" "$(col_of "$PB" 6)" "held on top of waiting (no mark on the board)"
 kill "$HP" 2>/dev/null; wait "$HP" 2>/dev/null
 
 # a session on the board that is not alive is not a row, and nothing is said about it
 rstart; rsess sidB /x/beta two user; PB=$LP
 round_board "started $RSTART" "session sidGone exempt $RNOW" "session sidB exempt $RNOW"
 sc status
-ck status-round-dead-session "round of account switches since $RTIME: waiting for 0 sessions
-$HEADER_R
-$(want_rowr "$PB" beta two busy 300000 'hot 50m' tmux yes exempt)|0|" "$SC_OUT|$SC_RC|$(cat "$T/err")" "the board knows sidGone, no session of it is alive: the table has the one live row only, rc 0, no error"
+ck status-round-dead-session "$(rline "$RTIME" 0)
+$HEADER
+$(want_row "$PB" 'beta (two)' busy 300000 '熱 50 分' 'standby · exempt' "$D_EXEMPT")|0|" "$SC_OUT|$SC_RC|$(cat "$T/err")" "the board knows sidGone, no session of it is alive: the table has the one live row only, rc 0, no error"
 
 # a name with a space stays one field
 rstart; rsess sidB /x/beta 'fix the bug' user; PB=$LP
 round_board "started $RSTART" "session sidB sent $RNOW"
 sc status
-ck status-round-name-with-space "9|fix the bug|/compact sent" "$(row_of "$PB" | awk -F'\t' '{print NF "|" $3 "|" $9}')" "a name with spaces: nine tab separated fields, the name in the third, the round value in the last"
+ck status-round-name-with-space "7|beta (fix the bug)|standby · /compact sent" "$(row_of "$PB" | awk -F'\t' '{print NF "|" $2 "|" $6}')" "a name with spaces: seven tab separated fields, project and name in the second"
 
 # a round that started today shows the time only, one that started on an earlier day shows the date too
 rstart; rsess sidB /x/beta two user
 round_board "started $RNOW"
 sc status
-ck status-round-today "round of account switches since $(date -d "@$RNOW" +%H:%M): waiting for 1 session" "$(printf '%s\n' "$SC_OUT" | head -n1)" "started today: HH:MM only"
+ck status-round-today "$(rline "$(date -d "@$RNOW" +%H:%M)" 1)" "$(printf '%s\n' "$SC_OUT" | head -n1)" "started today: HH:MM only"
 YEST="$(date -d 'yesterday 12:00' +%s)"
 round_board "started $YEST"
 sc status
-ck status-round-date "round of account switches since $(date -d "@$YEST" '+%m-%d %H:%M'): waiting for 1 session" "$(printf '%s\n' "$SC_OUT" | head -n1)" "started yesterday: MM-DD HH:MM"
+ck status-round-date "$(rline "$(date -d "@$YEST" '+%m-%d %H:%M')" 1)" "$(printf '%s\n' "$SC_OUT" | head -n1)" "started yesterday: MM-DD HH:MM"
 
 # a compacting mark past the TTL on a session that needs no compact is not what the round waits for
 rstart; rsess sidE /x/eps - derived 100000; PE=$LP
 round_board "started $RSTART" "session sidE compacting $((RNOW - 2000))"
 sc status
-ck status-round-stale-compacting "-" "$(row_of "$PE" | cut -f9)" "a compacting mark older than SMART_COMPACT_COMPACT_TTL_SEC, and the round does not wait for the session: -"
+ck status-round-stale-compacting "standby|$D_CONTEXT" "$(col_of "$PE" 6)|$(col_of "$PE" 7)" "a compacting mark older than SMART_COMPACT_COMPACT_TTL_SEC, and the round does not wait for the session: nothing after the phase, not compacting"
 
-# a skipped session shows why when the box still holds a draft (the board has only the mark)
+# waiting with a board: the green row of a round; with a small context (it has compacted) still green
+rstart; live; PW=$LP; srow "$PW" "$LS" idle sidW /x/w - derived; transcript sidW 50000 600
+sstate sidW phase=waiting kind=planned "phase_at=$RNOW" "pc_pid=$BGP"
+round_board "started $RSTART" "session sidW compacted $RNOW"
+sc status
+ck status-round-waiting "waiting · compacted|$D_WAITING_ROUND" "$(col_of "$PW" 6)|$(col_of "$PW" 7)" "waiting, compacted on the board, context 50000: the green waiting row of a round"
+cck status-round-waiting "$PW" "$D_WAITING_ROUND"
+
+# skipped on the board: red when the box still holds a draft (the nudge could not clear it), gray when it does not
 export FAKE_SCREEN_DIR="$T/screens"; rm -rf "$FAKE_SCREEN_DIR"; mkdir -p "$FAKE_SCREEN_DIR"
 RULE="$(printf '─%.0s' 1 2 3 4 5 6 7 8 9 10)" NB=$'\xc2\xa0'
 rstart; rsess sidB /x/beta two user; PB=$LP
 round_board "started $RSTART" "session sidB skipped $RNOW"
 printf '%s\n❯%shello\n%s\n' "$RULE" "$NB" "$RULE" > "$FAKE_SCREEN_DIR/%1"; echo "8 1 0" > "$FAKE_SCREEN_DIR/%1.cursor"
 sc status
-ck status-round-skipped-draft "skipped: input draft" "$(row_of "$PB" | cut -f9)" "skipped, and the pane's input box holds a draft: the reason is given"
+ck status-round-skipped-draft "standby · skipped|$D_DRAFT" "$(col_of "$PB" 6)|$(col_of "$PB" 7)" "skipped, and the pane's input box holds a draft: the red draft row"
+cck status-round-skipped-draft "$PB" "$D_DRAFT"
+rstart; rsess sidBW /x/bw; PBW=$LP; sstate sidBW phase=queued kind=forced "phase_at=$RNOW" "box_wait_pid=$BGP" box_wait_start=0
+round_board "started $RSTART" "session sidBW skipped $RNOW"
+printf '%s\n❯%shello\n%s\n' "$RULE" "$NB" "$RULE" > "$FAKE_SCREEN_DIR/%1"; echo "8 1 0" > "$FAKE_SCREEN_DIR/%1.cursor"
+sc status
+ck status-prio-red-order "$D_BOX" "$(col_of "$PBW" 7)" "the forced flow waits for the box, and skipped with a draft: the box row comes first in the table"
+cck status-prio-red-order "$PBW" "$D_BOX"
+rstart; rsess sidB /x/beta two user; PB=$LP
+round_board "started $RSTART" "session sidB skipped $RNOW"
 printf '%s\n❯%s\n%s\n' "$RULE" "$NB" "$RULE" > "$FAKE_SCREEN_DIR/%1"; echo "2 1 0" > "$FAKE_SCREEN_DIR/%1.cursor"
 sc status
-ck status-round-skipped-plain "skipped" "$(row_of "$PB" | cut -f9)" "skipped, and the box is empty (the draft is gone): skipped alone"
+ck status-round-skipped-plain "standby · skipped|$D_SKIPPED" "$(col_of "$PB" 6)|$(col_of "$PB" 7)" "skipped, and the box is empty: the gray skipped row"
+cck status-round-skipped-plain "$PB" "$D_SKIPPED"
 unset FAKE_SCREEN_DIR
 rm -rf "$SC_TMP_BASE"; mkdir -p "$SC_TMP_BASE"
 
@@ -742,5 +975,20 @@ got="$(roll sidK2 busy "$NOW2")"
 IFS=$'\t' read -r r_tp r_ctx r_hot r_mux r_need <<< "$got"
 ck roll-no-mux "150000|-|no no tmux/screen" "$r_ctx|$r_mux|$r_need" "a transcript but no state: mux -, the need keeps __session_need's reason (no mux comes before the context)"
 ck roll-bad-status "no status starting" "$(roll sidK1 starting "$NOW2" | cut -f5)" "the need is __session_need's, with the status given"
+
+# every 說明 printed by the status calls above fits in 25 Chinese characters (50 columns)
+if [ -s "$DESCS" ]; then
+  wide="$(python3 -I -c '
+import sys, unicodedata
+for line in open(sys.argv[1], encoding="utf-8"):
+    t = line.rstrip("\n")
+    w = sum(2 if unicodedata.east_asian_width(c) in "WF" else 1 for c in t)
+    if w > 50:
+        print("%d %s" % (w, t))
+' "$DESCS")"
+  ck status-desc-width "" "$wide" "every 說明 seen ($(sort -u "$DESCS" | wc -l) different ones) is at most 50 columns wide"
+else
+  bad status-desc-width "說明 seen" "none"
+fi
 
 exit $fail

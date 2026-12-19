@@ -329,10 +329,8 @@ st_all "takeover-mark-cleared-by-session-start" "phase=standby suppress=0 suppre
 # ---- __planned_takeover with a stale expected phase changes nothing ----
 tk() {  # tk <expected> [arg]: runs the hook's __planned_takeover on the current state, prints its rc
   bash -c '
-    . "$1/smart-compact-common.sh"; __HELPER_PATH="$1/hwap-helper.sh"
+    . "$1/hooks/smart-compact-planned.sh"; __HELPER_PATH="$1/hwap-helper.sh"
     SDIR="$2" TPATH="$3" CWD="$4" LOCK="$2/smart-compact-state.lock"
-    __PLANNED_IN_CS=0 __PLANNED_SIGNALED=0
-    eval "$(sed -n "/^__cs_lock() {/,/^}/p; /^__cs_unlock() {/p; /^__cs_leave() {/,/^}/p; /^__hist_of() {/,/^}/p; /^__hist_path() {/,/^}/p; /^__planned_takeover() {/,/^}/p" "$1/hooks/smart-compact-planned.sh")"
     __planned_takeover "${@:5}"; echo "rc=$?"' _ "$T" "$SDIR" "$TP" "$T/cwd" "$@"
 }
 set_state phase=armed dirty=2 armed_key=ARMK
@@ -355,6 +353,23 @@ for exp in nonstandby queued; do
   ck "takeover-forced-owned-$exp" "rc=1" "$(tk "$exp")"
   ck "takeover-forced-owned-$exp-bytes" "$before" "$(cksum < "$SDIR/smart-compact-state")"
 done
+# the window comes from __takeover_window (current + the budget), not from armed_*: with no armed_* at all the
+# suppress still names the budget's account and window; with no budget (no history) or a helper error, armed_*
+# (here empty) stands in
+printf '1\tL\t1\tKEY1\t10\t1\t10\t1\t0\t10\t-\t0\t0\t0\t0\t0\t0\n' > "$HIST"   # c5=10: budget on 5h
+set_state phase=waiting
+ck "takeover-window-5h" "rc=0" "$(tk waiting)"
+st_all "takeover-window-5h-state" "phase=standby suppress=1 suppress_key=KEY1 suppress_win=5h suppress_resets=$((NOW + 9000))"
+printf '1\tL\t1\tKEY1\t10\t1\t10\t1\t0\t-\t1\t0\t0\t0\t0\t0\t0\n' > "$HIST"   # c7=1: budget on 7d
+set_state phase=to-compact
+ck "takeover-window-7d" "rc=0" "$(tk to-compact)"
+st_all "takeover-window-7d-state" "phase=standby suppress=1 suppress_key=KEY1 suppress_win=7d suppress_resets=$((NOW + 90000))"
+printf 'error:cswap_failed\n' > "$T/current"
+set_state phase=waiting armed_key=ARMK armed_win=7d armed_resets=777
+ck "takeover-window-helper-error" "rc=0" "$(tk waiting)"
+st_all "takeover-window-helper-error-state" "phase=standby suppress=1 suppress_key=ARMK suppress_win=7d suppress_resets=777"
+printf 'usage KEY1 50 %s 20 %s 97 99 120 3\n' $((NOW + 9000)) $((NOW + 90000)) > "$T/current"
+rm -f "$HIST"
 
 # ---- commands ----
 # The old skill markers and /smart-compact-exempt are ordinary prompts now (#98): in stopped they pause

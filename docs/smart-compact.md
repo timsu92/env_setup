@@ -196,9 +196,9 @@ hook 不能執行 slash command，所以 smart compact 用 tmux 的 `send-keys` 
 **phase `waiting` 有兩種，第三行有沒有標籤就是分辨的方法**：
 
 - **等帳號**：compact 完之後，gate 在挑帳號或等目前帳號 reset。第三行沒有標籤，第二行是 `⏸  Paused, resuming in <時間>` (還在問 `planned` 的那一小段兩行都沒有字)
-- **等其他 session**：compact 完之後，gate 在等這一輪名單上的 session compact。第三行是 `[waiting for N sessions to compact: …]`。第二行通常沒有 Paused，但全機共用的 hold 檔還有效時 (別的 gate 正在等帳號) 會顯示 `⏸  Paused, resuming in`，因為 `Paused: waiting for` 只給不在 `waiting` 的 session (測試列 `round-waiting-keeps-resuming`)。被擋住 (`held=1`) 的 session 只有在擋住它的 hook 裡的 gate 正在等名單時才有這個標籤，其他時候第三行沒有標籤 (見故事 14 的 statusline)。statusline 不另外標出 `held`，要用 `smart-compact status` 看 round 欄的 `,held`
+- **等其他 session**：compact 完之後，gate 在等這一輪名單上的 session compact。第三行是 `[waiting for N sessions to compact: …]`。第二行通常沒有 Paused，但全機共用的 hold 檔還有效時 (別的 gate 正在等帳號) 會顯示 `⏸  Paused, resuming in`，因為 `Paused: waiting for` 只給不在 `waiting` 的 session (測試列 `round-waiting-keeps-resuming`)。被擋住 (`held=1`) 的 session 只有在擋住它的 hook 裡的 gate 正在等名單時才有這個標籤，其他時候第三行沒有標籤 (見故事 14 的 statusline)。statusline 不另外標出 `held`，要用 `smart-compact status` 看 `smart compact` 欄的 `,held`
 
-沒有進入 phase 的 gate (`PreToolUse`、`UserPromptSubmit`) 也可能在等這兩種東西，差別一樣看第二行，也就是等帳號時是 `⏸  Paused, resuming in`，等其他 session 時是 `⏸  Paused: waiting for …`。另外 Claude Code 的 session 紀錄也有一個 `status` 叫 `waiting`，意思是卡在權限確認之類的對話框，跟上面的 phase 無關。它只出現在清單的 `: <waitingFor>` 與 `smart-compact status` 的 status 欄 (`waiting:<waitingFor>`)。
+沒有進入 phase 的 gate (`PreToolUse`、`UserPromptSubmit`) 也可能在等這兩種東西，差別一樣看第二行，也就是等帳號時是 `⏸  Paused, resuming in`，等其他 session 時是 `⏸  Paused: waiting for …`。另外 Claude Code 的 session 紀錄也有一個 `status` 叫 `waiting`，意思是卡在權限確認之類的對話框，跟上面的 phase 無關。它只出現在清單的 `: <waitingFor>` 與 `smart-compact status` 的 `Claude` 欄 (`waiting:<waitingFor>`)。
 
 spec B 說第三行只在「等可用帳號」的 `waiting` 不加標籤，B 的程式碼對所有 `waiting` 都不加。spec C 之後改成上面的規則。spec C 說名單清空而帳號都用完時第三行不加標籤，程式碼在這一輪有切換失敗的帳號時仍然顯示 `[switch failed: n,n]`，因為實作時把「不加標籤」解讀成不加名單的標籤。
 
@@ -573,7 +573,7 @@ compact 後的 context 本來就還有約 83k 到 133k，context 不到 200000 �
 **statusline**：
 
 - A 在等 B 時，第三行是 `📋 … budget … [waiting for 1 session to compact: <B 的專案>]`，B 有使用者取的名稱時接 ` (<名稱>)`。沒有 ledger 時只有 `[waiting for 1 session to compact: …]`
-- B 照常工作時畫面上沒有任何跟這一輪有關的字，因為只有在等名單的 gate 會寫名單檔。要知道有人在等 B，得看 A 的 statusline，或用 `smart-compact status` (B 那一列的 round 欄是 `to compact`)
+- B 照常工作時畫面上沒有任何跟這一輪有關的字，因為只有在等名單的 gate 會寫名單檔。要知道有人在等 B，得看 A 的 statusline，或用 `smart-compact status` (B 那一列的 `smart compact` 欄是 `… · to compact`)
 - 不在名單上的 session (例如 context 不到 200000) 也沒有變化，照常在舊帳號工作，切帳號時跟著換
 
 ## 10. 帳號到門檻時開始的一輪，其他正在工作的 session 在下一個 tool 事件被拉進來
@@ -673,11 +673,11 @@ D 的框裡有使用者打到一半的字時，送鍵的 gate 跟強制流程一
 - **使用者回應對話框之後**：tool 照常執行。強制切換開始的一輪，E 的下一個 `PreToolUse` 會得到 `switch`，照故事 10 的 B 被拉進來。計畫切換開始的一輪，E 繼續工作，直到它以故事 9 步驟 5 的任一方式 compact
 - **使用者不想處理時**：在另一個終端機下 `smart-compact exempt <E>` (故事 18)，因為 E 停在對話框，打不了 `/smart-compact-skip`
 
-**statusline**：等待者看到的清單會在 E 後面接上原因，例如 `waiting for 1 session to compact: <E 的專案>: permission prompt`，使用者看到就知道要去 E 回應。`smart-compact status` 的 status 欄是 `waiting:<waitingFor>`。E 自己的 phase 與畫面都沒有變。
+**statusline**：等待者看到的清單會在 E 後面接上原因，例如 `waiting for 1 session to compact: <E 的專案>: permission prompt`，使用者看到就知道要去 E 回應。`smart-compact status` 的 `Claude` 欄是 `waiting:<waitingFor>`，說明欄是黃色的「有對話框，其他 session 會等它處理完」。E 自己的 phase 與畫面都沒有變。
 
 ## 13. 點名只等活著、有 tmux/screen、context 夠大的互動 session，看不懂紀錄時退回單一 session
 
-點名排除的 session 不在名單上，`smart-compact status` 的 compact 欄寫出原因 (`no: <原因>`)：
+點名排除的 session 不在名單上，`__session_need` 回的原因如下，`smart-compact status` 的說明欄把它寫成灰色的中文 (故事 18 的對照表)：
 
 - **沒有 tmux/screen**：原因是 `no tmux/screen`。不等它，也不替它送鍵。它的 gate 跟故事 10 的 C 一樣記成 `skipped` 並暫停到名單清空，以前這種 session 會當場切帳號，搶在別人 compact 之前
 - **部署後還沒重開的 session**：`mux` 在 `SessionStart` 才寫，所以 spec C 部署當下已經開著的 session，到下一次 `SessionStart` (startup、resume、clear 或 compact) 之前都算成沒有 tmux/screen
@@ -727,7 +727,7 @@ suppress 不會讓 session 離開名單，`/smart-compact-skip` 會 (故事 9)�
 - **強制流程自己的 compact**：跟上一條一樣記下 prompt 並擋下，`PostCompact` 等到帳號可用、這一輪也結束時，在回到 `standby` 的同一個鎖裡讀出它，先等擋下它的 hook 結束，再照故事 2 的規則送回。擋下時 `interrupted` 改成 0，所以不再送「繼續」(故事 4 的強制 `waiting`)。被 `smart-compact unhold` 或 kill 結束時同樣什麼都不送，SIGKILL 時下一個事件的逾時把保存的 prompt 刪掉 (故事 7) (測試列 `own-wait-prompt-*`)
 - **計畫流程自己的 compact**：同故事 4，使用者的 prompt 接手，回到 `standby` 並設 suppress，`PostCompact` 下一次檢查時結束，不送任何鍵
 
-**statusline**：被擋住的 session phase 是 `waiting`，statusline 不另外標出 `held`。擋住它的 hook 裡的 gate 正在等名單時，第三行是 `[waiting for N sessions to compact: …]`。那個 gate 沒在等名單時 (例如這一次 `planned` 回 `stay`，而登記板還在等全機每 120 秒一次的檢查來清)，第三行沒有標籤，畫面上看不出來。這時要用 `smart-compact status` 看 round 欄有沒有 `,held`。
+**statusline**：被擋住的 session phase 是 `waiting`，statusline 不另外標出 `held`。擋住它的 hook 裡的 gate 正在等名單時，第三行是 `[waiting for N sessions to compact: …]`。那個 gate 沒在等名單時 (例如這一次 `planned` 回 `stay`，而登記板還在等全機每 120 秒一次的檢查來清)，第三行沒有標籤，畫面上看不出來。這時要用 `smart-compact status` 看 `smart compact` 欄有沒有 `,held`。
 
 ## 15. 名單清空後一輪只切一次，不再需要切換時所有 session 一起放行
 
@@ -790,32 +790,72 @@ suppress 不會讓 session 離開名單，`/smart-compact-skip` 會 (故事 9)�
 
 ## 18. 使用者介入時，有人在等它就 skip 或豁免，它在等別人就 unhold
 
-### `smart-compact status` 看得到這一輪在等誰、誰被擋住
+### `smart-compact status` 每個 session 一列，說明欄寫出它現在怎麼了
 
-沒有一輪時只有表格，每個活著的互動 session 一列，欄位是 pid、project、name (只有使用者取過的名稱，否則 `-`)、status、context (看不出來時 `?`)、cache (`hot <剩幾分鐘>m` 或 `cold`)、mux (`tmux`、`screen` 或 `-`)、compact (`yes`，或 `no: <原因>`)。一輪進行中，表格前多一行摘要，每列最後多一欄 round，例如：
+每個活著的互動 session 一列，欄位是：
 
-```
-round of account switches since 14:05: waiting for 2 sessions
-pid   project  name  status                     context  cache    mux     compact                      round
-4101  api      -     busy                       118000   hot 59m  tmux    no: context 118000 < 200000  compacted,held
-4230  web      ui    waiting:permission prompt  254000   hot 40m  tmux    yes                          to compact
-4388  notes    -     idle                       230000   hot 12m  screen  yes                          /compact sent
-4410  tools    -     busy                       90000    hot 59m  tmux    no: context 90000 < 200000   skipped
-```
-
-- **摘要行**：`round of account switches since <時間>: waiting for <n> session(s)`，有切換失敗的帳號時接 `; switch failed for account(s) <n,n>`。時間不是今天時寫成 `MM-DD HH:MM`
-- **round 欄**：
-  - `to compact`：這一輪在等它 compact。叫這個名字而不叫 `waiting`，是為了不跟 status 欄的 `waiting` 撞名
-  - `compacting`、`/compact sent`：這一輪在等它。超過 900 秒的 `compacting` 當成沒有記錄
+- **`pid`**：claude 的 pid
+- **`專案`**：專案名稱 (目錄的最後一段)，使用者用 `/rename` 取過名稱時接在括號裡，例如 `web (ui)`
+- **`Claude`**：Claude Code 自己記的 status，卡在對話框時接 `:<waitingFor>`，原樣顯示 (例如 `waiting:permission prompt`)。這個 `waiting` 是對話框，跟 phase 的 `waiting` 無關
+- **`context`**：看不出來時 `?`
+- **`cache`**：`熱 <剩幾分鐘> 分` 或 `冷`
+- **`smart compact`**：phase (套用 statusline 的逾時規則，逾時的顯示成 `standby`，只有逾時的 `compacting` 照樣寫 `compacting`，配上紅色的說明)，帶 pause 旗標時接 ` +pause` (`paused` 時不接)，這個窗口的 skip 還有效時接 ` +skip`。有一輪在進行而它在登記板或名單上時，再接 ` · ` 與它在這一輪的狀態：
+  - `to compact`：這一輪在等它 compact，登記板上還沒有它的記錄
+  - `/compact sent`、`compacting`：這一輪在等它。超過 900 秒的 `compacting` 當成沒有記錄
   - `compacted`：已經 compact 完，不再等它
   - `exempt`：豁免了，不等它
-  - `skipped`：它不參與，不等它。那個 session 的輸入框現在是草稿時印成 `skipped: input draft`
-  - `-`：它不參與，原因看 compact 欄
-  - 後面接 `,held`：它的 `PostCompact` 正在等 (phase 是 `waiting`，`pc_pid` 活著而且是 smart compact 的 hook)。不只 `held=1` 的外來 compact，在等名單的 `PostCompact` (上例的 api) 也算，這就是 unhold 能放開的對象
+  - `skipped`：它這一輪不參與，不等它
+  - 後面接 `,held`：它的 `PostCompact` 正在等 (phase 是 `waiting`，`pc_pid` 活著而且是 smart compact 的 hook)。不只 `held=1` 的外來 compact，在等名單的 `PostCompact` 也算，這就是 unhold 能放開的對象
+- **`說明`**：照下面的對照表取一條，寫這個 session 現在怎麼了
+
+有一輪在進行時，表格上方多一行 `等其他 session compact 完再一起切帳號：<時間> 開始，還在等 <n> 個`，有切換失敗的帳號時接 `，帳號 <n,n> 切換失敗`。時間不是今天時寫成 `MM-DD HH:MM`。例如：
+
+```
+等其他 session compact 完再一起切帳號：10:15 開始，還在等 3 個
+pid   專案      Claude                     context  cache     smart compact                說明
+2596  api       idle                       48000    熱 58 分  waiting · compacted          已 compact，等大家好了一起切帳號
+2602  web (ui)  waiting:permission prompt  254000   熱 40 分  standby · to compact         有對話框，其他 session 會等它處理完
+2608  notes     busy                       230000   熱 55 分  standby +pause · to compact  已暫停計畫切換，別的 session 會等它進行下一步
+2614  tools     busy                       90000    熱 59 分  standby                      context < 200k，不需要 compact
+2620  infra     idle                       260000   冷        standby                      cache 已冷，不參與 compact
+2626  docs      busy                       280000   熱 60 分  queued · to compact          看不懂輸入框，無法送指令
+```
+
+**說明的顏色看它對別人的影響**：綠是正常運作或已完成，黃是別人在等它而要使用者處理，藍是自己會繼續跑完的步驟，灰是不參與，紅是異常。只在 stdout 是終端機而且 `NO_COLOR` 沒有值時上色，顏色只包住說明欄，所以 `column` 照樣對齊其他欄。同時符合好幾條時取顏色最優先的一條，順序是紅 > 黃 > 藍 > 灰 > 綠，同色依表格順序，文字與顏色來自同一條：
+
+| 情況 | 說明 | 顏色 |
+|---|---|---|
+| 狀態檔是 `compacting`，但已超過 900 秒 | compact 超過 15 分鐘沒結束，可能失敗了 | 紅 |
+| 強制流程在 `queued`/`stopping` 等框看得懂 (故事 2 的〈輸入框看不懂時…〉)，或 `inputbox_fail=1` | 看不懂輸入框，無法送指令 | 紅 |
+| 登記板上是 `skipped`，而框裡現在有草稿 (nudge 清不掉草稿，見故事 11) | 輸入框的草稿清不掉，無法送 compact | 紅 |
+| `paused`，或帶 pause 旗標的 `standby`/`armed`，而且會被等 | 已暫停計畫切換，別的 session 會等它進行下一步 | 黃 |
+| 對話框開著，而且會被等 | 有對話框，其他 session 會等它處理完 | 黃 |
+| `stopped` | agent 停下了，閒置一陣子後 compact | 藍 |
+| `to-compact`、`compacting`、`queued`、`stopping`，或登記板上是 `/compact sent`、`compacting` | 正在 compact | 藍 |
+| `continuing` | 已 compact，正在送「繼續」 | 藍 |
+| 這個窗口下過 skip | 已 skip，用量重置前不會被等 | 灰 |
+| 找不到 transcript | 讀不到對話紀錄，不參與 compact | 灰 |
+| cache 冷 | cache 已冷，不參與 compact | 灰 |
+| context 不到 200000 | context < 200k，不需要 compact | 灰 |
+| 沒有 tmux 或 screen | 不在 tmux/screen 裡，無法自動 compact | 灰 |
+| `Claude` 欄不是 `busy`、`waiting`、`idle`、`shell` | Claude Code 的狀態不明，不參與 compact | 灰 |
+| 登記板上是 `exempt` | 已豁免，這一輪不會被等 | 灰 |
+| 登記板上是 `skipped` (框裡沒有草稿) | 這一輪不參與，不會被等 | 灰 |
+| `waiting`，有一輪在進行 | 已 compact，等大家好了一起切帳號 | 綠 |
+| `waiting`，沒有一輪 | 已 compact，等可以用的帳號 | 綠 |
+| `armed` (沒有 pause 旗標) | 這個 task 做完會 compact 並切帳號 | 綠 |
+| 其他 (`standby`) | 正常運作 | 綠 |
+
+- **黃色只給會被等的 session**：「會被等」是有一輪時點名名單上有它，沒有一輪時點名條件會列它 (cache 熱、context 夠大、有 tmux/screen、沒有 skip)。cache 冷的 `paused` 或對話框不會被等 (故事 11)，所以往下取到灰色的「cache 已冷」，phase 仍寫在 `smart compact` 欄。豁免的也一樣
+- **灰色不給 `waiting`**：compact 完的 context 一定不到 200000，`waiting` 的 session 已經 compact 了，不算「不參與」
+- **灰色的 cache、context、tmux/screen 各自判斷**：點名的 `__session_need` 只回第一個原因 (先看 context 再看 cache)，說明照表格順序，所以兩邊對 context 小而 cache 冷的 session 原因不同
+- **讀框只看不動**：判斷草稿時讀一次 pane 的畫面，不退出 copy mode，也不送任何鍵
+- **說明不超過 25 個中文字寬**：測試列 `status-desc-width` 量所有測試看到的說明
+- spec E 的對照表沒有 `continuing`、找不到 transcript、`Claude` 欄不明、`exempt`、沒有草稿的 `skipped`、沒有一輪的 `waiting` 與登記板上的 `/compact sent`/`compacting`，實作時照現況補上，否則會掉到綠色的「正常運作」
 
 ### 有人在等它，就在那個 session 下 skip，或從任何終端機豁免它
 
-- **`/smart-compact-skip`**：在被等的 session 裡打 (故事 4)。這個窗口內點名不列它，在等名單的 gate 下一圈 (最多 15 秒) 就不再等它 (測試列 `planned-round-skip-not-waited`)，它也不會被 nudge，不論一輪是誰發起的，之後的每一輪也一樣，直到窗口或帳號換了。它不在登記板上留標記，所以 round 欄是 `-`。跟以前的 `/smart-compact-exempt` 不同，它也取消這個窗口的計畫切換，作用到窗口結束而不只當下一輪。強制切換照舊，它的帳號用完時一樣被拉進強制切換，它自己 compact 時登記板記 `compacting`，這一輪也等它 compact 完 (測試列 `skip-forced-still-runs`、`waiting-skip-own-compact-counted`)
+- **`/smart-compact-skip`**：在被等的 session 裡打 (故事 4)。這個窗口內點名不列它，在等名單的 gate 下一圈 (最多 15 秒) 就不再等它 (測試列 `planned-round-skip-not-waited`)，它也不會被 nudge，不論一輪是誰發起的，之後的每一輪也一樣，直到窗口或帳號換了。它不在登記板上留標記，所以 `smart compact` 欄不接 ` · `，只接 ` +skip`，說明是灰色的「已 skip，用量重置前不會被等」。跟以前的 `/smart-compact-exempt` 不同，它也取消這個窗口的計畫切換，作用到窗口結束而不只當下一輪。強制切換照舊，它的帳號用完時一樣被拉進強制切換，它自己 compact 時登記板記 `compacting`，這一輪也等它 compact 完 (測試列 `skip-forced-still-runs`、`waiting-skip-own-compact-counted`)
 - **沒有記下帳號的 skip**：下 skip 時 helper 與 statusline 讀的帳號都不知道 (或狀態檔是升級前留下的、只有 `skip=1`)，skip 就沒有帳號與窗口可比，一直有效到 `SessionStart` 或 resume 為止。這段期間每一輪都不等這個 session、不 nudge 它，計畫切換也一直不會進入 `armed`，statusline 第三行的 ` skip` 會一直在
 - **`smart-compact exempt <session>`**：在任何終端機打，適合卡在很長的 tool 裡、卡在對話框 (故事 12)，或人不在那個 session 前面的情況：
   - 沒有進行中的一輪時印 `smart-compact: no round is on`，以 1 結束。這個檢查在解析 `<session>` 之前，所以打錯名稱也不會被指出
@@ -837,11 +877,11 @@ pid   project  name  status                     context  cache    mux     compac
 - 被 unhold 的如果正是計畫切換開始一輪、在等別人的那個 session，signal 處理不會把它從登記板上拿掉 (只有使用者打字或 claude 結束時會)。這時可能沒有 gate 在等名單，登記板留到有 gate 問到 `planned` 說 `stay`、帳號用完變成強制的一輪，或下一個被擋住的 compact 的 hook 替這一輪切換 (故事 14) 為止，這段期間所有 compact 都會被擋住。登記板留著不是錯，因為 `planned` 還說要切，這一輪就還需要。閒置的 session 也不會沒人送，因為帳號可用的 gate 每 120 秒確認一輪還要不要切時，`planned` 說 `switch` 就照故事 11 的時機 nudge (測試列 `nudge-ok-check-switch`)，而被 unhold 的 session 自己繼續工作，它的 tool 事件就會觸發這個確認
 - 沒有登記板時，`unhold` 也會結束強制流程在 `PostCompact` 等帳號的 hook，效果同故事 4 的 kill
 
-### round 欄還在等 compact 的用 exempt，有 `,held` 的用 unhold
+### `smart compact` 欄還在等 compact 的用 exempt，有 `,held` 的用 unhold
 
 - **statusline 寫著 `waiting for … to compact: X`，而你不想讓 X compact，或 X 一時回不來**：豁免 X，或在 X 裡下 `/smart-compact-skip` (這個窗口之後的每一輪也不等它)
 - **某個 session 已經 compact 完、被擋住了，而你想讓它先在舊帳號接著做**：unhold 它
-- **不確定時**：先 `smart-compact status`，round 欄是 `to compact`、`compacting`、`/compact sent` 的用 exempt，有 `,held` 的用 unhold
+- **不確定時**：先 `smart-compact status`，`smart compact` 欄的 ` · ` 後面是 `to compact`、`compacting`、`/compact sent` 的用 exempt，有 `,held` 的用 unhold
 - **zsh completion 也照這個分**：`smart-compact exempt <TAB>` 只補這一輪還在等的 session，`smart-compact unhold <TAB>` 只補被擋住的。補出來的字是使用者取的名稱、專案、pid、sessionId 中第一個只對到這個 session 的，四個都有歧義的不列
 
 ## 19. subagent 在多 session 下跟故事 5 一樣，只多了「只有 subagent 在跑也算工作中」

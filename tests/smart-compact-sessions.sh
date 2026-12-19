@@ -253,8 +253,8 @@ D_COLD='cache 已冷，不參與 compact'
 D_CONTEXT='context < 200k，不需要 compact'
 D_NO_MUX='不在 tmux/screen 裡，無法自動 compact'
 D_STATUS='Claude Code 的狀態不明，不參與 compact'
-D_EXEMPT='已豁免，這一輪不會被等'
-D_SKIPPED='這一輪不參與，不會被等'
+D_EXEMPT='已豁免，這次切帳號前不會等它'
+D_SKIPPED='這次切帳號前不會等它'
 D_WAITING_ROUND='已 compact，等大家好了一起切帳號'
 D_WAITING='已 compact，等可以用的帳號'
 D_ARMED='這個 task 做完會 compact 並切帳號'
@@ -417,7 +417,9 @@ expl status-box-wait queued "$D_BOX" "the forced flow waits for the box (its bac
 one sidT2b idle; sstate sidT2b phase=stopping kind=forced "phase_at=$NOWS" "box_wait_pid=$BGP" box_wait_start=0
 expl status-box-wait-stopping stopping "$D_BOX" "stopping with the box wait: red box row too"
 one sidT2c idle; sstate sidT2c inputbox_fail=1
-expl status-inputbox-fail standby "$D_BOX" "inputbox_fail=1 (the planned flow could not read the box): red box row"
+expl status-inputbox-fail-not-red standby "$D_STANDBY" "inputbox_fail=1 alone (the planned flow let go of a box it could not read): not red, the statusline alone says so"
+one sidT2e waiting ',"waitingFor":"permission prompt"'; sstate sidT2e inputbox_fail=1
+expl status-inputbox-fail-dialog standby "$D_DIALOG" "inputbox_fail=1 and a dialog the round would wait for: the yellow dialog row"
 one sidT2d idle; sstate sidT2d phase=queued kind=forced "phase_at=$NOWS" "box_wait_pid=$DEAD" box_wait_start=0
 expl status-box-wait-gone standby "$D_STANDBY" "the box wait's process has ended: queued times out to standby, no red row"
 
@@ -468,10 +470,10 @@ one sidT21 busy; sstate sidT21 phase=armed kind=planned "phase_at=$NOWS" skip=1
 expl status-armed-skip 'armed +skip' "$D_SKIP" "armed with a skip: armed +skip"
 
 # priority: red > yellow > blue > gray > green, and the table's order within a color
-one sidP1 idle; sstate sidP1 phase=paused kind=planned "phase_at=$NOWS" inputbox_fail=1
-expl status-prio-red-over-yellow paused "$D_BOX" "paused and inputbox_fail: red beats yellow"
-one sidP2 idle; sstate sidP2 phase=compacting kind=planned "phase_at=$((NOWS - 1000))" inputbox_fail=1
-expl status-prio-red-order compacting "$D_TIMEOUT" "compacting timed out and inputbox_fail: the timeout row comes first in the table"
+one sidP1 waiting ',"waitingFor":"permission prompt"'; sstate sidP1 phase=queued kind=forced "phase_at=$NOWS" "box_wait_pid=$BGP" box_wait_start=0
+expl status-prio-red-over-yellow queued "$D_BOX" "the forced flow waits for the box and a dialog is open: red beats yellow"
+one sidP2 idle; sstate sidP2 phase=compacting kind=planned "phase_at=$((NOWS - 1000))" pause=1
+expl status-prio-red-over-pause 'compacting +pause' "$D_TIMEOUT" "compacting timed out with a pause flag: red beats yellow"
 one sidP3 waiting ',"waitingFor":"permission prompt"'; sstate sidP3 phase=stopped kind=planned "phase_at=$NOWS"
 expl status-prio-yellow-over-blue stopped "$D_DIALOG" "stopped and at a dialog: yellow beats blue"
 one sidP4 waiting ',"waitingFor":"permission prompt"'; sstate sidP4 pause=1
@@ -489,7 +491,7 @@ expl status-waiting-small-context waiting "$D_WAITING" "waiting with a small con
 
 # color: only on a terminal (a pty from script) and without NO_COLOR
 rm -rf "$T/projects" "$SC_TMP_BASE"; mkdir -p "$SC_TMP_BASE"; fresh
-live; CR=$LP; srow "$CR" "$LS" idle sidC1 /x/r - derived; transcript sidC1 300000 600; sstate sidC1 inputbox_fail=1
+live; CR=$LP; srow "$CR" "$LS" idle sidC1 /x/r - derived; transcript sidC1 300000 600; sstate sidC1 phase=queued kind=forced "phase_at=$NOWS" "box_wait_pid=$BGP" box_wait_start=0
 live; CY=$LP; srow "$CY" "$LS" idle sidC2 /x/y - derived; transcript sidC2 300000 600; sstate sidC2 pause=1
 live; CB=$LP; srow "$CB" "$LS" idle sidC3 /x/b - derived; transcript sidC3 300000 600; sstate sidC3 phase=stopped kind=planned "phase_at=$NOWS"
 live; CG=$LP; srow "$CG" "$LS" idle sidC4 /x/g - derived; transcript sidC4 300000 600; sstate sidC4 skip=1
@@ -859,6 +861,14 @@ printf '%s\n❯%shello\n%s\n' "$RULE" "$NB" "$RULE" > "$FAKE_SCREEN_DIR/%1"; ech
 sc status
 ck status-round-skipped-draft "standby · skipped|$D_DRAFT" "$(col_of "$PB" 6)|$(col_of "$PB" 7)" "skipped, and the pane's input box holds a draft: the red draft row"
 cck status-round-skipped-draft "$PB" "$D_DRAFT"
+rstart; rsess sidBW /x/bw; PBW=$LP; sstate sidBW phase=queued kind=forced "phase_at=$RNOW" "box_wait_pid=$BGP" box_wait_start=0
+round_board "started $RSTART" "session sidBW skipped $RNOW"
+printf '%s\n❯%shello\n%s\n' "$RULE" "$NB" "$RULE" > "$FAKE_SCREEN_DIR/%1"; echo "8 1 0" > "$FAKE_SCREEN_DIR/%1.cursor"
+sc status
+ck status-prio-red-order "$D_BOX" "$(col_of "$PBW" 7)" "the forced flow waits for the box, and skipped with a draft: the box row comes first in the table"
+cck status-prio-red-order "$PBW" "$D_BOX"
+rstart; rsess sidB /x/beta two user; PB=$LP
+round_board "started $RSTART" "session sidB skipped $RNOW"
 printf '%s\n❯%s\n%s\n' "$RULE" "$NB" "$RULE" > "$FAKE_SCREEN_DIR/%1"; echo "2 1 0" > "$FAKE_SCREEN_DIR/%1.cursor"
 sc status
 ck status-round-skipped-plain "standby · skipped|$D_SKIPPED" "$(col_of "$PB" 6)|$(col_of "$PB" 7)" "skipped, and the box is empty: the gray skipped row"

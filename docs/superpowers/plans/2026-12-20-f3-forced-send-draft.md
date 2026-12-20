@@ -38,6 +38,7 @@ __send_draft <text> <backend words...>
 - 前提：框是 `draft`。呼叫端已決定要走送出流程 (框裡有字、暫存位被占用)
 - 環境：`SEND_DIR` (記號檔放的目錄，也就是被送的那個 session 的目錄，必填)；`SEND_ON_PAUSE` (選填，函式名，暫停時以 `1`、恢復時以 `0` 呼叫一次)
 - 回傳：`0` 七步都完成，`<text>` 已送出、hook 已放行；`1` 還沒按任何鍵 (框不是 `draft`、草稿以 `/` 開頭、記號寫不進去)，呼叫端可以重新判斷；`2` 已送出輸入框草稿但 `<text>` 沒有送出 (hook 已結束，或放行後草稿會回到框裡)；`3` `<text>` 打進框裡但 Enter 沒送到
+- 呼叫端不能在 `UserPromptSubmit` hook 裡呼叫 (草稿的 hook 要等它結束才會跑)，要交給 hook 結束後才動的程序
 - `<text>` 是 `/compact …` 或「繼續」都可以：第 6 步「框不再是 `<text>`」不成立就暫停，所以「繼續」被擋時不會按 Ctrl+S
 - hook 端：`__send_draft_hook <session dir>`，entry 在 `UserPromptSubmit` 一開始呼叫，`0` 表示這則就是輸入框草稿、已輸出 block，entry 直接結束不跑兩個流程
 - 檔案 (都在 `SEND_DIR`)：`smart-compact-send-mark` (控制端寫，內容 `<pid> <start> <epoch>`)、`smart-compact-send-taken` (hook 把 mark 改名過來)、`smart-compact-send-release` (控制端寫，內容同 mark)、`smart-compact-draft-sent.<時間>.XXXXXX.json` (hook 存的完整 payload，0600)
@@ -57,6 +58,7 @@ __send_draft <text> <backend words...>
 - Ruling: 送出流程走完之後強制流程不寫 `smart-compact-draft` — 輸入框草稿由 Claude Code 放回，compact 之後沒有東西要比對；「繼續」照舊只打進空的框 (F5 再改) — 錯了的代價：無
 - Ruling: 「暫存位本來就空」的 e2e 走現有的 Ctrl+S 路線並確認同樣的四件事 — spec 規定暫存位空著時照舊用 Ctrl+S — 錯了的代價：無
 - Ruling: 「hook 等待中回合結束」只在控制端不擋著回合時會發生 (等框的背景程序)，e2e 用 clock-mode 讓啟動時看不懂框，背景程序送出草稿後 spy 再進 clock-mode 讓它暫停到回合的 `Stop` 之後 — `PreToolUse`/handback 的 hook 本身就是控制端，它沒結束回合不會往下走 — 錯了的代價：情境比較長
+- Ruling (實作中追加): 由 `UserPromptSubmit` (prompt 或 handback) 啟動時不在 hook 裡送，交給等框的背景程序，它等 hook 結束後馬上送 — e2e 實測 Claude Code 在一個 `UserPromptSubmit` hook 還在跑時不執行別的 prompt 的 hook，草稿一直排在佇列裡，控制端等到逾時 — 錯了的代價：這段期間 `smart-compact status` 短暫顯示看不懂輸入框
 - Ruling: 閒著的情境由背景 shell 的 `<task-notification>` 觸發 (handback 的 `UserPromptSubmit`) — 閒著時沒有 tool 事件，只有 prompt 或 handback 能啟動強制流程，而使用者的 prompt 送出後框是空的 — 錯了的代價：無
 
 ## Review Focus

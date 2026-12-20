@@ -37,7 +37,7 @@ spec B 寫的是「兩支 hook 合併成一支、一個狀態機」，程式碼�
 |---|---|---|---|
 | `common-helpers.sh` | `~/.claude/` | (spec F 會改寫) statusline 也要用的：路徑 (暫存目錄只由 `__tmp_dir` 算)、狀態檔讀取與 `__phase_set`、phase 顯示與逾時規則 (兩個流程的逾時表只有 `__phase_expired` 一份，秒數查 `__phase_ttl`)、登記板的讀取 (`__round_read` 與欄位清單 `__RB_VARS`) 與名單檔、ledger 與預算、程序與 tmux 的判斷，以及 statusline 也讀的常數 | `statusline.sh`、`smart-compact-common.sh` |
 | `smart-compact-common.sh` | `~/.claude/` | 兩個流程與 CLI 共用的常數與文字、context 與 cache 熱度的 transcript 掃描、狀態檔寫入與鎖、程序與 prompt 的判斷、讀 hook 輸入的 `__hook_field`、hook 輸出的 JSON、流程的結束碼包裝 (`__rc_file_setup`)。它依序 source `common-helpers.sh` 與下面三個檔 | entry hook、兩個流程、CLI |
-| `smart-compact-input-field.sh` | `~/.claude/` | (spec F 會改寫) 輸入框的判斷、送鍵、草稿的移開與打回、貼上、文字排版 | `smart-compact-common.sh` |
+| `smart-compact-input-field.sh` | `~/.claude/` | (spec F 會改寫) 輸入框的判斷、送鍵、草稿的移開與打回 (nudge)、送出輸入框草稿與 hook 端的擋下、貼上、文字排版 | `smart-compact-common.sh` |
 | `smart-compact-round.sh` | `~/.claude/` | 失敗清單、點名、登記板的寫入與切換權、nudge、窗口 reset 後結束一輪 (`__round_reset_dissolve`) | `smart-compact-common.sh` |
 | `smart-compact-gate.sh` | `~/.claude/` | gate、`cswap`、呼叫 helper (`__HELPER_PATH` 用自己的目錄找 `hwap-helper.sh`)、一輪結束前擋住 compact 的 `__round_hold` | `smart-compact-common.sh` |
 
@@ -99,7 +99,7 @@ hook 不能執行 slash command，所以 smart compact 用 tmux 的 `send-keys` 
 - `queued`：使用者送出的訊息還排在 Claude Code 的佇列裡，見下面
 - `unsure`：找不到輸入框、讀不到游標，或 pane 在 tmux 的某個 mode 裡 (copy mode 只在下面說的情況才是)
 
-只有 `empty` 與 `placeholder` 會送鍵。強制流程與替別人送 `/compact` 的 nudge 遇到 `draft` 時，都先把草稿移開再送 (故事 2 的〈框裡有草稿時先暫存再 compact〉、故事 11)。
+只有 `empty` 與 `placeholder` 會送鍵。強制流程遇到 `draft` 時用 Ctrl+S 暫存或替使用者送出草稿再送 (故事 2 的〈框裡有草稿時，暫存位空著就用 Ctrl+S，被占用就送出輸入框草稿讓 hook 擋下〉)，替別人送 `/compact` 的 nudge 先把草稿移開再送 (故事 11)。
 
 **tmux 的 copy mode 先退出再看**：使用者用滑鼠滾一下畫面，pane 就停在 copy mode，這時打的字都被 copy mode 吃掉。強制流程看自己的輸入框 (包括 compact 之後比對草稿與送「繼續」)、nudge 看別的 session 的輸入框時，`#{pane_in_mode}` 不是 0 就先送一次 `tmux send-keys -t <pane> -X cancel` 退出 copy mode，再重新截畫面、讀游標 (使用者 2026-12-16 決定，#128)。nudge 不分計畫切換還是強制切換的一輪，因為登記板沒有記，為了簡單一律退出。退出 copy mode 不會弄丟任何東西，只是畫面跳回最底下。實測 (tmux 3.4)：pane 不在任何 mode 時這個指令回 1 (`not in a mode`)，沒有任何鍵進到 Claude Code，所以只在 `pane_in_mode` 不是 0 時才送，而在 copy mode (包括捲動過的) 時回 0。clock-mode 這種 `-X cancel` 退不出的 mode，或 copy mode 底下還疊著別的 mode (例如 `choose-tree`) 時，送一次之後仍在 mode 裡，就照舊是 `unsure`，不再送第二次。計畫流程打進自己的 session 時不退出，照舊當成 `unsure` 接手，`smart-compact status` 也只看不退出。
 
@@ -242,7 +242,7 @@ compact 後的 context 大約還有 83k 到 133k (system prompt、tool 定義、
 **phase 變化**：`standby` → `queued` → `stopping` → `compacting` → `waiting` → `standby`
 
 1. **gate 發現要切換**：主 agent 下一次 `PreToolUse` 時，強制流程呼叫 gate，並要求它先別切 (`defer`)。helper 回 `switch <n>`，gate 回傳 5
-2. (spec F 會改寫) **檢查能不能先 compact**：全部成立才啟動流程。context 達到 200000 (故事 6)、找得到 tmux、計畫流程的 phase 是 `standby`、`armed`、`stopped` 或 `paused`、輸入框是 `empty` 或 `placeholder`，或者框裡的草稿能先移開 (見下面〈框裡有草稿時先暫存再 compact〉)。框上方有使用者排隊的訊息時也一樣啟動 (見下面〈有排隊的訊息時照常排 `/compact`〉)，輸入框看不懂時也啟動，只是 `/compact` 晚一點才打 (見下面〈輸入框看不懂時照常要求停下，等框看得懂才打 `/compact`〉)。任一項不成立就再呼叫一次不帶 `defer` 的 gate，當場 `cswap switch`，沒有 compact 也沒有流程。有別的 session 要 compact 時這裡不當場切，而是把自己記成 `skipped` 並暫停到它們 compact 完 (故事 10 的 C)
+2. **檢查能不能先 compact**：全部成立才啟動流程。context 達到 200000 (故事 6)、找得到 tmux、計畫流程的 phase 是 `standby`、`armed`、`stopped` 或 `paused`、輸入框是 `empty` 或 `placeholder`，或者框裡是輸入框草稿 (見下面〈框裡有草稿時，暫存位空著就用 Ctrl+S，被占用就送出輸入框草稿讓 hook 擋下〉)。框上方有使用者排隊的訊息時也一樣啟動 (見下面〈有排隊的訊息時照常排 `/compact`〉)，輸入框看不懂時也啟動，只是 `/compact` 晚一點才打 (見下面〈輸入框看不懂時照常要求停下，等框看得懂才打 `/compact`〉)。任一項不成立就再呼叫一次不帶 `defer` 的 gate，當場 `cswap switch`，沒有 compact 也沒有流程。有別的 session 要 compact 時這裡不當場切，而是把自己記成 `skipped` 並暫停到它們 compact 完 (故事 10 的 C)
 3. **`standby` → `queued`**：持鎖寫入 `phase=queued kind=forced interrupted=1`，然後打入 `/compact ` 加上 `SMART_COMPACT_FORCED_COMPACT_TEXT`。Claude Code 會把這個 `/compact` 排隊，等這個回合結束才執行，不會插在兩個 tool call 之間 (2026-11-19 的 spike 實測)。這個 `PreToolUse` 印出 `additionalContext`，內容是 `SMART_COMPACT_STOP_TEXT`，也就是「帳號用量已到上限…這個工具呼叫或這則訊息處理完就立刻停下，不要再呼叫任何工具…背景的 subagent 與 shell 可以繼續跑…compact 之後系統會叫你繼續」。這個 tool call 本身照常執行，不會被擋。第三行顯示 `[queued]`
 4. **`queued` 期間一律放行**：之後的 `PreToolUse`、`UserPromptSubmit` 不跑 gate，也不再送第二次 `/compact`。`UserPromptSubmit` 另外記下 `ahead=1` (見下面〈有排隊的訊息時照常排 `/compact`〉)。`queued` 沒有逾時，因為一個很長的 tool call 可以讓這個回合拖很久
 5. **主 agent 結束這個回合，`queued` → `stopping`**：`Stop` 事件時，強制流程不看標記，直接改成 `stopping`，第三行顯示 `[stopping]`。它也寫下 `turn_stop`，給 statusline 算回合時間。啟動時有排隊的訊息 (`ahead=1`) 時例外，見下面〈有排隊的訊息時照常排 `/compact`〉
@@ -250,35 +250,52 @@ compact 後的 context 大約還有 83k 到 133k (system prompt、tool 定義、
 7. **compact 完，`compacting` → `waiting`**：`PostCompact` 記下自己的 PID 到 `pc_pid`，再呼叫一次 gate，這次不帶 `defer`，所以 helper 說 `switch <n>` 就當場切換並確認。全部帳號都用完時就在這裡等 (第二行出現 `⏸  Paused`)。挑帳號用的是 gate 的規則 (分數最高的可用帳號，不看資料新舊)，不是計畫流程的 `planned` 查詢。有別的 session 還要 compact 時，這裡先等它們 (故事 10)，gate 放行之後如果還有一輪在進行，也先擋到那一輪結束才做步驟 8 (故事 14)
 8. (spec F 會改寫) **回到 `standby`，送「繼續」**：先把 phase 寫回 `standby`，讓接下來打入的文字不會撞到進行中的流程。因為 `interrupted=1`，輸入框是 `empty` 或 `placeholder` 時打入 `繼續`。框裡有草稿就不送，在 stderr 留下 `smart-compact: account switched after compact; 繼續 not sent (input box: draft)`。框裡是程式移開後回來的草稿時也一樣不送，而草稿是用 Ctrl+S 暫存的話，要等它回來才知道框是不是空的，所以這一步改由背景程序做 (見下一節)。這個「繼續」經過計畫流程的 `UserPromptSubmit` 時，phase 已經是 `standby`，所以只當成一般 prompt，`dirty` 加 1。步驟 7 等待的期間使用者送出了 prompt 時，這一步改送回那則 prompt，不送「繼續」(故事 4 的〈強制切換期間的 prompt 在 compact 前照常送出，在等待時被擋下保存，等待結束後送回〉)
 
-### 框裡有草稿時先暫存再 compact，草稿回來後只比對不送出
+### 框裡有草稿時，暫存位空著就用 Ctrl+S，被占用就送出輸入框草稿讓 hook 擋下
 
-> spec F 會改寫
+步驟 2 遇到框是 `draft` (使用者還沒送出的輸入框草稿) 時，強制流程看框上方有沒有暫存提示 (`draft stashed`) 決定做法。Claude Code 的 Ctrl+S 是只有一格的暫存位：框裡有字時按下去，字移進暫存位 (原本的暫存草稿被蓋掉)、框變空，框是空的時按下去把暫存草稿叫回框裡，而每一次被接受的送出都會把暫存草稿放回框裡 (閒著時在送出當下，忙著時排隊的 `/compact` 在排隊當下，被擋下的 prompt 則不會)。
 
-步驟 2 遇到框是 `draft` 時，強制流程先把草稿移開。Claude Code 的 Ctrl+S 是只有一格的暫存：按下去框裡的文字移進暫存、框變空，框是空的時按會把暫存放回來，而暫存在下一次送出之後自動放回 (閒著時送出的 `/compact` 在 compact 與 `PostCompact` 都結束後放回，忙著時排隊的 `/compact` 在排隊當下就放回)。所以一次啟動只按一次 Ctrl+S，而且是在拿到狀態檔的鎖、寫入 `queued` 之後才按，同時啟動的另一個 hook 看到 `queued` 就不再按。移開的方式看框上方有沒有「已暫存」的提示，以及框裡的文字讀不讀得完整：
+- **沒有暫存提示 (暫存位空著)**：截下框裡每一行存進 `smart-compact-draft` (`mode=stash`)，送一次 Ctrl+S，確認框在 1 秒內變成 `empty` 或 `placeholder` 才打 `/compact`。框的內容超出畫面 (邊框上有 `↑ N more` 或 `↓ N more`) 或有 `[Pasted text …]` 時照樣按，只是存下的行不是完整原文 (`readable=0`)，之後不比對
+- **有暫存提示 (暫存位被占用)**：再按 Ctrl+S 會蓋掉使用者的暫存草稿，所以改成替使用者送出輸入框草稿，由 hook 擋下 (見下面〈送出輸入框草稿的七步〉)。草稿裡有 `[Pasted text …]`、`[...Truncated text …]`、圖片 (`[Image #N]`)，或超出框的高度都照樣送，因為 Claude Code 擋下時會原樣放回 (spec F 的實測)。不寫 `smart-compact-draft`，compact 之後也沒有東西要比對
+- **草稿以 `/` 開頭**：按 Enter 會把它當成指令執行 (`/clear` 會清掉對話)，被擋下的 slash command 也不會放回框裡，所以不送，當成看不懂的框，交給下面〈輸入框看不懂時照常要求停下，等框看得懂才打 `/compact`〉的背景程序等使用者改掉。框超出高度、上橫線是 `↑ N more` 時看不到草稿的第一列，這種草稿認不出來
+- **對話框開著** (`dialog`)：Ctrl+S 會讓對話框拿到焦點，打的字也會被丟掉，所以什麼都不送，hook 每 `SMART_COMPACT_BOX_POLL_SEC` 秒重看一次，等對話框關掉再照上面的規則做，claude 結束了就放棄
+- **有排隊的訊息** (`queued`)：見下面〈有排隊的訊息時照常排 `/compact`〉。框上方的 `Queued` 行不影響這裡的判斷，框裡是 `Press up to edit queued messages` 時當成空的，框裡有草稿時照上面的規則做
 
-- **沒有暫存提示**：截下框裡每一行存進 `smart-compact-draft` (`mode=stash`)，送一次 Ctrl+S，確認框在 1 秒內變成 `empty` 或 `placeholder` 才打 `/compact`。框的內容超出畫面 (邊框上有 `↑ N more` 或 `↓ N more`) 或有 `[Pasted text …]` 時照樣按，只是存下的行不是完整原文 (`readable=0`)，之後不比對
-- **有暫存提示，框裡的文字讀得出來**：再按 Ctrl+S 會蓋掉使用者自己暫存的內容，所以改成從畫面讀回原文 (`__box_unwrap`)，存進 `smart-compact-draft` (`mode=retype`)，游標不在最後一行時先按 Down 移到最後一行 (只按游標下面還有幾行就幾次，因為在最後一行按 Down 會叫出歷史紀錄)，再按 Ctrl+E 移到行尾 (Ctrl+U 只刪到游標為止)，然後按 Ctrl+U 清空 (N 行按 2N−1 次)。一次 `send-keys` 送 64 個以上的鍵會整批被忽略 (2.1.346 實測)，所以每批最多送 40 個。Claude Code 的 Ctrl+U 只刪到游標所在那一列的開頭，Up/Down 也是一列一列走 (2.1.346 實測，見下一點)，而清完再讀一次框，剩下的剛好是草稿的前幾行 (Ctrl+U 從最後一行往上清) 而且比上一輪少，才再清一輪 (最多 4 輪)，其他情況 (使用者這時新打的字、清到一半留下的尾巴) 都停下來，草稿沒有的字一律不清，確認框是空的才往下做。按之前再讀一次框，跟存下的不一樣 (使用者剛好又打了字) 就重新判斷一次再做，打回去的是框裡現在的文字，打 `/compact` 送出，然後立刻把原文放回框裡 (多行的用貼上，見〈hook 靠打字進輸入框來 compact 與送「繼續」〉)，不等 `PreCompact`。回合還在跑時排隊的 `/compact` 一送出，Claude Code 就把使用者自己的暫存放回空的框 (2.1.346 實測約 16 毫秒後，#102)，直接放回原文會跟它接在一起、暫存也空了，所以送出後最多看 0.5 秒：框是空的就繼續等，框裡出現文字而暫存提示還在，那是使用者剛打的字，不放回、不按 Ctrl+S，原文留在備份檔。框裡出現文字而暫存提示不見，而且框上方那一行是空白或靠右的提示 (沒有被靠左的通知蓋住) 時，才當成暫存回來了，先按一次 Ctrl+S 把它收回暫存，等框空了、提示回來才放回原文。提示可能被通知蓋住，或收不回去時，一樣不放回，原文留在備份檔
-- **有暫存提示，草稿超出框的高度** (邊框上有 `↑ N more` 或 `↓ N more`，只有 tmux)：藏起來的行其實捲得出來 (使用者 2026-12-17 決定，#128)，做法是：
-  1. **先確認整個框沒有使用者自己貼的 `[Pasted text …]`** (`__box_tall_scan`)：照 `↑ N`、游標在框裡的哪一列算出要按幾次 Up，移到草稿的第一列，再每次往下 `框的列數 - 1` 列，邊走邊收下捲進畫面的每一列，最後移回原來的位置。藏起來的 placeholder 代表原文從來沒出現在畫面上，所以照下面〈讀不出完整原文〉等。smart compact 自己打回去的多行文字變成 placeholder 時本來就會再貼一次展開，框裡不會留著它的 placeholder
-  2. **存好草稿檔**：收到的每一列用 `__box_unwrap` 拼回原文，照讀得出來的規則存成 `mode=retype`，但標成 `readable=0`，因為打回去之後框仍然只顯示一部分，compact 之後沒辦法在畫面上比對 (只確認框裡有草稿)
-  3. **從最後一列一行一行清** (`__box_clear_tall`)：按 Down 到最後一列 (`↓ M` 加上框裡游標下面還有幾列)、Ctrl+E 到行尾，之後一次只按一個 Ctrl+U，每按一次就重讀框，確認剩下的是草稿的前幾列 (最後一列可能剛被清成空的)、游標還在最後一列，上面藏起來的列隨著清除捲進畫面。使用者按的換行開頭的列要按兩次 (清掉文字、刪掉前面的換行)，自動換行或硬切出來的續列一次就整列不見，哪一種由 `__box_unwrap` 判斷。每次重讀都比對整個看得見的框，不只游標那一列，也確認游標在最後一列的行尾，所以使用者改了別列或移動了游標也會被發現。框裡出現草稿沒有的字、別列被改了、游標不在最後一列行尾，或者 `SMART_COMPACT_BOX_REDRAW_SEC` 秒 (預設 3，閒置時實測重繪只要幾毫秒) 內沒有變成預期的樣子，就停下：先照讀得出來的規則存一份完整原文的備份 (note 寫出路徑)，退出 copy mode (copy mode 裡打的字都給 copy mode)，框是 `draft`、`empty` 或 `placeholder` 而游標在最後一列時，按 Ctrl+E 再把到目前為止清掉的原文打回去 (畫面還是按鍵前的樣子就從按鍵前算，否則把最後按的那個鍵當成已經生效，寧可多打回一列也不要少一列)，其他情況 (對話框開著、游標在別列) 不打，只留備份，然後照 Ctrl+U 之後框沒有變空的規則放棄這次 `/compact`。只看畫面有一個偵測不到的窗口：重讀框之後到 Ctrl+U 抵達之間 (幾十毫秒) 打的鍵，會落在 Ctrl+U 要清的那一列，跟那一列一起被刪掉，畫面看起來仍然符合預期，備份裡也沒有它。使用者接著打的字會在下一次重讀時被發現而停下，所以損失最多是那個窗口裡的鍵。不用 tmux 的 `#{session_activity}` 或 `#{client_activity}` 縮小這個窗口，因為它們是整個 session 或整個 client 的訊號，使用者在同一個 session 的別的 window 打字也會讓清除停下 (使用者決定，#128)。清空時框顯示 Claude Code 的灰字建議 (`placeholder`) 也算清空
-  4. **打 `/compact` 並打回原文**：照讀得出來的規則做 (多行用貼上，變成 placeholder 時再貼一次展開)
+Ctrl+S 之後框沒有變空 (例如 2.1.336 在權限對話框開著時 Ctrl+S 不作用，或者對話框正好在這時跳出來)，就照不能啟動的規則直接切帳號，不打 `/compact`。存下草稿之後、送 Ctrl+S 之前使用者又打了字的話，Ctrl+S 暫存的是新的內容，之後比對的結果就是「不同」。
 
-  **Up/Down 的次數只從框的列數、游標位置與 `N more` 算出來，永遠不移出輸入框**：在第一列按 Up、在最後一列按 Down 的結果不固定 (可能叫出歷史紀錄、沒反應或變成空白行)，所以不依賴也不測。每次移動之後都在 1 秒內確認游標真的停在算好的那一列、總列數沒變，對不上 (例如使用者剛好也在按方向鍵) 就停下，之後不再移動，因為還在路上的鍵會跟從畫面算出來的次數疊在一起。算不出來 (游標不在框裡、數字讀不到) 就不移動，照〈讀不出完整原文〉等。同一個框可能同時被兩個強制流程的 hook (主 agent 與 subagent) 或兩個在等的 gate 的 nudge 看到，兩邊一起移動游標，各自算好的次數就不準了，所以移動游標的整段 (收下每一列、清除) 都拿著這個 pane 的鎖 (`<暫存目錄>/smart-compact-box-<socket 與 pane 的 cksum>.lock`)。收下每一列時拿不到就當成這次讀不出完整原文，不等鎖。清除時最多等 10 秒，因為這時流程已經開始，拿不到就得放棄整次 `/compact`，而拿著鎖的只會是另一次幾秒內就結束的收列。收之前先確認框 0.3 秒內沒變，使用者正在打字時移動游標會讓字打到別的行。收到 placeholder 時把當時畫面的指紋 (各列、兩個數字與游標) 記在同一個路徑的 `.pasted`，畫面沒變就不再收一次，強制流程每 `SMART_COMPACT_BOX_POLL_SEC` 秒、nudge 每一圈都會看，不記的話游標會一直跳
+#### 送出輸入框草稿的七步
 
-  **2.1.346 實測** (e2e 的量測情境 `probe-box-scroll`，pane 100x30)：框最多顯示 10 列。打 40 行之後游標在最後一列，上橫線是 `↑ 30 more`。按 Up 時游標先在框裡往上走，到框裡第 6 列之後畫面跟著捲、游標停在那一列，量到的每一步都是 `框頂 = clamp(游標 - 5, 0, 總列數 - 10)`，`↑ N`、顯示的列數與 `↓ M` 加起來一直是 40，按 Down 回去也一樣。`N more` 數的是畫面上的列，自動換行的一行算兩列，Up 一次也只走一列。在最後一列行尾按 Ctrl+U 把那一列清成空的，再按一次刪掉換行，上面的列就捲下來、`↑` 少 1。自動換行出來的續列一次 Ctrl+U 就整列不見，游標回到上一列行尾、停在換行時吃掉的空白後面，所以停下時打回的續列不另外補空白。三行的草稿游標在中間那行時，Down、Ctrl+E 再按 5 次 Ctrl+U 剛好清乾淨
-- **對話框開著** (`dialog`)：Ctrl+S 會讓對話框拿到焦點，打的字也會被丟掉，所以什麼都不送，hook 每 `SMART_COMPACT_BOX_POLL_SEC` 秒重看一次，等對話框關掉再照上面兩種情況做，claude 結束了就放棄
-- **有排隊的訊息** (`queued`)：見下面〈有排隊的訊息時照常排 `/compact`〉。框上方的 `Queued` 行不影響這裡的判斷，框裡是 `Press up to edit queued messages` 時當成空的，框裡有草稿時照上面的規則移開
-- **有暫存提示，但讀不出完整原文**：有使用者自己貼的 `[Pasted text …]` (包括上一點收下每一列時才看到的)、內容超出畫面而上一點做不完 (鎖被別人拿著、框還在變、游標沒有停在算好的那一列、拼不回原文)。這時沒有辦法不碰使用者的暫存又不弄丟草稿，所以 hook 停在這裡每 `SMART_COMPACT_BOX_POLL_SEC` 秒重看一次框，等到離開這個狀態 (通常是使用者送出或清掉)，claude 結束了就放棄
+控制端 (強制流程，函式 `__send_draft`) 每一步都先看框再決定，每次輪詢與穩定判斷的間隔是 `SMART_COMPACT_SEND_POLL_SEC` (0.05 秒)，「穩定」是連續兩次讀到一樣。框的比較用去掉空白的文字，`Press up to edit queued messages` 當成空的。不在框裡顯示 spinner。
 
-讀回原文時，一行排滿而且沒有空白就當成硬切，行尾放不下下一個字就當成在空白處斷行，兩者都不是就是使用者按的換行，照樣留成換行。這些都只用目前的 pane 寬度判斷，所以畫面上的行如果是別的寬度排出來的 (例如 pane 剛改變寬度、框還沒照新寬度重畫)，較窄寬度的自動換行會被讀成使用者按的換行，打回框裡的文字就比原文多了換行。遇到這種歧義時直接照目前寬度讀，不等它 (使用者 2026-12-13 決定，#107)。#99 曾經在最寬的一行比 pane 窄、而某個讀成換行的地方換成以最寬那一行為寬度也剛好是自動換行或硬切時整段不讀，等它離開這個狀態，但這會讓 `fix the bug` / `thanks` 這種第一行最長的普通多行草稿永遠讀不回來，所以 #107 拿掉了。剛好打在排滿那一格之後的空白、斷行處多打的空白，以及剛好按在可以自動換行之處的換行，排出來的畫面一樣，分不出來，前一種會被讀成硬切，後兩種都會被讀成一個空白。
+1. **讀一次框**：確認是 `draft`，不需要讀完整的草稿
+2. **寫下記號，按 Enter**：記號是 session 目錄的 `smart-compact-send-mark`，內容是 `<控制端 pid> <它的啟動時間> <寫下的時間>`。草稿的 `UserPromptSubmit` 開始並等待
+3. **等框已經不是送出前的草稿，而且穩定**：以「框變了」當起點，不以「hook 已經開始」當起點，因為 CPU 忙的時候畫面可能比 hook 晚更新
+4. **框裡有東西才按 Ctrl+S，確認框變空**：閒著時 Claude Code 在送出的當下把暫存草稿叫回框裡，這一下把它存回去。框是空的 (忙著時暫存草稿不會回來) 就不按，因為這時按會把暫存草稿叫出來
+5. **等 hook 拿走記號、框是空的，打 `/compact …`，確認框剛好是它才按 Enter**：`/compact` 顯示 `Queued`，等草稿的 hook 回應之後才執行
+6. **等框不再是 `/compact` 並穩定，框裡有東西 (送出 `/compact` 也會叫回暫存草稿) 就再按一次 Ctrl+S，確認框變空**：送的是「繼續」而被擋下時，框一直是「繼續」，這一步不會成立，所以不會把「繼續」存進暫存位
+7. **確認框是空的，寫下放行檔** (`smart-compact-send-release`)：hook 回 block，Claude Code 把輸入框草稿放回空的框裡，排隊的 `/compact` 接著執行 (忙著時等回合結束)
 
-Ctrl+S 之後框沒有變空 (例如 2.1.336 在權限對話框開著時 Ctrl+S 不作用，或者對話框正好在這時跳出來)，就照不能啟動的規則直接切帳號，不打 `/compact`。Ctrl+U 之後框沒有變空時也一樣，而框裡已經不是原本的草稿 (清到一半，或使用者正好在打字) 時，先把存下的原文打回去，免得草稿不見。存下草稿之後、送 Ctrl+S 之前使用者又打了字的話，Ctrl+S 暫存的是新的內容，之後比對的結果就是「不同」。
+整段中位數約 0.6 秒，CPU 爭用時約 1.1 秒 (spec F 的實測)。
 
-compact 完、帳號可用之後，`PostCompact` 依移開的方式收尾：
+**由 prompt 或 handback 觸發時交給背景程序**：Claude Code 在一個 `UserPromptSubmit` hook 還在跑的時候不會執行別的 prompt 的 `UserPromptSubmit` hook (#133 的 e2e 實測，草稿一直排在佇列裡)，所以由 `UserPromptSubmit` 啟動的流程不在 hook 裡送，照〈輸入框看不懂時照常要求停下，等框看得懂才打 `/compact`〉開等框的背景程序，它等 hook 結束後馬上看框 (不先等 `SMART_COMPACT_BOX_POLL_SEC`)，再照這七步送。這段期間 `box_wait_pid` 是背景程序，所以 `smart-compact status` 會短暫顯示「看不懂輸入框，無法送指令」。由 `PreToolUse` 啟動時 hook 本身就是控制端，草稿的 hook 照常在按 Enter 時開始。
+
+**不符預期時暫停**：任何一步看到對話框或看不懂的框 (`unsure`)，或者超過 `SMART_COMPACT_SEND_GRACE_SEC` (1 秒) 還沒等到這一步預期的框，就不按下一個鍵，改成每 `SMART_COMPACT_SEND_PAUSE_POLL_SEC` (0.5 秒) 重看一次，等框回到這一步預期的狀態再繼續。暫停期間強制流程把自己的 pid 寫進 `box_wait_pid`，所以 `smart-compact status` 跟等框的背景程序一樣顯示「看不懂輸入框，無法送指令」，繼續時清回 0 (在背景程序裡本來就是它的 pid，不動)。不另外偵測使用者是不是在打字，因為整段只有約 0.6 秒。暫存草稿跟輸入框草稿一字不差 (只差空白也算) 時第 3 步永遠不成立，就照暫停與下面的逾時處理。
+
+**hook 端** (`__send_draft_hook`，由 entry 在 `UserPromptSubmit` 分派兩個流程之前呼叫)：
+
+- **記號之後第一則不是 handback 的 prompt 就是輸入框草稿**：把記號改名成 `smart-compact-send-taken` (兩個 hook 同時到時只有一個改名成功)，整份 payload (prompt 與 `attachments` 的圖檔路徑) 存成 session 目錄的 `smart-compact-draft-sent.<時間>.XXXXXX.json` (0600) 當備份，不自動打回，只在放回失敗時讓使用者找得到。兩個流程都不會看到這則 prompt，所以它不算使用者說話、不開回合，也不會被存成要重送的 prompt。不拿畫面讀到的文字跟 prompt 比對，因為控制端按下的 Enter 送出的一定是框裡的內容
+- **handback 一律放行，不拿走記號**：`<task-notification>` 與 `<agent-message` 開頭的 prompt 被擋下會被 Claude Code 直接丟掉
+- **等放行檔**：放行檔的內容跟記號一樣才算。控制端程序不在了、entry 收到 TERM 或 HUP，或者等滿 `SMART_COMPACT_SEND_WAIT_SEC` (120 秒，Claude Code 給 `UserPromptSubmit` 的 timeout 長得多，所以逾時由這裡決定) 時也一樣 block，輸入框草稿絕不送出。逾時時草稿可能跟還在框裡的暫存草稿接在一起，中間隔一個換行
+- **過期的記號**：寫下超過 `SMART_COMPACT_SEND_WAIT_SEC` 的記號直接刪掉，那則 prompt 照兩個流程的規則處理。Enter 沒有變成 prompt 時留下的記號因此不會擋到很久以後真正要送的 prompt
+- **使用者在流程中自己送出的 prompt**：排在輸入框草稿之後，記號已經被拿走，照兩個流程現有的規則處理 (`queued` 時放行並記 `ahead=1`)
+
+**控制端放棄時**：hook 已經不在等 (逾時)，或某個鍵送不出去，就不再按任何鍵。已經按過 Enter 的話先寫下放行檔，草稿的 hook 不論什麼時候開始都會立刻 block。`/compact` 沒送出時照不能啟動的規則把流程放回去並直接切帳號，輸入框草稿由 Claude Code 放回框裡。`/compact` 打進框裡而 Enter 沒送到時，草稿會接在它後面放回，stderr 說明備份在哪裡。
+
+#### compact 之後
+
+compact 完、帳號可用之後，`PostCompact` 依做法收尾：
 
 - **Ctrl+S 暫存的**：草稿要等 `PostCompact` 結束才回到框裡，所以比對不能在 `PostCompact` 裡做。`PostCompact` 結束前開一個背景程序，它不持有 hook 的任何輸出 (Claude Code 等 hook 的輸出結束才算 hook 結束)，訊息寫到 session 目錄的 `smart-compact-restore.log`。它先等 hook 結束，再等最多 `SMART_COMPACT_RESTORE_WAIT_SEC` 秒，直到框裡出現草稿而且連續兩次讀到的一樣，然後跟存下的行比對，只留下一行說明，不按任何鍵。存下的行不是完整原文 (`readable=0`) 時不比對，草稿回來就結束。claude 是在 hook 還在跑的時候先找好的 (連同啟動時間，pid 被重複使用也認得出來)，claude 結束了就什麼都不打。背景程序有自己的 process group 並忽略 SIGHUP，所以 Claude Code 結束 hook 的 process group 或終端機關掉時不會一起被殺。2.1.346 實測 (#102)，Claude Code 不會對 hook 留下的背景程序送 signal，也不會等它們，只要它們不持有 hook 的 stdout。草稿一直沒有回來而框是空的，`interrupted=1` 時才送「繼續」
-- **清空後打回的**：草稿已經在框裡，`PostCompact` 直接比對，在 stderr 留下說明，不送「繼續」。超出框高度的草稿 (`readable=0`) 只確認框裡有草稿，說明是 `a draft is back in the input box (not compared: it was not readable whole)`
+- **送出輸入框草稿的**：草稿在 compact 開始前就已經放回框裡，所以框是 `draft`，「繼續」照步驟 8 的規則不送
 - **有排隊的訊息**：`PostCompact` 收尾時框上方有 `Queued` 行，就什麼都不送，也不開背景程序，因為那則訊息在 hook 結束時送出，暫存的草稿跟著回到框裡，背景程序再按 Enter 就會疊在它後面。背景程序等草稿回來時看到排隊的訊息也一樣停下，什麼都不打
 
 ### 有排隊的訊息時照常排 `/compact`
@@ -286,10 +303,10 @@ compact 完、帳號可用之後，`PostCompact` 依移開的方式收尾：
 回合或 hook 還在跑時使用者送出的訊息會排進佇列，框上方顯示那則訊息與 `⎿  Queued · …` (見〈有排隊的訊息時不碰輸入框〉)。強制流程啟動時遇到這個畫面不直接切帳號，而是照常打 `/compact` 加 Enter，讓它排在那則訊息後面 (使用者 2026-12-13 決定，#106)。直接切帳號會讓這個 session 在新帳號全價重讀整段 context，而排隊的訊息通常只有一點點，跑完也不會把用量用到 100%，所以直接切帳號只當最後手段。
 
 - **佇列的實測** (2.1.346，#102)：回合結束後，排在前面的訊息單獨送成一輪，下一輪才執行排在後面的 `/compact`，它被當成 slash command，`PreCompact` 與 `PostCompact` 都照常觸發，不會跟訊息併成同一個 prompt。`PostCompact` 正在跑時排進去的也一樣。`/compact` 本身不觸發 `UserPromptSubmit`。但兩則一般文字排在一起時會併成一輪，所以「繼續」與重送的 prompt 在有排隊的訊息時仍然不送。另外，tool 還在跑時排進去的訊息，2.1.346 會跟那個 tool 的結果一起交給正在跑的回合 (`The user sent a new message while you were working: …`)，不另外成為一輪 (#106 的 e2e `busy-queued-ahead` 實測)，`/compact` 一樣在回合結束後才執行
-- (spec F 會改寫) **判斷框的方式**：只在這一步把框上方的 `Queued` 行當成不存在 (`BOX_QUEUED_OK=1`)，框裡是 `Press up to edit queued messages` 而游標在提示符號後面時當成 `empty`，框裡有草稿時照上一節先暫存或清空。其他地方 (送「繼續」、重送 prompt、nudge) 照舊把它當成 `queued`
+- (spec F 會改寫) **判斷框的方式**：只在這一步把框上方的 `Queued` 行當成不存在 (`BOX_QUEUED_OK=1`)，框裡是 `Press up to edit queued messages` 而游標在提示符號後面時當成 `empty`，框裡有草稿時照上一節暫存或送出。其他地方 (送「繼續」、重送 prompt、nudge) 照舊把它當成 `queued`
 - **`ahead=1`**：排在前面的訊息會先跑一輪，所以啟動時寫入 `ahead=1`。下一個 `Stop` 是那則訊息之前的回合結束，phase 留在 `queued` 並把 `ahead` 清成 0，那則訊息的回合結束時的 `Stop` 才進入 `stopping`。`stopping` 有 120 秒的逾時，如果第一個 `Stop` 就進入 `stopping`，那則訊息的回合跑得久一點就會逾時，流程回到 `standby` 而再打一次 `/compact`。啟動時看過框之後、打 `/compact` 之前才排進去的訊息，由打字前最後一眼 (`__forced_last_look`) 認出來，`/compact` 送出後補寫 `ahead=1`。兩者之間剛好有 `Stop` 把 phase 改成 `stopping` 時，改回 `queued` 並把 `ahead` 當成已經用掉 (測試列 `start-late-queued-*`)。最後一眼截完畫面之後、`/compact` 打進去之前才送出的訊息，畫面上看不到，但回合中送出的訊息在按 Enter 時就觸發 `UserPromptSubmit` (#102)，所以 `UserPromptSubmit` 看到 phase 是 `queued` 時就在鎖底下寫入 `ahead=1` (測試列 `start-late-prompt-*`)。`/compact` 打進去之後才送出的訊息排在它後面，這時寫的 `ahead=1` 只讓 phase 多留在 `queued` 一個 `Stop`，而 `/compact` 在 `queued` 時開始一樣認得，所以不用分辨是哪一種。`queued` 沒有逾時，而排在前面的訊息被併進正在跑的回合，或者是不會產生回合的指令時，沒有第二個 `Stop`，`/compact` 在 `queued` 時就開始，`PreCompact` 照樣認得
 - **排隊的是觸發流程的 prompt 自己**：回合進行中送出的 prompt 在按 Enter 時就觸發 `UserPromptSubmit`，hook 執行時框上方畫的就是這則 prompt。處理方式一樣，`/compact` 排在後面，這則 prompt 照下一節存下並擋下，Claude Code 把它從佇列拿掉、放回框裡 (2.1.346，#106 的 e2e `busy-prompt` 實測)。差別是這時還有一個回合在跑，所以也設 `stop_pending=1`，主 agent 下一次 tool 事件時帶出停下指示 (跟 subagent 觸發的流程一樣，送到時 `interrupted=1`)。切完帳號後照下一節送回被擋下的 prompt，不另外送「繼續」
-- (spec F 會改寫) **流程還是不能啟動時**：例如框裡的草稿暫存不了，照不能啟動的規則直接切帳號
+- **流程還是不能啟動時**：例如 Ctrl+S 之後框沒有變空，或送出輸入框草稿之後 `/compact` 沒送出，照不能啟動的規則直接切帳號
 
 ### 輸入框看不懂時照常要求停下，等框看得懂才打 `/compact`
 
@@ -298,16 +315,16 @@ compact 完、帳號可用之後，`PostCompact` 依移開的方式收尾：
 啟動時輸入框是 `unsure` (畫面上找不到框、讀不到游標、pane 在退不出的 tmux mode 裡，copy mode 則先退出再看) 時，強制流程跟對話框開著時一樣等它，而不是直接切帳號，因為直接切帳號會讓這個 session 在新帳號全價重讀整段 context (使用者 2026-12-16 決定，#116)：
 
 1. **照常啟動**：持鎖寫入 `queued`，跟框看得懂時一樣升級計畫流程的 phase、記下 `interrupted` 或 `stop_pending`，也照觸發的種類送出停下指示 (`additionalContext` 或擋下 prompt)，因為停下指示不經過輸入框。差別是不打 `/compact`。由 prompt 觸發時看不出有沒有回合在跑，所以一律設 `stop_pending=1`，沒有回合時它在 `PreCompact` 被清掉
-2. **背景程序接手**：hook 開一個背景程序，寫法跟〈框裡有草稿時先暫存再 compact〉收尾用的那個一樣 (不持有 hook 的任何輸出、有自己的 process group、忽略 SIGHUP)，訊息也寫進 `smart-compact-restore.log`，最後一行是 `box follower done`。它的 PID 寫進 `box_wait_pid`，在它開起來之前先用 hook 自己的 PID 佔位，所以 hook 在這之間被殺掉時，phase 一樣會逾時。hook 不等它，照常結束
-3. **每隔幾秒重看輸入框**：背景程序先等 hook 結束 (由 prompt 觸發時，Claude Code 要等 hook 結束才把被擋下的 prompt 放回框裡)，之後每 `SMART_COMPACT_BOX_POLL_SEC` 秒看一次框。看到對話框或讀不完整的暫存草稿時，跟 hook 本來的做法一樣繼續等
-4. **看得懂之後照原本的規則打 `/compact`**：框是空的就直接打，有草稿就照〈框裡有草稿時先暫存再 compact〉先暫存或清空 (被擋下而放回框裡的 prompt 也當成草稿)，打之前最後再看一次框有沒有排隊的訊息。打出去之後把 `box_wait_pid` 清成 0，之後跟一般的強制流程一樣 compact、切帳號、送「繼續」或送回被擋下的 prompt
+2. **背景程序接手**：hook 開一個背景程序，寫法跟〈框裡有草稿時，暫存位空著就用 Ctrl+S，被占用就送出輸入框草稿讓 hook 擋下〉收尾用的那個一樣 (不持有 hook 的任何輸出、有自己的 process group、忽略 SIGHUP)，訊息也寫進 `smart-compact-restore.log`，最後一行是 `box follower done`。它的 PID 寫進 `box_wait_pid`，在它開起來之前先用 hook 自己的 PID 佔位，所以 hook 在這之間被殺掉時，phase 一樣會逾時。hook 不等它，照常結束
+3. **每隔幾秒重看輸入框**：背景程序先等 hook 結束 (由 prompt 觸發時，Claude Code 要等 hook 結束才把被擋下的 prompt 放回框裡)，之後每 `SMART_COMPACT_BOX_POLL_SEC` 秒看一次框 (替由 prompt 或 handback 觸發的流程送出輸入框草稿時，第一次不等)。看到對話框時，跟 hook 本來的做法一樣繼續等
+4. **看得懂之後照原本的規則打 `/compact`**：框是空的就直接打，有草稿就照〈框裡有草稿時，暫存位空著就用 Ctrl+S，被占用就送出輸入框草稿讓 hook 擋下〉暫存或送出 (被擋下而放回框裡的 prompt 也當成草稿)，打之前最後再看一次框有沒有排隊的訊息。打出去之後把 `box_wait_pid` 清成 0，之後跟一般的強制流程一樣 compact、切帳號、送「繼續」或送回被擋下的 prompt
 5. **背景程序結束的時機**：每次看框之前先讀狀態檔，phase 不再是 `queued`/`stopping`，或 `box_wait_pid` 不是自己 (使用者自己打了 `/compact` 或發生 auto-compact，流程照常往 `compacting` 走，或者 `SessionStart`、逾時讓流程回到 `standby`) 就什麼都不打，直接結束。claude 結束了也一樣。`/compact` 送出之前 (`__box_submit` 打字之前) 也再讀一次，流程這時已經被接手的話就不送出，已經用 Ctrl+S 暫存的草稿再按一次 Ctrl+S 放回框裡，清空的草稿打回去
 
 **等框時的 `Stop`**：主 agent 停下時照常從 `queued` 變成 `stopping`，但 `stopping` 的 120 秒量的是「已經排好的 `/compact` 一直沒開始」，等框時 `/compact` 還沒打，所以帶著 `box_wait_pid` 的 `queued` 與 `stopping` 只在背景程序不在時才逾時 (`__phase_expired`，statusline 用同一條規則)。背景程序打出 `/compact` 時，`stopping` 改回 `queued` 並重新計時，因為 agent 已經停下，`/compact` 會立刻執行，而使用者這段期間送出 prompt 開始了新的回合時，那個回合的 `Stop` 才進入 `stopping`。最後一眼看到排隊的訊息時寫入 `ahead=1`，理由同〈有排隊的訊息時照常排 `/compact`〉。
 
 **一輪照樣等它**：這段期間 phase 是 `queued`，登記板上也沒有把它記成 `skipped`，所以點名照常列它，別的 session compact 完也等它，不會先切帳號，跟對話框開著時一樣。nudge 不挑 `queued` 的 session，所以也不會替它打 `/compact`。nudge 照原本的規則把它算成正在工作的 session：`status` 是 `busy` 時，閒置的 session 要等它開始 compact (或 cache 快冷掉時照常立刻送) 才被 nudge (故事 11 步驟 2)，窗口 reset 時也不因它結束這一輪 (故事 15)。理由是時間到了照樣會 nudge，不擋並不會讓閒置 session 更常在 cache 熱的時候 compact，反而多一條規則。cache 冷了點名就不再等它，跟其他 session 一樣 (#127)。
 
-**打不出去時**：背景程序暫存或清空草稿之後框沒有變空，或者 `/compact` 的 Enter 沒送到，就跟 hook 裡不能啟動時一樣，把 phase 與升級改掉的東西放回去 (只在狀態檔還是這次啟動寫的 `queued`/`stopping`、`box_wait_pid` 還是自己時)，再由背景程序呼叫不帶 `defer` 的 gate 直接切帳號。gate 等帳號的期間，每次睡之前與切換之前都確認狀態檔的 phase、kind、`phase_at` 還是放回去時寫的樣子 (`__forced_fallback_ok`)，同一個 session 這時又開始了新的流程 (強制流程再次啟動，或計畫流程進入 `armed`) 就停下，不替它切帳號。這個檢查也在 helper 回 `switch` 之後、gate 動登記板之前做一次，所以新流程開始的一輪裡，這個 session 不會被舊的 gate 記成 `skipped`，別的 session 照樣等新流程 compact。流程已經被接手而沒有放回去時，不切帳號，被擋下的 prompt 也留給接手的那次 compact 的 `PostCompact` 送回。使用者在等框期間下了 `/smart-compact-pause` 或 `/smart-compact-resume` 的話，pause 與 suppress 保留使用者改過的值，不放回啟動前的樣子，而原本是 `paused`、pause 旗標被使用者清掉的，放回成 `stopped`，跟 resume 一個 `paused` 的結果一樣。
+**打不出去時**：背景程序暫存草稿之後框沒有變空、送出輸入框草稿之後 `/compact` 沒送出，或者 `/compact` 的 Enter 沒送到，就跟 hook 裡不能啟動時一樣，把 phase 與升級改掉的東西放回去 (只在狀態檔還是這次啟動寫的 `queued`/`stopping`、`box_wait_pid` 還是自己時)，再由背景程序呼叫不帶 `defer` 的 gate 直接切帳號。gate 等帳號的期間，每次睡之前與切換之前都確認狀態檔的 phase、kind、`phase_at` 還是放回去時寫的樣子 (`__forced_fallback_ok`)，同一個 session 這時又開始了新的流程 (強制流程再次啟動，或計畫流程進入 `armed`) 就停下，不替它切帳號。這個檢查也在 helper 回 `switch` 之後、gate 動登記板之前做一次，所以新流程開始的一輪裡，這個 session 不會被舊的 gate 記成 `skipped`，別的 session 照樣等新流程 compact。流程已經被接手而沒有放回去時，不切帳號，被擋下的 prompt 也留給接手的那次 compact 的 `PostCompact` 送回。使用者在等框期間下了 `/smart-compact-pause` 或 `/smart-compact-resume` 的話，pause 與 suppress 保留使用者改過的值，不放回啟動前的樣子，而原本是 `paused`、pause 旗標被使用者清掉的，放回成 `stopped`，跟 resume 一個 `paused` 的結果一樣。
 
 沒有 tmux 的 session 根本看不到框，不屬於這一節，照舊直接切帳號 (故事 7 的〈沒有 tmux 時不會自動 compact〉)。
 
@@ -655,7 +672,7 @@ compact 後的 context 本來就還有約 83k 到 133k，context 不到 200000 �
    - cache 快冷掉，或沒有正在工作的 session 擋著 (見步驟 2)
 4. **一個一個看輸入框再送**：每個候選先在鎖外檢查輸入框，再拿機器鎖重讀登記板，確認還沒人送，然後：
    - 框是 `empty` 或 `placeholder` 時，打入 `/compact ` 加 `SMART_COMPACT_NUDGE_COMPACT_TEXT`，送成功才記 `session D sent`。這段摘要指示說明這次 compact 是因為機器要切帳號、不是使用者要求的，並要求 compact 之後不要開始新工作，等使用者的下一個指令
-   - (spec F 會改寫) 框是 `draft` 時照故事 2 的〈框裡有草稿時先暫存再 compact〉先把草稿移開，送出後記 `sent`，這一輪照常等它 (見下面〈框裡有草稿時，先暫存再送，這一輪照常等它〉)。例外是 tmux 上框裡的文字剛好是這段 nudge (去掉空白後相同)，代表上次文字送到了而 Enter 沒送到，這時只補送 Enter 並記 `sent`
+   - (spec F 會改寫) 框是 `draft` 時照下面〈框裡有草稿時，先暫存再送，這一輪照常等它〉先把草稿移開，送出後記 `sent`，這一輪照常等它 (見下面〈框裡有草稿時，先暫存再送，這一輪照常等它〉)。例外是 tmux 上框裡的文字剛好是這段 nudge (去掉空白後相同)，代表上次文字送到了而 Enter 沒送到，這時只補送 Enter 並記 `sent`
    - 框是 `dialog` (對話框開著) 或 `unsure` (例如找不到框) 時什麼都不做也不記，下一圈再看。tmux 的 copy mode 不算，看之前先退出 (〈hook 靠打字進輸入框來 compact 與送「繼續」〉)
    - 兩個等待中的 gate 同時挑到 D 時，第二個在鎖底下看到第一個的 `sent`，所以只送一次 (測試列 `nudge-two-waiters-one-send`)，框裡有草稿時 Ctrl+S 也只有一次 (測試列 `nudge-two-waiters-one-stash`)
 5. **D compact**：D 閒著，`/compact` 立刻執行。`PreCompact` 把 D 記成 `compacting`，D 的計畫流程如果在 `armed`，這時接手 (回到 `standby` 並設 suppress)。`PostCompact` 記 `compacted`，因為這不是 D 自己流程的 compact，D 被擋住直到這一輪結束 (故事 14)
@@ -671,12 +688,12 @@ compact 後的 context 本來就還有約 83k 到 133k，context 不到 200000 �
 
 > spec F 會改寫
 
-D 的框裡有使用者打到一半的字時，送鍵的 gate 跟強制流程一樣先把草稿移開 (同一組 helper，故事 2)，不再像以前一樣記 `skipped` 就不管它：
+D 的框裡有使用者打到一半的字時，送鍵的 gate 先把草稿移開，不再像以前一樣記 `skipped` 就不管它：
 
 - **沒有暫存提示**：截下框裡每一行，送一次 Ctrl+S，確認框在 1 秒內變成 `empty` 或 `placeholder` 才打 `/compact`。框的內容超出畫面時照樣按，因為 Ctrl+S 收走的是整段文字
 - **有暫存提示，框裡的文字讀得出來**：再按 Ctrl+S 會蓋掉使用者自己暫存的內容，所以改成讀回原文、用 Ctrl+U 清空、打 `/compact` 送出，再立刻把原文放回框裡 (多行的用貼上)。清空之前再讀一次框，跟剛才看到的不一樣 (使用者正在打字) 就這一圈不送
-- **有暫存提示，草稿超出框的高度** (tmux)：跟強制流程一樣先移動游標收下每一列，確認沒有 `[Pasted text …]`，再從最後一列一行一行清、打 `/compact` 送出並立刻打回原文 (故事 2 的同一點)，記 `sent`，這一輪照常等它。收下每一列是在佔住 `sent` 之前做的，跟其他看框的步驟一樣，兩個 gate 同時看時靠 pane 的鎖不會一起移動游標，而收完會把游標移回原位，所以佔不到的那個 gate 動過的游標也回到原處。清除時的重讀發現使用者在打字就停下、打回清掉的原文，跟 Ctrl+U 之後框沒有變空一樣處理
-- **有暫存提示，但讀不出完整原文** (有 `[Pasted text …]`，包括藏在畫面外的，或者上一點做不完)：這一圈不送，也不記 `skipped`，下一圈再看。強制流程會停在這裡等，nudge 不等，因為它還要照顧其他 session
+- **有暫存提示，草稿超出框的高度** (tmux)：先移動游標收下每一列，確認沒有 `[Pasted text …]`，再從最後一列一行一行清、打 `/compact` 送出並立刻打回原文，記 `sent`，這一輪照常等它。收下每一列是在佔住 `sent` 之前做的，跟其他看框的步驟一樣，兩個 gate 同時看時靠 pane 的鎖不會一起移動游標，而收完會把游標移回原位，所以佔不到的那個 gate 動過的游標也回到原處。清除時的重讀發現使用者在打字就停下、打回清掉的原文，跟 Ctrl+U 之後框沒有變空一樣處理
+- **有暫存提示，但讀不出完整原文** (有 `[Pasted text …]`，包括藏在畫面外的，或者上一點做不完)：這一圈不送，也不記 `skipped`，下一圈再看，因為它還要照顧其他 session
 
 等框變空要 sleep，而登記板的鎖底下不能 sleep，所以 gate 先在鎖底下記 `session D sent` 佔住，放開鎖之後才送 Ctrl+S 或清空，同時等待的另一個 gate 在鎖底下看到這個 `sent` 就不送，所以 D 只會收到一次 Ctrl+S 與一次 `/compact`。框沒有變空 (例如對話框正好在這時跳出來) 時把佔住的 `sent` 改成 `skipped`，這一輪不等它，也不打 `/compact`。鍵送不出去，或者清空之前框已經變了，就把原本那一行放回去，下一圈再試。這些改動只在登記板還是佔住時那一輪、上面還是自己佔住的那一行時才做，D 自己的 `PreCompact` 已經寫了 `compacting`，或登記板已經換成另一輪的話就留著。
 
@@ -978,10 +995,10 @@ pid   專案      Claude                     context  cache     smart compact   
 
 > spec F 會改寫
 
-強制流程與 nudge 把移開的草稿寫進那個 session 的目錄，整份寫好或完全不寫，權限 0600：
+強制流程用 Ctrl+S 暫存的草稿與 nudge 移開的草稿寫進那個 session 的目錄 (送出輸入框草稿時不寫)，整份寫好或完全不寫，權限 0600：
 
 - **`mode=`**：`stash` (用 Ctrl+S 暫存，Claude Code 會自己放回來)、`retype` (用 Ctrl+U 清掉，`/compact` 之後打回去) 或 `retype-pending` (清掉之後 `/compact` 的 Enter 沒送到，還沒打回去)
-- **`readable=`**：1 表示後面的行是完整的文字，之後能在畫面上比對。0 表示比對不了：有捲動標記或 `[Pasted text …]` 而行不完整 (`stash`)，或者行是移動游標收下的完整文字，但打回去之後框仍然超出畫面 (`retype`，故事 2 的〈有暫存提示，草稿超出框的高度〉)
+- **`readable=`**：1 表示後面的行是完整的文字，之後能在畫面上比對。0 表示比對不了：有捲動標記或 `[Pasted text …]` 而行不完整 (`stash`)，或者行是移動游標收下的完整文字，但打回去之後框仍然超出畫面 (`retype`，nudge 收下超出框高度的草稿時，故事 11)
 - **`round=<id> at=<epoch>`**：只有 nudge 寫的檔有，讓那個 session 的 `PostCompact` 分辨是不是這一輪的草稿
 - **`text=`**：只有 `retype-pending` 有，是要打回去的原文，`\` 寫成 `\\`、換行寫成 `\n`
 - **`saved=`**：草稿另外存了一份 (`smart-compact-draft-saved.*`) 時的路徑，只認 `__draft_saved_ok` 承認的路徑
@@ -1017,10 +1034,14 @@ pid   專案      Claude                     context  cache     smart compact   
 | `SMART_COMPACT_SWITCH_CLAIM_TTL_SEC` | 120 | 切換權的租約，過期就由別人接手 | `smart-compact-common.sh` |
 | `SMART_COMPACT_CACHE_TTL_SEC` | 3600 | 最後一次請求之後 cache 還熱多久 | `smart-compact-common.sh` |
 | `SMART_COMPACT_NUDGE_SOON_PCT` | 18 | cache 剩下的時間不超過 TTL 的這個百分比時，閒置 session 不等正在工作的 session 就被 nudge (故事 11) | `smart-compact-common.sh` |
-| `SMART_COMPACT_BOX_POLL_SEC` | 2 | (spec F 會改寫) 有暫存提示而草稿讀不完整時，強制流程多久再看一次框，也是背景程序等框讀得完整的間隔 | `hooks/smart-compact-forced.sh` |
+| `SMART_COMPACT_BOX_POLL_SEC` | 2 | 對話框開著時強制流程多久再看一次框，也是背景程序等框看得懂、等被擋下的 prompt 讀得完整的間隔 | `hooks/smart-compact-forced.sh` |
 | `SMART_COMPACT_BOX_REDRAW_SEC` | 3 | (spec F 會改寫) 清除超出框高度的草稿時，每按一次鍵等框重畫的上限 (整數秒，最少 1) | `smart-compact-input-field.sh` |
 | `SMART_COMPACT_RESTORE_WAIT_SEC` | 10 | (spec F 會改寫) `PostCompact` 結束後等 Ctrl+S 暫存的草稿回到框裡多久，超過就當成沒有回來 | `hooks/smart-compact-forced.sh` |
 | `SMART_COMPACT_RESTORE_GIVEUP_SEC` | 900 | (spec F 會改寫) 背景程序等 hook 結束與等框讀得完整的上限 | `hooks/smart-compact-forced.sh` |
+| `SMART_COMPACT_SEND_POLL_SEC` | 0.05 | 送出輸入框草稿時每次輪詢與穩定判斷的間隔 | `smart-compact-input-field.sh` |
+| `SMART_COMPACT_SEND_GRACE_SEC` | 1 | 送出輸入框草稿的一步超過這麼久還沒等到預期的框就暫停 | `smart-compact-input-field.sh` |
+| `SMART_COMPACT_SEND_PAUSE_POLL_SEC` | 0.5 | 暫停時多久重看一次框 | `smart-compact-input-field.sh` |
+| `SMART_COMPACT_SEND_WAIT_SEC` | 120 | hook 擋著輸入框草稿等控制端放行的上限，也是記號過期的年齡 | `smart-compact-input-field.sh` |
 | `SMART_COMPACT_PROMPT_HOOK_WAIT_SEC` | 10 | 送回被擋下的 prompt 之前，等擋下它的 hook 結束的上限 (故事 14) | `hooks/smart-compact-forced.sh` |
 | `SMART_COMPACT_TYPE_BACK_WAIT_SEC` | 30 | 指令後面多打的文字打回框裡之前，等這次 hook 結束的上限 (故事 20) | `hooks/smart-compact-planned.sh` |
 | `SMART_COMPACT_TYPE_BACK_TRIES` | 50 | 打回上面那段文字之前最多看幾次框 (每次隔 0.2 秒) | `hooks/smart-compact-planned.sh` |

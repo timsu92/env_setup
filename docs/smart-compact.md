@@ -258,7 +258,7 @@ compact 後的 context 大約還有 83k 到 133k (system prompt、tool 定義、
 - **有暫存提示 (暫存位被占用)**：再按 Ctrl+S 會蓋掉使用者的暫存草稿，所以改成替使用者送出輸入框草稿，由 hook 擋下 (見下面〈送出輸入框草稿的七步〉)。草稿裡有 `[Pasted text …]`、`[...Truncated text …]`、圖片 (`[Image #N]`)，或超出框的高度都照樣送，因為 Claude Code 擋下時會原樣放回 (spec F 的實測)。不寫 `smart-compact-draft`，compact 之後也沒有東西要比對
 - **草稿以 `/` 開頭**：按 Enter 會把它當成指令執行 (`/clear` 會清掉對話)，被擋下的 slash command 也不會放回框裡，所以不送，當成看不懂的框，交給下面〈輸入框看不懂時照常要求停下，等框看得懂才打 `/compact`〉的背景程序等使用者改掉。框超出高度、上橫線是 `↑ N more` 時看不到草稿的第一列，這種草稿認不出來
 - **對話框開著** (`dialog`)：Ctrl+S 會讓對話框拿到焦點，打的字也會被丟掉，所以什麼都不送，hook 每 `SMART_COMPACT_BOX_POLL_SEC` 秒重看一次，等對話框關掉再照上面的規則做，claude 結束了就放棄
-- **有排隊的訊息** (`queued`)：見下面〈有排隊的訊息時照常排 `/compact`〉。框上方的 `Queued` 行不影響這裡的判斷，框裡是 `Press up to edit queued messages` 時當成空的，框裡有草稿時照上面的規則做
+- **有排隊的訊息** (`queued`)：見下面〈有排隊的訊息時照常排 `/compact`〉。框上方的 `Queued` 行不影響這裡的判斷，框裡是 `Press up to edit queued messages` 時當成空的，框裡有草稿時照上面的規則做。送出輸入框草稿時也照送 (spec 的第 1 步寫「沒有排隊的訊息」)，因為排隊訊息的 `UserPromptSubmit` 在它按 Enter 時就跑完了，不會搶記號，而 `/compact` 排在兩者後面，`ahead=1` (測試列 `send-queued-ahead`)
 
 Ctrl+S 之後框沒有變空 (例如 2.1.336 在權限對話框開著時 Ctrl+S 不作用，或者對話框正好在這時跳出來)，就照不能啟動的規則直接切帳號，不打 `/compact`。存下草稿之後、送 Ctrl+S 之前使用者又打了字的話，Ctrl+S 暫存的是新的內容，之後比對的結果就是「不同」。
 
@@ -268,27 +268,28 @@ Ctrl+S 之後框沒有變空 (例如 2.1.336 在權限對話框開著時 Ctrl+S 
 
 1. **讀一次框**：確認是 `draft`，不需要讀完整的草稿
 2. **寫下記號，按 Enter**：記號是 session 目錄的 `smart-compact-send-mark`，內容是 `<控制端 pid> <它的啟動時間> <寫下的時間>`。草稿的 `UserPromptSubmit` 開始並等待
-3. **等框已經不是送出前的草稿，而且穩定**：以「框變了」當起點，不以「hook 已經開始」當起點，因為 CPU 忙的時候畫面可能比 hook 晚更新
+3. **等框已經不是送出前的草稿，而且穩定**：以「框變了」當起點，不以「hook 已經開始」當起點，因為 CPU 忙的時候畫面可能比 hook 晚更新。框裡有字而暫存提示還在時不算成立，見下面〈不符預期時暫停〉
 4. **框裡有東西才按 Ctrl+S，確認框變空**：閒著時 Claude Code 在送出的當下把暫存草稿叫回框裡，這一下把它存回去。框是空的 (忙著時暫存草稿不會回來) 就不按，因為這時按會把暫存草稿叫出來
 5. **等 hook 拿走記號、框是空的，打 `/compact …`，確認框剛好是它才按 Enter**：`/compact` 顯示 `Queued`，等草稿的 hook 回應之後才執行
-6. **等框不再是 `/compact` 並穩定，框裡有東西 (送出 `/compact` 也會叫回暫存草稿) 就再按一次 Ctrl+S，確認框變空**：送的是「繼續」而被擋下時，框一直是「繼續」，這一步不會成立，所以不會把「繼續」存進暫存位
+6. **等框不再是 `/compact` 並穩定，框裡有東西 (送出 `/compact` 也會叫回暫存草稿) 就再按一次 Ctrl+S，確認框變空** (暫存提示還在時同第 3 步)：送的是「繼續」而被擋下時，框一直是「繼續」，這一步不會成立，所以不會把「繼續」存進暫存位
 7. **確認框是空的，寫下放行檔** (`smart-compact-send-release`)：hook 回 block，Claude Code 把輸入框草稿放回空的框裡，排隊的 `/compact` 接著執行 (忙著時等回合結束)
 
 整段中位數約 0.6 秒，CPU 爭用時約 1.1 秒 (spec F 的實測)。
 
-**由 prompt 或 handback 觸發時交給背景程序**：Claude Code 在一個 `UserPromptSubmit` hook 還在跑的時候不會執行別的 prompt 的 `UserPromptSubmit` hook (#133 的 e2e 實測，草稿一直排在佇列裡)，所以由 `UserPromptSubmit` 啟動的流程不在 hook 裡送，照〈輸入框看不懂時照常要求停下，等框看得懂才打 `/compact`〉開等框的背景程序，它等 hook 結束後馬上看框 (不先等 `SMART_COMPACT_BOX_POLL_SEC`)，再照這七步送。這段期間 `box_wait_pid` 是背景程序，所以 `smart-compact status` 會短暫顯示「看不懂輸入框，無法送指令」。由 `PreToolUse` 啟動時 hook 本身就是控制端，草稿的 hook 照常在按 Enter 時開始。
+**由 prompt 或 handback 觸發時交給背景程序**：#133 的 e2e (2.1.346) 實測到，handback 的 `UserPromptSubmit` hook 當控制端時，草稿的 `UserPromptSubmit` hook 在那個 hook 結束之前都沒有開始，草稿一直排在佇列裡。`PreToolUse` 當控制端時，草稿的 hook 在按 Enter 時就開始。只測了這兩種，spec〈送「繼續」〉說「agent 忙著時兩個 hook 同時跑」(兩則排隊的 prompt 都不是在 hook 裡送的)，兩者不衝突但範圍不同，F5 送「繼續」時要重新確認它搶記號的條件。由 `UserPromptSubmit` 啟動的流程因此不在 hook 裡送，照〈輸入框看不懂時照常要求停下，等框看得懂才打 `/compact`〉開等框的背景程序，它等 hook 結束後馬上看框 (不先等 `SMART_COMPACT_BOX_POLL_SEC`)，再照這七步送。這段期間 `box_wait_pid` 是背景程序，所以 `smart-compact status` 會短暫顯示「看不懂輸入框，無法送指令」。由 `PreToolUse` 啟動時 hook 本身就是控制端，草稿的 hook 照常在按 Enter 時開始。
 
-**不符預期時暫停**：任何一步看到對話框或看不懂的框 (`unsure`)，或者超過 `SMART_COMPACT_SEND_GRACE_SEC` (1 秒) 還沒等到這一步預期的框，就不按下一個鍵，改成每 `SMART_COMPACT_SEND_PAUSE_POLL_SEC` (0.5 秒) 重看一次，等框回到這一步預期的狀態再繼續。暫停期間強制流程把自己的 pid 寫進 `box_wait_pid`，所以 `smart-compact status` 跟等框的背景程序一樣顯示「看不懂輸入框，無法送指令」，繼續時清回 0 (在背景程序裡本來就是它的 pid，不動)。不另外偵測使用者是不是在打字，因為整段只有約 0.6 秒。暫存草稿跟輸入框草稿一字不差 (只差空白也算) 時第 3 步永遠不成立，就照暫停與下面的逾時處理。
+**不符預期時暫停**：任何一步看到對話框或看不懂的框 (`unsure`)，或者超過 `SMART_COMPACT_SEND_GRACE_SEC` (1 秒) 還沒等到這一步預期的框，就不按下一個鍵，改成每 `SMART_COMPACT_SEND_PAUSE_POLL_SEC` (0.5 秒) 重看一次，等框回到這一步預期的狀態再繼續。暫停期間強制流程把自己的 pid 寫進 `box_wait_pid`，所以 `smart-compact status` 跟等框的背景程序一樣顯示「看不懂輸入框，無法送指令」，繼續時清回 0 (在背景程序裡本來就是它的 pid，不動)。不另外偵測使用者是不是在打字，因為整段只有約 0.6 秒，但按 Ctrl+S 之前一定確認暫存提示已經不見：框裡有字而提示還在，代表暫存位沒有被叫空，框裡是使用者剛打的字，這時按 Ctrl+S 會把它存進暫存位、蓋掉暫存草稿，所以照暫停處理 (等框變空，或逾時後草稿接在使用者的字後面放回)。提示被通知列蓋住而看不到時照樣按。暫存草稿跟輸入框草稿一字不差 (只差空白也算) 時第 3 步永遠不成立，就照暫停與下面的逾時處理。
 
 **hook 端** (`__send_draft_hook`，由 entry 在 `UserPromptSubmit` 分派兩個流程之前呼叫)：
 
 - **記號之後第一則不是 handback 的 prompt 就是輸入框草稿**：把記號改名成 `smart-compact-send-taken` (兩個 hook 同時到時只有一個改名成功)，整份 payload (prompt 與 `attachments` 的圖檔路徑) 存成 session 目錄的 `smart-compact-draft-sent.<時間>.XXXXXX.json` (0600) 當備份，不自動打回，只在放回失敗時讓使用者找得到。兩個流程都不會看到這則 prompt，所以它不算使用者說話、不開回合，也不會被存成要重送的 prompt。不拿畫面讀到的文字跟 prompt 比對，因為控制端按下的 Enter 送出的一定是框裡的內容
 - **handback 一律放行，不拿走記號**：`<task-notification>` 與 `<agent-message` 開頭的 prompt 被擋下會被 Claude Code 直接丟掉
 - **等放行檔**：放行檔的內容跟記號一樣才算。控制端程序不在了、entry 收到 TERM 或 HUP，或者等滿 `SMART_COMPACT_SEND_WAIT_SEC` (120 秒，Claude Code 給 `UserPromptSubmit` 的 timeout 長得多，所以逾時由這裡決定) 時也一樣 block，輸入框草稿絕不送出。逾時時草稿可能跟還在框裡的暫存草稿接在一起，中間隔一個換行
-- **過期的記號**：寫下超過 `SMART_COMPACT_SEND_WAIT_SEC` 的記號直接刪掉，那則 prompt 照兩個流程的規則處理。Enter 沒有變成 prompt 時留下的記號因此不會擋到很久以後真正要送的 prompt
+- **過期的記號**：沒有放行檔、控制端程序也不在，而且寫下超過 `SMART_COMPACT_SEND_WAIT_SEC` 的記號才算過期，直接刪掉，那則 prompt 照兩個流程的規則處理。Enter 沒有變成 prompt 時留下的記號因此不會擋到很久以後真正要送的 prompt。有放行檔就表示控制端已經按過 Enter (放棄時也會寫)，所以不論多晚都擋下，因為草稿的 hook 可能被別的 `UserPromptSubmit` hook 往後推到控制端放棄之後。代價是 Enter 沒有變成 prompt 時，下一則 prompt 會被擋一次 (放回框裡、有備份)
+- **Esc**：hook 等待中使用者按 Esc，Claude Code 取消這個 hook (送 TERM，控制端的 hook 也一起被取消)，之後把同一則 prompt 再送一次 (2.1.346 的 e2e `send-draft-pause-esc` 實測)。所以收到 TERM 或 HUP 時 hook 把拿走的記號放回去再 block，再送的那一次一樣被當成輸入框草稿擋下，不會落到強制流程變成要重送的 prompt。這時 phase 可能停在 `queued`，等下一個事件依逾時規則處理
 - **使用者在流程中自己送出的 prompt**：排在輸入框草稿之後，記號已經被拿走，照兩個流程現有的規則處理 (`queued` 時放行並記 `ahead=1`)
 
-**控制端放棄時**：hook 已經不在等 (逾時)，或某個鍵送不出去，就不再按任何鍵。已經按過 Enter 的話先寫下放行檔，草稿的 hook 不論什麼時候開始都會立刻 block。`/compact` 沒送出時照不能啟動的規則把流程放回去並直接切帳號，輸入框草稿由 Claude Code 放回框裡。`/compact` 打進框裡而 Enter 沒送到時，草稿會接在它後面放回，stderr 說明備份在哪裡。
+**控制端放棄時**：hook 已經不在等，或某個鍵送不出去，就不再按任何鍵。離 hook 的等待結束不到 2 秒時也不再按鍵，免得鍵落在 hook 放回草稿之後。框裡還留著打到一半或沒送出的 `/compact …` 時，只要剩下的是它的開頭就用 Ctrl+E、Ctrl+U 清掉，因為草稿接在它後面放回的話，使用者一按 Enter 草稿就變成 compact 的指示。之後寫下放行檔，草稿的 hook 不論什麼時候開始都會立刻 block。`/compact` 沒送出時照不能啟動的規則把流程放回去並直接切帳號，輸入框草稿由 Claude Code 放回框裡，stderr 說明備份在哪裡。`/compact` 送出了而它叫回的暫存草稿存不回暫存位時，流程照常進行，stderr 說明暫存草稿在框裡、草稿接在它下面。
 
 #### compact 之後
 

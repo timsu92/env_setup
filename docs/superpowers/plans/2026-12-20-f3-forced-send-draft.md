@@ -37,8 +37,10 @@ __send_draft <text> <backend words...>
 ```
 - 前提：框是 `draft`。呼叫端已決定要走送出流程 (框裡有字、暫存位被占用)
 - 環境：`SEND_DIR` (記號檔放的目錄，也就是被送的那個 session 的目錄，必填)；`SEND_ON_PAUSE` (選填，函式名，暫停時以 `1`、恢復時以 `0` 呼叫一次)
-- 回傳：`0` 七步都完成，`<text>` 已送出、hook 已放行；`1` 還沒按任何鍵 (框不是 `draft`、草稿以 `/` 開頭、記號寫不進去)，呼叫端可以重新判斷；`2` 已送出輸入框草稿但 `<text>` 沒有送出 (hook 已結束，或放行後草稿會回到框裡)；`3` `<text>` 打進框裡但 Enter 沒送到
-- 呼叫端不能在 `UserPromptSubmit` hook 裡呼叫 (草稿的 hook 要等它結束才會跑)，要交給 hook 結束後才動的程序
+- 回傳：`0` 七步都完成，`<text>` 已送出、hook 已放行；`1` 還沒按任何鍵 (框不是 `draft`、草稿以 `/` 開頭、記號寫不進去)，呼叫端可以重新判斷；`2` 已送出輸入框草稿但 `<text>` 沒有送出；`3` `<text>` 打進框裡但沒有送出 (剩下的部分能清就先清掉)；`4` `<text>` 送出了，但它叫回的暫存草稿存不回暫存位，留在框裡 (草稿接在下面放回、暫存位空的)。2 到 4 都已寫放行檔，草稿一定被擋下
+- hook 拿走記號之後，回傳前會等它結束 (最多 1 秒)，所以呼叫端回傳後看到的框就是之後的樣子。2 到 4 之後呼叫端要重新看框，不能直接重試
+- 不能在**被送的那個 session** 的 `UserPromptSubmit` hook 裡呼叫 (草稿的 hook 要等它結束才會跑，2.1.346 實測 handback 的 hook 當控制端的情況)。從別的 session 的 hook 送 (F4 的 nudge) 不受限
+- 離 hook 等待結束 (`SMART_COMPACT_SEND_WAIT_SEC`) 不到 2 秒時不再按鍵
 - `<text>` 是 `/compact …` 或「繼續」都可以：第 6 步「框不再是 `<text>`」不成立就暫停，所以「繼續」被擋時不會按 Ctrl+S
 - hook 端：`__send_draft_hook <session dir>`，entry 在 `UserPromptSubmit` 一開始呼叫，`0` 表示這則就是輸入框草稿、已輸出 block，entry 直接結束不跑兩個流程
 - 檔案 (都在 `SEND_DIR`)：`smart-compact-send-mark` (控制端寫，內容 `<pid> <start> <epoch>`)、`smart-compact-send-taken` (hook 把 mark 改名過來)、`smart-compact-send-release` (控制端寫，內容同 mark)、`smart-compact-draft-sent.<時間>.XXXXXX.json` (hook 存的完整 payload，0600)
@@ -59,6 +61,11 @@ __send_draft <text> <backend words...>
 - Ruling: 「暫存位本來就空」的 e2e 走現有的 Ctrl+S 路線並確認同樣的四件事 — spec 規定暫存位空著時照舊用 Ctrl+S — 錯了的代價：無
 - Ruling: 「hook 等待中回合結束」只在控制端不擋著回合時會發生 (等框的背景程序)，e2e 用 clock-mode 讓啟動時看不懂框，背景程序送出草稿後 spy 再進 clock-mode 讓它暫停到回合的 `Stop` 之後 — `PreToolUse`/handback 的 hook 本身就是控制端，它沒結束回合不會往下走 — 錯了的代價：情境比較長
 - Ruling (實作中追加): 由 `UserPromptSubmit` (prompt 或 handback) 啟動時不在 hook 裡送，交給等框的背景程序，它等 hook 結束後馬上送 — e2e 實測 Claude Code 在一個 `UserPromptSubmit` hook 還在跑時不執行別的 prompt 的 hook，草稿一直排在佇列裡，控制端等到逾時 — 錯了的代價：這段期間 `smart-compact status` 短暫顯示看不懂輸入框
+- Ruling (第 1 輪): hook 先看放行檔，跟記號一樣就不論年齡一律 block。過期只限「沒有放行檔、控制端不在、超過等待時間」 — 草稿的 hook 可能被別的 UPS hook 推到控制端放棄之後，走過期路徑會把草稿送給 model — 錯了的代價：Enter 沒變成 prompt 時下一則 prompt 被擋一次 (放回框裡、有備份)
+- Ruling (第 1 輪): 第 3、6 步框裡有字而暫存提示還在時不按 Ctrl+S，照暫停處理 — 提示還在代表暫存位沒被叫空，框裡是使用者的字，按下去會蓋掉暫存草稿。拿掉的 `start-draft-hint-retype-user-typed` 是同一條規則 — 錯了的代價：那次流程等到逾時、直接切帳號
+- Ruling (第 1 輪): 放棄前清掉框裡的 `<text>` (剩下的是它的開頭才清)，離 hook 等待結束不到 2 秒不再按鍵 — 草稿接在 `/compact …` 後面放回時，使用者一按 Enter 就變成 compact 的指示 — 錯了的代價：控制端最多少等 2 秒
+- Ruling (第 1 輪): hook 收到 TERM/HUP 時把記號放回去 — e2e 實測 Esc 會取消草稿的 hook 並再送一次同一則 prompt，那一次落到強制流程會被存成要重送的 prompt — 錯了的代價：別的原因的 TERM 之後下一則 prompt 被擋一次
+- Ruling (第 1 輪): 第 1 步照樣允許排隊的訊息 (spec 寫「沒有排隊的訊息」) — 沿用 #106「`/compact` 排在使用者的訊息後面」，排隊訊息的 hook 在它按 Enter 時就跑完，不會搶記號 — 錯了的代價：無，closing-a-plan 時把 spec 第 1 步改寫
 - Ruling: 閒著的情境由背景 shell 的 `<task-notification>` 觸發 (handback 的 `UserPromptSubmit`) — 閒著時沒有 tool 事件，只有 prompt 或 handback 能啟動強制流程，而使用者的 prompt 送出後框是空的 — 錯了的代價：無
 
 ## Review Focus

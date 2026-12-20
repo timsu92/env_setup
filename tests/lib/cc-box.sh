@@ -50,8 +50,9 @@
 # to expand`; the text behind placeholder N is $CC/pastes/N. Pasting the same
 # text again while its placeholder is in the box expands it in place.
 # cc_pasted <N> <text> registers a placeholder the test put into the rows itself. A bracketed paste
-# of a line of $CC/images (an image file's path) shows as `[Image #N]`, numbered with the pastes. M-Enter
-# starts a new row.
+# of a line of $CC/images (an image file's path) shows as `[Image #N]`, numbered with the pastes, and the
+# path is logged to $CC/pasted-images; with the knob image-late it shows only at the next capture (Claude
+# Code reads the file first). M-Enter starts a new row.
 CC="$T/cc"; mkdir -p "$CC" "$T/screens"
 export CC FAKE_SCREEN_DIR="$T/screens"
 cat > "$T/cc.sh" <<'CCEOF'
@@ -117,7 +118,9 @@ paste() {
   # an image file's path (listed in $CC/images) becomes `[Image #N]`, numbered with the pastes
   if [ -e "$CC/images" ] && grep -qxF -- "$t" "$CC/images"; then
     k=$(( $(cat "$CC/paste-n" 2>/dev/null || echo 0) + 1 )); echo "$k" > "$CC/paste-n"
-    append "[Image #$k]"; return
+    printf '%s\n' "$t" >> "$CC/pasted-images"
+    if [ -e "$CC/image-late" ]; then echo "[Image #$k]" > "$CC/late"; else append "[Image #$k]"; fi
+    return
   fi
   [ -s "$CC/rows" ] && mapfile -t rows < "$CC/rows"
   mkdir -p "$CC/pastes"
@@ -159,6 +162,7 @@ case "$1" in
   draw) draw; exit 0 ;;
   capture)
     n=$(( $(cat "$CC/ncap" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$CC/ncap"
+    [ -e "$CC/late" ] && { append "$(cat "$CC/late")"; rm -f "$CC/late"; draw; }
     [ -e "$CC/on-capture" ] && bash "$CC/on-capture" "$n"
     exit 0 ;;
 esac

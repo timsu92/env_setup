@@ -111,6 +111,33 @@ s_blocked_slash_image() {
   ok "the model got the command's text" _blocks_have 'Echo this: look at \[Image #[0-9]*\] please'
   ok "the box is empty afterwards" box_empty
 }
+# (#136 review) two images, the second pasted in front of the first: each goes back where its [Image #N] was
+s_blocked_slash_two_images() {
+  e2e_setup
+  mkdir -p "$CL/commands"; printf 'Echo this: $ARGUMENTS\n' > "$CL/commands/echo.md"
+  e2e_launch
+  _png "$HOME/work/a.png" 255; _png "$HOME/work/b.png" 10
+  big_context
+  threshold
+  lit "/echo mid "; tpaste "$HOME/work/a.png"; sleep 0.6; key C-a; sleep 0.3; key Right Right Right Right Right Right; sleep 0.3
+  tpaste "$HOME/work/b.png"; sleep 0.6; lit " start "; sleep 0.5
+  snap before
+  local n; n="$(nevents UserPromptSubmit)"
+  key Enter
+  wait_event 40 PostCompact 1 || bad "$SCEN" "PostCompact" "none in 40 s"
+  wait_event 20 UserPromptSubmit $((n + 2)) || true
+  e2e_wait 10 idle
+  local first got sd
+  first="$(events UserPromptSubmit .prompt | sed -n "$((n + 1))p")"
+  got="$(events UserPromptSubmit .prompt | tail -n1)"
+  note "blocked: $first resubmitted: $got"
+  ok "compacted once and switched once" test "$(compacts)/$(switched)" = 1/1
+  ok "resubmitted with two images" bash -c '[[ "$1" =~ ^\"/echo\ \[Image\ \#[0-9]+\]\ start\ mid\ \[Image\ \#[0-9]+\]\"$ ]]' _ "$got"
+  sd="$(dirname "$(ls -d /tmp/claude-$(id -u)/*/*/images)")"
+  local k1 k2; k1="$(sed 's/[^#]*#\([0-9]*\).*/\1/' <<< "$got")"; k2="$(sed 's/.*#\([0-9]*\).*/\1/' <<< "$got")"
+  eq "the first [Image #N] is image b, as before" "$(sha256sum < "$HOME/work/b.png")" "$(sha256sum < "$(ls "$sd"/images/"$k1".* | head -n1)")"
+  eq "the second is image a" "$(sha256sum < "$HOME/work/a.png")" "$(sha256sum < "$(ls "$sd"/images/"$k2".* | head -n1)")"
+}
 # (#136) a long blocked slash command is typed back in pieces, so it goes back as a command, not a paste
 s_blocked_slash_long() {
   e2e_setup
@@ -265,11 +292,12 @@ _hint_retype() {  # <how to type the draft> <want box, evaluated after the setup
 }
 s_hint_retype() { _hint_retype 'lit "the draft to retype"' 'echo "the draft to retype"'; }
 s_hint_retype_wrapped() {
-  # a wrapped first line and a second line, the cursor moved up into the first one: Down (by screen
+  # a wrapped first line and a second line, the cursor moved up into the first one (at 96 columns the first
+  # line wraps after 13 words, twice): Down (by screen
   # row) and Ctrl+E (to the end of the line) take it to the end before Ctrl+U; the draft goes back
   # as a paste, which Claude Code's stash coming back would beat without the Ctrl+S that restashes it
   _hint_retype 'lit "$(printf "retype%.0s " $(seq 1 30))end"; key M-Enter; lit "second line"; key Up Up' \
-    'printf "%s\n%s" "$(printf %s "$(printf "retype%.0s " $(seq 1 30))end" | bash -c ". \"\$1\"; __box_render 96" _ "$CL/hooks/smart-compact-forced.sh")" "second line"'
+    'R13="$(printf "retype%.0s " $(seq 1 13))"; printf "%s\n%s\n%s\n%s" "${R13% }" "${R13% }" "$(printf "retype%.0s " $(seq 1 4))end" "second line"'
 }
 
 # ---- the user's own stash and a draft of several lines, or one taller than the box (#128) ----
@@ -299,10 +327,15 @@ _retype_exact() {  # <draft text> <how to type it>
   note "the submitted prompt starts: $(events UserPromptSubmit .prompt | tail -n1 | cut -c1-100)"
 }
 # _prompt_is <text>: the last UserPromptSubmit's prompt, with Claude Code's <pasted_content> wrappers replaced by
-# their text (the library's __pasted_split, as the forced flow reads a blocked prompt), is exactly <text>
+# their text (`\n\n<open>\n<text>\n<close>\n`, and one more `\n` before text that follows unless that is the next
+# wrapper, spike Q4), is exactly <text>
 _prompt_is() {
   local p; p="$(events UserPromptSubmit .prompt | tail -n1 | jq -r .)"
-  [ "$(bash -c '. "$1"; __pasted_split "$2"; printf %s "$PASTED_TEXT"' _ "$CL/smart-compact-common.sh" "$p")" = "$1" ]
+  [ "$(python3 -c '
+import re, sys
+p = sys.argv[1]
+r = re.compile(r"(?:\n\n)?<pasted_content id=\"([^\"]*)\">\n(.*?)\n?</pasted_content id=\"\1\">\n(?:\n(?!\n<pasted_content))?", re.S)
+sys.stdout.write(r.sub(lambda m: m.group(2), p))' "$p")" = "$1" ]
 }
 LINES3="draft line one
 draft line two $(printf 'wrapped%.0s ' $(seq 1 15))end
@@ -614,12 +647,12 @@ s_probe_long_line() {
 }
 
 # ---- images (#136): a PNG on disk, and what the last main-loop request carried ----
-# _png <path>: a valid 2x2 PNG
+# _png <path> [red]: a valid 2x2 PNG (the red channel 255 unless given)
 _png() {
-  python3 - "$1" <<'PY'
+  python3 - "$1" "${2:-255}" <<'PY'
 import struct, sys, zlib
 def chunk(t, d): return struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t + d) & 0xffffffff)
-raw = b"".join(b"\x00" + b"\xff\x00\x00" * 2 for _ in range(2))
+raw = b"".join(b"\x00" + bytes([int(sys.argv[2]), 0, 0]) * 2 for _ in range(2))
 open(sys.argv[1], "wb").write(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 2, 2, 8, 2, 0, 0, 0))
     + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
 PY
@@ -720,6 +753,24 @@ s_probe_image_path2() {
   _probe_case2 H3 'lit "/echo c400 "; for ((i = 0; i < 900; i += 400)); do lit "${L900:i:400}"; done; lit " end"'
   _probe_case2 H4 'lit "/echo c700 $(printf "z%.0s" $(seq 700))"'
   _probe_case2 H5 'lit "/echo c799 $(printf "z%.0s" $(seq 790))"'
+  pass "$SCEN" "measured"
+}
+
+# probe (#136): two images, the second pasted in front of the first: the order of attachments, and which
+# file images/<N> holds
+s_probe_two_images() {
+  e2e_setup; e2e_launch
+  turn "warm up" >/dev/null
+  _png "$HOME/work/a.png" 255; _png "$HOME/work/b.png" 10
+  local n sd f
+  lit "mid "; tpaste "$HOME/work/a.png"; sleep 0.6; key C-a; sleep 0.3; tpaste "$HOME/work/b.png"; sleep 0.6; lit " start"; sleep 0.5
+  note "box: $(box | paste -sd'|')"
+  n="$(nevents Stop)"; key Enter; wait_event 30 Stop $((n + 1)) || note "no Stop"
+  note "prompt: $(events UserPromptSubmit .prompt | tail -n1)"
+  note "a=$(sha256sum < "$HOME/work/a.png" | cut -c1-8) b=$(sha256sum < "$HOME/work/b.png" | cut -c1-8)"
+  for f in $(events UserPromptSubmit '.attachments // [] | .[].file_path' | tail -n 2 | tr -d '"'); do note "attachment: $(sha256sum < "$f" | cut -c1-8) ${f##*/}"; done
+  sd="$(dirname "$(ls -d /tmp/claude-$(id -u)/*/*/images)")"
+  for f in "$sd"/images/*; do note "images/${f##*/}: $(sha256sum < "$f" | cut -c1-8)"; done
   pass "$SCEN" "measured"
 }
 

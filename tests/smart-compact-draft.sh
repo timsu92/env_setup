@@ -451,6 +451,8 @@ pc() {
   send PostCompact --arg trigger manual
 }
 err_has() { grep -qF "$1" "$T/err" && echo yes || echo "no: $(cat "$T/err")"; }
+# kept: the copy of the blocked prompt a note named (nothing when no note names one)
+kept() { local f; f="$(sed -n 's/.*; it is kept in \(\/.*\)$/\1/p' "${1:-$T/err}" 2>/dev/null | tail -n1)"; [ -n "$f" ] && cat "$f" 2>/dev/null; }
 cc_reset 'fix the bug'; pc 'fix the bug'
 ck pc-prompt-equal "<CR>" "$(keys)"
 ck pc-prompt-equal-state "standby" "$(hw phase)"
@@ -516,6 +518,13 @@ cc_reset "${TALL[@]}"; echo 10 > "$CC/view"; cc_draw; pc "$(printf '%s\n' "${TAL
 ck pc-prompt-partial-view "<CR>" "$(keys)"
 cc_reset "${TALL[@]:0:19}" 'line 20 edited'; echo 10 > "$CC/view"; cc_draw; pc "$(printf '%s\n' "${TALL[@]}")"
 ck pc-prompt-partial-view-edited-differs "keys= note=yes" "keys=$(keys) note=$(err_has 'not resubmitted (input box: differs)')"
+# (#136 review) nothing hidden below: the last row shown is the prompt's end, so its last rows deleted are seen
+cc_reset "${TALL[@]:0:18}"; echo 10 > "$CC/view"; cc_draw; pc "$(printf '%s\n' "${TALL[@]}")"
+ck pc-prompt-partial-view-tail-deleted-differs "keys= note=yes" "keys=$(keys) note=$(err_has 'not resubmitted (input box: differs)')"
+# a draft was put aside this time and rows are hidden above: they can be that draft, so no CR
+cc_reset 'my draft' "${TALL[@]}"; echo 10 > "$CC/view"; cc_draw
+PC_SETUP="printf 'mode=retype\\nreadable=1\\nmy draft\\n' > '$SDIR/smart-compact-draft'" pc "$(printf '%s\n' "${TALL[@]}")"
+ck pc-prompt-partial-view-after-draft-differs "keys=0 note=yes" "keys=$(keys | grep -c '<CR>') note=$(err_has 'not resubmitted (input box: tall)')"
 cc_reset; pc '/review the diff'
 ck pc-prompt-empty-slash "/review the diff${NL}<CR>" "$(keys)"
 cc_reset; pc $'/review\nthe diff'
@@ -534,9 +543,41 @@ ck pc-slash-image-attachments "keys=/echo look at ${NL} please${NL}<CR> pastes=1
 cc_reset; printf '%s\n' "$SDIR/images/2.png" > "$CC/images"
 PC_SETUP="mkdir -p '$SDIR/images'; : > '$SDIR/images/2.png'" pc '/echo look at [Image #2] please'
 ck pc-slash-image-fallback-dir "keys=/echo look at ${NL} please${NL}<CR> pastes=1" "keys=$(keys) pastes=$(pastes)"
-# the file is gone: [Image #2] is typed as text, no CR (it would send the prompt without its image)
+# the file is gone: a marker that is no placeholder goes in its place, no CR (it would send the prompt without its
+# image), and a copy of the prompt with its image paths is kept
 cc_reset; img_setup; PC_SETUP="printf '%s\\n' '$T/gone.png' > '$SDIR/smart-compact-prompt-images'" pc '/echo look at [Image #2] please'
-ck pc-slash-image-missing "keys=/echo look at ${NL}[Image #2]${NL} please pastes=0 note=yes" "keys=$(keys) pastes=$(pastes) note=$(err_has 'an image file is gone')"
+ck pc-slash-image-missing "keys=/echo look at ${NL}[圖片遺失 #2]${NL} please pastes=0 note=yes copy=/echo look at [Image #2] please${NL}${NL}# images:${NL}$T/gone.png" \
+  "keys=$(keys) pastes=$(pastes) note=$(err_has 'an image file is gone') copy=$(kept)"
+# (#136) two images, the second pasted in front of the first: attachments are in the order of the numbers, not of
+# the text (measured on 2.1.351), so [Image #2] gets the second path
+: > "$T/a.png"; : > "$T/b.png"; printf '%s\n' "$T/a.png" "$T/b.png" > "$T/images2.list"
+cc_reset; cp "$T/images2.list" "$CC/images"
+PC_SETUP="printf '%s\\n' '$T/a.png' '$T/b.png' > '$SDIR/smart-compact-prompt-images'" pc '/echo [Image #2] mid [Image #1]'
+ck pc-slash-two-images-order "order=$T/b.png|$T/a.png keys=<CR>" "order=$(paste -sd'|' "$CC/pasted-images" 2>/dev/null) keys=$(keys | tail -n1)"
+# images/<N> first (keyed by the number), attachments for an image it does not have
+cc_reset; printf '%s\n' "$SDIR/images/1.png" "$T/b.png" > "$CC/images"
+PC_SETUP="mkdir -p '$SDIR/images'; : > '$SDIR/images/1.png'; printf '%s\\n' '$T/gone.png' '$T/b.png' > '$SDIR/smart-compact-prompt-images'" pc '/echo [Image #2] mid [Image #1]'
+ck pc-slash-two-images-mixed "order=$T/b.png|$SDIR/images/1.png keys=<CR>" "order=$(paste -sd'|' "$CC/pasted-images" 2>/dev/null) keys=$(keys | tail -n1)"
+# the image's placeholder shows a moment after the paste: the text after it waits for it
+cc_reset; img_setup; : > "$CC/image-late"; PC_SETUP="printf '%s\\n' '$T/pic.png' > '$SDIR/smart-compact-prompt-images'" pc '/echo look at [Image #2] please'
+ck pc-slash-image-late "sent=/echo look at [Image #1] please${NL}<CR>" "sent=$(cat "$CC/submitted" 2>/dev/null)"
+# CJK text is cut by characters, at most 200 per send-keys
+CJK250="/echo $(printf '中%.0s' $(seq 250))"
+cc_reset; pc "$CJK250"
+ck pc-slash-long-cjk "typed=2 sent=${CJK250}${NL}<CR>" "typed=$(keys | grep -vc '<CR>') sent=$(cat "$CC/submitted" 2>/dev/null)"
+# (#136 review) Claude Code does not put a slash command back, so when it is not resubmitted a copy is kept and named:
+# the user typed something meanwhile, a dialog, the box filled right before the put-back, a key that failed
+cc_reset 'something new'; pc '/review the diff'
+ck pc-slash-kept-differs "keys= note=yes copy=/review the diff" "keys=$(keys) note=$(err_has 'not resubmitted (input box: differs); it is kept in') copy=$(kept)"
+cc_reset; : > "$CC/dialog"; cc_draw; pc '/review the diff'
+ck pc-slash-kept-dialog "keys= copy=/review the diff" "keys=$(keys) copy=$(kept)"
+cc_reset; printf '[ "$1" = 3 ] && { printf "%%s\\n" "typing" > "%s"; bash "%s" draw; }; true\n' "$CC/rows" "$T/cc.sh" > "$CC/on-capture"; pc '/review the diff'
+ck pc-slash-kept-filled "keys= copy=/review the diff" "keys=$(keys) copy=$(kept)"
+cc_reset; FAKE_FAIL_LIT='/review the diff' pc '/review the diff'
+ck pc-slash-kept-key-failed "note=yes copy=/review the diff" "note=$(err_has 'the keys or the paste that put it back failed); it is kept in') copy=$(kept)"
+# a prompt Claude Code put back is in the box: no copy
+cc_reset 'fix the bug more'; pc 'fix the bug'
+ck pc-prompt-differs-no-copy "copy=" "copy=$(kept)"
 # the box changes between the two reads of the comparison: it is read again until it holds still, then differs
 cc_reset 'fix the bug'
 printf '[ "$1" = 3 ] && { printf "%%s\\n" "fix the bugx" > "%s"; bash "%s" draw; }\n' "$CC/rows" "$T/cc.sh" > "$CC/on-capture"
@@ -574,7 +615,7 @@ ck pc-queued-prompt "keys= note=yes" "keys=$(keys) note=$(err_has 'not resubmitt
 cc_reset; q_on; pc 'fix the bug'
 ck pc-queued-prompt-empty "keys= note=yes" "keys=$(keys) note=$(err_has 'not resubmitted (input box: queued)')"
 cc_reset; q_on; pc '/review the diff'
-ck pc-queued-slash-not-typed "keys= note=yes" "keys=$(keys) note=$(err_has 'not resubmitted (input box: queued)')"
+ck pc-queued-slash-not-typed "keys= note=yes copy=/review the diff" "keys=$(keys) note=$(err_has 'not resubmitted (input box: queued)') copy=$(kept)"
 cc_reset; q_on; pc - interrupted=1
 ck pc-queued-no-continue "keys= note=yes" "keys=$(keys) note=$(err_has '繼續 not sent (input box: queued)')"
 cc_reset 'fix the bug'; q_on
@@ -641,6 +682,14 @@ put_back 'fix the bug'
 hold_off
 ck hold-prompt-resubmitted "end=done keys=<CR> sent=fix the bug phase=standby kept=" \
   "end=$HELD_END keys=$(keys) sent=$(head -n1 "$CC/submitted" 2>/dev/null) phase=$(hw phase) kept=$(cat "$SDIR/smart-compact-prompt" 2>/dev/null)"
+# (#136 review) a slash command with an image while the hold waits: its image's path is kept, and the image goes
+# back by it once the hold is over
+cc_reset; img_setup; hold_on
+send UserPromptSubmit --arg prompt '/echo look at [Image #3]' \
+  --argjson attachments "[{\"type\":\"image\",\"media_type\":\"image/png\",\"file_path\":\"$T/pic.png\"}]"
+ck hold-prompt-images-kept "$T/pic.png" "$(cat "$SDIR/smart-compact-prompt-images" 2>/dev/null)"
+hold_off
+ck hold-prompt-slash-image "pasted=$T/pic.png sent=/echo look at [Image #1]${NL}<CR>" "pasted=$(cat "$CC/pasted-images" 2>/dev/null) sent=$(cat "$CC/submitted" 2>/dev/null)"
 # a multi-line prompt Claude Code put back as it was: one CR
 cc_reset; hold_on
 send UserPromptSubmit --arg prompt $'first line\nsecond line'

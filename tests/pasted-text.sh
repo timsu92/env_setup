@@ -2,9 +2,9 @@
 # Table rows for the `[Pasted text …]` functions of common-helpers.sh (#99):
 # __pasted_find (the placeholders in the input box's rows), __pasted_expect
 # (whether a bracketed paste of a text shows as a placeholder: 3 newlines or a
-# single line over 800 characters, Claude Code 2.1.346) and __pasted_split (a
-# blocked prompt's `<pasted_content id=…>` wrappers: the text the box shows once
-# every placeholder is expanded, and the pasted parts in order).
+# single line over 800 characters, Claude Code 2.1.346) and __prompt_plan (a
+# blocked prompt's `<pasted_content id=…>` wrappers: the text around them and
+# the pasted parts in order).
 # Usage: pasted-text.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib/isolation.sh"
 source "$TESTS_DIR/lib/rows.sh"
@@ -16,10 +16,17 @@ ck() { if [ "$2" = "$3" ]; then pass "$1" "$(printf '%q' "$2")"; else bad "$1" "
 f() { ck "$1" "$3" "$(bash -c '. "$1"; printf "%s" "$2" | __pasted_find' _ "$LIB" "$2")"; }
 # e <name> <text> <want>: __pasted_expect, "M", "-" or "inline"
 e() { ck "$1" "$3" "$(bash -c '. "$1"; __pasted_expect "$2" || echo inline' _ "$LIB" "$2")"; }
-# s <name> <prompt> <want text> <want parts joined by |>: __pasted_split
+# s <name> <prompt> <want text> <want parts joined by |>: __prompt_plan (#136) read back: its text with each
+# paste's text in place, and the pastes in order (a paste's record adds a newline when its text has one)
 s() {
   local got
-  got="$(bash -c '. "$1"; __pasted_split "$2"; printf "%s#" "$PASTED_TEXT"; (IFS="|"; printf "%s" "${PASTED_PARTS[*]}")' _ "$LIB" "$2")"
+  got="$(bash -c '. "$1"; t="" parts=""
+    while IFS= read -r -d $'"'"'\036'"'"' r; do
+      case "${r:0:1}" in
+        T) t+="${r:1}" ;; N) t+=$'"'"'\n'"'"' ;; I) t+="[Image #${r:1}]" ;;
+        P) b="${r:1}"; case "$b" in *$'"'"'\n'"'"'*) b="${b%?}" ;; esac; t+="$b"; parts+="${parts:+|}$b" ;;
+      esac
+    done < <(__prompt_plan "$2"); printf "%s#%s" "$t" "$parts"' _ "$LIB" "$2")"
   ck "$1" "$3#$4" "$got"
 }
 

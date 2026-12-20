@@ -78,6 +78,10 @@ ck fol-prompt-not-restored "fix the bug${NL}<CR>" "$(keys)"
 # never put back, more than one line: typed back with M-Enter for the newline, compared, CR
 stash_box $'fix\nthe bug'; SMART_COMPACT_RESTORE_WAIT_SEC=$EXPIRE fol $'fix\nthe bug' $'fix\nthe bug'; fol_done
 ck fol-prompt-multiline-not-restored "keys=fix${NL}M-Enter${NL}the bug${NL}<CR> pastes=0" "keys=$(keys) pastes=$(pastes)"
+# (#136 review) never put back, and putting it back fails: a copy of the prompt is kept and named
+stash_box 'fix the bug'; FAKE_FAIL_LIT='fix the bug' SMART_COMPACT_RESTORE_WAIT_SEC=$EXPIRE fol 'fix the bug' 'fix the bug'; fol_done
+f="$(sed -n 's/.*; it is kept in \(\/.*\)$/\1/p' "$LOG" | tail -n1)"
+ck fol-prompt-not-restored-kept "keys=fix the bug copy=fix the bug" "keys=$(keys) copy=$(cat "$f" 2>/dev/null)"
 # (#136) never put back, with a paste: the paste goes back as a paste, its placeholder is compared as the paste, CR
 stash_box 'x'; SMART_COMPACT_RESTORE_WAIT_SEC=$EXPIRE fol $'see \n\n<pasted_content id="k">\na\nb\nc\nd\n</pasted_content id="k">\n\n after' 'x'; fol_done
 ck fol-prompt-pasted-not-restored "keys=see ${NL} after${NL}<CR> pastes=1 sent=see [Pasted text #1 +4 lines] after${NL}<CR>" "keys=$(keys) pastes=$(pastes) sent=$(cat "$CC/submitted" 2>/dev/null)"
@@ -97,10 +101,10 @@ ck fol-continue-draft "keys= note=yes" "keys=$(keys) note=$(log_has '繼續 not 
 stash_box 'fix the bug'; on_back "printf 'Do you want to proceed?\\n  1. Yes\\n' > '$FAKE_SCREEN_DIR/%3'" 1
 SMART_COMPACT_RESTORE_WAIT_SEC=$EXPIRE fol 'fix the bug' 'fix the bug'; fol_done
 ck fol-dialog "keys= note=yes" "keys=$(keys) note=$(log_has 'not resubmitted (input box: dialog)')"
-# the box cannot be found at all: nothing typed
+# the box cannot be found at all: nothing typed, and the prompt (its stash not back) is kept in a copy
 stash_box 'fix the bug'; on_back "printf 'something else entirely\\n' > '$FAKE_SCREEN_DIR/%3'"
 fol 'fix the bug' 'fix the bug'; fol_done
-ck fol-unsure "keys= note=yes" "keys=$(keys) note=$(log_has 'could not be read')"
+ck fol-unsure "keys= note=yes" "keys=$(keys) note=$(log_has 'not resubmitted (input box: unsure); it is kept in')"
 
 # a queued message (#101): the user sent something meanwhile, so nothing goes in after it
 # with the draft back: no CR
@@ -147,7 +151,7 @@ send PostCompact --arg trigger manual; fol_done
 ck fol-unreadable-stops-early "fast=yes note=yes" "fast=$([ -s "$CC/back-at" ] && [ $(( $(date +%s) - $(cat "$CC/back-at") )) -le 4 ] && echo yes || echo no) note=$(log_has 'not compared')"
 
 # no stash, the box shows only the end of the prompt (overflow): those rows are found in the prompt, CR at once (#136)
-cc_reset 'line 7' 'line 8'; printf '↑ 6 more' > "$CC/more"; cc_draw
+cc_reset 'line 1' 'line 2' 'line 3' 'line 4' 'line 5' 'line 6' 'line 7' 'line 8'; echo 2 > "$CC/view"; cc_draw
 reset; hw_state phase=compacting; printf '%s' $'line 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8' > "$SDIR/smart-compact-prompt"
 send PostCompact --arg trigger manual
 ck fol-more-partial-cr "keys=<CR> follower=no" "keys=$(keys) follower=$(grep -q 'follower started' "$LOG" 2>/dev/null && echo yes || echo no)"

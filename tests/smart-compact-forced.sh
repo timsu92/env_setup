@@ -157,6 +157,7 @@ ck "prompt-block-out" "{\"decision\":\"block\",\"reason\":\"$REASON\"}" "$(out)"
 ck "prompt-block-keys" "$EXP_COMPACT" "$(keys)"
 ck "prompt-block-kept" $'fix the bug\nin main.c' "$(cat "$SDIR/smart-compact-prompt")"
 hw_all "prompt-block-state" "phase=queued interrupted=0"
+[ ! -e "$SDIR/turn_start" ] && pass "prompt-block-no-turn" "no turn_start" || bad "prompt-block-no-turn" "none" "stamped"
 # (#136) its images' paths are kept next to it, and go with it
 reset; box empty "2 1 0"; seq_set "switch 2"
 send UserPromptSubmit --arg prompt 'look [Image #1] and [Image #2]' \
@@ -164,7 +165,15 @@ send UserPromptSubmit --arg prompt 'look [Image #1] and [Image #2]' \
 ck "prompt-block-images-kept" $'/p/a.png\n/p/b.png' "$(cat "$SDIR/smart-compact-prompt-images" 2>/dev/null)"
 send SessionStart --arg source startup
 ck "prompt-block-images-gone" "gone" "$([ -e "$SDIR/smart-compact-prompt-images" ] && echo kept || echo gone)"
-[ ! -e "$SDIR/turn_start" ] && pass "prompt-block-no-turn" "no turn_start" || bad "prompt-block-no-turn" "none" "stamped"
+# (#136 review) going idle deletes them with the prompt
+reset; hw_state phase=compacting; printf x > "$SDIR/smart-compact-prompt"; printf '/p/a.png\n' > "$SDIR/smart-compact-prompt-images"
+send PostCompact --arg trigger manual
+ck "prompt-images-gone-at-idle" "standby gone" "$(hw phase) $([ -e "$SDIR/smart-compact-prompt-images" ] && echo kept || echo gone)"
+# a start whose /compact cannot be typed is rolled back, and the images' paths go with the prompt
+reset; box empty "2 1 0"; seq_set "switch 2" "switch 2" "switch 2"
+FAKE_FAIL_SEND_KEYS=1 send UserPromptSubmit --arg prompt 'look [Image #1]' \
+  --argjson attachments '[{"type":"image","media_type":"image/png","file_path":"/p/a.png"}]'
+ck "prompt-images-gone-at-undo" "gone gone" "$([ -e "$SDIR/smart-compact-prompt" ] && echo kept || echo gone) $([ -e "$SDIR/smart-compact-prompt-images" ] && echo kept || echo gone)"
 
 # a hand-back is never blocked: its result would be lost
 reset; box empty "2 1 0"; seq_set "switch 2"

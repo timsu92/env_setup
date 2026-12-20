@@ -651,9 +651,10 @@ __forced_box_compare() {
   fi
 }
 
-# __forced_queued_note: Claude Code sends a queued message once the hook is over, so nothing goes in.
+# __forced_queued_note [<kept 0|1>]: Claude Code sends a queued message once the hook is over, so nothing goes
+# in. <kept> as in __forced_prompt_note.
 __forced_queued_note() {
-  if [ "$FORCED_had_prompt" = 1 ]; then __forced_note "the blocked prompt was not resubmitted (input box: queued)"
+  if [ "$FORCED_had_prompt" = 1 ]; then __forced_prompt_note "input box: queued" "${1:-0}"
   elif [ "$FORCED_was_interrupted" = 1 ]; then __forced_note "繼續 not sent (input box: queued)"
   else __forced_note "the draft was not checked (input box: queued)"
   fi
@@ -671,11 +672,12 @@ __forced_still() {
 
 # __forced_after <how> <backend words...>: what goes into the box after the compact (the rules are in
 # docs/smart-compact.md, story 2). <how>:
-#   now     in PostCompact: the box already holds what it will hold. A box that cannot be read
+#   now     in PostCompact: the box already holds what it will hold. A draft that cannot be read
 #           whole is left to a follower (`wait`), so PostCompact does not hold the session.
 #   restore in the follower after a stash: Claude Code puts it back once the compact and the
 #           PostCompact hook are over, so this waits for both.
-#   wait    in the follower: a box that cannot be read whole is checked until it can.
+#   wait    in the follower: a draft that cannot be read whole is checked until it can.
+# A blocked prompt is compared at once (__forced_after_prompt), never left to `wait`.
 __forced_after() {
   local how="$1" want end restored=0
   shift
@@ -687,8 +689,12 @@ __forced_after() {
       case "$(__mux_inputbox_state "$@")" in
         draft) restored=1; break ;;
         empty|placeholder|dialog) ;;
-        queued) __forced_queued_note; return 0 ;;
-        *) __forced_note "the input box could not be read after the compact (draft not checked)"; return 0 ;;
+        queued) __forced_queued_note 1; return 0 ;;
+        *)
+          if [ "$FORCED_had_prompt" = 1 ]; then __forced_prompt_note "input box: unsure" 1
+          else __forced_note "the input box could not be read after the compact (draft not checked)"
+          fi
+          return 0 ;;
       esac
       [ "$(date +%s)" -lt "$end" ] && __proc_claude_alive || break
       sleep 0.2
@@ -740,9 +746,10 @@ __forced_keep_images() {
 
 # __forced_prompt_compare <backend words...>: compares the box with the blocked prompt (__prompt_same) once two
 # reads 0.2 s apart are the same, so a box still changing is not compared halfway. FORCED_CMP: same,
-# differs, empty, dialog, queued or unsure.
+# differs, tall (taller than the screen while a draft was put aside this time: what is hidden above can be that
+# draft), empty, dialog, queued or unsure.
 __forced_prompt_compare() {
-  local prev='' cur='' more i box
+  local prev='' cur='' up down i box
   FORCED_CMP=differs
   for ((i = 0; i < 5; i++)); do
     box="$(__mux_inputbox_state "$1" "$2" "$3")"
@@ -752,43 +759,66 @@ __forced_prompt_compare() {
       dialog|queued) FORCED_CMP="$box"; return 0 ;;
       *) FORCED_CMP=unsure; return 0 ;;
     esac
-    cur="$(__mux_box_read "$2" "$3")" || { FORCED_CMP=unsure; return 0; }
+    cur="$(__prompt_box_read "$2" "$3")" || { FORCED_CMP=unsure; return 0; }
     [ -n "$prev" ] && [ "$cur" = "$prev" ] && break
     prev="$cur" cur=''
     sleep 0.2
   done
   [ -n "$cur" ] || return 0
-  read -r _ more _ <<< "${cur%%$'\n'*}"
-  if printf '%s\n' "${cur#*$'\n'}" | __prompt_same "$FORCED_prompt" "$more"; then FORCED_CMP=same; fi
+  read -r up down _ <<< "${cur%%$'\n'*}"
+  case "$up$down" in ''|*[!0-9]*) FORCED_CMP=unsure; return 0 ;; esac
+  if [ "$up" -gt 0 ] && [ -n "${FORCED_draft_mode:-}" ]; then FORCED_CMP=tall; return 0; fi
+  case "$cur" in *$'\n'*) cur="${cur#*$'\n'}" ;; *) cur='' ;; esac
+  if printf '%s\n' "$cur" | __prompt_same "$FORCED_prompt" "$up" "$down"; then FORCED_CMP=same; fi
+}
+
+# __forced_prompt_not_back <how> <restored 0|1>: 1 when Claude Code does not put the blocked prompt back (a
+# slash command, or a stash that never came back), else 0.
+__forced_prompt_not_back() {
+  if [ "${FORCED_prompt:0:1}" = / ] || { [ "$1" = restore ] && [ "$2" = 0 ]; }; then echo 1; else echo 0; fi
+}
+
+# __forced_prompt_note <why> <kept 0|1>: the note for a blocked prompt not resubmitted. With <kept> 1 (Claude
+# Code did not put it back, so the box may not hold it) a copy of it, its image paths included, is kept and
+# named, the way a draft that could not be typed back is (__forced_saved_keep).
+__forced_prompt_note() {
+  local t f
+  if [ "$2" != 1 ]; then __forced_note "the blocked prompt was not resubmitted ($1)"; return 0; fi
+  t="$FORCED_prompt"
+  [ -z "${FORCED_prompt_images:-}" ] || t+=$'\n\n'"# images:"$'\n'"$FORCED_prompt_images"
+  f="$(__draft_save "$t")"
+  __forced_note "the blocked prompt was not resubmitted ($1); it is kept in ${f:-<nowhere: the copy could not be written>}"
 }
 
 # __forced_after_prompt <how> <restored 0|1> <backend words...>: a CR only when the box shows the blocked prompt.
-# Claude Code does not put back a slash command, nor a prompt whose stash never came back (`restore` with
-# <restored> 0): then the prompt goes into the empty box first.
+# When Claude Code does not put it back, it goes into the empty box first, and a copy is kept whenever it is
+# not resubmitted.
 __forced_after_prompt() {
-  local how="$1" restored="$2"
+  local lost
+  lost="$(__forced_prompt_not_back "$1" "$2")"
   shift 2
   __forced_prompt_compare "$@"
-  if [ "$FORCED_CMP" = empty ] && { [ "$how" = restore ] && [ "$restored" = 0 ] || [ "${FORCED_prompt:0:1}" = / ]; }; then
+  if [ "$FORCED_CMP" = empty ] && [ "$lost" = 1 ]; then
     if ! __forced_still empty "$@"; then
-      __forced_note "the blocked prompt was not resubmitted (input box: $FORCED_STILL)"; return 0
+      __forced_prompt_note "input box: $FORCED_STILL" 1; return 0
     fi
     __prompt_put "$@" "$FORCED_prompt" "${FORCED_prompt_images:-}" "$SDIR"
     case $? in
       0) ;;
-      2) __forced_note "the blocked prompt was put back but not resubmitted (an image file is gone, its [Image #N] is only text)"; return 0 ;;
-      *) __forced_note "the blocked prompt was not put back (the keys or the paste failed)"; return 0 ;;
+      2) __forced_prompt_note "put back, but an image file is gone" 1; return 0 ;;
+      *) __forced_prompt_note "the keys or the paste that put it back failed" 1; return 0 ;;
     esac
     __forced_prompt_compare "$@"
   fi
   if [ "$FORCED_CMP" = same ]; then
     if __forced_still draft "$@"; then __mux_cr "$@" || true
-    else __forced_note "the blocked prompt was not resubmitted (input box: $FORCED_STILL)"
+    else __forced_prompt_note "input box: $FORCED_STILL" "$lost"
     fi
     return 0
   fi
-  __forced_note "the blocked prompt was not resubmitted (input box: $FORCED_CMP)"
+  __forced_prompt_note "input box: $FORCED_CMP" "$lost"
 }
+
 
 # __forced_after_draft <backend words...>: a note on FORCED_CMP, and 繼續 only into an empty box.
 __forced_after_draft() {
@@ -837,7 +867,7 @@ __forced_spawn_after() {
 __forced_resume() {
   local box
   box="$(__mux_inputbox_state "$@")"
-  if [ "$box" = queued ]; then __forced_queued_note; return 0; fi
+  if [ "$box" = queued ]; then __forced_queued_note "$(__forced_prompt_not_back now 0)"; return 0; fi
   if [ "$FORCED_draft_mode" = stash ]; then __forced_spawn_after restore "$@"; return 0; fi
   if [ "$FORCED_had_prompt" = 1 ] || [ -n "$FORCED_draft_mode" ]; then __forced_after now "$@"; return 0; fi
   [ "$FORCED_was_interrupted" = 1 ] || return 0
@@ -993,7 +1023,7 @@ __forced_prompt_hook_wait() {
   end=$(( $(date +%s) + SMART_COMPACT_PROMPT_HOOK_WAIT_SEC ))
   while kill -0 "$pid" 2>/dev/null && [ "$(__proc_start "$pid")" = "$start" ]; do
     if [ "$(date +%s)" -ge "$end" ]; then
-      __forced_note "the blocked prompt was not resubmitted (its UserPromptSubmit hook did not end)"
+      __forced_prompt_note "its UserPromptSubmit hook did not end" "$(__forced_prompt_not_back now 0)"
       return 1
     fi
     sleep 0.1

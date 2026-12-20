@@ -1,0 +1,119 @@
+# F6：被擋下的 prompt 送回改成寬鬆比對，slash command 帶圖貼路徑還原
+
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+
+**Goal:** compact 完送回被擋下的 prompt 時，讀一次框跟 hook 拿到的原文做寬鬆比對，程式自己放回時照原文的貼上與圖片放回，拿掉把原文排版成畫面樣子的逐行比對。
+
+**Architecture:** 比對與放回是 `smart-compact-input-field.sh` 新的一節〈被擋下的 prompt〉裡的兩個函式：`__prompt_same` (awk，框的列對原文) 與 `__prompt_put` (照原文分段送鍵)。強制流程的 `__forced_after` 把 prompt 的分支抽成 `__forced_after_prompt`，草稿的分支 (F3 的範圍) 不動。圖片路徑跟 `smart-compact-prompt` 一起存在 `smart-compact-prompt-images`。
+
+**Tech Stack:** bash、awk (`LC_ALL=C`)、jq、Docker (hook 全套、e2e)
+
+**Spec:** docs/superpowers/specs/2026-12-19-smart-compact-send-draft-design.md (〈被擋下的 prompt 送回〉、〈拿掉的東西〉的逐行比對、Testing Decisions)
+**Ticket:** #136
+**Base:** b04ffab
+
+## Acceptance criteria
+
+- [ ] 測試列：多行、軟換行、`[Pasted text]`、圖片、Truncated text、框太高只看得到一部分、使用者改過 (不送)、placeholder 被硬切
+- [ ] e2e 情境：被擋下的 slash command 帶圖，放回後送出時 request 帶 image block。實測路徑插在文字中間時圖片的位置，結果寫進 plan
+- [ ] 舊的逐行比對程式與測試列拿掉，Docker hook 全套與 e2e 通過
+- [ ] `docs/smart-compact.md`〈由使用者的 prompt 觸發時…〉與相關段落改寫
+
+## Global Constraints
+
+- 只在 Docker 跑測試：hook 全套 `WT=136 intw.sh`，e2e 用 fake API 與 fake cswap、`--network none`
+- F3 (#133) 同時改寫暫存位被占用時的流程、清框再打回與超出框高度的掃描：`__box_plan`、`__box_unwrap`、`__mux_put`、`__forced_box_compare`、`__forced_after_draft` 與草稿的測試列不動
+- 程式碼註解只寫現在的限制
+
+## 實測：圖片路徑貼在文字中間 (2026-12-20，Claude Code 2.1.346 與 2.1.351，e2e 的 `probe-image-path`、`probe-image-path2`)
+
+| 打法 | 框 | hook 的 `prompt` | model 收到 |
+|---|---|---|---|
+| `look at ` + 貼路徑 + ` please` | `look at [Image #1] please` | `look at [Image #1] please` | text、image、`[Image: source: …]` |
+| `/echo look at ` + 貼路徑 + ` please` | `/echo look at [Image #2] please` | 同框 | command 展開的 text、image、`Echo this: look at [Image #1] please` |
+| 開頭貼路徑 + ` after the image` | `[Image #3] after the image` | 同框 | text 加 image |
+| `/echo glued:` + 貼路徑 + `tail` | `/echo glued:[Image #4] tail` | 同框 | 有 image |
+| 貼 `attachments[].file_path` (tool-results 底下的路徑) | `/echo hook path [Image #5] end` | 同框 | 有 image |
+| 連貼兩次 | `/echo [Image #5] [Image #6] two` | `attachments` 兩筆 (同一個路徑) | 兩張 |
+
+- **位置**：`[Image #N]` 出現在貼上的位置，前後不加也不吃空白。編號是新的
+- **`attachments` 只有 2.1.351 有**：2.1.346 的 payload 沒有這個欄位。兩版都有 `/tmp/claude-<uid>/<proj>/<session>/images/<N>.png`，也就是 smart compact 的 session 目錄 (`$SDIR`) 底下的 `images/`，N 是 `[Image #N]` 的編號
+- **打字也會變成貼上**：一次 `send-keys -l` 送約 800 字以上，Claude Code 當成貼上變成 `[Pasted text #N]`，slash command 因此整段被包進 `<pasted_content>`、不再是指令。分成每次 400 字以下的多次 `send-keys -l` (不用等) 就照打字收
+- **換行**：`M-Enter` 在 slash command 裡一樣是真換行 (`/echo one\ntwo\nthree`)
+
+## 決策
+
+- Ruling: 框的列與列之間只有換行 (沒有空白) 時，對原文的「一段空白或沒有」，列裡看得到的空白要對原文的一段空白，原文的連續空白、tab、換行都當一個空白 — spec「換行與空白都當成空白」，而中文軟換行在原文裡沒有空白、英文軟換行吃掉一個空白，列中間的空白則是確定的文字 — 錯了的代價：使用者只增減列中間一個以上的連續空白時看不出來 (會送)
+- Ruling: placeholder 前後的空白不比 (框與原文兩邊都去掉) — `[P]after` 與 `[P] after` 在 hook 拿到的原文裡一樣 (spike Q4)，圖片前後的空白也沒有可靠的規則 — 錯了的代價：使用者只在 placeholder 旁邊加減空白時會送
+- Ruling: placeholder 用「拿掉框裡所有空白與列界之後」的寫法認，等於同時試過加空白接與直接接 — 比逐一列舉每個列界的兩種接法簡單，而且涵蓋 spec 的兩種接法 — 錯了的代價：使用者打出像 `[Image#1]` 這種沒空白的字時也當成 placeholder
+- Ruling: `[Pasted text …]` 對原文的一段 `<pasted_content>`，`[Image #N]` 對原文裡的 `[Image #M]` (編號不比)，`[...Truncated text …]` 與 `[✦ Team setup guide #N]` 對原文的任意一段 (可以是空的) — Truncated 藏掉的是任意一段原文 (spike Q5)，Team setup guide 的來源沒有實測過，當成任意一段才不會讓帶著它的 prompt 永遠送不出去 — 錯了的代價：Team setup guide 藏掉的內容被改過時會送
+- Ruling: 框太高 (`↑`/`↓ N more`) 時看得到的那段可以從原文的任何位置開始、在任何位置結束；看得到的列頭或列尾剛好是半個 placeholder 時比不中 — spec「依序找到」，半個 placeholder 很少見，而比不中是不送 — 錯了的代價：那種罕見的框不自動送，使用者自己按 Enter
+- Ruling: 比對用「每一段在上一段之後最左邊的位置」找 (glob 的貪婪找法)，不回頭試別的位置 — 找不到的極少數情況是不送，方向安全；全部回溯在一萬字的 prompt 上太慢 — 錯了的代價：極少數其實一樣的框不自動送
+- Ruling: 比對前照舊讀到連續兩次一樣才比，不另外存放回當下的快照，也不再有 `unreadable` 與等框讀得完整的背景程序 — spec「讀一次當下的框」，寬鬆比對沒有讀不完整的情況 — 錯了的代價：無
+- Ruling: 程式自己放回時，原文分成文字、貼上、圖片三種段落依序送：文字用 `send-keys -l` 每次最多 200 個字元 (以 UTF-8 字元切，不切半個字)、換行用 `M-Enter`；貼上用 bracketed paste，內文有換行時後面補一個 `\n` (spike Q4)；圖片用 bracketed paste 貼絕對路徑，貼完等框裡的 `[Image #` 變多 (最多 2 秒) 再送下一段 — 實測打字超過約 800 字會被當成貼上，而貼上的 placeholder 與圖片是非同步出現的 — 錯了的代價：每 200 字多一次 tmux 呼叫
+- Ruling: 第 k 個 `[Image #N]` 對 `attachments` 的第 k 筆 (個數相同時)，否則用 `$SDIR/images/<N>.*`；兩種都找不到檔案時那張圖照字打回 `[Image #N]`，不按 Enter，留 note — 2.1.346 沒有 `attachments` (實測)。照字打回的 `[Image #N]` 會被比對當成圖片而送出沒有圖的 prompt，所以不能送；放回而不送，使用者的字不會不見 — 錯了的代價：圖片檔被刪掉時要使用者自己補圖再送
+- Ruling: 圖片路徑存在 `$SDIR/smart-compact-prompt-images` (一行一個 `file_path`)，跟 `smart-compact-prompt` 同時寫、同時刪 — 不改 `smart-compact-prompt` 的格式，既有讀它的程式與測試不用動 — 錯了的代價：多一個檔
+- Ruling: 原文的 `<pasted_content>` 與 `[Image #N]` 沿用 `__pasted_split` 的包法規則在 awk 裡重新解析，`__pasted_split`、`__pasted_find`、`__pasted_expect` 留著 — `__mux_put` (F3 的範圍) 與 `/smart-compact-pause` 的 `__type_back` 還在用 — 錯了的代價：兩份解析，F3 拿掉 `__mux_put` 後可以再收斂
+- Ruling: `/smart-compact-pause` 等指令後面多打的字 (`__type_back`) 這張不改 — ticket 只講被擋下 prompt 的送回 — 錯了的代價：那段文字裡的圖片照舊只打回字
+- Ruling: e2e 的被擋下 prompt 情境改用 2.1.351 跑圖片那幾個 (`--cc-version 2.1.351`)，預設版本不動 — 預設版本是其他 ticket 共用的 — 錯了的代價：圖片情境在預設版本上走 `images/<N>` 的後備路徑
+
+## Review Focus
+
+| 情況 | 測試列 |
+|---|---|
+| 框裡被擋下的 prompt 前面接著暫存草稿 (Claude Code 放回時接在既有文字後面) | `smart-compact-draft.sh`：`pc-prompt-after-stash-differs` |
+| 使用者在列中間刪掉一個空白 (`fix thebug`) | `smart-compact-draft.sh`：`pc-prompt-space-removed-differs` |
+| 原文有 `[Image #1]` 但框裡圖片不見了 (使用者刪掉 placeholder) | `smart-compact-draft.sh`：`pc-prompt-image-removed-differs` |
+| 放回時圖片檔不存在 | `smart-compact-draft.sh`：`pc-slash-image-missing` (字放回、不按 Enter、note) |
+| 兩段貼上比框裡的 placeholder 多一段 | `smart-compact-draft.sh`：`pc-prompt-pasted-count-differs` |
+
+---
+
+### Task 1：寬鬆比對取代逐行比對
+
+**Files:**
+- Modify: `ansible/roles/claude_code/files/smart-compact-input-field.sh` (新增〈被擋下的 prompt〉一節)
+- Modify: `ansible/roles/claude_code/files/hooks/smart-compact-forced.sh` (`__forced_after` 的 prompt 分支、拿掉 `__box_render` 與 `__forced_expand`)
+- Test: `tests/smart-compact-draft.sh`、`tests/smart-compact-draft-restore.sh`、`tests/box-render.sh` (拿掉 `__box_render` 的列)
+
+**Interfaces:**
+- Produces: `__prompt_same <prompt> <more 0|1> < rows`：rc 0 一樣、1 不一樣。rows 是 `__mux_box_read` 去掉第一行的列
+- Produces: `__forced_prompt_compare <backend words...>`：照 `__forced_box_compare` 的讀法讀到穩定，`FORCED_CMP` 是 `same`、`differs`、`empty`、`dialog`、`queued` 或 `unsure`
+- Produces: `__forced_after_prompt <how> <restored> <backend words...>`
+
+- [ ] **Step 1: 在 `smart-compact-draft.sh` 寫失敗的 `pc-prompt-*` 列** — 經過 hook 全套 (PostCompact 加上框的 model，spec 要求不測內部函式)，列：`plain`、`multiline` (原文 `a\nb`，框兩列)、`soft-wrap-en` (列界吃掉空白)、`soft-wrap-cjk` (列界沒有空白)、`inner-space-required` (框 `fixthe bug` 對 `fix the bug` 不同)、`collapsed-spaces` (原文雙空白、框單空白一樣)、`pasted` (`before [Pasted text #3 +4 lines] after` 對包起來的原文)、`pasted-glued` (`[P]after`)、`pasted-count-differs`、`image` (`look at [Image #5] please` 對 `look at [Image #1] please`)、`image-removed-differs`、`truncated` (Truncated 對中間任意一段)、`team-guide`、`hard-cut-image` (`[I` / `mage #1]`)、`wrapped-pasted` (`[Pasted text #1` / `+11 lines]`)、`partial-view` (more=1，看得到中間幾列)、`partial-view-edited-differs`、`edited-differs`、`after-stash-differs` (框是 `stash` / `prompt` 兩列)
+- [ ] **Step 2: Docker 跑，確認失敗** (舊的逐行比對下寬鬆的列不送)
+- [ ] **Step 3: 實作 `__prompt_same`** (awk：框側建 token 序列、原文側正規化成字串，`\002` 代表一段貼上、`\003` 代表一張圖，再照 glob 的找法比)
+- [ ] **Step 4: 改 `smart-compact-draft.sh` 的 `pc-prompt-*` 列成新規則的期待值** (例如 `pc-prompt-space-differs` 改成一樣而送，`pc-prompt-pasted-expands` 改成不再貼一次、直接送，`pc-prompt-pasted-mismatch-*` 改成不同而不送、沒有背景程序)，加上 Review Focus 的列
+- [ ] **Step 5: 實作 `__forced_prompt_compare`、`__forced_after_prompt`，拿掉 `__box_render`、`__forced_expand` 與 `box-render.sh` 裡 `__box_render` 的列**；e2e 的 `s_blocked_cjk` 拿掉 `__box_render` 的比對
+- [ ] **Step 6: Docker 跑 hook 全套，全過**
+- [ ] **Step 7: Commit** `feat(claude): compare a blocked prompt with the box loosely (#136)`
+
+### Task 2：程式放回時照原文的貼上與圖片放回
+
+**Files:**
+- Modify: `ansible/roles/claude_code/files/smart-compact-input-field.sh` (`__prompt_put`)
+- Modify: `ansible/roles/claude_code/files/hooks/smart-compact-forced.sh` (存、讀、刪 `smart-compact-prompt-images`)
+- Modify: `tests/lib/cc-box.sh` (`M-Enter` 開新列；bracketed paste 的內容是 `$CC/images` 列出的路徑時變成 `[Image #k]`)
+- Test: `tests/smart-compact-draft.sh`、`tests/smart-compact-forced.sh`
+
+**Interfaces:**
+- Consumes: `__prompt_same`、`__forced_prompt_compare`
+- Produces: `__prompt_put <backend words...> <prompt> <images file> <session dir>`：rc 0 放好、1 送鍵失敗、2 有圖片只能照字放回
+
+- [ ] **Step 1: 失敗測試**：`pc-slash-multiline-typed` (換行是 `M-Enter`，沒有貼上)、`pc-slash-long-chunked` (900 字分成 5 次 `send-keys -l`)、`pc-slash-image-attachments` (`/echo look at [Image #2] please` 加 images 檔：送 `/echo look at `、貼路徑、送 ` please`、Enter)、`pc-slash-image-fallback-dir` (沒有 images 檔，用 `$SDIR/images/2.png`)、`pc-slash-image-missing`、`pc-restore-pasted-as-paste` (暫存被蓋掉、原文有貼上：貼上照貼上，出現 placeholder 後比對送出)、`prompt-block-images-kept` (UserPromptSubmit 帶 `attachments` 時存下路徑，回 idle 時刪掉)
+- [ ] **Step 2: Docker 跑，確認失敗**
+- [ ] **Step 3: 實作**
+- [ ] **Step 4: Docker 跑 hook 全套，全過**
+- [ ] **Step 5: Commit** `feat(claude): put a blocked prompt back with its pastes and images (#136)`
+
+### Task 3：e2e 與文件
+
+**Files:**
+- Modify: `tests/roles/claude_code/smart-compact-e2e/scenarios.sh`
+- Modify: `docs/smart-compact.md`
+
+- [ ] **Step 1: e2e 情境**：`blocked-slash-image` (被擋下的 `/echo look at [Image #1] please`，compact 後 request 帶 image block、`Echo this: look at [Image #…] please`)、`blocked-image` (一般 prompt 帶圖，Claude Code 放回、寬鬆比對送出、帶 image)、`blocked-slash-long` (900 字的 slash command 放回後仍是指令)；`blocked-paste` 改成期待原文的 `<pasted_content>` (不再展開)；probe 情境留著
+- [ ] **Step 2: e2e 跑 (預設版本與 2.1.351)，全過**
+- [ ] **Step 3: 改寫 `docs/smart-compact.md`**〈由使用者的 prompt 觸發時…〉、輸入框一節的 placeholder 說明、常數表與檔案表裡相關的列
+- [ ] **Step 4: Commit** `docs(claude): the loose comparison of a blocked prompt (#136)`

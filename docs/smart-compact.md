@@ -37,7 +37,7 @@ spec B 寫的是「兩支 hook 合併成一支、一個狀態機」，程式碼�
 |---|---|---|---|
 | `common-helpers.sh` | `~/.claude/` | (spec F 會改寫) statusline 也要用的：路徑 (暫存目錄只由 `__tmp_dir` 算)、狀態檔讀取與 `__phase_set`、phase 顯示與逾時規則 (兩個流程的逾時表只有 `__phase_expired` 一份，秒數查 `__phase_ttl`)、登記板的讀取 (`__round_read` 與欄位清單 `__RB_VARS`) 與名單檔、ledger 與預算、程序與 tmux 的判斷，以及 statusline 也讀的常數 | `statusline.sh`、`smart-compact-common.sh` |
 | `smart-compact-common.sh` | `~/.claude/` | 兩個流程與 CLI 共用的常數與文字、context 與 cache 熱度的 transcript 掃描、狀態檔寫入與鎖、程序與 prompt 的判斷、讀 hook 輸入的 `__hook_field`、hook 輸出的 JSON、流程的結束碼包裝 (`__rc_file_setup`)。它依序 source `common-helpers.sh` 與下面三個檔 | entry hook、兩個流程、CLI |
-| `smart-compact-input-field.sh` | `~/.claude/` | (spec F 會改寫) 輸入框的判斷、送鍵、草稿的移開與打回、貼上、文字排版 | `smart-compact-common.sh` |
+| `smart-compact-input-field.sh` | `~/.claude/` | (spec F 會改寫) 輸入框的判斷、送鍵、草稿的移開與打回、貼上、文字排版、被擋下的 prompt 的比對與放回 | `smart-compact-common.sh` |
 | `smart-compact-round.sh` | `~/.claude/` | 失敗清單、點名、登記板的寫入與切換權、nudge、窗口 reset 後結束一輪 (`__round_reset_dissolve`) | `smart-compact-common.sh` |
 | `smart-compact-gate.sh` | `~/.claude/` | gate、`cswap`、呼叫 helper (`__HELPER_PATH` 用自己的目錄找 `hwap-helper.sh`)、一輪結束前擋住 compact 的 `__round_hold` | `smart-compact-common.sh` |
 
@@ -117,11 +117,11 @@ hook 不能執行 slash command，所以 smart compact 用 tmux 的 `send-keys` 
 
 送「繼續」、重送被擋下的 prompt、還原比對後按 Enter 之前都先看有沒有排隊的訊息，有就什麼都不送，因為兩則一般文字排在一起時，清佇列會把它們併成同一輪送出 (#102 實測)。決定要送之後到真的送鍵之間，訊息也可能剛好排進去，所以送鍵前再截一次畫面，這時才出現 `queued` (或框不再是要送的樣子) 也不送。只有強制流程啟動時例外，它照常打 `/compact` 排在那則訊息後面，因為排在後面的 `/compact` 會被當成 slash command 單獨執行，不會跟訊息合併 (故事 2，#106)。計畫流程在 `idle_prompt` 遇到它跟遇到草稿一樣進入 `paused` (故事 4)，nudge 這一圈不送。
 
-框裡的文字也讀得出來。第一行的第 0 格是 `❯`、第 1 格是 U+00A0，文字從第 2 格開始，續行以 2 個空白開頭，右邊 2 格空著，所以文字寬度是 pane 寬減 4。Claude Code 自己換行 (2.1.346 實測，#102)：以空白分開的字為單位，一個字放不下這一行剩下的空間、但放得下一整行時，整個移到下一行，前面的空白留在行尾。比一整行還寬的字 (很長的英文字，或沒有空白的一段中文) 則從這一行剩下的位置接著排、排滿就切，除非移到下一行開始能少切一次。換到下一行時，開頭的空白不帶過去，但整段文字開頭的空白保留。`capture-pane` 又截掉行尾空白，所以畫面上分不出使用者按的換行與自動換行。比對時因此不把畫面還原成原文，而是把存下的原文用同樣的規則排版 (`__box_render`)，再跟畫面逐行比，每行只去掉左邊 2 格與行尾空白。使用者打在斷行處的空白比對不出來，這是接受的限制。中文字佔兩格，而且不會被拆到兩行，放不下時整個移到下一行 (2.1.346 實測，96 格放得下 48 個中文字)。讀回原文 (`__box_unwrap`) 時，滿的一行裡有空白，而下一行開頭跟它的最後一個字接起來會比一行還寬，這時「在空白處換行」與「長字被切開」排出來一模一樣，分不出原文有沒有那個空白。這種歧義不因此不讀 (使用者 2026-12-13 決定)：斷行兩邊都是寬字元 (一段中文) 時當成切開、直接接起來，其他情況當成空格。
+框裡的文字也讀得出來。第一行的第 0 格是 `❯`、第 1 格是 U+00A0，文字從第 2 格開始，續行以 2 個空白開頭，右邊 2 格空著，所以文字寬度是 pane 寬減 4。Claude Code 自己換行 (2.1.346 實測，#102)：以空白分開的字為單位，一個字放不下這一行剩下的空間、但放得下一整行時，整個移到下一行，前面的空白留在行尾。比一整行還寬的字 (很長的英文字，或沒有空白的一段中文) 則從這一行剩下的位置接著排、排滿就切，除非移到下一行開始能少切一次。換到下一行時，開頭的空白不帶過去，但整段文字開頭的空白保留。`capture-pane` 又截掉行尾空白，所以畫面上分不出使用者按的換行與自動換行。被擋下的 prompt 因此用寬鬆比對 (故事 2 的〈由使用者的 prompt 觸發時…〉)，不把原文排版成畫面的樣子。中文字佔兩格，而且不會被拆到兩行，放不下時整個移到下一行 (2.1.346 實測，96 格放得下 48 個中文字)。讀回原文 (`__box_unwrap`) 時，滿的一行裡有空白，而下一行開頭跟它的最後一個字接起來會比一行還寬，這時「在空白處換行」與「長字被切開」排出來一模一樣，分不出原文有沒有那個空白。這種歧義不因此不讀 (使用者 2026-12-13 決定)：斷行兩邊都是寬字元 (一段中文) 時當成切開、直接接起來，其他情況當成空格。
 
 **中文輸入法選字中剛好被送鍵**：選字中的文字還留在輸入法裡，框是空的，所以程式判斷成 `empty` 而打入 `/compact …`，使用者選定的字接在後面 (例如 `/compact …你`)，而按 Enter 選字不會送出 (2026-12-12 在 xterm 加 fcitx5 實測)。程式不處理這個情況，使用者會看到那幾個字跑到 `/compact` 的後面。Ctrl+S 也一樣，選字中的文字留在輸入法裡，不會被暫存。
 
-**多行的文字用貼上放回框裡**：程式要把文字放回框裡時 (打回的草稿、被擋下的 prompt、指令後面多打的文字)，單行的直接打字，多行的不能逐字打，因為換行會被當成 Enter，所以改用 bracketed paste (`__mux_put`)，Claude Code 把它當成一次貼上而不送出 (spike E4、E5)：
+**多行的文字用貼上放回框裡**：程式要把文字放回框裡時 (打回的草稿、指令後面多打的文字。被擋下的 prompt 另有做法，見故事 2)，單行的直接打字，多行的不能逐字打，因為換行會被當成 Enter，所以改用 bracketed paste (`__mux_put`)，Claude Code 把它當成一次貼上而不送出 (spike E4、E5)：
 
 - **tmux**：文字寫進只有自己讀得到的暫存檔，`load-buffer -b <名稱>` 載入這個程序專用的具名 buffer，再 `paste-buffer -p -d -b <名稱>` 貼上，`-p` 加上 bracketed paste 的標記，`-d` 貼完就刪掉那個 buffer。貼不成時也把它刪掉，所以使用者自己的 buffer 不受影響
 - **`[Pasted text …]`**：貼上的內容有 3 個換行 (4 行，或 3 行加結尾換行) 時框裡顯示成 `[Pasted text #N +M lines]`，M 是換行的數目，單行超過 800 字時顯示成 `[Pasted text #N]` (2.1.346 實測)。框裡有這個 placeholder 時再貼一次同樣的內容，Claude Code 會在原處展開成原文，只留一份。所以 tmux 上貼的內容會變成 placeholder 時 (`__pasted_expect`)，程式等框裡多出一個行數相同的 placeholder (最多 1 秒) 就再貼一次，沒有出現就不再貼，免得多出一份
@@ -313,21 +313,32 @@ compact 完、帳號可用之後，`PostCompact` 依移開的方式收尾：
 
 ### 由使用者的 prompt 觸發時，prompt 被擋下，原樣回到框裡才自動送出
 
-> spec F 會改寫
-
 如果是使用者送出 prompt 時 (`UserPromptSubmit`) gate 發現要切換，步驟 2 的條件成立就把 prompt 原文存進 `smart-compact-prompt`，打入 `/compact`，再輸出 `{"decision":"block","reason":…}`，理由是 `SMART_COMPACT_BLOCK_REASON`，也就是「帳號用量已到上限，系統先壓縮對話並切換帳號，完成後會自動送出這則 prompt」。Claude Code 擋下 prompt 時會立刻把整段 prompt 放回輸入框 (游標在文字尾端，多行的照原本的換行)，框裡原本有字時接在後面另起一行，但被擋下的 slash command 不放回 (2026-12-12 對 Claude Code 2.1.336 實測)。這時 session 是閒著的，`/compact` 立刻執行，所以 phase 直接從 `queued` 跳到 `compacting`，不經過 `stopping`。被擋的 prompt 不算一個回合，不寫 `turn_start`。框裡本來有草稿時，草稿照上一節先移開，被擋下的 prompt 就跟草稿一起回到框裡。
 
-compact 完、帳號可用之後，把存下的原文照 Claude Code 的換行規則排版，跟框裡逐行比對 (多行與中文也照樣比)。框正在變的話，讀到連續兩次一樣才比：
+compact 完、帳號可用之後，讀一次框 (框正在變的話，讀到連續兩次一樣才算)，跟存下的原文做寬鬆比對 (`__prompt_same`，spec F 的〈被擋下的 prompt 送回〉，#136)。分不出來的部分都當成一樣，其他確定的文字相同才按 Enter：
 
-- **框裡跟原文完全相同**：只按 Enter
-- **框裡不同**：不碰，使用者改過它，或草稿跟它接在一起
-- **框是空的**：不送，使用者清空多半是想取消。只有 Claude Code 沒有放回時例外，也就是被擋下的是 slash command，或者 Ctrl+S 暫存之後一直沒有回來 (暫存被別的動作蓋掉)，這時程式把原文放回去 (多行的用貼上)，再比對一次才按 Enter
-- **框裡有 `[Pasted text …]`**：prompt 裡有使用者貼上的大段文字時，Claude Code 放回框裡的是 placeholder，而 hook 拿到的 prompt 裡那段文字包在 `<pasted_content id="…">` 裡 (spike E1b)。2.1.346 的包法是 `\n\n<pasted_content id="X">\n<文字>\n</pasted_content id="X">\n`，後面還有文字而且不是以換行開頭時再多一個 `\n` (#102 實測)，所以貼上之後直接接字與貼上之後按換行再接字，hook 拿到的一模一樣。程式當成沒有換行，使用者真的按了換行時比對結果是不同而不送。同一個 session 裡每一段貼上的 id 都相同。slash command 後面的貼上不包，hook 拿到的是原文。所以比對的原文是把每一段換回它的文字之後的樣子 (`__pasted_split`)，而框裡的 placeholder 剛好是這幾段時 (個數相同，每一個的行數也對得上)，依序把每一段再貼一次讓它展開，再完整比對。對不上時不貼，免得貼進使用者自己的草稿
-- **框的內容超出畫面，或 placeholder 展不開**：讀不到完整的文字，所以交給背景程序每 `SMART_COMPACT_BOX_POLL_SEC` 秒再看一次，等到讀得完整再比，最多等 `SMART_COMPACT_RESTORE_GIVEUP_SEC` 秒
-- **有排隊的訊息** (`queued`)：不送，也不放回。使用者在 `PostCompact` 期間送出的訊息會在 hook 結束時送出，這時按 Enter、放回或再貼一次都會疊在它後面。比對完、按鍵或貼上之前再看一次框，這時才排進去的也不送
-- **其他情況**：`unsure` 不送
+- **換行與空白**：原文的連續空白、tab 與換行都當成一個空白。框裡列與列之間只有換行時 (自動換行或使用者的換行，畫面上分不出來)，可以對原文的一個空白，也可以什麼都不對，因為英文在空白處換行時吃掉那個空白，中文換行時原文沒有空白。列中間看得到的空白一定要對原文的空白，所以使用者刪掉兩個字之間的空白時算不同
+- **placeholder**：`[Pasted text #N +M lines]` 與 `[Pasted text #N]` 對原文裡的一段 `<pasted_content id="…">…</pasted_content id="…">` (hook 拿到的貼上包在這裡面，spike E1b)，`[Image #N]` 對原文裡的一個 `[Image #M]`，`[...Truncated text #N +M lines...]` (超過約 10000 字的 prompt 被放回時藏起中間那段) 與 `[✦ Team setup guide #N]` 對原文裡任意一段 (可以是空的)。內容、行數與編號都不比，placeholder 前後的空白也不比，因為 `[P]after` 與 `[P]` 換行再接 `after` 在原文裡一樣
+- **被切開的 placeholder**：placeholder 可能在空白處被換到下一列，也可能在字中間被硬切 (47 個中文字後面直接貼圖時切成 `[I` / `mage #1]`，E14 實測)。程式把框裡所有空白與列界拿掉再找 placeholder，等於同時試過「加空白接」與「直接接」
+- **框太高**：框的上下橫線有 `↑ N more` 或 `↓ N more` 時，看得到的那幾列只要能在原文裡依序找到就算，可以從原文中間開始、在中間結束。看得到的第一列或最後一列剛好是半個 placeholder 時比不中，就不送
+- **找法**：每一段在上一段之後最左邊的位置找，不回頭試別的位置，所以極少數其實一樣的框會比不中而不送
 
-沒有送出時在 stderr (背景程序是 `smart-compact-restore.log`) 留下 `the blocked prompt was not resubmitted (input box: …)`，括號裡是 `differs`、`empty`、`unreadable`、`dialog`、`queued` 或 `unsure`。
+比對的結果：
+
+- **一樣**：只按 Enter
+- **不同**：不碰，使用者改過它，或暫存草稿跟它接在一起 (Claude Code 放回時接在框裡既有的文字後面，另起一列)
+- **框是空的**：不送，使用者清空多半是想取消。只有 Claude Code 沒有放回時例外，也就是被擋下的是 slash command，或者 Ctrl+S 暫存之後一直沒有回來 (暫存被別的動作蓋掉)，這時程式照下面的方式把原文放回去，再比對一次才按 Enter
+- **有排隊的訊息** (`queued`)：不送，也不放回。使用者在 `PostCompact` 期間送出的訊息會在 hook 結束時送出，這時按 Enter 或放回都會疊在它後面。比對完、按鍵或放回之前再看一次框，這時才排進去的也不送
+- **其他情況**：對話框開著 (`dialog`) 或 `unsure` 不送
+
+程式放回原文時 (`__prompt_put`) 照原文的段落依序送：
+
+- **文字**用打字 (`send-keys -l`)，換行用 `M-Enter`。一次打約 800 字以上會被 Claude Code 當成貼上 (slash command 因此整段被包進 `<pasted_content>`，不再是指令)，所以每次最多打 200 個字 (以 UTF-8 字元切)，分成 400 字以下的多次就照打字收 (2026-12-20 實測)
+- **貼上** (`<pasted_content>` 裡的文字) 用 bracketed paste 照貼上放回，內文有換行時後面補一個換行 (Claude Code 包起來時吃掉了結尾的換行)。框裡會出現新的 `[Pasted text …]`，比對時一樣對那一段
+- **圖片** (`[Image #N]`) 用 bracketed paste 貼上圖檔的絕對路徑，效果跟把圖拖進 terminal 一樣，Claude Code 在貼上的位置變成新的 `[Image #K]`，前後不加也不吃空白，送出時帶著圖 (2026-12-20 對 2.1.346 與 2.1.351 實測，slash command 也一樣)。不用 `@路徑`，那是提及檔案，prompt 裡會留著路徑文字。第 k 個 `[Image #N]` 用 hook 拿到的 `attachments` 的第 k 個 `file_path` (個數對得上時)，強制流程擋下 prompt 時把它們存在 `smart-compact-prompt-images`。2.1.346 的 payload 沒有 `attachments`，這時用 Claude Code 放在 session 目錄的 `images/<N>.*`。兩個都找不到檔案時，那張圖只能打回 `[Image #N]` 這段字，程式不按 Enter，因為比對會把這段字當成圖片而送出沒有圖的 prompt
+- 貼上與圖片的 placeholder 稍後才出現，所以每貼一次就等框變了 (圖片是等 `[Image #` 變多) 再送下一段，最多 2 秒
+
+沒有送出時在 stderr (背景程序是 `smart-compact-restore.log`) 留下 `the blocked prompt was not resubmitted (input box: …)`，括號裡是 `differs`、`empty`、`dialog`、`queued` 或 `unsure`。圖片檔不見時是 `the blocked prompt was put back but not resubmitted (an image file is gone, its [Image #N] is only text)`。
 
 ### 由 handback 觸發時不擋，只要求停下
 
@@ -1068,7 +1079,8 @@ pid   專案      Claude                     context  cache     smart compact   
 
 ## 跨機器、真實的多 session 與 Claude Code 內部格式的變動，這份文件沒有保證
 
-- (spec F 會改寫) **貼上的內容以換行結尾時**：`<pasted_content>` 裡結尾的換行跟包裝的換行合在一起 (#102 實測)，程式拿到的文字少一個換行，算出的行數跟框裡的 placeholder 對不上，所以不再貼一次，被擋下的 prompt 不會自動送出
+- **貼上的內容以換行結尾時**：`<pasted_content>` 裡結尾的換行跟包裝的換行合在一起 (#102 實測)，程式放回時分不出原本有沒有那個換行，一律補一個。送出的內容跟原本一樣 (spike Q4)，只有框裡 placeholder 的行數可能多 1
+- **`[✦ Team setup guide #N]`**：沒有實測過它在原文裡對應什麼，比對時當成任意一段，所以它藏起來的內容被改過時一樣會送
 - **跨機器的協調**：cswap 的帳號是每台機器各自的，登記板只在同一台機器的 `/tmp` 裡
 - **沒有真實 session 的端到端測試**：多 session 的行為都是在 Docker 裡用 hook 的 seam 模擬的，也就是用幾個 `sleep` 程序當成活著的 session，換掉 session 紀錄與 transcript 的目錄寫出假的紀錄。沒有開兩個真的 Claude Code session 實測過一輪，真實環境的試用由使用者在部署後決定
 - **Claude Code 的內部行為**：session 紀錄、transcript 的 `api-request` 與 `away_summary` 紀錄、對話框的按鍵行為都沒有公開文件，是 2026-12-03 從 Claude Code 2.1.335 查到的。`history.jsonl` 的格式與 `/btw` 寫它的時機是 2026-12-12 對 2.1.336 實測的。新版本改了格式時點名會退回單一 session (故事 13)，`history.jsonl` 看不懂時 cache 熱度只看 transcript，但如果欄位還在而意思變了，可能等錯或送錯 session

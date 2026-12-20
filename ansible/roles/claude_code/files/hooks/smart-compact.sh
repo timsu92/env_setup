@@ -6,7 +6,8 @@
 # on UserPromptSubmit, and one flow's `exit` must not cut the other short.
 # A flow's exit code comes from the rc file it writes (SMART_COMPACT_RC_FILE), because a TERM/HUP
 # that comes in the moment a flow exits non-zero can make `wait` report 0 for it.
-# Only bash builtins and cat, mktemp, rm, jq/python3 are used here, besides what sourcing the library runs.
+# Only bash builtins and cat, mktemp, rm, jq/python3 are used here, besides what sourcing the library runs
+# and the wait for the draft (__send_draft_hook).
 set -u
 
 # Signals first, so none is lost while the input is still being read: until the flows exist a
@@ -98,6 +99,12 @@ esac
 
 # A signal that came in while the input was read: end here, no flow is started.
 if [ -n "$SIG_PENDING" ]; then exit 143; fi
+
+# The draft the forced flow sent after its mark is neither flow's prompt: held and blocked here.
+if [ "$EVENT" = UserPromptSubmit ] \
+   && __send_draft_hook "$(__session_dir "$(__hook_field transcript_path)" "$(__hook_field session_id)")"; then
+  exit 0
+fi
 
 if [ "$RUN_PLANNED" = 1 ]; then
   SMART_COMPACT_RC_FILE="$TMP/rc-planned" SMART_COMPACT_ENTRY_PID=$$ "$BASH" "$DIR/smart-compact-planned.sh" < "$TMP/in" > "$TMP/out-planned" &

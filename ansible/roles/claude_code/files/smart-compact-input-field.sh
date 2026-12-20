@@ -1009,3 +1009,68 @@ __pasted_split() {
   done
   PASTED_TEXT+="$p"
 }
+
+# ---- sending the draft: the stash is taken (spec F, docs/smart-compact.md) ----
+# The control side (__send_draft) writes a mark and presses Enter on the draft; the entry hook takes the
+# mark on the first UserPromptSubmit after it that is not a hand-back (__send_draft_hook), and holds that
+# prompt until the control side writes the release, then blocks it, so Claude Code puts it back. The
+# three files hold the same token, `<control pid> <its start time> <epoch the mark was written>`.
+SMART_COMPACT_SEND_POLL_SEC="${SMART_COMPACT_SEND_POLL_SEC:-0.05}"
+# The hook's whole wait, and the age past which a mark is stale. Claude Code's own UserPromptSubmit
+# timeout is far longer, so this one is what ends the wait.
+SMART_COMPACT_SEND_WAIT_SEC="${SMART_COMPACT_SEND_WAIT_SEC:-120}"
+# A step whose box is not there yet after this long counts as unexpected: paused, looked at less often.
+SMART_COMPACT_SEND_GRACE_SEC="${SMART_COMPACT_SEND_GRACE_SEC:-1}"
+SMART_COMPACT_SEND_PAUSE_POLL_SEC="${SMART_COMPACT_SEND_PAUSE_POLL_SEC:-0.5}"
+
+# __send_draft_files <dir>: SEND_MARK, SEND_TAKEN and SEND_RELEASE in <dir>.
+__send_draft_files() {
+  SEND_MARK="$1/smart-compact-send-mark" SEND_TAKEN="$1/smart-compact-send-taken" SEND_RELEASE="$1/smart-compact-send-release"
+}
+
+# __send_token_live <token>: its control process still runs.
+__send_token_live() {
+  local pid start
+  read -r pid start _ <<< "$1"
+  case "$pid" in ''|*[!0-9]*) return 1 ;; esac
+  __pid_alive "$pid" "${start:-0}"
+}
+
+# __send_draft_hook <session dir>: on UserPromptSubmit (INPUT is the payload). 0 when this prompt is the
+# draft: the mark is taken, the payload kept as a 0600 backup, and the block printed once the release
+# comes, the control process is gone or SMART_COMPACT_SEND_WAIT_SEC is over, whichever is first (a TERM
+# or HUP the entry noted in SIG_PENDING ends it too). 1: not the draft, the flows go on.
+__send_draft_hook() {
+  local tok at end b rel
+  [ -n "${1:-}" ] || return 1
+  __send_draft_files "$1"
+  [ -e "$SEND_MARK" ] || return 1
+  ! __is_handback "$(__hook_field prompt)" || return 1
+  { read -r tok < "$SEND_MARK"; } 2>/dev/null || return 1
+  read -r _ _ at <<< "$tok"
+  case "$at" in ''|*[!0-9]*) at=0 ;; esac
+  if [ $(( $(date +%s) - at )) -ge "$SMART_COMPACT_SEND_WAIT_SEC" ]; then
+    [ "$(cat "$SEND_MARK" 2>/dev/null)" != "$tok" ] || rm -f "$SEND_MARK"
+    return 1
+  fi
+  # (another hook that got here first has it)
+  mv -f "$SEND_MARK" "$SEND_TAKEN" 2>/dev/null || return 1
+  b="$(umask 077; mktemp --suffix=.json "$1/smart-compact-draft-sent.$(date +%Y%m%d-%H%M%S).XXXXXX" 2>/dev/null)" \
+    && { printf '%s\n' "$INPUT" > "$b" || rm -f "$b"; }
+  end=$(( $(date +%s) + SMART_COMPACT_SEND_WAIT_SEC ))
+  while :; do
+    rel=''; { read -r rel < "$SEND_RELEASE"; } 2>/dev/null
+    [ "$rel" != "$tok" ] || break
+    __send_token_live "$tok" || break
+    [ -z "${SIG_PENDING:-}" ] || break
+    if [ "$(date +%s)" -ge "$end" ]; then
+      echo "smart-compact: the control process did not release the draft within ${SMART_COMPACT_SEND_WAIT_SEC} s; blocked" >&2
+      break
+    fi
+    sleep "$SMART_COMPACT_SEND_POLL_SEC"
+  done
+  [ "$(cat "$SEND_RELEASE" 2>/dev/null)" != "$tok" ] || rm -f "$SEND_RELEASE"
+  [ "$(cat "$SEND_TAKEN" 2>/dev/null)" != "$tok" ] || rm -f "$SEND_TAKEN"
+  __emit_block "$SMART_COMPACT_DRAFT_BLOCK_REASON"
+  return 0
+}

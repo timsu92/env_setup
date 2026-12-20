@@ -67,6 +67,9 @@ CSWAP_ADD_RETRY_SEC="${CSWAP_ADD_RETRY_SEC:-600}"
 # ---- copy texts (single-quoted: they contain backticks and CJK) ----
 SMART_COMPACT_CONTINUE_TEXT='繼續'
 
+# The reason of the block that hands the draft back (__send_draft_hook): Claude Code shows it to the user.
+SMART_COMPACT_DRAFT_BLOCK_REASON='smart compact 正在送出 /compact，這段輸入框草稿沒有送出，已經放回輸入框。'
+
 # Not the planned flow's text, which says the user is away and to go on: the user may well be at
 # this idle session, and nothing is typed into it after this compact.
 SMART_COMPACT_NUDGE_COMPACT_TEXT='這次 compact 是因為這台機器要切換帳號，趁這個 session 的 cache 還熱先壓縮，不是使用者要求的。摘要請保留目前做到哪裡、完成了什麼，以及每一個還在等使用者回答的問題。compact 之後不要開始新的工作，等使用者的下一個指令。'

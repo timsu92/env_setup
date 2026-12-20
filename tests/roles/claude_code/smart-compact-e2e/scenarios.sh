@@ -172,6 +172,24 @@ s_screen_no_tmux() {
   ok "the draft was never submitted" turns_lack "screen draft"
 }
 _switched_once() { [ "$(switched)" -ge 1 ]; }
+# the same with TMUX passed on into screen: the tmux pane is an ancestor of claude while screen's
+# attacher runs, but no key may go to it (it shows whichever screen window is current)
+s_screen_in_tmux_no_keys() {
+  e2e_setup; e2e_launch screen-in-tmux
+  local cp; cp="$(pgrep -x claude | head -1)"
+  ok "claude has the pane's TMUX and STY" bash -c "tr '\\0' '\\n' < /proc/$cp/environ | grep -q '^TMUX_PANE=' && tr '\\0' '\\n' < /proc/$cp/environ | grep -q '^STY='"
+  ok "SessionStart says smart compact is off (not in tmux)" screen_has "smart-compact: disabled (not in tmux)"
+  big_context '"tool_when":"RUNTOOL","tool_cmd":"sleep 2","delay":3'
+  submit "RUNTOOL please"; sleep 1
+  lit "screen draft"; sleep 0.5
+  threshold
+  e2e_wait 40 _switched_once || bad "$SCEN" "switch" "none in 40 s"
+  e2e_wait 20 idle || true
+  ok "switched once, directly" test "$(switched)" = 1
+  ok "no compact" test "$(compacts)" = 0
+  ok "the draft is still in the box" box_is "screen draft"
+  ok "the draft was never submitted" turns_lack "screen draft"
+}
 
 # ---- the user's own stash: clear with Ctrl+U, /compact, type back at once ----
 _hint_retype() {  # <how to type the draft> <want box, evaluated after the setup>

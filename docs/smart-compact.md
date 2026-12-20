@@ -134,7 +134,7 @@ hook 不能執行 slash command，所以 smart compact 用 tmux 的 `send-keys` 
 role 部署 `~/.local/bin/claude-tmux` 與 zsh 片段 `65-claude-tmux.zsh` (`alias claude=claude-tmux`)，所以使用者照常打 `claude`，不在 tmux 裡時啟動器就在 tmux 的預設 server 開一個 session 跑 Claude Code，再 attach 過去：
 
 - **session 名稱**：`claude-<shell 的 pid>-<時間>`。detach (prefix `d`) 或關掉 terminal 之後 Claude Code 照跑，`tmux ls` 看得到，`tmux attach -t <名稱>` 接回。Claude Code 結束時 session 跟著結束，外層 shell 回來
-- **直接執行、不包 tmux**：已經在 tmux 裡、在 VS Code 的終端機 (Claude Code 靠 `TERM_PROGRAM=vscode` 認出 VS Code，tmux 會把它換掉)、stdin 或 stdout 不是 tty、非互動的子指令 (`-p`、`--version`、`mcp` 等)、機器上沒有 tmux，或者 tmux 開不了 session。在 screen 裡打 `claude` 一樣包一層 tmux
+- **直接執行、不包 tmux**：已經在 tmux 裡、在 VS Code 的終端機 (Claude Code 靠 `TERM_PROGRAM=vscode` 認出 VS Code，tmux 會把它換掉)、stdin 或 stdout 不是 tty、非互動的子指令 (`-p`、`--version`、`mcp` 等)、機器上沒有 tmux，或者 tmux 開不了 session。在 screen 裡打 `claude` 一樣包一層 tmux。在 tmux pane 裡開的 screen 會把那個 pane 的 `TMUX` 傳下去，這時最近的上層程序是 screen 而不是 tmux，啟動器就把 `TMUX`/`TMUX_PANE` 拿掉再開 session，讓 claude 有自己的 pane
 - **Ctrl+Z**：Claude Code 直接當 pane 的程序時，它的 process group 沒有 shell 管，kernel 會丟掉它送給自己的 SIGTSTP，畫面停在「已暫停」卻沒有停 (實測)。所以啟動器在自己開的 pane 設 pane option `@claude_launcher`，並對 server 下 `bind -n C-z if -F '#{@claude_launcher}' suspend-client 'send-keys C-z'`：在這個 pane 按 Ctrl+Z 暫停的是 tmux client，外層 shell 回來、Claude Code 照跑，`fg` 接回。使用者自己的 session、同一個 session 另開的 window 或 pane 沒有標記，Ctrl+Z 原樣送進去。從自己的 tmux 用 choose-tree (prefix `s`) 或 `switch-client` 切進 claude session 時，Ctrl+Z 一樣暫停的是正在看的那個 client，也就是使用者自己的 tmux client (由 terminal 直接啟動、沒有 shell 管的 client 收不到暫停，按了沒有反應)，要回自己的 session 就用 `switch-client` 切回去，不要按 Ctrl+Z。綁定每次啟動都重下一次，不會累積，使用者在 tmux.conf 自己綁的 C-z 會被蓋掉
 - **client 暫停期間 hook 照樣送鍵**：hook 用 pane 的 `TMUX`/`TMUX_PANE` 直接對 server 下指令，不經過 client，所以強制流程在 client 暫停時一樣能 compact、切帳號、放回輸入框草稿 (`tests/roles/claude_code/claude-tmux-launcher.sh` 的 `forced`)
 - **設給 Claude Code 的環境**：一律 `CLAUDE_CODE_NO_FLICKER=1`，因為 tmux 接管了 terminal 的 scrollback，用 tmux 的 copy mode 捲動會吃掉 hook 打的字。外層 `COLORTERM` 是 `truecolor`/`24bit` 時再加 `CLAUDE_CODE_TMUX_TRUECOLOR=1` (否則 Claude Code 在 tmux 裡自己降成 256 色)，並用 `tmux -T RGB attach` 告訴 tmux 這個 client 收得了 24-bit 顏色，因為 tmux 3.6 以前不看 client 的 `COLORTERM`。其他環境變數不處理：session 拿的是 server 的環境，server 由別的 shell 先開起來時，啟動器所在 shell 的變數不會帶進去
@@ -509,7 +509,7 @@ compact 後的 context 本來就還有約 83k 到 133k，context 不到 200000 �
 
 - 計畫切換永遠不進入 `armed`。已經 `armed` 時發現後端不見了，回到 `standby` 並注入取消指示。`stopped` 或 `waiting` 時發現沒有後端，就當成使用者接手
 - 強制切換直接切帳號，跟沒有 smart compact 之前一樣
-- 在 screen 裡直接執行、沒經過啟動器的 claude 也算沒有 tmux，smart compact 不支援 screen
+- 在 screen 裡直接執行、沒經過啟動器的 claude 也算沒有 tmux，smart compact 不支援 screen。在 tmux pane 裡開的 screen 也一樣：claude 帶著那個 pane 的 `TMUX`，screen 第一個 attacher 還在時 pane 也還是 claude 的上層程序，但鍵送進 pane 會落到 screen 當下顯示的視窗，所以 pane 與 claude 之間有名為 `screen`/`SCREEN` 的程序時不算 tmux
 - `SessionStart` 印出 `smart-compact: disabled (not in tmux)`，VS Code 的終端機是 `disabled (VS Code terminal)`。headless 的 claude (`-p`、`--print`) 沒有輸入框，視為沒有後端，也不印這行
 - 有 ledger 而預算 ≤ 4 時，第三行多出 ` · no auto-compact: no tmux`
 

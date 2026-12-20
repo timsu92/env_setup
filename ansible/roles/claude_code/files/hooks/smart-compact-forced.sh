@@ -259,6 +259,12 @@ __forced_start() {
     __proc_claude_alive || return 1
     unsure=1 BOX_PLAN=none
   fi
+  # Claude Code runs no other prompt's UserPromptSubmit hook while this one runs, so a send started from
+  # one would wait for the draft's hook forever: it is left to the follower, which starts once this hook
+  # is over.
+  if [ "$BOX_PLAN" = send ] && { [ "$kind" = prompt ] || [ "$kind" = handback ]; }; then
+    unsure=1 BOX_PLAN=none FORCED_FOLLOW_NOW=1
+  fi
   [ "$unsure" = 1 ] || [ "$(BOX_QUEUED_OK=0 __mux_inputbox_state "${bw[@]}")" != queued ] || queued=1
 
   __lock "$LOCK" || return 1
@@ -417,7 +423,8 @@ __forced_box_wait() {
   end=$(( $(date +%s) + SMART_COMPACT_RESTORE_GIVEUP_SEC ))
   while { kill -0 "$FORCED_HOOK_PID" || kill -0 "$FORCED_FLOW_PID"; } 2>/dev/null && [ "$(date +%s)" -lt "$end" ]; do sleep 0.1; done
   while :; do
-    sleep "$SMART_COMPACT_BOX_POLL_SEC"
+    # (a send left here looks at once: the box was readable)
+    if [ "${FORCED_FOLLOW_NOW:-0}" = 1 ]; then FORCED_FOLLOW_NOW=0; else sleep "$SMART_COMPACT_BOX_POLL_SEC"; fi
     __forced_box_wait_mine "$me" || { echo "smart-compact: the flow moved on, no /compact typed" >&2; return 0; }
     __proc_claude_alive || { echo "smart-compact: claude is gone, no /compact typed" >&2; return 0; }
     __box_look "$@" && break

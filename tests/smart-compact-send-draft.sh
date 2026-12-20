@@ -103,6 +103,14 @@ IDLE=1 sd 'fix the bug'
 send PreToolUse --arg tool_name Bash; cc_settle
 ck send-idle-single "keys=<CR> C-s /compact <CR> C-s box=fix the bug stash=my own stash sent=" "keys=$(k1) box=$(cc_rows) stash=$(cc_stash) sent=$(cc_sent)"
 
+# started by a hand-back (UserPromptSubmit): Claude Code runs no other prompt's hook while this one runs, so the send
+# is left to the follower, which presses nothing until this hook is over
+IDLE=1 sd 'fix the bug'
+send UserPromptSubmit --arg prompt '<task-notification> bg done </task-notification>'
+ck send-handback-follower-out "{\"hookSpecificOutput\":{\"hookEventName\":\"UserPromptSubmit\",\"additionalContext\":\"$STOP\"}}|keys=|box_wait=yes" "$(out)|keys=$(k1)|box_wait=$([ "$(hw box_wait_pid)" -gt 0 ] 2>/dev/null && echo yes || echo no)"
+for ((i = 0; i < 100; i++)); do [ "$(hw box_wait_pid)" = 0 ] && break; sleep 0.1; done; cc_settle
+ck send-handback-follower "keys=<CR> C-s /compact <CR> C-s box=fix the bug stash=my own stash sent= phase=queued" "keys=$(k1) box=$(cc_rows) stash=$(cc_stash) sent=$(cc_sent) phase=$(hw phase)"
+
 sd 'line one' 'line two' 'line three'
 send PreToolUse --arg tool_name Bash; cc_settle
 ck send-busy-multiline "keys=<CR> /compact <CR> C-s box=line one|line two|line three stash=my own stash sent=" "keys=$(k1) box=$(cc_rows | paste -sd"|") stash=$(cc_stash) sent=$(cc_sent)"

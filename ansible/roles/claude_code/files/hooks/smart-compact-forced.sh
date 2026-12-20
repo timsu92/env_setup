@@ -187,7 +187,12 @@ __forced_act() {
         __forced_draft_write
         [ "$BOX_PLAN" = send ] || { __forced_act "$@"; return; }
       done
-      case "$rc" in 0) return 0 ;; 3) return 3 ;; *) return 1 ;; esac ;;
+      case "$rc" in
+        0) return 0 ;;
+        4) echo "smart-compact: your stashed draft came back into the input box and could not be stashed again; the draft that was sent is back below it" >&2; return 0 ;;
+        3) return 3 ;;
+        *) return 1 ;;
+      esac ;;
     *) return 1 ;;
   esac
 }
@@ -339,7 +344,7 @@ __forced_sent() {
     rm -f "$PROMPT_FILE" 2>/dev/null
   fi
   if [ "$rc" = 3 ] && [ "$BOX_PLAN" = send ]; then
-    echo "smart-compact: /compact was typed but its Enter did not go through; the draft was not sent and comes back into the input box after it (a copy of the prompt is in $SDIR/smart-compact-draft-sent.*.json)" >&2
+    echo "smart-compact: /compact was typed but did not go out; it was cleared where it could be, and the draft was not sent and comes back into the input box (a copy of the prompt is in $SDIR/smart-compact-draft-sent.*.json)" >&2
   elif [ "$rc" = 3 ]; then
     echo "smart-compact: /compact was typed but its Enter did not go through; the draft is in Claude Code's stash (Ctrl+S on an empty box brings it back), its rows are kept in $DRAFT_FILE" >&2
   else

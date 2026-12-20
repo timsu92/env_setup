@@ -72,14 +72,39 @@ reset; hw_state phase=queued; mark; cp "$MARK" "$RELEASE"
 SMART_COMPACT_SEND_WAIT_SEC=60 send_bg UserPromptSubmit --arg prompt 'draft text'
 ck hook-release-before-take "ended|$BLOCK" "$(hook_done 2 && echo ended || echo alive)|$(out)"
 
-# a mark older than the wait is stale: removed, the prompt goes to the flows (here standby: passes)
-reset; mark "$CLEAN_PID" 10
+# a mark older than the wait, with no release and its control process gone, is stale: removed, the prompt goes to
+# the flows (here standby: passes)
+sleep 30 & dead=$!; reset; mark "$dead" 10; kill "$dead"; wait "$dead" 2>/dev/null
 send UserPromptSubmit --arg prompt 'much later'
 ck hook-stale-mark-ignored "out=|no mark|none" "out=$(out)|$([ -e "$MARK" ] && echo mark || echo no mark)|$([ -n "$(backups)" ] && echo backup || echo none)"
 
+# the control gave up at the end of its wait (released) and the draft's hook comes only after it, past the wait (a
+# hook of another prompt ran before it): blocked all the same, never sent
+sleep 30 & dead=$!; reset; mark "$dead" 130; cp "$MARK" "$RELEASE"; kill "$dead"; wait "$dead" 2>/dev/null
+send UserPromptSubmit --arg prompt 'draft text'
+ck hook-stale-mark-released-blocks "$BLOCK|no mark|none" "$(out)|$([ -e "$MARK" ] && echo mark || echo no mark)|$([ -e "$RELEASE" ] && echo release || echo none)"
+
+# past the wait but the control process still runs and has not released: it is about to, so the prompt is taken
+reset; hw_state phase=queued; mark "$CLEAN_PID" 10
+send_bg UserPromptSubmit --arg prompt 'draft text'
+sleep 0.4
+ck hook-late-mark-control-alive-taken "alive|taken" "$(alive)|$([ -e "$TAKEN" ] && echo taken || echo none)"
+cp "$TAKEN" "$RELEASE"; hook_done 3
+ck hook-late-mark-control-alive-blocks "$BLOCK" "$(out)"
+
+# Esc while the hook holds the draft: Claude Code ends the hook (TERM) and submits the same prompt again, so the mark
+# goes back and that second submit is the draft too: blocked as well, never handed to the flows
+reset; hw_state phase=queued; mark
+send_bg UserPromptSubmit --arg prompt 'draft text'
+sleep 0.4; kill -TERM "$HOOK_PID"; hook_done 3
+ck hook-term-rearms-mark "$BLOCK|mark|none" "$(out)|$([ -e "$MARK" ] && echo mark || echo no mark)|$([ -e "$TAKEN" ] && echo taken || echo none)"
+cp "$MARK" "$RELEASE"
+send UserPromptSubmit --arg prompt 'draft text'
+ck hook-term-resubmit-blocked "$BLOCK|0" "$(out)|$(a=$(hw ahead); echo "${a:-0}")"
+
 # a release of another mark is not this one's
 reset; hw_state phase=queued; mark "$CLEAN_PID" -5; echo "1 2 3" > "$RELEASE"
-SMART_COMPACT_SEND_WAIT_SEC=1 send_bg UserPromptSubmit --arg prompt 'draft text'
+SMART_COMPACT_SEND_WAIT_SEC=3 send_bg UserPromptSubmit --arg prompt 'draft text'
 sleep 0.5
 ck hook-foreign-release-ignored "alive" "$(alive)"
 hook_done 3
@@ -140,7 +165,7 @@ printf '%s\n' "grep -q '<CR>' '$CC/submitted' 2>/dev/null && [ ! -e '$CC/dlg-don
 send_bg PreToolUse --arg tool_name Bash
 for ((i = 0; i < 60; i++)); do [ "$(hw box_wait_pid)" -gt 0 ] 2>/dev/null && break; sleep 0.1; done
 ck send-pause-box-wait "yes" "$([ "$(hw box_wait_pid)" -gt 0 ] 2>/dev/null && echo yes || echo no)"
-rm -f "$CC/dialog"; bash "$T/cc.sh" draw
+flock "$CC/lock" bash -c 'rm -f "$1/dialog"; bash "$2" draw' _ "$CC" "$T/cc.sh"
 hook_done 10; cc_settle
 ck send-pause-resumes "keys=<CR> /compact <CR> C-s box=fix the bug stash=my own stash box_wait=0" "keys=$(k1) box=$(cc_rows) stash=$(cc_stash) box_wait=$(a=$(hw box_wait_pid); echo "${a:-0}")"
 
@@ -150,5 +175,47 @@ printf '%s\n' "grep -q '<CR>' '$CC/submitted' 2>/dev/null && { : > '$CC/dialog';
 SMART_COMPACT_SEND_WAIT_SEC=2 send PreToolUse --arg tool_name Bash; cc_settle
 rm -f "$CC/dialog" "$CC/on-capture"; bash "$T/cc.sh" draw
 ck send-hook-timeout-no-keys "keys=<CR> box=fix the bug sent= switched=cswap switch 2" "keys=$(k1) box=$(cc_rows) sent=$(cc_sent) switched=$(switched)"
+
+# ---- round 1 of the review ----
+# (I2) the user types right after the draft went out (a turn runs, so the stash stays in its slot and its hint stays
+# on screen): that text is the user's, so no Ctrl+S, which would overwrite the stash; the step pauses until the hook's
+# wait is over, the draft comes back after the typed text, the start rolls back to a direct switch
+sd 'fix the bug'; seq_set "switch 2" "switch 2" "switch 2"
+printf '%s\n' "grep -q '<CR>' '$CC/submitted' 2>/dev/null && [ ! -e '$CC/typed' ] && { : > '$CC/typed'; echo 'user typed' > '$CC/rows'; bash '$T/cc.sh' draw; }; exit 0" > "$CC/on-capture"
+send PreToolUse --arg tool_name Bash; cc_settle
+ck send-user-typed-no-ctrl-s "keys=<CR> stash=my own stash box=user typed|fix the bug sent= switched=cswap switch 2" "keys=$(k1) stash=$(cc_stash) box=$(cc_rows | paste -sd'|') sent=$(cc_sent) switched=$(switched)"
+# the same after a long pause (a dialog right after the draft went out): the user types once it is closed, still no
+# Ctrl+S
+sd 'fix the bug'; seq_set "switch 2" "switch 2" "switch 2"
+printf '%s\n' "grep -q '<CR>' '$CC/submitted' 2>/dev/null && [ ! -e '$CC/dlg-done' ] && { : > '$CC/dlg-done'; : > '$CC/dialog'; bash '$T/cc.sh' draw; }; exit 0" > "$CC/on-capture"
+send_bg PreToolUse --arg tool_name Bash
+for ((i = 0; i < 60; i++)); do [ "$(hw box_wait_pid)" -gt 0 ] 2>/dev/null && break; sleep 0.1; done
+sleep 1; flock "$CC/lock" bash -c 'rm -f "$1/dialog"; echo "typed later" > "$1/rows"; bash "$2" draw' _ "$CC" "$T/cc.sh"
+hook_done 10; cc_settle
+ck send-user-typed-after-pause "keys=<CR> stash=my own stash box=typed later|fix the bug sent=" "keys=$(k1) stash=$(cc_stash) box=$(cc_rows | paste -sd'|') sent=$(cc_sent)"
+
+# (M1) /compact is typed but its Enter does not go through: it is cleared before the release, so the draft comes back
+# into an empty box and an Enter there sends only the draft, never the draft as /compact's instructions
+sd 'fix the bug'; seq_set "switch 2" "switch 2" "switch 2"; echo 0 > "$T/crs"
+printf '%s\n' "grep -q '^/compact' '$CC/rows' 2>/dev/null && [ ! -e '$CC/crf' ] && { : > '$CC/crf'; echo 1 > '$T/crs'; }; exit 0" > "$CC/on-capture"
+FAKE_FAIL_CR="$T/crs" send PreToolUse --arg tool_name Bash; cc_settle
+ck send-text-cr-fails-cleared "keys=<CR> /compact <CR> C-e C-u box=fix the bug stash=my own stash sent= switched=cswap switch 2" "keys=$(k1) box=$(cc_rows | paste -sd'|') stash=$(cc_stash) sent=$(cc_sent) switched=$(switched)"
+# no key in the hook's last 2 s: with a 2 s wait nothing at all goes out after the draft's Enter
+sd 'fix the bug'; seq_set "switch 2" "switch 2" "switch 2"
+SMART_COMPACT_SEND_WAIT_SEC=2 send PreToolUse --arg tool_name Bash; cc_settle
+ck send-no-key-near-end "keys=<CR> box=fix the bug stash=my own stash sent=" "keys=$(k1) box=$(cc_rows | paste -sd'|') stash=$(cc_stash) sent=$(cc_sent)"
+
+# (M2) the stash /compact brought back cannot be stashed again: /compact went in (the flow goes on, queued), a note
+# says the stash is in the box, the draft comes back below it
+sd 'fix the bug'
+printf '%s\n' "grep -q '^/compact' '$CC/queued' 2>/dev/null && : > '$CC/cs-noop'; exit 0" > "$CC/on-capture"
+send PreToolUse --arg tool_name Bash; cc_settle
+ck send-stash-left-in-box "phase=queued box=my own stash|fix the bug sent= note=1" "phase=$(hw phase) box=$(cc_rows | paste -sd'|') sent=$(cc_sent) note=$(grep -c 'stashed draft came back into the input box' "$T/err")"
+
+# (M4) a message the user queued before the flow: the draft is sent all the same (its hook runs at Enter, after that
+# message's), and the /compact queues behind both: ahead=1
+sd 'fix the bug'; echo 'queued first' > "$CC/queued"; cc_draw
+send PreToolUse --arg tool_name Bash; cc_settle
+ck send-queued-ahead "keys=<CR> /compact <CR> C-s box=fix the bug stash=my own stash ahead=1" "keys=$(k1) box=$(cc_rows | paste -sd'|') stash=$(cc_stash) ahead=$(hw ahead)"
 
 exit $fail

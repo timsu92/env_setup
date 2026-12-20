@@ -188,6 +188,7 @@ submit_prompt() {
 case "$1" in
   draw) draw; exit 0 ;;
   capture)
+    exec 9>>"$CC/lock"; flock 9
     n=$(( $(cat "$CC/ncap" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$CC/ncap"
     [ -e "$CC/on-capture" ] && bash "$CC/on-capture" "$n"
     exit 0 ;;

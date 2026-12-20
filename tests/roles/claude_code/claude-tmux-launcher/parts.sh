@@ -38,9 +38,11 @@ shell_cmd() {
     zsh-user) echo "env -u TMUX -u TMUX_PANE ZDOTDIR=$HOME/zu zsh -i" ;;
     zsh-plain) echo "env -u TMUX -u TMUX_PANE ZDOTDIR=$HOME/zp zsh -i" ;;
     bash) echo "env -u TMUX -u TMUX_PANE bash --rcfile $HOME/brc -i" ;;
+    # a screen opened in the outer tmux pane, which passes that pane's TMUX on
+    screen-bash) printf 'startup_message off\n' > "$HOME/screenrc"; echo "screen -c $HOME/screenrc bash --rcfile $HOME/brc -i" ;;
   esac
 }
-prompt_of() { case "$1" in bash) echo 'bash$' ;; *) echo "$1%" ;; esac; }
+prompt_of() { case "$1" in bash|screen-bash) echo 'bash$' ;; *) echo "$1%" ;; esac; }
 
 # outer_start <shell> [pane]: a fresh outer terminal pane running that shell in ~/work
 outer_start() {
@@ -201,6 +203,29 @@ p_forced() {
   lit "fg"; key Enter; back_ok "fg after the flow" "my draft text"
 }
 _switched() { [ "$(switched)" -ge 1 ]; }
+
+# ---- screen inside a tmux pane, TMUX passed on: claude still gets its own pane ----
+p_screen() {
+  outer_start screen-bash || { bad "$SCEN" "screen in the outer pane" "$(cap | tr '\n' '|')"; return; }
+  local sp; sp="$(pgrep -xf "bash --rcfile $HOME/brc -i" | head -1)"
+  ok "the shell in screen has the outer pane's TMUX and STY" bash -c "tr '\\0' '\\n' < /proc/$sp/environ | grep -q '^TMUX=.*/outer,' && tr '\\0' '\\n' < /proc/$sp/environ | grep -q '^STY='"
+  start_claude "--debug-file $E/debug.txt" || { bad "$SCEN" "claude starts" "see above"; return; }
+  local cp; cp="$(tmux display -p -t "$CPANE" '#{pane_pid}')"
+  eq "claude runs in a launcher session's pane" "claude" "$(tmux display -p -t "$CPANE" '#{pane_current_command}')"
+  eq "claude's TMUX_PANE is that pane, not the outer one" "$CPANE" "$(tr '\0' '\n' < /proc/"$cp"/environ | sed -n 's/^TMUX_PANE=//p')"
+  ok "claude's TMUX is the default server" bash -c "tr '\\0' '\\n' < /proc/$cp/environ | grep '^TMUX=' | grep -qv outer"
+  big_context '"tool_when":"RUNTOOL","tool_cmd":"sleep 2","delay":3'
+  submit "RUNTOOL please"; sleep 1
+  lit "my draft text"; sleep 0.5
+  threshold
+  wait_event 40 PostCompact 1 || bad "$SCEN" "PostCompact" "none in 40 s"
+  e2e_wait 30 _switched || true
+  CAPSRC=inner e2e_wait 20 box_is "my draft text"
+  ok "the forced flow compacted once (keys went to claude's own pane)" test "$(compacts)" = 1
+  ok "the account was switched once" test "$(switched)" = 1
+  CAPSRC=inner ok "the draft is back in claude's box" box_is "my draft text"
+  ok "the draft was never submitted" turns_lack "my draft text"
+}
 turns_lack() { ! turns | grep -qF "$1"; }
 big_context() { ctl "{\"input_tokens\":210000${1:+,$1}}"; turn "warm up" >/dev/null; }
 threshold() { e2e_usage 97; }
@@ -211,6 +236,7 @@ case "$SCEN" in
   both) p_both ;;
   args) p_args ;;
   forced) p_forced ;;
+  screen) p_screen ;;
   *) echo "unknown part $SCEN" >&2; exit 2 ;;
 esac
 tmux kill-server 2>/dev/null; O kill-server 2>/dev/null

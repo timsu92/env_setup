@@ -317,11 +317,11 @@ compact 完、帳號可用之後，`PostCompact` 依移開的方式收尾：
 
 compact 完、帳號可用之後，讀一次框 (框正在變的話，讀到連續兩次一樣才算)，跟存下的原文做寬鬆比對 (`__prompt_same`，spec F 的〈被擋下的 prompt 送回〉，#136)。分不出來的部分都當成一樣，其他確定的文字相同才按 Enter：
 
-- **換行與空白**：原文的連續空白、tab 與換行都當成一個空白。框裡列與列之間只有換行時 (自動換行或使用者的換行，畫面上分不出來)，可以對原文的一個空白，也可以什麼都不對，因為英文在空白處換行時吃掉那個空白，中文換行時原文沒有空白。列中間看得到的空白一定要對原文的空白，所以使用者刪掉兩個字之間的空白時算不同
+- **換行與空白**：原文的連續空白、tab 與換行都當成一個空白。框裡列與列之間只有換行時 (自動換行或使用者的換行，畫面上分不出來)，可以對原文的一個空白，也可以什麼都不對，因為英文在空白處換行時吃掉那個空白，中文換行時原文沒有空白。列中間看得到的空白一定要對原文的空白，所以使用者刪掉兩個字之間的空白時算不同。反過來，使用者只增減連續的空白，或在兩個字中間插入換行時看不出來，會送
 - **placeholder**：`[Pasted text #N +M lines]` 與 `[Pasted text #N]` 對原文裡的一段 `<pasted_content id="…">…</pasted_content id="…">` (hook 拿到的貼上包在這裡面，spike E1b)，`[Image #N]` 對原文裡的一個 `[Image #M]`，`[...Truncated text #N +M lines...]` (超過約 10000 字的 prompt 被放回時藏起中間那段) 與 `[✦ Team setup guide #N]` 對原文裡任意一段 (可以是空的)。內容、行數與編號都不比，placeholder 前後的空白也不比，因為 `[P]after` 與 `[P]` 換行再接 `after` 在原文裡一樣
 - **被切開的 placeholder**：placeholder 可能在空白處被換到下一列，也可能在字中間被硬切 (47 個中文字後面直接貼圖時切成 `[I` / `mage #1]`，E14 實測)。程式把框裡所有空白與列界拿掉再找 placeholder，等於同時試過「加空白接」與「直接接」
-- **框太高**：框的上下橫線有 `↑ N more` 或 `↓ N more` 時，看得到的那幾列只要能在原文裡依序找到就算，可以從原文中間開始、在中間結束。看得到的第一列或最後一列剛好是半個 placeholder 時比不中，就不送
-- **找法**：每一段在上一段之後最左邊的位置找，不回頭試別的位置，所以極少數其實一樣的框會比不中而不送
+- **框太高**：框的上下橫線有 `↑ N more` 或 `↓ N more` 時，看得到的那幾列要能在原文裡依序找到。上面沒有藏起來的列時要從原文開頭比起，下面沒有藏起來的列時 (游標在尾端，通常是這樣) 要比到原文結尾，所以使用者刪掉很高的 prompt 的最後幾列時算不同。上面藏著列、而這次流程有移開過草稿時不送 (`tall`)，因為藏起來的可能是接在 prompt 前面的草稿。看得到的第一列或最後一列剛好是半個 placeholder 時比不中，就不送
+- **找法**：每一段在上一段之後最左邊的位置找。列與列之間的「空白或沒有」後面一定接著確定的字，吃不吃空白只有一種可能，所以這樣找不會漏掉其實一樣的框
 
 比對的結果：
 
@@ -329,16 +329,17 @@ compact 完、帳號可用之後，讀一次框 (框正在變的話，讀到連�
 - **不同**：不碰，使用者改過它，或暫存草稿跟它接在一起 (Claude Code 放回時接在框裡既有的文字後面，另起一列)
 - **框是空的**：不送，使用者清空多半是想取消。只有 Claude Code 沒有放回時例外，也就是被擋下的是 slash command，或者 Ctrl+S 暫存之後一直沒有回來 (暫存被別的動作蓋掉)，這時程式照下面的方式把原文放回去，再比對一次才按 Enter
 - **有排隊的訊息** (`queued`)：不送，也不放回。使用者在 `PostCompact` 期間送出的訊息會在 hook 結束時送出，這時按 Enter 或放回都會疊在它後面。比對完、按鍵或放回之前再看一次框，這時才排進去的也不送
-- **其他情況**：對話框開著 (`dialog`) 或 `unsure` 不送
+- **其他情況**：對話框開著 (`dialog`)、`tall` 或 `unsure` 不送
+- **沒送出、Claude Code 又沒有放回時留一份**：被擋下的是 slash command，或暫存一直沒回來時，上面任何一種沒送出的情況 (包括放回失敗、圖檔不見、hook 等不到結束) 都用 `__draft_save` 把原文 (有圖片時後面接 `# images:` 與圖檔路徑) 存成 session 目錄的 `smart-compact-draft-saved.*` (0600)，note 寫出路徑，因為框裡不一定有它，而 `smart-compact-prompt` 回到 `standby` 時就刪掉了
 
 程式放回原文時 (`__prompt_put`) 照原文的段落依序送：
 
-- **文字**用打字 (`send-keys -l`)，換行用 `M-Enter`。一次打約 800 字以上會被 Claude Code 當成貼上 (slash command 因此整段被包進 `<pasted_content>`，不再是指令)，所以每次最多打 200 個字 (以 UTF-8 字元切)，分成 400 字以下的多次就照打字收 (2026-12-20 實測)
+- **文字**用打字 (`send-keys -l`)，換行用 `M-Enter`。一次打約 800 字以上會被 Claude Code 當成貼上 (slash command 因此整段被包進 `<pasted_content>`，不再是指令)，所以每次最多打 200 個字 (以 UTF-8 字元切)，每段之間停 0.02 秒，免得幾段被一起讀進去。分成 400 字以下的多次就照打字收 (2026-12-20 實測)。原文裡的 tab 打出去是 Tab 鍵 (補全)，框裡會少那個字，比對結果是不同而不送
 - **貼上** (`<pasted_content>` 裡的文字) 用 bracketed paste 照貼上放回，內文有換行時後面補一個換行 (Claude Code 包起來時吃掉了結尾的換行)。框裡會出現新的 `[Pasted text …]`，比對時一樣對那一段
-- **圖片** (`[Image #N]`) 用 bracketed paste 貼上圖檔的絕對路徑，效果跟把圖拖進 terminal 一樣，Claude Code 在貼上的位置變成新的 `[Image #K]`，前後不加也不吃空白，送出時帶著圖 (2026-12-20 對 2.1.346 與 2.1.351 實測，slash command 也一樣)。不用 `@路徑`，那是提及檔案，prompt 裡會留著路徑文字。第 k 個 `[Image #N]` 用 hook 拿到的 `attachments` 的第 k 個 `file_path` (個數對得上時)，強制流程擋下 prompt 時把它們存在 `smart-compact-prompt-images`。2.1.346 的 payload 沒有 `attachments`，這時用 Claude Code 放在 session 目錄的 `images/<N>.*`。兩個都找不到檔案時，那張圖只能打回 `[Image #N]` 這段字，程式不按 Enter，因為比對會把這段字當成圖片而送出沒有圖的 prompt
+- **圖片** (`[Image #N]`) 用 bracketed paste 貼上圖檔的絕對路徑，效果跟把圖拖進 terminal 一樣，Claude Code 在貼上的位置變成新的 `[Image #K]`，前後不加也不吃空白，送出時帶著圖 (2026-12-20 對 2.1.346 與 2.1.351 實測，slash command 也一樣)。不用 `@路徑`，那是提及檔案，prompt 裡會留著路徑文字。`[Image #N]` 先用 Claude Code 放在 session 目錄的 `images/<N>.*` (以編號對應，兩版都有)，沒有時用 hook 拿到的 `attachments` (2.1.346 的 payload 沒有這個欄位)。`attachments` 的順序是編號的順序，不是文字裡的順序 (2.1.351 實測：先貼的圖在後面時，文字是 `[Image #2] … [Image #1]`，`attachments` 仍是 #1、#2)，所以只在一張圖一筆時照編號排序對應。強制流程擋下 prompt 時把這些路徑存在 `smart-compact-prompt-images`。兩個都找不到檔案時那張圖換成 `[圖片遺失 #N]`，看得出來不是 placeholder，程式不按 Enter
 - 貼上與圖片的 placeholder 稍後才出現，所以每貼一次就等框變了 (圖片是等 `[Image #` 變多) 再送下一段，最多 2 秒
 
-沒有送出時在 stderr (背景程序是 `smart-compact-restore.log`) 留下 `the blocked prompt was not resubmitted (input box: …)`，括號裡是 `differs`、`empty`、`dialog`、`queued` 或 `unsure`。圖片檔不見時是 `the blocked prompt was put back but not resubmitted (an image file is gone, its [Image #N] is only text)`。
+沒有送出時在 stderr (背景程序是 `smart-compact-restore.log`) 留下 `the blocked prompt was not resubmitted (input box: …)`，括號裡是 `input box: ` 接 `differs`、`tall`、`empty`、`dialog`、`queued` 或 `unsure`，或者 `put back, but an image file is gone`、`the keys or the paste that put it back failed`、`its UserPromptSubmit hook did not end`。有留一份時後面接 `; it is kept in <路徑>`。
 
 ### 由 handback 觸發時不擋，只要求停下
 
@@ -758,7 +759,7 @@ suppress 不會讓 session 離開名單，`/smart-compact-skip` 會 (故事 9)�
 
 **使用者對被擋住的 session 說話**：`PostCompact` hook 還在跑時使用者送出的 prompt，在使用者自己 `/compact` 之後要等 hook 結束才觸發 `UserPromptSubmit`，但 auto-compact 的回合中在按 Enter 時就觸發 (#101、#102 實測)，所以 hook 擋住期間可能收到 prompt。程式碼這樣處理：
 
-- (spec F 會改寫) **不屬於流程的 compact (`held=1`)**：跟強制流程啟動時擋下 prompt 一樣 (使用者 2026-12-13 決定，#106)。強制流程的 `UserPromptSubmit` 在狀態鎖底下確認還是 `waiting`，就把 prompt 原文存進 `smart-compact-prompt` 並輸出 block，不跑 gate，也不寫 `turn_start`。擋住的 hook 照樣等，這一輪結束、claude 還在時，它在回到 `standby` 的同一個鎖裡讀出這份 prompt (連同 nudge 移開的草稿)，放鎖之後照故事 2 的〈由使用者的 prompt 觸發時…〉送回。Claude Code 要等擋下 prompt 的那個 `UserPromptSubmit` hook 整個結束 (entry 也在等計畫流程) 才收到 block、把 prompt 放回框裡，而這一輪可能剛好在這之前結束，所以擋下時也把 entry 的 pid 與啟動時間存進 `smart-compact-prompt-hook`，送回前先等它結束 (最多 `SMART_COMPACT_PROMPT_HOOK_WAIT_SEC`，預設 10 秒，等不到就不送並在 stderr 留下說明)，再給還顯示 `queued` 的框最多 1 秒重畫。送回時：框裡跟原文相同才按 Enter，Claude Code 沒有放回的 (slash command) 先放回再比，多行的用貼上，送出前再看一次框，遇到 `queued` 或 `dialog` 時不送。擋住期間又送了一次 prompt 時，只留最後一次。handback 不擋，照沒有流程時跑 gate。被 `smart-compact unhold` 或 kill 結束時什麼都不送，prompt 留在 Claude Code 放回的框裡。送回的 prompt 再經過 gate 時就算帳號還沒切 (例如這一輪是因為 `planned` 說 `stay` 而結束)，剛 compact 完的 context 不到 200000，強制流程不能再啟動，只會直接切帳號，不會再 compact 一次，所以不會繞圈 (測試列 `hold-resubmit-gate-switch`)
+- **不屬於流程的 compact (`held=1`)**：跟強制流程啟動時擋下 prompt 一樣 (使用者 2026-12-13 決定，#106)。強制流程的 `UserPromptSubmit` 在狀態鎖底下確認還是 `waiting`，就把 prompt 原文存進 `smart-compact-prompt` 並輸出 block，不跑 gate，也不寫 `turn_start`。擋住的 hook 照樣等，這一輪結束、claude 還在時，它在回到 `standby` 的同一個鎖裡讀出這份 prompt (連同 nudge 移開的草稿)，放鎖之後照故事 2 的〈由使用者的 prompt 觸發時…〉送回。Claude Code 要等擋下 prompt 的那個 `UserPromptSubmit` hook 整個結束 (entry 也在等計畫流程) 才收到 block、把 prompt 放回框裡，而這一輪可能剛好在這之前結束，所以擋下時也把 entry 的 pid 與啟動時間存進 `smart-compact-prompt-hook`，送回前先等它結束 (最多 `SMART_COMPACT_PROMPT_HOOK_WAIT_SEC`，預設 10 秒，等不到就不送並在 stderr 留下說明)，再給還顯示 `queued` 的框最多 1 秒重畫。送回時照故事 2 的規則：寬鬆比對一樣才按 Enter，Claude Code 沒有放回的 (slash command) 由程式照原文放回再比 (貼上照貼上、圖片貼圖檔路徑)，送出前再看一次框，遇到 `queued` 或 `dialog` 時不送，沒送出又不在框裡的 prompt 留一份。擋下時圖片的路徑也一起存進 `smart-compact-prompt-images`。擋住期間又送了一次 prompt 時，只留最後一次。handback 不擋，照沒有流程時跑 gate。被 `smart-compact unhold` 或 kill 結束時什麼都不送，prompt 留在 Claude Code 放回的框裡。送回的 prompt 再經過 gate 時就算帳號還沒切 (例如這一輪是因為 `planned` 說 `stay` 而結束)，剛 compact 完的 context 不到 200000，強制流程不能再啟動，只會直接切帳號，不會再 compact 一次，所以不會繞圈 (測試列 `hold-resubmit-gate-switch`)
 - **強制流程自己的 compact**：跟上一條一樣記下 prompt 並擋下，`PostCompact` 等到帳號可用、這一輪也結束時，在回到 `standby` 的同一個鎖裡讀出它，先等擋下它的 hook 結束，再照故事 2 的規則送回。擋下時 `interrupted` 改成 0，所以不再送「繼續」(故事 4 的強制 `waiting`)。被 `smart-compact unhold` 或 kill 結束時同樣什麼都不送，SIGKILL 時下一個事件的逾時把保存的 prompt 刪掉 (故事 7) (測試列 `own-wait-prompt-*`)
 - **計畫流程自己的 compact**：同故事 4，使用者的 prompt 接手，回到 `standby` 並設 suppress，`PostCompact` 下一次檢查時結束，不送任何鍵
 
@@ -947,7 +948,7 @@ pid   專案      Claude                     context  cache     smart compact   
    - `armed`：只設旗標，agent 照樣做完 task 停下，停下後進入 `paused` (`_ARMED`)
    - `stopped`：立刻進入 `paused` (`_PAUSED`)，`paused` 時再下一次也是這個理由
    - `to-compact`、`compacting`、`waiting`、`continuing`，以及強制流程的 phase：只設旗標，這次的 compact 照常進行，旗標留到下一次計畫切換 (`_LATER`)。強制流程不看這個旗標
-3. (spec F 會改寫) **指令後面多打的文字放回框裡**：被 block 的 slash command Claude Code 不放回框裡 (spec #92 實測)，所以 `/smart-compact-pause 先看一下 lint` 的 `先看一下 lint` 由程式打回去，不按 Enter。打字的是 hook 留在背景的程序，它先等這個流程程序與 entry (`smart-compact.sh`，Claude Code 等的是它，而它可能還在跑強制流程) 都結束 (最多 `SMART_COMPACT_TYPE_BACK_WAIT_SEC` 秒)，再每 0.2 秒看一次框，框是 `empty` 或 `placeholder` 時才打，看到 `draft` (使用者已經在打別的) 就放棄，最多看 `SMART_COMPACT_TYPE_BACK_TRIES` 次。hook 超過 `SMART_COMPACT_TYPE_BACK_WAIT_SEC` (預設 30 秒) 還沒結束時放棄，不在 hook 還可能佔著框時打字。沒有打回去的文字 (放棄、框裡有草稿、送鍵失敗、沒有 tmux) 留在 session 目錄的 `smart-compact-typeback`，權限是 0600，可以自己拿回來。這個檔只放指令後面的文字，替 compact 移開而打不回去的草稿放在另外的 `smart-compact-draft-saved.*` (故事 11)，兩者互不覆蓋。下一個帶文字的指令會先清掉舊的檔，而前一個還在等的背景程序看到自己被取代就不打字也不寫檔。前後的空白與換行去掉，中間還有換行時改用貼上放回 (見〈hook 靠打字進輸入框來 compact 與送「繼續」〉)，使用者貼上的大段文字 (hook 拿到的是包在 `<pasted_content>` 裡的原文) 也是放回原文。沒有 tmux 時不打，文字直接留在那個檔。只有指令時什麼都不做
+3. (spec F 會改寫) **指令後面多打的文字放回框裡**：被 block 的 slash command Claude Code 不放回框裡 (spec #92 實測)，所以 `/smart-compact-pause 先看一下 lint` 的 `先看一下 lint` 由程式打回去，不按 Enter。打字的是 hook 留在背景的程序，它先等這個流程程序與 entry (`smart-compact.sh`，Claude Code 等的是它，而它可能還在跑強制流程) 都結束 (最多 `SMART_COMPACT_TYPE_BACK_WAIT_SEC` 秒)，再每 0.2 秒看一次框，框是 `empty` 或 `placeholder` 時才打，看到 `draft` (使用者已經在打別的) 就放棄，最多看 `SMART_COMPACT_TYPE_BACK_TRIES` 次。hook 超過 `SMART_COMPACT_TYPE_BACK_WAIT_SEC` (預設 30 秒) 還沒結束時放棄，不在 hook 還可能佔著框時打字。沒有打回去的文字 (放棄、框裡有草稿、送鍵失敗、沒有 tmux) 留在 session 目錄的 `smart-compact-typeback`，權限是 0600，可以自己拿回來。這個檔只放指令後面的文字，替 compact 移開而打不回去的草稿放在另外的 `smart-compact-draft-saved.*` (故事 11)，兩者互不覆蓋。下一個帶文字的指令會先清掉舊的檔，而前一個還在等的背景程序看到自己被取代就不打字也不寫檔。前後的空白與換行去掉，其餘照被擋下的 prompt 的放回方式 (故事 2 的〈由使用者的 prompt 觸發時…〉，#136)：文字打字、換行用 `M-Enter`，使用者貼上的大段文字照貼上放回，圖片貼圖檔的路徑。圖檔找不到時那張圖換成 `[圖片遺失 #N]`，原文也留在 `smart-compact-typeback`。沒有 tmux 時不打，文字直接留在那個檔。只有指令時什麼都不做
 4. **`paused` 期間**：
    - `idle_prompt` 什麼都不做，`paused` 也沒有逾時，使用者離開很久回來，流程還在等他
    - 使用者說話、agent 呼叫 tool 或停下 (有沒有標記都一樣)，phase 都維持 `paused`，因為 agent 現在是在替使用者做事。task 完成照樣記進歷史
@@ -1080,7 +1081,7 @@ pid   專案      Claude                     context  cache     smart compact   
 ## 跨機器、真實的多 session 與 Claude Code 內部格式的變動，這份文件沒有保證
 
 - **貼上的內容以換行結尾時**：`<pasted_content>` 裡結尾的換行跟包裝的換行合在一起 (#102 實測)，程式放回時分不出原本有沒有那個換行，一律補一個。送出的內容跟原本一樣 (spike Q4)，只有框裡 placeholder 的行數可能多 1
-- **`[✦ Team setup guide #N]`**：沒有實測過它在原文裡對應什麼，比對時當成任意一段，所以它藏起來的內容被改過時一樣會送
+- **`[✦ Team setup guide #N]`**：沒有實測過它在原文裡對應什麼，比對時當成任意一段，所以它藏起來的內容被改過，或緊鄰它的文字被刪掉時一樣會送
 - **跨機器的協調**：cswap 的帳號是每台機器各自的，登記板只在同一台機器的 `/tmp` 裡
 - **沒有真實 session 的端到端測試**：多 session 的行為都是在 Docker 裡用 hook 的 seam 模擬的，也就是用幾個 `sleep` 程序當成活著的 session，換掉 session 紀錄與 transcript 的目錄寫出假的紀錄。沒有開兩個真的 Claude Code session 實測過一輪，真實環境的試用由使用者在部署後決定
 - **Claude Code 的內部行為**：session 紀錄、transcript 的 `api-request` 與 `away_summary` 紀錄、對話框的按鍵行為都沒有公開文件，是 2026-12-03 從 Claude Code 2.1.335 查到的。`history.jsonl` 的格式與 `/btw` 寫它的時機是 2026-12-12 對 2.1.336 實測的。新版本改了格式時點名會退回單一 session (故事 13)，`history.jsonl` 看不懂時 cache 熱度只看 transcript，但如果欄位還在而意思變了，可能等錯或送錯 session

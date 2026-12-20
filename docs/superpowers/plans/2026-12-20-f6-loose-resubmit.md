@@ -40,22 +40,27 @@
 - **`attachments` 只有 2.1.351 有**：2.1.346 的 payload 沒有這個欄位。兩版都有 `/tmp/claude-<uid>/<proj>/<session>/images/<N>.png`，也就是 smart compact 的 session 目錄 (`$SDIR`) 底下的 `images/`，N 是 `[Image #N]` 的編號
 - **打字也會變成貼上**：一次 `send-keys -l` 送約 800 字以上，Claude Code 當成貼上變成 `[Pasted text #N]`，slash command 因此整段被包進 `<pasted_content>`、不再是指令。分成每次 400 字以下的多次 `send-keys -l` (不用等) 就照打字收
 - **換行**：`M-Enter` 在 slash command 裡一樣是真換行 (`/echo one\ntwo\nthree`)
+- **兩張圖** (`probe-two-images`，第 1 輪)：先貼圖 A、游標移到開頭再貼圖 B，框與 prompt 是 `[Image #2] startmid [Image #1]`。2.1.351 的 `attachments` 是 A、B (編號的順序，不是文字的順序)；兩版的 `images/1.png` 是 A、`images/2.png` 是 B
 
 ## 決策
 
-- Ruling: 框的列與列之間只有換行 (沒有空白) 時，對原文的「一段空白或沒有」，列裡看得到的空白要對原文的一段空白，原文的連續空白、tab、換行都當一個空白 — spec「換行與空白都當成空白」，而中文軟換行在原文裡沒有空白、英文軟換行吃掉一個空白，列中間的空白則是確定的文字 — 錯了的代價：使用者只增減列中間一個以上的連續空白時看不出來 (會送)
+- Ruling: 框的列與列之間只有換行 (沒有空白) 時，對原文的「一段空白或沒有」，列裡看得到的空白要對原文的一段空白，原文的連續空白、tab、換行都當一個空白 — spec「換行與空白都當成空白」，而中文軟換行在原文裡沒有空白、英文軟換行吃掉一個空白，列中間的空白則是確定的文字 — 錯了的代價：使用者只增減列中間的連續空白，或在兩個字中間插入換行 (字中間按 M-Enter) 時看不出來 (會送)
 - Ruling: placeholder 前後的空白不比 (框與原文兩邊都去掉) — `[P]after` 與 `[P] after` 在 hook 拿到的原文裡一樣 (spike Q4)，圖片前後的空白也沒有可靠的規則 — 錯了的代價：使用者只在 placeholder 旁邊加減空白時會送
 - Ruling: placeholder 用「拿掉框裡所有空白與列界之後」的寫法認，等於同時試過加空白接與直接接 — 比逐一列舉每個列界的兩種接法簡單，而且涵蓋 spec 的兩種接法 — 錯了的代價：使用者打出像 `[Image#1]` 這種沒空白的字時也當成 placeholder
-- Ruling: `[Pasted text …]` 對原文的一段 `<pasted_content>`，`[Image #N]` 對原文裡的 `[Image #M]` (編號不比)，`[...Truncated text …]` 與 `[✦ Team setup guide #N]` 對原文的任意一段 (可以是空的) — Truncated 藏掉的是任意一段原文 (spike Q5)，Team setup guide 的來源沒有實測過，當成任意一段才不會讓帶著它的 prompt 永遠送不出去 — 錯了的代價：Team setup guide 藏掉的內容被改過時會送
-- Ruling: 框太高 (`↑`/`↓ N more`) 時看得到的那段可以從原文的任何位置開始、在任何位置結束；看得到的列頭或列尾剛好是半個 placeholder 時比不中 — spec「依序找到」，半個 placeholder 很少見，而比不中是不送 — 錯了的代價：那種罕見的框不自動送，使用者自己按 Enter
-- Ruling: 比對用「每一段在上一段之後最左邊的位置」找 (glob 的貪婪找法)，不回頭試別的位置 — 找不到的極少數情況是不送，方向安全；全部回溯在一萬字的 prompt 上太慢 — 錯了的代價：極少數其實一樣的框不自動送
+- Ruling: `[Pasted text …]` 對原文的一段 `<pasted_content>`，`[Image #N]` 對原文裡的 `[Image #M]` (編號不比)，`[...Truncated text …]` 與 `[✦ Team setup guide #N]` 對原文的任意一段 (可以是空的) — Truncated 藏掉的是任意一段原文 (spike Q5)，Team setup guide 的來源沒有實測過，當成任意一段才不會讓帶著它的 prompt 永遠送不出去 — 錯了的代價：Team setup guide 藏掉的內容被改過，或緊鄰它的文字被刪掉時會送
+- Ruling (第 1 輪改寫)：框太高 (`↑`/`↓ N more`) 時看得到的那段要在原文裡依序找到；`↑` 是 0 時從原文開頭比起，`↓` 是 0 時比到原文結尾；`↑` 大於 0 而且這次流程移開過草稿 (`FORCED_draft_mode` 非空) 時不送 (`tall`)；看得到的列頭或列尾剛好是半個 placeholder 時比不中 — 兩端都不錨定時，接在 prompt 前面的草稿藏在 `↑` 裡會被一起送出，刪掉很高 prompt 的最後幾列也照送 (review I1)；spec 只說「依序找到」，錨定不違反它 — 錯了的代價：沒有移開草稿、而使用者在 compact 期間自己打在框裡的字藏在 `↑` 裡時仍會送
+- Ruling: 比對用「每一段在上一段之後最左邊的位置」找 (glob 的貪婪找法)，不回頭試別的位置 — 每個「空白或沒有」後面一定接確定的字，吃不吃空白是確定的，而只有 `*` 的 glob 用最左邊的找法本來就完整 (review M6) — 錯了的代價：無
 - Ruling: 比對前照舊讀到連續兩次一樣才比，不另外存放回當下的快照，也不再有 `unreadable` 與等框讀得完整的背景程序 — spec「讀一次當下的框」，寬鬆比對沒有讀不完整的情況 — 錯了的代價：無
 - Ruling: 程式自己放回時，原文分成文字、貼上、圖片三種段落依序送：文字用 `send-keys -l` 每次最多 200 個字元 (以 UTF-8 字元切，不切半個字)、換行用 `M-Enter`；貼上用 bracketed paste，內文有換行時後面補一個 `\n` (spike Q4)；圖片用 bracketed paste 貼絕對路徑，貼完等框裡的 `[Image #` 變多 (最多 2 秒) 再送下一段 — 實測打字超過約 800 字會被當成貼上，而貼上的 placeholder 與圖片是非同步出現的 — 錯了的代價：每 200 字多一次 tmux 呼叫
-- Ruling: 第 k 個 `[Image #N]` 對 `attachments` 的第 k 筆 (個數相同時)，否則用 `$SDIR/images/<N>.*`；兩種都找不到檔案時那張圖照字打回 `[Image #N]`，不按 Enter，留 note — 2.1.346 沒有 `attachments` (實測)。照字打回的 `[Image #N]` 會被比對當成圖片而送出沒有圖的 prompt，所以不能送；放回而不送，使用者的字不會不見 — 錯了的代價：圖片檔被刪掉時要使用者自己補圖再送
+- Ruling (第 1 輪改寫)：`[Image #N]` 先用 `$SDIR/images/<N>.*` (以編號對應)，沒有時用 `attachments` (一張圖一筆時，照編號由小到大對應，因為實測 `attachments` 是編號的順序、不是文字的順序)；兩種都找不到時那張圖打 `[圖片遺失 #N]`，不按 Enter，留 note 與一份原文 — 2.1.346 沒有 `attachments`，`images/<N>` 兩版都有而且對應精確 (2026-12-20 兩張圖的實測)；照字打回 `[Image #N]` 會看起來像真的 placeholder (review M1、M2) — 錯了的代價：Claude Code 改掉 `images/` 的位置時退回 `attachments`
 - Ruling: 圖片路徑存在 `$SDIR/smart-compact-prompt-images` (一行一個 `file_path`)，跟 `smart-compact-prompt` 同時寫、同時刪 — 不改 `smart-compact-prompt` 的格式，既有讀它的程式與測試不用動 — 錯了的代價：多一個檔
-- Ruling: 原文的 `<pasted_content>` 與 `[Image #N]` 沿用 `__pasted_split` 的包法規則在 awk 裡重新解析，`__pasted_split`、`__pasted_find`、`__pasted_expect` 留著 — `__mux_put` (F3 的範圍) 與 `/smart-compact-pause` 的 `__type_back` 還在用 — 錯了的代價：兩份解析，F3 拿掉 `__mux_put` 後可以再收斂
-- Ruling: `/smart-compact-pause` 等指令後面多打的字 (`__type_back`) 這張不改 — ticket 只講被擋下 prompt 的送回 — 錯了的代價：那段文字裡的圖片照舊只打回字
+- Ruling (第 1 輪改寫)：原文的 `<pasted_content>` 與 `[Image #N]` 由 `__prompt_plan` 解析，`__pasted_split` 拿掉 (`__type_back` 改用 `__prompt_put` 之後沒有人用)，它的表格列改成驗 `__prompt_plan`；`__pasted_find`、`__pasted_expect` 留著給 `__mux_put` (F3 的範圍) — 錯了的代價：無
+- Ruling (第 1 輪改寫)：`/smart-compact-pause` 等指令後面多打的字 (`__type_back`) 也用 `__prompt_put` 放回，圖片照路徑還原，貼上照貼上 — 這是被擋下的 slash command，在 spec Problem Statement 與故事 16 的範圍內 (review I3)；原本只打回字，框裡出現一段看起來像 placeholder、其實沒有圖的 `[Image #N]` — 錯了的代價：指令後面的大段貼上放回成 placeholder，不再展開成字
 - Ruling: e2e 的被擋下 prompt 情境改用 2.1.351 跑圖片那幾個 (`--cc-version 2.1.351`)，預設版本不動 — 預設版本是其他 ticket 共用的 — 錯了的代價：圖片情境在預設版本上走 `images/<N>` 的後備路徑
+
+- Ruling (第 1 輪新增)：Claude Code 沒有放回 (slash command，或 restore 時暫存沒回來) 而這次沒有送出時，用 `__draft_save` 存一份原文 (有圖時接 `# images:` 與路徑)，note 寫出路徑；涵蓋 `differs`、`queued`、`dialog`/`unsure`/`tall`、放回前框被填、放回失敗、圖檔不見、hook 等不到結束 — `smart-compact-prompt` 回 idle 就刪，框裡又沒有它時原文會整則消失 (review I2)，照 `__forced_saved_keep` 的既有做法 — 錯了的代價：多留一個 0600 的檔
+- Ruling (第 1 輪新增)：文字分段之間停 0.02 秒 — 很長的文字連續送幾十段時 pty 可能把幾段併成一次讀，超過約 800 字就變成貼上 (review M4) — 錯了的代價：每 200 字多 0.02 秒
+- Ruling (第 1 輪，不修)：打字放回時原文的 tab 會變成 Tab 鍵，框裡少那個字，比對結果是不同而不送 (review M5) — 方向安全，寫進文件的限制 — 錯了的代價：帶 tab 的 slash command 不自動送
 
 ## Review Focus
 

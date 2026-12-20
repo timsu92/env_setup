@@ -611,7 +611,7 @@ __proc_headless() {
 # __mux_backend: the backend, empty when there is none (also for a headless claude, and for a claude
 # run in screen). TMUX and TMUX_PANE come from the hook's environment when either is set there, else
 # both from /proc/<claude pid>/environ. The pane must host claude (its pane pid is claude or an
-# ancestor), with no process named screen*/SCREEN* between them: a claude in a screen started inside
+# ancestor), with no process named screen or SCREEN between them: a claude in a screen started inside
 # a tmux pane inherits TMUX, and while screen's first attacher runs, the pane is still an ancestor
 # (pane shell -> screen attacher -> SCREEN -> shell -> claude), but keys sent to the pane go to
 # whichever screen window is shown. Anything unknown means none.
@@ -637,7 +637,7 @@ __mux_backend() {
   __q="$__pid"
   for ((__i = 0; __i < 64; __i++)); do
     [ "$__q" = "$__p" ] && break
-    case "$(__proc_comm "$__q")" in screen*|SCREEN*) return 0 ;; esac
+    case "$(__proc_comm "$__q")" in screen|SCREEN) return 0 ;; esac
     __q="$(__proc_ppid "$__q")" || return 0
   done
   printf 'tmux %s %s' "$__t" "$__tp"

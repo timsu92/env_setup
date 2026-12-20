@@ -13,7 +13,7 @@
 # Ending in `exec tmux attach` makes the job the shell sees stopped the tmux client itself.
 emulate -R zsh
 
-# screen_nearer: true when the nearest ancestor named screen*/SCREEN* comes before any named tmux*.
+# screen_nearer: true when the nearest ancestor named screen or SCREEN comes before any named tmux*.
 screen_nearer() {
   local p=$$ s c i
   for (( i = 0; i < 64; i++ )); do
@@ -23,7 +23,7 @@ screen_nearer() {
     [[ $p == <-> ]] && (( p > 1 )) || return 1
     c=$(<"/proc/$p/comm") 2>/dev/null || return 1
     case $c in
-      screen*|SCREEN*) return 0 ;;
+      screen|SCREEN) return 0 ;;
       tmux*) return 1 ;;
     esac
   done

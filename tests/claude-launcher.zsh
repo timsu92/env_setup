@@ -91,7 +91,7 @@ wrapped && ok "inside screen: still wrapped in tmux" || bad "inside screen" "$(l
 # a screen opened inside a tmux pane passes TMUX on: the launcher's parent is a process named screen
 # (a wrapper script, so it is an ancestor and not exec'd), and tmux runs without TMUX/TMUX_PANE
 mkdir -p "$ISO/procs"
-for n in screen SCREEN tmux; do printf '#!/bin/sh\n"$@"\nst=$?\nexit $st\n' > "$ISO/procs/$n"; chmod +x "$ISO/procs/$n"; done
+for n in screen SCREEN screenkey tmux; do printf '#!/bin/sh\n"$@"\nst=$?\nexit $st\n' > "$ISO/procs/$n"; chmod +x "$ISO/procs/$n"; done
 for n in screen SCREEN; do
   reset; TMUX=/tmp/x,1,0 TMUX_PANE=%1 STY=1.x CLAUDE_LAUNCHER_ASSUME_TTY=1 "$ISO/procs/$n" claude-tmux hi >/dev/null
   envs="$(sort -u "$STUB_STATE.env" 2>/dev/null | tr '\n' '|')"
@@ -102,6 +102,9 @@ done
 # tmux opened inside screen (the launcher's own session, or the user's): tmux is the nearer one
 reset; TMUX=/tmp/x,1,0 TMUX_PANE=%1 STY=1.x CLAUDE_LAUNCHER_ASSUME_TTY=1 "$ISO/procs/tmux" claude-tmux hi >/dev/null
 direct "tmux inside screen (TMUX and STY, tmux nearer): direct" hi
+# only a process named exactly screen or SCREEN counts
+reset; TMUX=/tmp/x,1,0 TMUX_PANE=%1 STY=1.x CLAUDE_LAUNCHER_ASSUME_TTY=1 "$ISO/procs/screenkey" claude-tmux hi >/dev/null
+direct "a parent named screenkey is not screen: direct" hi
 
 # interactive
 reset

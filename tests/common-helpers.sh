@@ -1072,7 +1072,7 @@ before="$(cksum < "$BH")"; out="$(bud "usage k1 50 $R5 10 $R7 $TH" "")"
 # directly: through env the comm would be bash): each runs its arguments in
 # the background and waits, so a chain of them is a chain of ancestors.
 PR_D="$T/procs"; mkdir -p "$PR_D"
-for n in claude tmux screen SCREEN 'a) b'; do printf '#!%s\n"$@" &\nwait\n' "$BASH" > "$PR_D/$n"; chmod +x "$PR_D/$n"; done
+for n in claude tmux screen SCREEN screenkey 'a) b'; do printf '#!%s\n"$@" &\nwait\n' "$BASH" > "$PR_D/$n"; chmod +x "$PR_D/$n"; done
 SLEEP_BIN="$(command -v sleep)"
 # chain <wrapper...>: starts wrapper1 -> wrapper2 -> ... -> bash -> sleep and
 # prints the sleep pid (the "claude" pid of a row)
@@ -1110,11 +1110,13 @@ out="$(TMUX_PANE=%3 scs __mux_backend)"
 # ancestor (pane shell -> screen -> SCREEN -> shell -> claude), with screen in between
 # (a chain's first wrapper stands for the pane's shell: the chain is reparented once chain() returns)
 anc() { local p="$1" i; for ((i = 0; i < $2; i++)); do p="$(pp "$p")"; done; printf '%s' "$p"; }
-cp1="$(chain tmux screen)"; cp3="$(chain tmux SCREEN)"; cp4="$(chain tmux)"
+cp1="$(chain tmux screen)"; cp3="$(chain tmux SCREEN)"; cp4="$(chain tmux)"; cp5="$(chain tmux screenkey)"
 out="$(FAKE_PANE_PID="$(anc "$cp1" 3)" SC_CLAUDE_PID="$cp1" TMUX=/tmp/s,1,0 TMUX_PANE=%3 STY=123.x WINDOW=2 scs __mux_backend)"
 [ -z "$out" ] && pass backend-screen-inside-tmux "TMUX + STY, a screen process between the pane and claude -> no backend" || bad backend-screen-inside-tmux "got" "$out"
 out="$(FAKE_PANE_PID="$(anc "$cp3" 3)" SC_CLAUDE_PID="$cp3" TMUX=/tmp/s,1,0 TMUX_PANE=%3 STY=123.x WINDOW=2 scs __mux_backend)"
 [ -z "$out" ] && pass backend-SCREEN-inside-tmux "the same with the process named SCREEN -> no backend" || bad backend-SCREEN-inside-tmux "got" "$out"
+out="$(FAKE_PANE_PID="$(anc "$cp5" 3)" SC_CLAUDE_PID="$cp5" TMUX=/tmp/s,1,0 TMUX_PANE=%3 STY=123.x WINDOW=2 scs __mux_backend)"
+[ "$out" = "tmux /tmp/s %3" ] && pass backend-screenkey-not-screen "a process named screenkey between the pane and claude is not screen -> tmux" || bad backend-screenkey-not-screen "got" "$out"
 cp2="$(chain SCREEN tmux)"
 out="$(FAKE_PANE_PID=$cp2 SC_CLAUDE_PID="$cp2" TMUX=/tmp/s,1,0 TMUX_PANE=%3 STY=123.x WINDOW=2 scs __mux_backend)"
 [ "$out" = "tmux /tmp/s %3" ] && pass backend-tmux-inside-screen "tmux opened inside screen (the launcher) -> tmux" || bad backend-tmux-inside-screen "got" "$out"
@@ -1167,7 +1169,7 @@ out="$(SC_CLAUDE_PID=4242 sc __proc_claude_pid)"
 for i in $(seq 50); do [ -e "$T/cpid-none" ] && break; sleep 0.1; done
 out="$(cat "$T/cpid-none" 2>/dev/null || echo missing)"
 [ -z "$out" ] && pass claude-pid-none "no claude ancestor -> empty" || bad claude-pid-none "got" "$out"
-kill "$cp1" "$cp2" "$cp3" "$cp4" "$ep1" "$ep2" "$ep3" "$up" 2>/dev/null
+kill "$cp1" "$cp2" "$cp3" "$cp4" "$cp5" "$ep1" "$ep2" "$ep3" "$up" 2>/dev/null
 wait 2>/dev/null
 
 # ---- input box ----

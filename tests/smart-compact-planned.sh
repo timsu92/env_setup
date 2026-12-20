@@ -181,7 +181,6 @@ TMUX="$T/sock,1,0" TMUX_PANE=%3 send SessionStart --arg source startup
 st_all "session-start-mux-startup-resets" "phase=standby suppress=0 skip=0 ledger= dirty=1"
 ck "session-start-mux-startup-sets-mux" "$TMUX_MUX" "$(st mux)"
 notice "session-start-mux-startup-notice" '{"systemMessage":"smart-compact: tmux mode"}'
-set_state phase=standby
 set_state phase=standby mux="$TMUX_MUX"
 STY="$$.x" WINDOW=2 send SessionStart --arg source resume
 ck "session-start-records-mux-screen-is-none" "" "$(st mux)"

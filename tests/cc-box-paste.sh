@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Tests for the input-box model of tests/lib/cc-box.sh (#99): bracketed paste
-# through the fake tmux (`paste-buffer -p`) and the fake screen (markers in the
-# register), a paste without markers, the `[Pasted text …]` placeholder at the
-# 2.1.346 thresholds (3 newlines, a single line over 800 characters) and its
-# expansion in place when the same text is pasted again (spike E4, E11).
+# through the fake tmux (`paste-buffer -p`), a paste without markers, the
+# `[Pasted text …]` placeholder at the 2.1.346 thresholds (3 newlines, a single
+# line over 800 characters) and its expansion in place when the same text is
+# pasted again (spike E4, E11).
 # Usage: cc-box-paste.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib/isolation.sh"
 source "$TESTS_DIR/lib/rows.sh"

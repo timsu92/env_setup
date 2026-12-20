@@ -238,6 +238,7 @@ __mux_paste() {
 # there (up to 1 s), which expands it in place. 1 on an empty text or a failed send.
 __mux_put() {
   local __m __c0 __c __i
+  [ "${1:-}" = tmux ] || return 1
   case "$4" in '') return 1 ;; *$'\n'*) ;; *) __mux_type "$@"; return ;; esac
   if ! __m="$(__pasted_expect "$4")"; then
     __mux_paste "$@"; return

@@ -1072,7 +1072,7 @@ before="$(cksum < "$BH")"; out="$(bud "usage k1 50 $R5 10 $R7 $TH" "")"
 # directly: through env the comm would be bash): each runs its arguments in
 # the background and waits, so a chain of them is a chain of ancestors.
 PR_D="$T/procs"; mkdir -p "$PR_D"
-for n in claude tmux SCREEN 'a) b'; do printf '#!%s\n"$@" &\nwait\n' "$BASH" > "$PR_D/$n"; chmod +x "$PR_D/$n"; done
+for n in claude tmux screen SCREEN 'a) b'; do printf '#!%s\n"$@" &\nwait\n' "$BASH" > "$PR_D/$n"; chmod +x "$PR_D/$n"; done
 SLEEP_BIN="$(command -v sleep)"
 # chain <wrapper...>: starts wrapper1 -> wrapper2 -> ... -> bash -> sleep and
 # prints the sleep pid (the "claude" pid of a row)
@@ -1106,14 +1106,20 @@ out="$(TMUX=/tmp/s,1,0 scs __mux_backend)"
 [ -z "$out" ] && pass backend-no-pane "TMUX without TMUX_PANE -> no backend" || bad backend-no-pane "got" "$out"
 out="$(TMUX_PANE=%3 scs __mux_backend)"
 [ -z "$out" ] && pass backend-halves "TMUX_PANE alone -> no backend" || bad backend-halves "got" "$out"
-# claude in a screen started inside a tmux pane: TMUX comes from the outer pane, which does not host claude
-out="$(FAKE_PANE_PID=$up TMUX=/tmp/s,1,0 TMUX_PANE=%3 STY=$$.x WINDOW=2 scs __mux_backend)"
-[ -z "$out" ] && pass backend-tmux-outside-screen "TMUX + STY, the tmux pane not an ancestor of claude -> no backend" || bad backend-tmux-outside-screen "got" "$out"
+# claude in a screen started inside a tmux pane, screen's first attacher still running: the pane is an
+# ancestor (pane shell -> screen -> SCREEN -> shell -> claude), with screen in between
+# (a chain's first wrapper stands for the pane's shell: the chain is reparented once chain() returns)
+anc() { local p="$1" i; for ((i = 0; i < $2; i++)); do p="$(pp "$p")"; done; printf '%s' "$p"; }
+cp1="$(chain tmux screen)"; cp3="$(chain tmux SCREEN)"; cp4="$(chain tmux)"
+out="$(FAKE_PANE_PID="$(anc "$cp1" 3)" SC_CLAUDE_PID="$cp1" TMUX=/tmp/s,1,0 TMUX_PANE=%3 STY=123.x WINDOW=2 scs __mux_backend)"
+[ -z "$out" ] && pass backend-screen-inside-tmux "TMUX + STY, a screen process between the pane and claude -> no backend" || bad backend-screen-inside-tmux "got" "$out"
+out="$(FAKE_PANE_PID="$(anc "$cp3" 3)" SC_CLAUDE_PID="$cp3" TMUX=/tmp/s,1,0 TMUX_PANE=%3 STY=123.x WINDOW=2 scs __mux_backend)"
+[ -z "$out" ] && pass backend-SCREEN-inside-tmux "the same with the process named SCREEN -> no backend" || bad backend-SCREEN-inside-tmux "got" "$out"
 cp2="$(chain SCREEN tmux)"
 out="$(FAKE_PANE_PID=$cp2 SC_CLAUDE_PID="$cp2" TMUX=/tmp/s,1,0 TMUX_PANE=%3 STY=123.x WINDOW=2 scs __mux_backend)"
 [ "$out" = "tmux /tmp/s %3" ] && pass backend-tmux-inside-screen "tmux opened inside screen (the launcher) -> tmux" || bad backend-tmux-inside-screen "got" "$out"
-out="$(TMUX=/tmp/s,1,0 TMUX_PANE=%3 STY=$$.x WINDOW=2 scs __mux_backend)"
-[ "$out" = "tmux /tmp/s %3" ] && pass backend-tmux-with-sty "TMUX + STY, the tmux pane an ancestor of claude -> tmux" || bad backend-tmux-with-sty "got" "$out"
+out="$(FAKE_PANE_PID="$(anc "$cp4" 2)" SC_CLAUDE_PID="$cp4" TMUX=/tmp/s,1,0 TMUX_PANE=%3 STY=123.x WINDOW=2 scs __mux_backend)"
+[ "$out" = "tmux /tmp/s %3" ] && pass backend-tmux-with-sty "TMUX + a stale STY, no screen process between the pane and claude -> tmux" || bad backend-tmux-with-sty "got" "$out"
 env TMUX=/tmp/t,1,0 TMUX_PANE=%9 "$SLEEP_BIN" 30 & ep1=$!
 env -i "$SLEEP_BIN" 30 & ep2=$!
 env STY=$$.y WINDOW=4 TMUX=/tmp/u,1,0 "$SLEEP_BIN" 30 & ep3=$!
@@ -1161,7 +1167,7 @@ out="$(SC_CLAUDE_PID=4242 sc __proc_claude_pid)"
 for i in $(seq 50); do [ -e "$T/cpid-none" ] && break; sleep 0.1; done
 out="$(cat "$T/cpid-none" 2>/dev/null || echo missing)"
 [ -z "$out" ] && pass claude-pid-none "no claude ancestor -> empty" || bad claude-pid-none "got" "$out"
-kill "$cp2" "$ep1" "$ep2" "$ep3" "$up" 2>/dev/null
+kill "$cp1" "$cp2" "$cp3" "$cp4" "$ep1" "$ep2" "$ep3" "$up" 2>/dev/null
 wait 2>/dev/null
 
 # ---- input box ----
@@ -1291,9 +1297,12 @@ want="$(printf 'tmux -S /tmp/s send-keys -l -t %%3 /compact %s\ntmux -S /tmp/s s
 [ "$rc" = 0 ] && [ "$(cat "$FAKE_LOG")" = "$want" ] && pass send-tmux "text, then CR, as two send-keys -l calls on -S <socket> -t <pane>" || bad send-tmux "rc=$rc log" "$(cat -A "$FAKE_LOG")"
 : > "$FAKE_LOG"
 : > "$SCR_LOG"
-scs '__mux_send screen 123.x 2 hi; __mux_key screen 123.x 2 C-s; __mux_paste screen 123.x 2 "a
-b"; __mux_type screen 123.x 2 hi'; rc=$?
-[ "$rc" != 0 ] && [ ! -s "$FAKE_LOG" ] && [ ! -s "$SCR_LOG" ] && pass mux-send-screen-backend-fails "screen <sty> <window>: send, key, paste and type fail, nothing run" || bad mux-send-screen-backend-fails "rc!=0, no calls" "rc=$rc $(cat "$FAKE_LOG" "$SCR_LOG")"
+out="$(scs 'for f in "__mux_send screen 123.x 2 hi" "__mux_cr screen 123.x 2" "__mux_key screen 123.x 2 C-s" "__mux_type screen 123.x 2 hi" \
+  "__mux_paste screen 123.x 2 x" "__mux_put screen 123.x 2 \"a
+b
+c
+d\""; do eval "$f"; printf "%s " "$?"; done')"
+[ "$out" = "1 1 1 1 1 1 " ] && [ ! -s "$FAKE_LOG" ] && [ ! -s "$SCR_LOG" ] && pass mux-send-screen-backend-fails "screen <sty> <window>: send, cr, key, type, paste and put fail, nothing run" || bad mux-send-screen-backend-fails "1 x6, no calls" "$out $(cat "$FAKE_LOG" "$SCR_LOG")"
 : > "$FAKE_LOG"
 sc '__mux_send "" "" "" x'; rc=$?
 [ "$rc" != 0 ] && [ ! -s "$FAKE_LOG" ] && pass send-no-backend "no backend -> non-zero, nothing sent" || bad send-no-backend "rc=$rc" "$(cat "$FAKE_LOG")"

@@ -84,4 +84,63 @@ sleep 0.5
 ck hook-foreign-release-ignored "alive" "$(alive)"
 hook_done 3
 
+# ---- the control side: the forced flow under a stash hint (spec F's seven steps) ----
+HINT='  draft stashed · ctrl+s to restore'
+# sd <draft rows...>: the draft in the box, the user's own stash in the slot (hint shown), the entry hook behind
+# every submitted prompt, a turn running (unset IDLE=1 for an idle one), the helper says switch
+sd() { reset; cc_reset "$@"; echo "$HINT" > "$CC/hint"; echo 'my own stash' > "$CC/stash"; [ "${IDLE:-0}" = 1 ] || : > "$CC/busy"
+  cc_hook "$T/hooks/smart-compact.sh" "$TP"; cc_draw; seq_set "switch 2"; }
+k1() { keys | paste -sd' '; }
+sd 'fix the bug'
+send PreToolUse --arg tool_name Bash; cc_settle
+ck send-busy-single-keys "<CR> /compact <CR> C-s" "$(k1)"
+ck send-busy-single-box "box=fix the bug stash=my own stash sent= phase=queued" "box=$(cc_rows) stash=$(cc_stash) sent=$(cc_sent) phase=$(hw phase)"
+ck send-busy-single-out "{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"additionalContext\":\"$STOP\"}}|<none>|" "$(out)|$(draft_file)|$(switched)"
+ck send-busy-single-files "none|none|none|0" "$([ -e "$MARK" ] && echo mark || echo none)|$([ -e "$TAKEN" ] && echo taken || echo none)|$([ -e "$RELEASE" ] && echo release || echo none)|$(a=$(hw box_wait_pid); echo "${a:-0}")"
+ck send-busy-single-submitted "fix the bug|<CR>|/compact $COMPACT|<CR>" "$(paste -sd'|' "$CC/submitted")"
+
+IDLE=1 sd 'fix the bug'
+send PreToolUse --arg tool_name Bash; cc_settle
+ck send-idle-single "keys=<CR> C-s /compact <CR> C-s box=fix the bug stash=my own stash sent=" "keys=$(k1) box=$(cc_rows) stash=$(cc_stash) sent=$(cc_sent)"
+
+sd 'line one' 'line two' 'line three'
+send PreToolUse --arg tool_name Bash; cc_settle
+ck send-busy-multiline "keys=<CR> /compact <CR> C-s box=line one|line two|line three stash=my own stash sent=" "keys=$(k1) box=$(cc_rows | paste -sd"|") stash=$(cc_stash) sent=$(cc_sent)"
+
+# a placeholder in the draft is no reason to wait any more: it is sent like any draft
+sd 'see [Pasted text #1 +5 lines] here'
+send PreToolUse --arg tool_name Bash; cc_settle
+ck send-busy-placeholder "keys=<CR> /compact <CR> C-s box=see [Pasted text #1 +5 lines] here stash=my own stash" "keys=$(k1) box=$(cc_rows) stash=$(cc_stash)"
+
+# the user's stash is the same text as the draft: the box never stops showing it, so the flow waits (paused) until
+# the hook's wait is over; the hook blocks, nothing more is pressed, the start rolls back to a direct switch
+IDLE=1 sd 'my own stash'; seq_set "switch 2" "switch 2" "switch 2"
+SMART_COMPACT_SEND_WAIT_SEC=2 send PreToolUse --arg tool_name Bash; cc_settle
+ck send-stash-equals-draft "keys=<CR> sent= switched=cswap switch 2 phase=standby" "keys=$(k1) sent=$(cc_sent) switched=$(switched) phase=$(hw phase)"
+ck send-stash-equals-draft-box "my own stash|my own stash" "$(cc_rows | paste -sd'|')"
+
+# a draft that starts with / would run as a command: not sent, the box is left to the follower that waits for it
+sd '/clear now'
+send PreToolUse --arg tool_name Bash; sleep 0.5
+ck send-slash-draft-not-sent "keys= box=/clear now box_wait=yes" "keys=$(k1) box=$(cc_rows) box_wait=$([ "$(hw box_wait_pid)" -gt 0 ] 2>/dev/null && echo yes || echo no)"
+rm "$CC/hook"; reset
+
+# a dialog opens right after the draft went out: paused (box_wait_pid is the hook's, `smart-compact status` says the box
+# is not understood: the row reads box_wait_pid), and once it is closed the flow goes on
+sd 'fix the bug'
+printf '%s\n' "grep -q '<CR>' '$CC/submitted' 2>/dev/null && [ ! -e '$CC/dlg-done' ] && { : > '$CC/dlg-done'; : > '$CC/dialog'; bash '$T/cc.sh' draw; }; exit 0" > "$CC/on-capture"
+send_bg PreToolUse --arg tool_name Bash
+for ((i = 0; i < 60; i++)); do [ "$(hw box_wait_pid)" -gt 0 ] 2>/dev/null && break; sleep 0.1; done
+ck send-pause-box-wait "yes" "$([ "$(hw box_wait_pid)" -gt 0 ] 2>/dev/null && echo yes || echo no)"
+rm -f "$CC/dialog"; bash "$T/cc.sh" draw
+hook_done 10; cc_settle
+ck send-pause-resumes "keys=<CR> /compact <CR> C-s box=fix the bug stash=my own stash box_wait=0" "keys=$(k1) box=$(cc_rows) stash=$(cc_stash) box_wait=$(a=$(hw box_wait_pid); echo "${a:-0}")"
+
+# the hook's wait ends while the flow is paused: nothing is pressed after it, the draft comes back, direct switch
+sd 'fix the bug'; seq_set "switch 2" "switch 2" "switch 2"
+printf '%s\n' "grep -q '<CR>' '$CC/submitted' 2>/dev/null && { : > '$CC/dialog'; bash '$T/cc.sh' draw; }; exit 0" > "$CC/on-capture"
+SMART_COMPACT_SEND_WAIT_SEC=2 send PreToolUse --arg tool_name Bash; cc_settle
+rm -f "$CC/dialog" "$CC/on-capture"; bash "$T/cc.sh" draw
+ck send-hook-timeout-no-keys "keys=<CR> box=fix the bug sent= switched=cswap switch 2" "keys=$(k1) box=$(cc_rows) sent=$(cc_sent) switched=$(switched)"
+
 exit $fail

@@ -16,23 +16,23 @@ Usage: smart-compact status
   status   list the Claude Code sessions on this machine, one row each:
            pid, project (and the name you gave it), Claude Code's own status,
            context size, cache heat, the smart compact phase with its flags
-           (+pause, +skip) and where the session is in a round of account
-           switches (after " · ": to compact, /compact sent, compacting,
-           compacted, exempt, skipped, then ,held when its compact is held
-           back, see unhold), and a note on what the session is doing now.
-           While a round is on, a line before the table says since when it
-           waits and for how many sessions. The note is colored on a
-           terminal unless NO_COLOR is set
-  unhold   let go of a session whose compact is held back until the round of
-           account switches is over: <session> is its project, the name you
-           gave it, its pid or its session id. The held hook stops and the
-           session is back to normal, and nothing is typed into it
-  exempt   stop the round of account switches that is on from waiting for
+           (+pause, +skip) and where the session is in the account switch
+           that waits for the sessions to compact (after " · ": to compact,
+           /compact sent, compacting, compacted, exempt, skipped, then ,held
+           when its compact is held back, see unhold), and a note on what the
+           session is doing now. While an account switch is waiting, a line
+           before the table says since when it waits and for how many
+           sessions. The note is colored on a terminal unless NO_COLOR is set
+  unhold   let go of a session whose compact is held back until the account
+           switch is over: <session> is its project, the name you gave it,
+           its pid or its session id. The held hook stops and the session is
+           back to normal, and nothing is typed into it
+  exempt   keep the account switch that is waiting from waiting for
            <session> (same names as unhold): it is marked exempt on the
-           round's board, and nothing else about the session changes.
-           Fails when no round is on. A session that has already compacted
-           is left as it is: the round does not wait for it (if its compact
-           is held, use unhold)
+           board of that account switch, and nothing else about the session
+           changes. Fails when no account switch is waiting. A session that
+           has already compacted is left as it is: the account switch does
+           not wait for it (if its compact is held, use unhold)
 USAGE
 }
 
@@ -42,12 +42,14 @@ for __sc_lib in "$__sc_helpers" "$__sc_dir/common-helpers.sh" "$__sc_dir/smart-c
                 "$__sc_dir/smart-compact-round.sh" "$__sc_dir/smart-compact-gate.sh"; do
   if [ ! -r "$__sc_lib" ]; then
     echo "smart-compact: cannot read $__sc_lib" >&2
+    # sourced (the tests do): fail the `.` instead of ending the shell that sourced it
+    [ "${BASH_SOURCE[0]}" = "$0" ] || return 1
     exit 1
   fi
 done
 unset __sc_dir __sc_lib
 # shellcheck source=/dev/null
-. "$__sc_helpers" || exit 1
+. "$__sc_helpers" || { [ "${BASH_SOURCE[0]}" = "$0" ] || return 1; exit 1; }
 
 # __session_field <sessionId> <key>: one state key of that session, as __state_read reads it; nothing when
 # its state directory is not known. In a subshell, without a lock.
@@ -305,29 +307,29 @@ __sc_unhold() {
   return 1
 }
 
-# __sc_exempt <session>: a session that has already compacted keeps its mark: the round does not wait for it.
+# __sc_exempt <session>: a session that has already compacted keeps its mark: the account switch does not wait for it.
 __sc_exempt() {
   local query="$1" pid sid project name held_pid mark=''
   # shellcheck disable=SC2086  # the board fields, split on purpose (__RB_VARS)
   local $__RB_VARS
   # the round first: with none there is nothing to exempt from, whatever <session> is
   if ! __round_exists; then
-    echo "smart-compact: no round is on" >&2
+    echo "smart-compact: no account switch is waiting" >&2
     return 1
   fi
   __sc_resolve_one "$query" || return 2
   if __sc_is_held "$sid"; then
-    echo "smart-compact: $project ($name) has already compacted and is held until the round ends; smart-compact unhold $query lets it go" >&2
+    echo "smart-compact: $project ($name) has already compacted and is held until the account switch is over; smart-compact unhold $query lets it go" >&2
     return 1
   fi
   __round_read
   mark="$(__round_mark_of "$sid")"
   if [ "${mark%% *}" = compacted ]; then
-    printf '%s (%s) has already compacted; the round does not wait for it\n' "$project" "$name"
+    printf '%s (%s) has already compacted; this account switch does not wait for it\n' "$project" "$name"
     return 0
   fi
   __round_mark "$sid" exempt "$(date +%s)"
-  printf 'exempted %s (%s) from this round\n' "$project" "$name"
+  printf 'exempted %s (%s) from this account switch\n' "$project" "$name"
 }
 
 # __sc_complete <exempt|unhold>: the sessions are scanned once and every token counted against that scan.

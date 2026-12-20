@@ -8,10 +8,10 @@ set -u
 
 # Relative to this script (~/.claude/hooks/), so a moved ~/.claude keeps working.
 LIB="$(dirname "${BASH_SOURCE[0]}")/../smart-compact-common.sh"
+# Sourced (the tests do), a missing library fails the `.` instead of ending the shell that sourced it.
 # shellcheck source=../smart-compact-common.sh
-[ -r "$LIB" ] || { echo "smart-compact: smart-compact-common.sh not found" >&2; exit 1; }
-. "$LIB" || exit 1
-__rc_file_setup
+[ -r "$LIB" ] || { echo "smart-compact: smart-compact-common.sh not found" >&2; [ "${BASH_SOURCE[0]}" = "$0" ] || return 1; exit 1; }
+. "$LIB" || { [ "${BASH_SOURCE[0]}" = "$0" ] || return 1; exit 1; }
 
 # ---- constants and texts only this flow uses (the shared ones are in smart-compact-common.sh) ----
 SMART_COMPACT_BOX_POLL_SEC="${SMART_COMPACT_BOX_POLL_SEC:-2}"
@@ -28,7 +28,7 @@ SMART_COMPACT_PROMPT_HOOK_WAIT_SEC="${SMART_COMPACT_PROMPT_HOOK_WAIT_SEC:-10}"
 
 # No [[STOP_FOR_COMPACT]] marker on purpose: the forced flow's start already turned an armed or
 # stopped planned flow into its own queued phase, which a Stop without the marker leaves alone.
-SMART_COMPACT_STOP_TEXT='帳號用量已到上限，系統已排定在這一輪結束時壓縮對話並切換帳號。這個工具呼叫或這則訊息處理完就立刻停下，不要再呼叫任何工具，也不要開始新的工作，用一句話說明目前做到哪裡就結束這一輪。背景的 subagent 與 shell 可以繼續跑，不用等它們結束。compact 之後系統會叫你繼續。'
+SMART_COMPACT_STOP_TEXT='帳號用量已到上限，系統已排定在這個回合結束時壓縮對話並切換帳號。這個工具呼叫或這則訊息處理完就立刻停下，不要再呼叫任何工具，也不要開始新的工作，用一句話說明目前做到哪裡就結束這個回合。背景的 subagent 與 shell 可以繼續跑，不用等它們結束。compact 之後系統會叫你繼續。'
 SMART_COMPACT_FORCED_COMPACT_TEXT='這次 compact 是因為帳號用量到上限，工作被中途打斷。摘要請保留正在進行的工作做到哪一步、下一步要做什麼、還在背景執行的 subagent 與 shell，以及每一個還在等使用者回答的問題。compact 之後依摘要接著做。'
 SMART_COMPACT_BLOCK_REASON='帳號用量已到上限，系統先壓縮對話並切換帳號，完成後會自動送出這則 prompt。'
 
@@ -1093,6 +1093,7 @@ __on_post_compact() {
 
 # Sourced (the tests do), this file only defines its functions.
 if [ "${BASH_SOURCE[0]}" != "$0" ]; then return 0; fi
+__rc_file_setup
 
 INPUT="$(cat)"
 

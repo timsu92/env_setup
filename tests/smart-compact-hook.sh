@@ -471,4 +471,18 @@ for f in forced planned; do
   ck "real-rcfile-$f-standalone" "rc=0 err=" "rc=$RC err=$(cat "$T/err")"
 done
 
+# 4. sourced (the tests do), a flow only defines its functions: exit is still the builtin and no EXIT trap is
+# set, even with SMART_COMPACT_RC_FILE. Without the library, it fails the `.` with 1 instead of ending the
+# shell that sourced it.
+mkdir -p "$T/nolib/hooks"
+for f in forced planned; do
+  rm -f "$T/rcf"
+  out="$(SMART_COMPACT_RC_FILE="$T/rcf" bash -c '. "$1"; printf "%s|%s|" "$(type -t exit)" "$(trap -p EXIT)"' _ "$REAL/hooks/smart-compact-$f.sh" 2>&1)"
+  ck "real-sourced-$f-no-top-level" "builtin|||file=none" "$out|file=$(rcf)"
+  cp "$REAL/hooks/smart-compact-$f.sh" "$T/nolib/hooks/"
+  out="$(bash -c '. "$1"; printf "rc=%s alive" "$?"' _ "$T/nolib/hooks/smart-compact-$f.sh" 2>&1)"
+  ck "real-sourced-$f-no-lib" "smart-compact: smart-compact-common.sh not found
+rc=1 alive" "$out"
+done
+
 exit $fail

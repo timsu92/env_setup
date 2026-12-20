@@ -39,10 +39,10 @@ __translated_path() {
 
 # <base>/<translated>/<sid>; empty when either part is empty.
 __session_dir() {
-  local tp
-  tp="$(__translated_path "${1:-}")"
-  [ -n "$tp" ] && [ -n "${2:-}" ] || return 0
-  printf '%s' "$(__tmp_dir)/$tp/$2"
+  local translated
+  translated="$(__translated_path "${1:-}")"
+  [ -n "$translated" ] && [ -n "${2:-}" ] || return 0
+  printf '%s' "$(__tmp_dir)/$translated/$2"
 }
 
 # A repo's identity regardless of worktree: the path of the shared git dir
@@ -118,19 +118,26 @@ __state_read() {
   return 0
 }
 
-# __skip_holds <key> <r5> <r7> [<tol>]: 0 while the skip in SC_* still holds for this account and
-# window (the reset of skip_win within <tol> seconds of skip_resets, 3 by default). What cannot be
-# compared holds, like suppress (__suppress_holds), so one helper call without data does not end the
-# user's skip.
-__skip_holds() {
-  local r t="${4:-3}"
-  [ "${SC_skip:-0}" = 1 ] || return 1
-  [ -n "${SC_skip_key:-}" ] && [ -n "${1:-}" ] && [ "$1" != - ] || return 0
-  [ "$1" = "$SC_skip_key" ] || return 1
-  case "${SC_skip_win:-}" in 5h) r="${2:-}" ;; 7d) r="${3:-}" ;; *) return 0 ;; esac
+# __window_holds <stored key> <stored win> <stored resets> <key> <r5> <r7> [<tol>]: 0 while <key> is the
+# stored account and the reset of the stored window (r5 for 5h, r7 for 7d) is within <tol> seconds (3 by
+# default) of the stored one, else 1. What cannot be compared holds (nothing stored, no key or `-`, a
+# window other than 5h/7d, a reset that is not a number), so one helper call without data does not end
+# a skip or a suppress.
+__window_holds() {
+  local r t="${7:-3}"
+  [ -n "${1:-}" ] && [ -n "${4:-}" ] && [ "$4" != - ] || return 0
+  [ "$4" = "$1" ] || return 1
+  case "${2:-}" in 5h) r="${5:-}" ;; 7d) r="${6:-}" ;; *) return 0 ;; esac
   [[ "$r" =~ ^[0-9]+$ ]] || return 0
   [[ "$t" =~ ^[0-9]+$ ]] || t=3
-  [ $(( r - SC_skip_resets )) -le "$t" ] && [ $(( SC_skip_resets - r )) -le "$t" ]
+  [ $(( r - ${3:-0} )) -le "$t" ] && [ $(( ${3:-0} - r )) -le "$t" ]
+}
+
+# __skip_holds <key> <r5> <r7> [<tol>]: 0 while the skip in SC_* still holds for this account and
+# window (__window_holds).
+__skip_holds() {
+  [ "${SC_skip:-0}" = 1 ] || return 1
+  __window_holds "${SC_skip_key:-}" "${SC_skip_win:-}" "${SC_skip_resets:-0}" "${1:-}" "${2:-}" "${3:-}" "${4:-}"
 }
 
 # __phase_set <new>: only changes SC_*; the caller writes. Standby clears kind, pc_pid, held and the

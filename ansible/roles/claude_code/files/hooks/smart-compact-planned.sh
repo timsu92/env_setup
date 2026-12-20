@@ -12,10 +12,10 @@ unset SMART_COMPACT_ENTRY_PID
 
 # Relative to this script (~/.claude/hooks/), so a moved ~/.claude keeps working.
 LIB="$(dirname "${BASH_SOURCE[0]}")/../smart-compact-common.sh"
+# Sourced (the tests do), a missing library fails the `.` instead of ending the shell that sourced it.
 # shellcheck source=../smart-compact-common.sh
-[ -r "$LIB" ] || { echo "smart-compact: smart-compact-common.sh not found" >&2; exit 1; }
-. "$LIB" || exit 1
-__rc_file_setup
+[ -r "$LIB" ] || { echo "smart-compact: smart-compact-common.sh not found" >&2; [ "${BASH_SOURCE[0]}" = "$0" ] || return 1; exit 1; }
+. "$LIB" || { [ "${BASH_SOURCE[0]}" = "$0" ] || return 1; exit 1; }
 
 # ---- constants and texts only this flow uses (the shared ones are in smart-compact-common.sh) ----
 SMART_COMPACT_ARM_TASKS=2
@@ -34,10 +34,10 @@ SMART_COMPACT_PAUSE_REPLY_PAUSED='smart compact：已暫停在 compact 之前，
 SMART_COMPACT_PAUSE_REPLY_LATER='smart compact：這次 compact 照常進行，下一次計畫切換會暫停在 compact 之前'
 
 # What /smart-compact-skip answers (the block reason, shown to the user only), by where the flow is.
-SMART_COMPACT_SKIP_REPLY='smart compact：這個窗口不再計畫切換，一輪也不等這個 session，強制切換照舊'
+SMART_COMPACT_SKIP_REPLY='smart compact：這個窗口不再計畫切換，這次切帳號也不等這個 session，強制切換照舊'
 SMART_COMPACT_SKIP_REPLY_ARMED='smart compact：暫停取消了，agent 不會停下來 compact，這個窗口不再計畫切換'
-SMART_COMPACT_SKIP_REPLY_STOPPED='smart compact：這次的 compact 取消了，這個窗口不再計畫切換，一輪也不等這個 session'
-SMART_COMPACT_SKIP_REPLY_TAKEOVER='smart compact：這個窗口不再計畫切換，已經開始的 compact 照常完成，之後不換帳號也不送「繼續」，強制切換照舊，一輪也不等這個 session'
+SMART_COMPACT_SKIP_REPLY_STOPPED='smart compact：這次的 compact 取消了，這個窗口不再計畫切換，這次切帳號也不等這個 session'
+SMART_COMPACT_SKIP_REPLY_TAKEOVER='smart compact：這個窗口不再計畫切換，已經開始的 compact 照常完成，之後不換帳號也不送「繼續」，強制切換照舊，這次切帳號也不等這個 session'
 
 # What /smart-compact-resume answers, by where it leaves the flow.
 SMART_COMPACT_RESUME_REPLY_STOPPED='smart compact：已恢復，接下來一段時間沒有打字就會自動 compact'
@@ -52,6 +52,11 @@ SMART_COMPACT_RESUME_REPLY_TEXT='smart compact：指令後面帶了文字，所�
 # __skip_clear: drops the window's skip from SC_*; the caller holds the lock and writes.
 __skip_clear() {
   SC_skip=0 SC_skip_key='' SC_skip_win='' SC_skip_resets=0
+}
+
+# __suppress_clear: drops the suppress and its window from SC_*; the caller holds the lock and writes.
+__suppress_clear() {
+  SC_suppress=0 SC_suppress_key='' SC_suppress_win='' SC_suppress_resets=0 SC_suppress_takeover=0
 }
 
 # ---- history ----
@@ -139,17 +144,18 @@ __typeback_save() {
   ) 2>/dev/null
 }
 
-# __hist_path: the history file of the project the stored ledger (else the
-# cwd) belongs to; /dev/null when the project directory is unknown. Reads the
-# state the caller just read into SC_*.
-__hist_path() {
+# __hist_of <dir>: the history file of the project <dir> belongs to; /dev/null when the project
+# directory is unknown.
+__hist_of() {
   local pdir
-  if [ -n "$SC_ledger" ]; then
-    pdir="$(__project_dir "$(dirname "$SC_ledger")" "$TPATH")"
-  else
-    pdir="$(__project_dir "$CWD" "$TPATH")"
-  fi
+  pdir="$(__project_dir "$1" "$TPATH")"
   if [ -n "$pdir" ]; then printf '%s/smart-compact-history' "$pdir"; else printf /dev/null; fi
+}
+
+# __hist_path: __hist_of the stored ledger's directory, else of the cwd. Reads the state the caller
+# just read into SC_*.
+__hist_path() {
+  if [ -n "$SC_ledger" ]; then __hist_of "$(dirname "$SC_ledger")"; else __hist_of "$CWD"; fi
 }
 
 # Signal deferral (only PostCompact installs the trap): a signal between __cs_lock and __cs_unlock only
@@ -177,18 +183,16 @@ __cs_leave() {
 # helper runs before the lock, which never spans it.
 # __takeover_window: that window in TW_key, TW_win and TW_resets (empty TW_win: use armed_*).
 __takeover_window() {
-  local cur='' acc='' budget bwin key r5 r7
+  local acc='' budget bwin key r5 r7
   TW_key='' TW_win='' TW_resets=0
-  if [ -x "$__HELPER_PATH" ]; then
-    cur="$("$__HELPER_PATH" current 2>/dev/null)"
-    acc="$("$__HELPER_PATH" accounts 2>/dev/null)"
-  fi
-  case "$cur" in error:*|'') return 0 ;; esac
+  __get_cur
+  [ -x "$__HELPER_PATH" ] && acc="$("$__HELPER_PATH" accounts 2>/dev/null)"
+  case "$CUR" in error:*|'') return 0 ;; esac
   __state_read "$SDIR"
-  budget="$(__budget_tasks "$(__hist_path)" "$cur" "$acc")"
+  budget="$(__budget_tasks "$(__hist_path)" "$CUR" "$acc")"
   bwin="${budget#* }"
   # `current` is: tag key p5 r5 p7 r7 ...
-  read -r _ key _ r5 _ r7 _ <<< "$cur"
+  read -r _ key _ r5 _ r7 _ <<< "$CUR"
   case "$bwin" in
     5h) TW_key="$key" TW_win=5h TW_resets="$r5" ;;
     7d) TW_key="$key" TW_win=7d TW_resets="$r7" ;;
@@ -297,7 +301,8 @@ __on_session_start() {
     __phase_set standby
     SC_pause=0
     __skip_clear
-    SC_suppress=0 SC_suppress_key='' SC_suppress_win='' SC_suppress_resets=0 SC_suppress_takeover=0 SC_ledger='' SC_ledger_done=0
+    __suppress_clear
+    SC_ledger='' SC_ledger_done=0
     changed=1
   fi
   [ "$changed" = 0 ] || __state_write "$SDIR"
@@ -419,23 +424,9 @@ __release_waiting() {
 # recorded like suppress; with none known, the 5h window of now (__obs_now), so that the skip still
 # ends. It ends a pause flag too, in any phase. dirty is not counted.
 __on_skip_cmd() {
-  local prompt="$1" cur='' acc='' budget bwin='' key r5 r7 s_key='' s_win='' s_resets=0 obs reply
-  if [ -x "$__HELPER_PATH" ]; then
-    cur="$("$__HELPER_PATH" current 2>/dev/null)"
-    acc="$("$__HELPER_PATH" accounts 2>/dev/null)"
-  fi
-  case "$cur" in error:*) cur='' ;; esac
-  __state_read "$SDIR"
-  if [ -n "$cur" ]; then
-    budget="$(__budget_tasks "$(__hist_path)" "$cur" "$acc")"
-    bwin="${budget#* }"
-    read -r _ key _ r5 _ r7 _ <<< "$cur"
-    case "$bwin" in
-      5h) s_key="$key" s_win=5h s_resets="$r5" ;;
-      7d) s_key="$key" s_win=7d s_resets="$r7" ;;
-      *) bwin='' ;;
-    esac
-  fi
+  local prompt="$1" bwin s_key s_win s_resets obs reply
+  __takeover_window
+  bwin="$TW_win" s_key="$TW_key" s_win="$TW_win" s_resets="$TW_resets"
   obs="$(__obs_now)"
   __lock "$LOCK" || return 0
   __state_read "$SDIR"
@@ -545,7 +536,7 @@ __on_resume_cmd() {
   fi
   SC_pause=0
   __skip_clear
-  SC_suppress=0 SC_suppress_key='' SC_suppress_win='' SC_suppress_resets=0 SC_suppress_takeover=0
+  __suppress_clear
   reply="$SMART_COMPACT_RESUME_REPLY_LATER"
   if __planned_owns && [ "$SC_phase" = paused ]; then __phase_set stopped; fi
   if __planned_owns; then
@@ -595,7 +586,7 @@ __on_prompt() {
       # phase is an ordinary prompt.
       if [ "$SC_phase" = continuing ] && __planned_owns; then
         __phase_set standby
-        SC_suppress=0 SC_suppress_key='' SC_suppress_win='' SC_suppress_resets=0 SC_suppress_takeover=0
+        __suppress_clear
       else
         kind=other
       fi ;;
@@ -775,18 +766,13 @@ __is_sdd_ledger() {
   [[ "$d" == */.superpowers/sdd || "${d%/*}" == */.superpowers/sdd ]]
 }
 
-# __suppress_holds <key> <win> <resets>: 0 while the stored account and
-# window still match `current` (resets within the helper's tolerance).
-# Nothing stored, or `current` unknown, also holds.
+# __suppress_holds <key> <win> <resets>: 0 while the stored account and window still match `current`
+# (__window_holds, with the helper's tolerance). `current` unknown also holds.
 __suppress_holds() {
-  local key r5 r7 tol r
-  [ -n "$1" ] || return 0
+  local key r5 r7 tol
   case "$CUR" in error:*|'') return 0 ;; esac
   read -r _ key _ r5 _ r7 _ _ _ tol _ <<< "$CUR"
-  [ -n "$key" ] && [ "$key" != - ] || return 0
-  [ "$key" = "$1" ] || return 1
-  case "$2" in 5h) r="$r5" ;; 7d) r="$r7" ;; *) return 0 ;; esac
-  awk -v a="$r" -v b="$3" -v t="${tol:-3}" 'BEGIN { d = a - b; exit !(d <= t && -d <= t) }'
+  __window_holds "$1" "$2" "$3" "$key" "$r5" "$r7" "$tol"
 }
 
 # __stored_suppress_holds: __suppress_holds for the suppress in SC_*, armed_* when it names no account.
@@ -799,7 +785,7 @@ __stored_suppress_holds() {
 }
 
 __on_post_tool_use() {
-  local sub=0 pend='' ledger hist='' pdir done latest record=0 completion=0 d0 res sw
+  local sub=0 pend='' ledger hist='' done latest record=0 completion=0 d0 res sw
   local seen changed=0 acc budget n bwin backend key r5 r7 tol='' text='' kind='' ready
   [ -n "$(__hook_field agent_id)" ] && sub=1
   __state_read "$SDIR"
@@ -837,9 +823,8 @@ __on_post_tool_use() {
   # A completion: the done count grew past the history and past ledger_done, so one the history skipped
   # is not evaluated again on every call. A lower count (a recreated ledger) is a new baseline, once.
   if [ -n "$ledger" ] && [ -r "$ledger" ]; then
-    pdir="$(__project_dir "$(dirname "$ledger")" "$TPATH")"
-    if [ -n "$pdir" ]; then
-      hist="$pdir/smart-compact-history"
+    hist="$(__hist_of "$(dirname "$ledger")")"
+    if [ "$hist" != /dev/null ]; then
       done="$(__ledger_done "$ledger")"
       case "$done" in ''|*[!0-9]*) done=0 ;; esac
       latest="$(__history_latest "$hist" "$ledger" | awk -F'\t' '{ print $3 }')"
@@ -882,11 +867,8 @@ __on_post_tool_use() {
     __get_cur
     acc=''
     [ -x "$__HELPER_PATH" ] && acc="$("$__HELPER_PATH" accounts 2>/dev/null)"
-    if [ -z "$hist" ]; then
-      pdir="$(__project_dir "$CWD" "$TPATH")"
-      hist=/dev/null
-      [ -n "$pdir" ] && hist="$pdir/smart-compact-history"
-    fi
+    # no ledger, or its project is unknown: the cwd's
+    case "$hist" in ''|/dev/null) hist="$(__hist_of "$CWD")" ;; esac
     case "$CUR" in error:*|'') budget='unknown -' ;; *) budget="$(__budget_tasks "$hist" "$CUR" "$acc")" ;; esac
     n="${budget%% *}" bwin="${budget#* }"
     case "$n" in ''|*[!0-9]*) n='' ;; esac
@@ -905,7 +887,7 @@ __on_post_tool_use() {
       # The skip: no arming while it holds; once the account or windows changed it is dropped.
       if [ "$SC_skip" = 1 ] && ! __skip_holds "$key" "$r5" "$r7" "$tol"; then __skip_clear; fi
       if [ "$SC_suppress" = 1 ] && ! __stored_suppress_holds; then
-        SC_suppress=0 SC_suppress_key='' SC_suppress_win='' SC_suppress_resets=0 SC_suppress_takeover=0
+        __suppress_clear
       fi
       if [ "$SC_suppress" = 0 ] && [ "$SC_skip" = 0 ] && [ -n "$n" ] && [ "$n" -le "$SMART_COMPACT_ARM_TASKS" ] && [ -n "$backend" ] && [ "$ready" = 1 ]; then
         __phase_set armed
@@ -976,7 +958,7 @@ __on_stop() {
 # idle_prompt while stopped: /compact, or 繼續 when the budget has room again. The box is checked last,
 # right before the lock, so nothing slow sits between the check and the keys.
 __on_notification() {
-  local backend box cur='' acc='' budget n next text
+  local backend box acc='' budget n next text
   local -a bw
   [ "$(__hook_field notification_type)" = idle_prompt ] || return 0
   __state_read "$SDIR"
@@ -987,14 +969,12 @@ __on_notification() {
     return 0
   fi
   read -r -a bw <<< "$backend"
-  if [ -x "$__HELPER_PATH" ]; then
-    cur="$("$__HELPER_PATH" current 2>/dev/null)"
-    acc="$("$__HELPER_PATH" accounts 2>/dev/null)"
-  fi
+  __get_cur
+  [ -x "$__HELPER_PATH" ] && acc="$("$__HELPER_PATH" accounts 2>/dev/null)"
   n=''
-  case "$cur" in
+  case "$CUR" in
     error:*|'') ;;
-    *) budget="$(__budget_tasks "$(__hist_path)" "$cur" "$acc")"; n="${budget%% *}" ;;
+    *) budget="$(__budget_tasks "$(__hist_path)" "$CUR" "$acc")"; n="${budget%% *}" ;;
   esac
   case "$n" in ''|*[!0-9]*) n='' ;; esac
   box="$(__mux_inputbox_state "${bw[@]}")"
@@ -1111,7 +1091,7 @@ __on_post_compact() {
     __state_read "$SDIR"
     if [ "$SC_phase" = waiting ] && __planned_owns; then
       __phase_set standby
-      [ "$SC_suppress_takeover" = 1 ] || SC_suppress=0 SC_suppress_key='' SC_suppress_win='' SC_suppress_resets=0
+      [ "$SC_suppress_takeover" = 1 ] || __suppress_clear
       __state_write "$SDIR"
     fi
     __cs_unlock
@@ -1162,6 +1142,7 @@ __on_post_compact() {
 
 # Sourced (the tests do), this file only defines its functions.
 if [ "${BASH_SOURCE[0]}" != "$0" ]; then return 0; fi
+__rc_file_setup
 
 INPUT="$(cat)"
 

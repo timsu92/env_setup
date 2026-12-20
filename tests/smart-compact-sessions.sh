@@ -547,6 +547,11 @@ sc status
 ck status-no-sessions-empty-dir "$HEADER|0|" "$SC_OUT|$SC_RC|$(cat "$T/err")" "an empty sessions directory -> only the header, rc 0, no error"
 SC_OUT="$(SMART_COMPACT_SESSIONS_DIR="$T/nowhere" SMART_COMPACT_HELPERS="$T/smart-compact-common.sh" bash "$SC" status 2>"$T/err")"; SC_RC=$?
 ck status-no-sessions-missing-dir "$HEADER|0|" "$SC_OUT|$SC_RC|$(cat "$T/err")" "a sessions directory that is not there -> only the header, rc 0, no error"
+# no library: run, it exits 1; sourced (the tests do), it fails the `.` with 1 and the shell that sourced it goes on
+SC_OUT="$(SMART_COMPACT_HELPERS="$T/nowhere/smart-compact-common.sh" bash "$SC" status 2>"$T/err")"; SC_RC=$?
+ck cli-no-lib-run "|1|smart-compact: cannot read $T/nowhere/smart-compact-common.sh" "$SC_OUT|$SC_RC|$(cat "$T/err")" "the library is not there: nothing on stdout, rc 1, the missing file on stderr"
+SC_OUT="$(SMART_COMPACT_HELPERS="$T/nowhere/smart-compact-common.sh" bash -c '. "$1"; printf "rc=%s alive" "$?"' _ "$SC" 2>/dev/null)"
+ck cli-no-lib-sourced "rc=1 alive" "$SC_OUT" "sourced without the library: the . fails with 1, the sourcing shell is not ended"
 fresh; live; P1=$LP; live; P2=$LP
 srow "$P1" "$(pstart "$P1")" busy sidX1 /x/a n1 user
 srow "$P2" "$LS" busy sidX2 /x/b n2 user; sed -i 's/"entrypoint":"cli"/"entrypoint":"sdk-cli"/' "$SD/$P2.json"
@@ -660,7 +665,7 @@ srow "$P1" "$(pstart "$P1")" busy sidA /x/alpha - derived
 srow "$P2" "$(pstart "$P2")" busy sidB /x/beta - derived
 rm -rf "$SC_TMP_BASE"; round_board "started 1000" "session sidA sent 1100"
 sc exempt beta
-ck exempt-cli-marks "0|exempted beta (-) from this round||started 1000
+ck exempt-cli-marks "0|exempted beta (-) from this account switch||started 1000
 session sidA sent 1100
 session sidB exempt" "$SC_RC|$SC_OUT|$(cat "$T/err")|$(rb | sed 's/^\(session sidB exempt\) [0-9]*$/\1/')" "a round is on: exempt beta says so on stdout, rc 0, and beta's session is exempt on the board (the other lines stay)"
 round_board "started 1000" "session sidB compacting $(date +%s)"
@@ -672,15 +677,15 @@ fresh; live; P1=$LP
 srow "$P1" "$(pstart "$P1")" busy sidA /x/alpha one user; transcript sidA 250000 600
 round_board "started 1000" "session sidA compacted 1100"
 sc exempt alpha
-ck exempt-cli-compacted "0|alpha (one) has already compacted; the round does not wait for it||started 1000
+ck exempt-cli-compacted "0|alpha (one) has already compacted; this account switch does not wait for it||started 1000
 session sidA compacted 1100" "$SC_RC|$SC_OUT|$(cat "$T/err")|$(rb)" "sidA is compacted and not held: rc 0, said on stdout, and the mark stays compacted"
 holder; wstate sidA phase=waiting kind=forced held=1 pc_pid=$HP
 sc exempt alpha
-ck exempt-cli-held "1||smart-compact: alpha (one) has already compacted and is held until the round ends; smart-compact unhold alpha lets it go|session sidA compacted 1100" "$SC_RC|$SC_OUT|$(cat "$T/err")|$(rb | grep '^session sidA')" "sidA is compacted and held: rc 1, the way out on stderr (with the query the user gave), and the mark stays compacted"
+ck exempt-cli-held "1||smart-compact: alpha (one) has already compacted and is held until the account switch is over; smart-compact unhold alpha lets it go|session sidA compacted 1100" "$SC_RC|$SC_OUT|$(cat "$T/err")|$(rb | grep '^session sidA')" "sidA is compacted and held: rc 1, the way out on stderr (with the query the user gave), and the mark stays compacted"
 kill "$HP" 2>/dev/null; wait "$HP" 2>/dev/null
 rm -rf "$SC_TMP_BASE"; mkdir -p "$SC_TMP_BASE"
 sc exempt beta
-ck exempt-cli-no-round "1||smart-compact: no round is on|absent" "$SC_RC|$SC_OUT|$(cat "$T/err")|$([ -e "$SBOARD" ] && echo present || echo absent)" "no board: rc 1, nothing on stdout, 'no round is on' on stderr, and no board is made"
+ck exempt-cli-no-round "1||smart-compact: no account switch is waiting|absent" "$SC_RC|$SC_OUT|$(cat "$T/err")|$([ -e "$SBOARD" ] && echo present || echo absent)" "no board: rc 1, nothing on stdout, 'no account switch is waiting' on stderr, and no board is made"
 fresh; live; P1=$LP; live; P2=$LP
 srow "$P1" "$(pstart "$P1")" busy sidA /x/alpha one user
 srow "$P2" "$(pstart "$P2")" busy sidB /x/alpha two user
@@ -691,9 +696,9 @@ ck exempt-cli-ambiguous "2||smart-compact: alpha is ambiguous:|  alpha (one) pid
 session sidA sent 1100" "$SC_RC|$SC_OUT|$(head -n1 "$T/err")|$(tail -n +2 "$T/err" | sort)|$(rb)" "two sessions of the project alpha: rc 2, the same listing as unhold, and the board is as it was"
 rm -rf "$SC_TMP_BASE"; mkdir -p "$SC_TMP_BASE"
 sc exempt nope
-ck exempt-cli-no-round-unknown "1||smart-compact: no round is on|absent" "$SC_RC|$SC_OUT|$(cat "$T/err")|$([ -e "$SBOARD" ] && echo present || echo absent)" "no board and a session that matches nothing: the answer is still rc 1, 'no round is on' (the round is looked at before the session)"
+ck exempt-cli-no-round-unknown "1||smart-compact: no account switch is waiting|absent" "$SC_RC|$SC_OUT|$(cat "$T/err")|$([ -e "$SBOARD" ] && echo present || echo absent)" "no board and a session that matches nothing: the answer is still rc 1, 'no account switch is waiting' (the board is looked at before the session)"
 sc exempt alpha
-ck exempt-cli-no-round-ambiguous "1||smart-compact: no round is on|absent" "$SC_RC|$SC_OUT|$(cat "$T/err")|$([ -e "$SBOARD" ] && echo present || echo absent)" "no board and two sessions of the project alpha: rc 1, the one line, no candidates listed"
+ck exempt-cli-no-round-ambiguous "1||smart-compact: no account switch is waiting|absent" "$SC_RC|$SC_OUT|$(cat "$T/err")|$([ -e "$SBOARD" ] && echo present || echo absent)" "no board and two sessions of the project alpha: rc 1, the one line, no candidates listed"
 round_board "started 1000" "session sidA sent 1100"
 sc exempt nope
 ck exempt-cli-none "2||smart-compact: no session matches nope" "$SC_RC|$SC_OUT|$(cat "$T/err")" "no session matches: rc 2, one line on stderr"
@@ -913,7 +918,7 @@ n=0
 for tok in "$PA" "$PB"; do
   n=$((n + 1))
   sc exempt "$tok"
-  ck "complete-token-resolves-$n" "0|exempted alpha (-) from this round" "$SC_RC|$SC_OUT" "the token $tok is accepted by smart-compact exempt (rc 0)"
+  ck "complete-token-resolves-$n" "0|exempted alpha (-) from this account switch" "$SC_RC|$SC_OUT" "the token $tok is accepted by smart-compact exempt (rc 0)"
 done
 # one of two sessions of a project has a name of its own: that name is its token, the other one has only its pid
 rstart; rsess sidA /x/alpha one user; PA=$LP; rsess sidB /x/alpha; PB=$LP
@@ -928,7 +933,7 @@ round_board "started $RSTART"
 sc __complete exempt
 ck complete-pid-collides "$(printf '%s\n' sidA "$PB" | sort)" "$(printf '%s\n' "$SC_OUT" | awk -F'\t' '$2 == "alpha (-)" {print $1}' | sort)" "the pid of sidA is also the project of sidC: sidA's token is its sessionId, sidB's is its pid"
 sc exempt sidA
-ck complete-pid-collides-resolves "0|exempted alpha (-) from this round" "$SC_RC|$SC_OUT" "the sessionId token is accepted by smart-compact exempt (rc 0)"
+ck complete-pid-collides-resolves "0|exempted alpha (-) from this account switch" "$SC_RC|$SC_OUT" "the sessionId token is accepted by smart-compact exempt (rc 0)"
 
 # the sessions offered are the ones the round waits for: a compacting mark past the TTL on a session that needs no
 # compact is on the board but not waited for

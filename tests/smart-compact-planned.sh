@@ -124,9 +124,9 @@ printf 'usage KEY1 50 %s 20 %s 97 99 120 3\n' $((NOW + 9000)) $((NOW + 90000)) >
 # This hook's claude stand-in has no multiplexer in its environment, so the plain case is disabled.
 NOTICE_OFF='{"systemMessage":"smart-compact: disabled (not in tmux or screen)"}'
 for src in startup resume clear; do
-  set_state phase=armed suppress=1 skip=1 skip_key=K skip_win=5h skip_resets=9 ledger=x dirty=1 armed_key=K
+  set_state phase=armed suppress=1 suppress_key=K suppress_win=5h suppress_resets=5 suppress_takeover=1 skip=1 skip_key=K skip_win=5h skip_resets=9 ledger=x dirty=1 armed_key=K
   send SessionStart --arg source "$src"
-  st_all "ss-$src" "phase=standby suppress=0 skip=0 skip_key= skip_win= skip_resets=0 ledger= dirty=1"
+  st_all "ss-$src" "phase=standby suppress=0 suppress_key= suppress_win= suppress_resets=0 suppress_takeover=0 skip=0 skip_key= skip_win= skip_resets=0 ledger= dirty=1"
   ck "ss-$src-notice" "rc=0 out=$NOTICE_OFF" "rc=$RC out=$(cat "$T/out")"
 done
 # the window's skip alone is something of an old flow too (#98)
@@ -329,10 +329,8 @@ st_all "takeover-mark-cleared-by-session-start" "phase=standby suppress=0 suppre
 # ---- __planned_takeover with a stale expected phase changes nothing ----
 tk() {  # tk <expected> [arg]: runs the hook's __planned_takeover on the current state, prints its rc
   bash -c '
-    . "$1/smart-compact-common.sh"; __HELPER_PATH="$1/hwap-helper.sh"
+    . "$1/hooks/smart-compact-planned.sh"; __HELPER_PATH="$1/hwap-helper.sh"
     SDIR="$2" TPATH="$3" CWD="$4" LOCK="$2/smart-compact-state.lock"
-    __PLANNED_IN_CS=0 __PLANNED_SIGNALED=0
-    eval "$(sed -n "/^__cs_lock() {/,/^}/p; /^__cs_unlock() {/p; /^__cs_leave() {/,/^}/p; /^__hist_path() {/,/^}/p; /^__planned_takeover() {/,/^}/p" "$1/hooks/smart-compact-planned.sh")"
     __planned_takeover "${@:5}"; echo "rc=$?"' _ "$T" "$SDIR" "$TP" "$T/cwd" "$@"
 }
 set_state phase=armed dirty=2 armed_key=ARMK
@@ -355,6 +353,23 @@ for exp in nonstandby queued; do
   ck "takeover-forced-owned-$exp" "rc=1" "$(tk "$exp")"
   ck "takeover-forced-owned-$exp-bytes" "$before" "$(cksum < "$SDIR/smart-compact-state")"
 done
+# the window comes from __takeover_window (current + the budget), not from armed_*: with no armed_* at all the
+# suppress still names the budget's account and window; with no budget (no history) or a helper error, armed_*
+# (here empty) stands in
+printf '1\tL\t1\tKEY1\t10\t1\t10\t1\t0\t10\t-\t0\t0\t0\t0\t0\t0\n' > "$HIST"   # c5=10: budget on 5h
+set_state phase=waiting
+ck "takeover-window-5h" "rc=0" "$(tk waiting)"
+st_all "takeover-window-5h-state" "phase=standby suppress=1 suppress_key=KEY1 suppress_win=5h suppress_resets=$((NOW + 9000))"
+printf '1\tL\t1\tKEY1\t10\t1\t10\t1\t0\t-\t1\t0\t0\t0\t0\t0\t0\n' > "$HIST"   # c7=1: budget on 7d
+set_state phase=to-compact
+ck "takeover-window-7d" "rc=0" "$(tk to-compact)"
+st_all "takeover-window-7d-state" "phase=standby suppress=1 suppress_key=KEY1 suppress_win=7d suppress_resets=$((NOW + 90000))"
+printf 'error:cswap_failed\n' > "$T/current"
+set_state phase=waiting armed_key=ARMK armed_win=7d armed_resets=777
+ck "takeover-window-helper-error" "rc=0" "$(tk waiting)"
+st_all "takeover-window-helper-error-state" "phase=standby suppress=1 suppress_key=ARMK suppress_win=7d suppress_resets=777"
+printf 'usage KEY1 50 %s 20 %s 97 99 120 3\n' $((NOW + 9000)) $((NOW + 90000)) > "$T/current"
+rm -f "$HIST"
 
 # ---- commands ----
 # The old skill markers and /smart-compact-exempt are ordinary prompts now (#98): in stopped they pause
@@ -1922,8 +1937,8 @@ kill "$EPID"; wait "$EPID" 2>/dev/null
 RS_STOPPED="$(txt SMART_COMPACT_RESUME_REPLY_STOPPED)" RS_ARMED="$(txt SMART_COMPACT_RESUME_REPLY_ARMED)"
 RS_STANDBY="$(txt SMART_COMPACT_RESUME_REPLY_STANDBY)" RS_LATER="$(txt SMART_COMPACT_RESUME_REPLY_LATER)"
 ck "resume-replies-one-line" "4 0" "$(for r in "$RS_STOPPED" "$RS_ARMED" "$RS_STANDBY" "$RS_LATER"; do [ -n "$r" ] && echo x; done | wc -l | tr -d ' ') $(printf '%s' "$RS_STOPPED$RS_ARMED$RS_STANDBY$RS_LATER" | tr -cd '\n' | wc -c | tr -d ' ')"
-FLAGS="skip=1 skip_key=K skip_win=5h skip_resets=9 suppress=1 suppress_key=K suppress_win=5h suppress_resets=5 pause=1 pause_obs=x"
-CLEARED="pause=0 pause_obs= skip=0 skip_key= skip_win= skip_resets=0 suppress=0 suppress_key= suppress_win= suppress_resets=0"
+FLAGS="skip=1 skip_key=K skip_win=5h skip_resets=9 suppress=1 suppress_key=K suppress_win=5h suppress_resets=5 suppress_takeover=1 pause=1 pause_obs=x"
+CLEARED="pause=0 pause_obs= skip=0 skip_key= skip_win= skip_resets=0 suppress=0 suppress_key= suppress_win= suppress_resets=0 suppress_takeover=0"
 # rcmd <state...>: /smart-compact-resume (or $RCMD) from that state, through the entry
 # shellcheck disable=SC2086  # $FLAGS: several key=value words on purpose
 rcmd() { PCMD="${RCMD:-/smart-compact-resume}" pcmd "$@"; }
@@ -2548,6 +2563,32 @@ done
 set_state phase=paused kind=planned pause=1
 send SessionStart --arg source compact
 st_all "ss-pause-compact-unchanged" "phase=paused pause=1"
+
+# __suppress_holds <key> <win> <resets>, on CUR (the helper's `current`): 0 while the stored account and window
+# still match, the reset within the tolerance `current` carries (3 s without one), 1 when not; nothing stored,
+# nothing known of now (no line, an error, key -) or a window other than 5h/7d holds
+# rows: <key>;<win>;<resets>;<CUR>;<want rc>
+while IFS=';' read -r skey swin sres cur want; do
+  out="$(bash -c '. "$1"; CUR="$5"; __suppress_holds "$2" "$3" "$4"; echo $?' _ "$T/hooks/smart-compact-planned.sh" "$skey" "$swin" "$sres" "$cur")"
+  ck "suppress-holds [$skey $swin $sres | $cur]" "$want" "$out"
+done <<'ROWS'
+;5h;100;usage K 10 100 20 900 80 90 60 3;0
+K;5h;100;;0
+K;5h;100;error:cswap_failed;0
+K;5h;100;none - 0 0 0 0 80 90 60 3;0
+K;5h;100;usage L 10 100 20 900 80 90 60 3;1
+K;5h;100;usage K 10 103 20 900 80 90 60 3;0
+K;5h;100;usage K 10 97 20 900 80 90 60 3;0
+K;5h;100;usage K 10 104 20 900 80 90 60 3;1
+K;5h;100;usage K 10 96 20 900 80 90 60 3;1
+K;7d;900;usage K 10 100 20 900 80 90 60 3;0
+K;7d;900;usage K 10 900 20 100 80 90 60 3;1
+K;;0;usage K 10 100 20 900 80 90 60 3;0
+K;5h;100;usage K 10 105 20 900 80 90 60 5;0
+K;5h;100;usage K 10 106 20 900 80 90 60 5;1
+K;5h;100;usage K 10 104 20 900;1
+K;5h;100;usage K 10 103 20 900;0
+ROWS
 
 unset TMUX TMUX_PANE
 

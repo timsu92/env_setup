@@ -10,7 +10,7 @@ if (( $+commands[smart-compact] && $+functions[compdef] )); then
     if (( CURRENT == 2 )); then
       candidates=(
         'status:list the Claude Code sessions'
-        'exempt:stop the round of account switches from waiting for a session'
+        'exempt:keep the waiting account switch from waiting for a session'
         'unhold:let go of a session whose compact is held back'
       )
       _describe -t commands 'smart-compact command' candidates

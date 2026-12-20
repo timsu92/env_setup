@@ -39,9 +39,15 @@ e2e_setup() {
   bash "$SRC/install_hooks.bash" "$CL/hooks/smart-compact.sh" $ev >/dev/null || { echo "install_hooks.bash failed" >&2; return 1; }
   # The spy: logs every event's input with a timestamp (registered next to the hook, so it
   # runs in parallel with it and prints nothing).
+  # With $E/on-draft, the first UserPromptSubmit whose prompt holds DRAFT runs that script once, at once.
   cat > "$E/spy.sh" <<'SPY'
 #!/bin/bash
-jq -c --arg ts "$(date +%s.%N)" '. + {_ts: ($ts | tonumber)}' >> "$HOME/e2e/events.log" 2>/dev/null
+in="$(cat)"
+printf '%s\n' "$in" | jq -c --arg ts "$(date +%s.%N)" '. + {_ts: ($ts | tonumber)}' >> "$HOME/e2e/events.log" 2>/dev/null
+if [ -e "$HOME/e2e/on-draft" ] && printf '%s' "$in" | jq -e '.hook_event_name == "UserPromptSubmit" and (.prompt | contains("DRAFT"))' >/dev/null 2>&1 \
+   && mv "$HOME/e2e/on-draft" "$HOME/e2e/on-draft.run" 2>/dev/null; then
+  bash "$HOME/e2e/on-draft.run" >/dev/null 2>&1
+fi
 exit 0
 SPY
   chmod +x "$E/spy.sh"
@@ -186,7 +192,8 @@ for l in lines:
         print(json.dumps(t[-1], ensure_ascii=False))
 PY
 }
-compacts() { grep -c '<summary>' "$E/requests.log" 2>/dev/null || true; }
+# (a background task's notice also holds a <summary> tag; only Claude Code's summary prompt says TEXT ONLY)
+compacts() { grep -F '<summary>' "$E/requests.log" 2>/dev/null | grep -c 'TEXT ONLY' || true; }
 switched() { grep -c ' cswap switch 2' "$E/cswap.log" 2>/dev/null || true; }
 # state: the smart compact state file of the one session
 state() { cat /tmp/claude-"$(id -u)"/*/*/smart-compact-state 2>/dev/null; }

@@ -256,19 +256,33 @@ _sd_check() {
   ok "the draft never reached the model" bash -c '! grep -qF "DRAFT " "$1"' _ "$E/requests.log"
   ok "the stash never reached the model" bash -c '! grep -qF "STASH saved" "$1"' _ "$E/requests.log"
   ok "the hook kept a backup of the draft" bash -c 'grep -qF "DRAFT " /tmp/claude-$(id -u)/*/*/smart-compact-draft-sent.*.json'
+  if [ "${2:-}" = payload ]; then _sd_payload; return; fi
   if [ "${1:-stash}" = nostash ]; then eq "nothing is stashed" "" "$(stash_peek)"
   else eq "the user's own stash is still stashed" "STASH saved draft" "$(stash_peek)"; fi
+}
+# _sd_payload: the draft put back still carries its pasted text and its image: submitted now, the prompt holds the
+# 12 pasted rows, and the request the mock gets holds them and an image block (2.1.346's payload has no
+# attachments field, so the image is checked in the request); that submit brings the user's stash back into the box
+_sd_payload() {
+  local n p; n="$(nevents UserPromptSubmit)"
+  key Enter
+  wait_event 20 UserPromptSubmit $((n + 1)) || bad "$SCEN" "resubmit" "no UserPromptSubmit"
+  p="$(events UserPromptSubmit | tail -n1)"
+  ok "the put-back draft still holds its pasted text" bash -c 'jq -r .prompt <<<"$1" | grep -q "<pasted_content" && jq -r .prompt <<<"$1" | grep -q "pasted row 12"' _ "$p"
+  e2e_wait 20 idle
+  ok "the request of that submit carries the pasted rows and an image block" _last_req_rich
+  eq "that submit brought the user's own stash back into the box" "STASH saved draft" "$(box)"
 }
 s_send_draft_single_busy() { _sd_setup busy d_single; _sd_check; }
 s_send_draft_multi_busy() { _sd_setup busy d_multi; _sd_check; }
 s_send_draft_paste_busy() { _sd_setup busy d_paste; _sd_check; }
 s_send_draft_image_busy() { _sd_setup busy d_image; _sd_check; }
-s_send_draft_mixed_busy() { _sd_setup busy d_mixed; _sd_check; }
+s_send_draft_mixed_busy() { _sd_setup busy d_mixed; _sd_check stash payload; }
 s_send_draft_single_idle() { _sd_setup idle d_single; _sd_check; }
 s_send_draft_multi_idle() { _sd_setup idle d_multi; _sd_check; }
 s_send_draft_paste_idle() { _sd_setup idle d_paste; _sd_check; }
 s_send_draft_image_idle() { _sd_setup idle d_image; _sd_check; }
-s_send_draft_mixed_idle() { _sd_setup idle d_mixed; _sd_check; }
+s_send_draft_mixed_idle() { _sd_setup idle d_mixed; _sd_check stash payload; }
 # the stash slot is empty: no hint, so the draft is stashed with Ctrl+S as before (nothing to send)
 s_send_draft_no_stash() {
   _sd_setup busy d_mixed nostash
@@ -297,6 +311,51 @@ s_send_draft_pause() {
   tmux copy-mode -q -t "$PANE"
   _sd_check
 }
+# the user types right after the draft went out (a turn runs, so the stash hint stays): no Ctrl+S, the flow pauses; then
+# the user presses Esc while it is paused, as one does to get rid of something unexpected. The draft must neither reach
+# the model nor be lost (back in the box, or at least in the hook's backup)
+s_send_draft_pause_esc() {
+  _sd_setup busy d_single
+  printf 'tmux send-keys -t %s -l "user typed"\n' "$PANE" > "$E/on-draft"
+  wait_event 30 UserPromptSubmit 3 || bad "$SCEN" "draft" "its UserPromptSubmit never came"
+  e2e_wait 10 _state_has '^box_wait_pid=[1-9]' || true
+  sleep 1.5
+  snap paused
+  ok "paused under the hint: no Ctrl+S, the stash hint is still there" screen_has "draft stashed"
+  ok "paused: box_wait_pid is set" _state_has '^box_wait_pid=[1-9]'
+  key Escape
+  sleep 4
+  snap after-esc
+  note "after Esc the box holds: $(box | paste -sd'|')"
+  note "after Esc: compacts=$(compacts) switched=$(switched) phase=$(state | sed -n 's/^phase=//p')"
+  e2e_wait 60 _settled || true
+  sleep 2; e2e_wait 20 idle
+  snap after
+  note "at the end the box holds: $(box | paste -sd'|'); compacts=$(compacts) switched=$(switched)"
+  ok "the draft never reached the model" bash -c '! grep -qF "DRAFT " "$1"' _ "$E/requests.log"
+  ok "the stash never reached the model" bash -c '! grep -qF "STASH saved" "$1"' _ "$E/requests.log"
+  ok "the draft is not lost: it is in the box" bash -c 'grep -qF "DRAFT single line" <<<"$1"' _ "$(box)"
+  # (Esc cancels the draft's hook and Claude Code submits it again: that submit must be taken as the draft too, not
+  # kept as a blocked prompt that the forced flow would send after its compact)
+  ok "the draft submitted again after Esc was blocked as the draft" bash -c '! grep -q "完成後會自動送出這則 prompt。.*Original prompt: DRAFT" "$1"' _ "$E/debug.txt"
+}
+_last_req_rich() {
+  python3 - "$E/requests.log" <<'PY2'
+import json, sys
+last = None
+for l in open(sys.argv[1], encoding="utf-8"):
+    b = json.loads(l).get("body")
+    if isinstance(b, dict) and b.get("tools"):
+        last = b
+c = [m for m in last["messages"] if m["role"] == "user"][-1]["content"]
+c = c if isinstance(c, list) else [{"type": "text", "text": c}]
+ok = any(x.get("type") == "image" for x in c) and any("pasted row 12" in (x.get("text") or "") for x in c)
+sys.exit(0 if ok else 1)
+PY2
+}
+# (the flow is over one way or the other: compacted, or switched directly)
+_settled() { [ "$(switched)" -ge 1 ]; }
+
 # the turn ends while the draft's hook waits: the flow starts with a box it cannot read (clock-mode), so its follower
 # sends the draft once the box is back; the spy puts the pane into clock-mode again as the draft's hook starts, which
 # pauses the follower until the turn is over, then it goes on

@@ -205,7 +205,7 @@ __gate() {
   [ -n "$fv" ] || fv=__gate_failed
   __clear_hold_until
   while :; do
-    local result now wait_s target failed board claimed waiting crc detail line seen seen_ended joined src
+    local result now wait_s target failed board claimed waiting crc detail line seen seen_ended joined start_rc
     # This call's failed list plus the round's (read without the lock: a stale answer costs one more
     # question). The ended marker is read before the board, so a delete between the two changes one of them.
     seen_ended="$(__round_ended_read)"
@@ -286,9 +286,9 @@ __gate() {
           __round_list_drop; __clear_hold_until; return 4
         fi
         now=$(date +%s)
-        __round_start "$now" "$seen" "$seen_ended" "$(( 1 - pl ))"; src=$?
-        [ "$src" != 2 ] || continue
-        [ "$src" != 0 ] || board=1
+        __round_start "$now" "$seen" "$seen_ended" "$(( 1 - pl ))"; start_rc=$?
+        [ "$start_rc" != 2 ] || continue
+        [ "$start_rc" != 0 ] || board=1
         if [ "$defer" = 1 ]; then
           __clear_hold_until
           return 5

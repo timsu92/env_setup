@@ -104,7 +104,7 @@
     - smart-compact-standby
 
 # Hooks an earlier version of this role registered. The registrations go first so that
-# settings.json never points at a script that is already gone; a machine that never had them
+# settings.json never points at a script that is already gone. A machine that never had them
 # reports "nothing to do" (rc 10).
 - name: Remove the old hook registrations from settings.json
   ansible.builtin.script:

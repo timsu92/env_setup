@@ -13,10 +13,35 @@
 # Ending in `exec tmux attach` makes the job the shell sees stopped the tmux client itself.
 emulate -R zsh
 
+# screen_nearer: true when the nearest ancestor named screen or SCREEN comes before any named tmux*.
+screen_nearer() {
+  local p=$$ s c i
+  for (( i = 0; i < 64; i++ )); do
+    s=$(<"/proc/$p/stat") 2>/dev/null || return 1
+    s=${s##*) }
+    p=${${=s}[2]}
+    [[ $p == <-> ]] && (( p > 1 )) || return 1
+    c=$(<"/proc/$p/comm") 2>/dev/null || return 1
+    case $c in
+      screen|SCREEN) return 0 ;;
+      tmux*) return 1 ;;
+    esac
+  done
+  return 1
+}
+
+# A screen opened inside a tmux pane passes that pane's TMUX on, but keys sent to the pane reach
+# whichever screen window is shown, so claude still gets a tmux pane of its own: tmux runs without
+# the outer TMUX/TMUX_PANE (the default server, like anywhere else).
+tmux_env=()
+if [[ -n $TMUX && -n $STY ]] && screen_nearer; then
+  tmux_env=(env -u TMUX -u TMUX_PANE)
+fi
+
 # Already inside tmux, or not a terminal session: nothing to wrap. Also not in a VS Code
 # terminal: claude keys VS Code-specific behaviour off TERM_PROGRAM=vscode, which tmux replaces.
 # The smart compact hook then finds no tmux and says at session start that it is disabled.
-if [[ -n $TMUX || $TERM_PROGRAM == vscode ]] \
+if [[ ( -n $TMUX && -z $tmux_env ) || $TERM_PROGRAM == vscode ]] \
   || [[ -z $CLAUDE_LAUNCHER_ASSUME_TTY && ! ( -t 0 && -t 1 ) ]]; then
   exec claude "$@"
 fi
@@ -60,12 +85,12 @@ fi
 name="claude-$PPID-$(date +%s)"
 
 # `env` also keeps the command at two or more words, so tmux execs it without a shell.
-pane=$("$tmux_bin" new-session -d -s "$name" -P -F '#{pane_id}' -- \
+pane=$("${tmux_env[@]}" "$tmux_bin" new-session -d -s "$name" -P -F '#{pane_id}' -- \
   env "${env_args[@]}" "$claude_bin" "${args[@]}") || exec claude "$@"
 
 # Ctrl-Z suspends the client only in the pane marked here; anywhere else on the server (the
 # user's own sessions, other panes of this one) it goes to the pane as usual.
-"$tmux_bin" set-option -p -t "$pane" @claude_launcher 1 \; \
+"${tmux_env[@]}" "$tmux_bin" set-option -p -t "$pane" @claude_launcher 1 \; \
   bind-key -n C-z if-shell -F '#{@claude_launcher}' suspend-client 'send-keys C-z' >/dev/null 2>&1
 
-exec "$tmux_bin" "${client_args[@]}" attach-session -t "=$name"
+exec "${tmux_env[@]}" "$tmux_bin" "${client_args[@]}" attach-session -t "=$name"

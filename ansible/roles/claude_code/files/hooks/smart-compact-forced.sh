@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # The forced switch flow of smart compact (story 2 in docs/smart-compact.md), run by smart-compact.sh,
 # with the rate-limit gate: PreToolUse/UserPromptSubmit sleep (never deny) until the active account
-# is usable. When the helper names another account and the session runs in tmux or screen, it
+# is usable. When the helper names another account and the session runs in tmux, it
 # compacts first. UserPromptSubmit/Stop stamp turn_start/turn_stop for the statusline only after the
 # gate clears, so waiting never counts toward the turn.
 set -u
@@ -724,11 +724,6 @@ __forced_after() {
     # claude is gone: nothing is typed into a box no one will read
     __proc_claude_alive || { __forced_note "claude is gone, nothing typed"; return 0; }
   fi
-  if [ "$1" = screen ]; then
-    [ "$FORCED_had_prompt" = 1 ] && { __forced_after_screen_prompt "$how" "$restored" "$@"; return 0; }
-    # (the hardcopy's rows are never the text: a draft is only seen to be back)
-    FORCED_draft_readable=0
-  fi
   # A stash whose rows were not the whole text: nothing to compare, say what is there.
   if [ "$FORCED_had_prompt" != 1 ] && [ -n "$FORCED_draft_mode" ] && [ "$FORCED_draft_readable" != 1 ]; then
     FORCED_CMP="$(__mux_inputbox_state "$@")"
@@ -784,31 +779,6 @@ __forced_after() {
     return 0
   fi
   __forced_after_draft "$@"
-}
-
-# __forced_after_screen_prompt <how> <restored> <backend words...>: a blocked prompt on screen, which cannot be
-# compared, so it never gets a CR. An empty box gets it put back only when Claude Code never did.
-__forced_after_screen_prompt() {
-  local how="$1" restored="$2" box
-  shift 2
-  box="$(__mux_inputbox_state "$@")"
-  case "$box" in
-    draft) __forced_note "the blocked prompt was left in the input box, not resubmitted (screen: the box cannot be compared)" ;;
-    empty|placeholder)
-      if { [ "$how" = restore ] && [ "$restored" = 0 ]; } || [ "${FORCED_prompt:0:1}" = / ]; then
-        __pasted_split "$FORCED_prompt"
-        if ! __forced_still empty "$@"; then
-          __forced_note "the blocked prompt was not resubmitted (input box: $FORCED_STILL)"
-        elif __mux_put "$@" "$PASTED_TEXT"; then
-          __forced_note "the blocked prompt was put back into the input box, not resubmitted (screen: the box cannot be compared)"
-        else
-          __forced_note "the blocked prompt was not put back (the keys or the paste failed)"
-        fi
-      else
-        __forced_note "the blocked prompt was not resubmitted (input box: empty)"
-      fi ;;
-    *) __forced_note "the blocked prompt was not resubmitted (input box: $box)" ;;
-  esac
 }
 
 # __forced_after_draft <backend words...>: a note on FORCED_CMP, and 繼續 only into an empty box.

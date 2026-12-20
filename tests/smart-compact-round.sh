@@ -1685,36 +1685,12 @@ ck nudge-draft-stash "C-s|/compact|<CR>|session sidB sent $NOW|yes|hello|" "$(k5
 mdraft 'hello'; : > "$CC/cs-noop"
 mnudge "$NOW"
 ck nudge-draft-stash-not-empty "C-s|session sidB skipped $NOW|no|hello" "$(k5 | tr '\n' '|')$(bsb)|$(in_waiting "$NOW")|$(cc_rows)" "Ctrl+S leaves the box as it was: no /compact, sidB is skipped and not waited for, the draft is still in the box"
-# on screen (closing review of #92, spec US28/US41): the text cannot be read, but the box state and the stash hint can,
-# so a draft with no hint is stashed as on tmux (Ctrl+S stuffed, /compact once the box is empty), sent is on the board
-# and the round waits for sidB; the draft file is not the text (readable=0), Claude Code puts the draft back itself
-# s5: what went to sidB's screen window, one line each (^S as C-s, a CR as <CR>, a register paste as paste)
-s5() {
-  sed -n -e 's/^screen -S 77\.sb -p 0 -X stuff //p' -e 's/^screen -S 77\.sb -p 0 -X paste \(.*\)/paste \1/p' "$FAKE_LOG" \
-    | sed -e "s/\x13/C-s/" -e "s/\r/<CR>/"
-}
-# sdraft <row>...: mdraft with sidB in screen session 77.sb, window 0
-sdraft() { mdraft "$@"; printf 'mux=screen 77.sb 0\n' > "$SC_TMP_BASE/-x/sidB/smart-compact-state"; cc_screen; }
-sdraft 'hello'
+# sidB's state still holds the mux written before smart compact dropped screen: no key goes anywhere,
+# the draft stays and nothing is submitted
+mdraft 'hello'; printf 'mux=screen 77.sb 0\n' > "$SC_TMP_BASE/-x/sidB/smart-compact-state"
 mnudge "$NOW"
-ck nudge-screen-draft-stash "C-s|paste s|<CR>|session sidB sent $NOW|yes|hello||/compact $NTXT|mode=stash readable=0" \
-  "$(s5 | tr '\n' '|')$(bsb)|$(in_waiting "$NOW")|$(cc_stash)|$(cc_rows)|$(head -n1 "$CC/submitted" 2>/dev/null)|$(head -n2 "$SC_TMP_BASE/-x/sidB/smart-compact-draft" 2>/dev/null | paste -sd' ')" \
-  "screen, a draft and no stash hint: Ctrl+S, /compact once the box is empty, sent, waited for; the draft is in Claude Code's stash and its file says readable=0"
-# a stash hint on screen: Ctrl+S would overwrite the user's own stash and the text cannot be read back, so nothing is sent
-# and nothing is marked this lap; the next lap looks again
-sdraft 'hello'; echo 'draft stashed' > "$CC/hint"; cc_draw
-mnudge "$NOW"
-ck nudge-screen-draft-hint "|started $NOW|yes|hello" "$(s5 | tr '\n' '|')|$(bd)|$(in_waiting "$NOW")|$(cc_rows)" \
-  "screen, a draft under a stash hint: no key, no mark (not skipped), still waited for, the draft stays"
-# a dialog on screen: the same, no key this lap and no mark
-sdraft 'hello'; : > "$CC/dialog"; cc_draw
-mnudge "$NOW"
-ck nudge-screen-draft-dialog "|started $NOW|yes" "$(s5 | tr '\n' '|')|$(bd)|$(in_waiting "$NOW")" "screen, a dialog over sidB's draft: no key, no mark, still waited for"
-# Ctrl+S that leaves the box as it was: skipped, as on tmux
-sdraft 'hello'; : > "$CC/cs-noop"
-mnudge "$NOW"
-ck nudge-screen-draft-not-empty "C-s|session sidB skipped $NOW|hello" "$(s5 | tr '\n' '|')$(bsb)|$(cc_rows)" "screen, Ctrl+S does not empty the box: no /compact, skipped"
-cc_noscreen
+ck nudge-stale-screen-mux-no-key "|hello||no" "$(k5 | tr '\n' '|')|$(cc_rows)|$(cat "$CC/submitted" 2>/dev/null)$(grep '^screen ' "$FAKE_LOG")|$(in_waiting "$NOW")" \
+  "mux=screen … in sidB's state counts as no tmux: no key, the draft stays, nothing submitted, not waited for"
 mdraft 'hello'; : > "$CC/dialog"; cc_draw
 mnudge "$NOW"
 ck nudge-draft-dialog "|started $NOW|yes|" "$(k5 | tr '\n' '|')|$(bd)|$(in_waiting "$NOW")|$(cat "$CC/violations" 2>/dev/null)" "a permission dialog is open above sidB's draft: no key at all this lap, no mark, sidB is still waited for"

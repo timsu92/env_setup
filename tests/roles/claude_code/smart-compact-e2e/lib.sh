@@ -92,15 +92,16 @@ e2e_usage() {
        usage: {fiveHour: {pct: 0, resetsAt: $r}, sevenDay: {pct: 0, resetsAt: $r}}}]}' > "$E/cswap.json"
 }
 
-# e2e_launch [tmux|screen] [width] [height]: claude in ~/work. screen runs inside the tmux
-# pane with TMUX unset, so the hooks see screen only and the test still reads the real
-# screen through tmux (screen's own hardcopy keeps one byte per character).
+# e2e_launch [tmux|screen|screen-in-tmux] [width] [height]: claude in ~/work. screen runs inside the
+# tmux pane, with TMUX unset (screen) or passed on as a screen opened in a tmux pane does
+# (screen-in-tmux); claude runs in it directly, and the test reads the screen through tmux.
 e2e_launch() {
-  local mux="${1:-tmux}" w="${2:-100}" h="${3:-30}"
-  if [ "$mux" = screen ]; then
+  local mux="${1:-tmux}" w="${2:-100}" h="${3:-30}" unset_tmux="env -u TMUX -u TMUX_PANE "
+  if [ "$mux" = screen ] || [ "$mux" = screen-in-tmux ]; then
+    [ "$mux" = screen ] || unset_tmux=''
     printf 'startup_message off\n' > "$E/screenrc"
     tmux new-session -d -s "$PANE" -x "$w" -y "$h" -c "$HOME/work" \
-      "env -u TMUX -u TMUX_PANE screen -c $E/screenrc -S e2e bash -c 'source $E/env.sh; exec claude --debug-file $E/debug.txt'"
+      "${unset_tmux}screen -c $E/screenrc -S e2e bash -c 'source $E/env.sh; exec claude --debug-file $E/debug.txt'"
   else
     tmux new-session -d -s "$PANE" -x "$w" -y "$h" -c "$HOME/work" "source $E/env.sh; exec claude --debug-file $E/debug.txt"
   fi

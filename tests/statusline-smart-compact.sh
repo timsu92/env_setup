@@ -5,7 +5,7 @@ FILES="$TESTS_DIR/../ansible/roles/claude_code/files"
 BASH_BIN="$(command -v bash)"
 T="$ISO/t"
 mkdir -p "$T/deploy" "$T/nolib" "$T/ledger" "$T/cfg"
-# A process whose environment holds no TMUX/STY: the "claude" that __mux_backend inspects.
+# A process whose environment holds no TMUX: the "claude" that __mux_backend inspects.
 env -i sleep 600 & BARE_PID=$!
 # The fake tmux reports this shell (BARE_PID's parent) as the pane pid, so a
 # tmux backend is seen as hosting claude.
@@ -221,7 +221,7 @@ rm -f "$PROJ/ideal-compact-history"
 
 # 10. No backend: the text appears with budget <= 4 only.
 new_session; state phase=armed "ledger=$LEDGER"; hist 7.0
-render; line3_is "budget 4, no backend" '📋 2 left · budget 4 [armed] · no auto-compact: no tmux/screen'
+render; line3_is "budget 4, no backend" '📋 2 left · budget 4 [armed] · no auto-compact: no tmux'
 new_session; state phase=armed "ledger=$LEDGER"; hist 5.5
 render; line3_lacks "budget 5, no backend: no such text" 'no auto-compact'
 new_session; state phase=armed "ledger=$LEDGER"; hist 3.3

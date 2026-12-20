@@ -63,33 +63,12 @@ run_gate() {
 }
 secs_between() { awk -v v="${1##*secs=}" -v lo="$2" -v hi="$3" 'BEGIN{exit !(v>=lo && v<=hi)}'; }
 
-# ---- __mux_type on screen: the text arrives verbatim through a register paste, never `stuff` ----
-# (stuff interprets $VAR, ^X and backslashes: ^M would submit the box). A stub screen of this test
-# keeps what readreg reads (the file is gone afterwards).
+# ---- a stub screen that only records its calls: smart compact never runs screen ----
 mkdir -p "$T/scrstub"
-cat > "$T/scrstub/screen" <<'SCR'
-#!/usr/bin/env bash
-printf 'screen %s\n' "$*" >> "$SCR_LOG"
-prev2='' prev=''
-for a in "$@"; do
-  [ "$prev2" = readreg ] && cp "$a" "$SCR_LOG.reg-$prev"
-  prev2="$prev" prev="$a"
-done
-exit 0
-SCR
+printf '#!/usr/bin/env bash\nprintf "screen %%s\\n" "$*" >> "$SCR_LOG"\n' > "$T/scrstub/screen"
 chmod +x "$T/scrstub/screen"
 iso_guard "$T/scrstub:$PATH" "$T/scrstub"
-for txt in 'go to $HOME now' 'a ^M b ^C c' 'back\slash \\ and \n' "quotes ' and \" mixed" '先看 `ls` 再說'; do
-  rm -f "$T/scr.log"*; : > "$T/scr.log"
-  PATH="$T/scrstub:$PATH" SCR_LOG="$T/scr.log" bash -c '. "$1"; __mux_type screen 123.x 2 "$2"' _ "$T/smart-compact-common.sh" "$txt"
-  reg="$(ls "$T/scr.log.reg-"* 2>/dev/null | head -n1)"
-  got="$([ -n "$reg" ] && cat "$reg")"
-  [ "$got" = "$txt" ] && pass "mux-type-screen-verbatim [$txt]" "readreg gets the exact text" || bad "mux-type-screen-verbatim [$txt]" "$txt" "$got"
-  if grep -q -- '-X stuff' "$T/scr.log" || ! grep -q -- "-X paste ${reg##*reg-}\$" "$T/scr.log"; then
-    bad "mux-type-screen-paste [$txt]" "readreg then paste of that register, no stuff" "$(cat "$T/scr.log")"
-  else pass "mux-type-screen-paste [$txt]" "readreg then paste, no stuff (so no CR)"; fi
-done
-[ -z "$(find "$SC_TMP_BASE" -name 'ic-type.*' 2>/dev/null)" ] && pass mux-type-screen-tempfile-gone "the temp file is removed" || bad mux-type-screen-tempfile-gone "removed" "$(find "$SC_TMP_BASE" -name 'ic-type.*')"
+export SCR_LOG="$T/scr.log"; : > "$SCR_LOG"
 
 # ---- sourcing the library ----
 out="$(bash -c 'set -u; . "$1"; declare -F __field >/dev/null && echo has_field; echo "${SMART_COMPACT_WARN_TASKS}/${SMART_COMPACT_ARM_TASKS}/${SMART_COMPACT_MARKER}/${SMART_COMPACT_RATE_SAMPLES}/${SMART_COMPACT_HISTORY_PER_ACCOUNT}/${SMART_COMPACT_SENT_TTL_SEC}/${SMART_COMPACT_COMPACT_TTL_SEC}/${SMART_COMPACT_STOPPED_TTL_SEC}/${SMART_COMPACT_CONTINUE_TEXT}"' _ "$T/hooks/smart-compact-planned.sh" 2>&1)"
@@ -480,9 +459,9 @@ txt="$(FAKE_SCREEN="$T/scr" bash -c '. "$1"; __mux_box_text S %1' _ "$T/smart-co
 FAKE_SCREEN="$T/scr" bash -c '. "$1"; __mux_box_text S %1' _ "$T/smart-compact-common.sh" >/dev/null \
   && bad box-text-none "fails" "succeeded" || pass box-text-none "no box -> fails"
 : > "$FAKE_LOG"
-bash -c '. "$1"; __mux_cr tmux S %1; __mux_cr screen 9.x 0; __mux_cr none; echo "rc=$?"' _ "$T/smart-compact-common.sh" > "$T/out"
-[ "$(cat "$FAKE_LOG")" = "tmux -S S send-keys -l -t %1 "$'\r'$'\n'"screen -S 9.x -p 0 -X stuff "$'\r' ] && grep -qx 'rc=1' "$T/out" \
-  && pass mux-cr "only a CR, per backend; no backend -> 1" || bad mux-cr "CR" "$(cat "$FAKE_LOG")"
+bash -c '. "$1"; __mux_cr tmux S %1; __mux_cr none; echo "rc=$?"' _ "$T/smart-compact-common.sh" > "$T/out"
+[ "$(cat "$FAKE_LOG")" = "tmux -S S send-keys -l -t %1 "$'\r' ] && grep -qx 'rc=1' "$T/out" \
+  && pass mux-cr "only a CR; no backend -> 1" || bad mux-cr "CR" "$(cat "$FAKE_LOG")"
 
 # ---- the real gate hook, sourcing the library ----
 PRE='{"hook_event_name":"PreToolUse","session_id":"s1"}'
@@ -1093,7 +1072,7 @@ before="$(cksum < "$BH")"; out="$(bud "usage k1 50 $R5 10 $R7 $TH" "")"
 # directly: through env the comm would be bash): each runs its arguments in
 # the background and waits, so a chain of them is a chain of ancestors.
 PR_D="$T/procs"; mkdir -p "$PR_D"
-for n in claude tmux screen SCREEN 'a) b'; do printf '#!%s\n"$@" &\nwait\n' "$BASH" > "$PR_D/$n"; chmod +x "$PR_D/$n"; done
+for n in claude tmux screen SCREEN screenkey 'a) b'; do printf '#!%s\n"$@" &\nwait\n' "$BASH" > "$PR_D/$n"; chmod +x "$PR_D/$n"; done
 SLEEP_BIN="$(command -v sleep)"
 # chain <wrapper...>: starts wrapper1 -> wrapper2 -> ... -> bash -> sleep and
 # prints the sleep pid (the "claude" pid of a row)
@@ -1119,35 +1098,41 @@ out="$(FAKE_FAIL_PANE_PID=1 TMUX=/tmp/s,1,0 TMUX_PANE=%3 sc __mux_backend)"
 [ -z "$out" ] && pass backend-tmux-query-fails "pane pid query fails -> no backend" || bad backend-tmux-query-fails "got" "$out"
 out="$(FAKE_PANE_PID='' TMUX=/tmp/s,1,0 TMUX_PANE=%3 sc __mux_backend)"
 [ -z "$out" ] && pass backend-tmux-query-blank "pane pid query prints nothing -> no backend" || bad backend-tmux-query-blank "got" "$out"
-out="$(STY=$$.x WINDOW=2 sc __mux_backend)"
-[ "$out" = "screen $$.x 2" ] && pass backend-screen "own STY (<ancestor pid>.x) + WINDOW -> screen <sty> <window>" || bad backend-screen "got" "$out"
-out="$(STY=1.x WINDOW=2 sc __mux_backend)"
-[ -z "$out" ] && pass backend-screen-foreign "STY pid not an ancestor of claude -> no backend" || bad backend-screen-foreign "got" "$out"
-out="$(STY=x WINDOW=2 sc __mux_backend)"
-[ -z "$out" ] && pass backend-screen-no-pid "STY without a pid prefix -> no backend" || bad backend-screen-no-pid "got" "$out"
-out="$(TMUX=/tmp/s,1,0 sc __mux_backend)"
+# scs <code>: sc with the recording screen first on PATH
+scs() { PATH="$T/scrstub:$PATH" sc "$1"; }
+out="$(STY=$$.x WINDOW=2 scs __mux_backend)"
+[ -z "$out" ] && pass backend-screen-is-none "claude in screen (STY + WINDOW, no tmux) -> no backend" || bad backend-screen-is-none "got" "$out"
+out="$(TMUX=/tmp/s,1,0 scs __mux_backend)"
 [ -z "$out" ] && pass backend-no-pane "TMUX without TMUX_PANE -> no backend" || bad backend-no-pane "got" "$out"
-out="$(TMUX_PANE=%3 STY=$$.x sc __mux_backend)"
-[ -z "$out" ] && pass backend-halves "TMUX_PANE alone and STY without WINDOW -> no backend" || bad backend-halves "got" "$out"
-cp1="$(chain tmux screen)"; cp2="$(chain SCREEN tmux)"; cp3="$(chain claude)"
-a1="$(pp "$cp1")"; a3="$(pp "$cp3")"
-out="$(SC_CLAUDE_PID="$cp1" TMUX=/tmp/s,1,0 TMUX_PANE=%3 STY=$a1.x WINDOW=2 sc __mux_backend)"
-[ "$out" = "screen $a1.x 2" ] && pass backend-both-screen "both set, nearest multiplexer ancestor screen (inside tmux) -> screen" || bad backend-both-screen "got" "$out"
-out="$(FAKE_PANE_PID=$cp2 SC_CLAUDE_PID="$cp2" TMUX=/tmp/s,1,0 TMUX_PANE=%3 STY=123.x WINDOW=2 sc __mux_backend)"
-[ "$out" = "tmux /tmp/s %3" ] && pass backend-both-tmux "both set, nearest multiplexer ancestor tmux (inside SCREEN) -> tmux" || bad backend-both-tmux "got" "$out"
-out="$(SC_CLAUDE_PID="$cp3" TMUX=/tmp/s,1,0 TMUX_PANE=%3 STY=$a3.x WINDOW=2 sc __mux_backend)"
-[ "$out" = "screen $a3.x 2" ] && pass backend-both-undecided "both set, no multiplexer ancestor -> screen" || bad backend-both-undecided "got" "$out"
+out="$(TMUX_PANE=%3 scs __mux_backend)"
+[ -z "$out" ] && pass backend-halves "TMUX_PANE alone -> no backend" || bad backend-halves "got" "$out"
+# claude in a screen started inside a tmux pane, screen's first attacher still running: the pane is an
+# ancestor (pane shell -> screen -> SCREEN -> shell -> claude), with screen in between
+# (a chain's first wrapper stands for the pane's shell: the chain is reparented once chain() returns)
+anc() { local p="$1" i; for ((i = 0; i < $2; i++)); do p="$(pp "$p")"; done; printf '%s' "$p"; }
+cp1="$(chain tmux screen)"; cp3="$(chain tmux SCREEN)"; cp4="$(chain tmux)"; cp5="$(chain tmux screenkey)"
+out="$(FAKE_PANE_PID="$(anc "$cp1" 3)" SC_CLAUDE_PID="$cp1" TMUX=/tmp/s,1,0 TMUX_PANE=%3 STY=123.x WINDOW=2 scs __mux_backend)"
+[ -z "$out" ] && pass backend-screen-inside-tmux "TMUX + STY, a screen process between the pane and claude -> no backend" || bad backend-screen-inside-tmux "got" "$out"
+out="$(FAKE_PANE_PID="$(anc "$cp3" 3)" SC_CLAUDE_PID="$cp3" TMUX=/tmp/s,1,0 TMUX_PANE=%3 STY=123.x WINDOW=2 scs __mux_backend)"
+[ -z "$out" ] && pass backend-SCREEN-inside-tmux "the same with the process named SCREEN -> no backend" || bad backend-SCREEN-inside-tmux "got" "$out"
+out="$(FAKE_PANE_PID="$(anc "$cp5" 3)" SC_CLAUDE_PID="$cp5" TMUX=/tmp/s,1,0 TMUX_PANE=%3 STY=123.x WINDOW=2 scs __mux_backend)"
+[ "$out" = "tmux /tmp/s %3" ] && pass backend-screenkey-not-screen "a process named screenkey between the pane and claude is not screen -> tmux" || bad backend-screenkey-not-screen "got" "$out"
+cp2="$(chain SCREEN tmux)"
+out="$(FAKE_PANE_PID=$cp2 SC_CLAUDE_PID="$cp2" TMUX=/tmp/s,1,0 TMUX_PANE=%3 STY=123.x WINDOW=2 scs __mux_backend)"
+[ "$out" = "tmux /tmp/s %3" ] && pass backend-tmux-inside-screen "tmux opened inside screen (the launcher) -> tmux" || bad backend-tmux-inside-screen "got" "$out"
+out="$(FAKE_PANE_PID="$(anc "$cp4" 2)" SC_CLAUDE_PID="$cp4" TMUX=/tmp/s,1,0 TMUX_PANE=%3 STY=123.x WINDOW=2 scs __mux_backend)"
+[ "$out" = "tmux /tmp/s %3" ] && pass backend-tmux-with-sty "TMUX + a stale STY, no screen process between the pane and claude -> tmux" || bad backend-tmux-with-sty "got" "$out"
 env TMUX=/tmp/t,1,0 TMUX_PANE=%9 "$SLEEP_BIN" 30 & ep1=$!
 env -i "$SLEEP_BIN" 30 & ep2=$!
 env STY=$$.y WINDOW=4 TMUX=/tmp/u,1,0 "$SLEEP_BIN" 30 & ep3=$!
 sleep 0.2
-out="$(SC_CLAUDE_PID="$ep1" sc __mux_backend)"
+out="$(SC_CLAUDE_PID="$ep1" scs __mux_backend)"
 [ "$out" = "tmux /tmp/t %9" ] && pass backend-environ "nothing in the hook env -> /proc/<claude>/environ" || bad backend-environ "got" "$out"
-out="$(SC_CLAUDE_PID="$ep3" sc __mux_backend)"
-[ "$out" = "screen $$.y 4" ] && pass backend-environ-screen "environ STY + WINDOW (TMUX without pane ignored) -> screen" || bad backend-environ-screen "got" "$out"
-out="$(SC_CLAUDE_PID="$ep3" TMUX_PANE=%1 sc __mux_backend)"
+out="$(SC_CLAUDE_PID="$ep3" scs __mux_backend)"
+[ -z "$out" ] && pass backend-environ-screen-is-none "environ STY + WINDOW (TMUX without pane) -> no backend" || bad backend-environ-screen-is-none "got" "$out"
+out="$(SC_CLAUDE_PID="$ep1" TMUX_PANE=%1 scs __mux_backend)"
 [ -z "$out" ] && pass backend-one-source "any var in the hook env -> environ not mixed in" || bad backend-one-source "got" "$out"
-out="$(SC_CLAUDE_PID="$ep2" sc __mux_backend)"
+out="$(SC_CLAUDE_PID="$ep2" scs __mux_backend)"
 [ -z "$out" ] && pass backend-none "nothing anywhere -> empty" || bad backend-none "got" "$out"
 # Headless claude (-p / --print) has no input box to type into. The trailing
 # `; :` keeps bash from exec'ing sleep, so the cmdline stays as written.
@@ -1155,22 +1140,21 @@ bash -c 'sleep 30; :' claude -p 'fix it' & hp1=$!
 bash -c 'sleep 30; :' claude --print & hp2=$!
 bash -c 'sleep 30; :' claude 'explain -p' --model x & hp3=$!
 sleep 0.2
-out="$(SC_CLAUDE_PID="$hp1" TMUX=/tmp/s,1,0 TMUX_PANE=%3 sc __mux_backend)"
+out="$(SC_CLAUDE_PID="$hp1" TMUX=/tmp/s,1,0 TMUX_PANE=%3 scs __mux_backend)"
 [ -z "$out" ] && pass backend-headless-p "claude started with -p -> no backend" || bad backend-headless-p "got" "$out"
-out="$(SC_CLAUDE_PID="$hp2" STY=$$.x WINDOW=2 sc __mux_backend)"
+out="$(SC_CLAUDE_PID="$hp2" TMUX=/tmp/s,1,0 TMUX_PANE=%3 scs __mux_backend)"
 [ -z "$out" ] && pass backend-headless-print "claude started with --print -> no backend" || bad backend-headless-print "got" "$out"
-out="$(SC_CLAUDE_PID="$hp3" TMUX=/tmp/s,1,0 TMUX_PANE=%3 sc __mux_backend)"
+out="$(SC_CLAUDE_PID="$hp3" TMUX=/tmp/s,1,0 TMUX_PANE=%3 scs __mux_backend)"
 [ "$out" = "tmux /tmp/s %3" ] && pass backend-interactive-args "-p only inside another argument -> backend kept" || bad backend-interactive-args "got" "$out"
 kill "$hp1" "$hp2" "$hp3" 2>/dev/null
-mkdir -p "$T/onlyscreen"; ln -s "$TESTS_DIR/fakes/screen" "$T/onlyscreen/screen"; ln -s "$(command -v dirname)" "$T/onlyscreen/dirname"
-if [ -z "$(PATH="$T/onlyscreen" command -v tmux)" ]; then
-  out="$(TMUX=/tmp/s,1,0 TMUX_PANE=%3 STY=$$.x WINDOW=2 PATH="$T/onlyscreen" "$BASH" -c '. "$1"; __mux_backend' _ "$T/smart-compact-common.sh")"
-  [ "$out" = "screen $$.x 2" ] && pass backend-no-binary "no tmux binary -> tmux skipped" || bad backend-no-binary "got" "$out"
-  out="$(TMUX=/tmp/s,1,0 TMUX_PANE=%3 PATH="$T/onlyscreen" "$BASH" -c '. "$1"; __mux_backend' _ "$T/smart-compact-common.sh")"
-  [ -z "$out" ] && pass backend-no-binary-empty "only tmux vars, no tmux binary -> empty" || bad backend-no-binary-empty "got" "$out"
+mkdir -p "$T/notmux"; ln -s "$T/scrstub/screen" "$T/notmux/screen"; ln -s "$(command -v dirname)" "$T/notmux/dirname"
+if [ -z "$(PATH="$T/notmux" command -v tmux)" ]; then
+  out="$(TMUX=/tmp/s,1,0 TMUX_PANE=%3 STY=$$.x WINDOW=2 PATH="$T/notmux" "$BASH" -c '. "$1"; __mux_backend' _ "$T/smart-compact-common.sh")"
+  [ -z "$out" ] && pass backend-no-binary "no tmux binary, screen vars too -> empty" || bad backend-no-binary "got" "$out"
 else
   bad backend-no-binary "isolation" "tmux found under the stub PATH"
 fi
+[ ! -s "$SCR_LOG" ] && pass backend-never-runs-screen "detection never runs screen" || bad backend-never-runs-screen "no calls" "$(cat "$SCR_LOG")"
 out="$(grep -v ' display-message -p -t [^ ]* #{pane_pid}$' "$FAKE_LOG")"
 [ -z "$out" ] && pass backend-no-calls "detection only asks tmux for the pane pid, never screen" || bad backend-no-calls "log" "$out"
 unset FAKE_PANE_PID
@@ -1185,7 +1169,7 @@ out="$(SC_CLAUDE_PID=4242 sc __proc_claude_pid)"
 for i in $(seq 50); do [ -e "$T/cpid-none" ] && break; sleep 0.1; done
 out="$(cat "$T/cpid-none" 2>/dev/null || echo missing)"
 [ -z "$out" ] && pass claude-pid-none "no claude ancestor -> empty" || bad claude-pid-none "got" "$out"
-kill "$cp1" "$cp2" "$cp3" "$ep1" "$ep2" "$ep3" "$up" 2>/dev/null
+kill "$cp1" "$cp2" "$cp3" "$cp4" "$cp5" "$ep1" "$ep2" "$ep3" "$up" 2>/dev/null
 wait 2>/dev/null
 
 # ---- input box ----
@@ -1273,52 +1257,10 @@ out="$(ibm '2 4 1' fail 1)"
 out="$(ibm '2 4 2' '2 4 1' 1)"
 [ "$out|$(xkeys)" = "unsure|1" ] && pass box-tmux-mode-still "the cancel works but another mode is under it -> unsure, no second cancel" || bad box-tmux-mode-still "got" "$out|$(cat "$FAKE_LOG")"
 
-# screen hardcopy keeps only each character's low byte: ❯ -> o, U+00A0 -> \xa0,
-# ─ -> \x00; 上 (U+4E0A) -> \x0a splits its row, so lines are not screen rows.
-SR='\0\0\0\0\0\0\0\0\0\0\0\0'
-SH='\x25\x0f old output\no an earlier prompt\nab\nc\n'
-sfix() { printf "$1" > "$FAKE_SCREEN"; }
-sfix "$SH$SR\no\xa0\n$SR\n  ? for shortcuts\n"
-: > "$FAKE_LOG"
-out="$(ibs '(3,20)/(80,24)+1024 +flow UTF-8 0(claude)' 'screen 123.x 2')"
-[ "$out" = empty ] && pass box-screen-empty "hardcopy bytes o\\xa0 between NUL rules, cursor col 3 -> empty" || bad box-screen-empty "got" "$out"
-grep -qE '^screen -S 123\.x -p 2 -X hardcopy /' "$FAKE_LOG" && grep -qxF 'screen -S 123.x -p 2 -Q info' "$FAKE_LOG" \
-  && pass box-screen-target "hardcopy (absolute file) and -Q info aimed at -S <sty> -p <window>" || bad box-screen-target "log" "$(cat "$FAKE_LOG")"
-# (#102) screen 4.09 shows the answer of `-Q info` as a message and then stops updating the window
-# (output and typed keys) for msgwait (5 s): measured with the real Claude Code, a Ctrl+S sent right
-# after the hook read the box landed seconds late. So msgwait is 0 around the query, then screen's
-# default 5 again (screen cannot tell the old value), also when the query fails.
-mw="$(grep -oE -e '-X msgwait [0-9]+$' -e '-Q info$' "$FAKE_LOG" | paste -sd' ')"
-[ "$mw" = "-X msgwait 0 -Q info -X msgwait 5" ] && pass box-screen-info-msgwait "msgwait 0, -Q info, msgwait 5" || bad box-screen-info-msgwait "msgwait 0 -Q info msgwait 5" "$mw"
-hc="$(sed -n 's/^screen .* -X hardcopy //p' "$FAKE_LOG")"
-[[ "$hc" == "$SC_TMP_BASE"/* ]] && [ ! -e "$hc" ] && pass box-screen-tmpfile "hardcopy file under SC_TMP_BASE, removed afterwards" || bad box-screen-tmpfile "file" "$hc"
-sfix "$SH$SR\no\xa0Try \"fix lint errors\"\n$SR\n"
-out="$(ibs '(3,20)/(80,24)+1024' 'screen 123.x 2')"
-[ "$out" = placeholder ] && pass box-screen-placeholder "text, cursor col 3 -> placeholder" || bad box-screen-placeholder "got" "$out"
-out="$(ibs '(25,20)/(80,24)+1024' 'screen 123.x 2')"
-[ "$out" = draft ] && pass box-screen-draft1 "text, cursor after it -> draft" || bad box-screen-draft1 "got" "$out"
-sfix "$SH$SR\no\xa0123\n  456\n$SR\n"
-out="$(ibs '(6,21)/(80,24)+1024' 'screen 123.x 2')"
-[ "$out" = draft ] && pass box-screen-draft2 "two-line draft, cursor (6,21) -> draft" || bad box-screen-draft2 "got" "$out"
-out="$(ibs '(3,20)/(80,24)+1024' 'screen 123.x 2')"
-[ "$out" = draft ] && pass box-screen-draft2-home "two box lines, cursor col 3 -> still draft" || bad box-screen-draft2-home "got" "$out"
-# 一 (U+4E00) and 丁 (U+4E01) keep the low bytes 0x00/0x01, the same as a rule.
-sfix "$SH$SR\no\xa0hello\n  \x01\n\n$SR\n"
-out="$(ibs '(3,22)/(80,24)+1024' 'screen 123.x 2')"
-[ "$out" = draft ] && pass box-screen-cjk-01 "continuation line of 0x01 bytes (丁) is not the bottom rule -> draft" || bad box-screen-cjk-01 "got" "$out"
-sfix "$SH$SR\no\xa0hello\n  \0\0\n\n$SR\n"
-out="$(ibs '(3,22)/(80,24)+1024' 'screen 123.x 2')"
-[ "$out" = draft ] && pass box-screen-cjk-00 "continuation line of 0x00 bytes (一一) is not the bottom rule -> draft" || bad box-screen-cjk-00 "got" "$out"
-sfix "${SH}o\xa0\n  ? for shortcuts\n"
-out="$(ibs '(3,20)/(80,24)+1024' 'screen 123.x 2')"
-[ "$out" = unsure ] && pass box-screen-no-rules "no NUL rules -> unsure" || bad box-screen-no-rules "got" "$out"
-sfix "$SH$SR\no\xa0\n$SR\n"
-out="$(FAKE_FAIL_CURSOR=1 ibs '(3,20)' 'screen 123.x 2')"
-[ "$out" = unsure ] && pass box-screen-no-cursor "-Q info fails -> unsure" || bad box-screen-no-cursor "got" "$out"
-last="$(grep -oE -e '-X msgwait [0-9]+$' -e '-Q info$' "$FAKE_LOG" | tail -n1)"
-[ "$last" = "-X msgwait 5" ] && pass box-screen-no-cursor-msgwait "-Q info fails -> msgwait back to 5" || bad box-screen-no-cursor-msgwait "-X msgwait 5" "$last"
-out="$(FAKE_SCREEN="$T/none" ibs '(3,20)' 'screen 123.x 2')"
-[ "$out" = unsure ] && pass box-screen-no-hardcopy "hardcopy never written -> unsure (after polling)" || bad box-screen-no-hardcopy "got" "$out"
+# a screen backend (a state written before smart compact dropped screen) is no backend: nothing runs screen
+: > "$SCR_LOG"
+out="$(FAKE_CURSOR='2 4' scs "__mux_inputbox_state screen 123.x 2")"
+[ "$out|$(cat "$SCR_LOG")" = "unsure|" ] && pass inputbox-screen-backend-unsure "screen <sty> <window> -> unsure, screen never run" || bad inputbox-screen-backend-unsure "unsure|" "$out|$(cat "$SCR_LOG")"
 out="$(ibs '2 4' '')"
 [ "$out" = unsure ] && pass box-no-backend "no backend words -> unsure" || bad box-no-backend "got" "$out"
 
@@ -1348,13 +1290,6 @@ out="$(ibs '2 7 0' 'tmux /tmp/s %3')"
 tfix "${HIST[@]}" '❯ during-hook' '  ⎿  Queued · ctrl+x' '' "$RULE" "❯${NB}fix" "$RULE" '  ? for shortcuts'
 out="$(ibs '5 7 0' 'tmux /tmp/s %3')"
 [ "$out" = queued ] && pass box-tmux-queued-narrow "the Queued line cut short (narrow pane) above a draft -> queued" || bad box-tmux-queued-narrow "got" "$out"
-# screen's hardcopy keeps one byte: ⎿ -> \xbf, · -> \xb7
-sfix "$SH  \xbf  Queued \xb7 ctrl+x ctrl+s to send now\n\n$SR\no\xa0Press up to edit queued messages\n$SR\n"
-out="$(ibs '(3,20)/(80,24)+1024' 'screen 123.x 2')"
-[ "$out" = queued ] && pass box-screen-queued "hardcopy Queued line and the queued hint, cursor col 3 -> queued" || bad box-screen-queued "got" "$out"
-sfix "$SH  \xbf  Queued \xb7 ctrl+x ctrl+s to send now\n\n$SR\no\xa0fix\n$SR\n"
-out="$(ibs '(7,20)/(80,24)+1024' 'screen 123.x 2')"
-[ "$out" = queued ] && pass box-screen-queued-draft "hardcopy Queued line above a draft -> queued" || bad box-screen-queued-draft "got" "$out"
 
 # ---- sending ----
 : > "$FAKE_LOG"
@@ -1363,9 +1298,13 @@ ctext="$(bash -c '. "$1"; printf %s "$SMART_COMPACT_PLANNED_COMPACT_TEXT"' _ "$T
 want="$(printf 'tmux -S /tmp/s send-keys -l -t %%3 /compact %s\ntmux -S /tmp/s send-keys -l -t %%3 \r' "$ctext")"
 [ "$rc" = 0 ] && [ "$(cat "$FAKE_LOG")" = "$want" ] && pass send-tmux "text, then CR, as two send-keys -l calls on -S <socket> -t <pane>" || bad send-tmux "rc=$rc log" "$(cat -A "$FAKE_LOG")"
 : > "$FAKE_LOG"
-sc '__mux_send screen 123.x 2 "a\\b 繼續"'; rc=$?
-want="$(printf 'screen -S 123.x -p 2 -X stuff a\\\\b 繼續\nscreen -S 123.x -p 2 -X stuff \r')"
-[ "$rc" = 0 ] && [ "$(cat "$FAKE_LOG")" = "$want" ] && pass send-screen "stuff text (backslash doubled), then CR, both with -p <window>" || bad send-screen "rc=$rc log" "$(cat -A "$FAKE_LOG")"
+: > "$SCR_LOG"
+out="$(scs 'for f in "__mux_send screen 123.x 2 hi" "__mux_cr screen 123.x 2" "__mux_key screen 123.x 2 C-s" "__mux_type screen 123.x 2 hi" \
+  "__mux_paste screen 123.x 2 x" "__mux_put screen 123.x 2 \"a
+b
+c
+d\""; do eval "$f"; printf "%s " "$?"; done')"
+[ "$out" = "1 1 1 1 1 1 " ] && [ ! -s "$FAKE_LOG" ] && [ ! -s "$SCR_LOG" ] && pass mux-send-screen-backend-fails "screen <sty> <window>: send, cr, key, type, paste and put fail, nothing run" || bad mux-send-screen-backend-fails "1 x6, no calls" "$out $(cat "$FAKE_LOG" "$SCR_LOG")"
 : > "$FAKE_LOG"
 sc '__mux_send "" "" "" x'; rc=$?
 [ "$rc" != 0 ] && [ ! -s "$FAKE_LOG" ] && pass send-no-backend "no backend -> non-zero, nothing sent" || bad send-no-backend "rc=$rc" "$(cat "$FAKE_LOG")"
@@ -1457,7 +1396,7 @@ ctx_check ctx-sidechain-nested-not-flag 0 "$CTX/textside" "a main record with a 
 CTX_NOJQ="$T/ctx-nojq"; CTX_NOPY="$T/ctx-nopy"; mkdir -p "$CTX_NOJQ" "$CTX_NOPY"
 for b in bash tac tail grep wc head python3 dirname cat; do ln -sf "$(command -v "$b")" "$CTX_NOJQ/$b"; done
 for b in bash tac tail grep wc head dirname cat; do ln -sf "$(command -v "$b")" "$CTX_NOPY/$b"; done
-for b in tmux screen cswap; do ln -sf "$TESTS_DIR/fakes/$b" "$CTX_NOJQ/$b"; ln -sf "$TESTS_DIR/fakes/$b" "$CTX_NOPY/$b"; done
+for b in tmux cswap; do ln -sf "$TESTS_DIR/fakes/$b" "$CTX_NOJQ/$b"; ln -sf "$TESTS_DIR/fakes/$b" "$CTX_NOPY/$b"; done
 iso_guard "$CTX_NOJQ" "$CTX_NOJQ"; iso_guard "$CTX_NOPY" "$CTX_NOPY"
 ctx_nojq() { # <dir> <file>: runs the function with only <dir> on PATH
   CR_OUT="$(PATH="$1" "$1/bash" -c 'set -u; . "$1"; __context_ready "$2"' _ "$T/smart-compact-common.sh" "$2" 2>&1)"; CR_RC=$?
@@ -1508,7 +1447,7 @@ CTX_PY2="$T/ctx-py2"; mkdir -p "$CTX_PY2"
 for b in bash tac tail grep wc head dirname cat; do ln -sf "$(command -v "$b")" "$CTX_PY2/$b"; done
 # (it answers the version question with failure; as a parser it would say "none" = below, so using it would show)
 printf '#!/bin/sh\ncase "$*" in *version_info*) exit 1 ;; esac\ncat >/dev/null; echo none\n' > "$CTX_PY2/python"; chmod +x "$CTX_PY2/python"
-for b in tmux screen cswap; do ln -sf "$TESTS_DIR/fakes/$b" "$CTX_PY2/$b"; done
+for b in tmux cswap; do ln -sf "$TESTS_DIR/fakes/$b" "$CTX_PY2/$b"; done
 iso_guard "$CTX_PY2" "$CTX_PY2"
 ctx_nojq "$CTX_PY2" "$CTX/below"
 { [ "$CR_RC" = 0 ] && [ -z "$CR_OUT" ]; } && pass ctx-python2-ready "only a python that is not 3: no parser -> ready" || bad ctx-python2-ready "rc=$CR_RC" "$CR_OUT"
@@ -1531,7 +1470,7 @@ CTX_FTAC="$T/ctx-ftac"; CTX_FTAC_PY="$T/ctx-ftac-py"; mkdir -p "$CTX_FTAC" "$CTX
 printf '#!/bin/sh\ncat "%s"\nsleep 3\n' "$CTX/one-record" > "$CTX_FTAC/tac"; chmod +x "$CTX_FTAC/tac"
 for b in bash tail grep wc head dirname cat sleep python3; do ln -sf "$(command -v "$b")" "$CTX_FTAC_PY/$b"; done
 cp "$CTX_FTAC/tac" "$CTX_FTAC_PY/tac"
-for b in tmux screen cswap; do ln -sf "$TESTS_DIR/fakes/$b" "$CTX_FTAC_PY/$b"; done
+for b in tmux cswap; do ln -sf "$TESTS_DIR/fakes/$b" "$CTX_FTAC_PY/$b"; done
 iso_guard "$CTX_FTAC_PY" "$CTX_FTAC_PY"
 # ctx_timed <PATH> <mode>: CT_RC and CT_EL (seconds); mode plain (both streams to /dev/null), err (stderr read to EOF
 # through a pipe), out (stdout read to EOF through a pipe)
@@ -1588,7 +1527,7 @@ CTX_FYES="$T/ctx-fyes"; CTX_FYES_PY="$T/ctx-fyes-py"; mkdir -p "$CTX_FYES" "$CTX
 printf '#!/bin/sh\ncat "%s"\nexec yes filler\n' "$CTX/one-record" > "$CTX_FYES/tac"; chmod +x "$CTX_FYES/tac"
 for b in bash tail grep wc head dirname cat python3 yes; do ln -sf "$(command -v "$b")" "$CTX_FYES_PY/$b"; done
 cp "$CTX_FYES/tac" "$CTX_FYES_PY/tac"
-for b in tmux screen cswap; do ln -sf "$TESTS_DIR/fakes/$b" "$CTX_FYES_PY/$b"; done
+for b in tmux cswap; do ln -sf "$TESTS_DIR/fakes/$b" "$CTX_FYES_PY/$b"; done
 iso_guard "$CTX_FYES_PY" "$CTX_FYES_PY"
 for pp in jq python3; do
   if [ "$pp" = jq ]; then ctx_path="$CTX_FYES:$PATH"; else ctx_path="$CTX_FYES_PY"; fi
@@ -1863,7 +1802,7 @@ HOT_FYES="$T/hot-fyes"; HOT_FYES_PY="$T/hot-fyes-py"; mkdir -p "$HOT_FYES" "$HOT
 printf '#!/bin/sh\ncat "%s"\nexec yes filler\n' "$HOT/one-api" > "$HOT_FYES/tac"; chmod +x "$HOT_FYES/tac"
 for b in bash tail grep wc head dirname cat python3 yes date; do ln -sf "$(command -v "$b")" "$HOT_FYES_PY/$b"; done
 cp "$HOT_FYES/tac" "$HOT_FYES_PY/tac"
-for b in tmux screen cswap; do ln -sf "$TESTS_DIR/fakes/$b" "$HOT_FYES_PY/$b"; done
+for b in tmux cswap; do ln -sf "$TESTS_DIR/fakes/$b" "$HOT_FYES_PY/$b"; done
 iso_guard "$HOT_FYES_PY" "$HOT_FYES_PY"
 for pp in jq python3; do
   if [ "$pp" = jq ]; then ye_path="$HOT_FYES:$PATH"; else ye_path="$HOT_FYES_PY"; fi

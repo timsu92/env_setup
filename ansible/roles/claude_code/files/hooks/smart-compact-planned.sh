@@ -277,11 +277,10 @@ __session_notice() {
   if [ "$#" -gt 0 ]; then mux="$1"; else mux="$(__mux_backend)"; fi
   case "$mux" in
     tmux*) mode='tmux mode' ;;
-    screen*) mode='screen mode' ;;
     *)
       # The claude launcher leaves a VS Code terminal unwrapped on purpose
       if [ "${TERM_PROGRAM:-}" = vscode ]; then mode='disabled (VS Code terminal)'
-      else mode='disabled (not in tmux or screen)'; fi ;;
+      else mode='disabled (not in tmux)'; fi ;;
   esac
   printf '{"systemMessage":"smart-compact: %s"}\n' "$mode"
 }
@@ -328,7 +327,7 @@ __type_back() {
   rm -f "$SDIR/smart-compact-typeback" 2>/dev/null
   backend="$(__mux_backend)"
   if [ -z "$backend" ]; then
-    echo "smart-compact: no tmux/screen, so the text after the command was not put back into the input box (kept in smart-compact-typeback)" >&2
+    echo "smart-compact: no tmux, so the text after the command was not put back into the input box (kept in smart-compact-typeback)" >&2
     __typeback_save "$text"
     return 0
   fi

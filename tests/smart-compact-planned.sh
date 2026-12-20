@@ -120,9 +120,9 @@ printf 'usage KEY1 50 %s 20 %s 97 99 120 3\n' $((NOW + 9000)) $((NOW + 90000)) >
 : > "$T/accounts"
 
 # ---- SessionStart ----
-# One line for the user (systemMessage) on the mode the hook runs in: tmux, screen or disabled.
+# One line for the user (systemMessage) on the mode the hook runs in: tmux or disabled.
 # This hook's claude stand-in has no multiplexer in its environment, so the plain case is disabled.
-NOTICE_OFF='{"systemMessage":"smart-compact: disabled (not in tmux or screen)"}'
+NOTICE_OFF='{"systemMessage":"smart-compact: disabled (not in tmux)"}'
 for src in startup resume clear; do
   set_state phase=armed suppress=1 suppress_key=K suppress_win=5h suppress_resets=5 suppress_takeover=1 skip=1 skip_key=K skip_win=5h skip_resets=9 ledger=x dirty=1 armed_key=K
   send SessionStart --arg source "$src"
@@ -147,8 +147,9 @@ TMUX="$T/sock,1,0" TMUX_PANE=%3 send SessionStart --arg source startup
 notice "ss-notice-tmux" '{"systemMessage":"smart-compact: tmux mode"}'
 TMUX="$T/sock,1,0" TMUX_PANE=%3 TERM_PROGRAM=tmux send SessionStart --arg source resume
 notice "ss-notice-tmux-term-program" '{"systemMessage":"smart-compact: tmux mode"}'
+# claude run in screen without the launcher: no tmux
 STY="$$.x" WINDOW=0 send SessionStart --arg source clear
-notice "ss-notice-screen" '{"systemMessage":"smart-compact: screen mode"}'
+notice "ss-notice-screen-is-off" "$NOTICE_OFF"
 # a multiplexer's variables that do not belong to this claude count as no backend
 STY="1.x" WINDOW=0 TERM_PROGRAM=vscode send SessionStart --arg source startup
 notice "ss-notice-foreign-screen" '{"systemMessage":"smart-compact: disabled (VS Code terminal)"}'
@@ -180,9 +181,9 @@ TMUX="$T/sock,1,0" TMUX_PANE=%3 send SessionStart --arg source startup
 st_all "session-start-mux-startup-resets" "phase=standby suppress=0 skip=0 ledger= dirty=1"
 ck "session-start-mux-startup-sets-mux" "$TMUX_MUX" "$(st mux)"
 notice "session-start-mux-startup-notice" '{"systemMessage":"smart-compact: tmux mode"}'
-set_state phase=standby
+set_state phase=standby mux="$TMUX_MUX"
 STY="$$.x" WINDOW=2 send SessionStart --arg source resume
-ck "session-start-records-mux-screen" "screen $$.x 2" "$(st mux)"
+ck "session-start-records-mux-screen-is-none" "" "$(st mux)"
 # the same value again is not written again (the file is replaced by a temp file plus mv, so its inode would change)
 set_state phase=standby mux="$TMUX_MUX"
 ino="$(stat -c %i "$SDIR/smart-compact-state")"
@@ -615,7 +616,7 @@ mkdir -p "$T/nojq"
 for b in bash dirname basename cat date mktemp mv rm mkdir flock sed awk head id python3 tr git cp sleep; do
   p="$(command -v "$b")" && ln -sf "$p" "$T/nojq/$b"
 done
-ln -sf "$TESTS_DIR/fakes/tmux" "$T/nojq/tmux"; ln -sf "$TESTS_DIR/fakes/screen" "$T/nojq/screen"; ln -sf "$TESTS_DIR/fakes/cswap" "$T/nojq/cswap"
+ln -sf "$TESTS_DIR/fakes/tmux" "$T/nojq/tmux"; ln -sf "$TESTS_DIR/fakes/cswap" "$T/nojq/cswap"
 iso_guard "$T/nojq" "$T/nojq"
 set_state phase=continuing dirty=0 armed_key=ARMK armed_win=5h armed_resets=9
 printf '%s' "{\"session_id\":\"sess1\",\"transcript_path\":\"$TP\",\"cwd\":\"$T/cwd\",\"hook_event_name\":\"UserPromptSubmit\",\"prompt\":\"hi\"}" \
@@ -1910,11 +1911,12 @@ typer_gone
 ck "pause-cmd-text-entry-cap-gives-up" "" "$(grep ' send-keys ' "$FAKE_LOG")"
 ck "pause-cmd-text-entry-cap-kept" "still later" "$(cat "$SDIR/smart-compact-typeback" 2>/dev/null)"
 kill "$EPID"; wait "$EPID" 2>/dev/null
-# no tmux/screen: nothing can be typed, the command still works
+# no tmux: nothing can be typed, the command still works
 PCMD='/smart-compact-pause later' TMUX_PANE='' pcmd phase=standby
 typer_gone
 ck "pause-cmd-text-no-backend" "|phase=standby pause=1" "$(grep ' send-keys ' "$FAKE_LOG")|phase=$(st phase) pause=$(st pause)"
 ck "pause-cmd-text-no-backend-kept" "later" "$(cat "$SDIR/smart-compact-typeback" 2>/dev/null)"
+ck "pause-cmd-text-no-backend-note" "yes" "$(grep -q '^smart-compact: no tmux, so the text after the command was not put back' "$T/err" && echo yes || cat "$T/err")"
 # a stale recovery file from an earlier command is replaced, and the file is the user's only (0600)
 printf 'old text' > "$SDIR/smart-compact-typeback"; chmod 644 "$SDIR/smart-compact-typeback"
 PCMD='/smart-compact-pause newer text' TMUX_PANE='' pcmd_keep phase=standby

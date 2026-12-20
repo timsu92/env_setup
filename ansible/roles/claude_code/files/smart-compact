@@ -185,7 +185,7 @@ __sc_explain() {
          printf '90 context < %sk，不需要 compact' "$(( SMART_COMPACT_MIN_CONTEXT / 1000 ))"; return
        fi ;;
   esac
-  if [ "$mux" = - ]; then printf '90 不在 tmux/screen 裡，無法自動 compact'; return; fi
+  if [ "$mux" = - ]; then printf '90 不在 tmux 裡，無法自動 compact'; return; fi
   case "$status" in busy|waiting|idle|shell) ;; *) printf '90 Claude Code 的狀態不明，不參與 compact'; return ;; esac
   case "$mst" in
     exempt) printf '90 已豁免，這次切帳號前不會等它'; return ;;

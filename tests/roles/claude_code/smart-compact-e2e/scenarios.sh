@@ -156,29 +156,38 @@ s_idle_after_block() {
 }
 _at_least_idles() { [ "$(_idles)" -ge "$1" ]; }
 
-# ---- GNU screen ----
-s_screen_paste() {
+# ---- claude run in GNU screen without the launcher: no tmux, so no auto-compact ----
+s_screen_no_tmux() {
   e2e_setup; e2e_launch screen
-  ok "SessionStart says screen mode" screen_has "smart-compact: screen mode"
-  turn "warm up"
-  lit "/smart-compact-pause 第一行中文"; key M-Enter; lit 'second $HOME ^S line'; key M-Enter; lit "第三行"; sleep 0.4
-  local t0; t0=$(date +%s%N); key Enter
-  e2e_wait 8 box_is $'第一行中文\nsecond $HOME ^S line\n第三行'
-  ok "three lines with CJK, \$ and ^ come back as typed (readreg + paste)" box_is $'第一行中文\nsecond $HOME ^S line\n第三行'
-  note "back in the box $(( ($(date +%s%N) - t0) / 1000000 )) ms after Enter"
-  ok "nothing reached the model but the warm-up" test "$(turns | wc -l)" = 1
-}
-s_screen_forced_draft() {
-  e2e_setup; e2e_launch screen
+  ok "SessionStart says smart compact is off (not in tmux)" screen_has "smart-compact: disabled (not in tmux)"
   big_context '"tool_when":"RUNTOOL","tool_cmd":"sleep 2","delay":3'
   submit "RUNTOOL please"; sleep 1
   lit "screen draft"; sleep 0.5
   threshold
-  wait_event 40 PostCompact 1 || bad "$SCEN" "PostCompact" "none in 40 s"
-  e2e_wait 20 _restore_done || true
-  ok "compacted once (stuff ^S, then /compact)" test "$(compacts)" = 1
-  ok "switched once" test "$(switched)" = 1
-  ok "the draft is back in the box" box_is "screen draft"
+  e2e_wait 40 _switched_once || bad "$SCEN" "switch" "none in 40 s"
+  e2e_wait 20 idle || true
+  ok "switched once, directly" test "$(switched)" = 1
+  ok "no compact" test "$(compacts)" = 0
+  ok "the draft is still in the box" box_is "screen draft"
+  ok "the draft was never submitted" turns_lack "screen draft"
+}
+_switched_once() { [ "$(switched)" -ge 1 ]; }
+# the same with TMUX passed on into screen: the tmux pane is an ancestor of claude while screen's
+# attacher runs, but no key may go to it (it shows whichever screen window is current)
+s_screen_in_tmux_no_keys() {
+  e2e_setup; e2e_launch screen-in-tmux
+  local cp; cp="$(pgrep -x claude | head -1)"
+  ok "claude has the pane's TMUX and STY" bash -c "tr '\\0' '\\n' < /proc/$cp/environ | grep -q '^TMUX_PANE=' && tr '\\0' '\\n' < /proc/$cp/environ | grep -q '^STY='"
+  ok "SessionStart says smart compact is off (not in tmux)" screen_has "smart-compact: disabled (not in tmux)"
+  big_context '"tool_when":"RUNTOOL","tool_cmd":"sleep 2","delay":3'
+  submit "RUNTOOL please"; sleep 1
+  lit "screen draft"; sleep 0.5
+  threshold
+  e2e_wait 40 _switched_once || bad "$SCEN" "switch" "none in 40 s"
+  e2e_wait 20 idle || true
+  ok "switched once, directly" test "$(switched)" = 1
+  ok "no compact" test "$(compacts)" = 0
+  ok "the draft is still in the box" box_is "screen draft"
   ok "the draft was never submitted" turns_lack "screen draft"
 }
 

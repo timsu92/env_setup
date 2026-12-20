@@ -10,7 +10,7 @@ trap 'rm -rf "$T" "$ISO"' EXIT
 # The fake cswap (tests/fakes/cswap) serves $STUB_JSON and fails on $STUB_FAIL.
 mkdir -p "$T/nojq"
 for b in bash date python3 cat; do ln -s "$(command -v $b)" "$T/nojq/$b"; done
-for b in cswap tmux screen; do ln -s "$TESTS_DIR/fakes/$b" "$T/nojq/$b"; done
+for b in cswap tmux; do ln -s "$TESTS_DIR/fakes/$b" "$T/nojq/$b"; done
 iso_guard "$PATH"; iso_guard "$T/nojq" "$T/nojq"
 
 iso() { date -u -d "$1" +%FT%T.500000+00:00; }
@@ -257,7 +257,7 @@ done
 mkdir -p "$T/py2" "$T/py3"
 for d in py2 py3; do
   for b in bash date cat; do ln -s "$(command -v $b)" "$T/$d/$b"; done
-  for b in cswap tmux screen; do ln -s "$TESTS_DIR/fakes/$b" "$T/$d/$b"; done
+  for b in cswap tmux; do ln -s "$TESTS_DIR/fakes/$b" "$T/$d/$b"; done
 done
 printf '#!/bin/sh\nexit 1\n' > "$T/py2/python"; chmod +x "$T/py2/python"
 ln -s "$(command -v python3)" "$T/py3/python"

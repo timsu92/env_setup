@@ -16,10 +16,11 @@ cat > "$ISO/stub/real/claude-real" <<'STUB'
 STUB
 # stub tmux: logs argv one <arg> each, so argument boundaries show. `new-session` fails with
 # STUB_NEW_FAIL=1 and prints $STUB_PANE (default %7) when given -P; `attach-session` records the
-# pid it runs as. Everything else succeeds silently.
+# pid it runs as. Everything else succeeds silently. The TMUX each call sees goes to $STUB_STATE.env.
 cat > "$ISO/stub/tmux" <<'STUB'
 #!/bin/sh
 { printf 'tmux'; for a in "$@"; do printf ' <%s>' "$a"; done; printf '\n'; } >> "$FAKE_LOG"
+printf 'TMUX=%s TMUX_PANE=%s\n' "${TMUX-unset}" "${TMUX_PANE-unset}" >> "$STUB_STATE.env"
 for a in "$@"; do
   case "$a" in
     new-session)
@@ -35,7 +36,7 @@ chmod +x "$ISO/stub/real/claude-real" "$ISO/stub/tmux"
 ln -s "$ISO/stub/real/claude-real" "$ISO/stub/claude"
 FILES_DIR="${TESTS_DIR:h}/ansible/roles/claude_code/files"
 export PATH="$ISO/stub:$TESTS_DIR/fakes:$FILES_DIR:$PATH"
-for c in tmux screen cswap claude; do
+for c in tmux cswap claude; do
   p="$(command -v $c)"
   [[ "$p" == "$TESTS_DIR"/fakes/* || "$p" == "$ISO"/stub/* ]] || { echo "ISOLATION: '$c' resolves to '${p:-nothing}'" >&2; exit 2; }
 done
@@ -56,7 +57,7 @@ bad() { echo "FAIL $1${2:+: $2}"; fail=$((fail + 1)); }
 (( ! $+functions[claude] )) && ok "claude is not a function" || bad "claude function exists"
 ( unalias claude; PATH="$ISO/stub"; source "$snippet"; [[ -z "${aliases[claude]}" ]] ) \
   && ok "no claude-tmux on PATH: no alias, plain claude stays" || bad "alias without script"
-reset() { : > "$FAKE_LOG"; rm -f "$STUB_STATE.apid"; }
+reset() { : > "$FAKE_LOG"; rm -f "$STUB_STATE.apid" "$STUB_STATE.env"; }
 log() { cat "$FAKE_LOG"; }
 claude_path="$ISO/stub/claude"
 
@@ -87,6 +88,23 @@ reset; TERM_PROGRAM=iTerm.app CLAUDE_LAUNCHER_ASSUME_TTY=1 claude >/dev/null
 wrapped && ok "another terminal program: still wrapped in tmux" || bad "other TERM_PROGRAM" "$(log | tr '\n' '|')"
 reset; STY=1.x CLAUDE_LAUNCHER_ASSUME_TTY=1 claude hi >/dev/null
 wrapped && ok "inside screen: still wrapped in tmux" || bad "inside screen" "$(log | tr '\n' '|')"
+# a screen opened inside a tmux pane passes TMUX on: the launcher's parent is a process named screen
+# (a wrapper script, so it is an ancestor and not exec'd), and tmux runs without TMUX/TMUX_PANE
+mkdir -p "$ISO/procs"
+for n in screen SCREEN screenkey tmux; do printf '#!/bin/sh\n"$@"\nst=$?\nexit $st\n' > "$ISO/procs/$n"; chmod +x "$ISO/procs/$n"; done
+for n in screen SCREEN; do
+  reset; TMUX=/tmp/x,1,0 TMUX_PANE=%1 STY=1.x CLAUDE_LAUNCHER_ASSUME_TTY=1 "$ISO/procs/$n" claude-tmux hi >/dev/null
+  envs="$(sort -u "$STUB_STATE.env" 2>/dev/null | tr '\n' '|')"
+  if wrapped && [[ "$envs" == "TMUX=unset TMUX_PANE=unset|" ]] && log | grep -q '^tmux <attach-session>'; then
+    ok "inside $n inside tmux (TMUX and STY): wrapped, every tmux call without TMUX/TMUX_PANE"
+  else bad "inside $n inside tmux" "log: $(log | tr '\n' '|') env: $envs"; fi
+done
+# tmux opened inside screen (the launcher's own session, or the user's): tmux is the nearer one
+reset; TMUX=/tmp/x,1,0 TMUX_PANE=%1 STY=1.x CLAUDE_LAUNCHER_ASSUME_TTY=1 "$ISO/procs/tmux" claude-tmux hi >/dev/null
+direct "tmux inside screen (TMUX and STY, tmux nearer): direct" hi
+# only a process named exactly screen or SCREEN counts
+reset; TMUX=/tmp/x,1,0 TMUX_PANE=%1 STY=1.x CLAUDE_LAUNCHER_ASSUME_TTY=1 "$ISO/procs/screenkey" claude-tmux hi >/dev/null
+direct "a parent named screenkey is not screen: direct" hi
 
 # interactive
 reset

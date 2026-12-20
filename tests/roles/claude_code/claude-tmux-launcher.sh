@@ -10,7 +10,9 @@
 # Usage: bash tests/roles/claude_code/claude-tmux-launcher.sh [--cc-version V] [-j N] [-v] [part...]
 #   -v  print every row, not only the failed ones
 #   parts: zsh-user (outer zsh with 00-zsh-core.zsh's fg/bg), zsh-plain, bash, both (two launcher
-#   sessions at once), args (arguments reach claude as typed), forced (forced flow while suspended)
+#   sessions at once), args (arguments reach claude as typed), forced (forced flow while suspended),
+#   screen (claude typed in a screen opened inside a tmux pane), screen-default (the same with that
+#   pane on the default server, attached from a terminal)
 set -u
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="$(cd "$HERE/../../.." && pwd)"
@@ -20,12 +22,12 @@ while [ $# -gt 0 ]; do
     --cc-version) CC_VERSION="$2"; shift ;;
     -j) JOBS="$2"; shift ;;
     -v) VERBOSE=1 ;;
-    -h|--help) sed -n '2,14p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,16p' "$0"; exit 0 ;;
     *) WANT+=("$1") ;;
   esac
   shift
 done
-[ "${#WANT[@]}" -gt 0 ] || WANT=(zsh-user zsh-plain bash both args forced)
+[ "${#WANT[@]}" -gt 0 ] || WANT=(zsh-user zsh-plain bash both args forced screen screen-default)
 command -v docker >/dev/null || { echo "claude-tmux-launcher.sh needs docker" >&2; exit 2; }
 BASE="smart-compact-e2e:$CC_VERSION" IMAGE="claude-tmux-launcher:$CC_VERSION"
 WORK="$(mktemp -d)"

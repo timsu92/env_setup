@@ -260,7 +260,7 @@ ck copy-mode-empty-out "$(ctx PreToolUse)" "$(out)"
 copy_start 'my draft'
 ck copy-mode-draft "cancels=1 keys=C-s${NL}/compact${NL}<CR> stash=my draft box_wait_pid=0" "cancels=$(cancels) keys=$(keys) stash=$(cc_stash) box_wait_pid=$(hw box_wait_pid)"
 
-# ---- no tmux or screen: the direct switch, as before ----
+# ---- no tmux: the direct switch, as before ----
 reset; cc_reset; unsure_on; seq_set "switch 2" "switch 2" "switch 2"
 (unset TMUX TMUX_PANE; send PreToolUse --arg tool_name Bash)
 ck unsure-no-mux "switched=cswap switch 2 keys= phase=standby follower=none log=none" \

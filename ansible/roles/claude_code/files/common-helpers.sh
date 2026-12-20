@@ -540,8 +540,8 @@ __budget_tasks() {
 }
 
 # ---- processes and the multiplexer ----
-# A backend is `tmux <socket> <pane>` or `screen <sty> <window>`. Every tmux call names the socket
-# (-S) and every screen call the window (-p), so keys and captures only reach this session's pane.
+# A backend is `tmux <socket> <pane>`. Every tmux call names the socket (-S) and the pane (-t), so keys
+# and captures only reach this session's pane.
 # Only builtins read /proc, so a missing binary is noticed before any call.
 
 # __proc_ppid <pid>: field 4 of /proc/<pid>/stat, counted after the last ')' because comm can hold
@@ -608,50 +608,38 @@ __proc_headless() {
   return 1
 }
 
-# __mux_backend: the backend, empty when there is none (also for a headless claude). TMUX, TMUX_PANE,
-# STY and WINDOW come from the hook's environment when any is set there, else all four from
-# /proc/<claude pid>/environ. With both multiplexers, the nearest ancestor named tmux* or
-# screen*/SCREEN* wins. The backend must host claude (its pane pid or STY pid is claude or an
-# ancestor); anything unknown means none.
+# __mux_backend: the backend, empty when there is none (also for a headless claude, and for a claude
+# run in screen). TMUX and TMUX_PANE come from the hook's environment when either is set there, else
+# both from /proc/<claude pid>/environ. The pane must host claude (its pane pid is claude or an
+# ancestor), with no process named screen or SCREEN between them: a claude in a screen started inside
+# a tmux pane inherits TMUX, and while screen's first attacher runs, the pane is still an ancestor
+# (pane shell -> screen attacher -> SCREEN -> shell -> claude), but keys sent to the pane go to
+# whichever screen window is shown. Anything unknown means none.
 __mux_backend() {
-  local __pid __kv __t='' __tp='' __sty='' __w='' __has_t=0 __has_s=0 __p __i __c
+  local __pid __kv __t='' __tp='' __p __q __i
   __pid="$(__proc_claude_pid)"
   [ -n "$__pid" ] || return 0
   __proc_headless "$__pid" && return 0
-  if [ -n "${TMUX:-}${TMUX_PANE:-}${STY:-}${WINDOW:-}" ]; then
-    __t="${TMUX:-}" __tp="${TMUX_PANE:-}" __sty="${STY:-}" __w="${WINDOW:-}"
+  if [ -n "${TMUX:-}${TMUX_PANE:-}" ]; then
+    __t="${TMUX:-}" __tp="${TMUX_PANE:-}"
   elif [ -r "/proc/$__pid/environ" ]; then
     while IFS= read -r -d '' __kv; do
       case "$__kv" in
         TMUX=*) __t="${__kv#TMUX=}" ;;
         TMUX_PANE=*) __tp="${__kv#TMUX_PANE=}" ;;
-        STY=*) __sty="${__kv#STY=}" ;;
-        WINDOW=*) __w="${__kv#WINDOW=}" ;;
       esac
     done < "/proc/$__pid/environ" 2>/dev/null
   fi
   __t="${__t%%,*}"
-  [ -n "$__t" ] && [ -n "$__tp" ] && command -v tmux >/dev/null 2>&1 && __has_t=1
-  [ -n "$__sty" ] && [ -n "$__w" ] && command -v screen >/dev/null 2>&1 && __has_s=1
-  if [ "$__has_t" = 1 ] && [ "$__has_s" = 1 ]; then
-    __has_t=0
-    __p="$__pid"
-    for ((__i = 0; __i < 64; __i++)); do
-      [ -n "$__p" ] || break
-      __p="$(__proc_ppid "$__p")" || break
-      [ "$__p" -gt 1 ] || break
-      __c="$(__proc_comm "$__p")"
-      case "$__c" in
-        tmux*) __has_t=1; __has_s=0; break ;;
-        screen*|SCREEN*) break ;;
-      esac
-    done
-  fi
-  if [ "$__has_t" = 1 ]; then
-    __p="$(tmux -S "$__t" display-message -p -t "$__tp" '#{pane_pid}' 2>/dev/null)" \
-      && __proc_hosts "$__p" "$__pid" && printf 'tmux %s %s' "$__t" "$__tp"
-  elif [ "$__has_s" = 1 ]; then
-    __proc_hosts "${__sty%%.*}" "$__pid" && printf 'screen %s %s' "$__sty" "$__w"
-  fi
+  [ -n "$__t" ] && [ -n "$__tp" ] && command -v tmux >/dev/null 2>&1 || return 0
+  __p="$(tmux -S "$__t" display-message -p -t "$__tp" '#{pane_pid}' 2>/dev/null)" \
+    && __proc_hosts "$__p" "$__pid" || return 0
+  __q="$__pid"
+  for ((__i = 0; __i < 64; __i++)); do
+    [ "$__q" = "$__p" ] && break
+    case "$(__proc_comm "$__q")" in screen|SCREEN) return 0 ;; esac
+    __q="$(__proc_ppid "$__q")" || return 0
+  done
+  printf 'tmux %s %s' "$__t" "$__tp"
   return 0
 }

@@ -130,7 +130,7 @@ __session_need() {
   local status="${1:-}" ctx="${2:-}" hot="${3:-}" mux="${4:-}" now="${5:-0}"
   case "$now" in ''|*[!0-9]*) now=0 ;; esac
   case "$status" in busy|waiting|idle|shell) ;; *) printf 'no status %s\n' "$status"; return 0 ;; esac
-  [ -n "$mux" ] || { printf 'no no tmux/screen\n'; return 0; }
+  [ -n "$mux" ] || { printf 'no no tmux\n'; return 0; }
   case "$ctx" in
     ''|*[!0-9]*) ;;
     *) if [ "${#ctx}" -le 15 ] && [ "$ctx" -lt "$SMART_COMPACT_MIN_CONTEXT" ]; then
@@ -144,12 +144,13 @@ __session_need() {
 }
 
 # __session_mux <transcript_path> <sessionId>: the send target recorded in that session's state,
-# nothing when none. Read in a subshell, because a calling hook may hold its own state in SC_*.
+# nothing when none or when it is not tmux (a state written before smart compact dropped screen can
+# still hold `screen …`). Read in a subshell, because a calling hook may hold its own state in SC_*.
 __session_mux() {
   local dir
   dir="$(__session_dir "${1:-}" "${2:-}")"
   [ -n "$dir" ] || return 0
-  ( __state_read "$dir"; printf '%s' "$SC_mux" )
+  ( __state_read "$dir"; case "$SC_mux" in "tmux "*) printf '%s' "$SC_mux" ;; esac )
 }
 
 # __session_project <cwd>: the last part of the directory, or `-`. Forks nothing.

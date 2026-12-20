@@ -334,7 +334,7 @@ compact 完、帳號可用之後，讀一次框 (框正在變的話，讀到連�
 
 程式放回原文時 (`__prompt_put`) 照原文的段落依序送：
 
-- **文字**用打字 (`send-keys -l`)，換行用 `M-Enter`。一次打約 800 字以上會被 Claude Code 當成貼上 (slash command 因此整段被包進 `<pasted_content>`，不再是指令)，所以每次最多打 200 個字 (以 UTF-8 字元切)，每段之間停 0.02 秒，免得幾段被一起讀進去。分成 400 字以下的多次就照打字收 (2026-12-20 實測)。原文裡的 tab 打出去是 Tab 鍵 (補全)，框裡會少那個字，比對結果是不同而不送
+- **文字**用打字 (`send-keys -l`)，換行用 `M-Enter`。一次打約 800 字以上會被 Claude Code 當成貼上 (slash command 因此整段被包進 `<pasted_content>`，不再是指令)，所以每次最多打 200 個字 (以 UTF-8 字元切)，每打一段就等框裡出現它 (最多 1 秒) 再打下一段，免得幾段被一起讀進去。分成 400 字以下的多次就照打字收 (2026-12-20 實測)。原文裡的 tab 打出去是 Tab 鍵 (補全)，框裡會少那個字，比對結果是不同而不送
 - **貼上** (`<pasted_content>` 裡的文字) 用 bracketed paste 照貼上放回，內文有換行時後面補一個換行 (Claude Code 包起來時吃掉了結尾的換行)。框裡會出現新的 `[Pasted text …]`，比對時一樣對那一段
 - **圖片** (`[Image #N]`) 用 bracketed paste 貼上圖檔的絕對路徑，效果跟把圖拖進 terminal 一樣，Claude Code 在貼上的位置變成新的 `[Image #K]`，前後不加也不吃空白，送出時帶著圖 (2026-12-20 對 2.1.346 與 2.1.351 實測，slash command 也一樣)。不用 `@路徑`，那是提及檔案，prompt 裡會留著路徑文字。`[Image #N]` 先用 Claude Code 放在 session 目錄的 `images/<N>.*` (以編號對應，兩版都有)，沒有時用 hook 拿到的 `attachments` (2.1.346 的 payload 沒有這個欄位)。`attachments` 的順序是編號的順序，不是文字裡的順序 (2.1.351 實測：先貼的圖在後面時，文字是 `[Image #2] … [Image #1]`，`attachments` 仍是 #1、#2)，所以只在一張圖一筆時照編號排序對應。強制流程擋下 prompt 時把這些路徑存在 `smart-compact-prompt-images`。兩個都找不到檔案時那張圖換成 `[圖片遺失 #N]`，看得出來不是 placeholder，程式不按 Enter
 - 貼上與圖片的 placeholder 稍後才出現，所以每貼一次就等框變了 (圖片是等 `[Image #` 變多) 再送下一段，最多 2 秒

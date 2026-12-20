@@ -146,7 +146,8 @@ s_blocked_slash_long() {
   big_context
   threshold
   local y; y="$(printf 'y%.0s' $(seq 900))"
-  lit "/echo ${y:0:400}"; lit "${y:400:400}"; lit "${y:800} end"; sleep 0.5
+  # (typed in pieces a moment apart: one burst of ~800 characters would go in as a paste)
+  local i; lit "/echo "; for ((i = 0; i < 900; i += 100)); do lit "${y:i:100}"; sleep 0.3; done; lit " end"; sleep 0.5
   local n; n="$(nevents UserPromptSubmit)"
   key Enter
   wait_event 40 PostCompact 1 || bad "$SCEN" "PostCompact" "none in 40 s"
@@ -334,7 +335,7 @@ _prompt_is() {
   [ "$(python3 -c '
 import re, sys
 p = sys.argv[1]
-r = re.compile(r"(?:\n\n)?<pasted_content id=\"([^\"]*)\">\n(.*?)\n?</pasted_content id=\"\1\">\n(?:\n(?!\n<pasted_content))?", re.S)
+r = re.compile(r"(?:\n\n)?<pasted_content id=\"([^\"]*)\">\n(.*?)\n?</pasted_content id=\"\1\">(?:\n(?:\n(?!\n<pasted_content))?)?", re.S)
 sys.stdout.write(r.sub(lambda m: m.group(2), p))' "$p")" = "$1" ]
 }
 LINES3="draft line one

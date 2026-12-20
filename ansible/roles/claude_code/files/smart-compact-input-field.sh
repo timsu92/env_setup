@@ -1166,8 +1166,8 @@ __prompt_image() {
 # __prompt_put <backend words...> <prompt> <image paths, one per line> <session dir>: puts the prompt into
 # the box without a CR. Text is typed (a newline is M-Enter), each paste pasted, and each image pasted as
 # its file's path (__prompt_image). Claude Code takes a long typed text for a paste (around 800 characters
-# arriving at once), hence at most 200 per send-keys with a short pause between them. A paste and an image
-# show up a moment later, so the next key waits for them (up to 2 s). rc 0, 1 when a key or a paste failed,
+# read at once), hence at most 200 per send-keys, each waited for in the box (up to 1 s) so that pieces are
+# not read together. A paste and an image show up a moment later, so the next key waits for them (up to 2 s). rc 0, 1 when a key or a paste failed,
 # 2 when an image file is missing (SMART_COMPACT_IMAGE_MISSING typed in its place).
 __prompt_put() {
   local rec kind nums='' f before i rc=0
@@ -1176,7 +1176,10 @@ __prompt_put() {
     kind="${rec:0:1}" rec="${rec:1}"
     case "$kind" in
       C) nums="$rec" ;;
-      T) __mux_type "$1" "$2" "$3" "$rec" || return 1; sleep 0.02 ;;
+      T)
+        before="$(__mux_box_text "$2" "$3")"
+        __mux_type "$1" "$2" "$3" "$rec" || return 1
+        for ((i = 0; i < 20; i++)); do [ "$(__mux_box_text "$2" "$3")" != "$before" ] && break; sleep 0.05; done ;;
       N) __mux_key "$1" "$2" "$3" M-Enter || return 1 ;;
       P)
         before="$(__mux_box_text "$2" "$3")"

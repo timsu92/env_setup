@@ -59,7 +59,7 @@
 - Ruling: e2e 的被擋下 prompt 情境改用 2.1.351 跑圖片那幾個 (`--cc-version 2.1.351`)，預設版本不動 — 預設版本是其他 ticket 共用的 — 錯了的代價：圖片情境在預設版本上走 `images/<N>` 的後備路徑
 
 - Ruling (第 1 輪新增)：Claude Code 沒有放回 (slash command，或 restore 時暫存沒回來) 而這次沒有送出時，用 `__draft_save` 存一份原文 (有圖時接 `# images:` 與路徑)，note 寫出路徑；涵蓋 `differs`、`queued`、`dialog`/`unsure`/`tall`、放回前框被填、放回失敗、圖檔不見、hook 等不到結束 — `smart-compact-prompt` 回 idle 就刪，框裡又沒有它時原文會整則消失 (review I2)，照 `__forced_saved_keep` 的既有做法 — 錯了的代價：多留一個 0600 的檔
-- Ruling (第 1 輪新增)：文字分段之間停 0.02 秒 — 很長的文字連續送幾十段時 pty 可能把幾段併成一次讀，超過約 800 字就變成貼上 (review M4) — 錯了的代價：每 200 字多 0.02 秒
+- Ruling (第 1 輪新增)：每打一段文字就等框裡出現它 (最多 1 秒) 再打下一段 — 很長的文字連續送幾十段時 pty 可能把幾段併成一次讀，超過約 800 字就變成貼上 (review M4)；第 1 輪的全套 e2e 在負載下就看到測試自己連打三段 400 字被當成貼上，固定停 0.02 秒不夠可靠 — 錯了的代價：每 200 字多一次截圖；只有空白的一段會等滿 1 秒
 - Ruling (第 1 輪，不修)：打字放回時原文的 tab 會變成 Tab 鍵，框裡少那個字，比對結果是不同而不送 (review M5) — 方向安全，寫進文件的限制 — 錯了的代價：帶 tab 的 slash command 不自動送
 
 ## Review Focus

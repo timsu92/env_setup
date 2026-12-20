@@ -75,13 +75,16 @@ ck fol-prompt-cleared "keys= note=yes" "keys=$(keys) note=$(log_has 'not resubmi
 stash_box 'fix the bug'; SMART_COMPACT_RESTORE_WAIT_SEC=$EXPIRE fol 'fix the bug' 'fix the bug'; fol_done
 ck fol-prompt-not-restored "fix the bug${NL}<CR>" "$(keys)"
 
-# (#99) never put back, more than one line: pasted back, compared, CR
+# never put back, more than one line: typed back with M-Enter for the newline, compared, CR
 stash_box $'fix\nthe bug'; SMART_COMPACT_RESTORE_WAIT_SEC=$EXPIRE fol $'fix\nthe bug' $'fix\nthe bug'; fol_done
-ck fol-prompt-multiline-not-restored "keys=<CR> pastes=1" "keys=$(keys) pastes=$(pastes)"
-# put back as its placeholder (a big paste in the prompt): pasted again, expanded, compared, CR
+ck fol-prompt-multiline-not-restored "keys=fix${NL}M-Enter${NL}the bug${NL}<CR> pastes=0" "keys=$(keys) pastes=$(pastes)"
+# (#136) never put back, with a paste: the paste goes back as a paste, its placeholder is compared as the paste, CR
+stash_box 'x'; SMART_COMPACT_RESTORE_WAIT_SEC=$EXPIRE fol $'see \n\n<pasted_content id="k">\na\nb\nc\nd\n</pasted_content id="k">\n\n after' 'x'; fol_done
+ck fol-prompt-pasted-not-restored "keys=see ${NL} after${NL}<CR> pastes=1 sent=see [Pasted text #1 +4 lines] after${NL}<CR>" "keys=$(keys) pastes=$(pastes) sent=$(cat "$CC/submitted" 2>/dev/null)"
+# put back as its placeholder (a big paste in the prompt): compared as that paste, nothing pasted, CR
 stash_box 'see [Pasted text #2 +3 lines]'; cc_pasted 2 $'a\nb\nc\nd'; on_back "$POP"
 fol $'see \n\n<pasted_content id="k">\na\nb\nc\nd\n</pasted_content id="k">\n' 'see [Pasted text #2 +3 lines]'; fol_done
-ck fol-prompt-pasted-restored "keys=<CR> pastes=1 sent=see a${NL}b${NL}c${NL}d${NL}<CR>" "keys=$(keys) pastes=$(pastes) sent=$(cat "$CC/submitted" 2>/dev/null)"
+ck fol-prompt-pasted-restored "keys=<CR> pastes=0 sent=see [Pasted text #2 +3 lines]${NL}<CR>" "keys=$(keys) pastes=$(pastes) sent=$(cat "$CC/submitted" 2>/dev/null)"
 
 # 繼續: only into an empty box
 stash_box 'something else'; SMART_COMPACT_RESTORE_WAIT_SEC=$EXPIRE fol - 'something else' interrupted=1; fol_done
@@ -143,14 +146,11 @@ on_back "mv '$CC/stash' '$CC/rows'; printf '↓ 3 more' > '$CC/more'; bash '$T/c
 send PostCompact --arg trigger manual; fol_done
 ck fol-unreadable-stops-early "fast=yes note=yes" "fast=$([ -s "$CC/back-at" ] && [ $(( $(date +%s) - $(cat "$CC/back-at") )) -le 4 ] && echo yes || echo no) note=$(log_has 'not compared')"
 
-# no stash, but the box shows only part of the prompt (overflow): a follower waits it out, then compares
+# no stash, the box shows only the end of the prompt (overflow): those rows are found in the prompt, CR at once (#136)
 cc_reset 'line 7' 'line 8'; printf '↑ 6 more' > "$CC/more"; cc_draw
-reset; hw_state phase=compacting; printf '%s' $'line 7\nline 8' > "$SDIR/smart-compact-prompt"
-on_back "rm -f '$CC/more'; bash '$T/cc.sh' draw"
+reset; hw_state phase=compacting; printf '%s' $'line 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8' > "$SDIR/smart-compact-prompt"
 send PostCompact --arg trigger manual
-ck fol-more-waits "keys= rc=0" "keys=$(keys) rc=$RC"
-fol_done
-ck fol-more-then-cr "<CR>" "$(keys)"
+ck fol-more-partial-cr "keys=<CR> follower=no" "keys=$(keys) follower=$(grep -q 'follower started' "$LOG" 2>/dev/null && echo yes || echo no)"
 
 # ---- a draft another session's nudge cleared out of the box (#100) ----
 # The nudge leaves the rows in this session's smart-compact-draft; the compact is not the forced flow's (standby),

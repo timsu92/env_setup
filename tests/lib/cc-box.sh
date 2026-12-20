@@ -49,7 +49,9 @@
 # line over 800 characters as `[Pasted text #N]`, with the footer `paste again
 # to expand`; the text behind placeholder N is $CC/pastes/N. Pasting the same
 # text again while its placeholder is in the box expands it in place.
-# cc_pasted <N> <text> registers a placeholder the test put into the rows itself.
+# cc_pasted <N> <text> registers a placeholder the test put into the rows itself. A bracketed paste
+# of a line of $CC/images (an image file's path) shows as `[Image #N]`, numbered with the pastes. M-Enter
+# starts a new row.
 CC="$T/cc"; mkdir -p "$CC" "$T/screens"
 export CC FAKE_SCREEN_DIR="$T/screens"
 cat > "$T/cc.sh" <<'CCEOF'
@@ -111,6 +113,11 @@ paste() {
     done
     [ -z "$t" ] || append "$t"
     return
+  fi
+  # an image file's path (listed in $CC/images) becomes `[Image #N]`, numbered with the pastes
+  if [ -e "$CC/images" ] && grep -qxF -- "$t" "$CC/images"; then
+    k=$(( $(cat "$CC/paste-n" 2>/dev/null || echo 0) + 1 )); echo "$k" > "$CC/paste-n"
+    append "[Image #$k]"; return
   fi
   [ -s "$CC/rows" ] && mapfile -t rows < "$CC/rows"
   mkdir -p "$CC/pastes"
@@ -217,6 +224,7 @@ for k in "${keys[@]}"; do
       printf '%s\n' "${rows[@]}" > "$CC/rows"; [ "${#rows[@]}" -gt 0 ] || : > "$CC/rows"
       continue ;;
     C-e) r="${rows[cr]:-}"; ccol=${#r}; moved=1 ;;
+    M-Enter) [ "${#rows[@]}" -gt 0 ] || rows=(''); rows+=(''); cr=$((${#rows[@]} - 1)); ccol=0; moved=1 ;;
     Down)
       if [ "$cr" -lt $((${#rows[@]} - 1)) ]; then cr=$((cr + 1)); else echo "Down on the last row" >> "$CC/violations"; fi
       r="${rows[cr]:-}"; [ "$ccol" -le "${#r}" ] || ccol=${#r}; moved=1 ;;

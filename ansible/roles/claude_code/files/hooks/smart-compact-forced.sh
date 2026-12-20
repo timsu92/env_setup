@@ -32,14 +32,6 @@ SMART_COMPACT_STOP_TEXT='帳號用量已到上限，系統已排定在這個回�
 SMART_COMPACT_FORCED_COMPACT_TEXT='這次 compact 是因為帳號用量到上限，工作被中途打斷。摘要請保留正在進行的工作做到哪一步、下一步要做什麼、還在背景執行的 subagent 與 shell，以及每一個還在等使用者回答的問題。compact 之後依摘要接著做。'
 SMART_COMPACT_BLOCK_REASON='帳號用量已到上限，系統先壓縮對話並切換帳號，完成後會自動送出這則 prompt。'
 
-# __box_render <width> < text: the rows the input box shows for the text, one per line.
-__box_render() {
-  SC_TXT="$(cat; printf x)" SC_W="$1" LC_ALL=C awk "$__BOX_AWK_U8"'
-    BEGIN { u8init(); t = ENVIRON["SC_TXT"]; t = substr(t, 1, length(t) - 1)
-      w = ENVIRON["SC_W"] + 0; if (w < 2) w = 2
-      m = layout(t, w); for (k = 1; k <= m; k++) print ROWS[k] }'
-}
-
 __stamp_turn() {
   [ -n "$SDIR" ] || return 0
   mkdir -p "$SDIR"
@@ -92,7 +84,7 @@ __forced_phase() {
   case "$1" in queued|stopping) ;; *) FORCED_box_wait_pid=0 FORCED_box_wait_start=0 ;; esac
   if [ "$1" = idle ]; then
     FORCED_stop_pending=0 FORCED_interrupted=0 FORCED_pc_pid=''
-    rm -f "$PROMPT_FILE" "$DRAFT_FILE" "$PROMPT_HOOK_FILE" 2>/dev/null
+    rm -f "$PROMPT_FILE" "$PROMPT_IMAGES_FILE" "$DRAFT_FILE" "$PROMPT_HOOK_FILE" 2>/dev/null
   fi
   return 0
 }
@@ -265,13 +257,14 @@ __forced_start() {
     prompt)
       [ "$queued" = 0 ] && [ "$unsure" = 0 ] || SC_stop_pending=1
       tmp="$(mktemp "$PROMPT_FILE.XXXXXX" 2>/dev/null)" \
-        && { printf '%s' "$(__hook_field prompt)" > "$tmp" && mv -f "$tmp" "$PROMPT_FILE" || rm -f "$tmp"; } 2>/dev/null ;;
+        && { printf '%s' "$(__hook_field prompt)" > "$tmp" && mv -f "$tmp" "$PROMPT_FILE" || rm -f "$tmp"; } 2>/dev/null
+      __forced_keep_images ;;
   esac
   # (the user's flags as this write leaves them: a rollback much later must not undo what the user said since)
   n_flags="$SC_pause|$SC_suppress|$SC_suppress_key|$SC_suppress_win|$SC_suppress_resets"
   __forced_draft_write
   if ! __state_write "$SDIR"; then
-    rm -f "$PROMPT_FILE" "$DRAFT_FILE" 2>/dev/null
+    rm -f "$PROMPT_FILE" "$PROMPT_IMAGES_FILE" "$DRAFT_FILE" 2>/dev/null
     __unlock
     return 1
   fi
@@ -282,7 +275,7 @@ __forced_start() {
     if [ -z "$fpid" ] || ! __forced_box_wait_handover "$fpid"; then
       [ -z "$fpid" ] || kill "$fpid" 2>/dev/null
       __forced_undo $$
-      rm -f "$PROMPT_FILE" 2>/dev/null
+      rm -f "$PROMPT_FILE" "$PROMPT_IMAGES_FILE" 2>/dev/null
       return 1
     fi
   else
@@ -319,7 +312,7 @@ __forced_sent() {
   [ "$rc" != 0 ] || return 0
   if __forced_undo "${2:-}"; then
     FORCED_UNDONE=1
-    rm -f "$PROMPT_FILE" 2>/dev/null
+    rm -f "$PROMPT_FILE" "$PROMPT_IMAGES_FILE" 2>/dev/null
   fi
   # (/compact went in without its CR: these rows are all that is left of the draft, so they stay)
   if [ "$rc" = 3 ] && [ -n "$BOX_SAVED_PATH" ]; then
@@ -584,7 +577,7 @@ __on_precompact() {
 __on_session_start() {
   case "$(__hook_field source)" in startup|resume|clear) ;; *) return 0 ;; esac
   [ -n "$SDIR" ] || return 0
-  rm -f "$PROMPT_FILE" "$DRAFT_FILE" "$PROMPT_HOOK_FILE" 2>/dev/null
+  rm -f "$PROMPT_FILE" "$PROMPT_IMAGES_FILE" "$DRAFT_FILE" "$PROMPT_HOOK_FILE" 2>/dev/null
   [ -e "$STATE_FILE" ] || return 0
   __lock "$LOCK" || return 0
   __forced_read
@@ -676,27 +669,6 @@ __forced_still() {
   return 1
 }
 
-# __forced_expand <backend words...> <rows>: pastes each of the blocked prompt's pasted texts once more, which
-# expands each placeholder in place, then compares again. Only when the box's placeholders are exactly
-# those pastes; the user's own paste in a draft is not pasted into.
-__forced_expand() {
-  local want="$4" i m
-  local -a ph
-  [ "$FORCED_CMP" = unreadable ] && [ "$FORCED_CMP_MORE" = 0 ] && [ "${#PASTED_PARTS[@]}" -gt 0 ] || return 0
-  mapfile -t ph < <(printf '%s\n' "$FORCED_CMP_ROWS" | __pasted_find)
-  [ "${#ph[@]}" = "${#PASTED_PARTS[@]}" ] || return 0
-  for ((i = 0; i < ${#ph[@]}; i++)); do
-    m="$(__pasted_expect "${PASTED_PARTS[i]}")" || return 0
-    [ "${ph[i]#* }" = "$m" ] || return 0
-  done
-  # (one more look before pasting)
-  __forced_still draft "$@" || { FORCED_CMP="$FORCED_STILL"; return 0; }
-  for ((i = 0; i < ${#PASTED_PARTS[@]}; i++)); do
-    __mux_paste "$1" "$2" "$3" "${PASTED_PARTS[i]}" || return 0
-  done
-  __forced_box_compare "$@" "$want"
-}
-
 # __forced_after <how> <backend words...>: what goes into the box after the compact (the rules are in
 # docs/smart-compact.md, story 2). <how>:
 #   now     in PostCompact: the box already holds what it will hold. A box that cannot be read
@@ -705,7 +677,7 @@ __forced_expand() {
 #           PostCompact hook are over, so this waits for both.
 #   wait    in the follower: a box that cannot be read whole is checked until it can.
 __forced_after() {
-  local how="$1" w want end restored=0 i
+  local how="$1" want end restored=0
   shift
   if [ "$how" = restore ]; then
     end=$(( $(date +%s) + SMART_COMPACT_RESTORE_GIVEUP_SEC ))
@@ -736,16 +708,9 @@ __forced_after() {
     __forced_after_draft "$@"
     return 0
   fi
-  PASTED_TEXT='' PASTED_PARTS=()
-  if [ "$FORCED_had_prompt" = 1 ]; then
-    w="$(__mux_pane_width "$2" "$3")" || { __forced_note "the blocked prompt was not resubmitted (no pane width)"; return 0; }
-    __pasted_split "$FORCED_prompt"
-    want="$(printf '%s' "$PASTED_TEXT" | __box_render $((w - 4)))"
-  else
-    want="$FORCED_draft_rows"
-  fi
+  if [ "$FORCED_had_prompt" = 1 ]; then __forced_after_prompt "$how" "$restored" "$@"; return 0; fi
+  want="$FORCED_draft_rows"
   __forced_box_compare "$@" "$want"
-  __forced_expand "$@" "$want"
   if [ "$FORCED_CMP" = unreadable ]; then
     case "$how" in
       now) __forced_spawn_after wait "$@"; return 0 ;;
@@ -754,31 +719,75 @@ __forced_after() {
         while [ "$FORCED_CMP" = unreadable ] && [ "$(date +%s)" -lt "$end" ] && __proc_claude_alive; do
           sleep "$SMART_COMPACT_BOX_POLL_SEC"
           __forced_box_compare "$@" "$want"
-          __forced_expand "$@" "$want"
         done
         __proc_claude_alive || { __forced_note "claude is gone, nothing typed"; return 0; } ;;
     esac
   fi
-  if [ "$FORCED_had_prompt" = 1 ]; then
-    if [ "$FORCED_CMP" = empty ] && { [ "$how" = restore ] && [ "$restored" = 0 ] || [ "${FORCED_prompt:0:1}" = / ]; }; then
-      if ! __forced_still empty "$@"; then
-        __forced_note "the blocked prompt was not resubmitted (input box: $FORCED_STILL)"; return 0
-      elif __mux_put "$@" "$PASTED_TEXT"; then
-        __forced_box_compare "$@" "$want"
-      else
-        __forced_note "the blocked prompt was not put back (the keys or the paste failed)"; return 0
-      fi
+  __forced_after_draft "$@"
+}
+
+# __forced_keep_images: the hook input's image paths into PROMPT_IMAGES_FILE (none: no file). The caller has
+# just written PROMPT_FILE.
+__forced_keep_images() {
+  local tmp paths
+  rm -f "$PROMPT_IMAGES_FILE" 2>/dev/null
+  paths="$(__hook_image_paths)"
+  [ -n "$paths" ] || return 0
+  tmp="$(mktemp "$PROMPT_IMAGES_FILE.XXXXXX" 2>/dev/null)" \
+    && { printf '%s\n' "$paths" > "$tmp" && mv -f "$tmp" "$PROMPT_IMAGES_FILE" || rm -f "$tmp"; } 2>/dev/null
+  return 0
+}
+
+# __forced_prompt_compare <backend words...>: compares the box with the blocked prompt (__prompt_same) once two
+# reads 0.2 s apart are the same, so a box still changing is not compared halfway. FORCED_CMP: same,
+# differs, empty, dialog, queued or unsure.
+__forced_prompt_compare() {
+  local prev='' cur='' more i box
+  FORCED_CMP=differs
+  for ((i = 0; i < 5; i++)); do
+    box="$(__mux_inputbox_state "$1" "$2" "$3")"
+    case "$box" in
+      empty|placeholder) FORCED_CMP=empty; return 0 ;;
+      draft) ;;
+      dialog|queued) FORCED_CMP="$box"; return 0 ;;
+      *) FORCED_CMP=unsure; return 0 ;;
+    esac
+    cur="$(__mux_box_read "$2" "$3")" || { FORCED_CMP=unsure; return 0; }
+    [ -n "$prev" ] && [ "$cur" = "$prev" ] && break
+    prev="$cur" cur=''
+    sleep 0.2
+  done
+  [ -n "$cur" ] || return 0
+  read -r _ more _ <<< "${cur%%$'\n'*}"
+  if printf '%s\n' "${cur#*$'\n'}" | __prompt_same "$FORCED_prompt" "$more"; then FORCED_CMP=same; fi
+}
+
+# __forced_after_prompt <how> <restored 0|1> <backend words...>: a CR only when the box shows the blocked prompt.
+# Claude Code does not put back a slash command, nor a prompt whose stash never came back (`restore` with
+# <restored> 0): then the prompt goes into the empty box first.
+__forced_after_prompt() {
+  local how="$1" restored="$2"
+  shift 2
+  __forced_prompt_compare "$@"
+  if [ "$FORCED_CMP" = empty ] && { [ "$how" = restore ] && [ "$restored" = 0 ] || [ "${FORCED_prompt:0:1}" = / ]; }; then
+    if ! __forced_still empty "$@"; then
+      __forced_note "the blocked prompt was not resubmitted (input box: $FORCED_STILL)"; return 0
     fi
-    if [ "$FORCED_CMP" = same ]; then
-      if __forced_still draft "$@"; then __mux_cr "$@" || true
-      else __forced_note "the blocked prompt was not resubmitted (input box: $FORCED_STILL)"
-      fi
-      return 0
+    __prompt_put "$@" "$FORCED_prompt" "${FORCED_prompt_images:-}" "$SDIR"
+    case $? in
+      0) ;;
+      2) __forced_note "the blocked prompt was put back but not resubmitted (an image file is gone, its [Image #N] is only text)"; return 0 ;;
+      *) __forced_note "the blocked prompt was not put back (the keys or the paste failed)"; return 0 ;;
+    esac
+    __forced_prompt_compare "$@"
+  fi
+  if [ "$FORCED_CMP" = same ]; then
+    if __forced_still draft "$@"; then __mux_cr "$@" || true
+    else __forced_note "the blocked prompt was not resubmitted (input box: $FORCED_STILL)"
     fi
-    __forced_note "the blocked prompt was not resubmitted (input box: $FORCED_CMP)"
     return 0
   fi
-  __forced_after_draft "$@"
+  __forced_note "the blocked prompt was not resubmitted (input box: $FORCED_CMP)"
 }
 
 # __forced_after_draft <backend words...>: a note on FORCED_CMP, and 繼續 only into an empty box.
@@ -872,9 +881,10 @@ __forced_hold_foreign() {
   if [ "$FORCED_phase" = waiting ]; then
     # (before going idle, which deletes PROMPT_FILE and DRAFT_FILE)
     if __proc_claude_alive; then
-      go=1 FORCED_had_prompt=0 FORCED_prompt='' FORCED_prompt_hook=''
+      go=1 FORCED_had_prompt=0 FORCED_prompt='' FORCED_prompt_images='' FORCED_prompt_hook=''
       if [ -r "$PROMPT_FILE" ]; then
         FORCED_had_prompt=1; FORCED_prompt="$(cat "$PROMPT_FILE" 2>/dev/null)"
+        FORCED_prompt_images="$(cat "$PROMPT_IMAGES_FILE" 2>/dev/null)"
         FORCED_prompt_hook="$(cat "$PROMPT_HOOK_FILE" 2>/dev/null)"
       fi
       # (only a nudge's file counts)
@@ -905,6 +915,7 @@ __forced_hold_prompt() {
   tmp="$(mktemp "$PROMPT_FILE.XXXXXX" 2>/dev/null)" \
     && { printf '%s' "$(__hook_field prompt)" > "$tmp" && mv -f "$tmp" "$PROMPT_FILE" || { rm -f "$tmp"; false; }; } 2>/dev/null \
     || { __unlock; return 1; }
+  __forced_keep_images
   rm -f "$PROMPT_HOOK_FILE" 2>/dev/null
   if [ -n "$hook" ]; then
     tmp="$(mktemp "$PROMPT_HOOK_FILE.XXXXXX" 2>/dev/null)" \
@@ -1033,9 +1044,10 @@ __on_post_compact() {
   __forced_read
   if [ "$FORCED_phase" != waiting ]; then __unlock; __forced_cs_leave; return 0; fi
   # (in the lock that goes idle, which deletes the files: a prompt blocked while it waited is read here)
-  FORCED_had_prompt=0 FORCED_prompt='' FORCED_prompt_hook='' FORCED_draft_mode='' FORCED_draft_readable=0 FORCED_draft_rows=''
+  FORCED_had_prompt=0 FORCED_prompt='' FORCED_prompt_images='' FORCED_prompt_hook='' FORCED_draft_mode='' FORCED_draft_readable=0 FORCED_draft_rows=''
   if [ -r "$PROMPT_FILE" ]; then
     FORCED_had_prompt=1; FORCED_prompt="$(cat "$PROMPT_FILE" 2>/dev/null)"
+    FORCED_prompt_images="$(cat "$PROMPT_IMAGES_FILE" 2>/dev/null)"
     FORCED_prompt_hook="$(cat "$PROMPT_HOOK_FILE" 2>/dev/null)"
   fi
   if [ -r "$DRAFT_FILE" ]; then
@@ -1073,6 +1085,8 @@ SDIR="$(__session_dir "$(__hook_field transcript_path)" "$(__hook_field session_
 STATE_FILE="$SDIR/smart-compact-state"
 LOCK="$SDIR/smart-compact-state.lock"
 PROMPT_FILE="$SDIR/smart-compact-prompt"
+# The blocked prompt's image paths (attachments[].file_path), one per line, next to PROMPT_FILE.
+PROMPT_IMAGES_FILE="$SDIR/smart-compact-prompt-images"
 # The draft this flow cleared out of the box before its /compact (format in docs/smart-compact.md).
 DRAFT_FILE="$SDIR/smart-compact-draft"
 # `<pid> <start>` of the entry that ran the UserPromptSubmit hook which blocked a prompt while a PostCompact waited.

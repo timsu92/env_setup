@@ -1009,3 +1009,185 @@ __pasted_split() {
   done
   PASTED_TEXT+="$p"
 }
+
+# ---- the blocked prompt (compared with the box after the compact, put back when Claude Code did not) ----
+# The rules are in docs/smart-compact.md (story 2, a prompt that starts the flow).
+
+# __prompt_same <prompt> <more> < rows: rc 0 when the box's rows (__mux_box_read without its first line)
+# show the prompt the hook got, else 1. With <more> 1 the box shows only part of its rows, which then
+# only have to be found in the prompt in order. Byte-based (LC_ALL=C).
+__prompt_same() {
+  SC_PROMPT="$1" SC_MORE="$2" SC_TXT="$(cat; printf x)" LC_ALL=C awk '
+    # mseg(a, b, j): elements K[a..b] matched from byte j of O; the byte after them, or -1
+    function mseg(a, b, j,    x, e, c) {
+      for (x = a; x <= b; x++) {
+        e = K[x]
+        if (e == "O") { if (substr(O, j, 1) == " ") j++; continue }
+        c = (e == "W") ? " " : (e == "P") ? "\002" : (e == "I") ? "\003" : substr(e, 2)
+        if (substr(O, j, 1) != c) return -1
+        j++
+      }
+      return j
+    }
+    function isph(e) { return e == "P" || e == "I" || e == "S" }
+    BEGIN {
+      t = ENVIRON["SC_TXT"]; t = substr(t, 1, length(t) - 1); sub(/\n+$/, "", t)
+      gsub(/\n/, "\001", t); n = length(t)
+      # Placeholders are found with every space and row break taken out, so one wrapped at a space and
+      # one cut anywhere are both found.
+      s = ""; m = 0
+      for (i = 1; i <= n; i++) { c = substr(t, i, 1); if (c != " " && c != "\001") { s = s c; MAP[++m] = i } }
+      re = "\\[(Pastedtext#[0-9]+(\\+[0-9]+lines)?|Image#[0-9]+|\\.\\.\\.Truncatedtext#[0-9]+\\+[0-9]+lines\\.\\.\\.|\342\234\246Teamsetupguide#[0-9]+)\\]"
+      off = 0; rest = s
+      while (match(rest, re)) {
+        a = off + RSTART; b = off + RSTART + RLENGTH - 1; ph = substr(rest, RSTART, RLENGTH)
+        PE[MAP[a]] = MAP[b]; PT[MAP[a]] = (ph ~ /^\[Pasted/) ? "P" : (ph ~ /^\[Image/) ? "I" : "S"
+        off = b; rest = substr(s, b + 1)
+      }
+      # The box as elements: L<byte>, W (spaces, maybe with row breaks), O (row breaks only: a space or
+      # nothing), P/I (a paste/an image) and S (any stretch).
+      k = 0; i = 1
+      while (i <= n) {
+        if (i in PE) { R[++k] = PT[i]; i = PE[i] + 1; continue }
+        c = substr(t, i, 1)
+        if (c == " " || c == "\001") {
+          sp = 0
+          while (i <= n && !(i in PE) && ((c = substr(t, i, 1)) == " " || c == "\001")) { if (c == " ") sp = 1; i++ }
+          R[++k] = sp ? "W" : "O"; continue
+        }
+        R[++k] = "L" c; i++
+      }
+      # (spaces at either end or next to a placeholder are not compared)
+      nk = 0
+      for (i = 1; i <= k; i++) {
+        if ((R[i] == "W" || R[i] == "O") && (i == 1 || i == k || isph(R[i - 1]) || isph(R[i + 1]))) continue
+        K[++nk] = R[i]
+      }
+      # The prompt: each <pasted_content> is \002, each [Image #N] outside them \003, whitespace one space.
+      p = ENVIRON["SC_PROMPT"]; O = ""
+      while ((i = index(p, "<pasted_content id=\"")) > 0) {
+        pre = substr(p, 1, i - 1); r = substr(p, i + 20)
+        j = index(r, "\""); if (j == 0) break
+        id = substr(r, 1, j - 1); r = substr(r, j + 1)
+        if (substr(r, 1, 1) != ">") break
+        cl = "</pasted_content id=\"" id "\">"; j = index(r, cl); if (j == 0) break
+        gsub(/\[Image #[0-9]+\]/, "\003", pre)
+        O = O pre "\002"; p = substr(r, j + length(cl))
+      }
+      gsub(/\[Image #[0-9]+\]/, "\003", p); O = O p
+      gsub(/[ \t\r\n]+/, " ", O)
+      gsub(/ ?\002 ?/, "\002", O); gsub(/ ?\003 ?/, "\003", O)
+      sub(/^ /, "", O); sub(/ $/, "", O)
+      len = length(O)
+      # Segments between the S elements; with <more>, the rows shown can start and end anywhere.
+      more = (ENVIRON["SC_MORE"] == 1); ns = 1; SA[1] = 1
+      for (i = 1; i <= nk; i++) if (K[i] == "S") { SB[ns] = i - 1; SA[++ns] = i + 1 }
+      SB[ns] = nk
+      j = 1
+      for (q = 1; q <= ns; q++) {
+        first = (q == 1 && !more); last = (q == ns && !more)
+        if (first) {
+          r = mseg(SA[q], SB[q], 1)
+          if (r < 0 || (last && r != len + 1)) exit 1
+          j = r; continue
+        }
+        found = 0
+        for (x = j; x <= len + 1; x++) {
+          r = mseg(SA[q], SB[q], x)
+          if (r < 0 || (last && r != len + 1)) continue
+          found = 1; break
+        }
+        if (!found) exit 1
+        j = r
+      }
+      exit 0
+    }'
+}
+
+# __prompt_plan < /dev/null (SC_PROMPT): the keys that put the prompt back, as records ending in \036: first
+# C<number of images>, then T<text to type> (at most 200 characters, see __prompt_put), N (a newline),
+# P<text to paste> or I<N of [Image #N]>. Each <pasted_content> is one paste, with a newline added when
+# its text has one (Claude Code dropped a final newline of the paste and adds it back to the count).
+__prompt_plan() {
+  SC_PROMPT="$1" LC_ALL=C awk "$__BOX_AWK_U8"'
+    function emit(r) { OUT = OUT r "\036" }
+    function text(s,    lines, nl, a, i, j, m, pre, num, chunk, c) {
+      nl = split(s, lines, "\n")
+      for (a = 1; a <= nl; a++) {
+        if (a > 1) emit("N")
+        s = lines[a]
+        while (s != "") {
+          if (match(s, /\[Image #[0-9]+\]/)) { pre = substr(s, 1, RSTART - 1); num = substr(s, RSTART + 8, RLENGTH - 9); s = substr(s, RSTART + RLENGTH) }
+          else { pre = s; num = ""; s = "" }
+          m = u8split(pre); chunk = ""; c = 0
+          for (i = 1; i <= m; i++) { chunk = chunk CH[i]; if (++c == 200) { emit("T" chunk); chunk = ""; c = 0 } }
+          if (chunk != "") emit("T" chunk)
+          if (num != "") { emit("I" num); NI++ }
+        }
+      }
+    }
+    BEGIN { u8init(); p = ENVIRON["SC_PROMPT"]; OUT = ""; NI = 0
+      while ((i = index(p, "<pasted_content id=\"")) > 0) {
+        pre = substr(p, 1, i - 1); r = substr(p, i + 20)
+        j = index(r, "\""); if (j == 0) break
+        id = substr(r, 1, j - 1); r = substr(r, j + 1)
+        if (substr(r, 1, 1) != ">") break
+        cl = "</pasted_content id=\"" id "\">"; j = index(r, cl); if (j == 0) break
+        body = substr(r, 2, j - 2); r = substr(r, j + length(cl))
+        sub(/\n\n$/, "", pre); sub(/^\n/, "", body); sub(/\n$/, "", body); sub(/^\n/, "", r)
+        # (the one more newline Claude Code puts before text that follows, unless that is the next paste)
+        if (index(r, "\n\n<pasted_content id=\"") != 1) sub(/^\n/, "", r)
+        text(pre)
+        emit("P" body (index(body, "\n") ? "\n" : ""))
+        p = r
+      }
+      text(p)
+      printf "C%d\036%s", NI, OUT }' </dev/null
+}
+
+# __prompt_box_count <socket> <pane> <placeholder start without spaces>: how many the box shows
+__prompt_box_count() {
+  local __t
+  __t="$(__mux_box_text "$1" "$2")" || __t=''
+  __t="${__t//"$3"/$'\n'}"
+  __t="${__t//[!$'\n']/}"
+  printf '%s' "${#__t}"
+}
+
+# __prompt_put <backend words...> <prompt> <image paths, one per line> <session dir>: puts the prompt into
+# the box without a CR. Text is typed (a newline is M-Enter), each paste pasted, and each image pasted as
+# its file's path: the k-th [Image #N] is the k-th path when there are as many paths as images, else
+# <session dir>/images/<N>.*. Claude Code takes a long typed text for a paste (around 800 characters at
+# once), hence at most 200 per send-keys. A paste and an image show up a moment later, so the next key
+# waits for them (up to 2 s). rc 0, 1 when a key or a paste failed, 2 when an image file is missing (its
+# [Image #N] typed as text instead).
+__prompt_put() {
+  local rec kind k=0 nimg=0 f before i rc=0
+  local -a paths=()
+  [ "${1:-}" = tmux ] || return 1
+  [ -n "$5" ] && mapfile -t paths <<< "$5"
+  while IFS= read -r -d $'\036' rec; do
+    kind="${rec:0:1}" rec="${rec:1}"
+    case "$kind" in
+      C) nimg="$rec" ;;
+      T) __mux_type "$1" "$2" "$3" "$rec" || return 1 ;;
+      N) __mux_key "$1" "$2" "$3" M-Enter || return 1 ;;
+      P)
+        before="$(__mux_box_text "$2" "$3")"
+        __mux_paste "$1" "$2" "$3" "$rec" || return 1
+        for ((i = 0; i < 40; i++)); do [ "$(__mux_box_text "$2" "$3")" != "$before" ] && break; sleep 0.05; done ;;
+      I)
+        f=''
+        if [ "${#paths[@]}" = "$nimg" ]; then f="${paths[k]}"; else f="$(compgen -G "$6/images/$rec.*" | head -n 1)"; fi
+        k=$((k + 1))
+        if [ -z "$f" ] || [ ! -r "$f" ]; then
+          __mux_type "$1" "$2" "$3" "[Image #$rec]" || return 1
+          rc=2; continue
+        fi
+        before="$(__prompt_box_count "$2" "$3" '[Image#')"
+        __mux_paste "$1" "$2" "$3" "$f" || return 1
+        for ((i = 0; i < 40; i++)); do [ "$(__prompt_box_count "$2" "$3" '[Image#')" -gt "$before" ] && break; sleep 0.05; done ;;
+    esac
+  done < <(__prompt_plan "$4")
+  return "$rc"
+}

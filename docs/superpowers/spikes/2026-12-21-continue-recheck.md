@@ -102,6 +102,13 @@
 - **程序樹**：hook 是 claude 的子程序 `/bin/sh -c /probe/cups-hook.sh`，Bash 工具是 `/bin/bash -c source …shell-snapshots…`，兩者用 `/bin/sh -c` 與 `/bin/bash -c` 分得開。`phook`：用 `__forced_hook_running` (claude 的 `/bin/sh -c` 子程序裡有沒有在 Enter 後 0.5 秒內開始、還沒結束的) 每 0.5 秒看一次，+0.0 到 +3.3 是 yes，+3.9 之後是 no，跟 hook 等 4 秒一致
 - **放行會不會清框**：`pclear`：hook 等待中 (+2 秒) 手動按 Ctrl+S 把草稿叫回框裡。hook 放行 (`c1`) 時框沒有被清，草稿留著，暫存位是空的。hook 擋下 (`c2`) 時 CONT 接在草稿下面放回 (`DRAFT-c2 x|CONT-c2`)，草稿也沒有不見
 - **hook 的指令列是設定原文**：`pplug` 用 `--plugin-dir` 載入一個 plugin (`hooks.json` 的指令是 `${CLAUDE_PLUGIN_ROOT}/slow.sh`)，再在專案的 `.claude/settings.local.json` 放 `"$HOME"/proj-hook.sh arg1`，送出 prompt 時 claude 的子程序是 `/bin/sh|-c|${CLAUDE_PLUGIN_ROOT}/slow.sh` 與 `/bin/sh|-c|"$HOME"/proj-hook.sh arg1`，都沒有展開。`pinst` 從本機 marketplace 安裝同一個 plugin (`claude plugin marketplace add`、`claude plugin install`，不需要網路)：`installed_plugins.json` 是 `{"version":2,"plugins":{"plg@localmkt":[{"installPath":"…/cache/localmkt/plg/0.0.1",…}]}}`，`settings.json` 的 `enabledPlugins` 是 `{"plg@localmkt":true}`，hook 的指令列一樣是 `/bin/sh|-c|${CLAUDE_PLUGIN_ROOT}/slow.sh`。用這份清單比對的 `__forced_hook_running` 在 hook 等待的 3 秒內是 running，之後是 none
+- **`/bin/sh` 不會把單一指令 exec 掉** (#135 第 3、4 輪補測)：比對靠的是 `/bin/sh -c <指令>` 這個程序在 hook 跑完前一直留著。2.1.353 image (ubuntu:24.04) 的 `/bin/sh` 是 dash `0.5.12-6ubuntu5` (`/usr/bin/dash`)。在 container 裡背景跑下面四種形狀，0.5 秒後讀 `/proc/<pid>/cmdline` (`|` 是 NUL)：
+  - `/bin/sh -c /tmp/x.sh`：`/bin/sh|-c|/tmp/x.sh`，子程序 `/bin/bash|/tmp/x.sh`
+  - `/bin/sh -c "/tmp/x.sh arg1"`：`/bin/sh|-c|/tmp/x.sh arg1`，子程序 `/bin/bash|/tmp/x.sh|arg1`
+  - `/bin/sh -c "sleep 2"`：`/bin/sh|-c|sleep 2`
+  - `/bin/sh -c "sleep 2 # c"`：`/bin/sh|-c|sleep 2 # c`
+
+  四種的 sh 程序都留著，cmdline 正好是 `/bin/sh`、`-c`、指令原文三個元素。真的 claude 底下 (`ptree`) 也一樣：`/bin/sh|-c|/probe/cups-hook.sh` 留著，它的子程序是 `/bin/bash|/probe/cups-hook.sh`。`/bin/sh` 是 bash 的系統會 exec 單一指令，那裡 hook 會被少算，結果是提早按 Ctrl+S，跟改成看 hook 之前的行為相同，不會掉草稿
 - 所以 hook 慢過 2.5 秒時，原本的程式會在「框空、提示還在」時提早按 Ctrl+S。放行時不會因此掉草稿，但擋下時框會變成草稿加「繼續」。現在的程式等這些 hook 結束、框靜止 1 秒才判斷
 
 ## 對 F5 的影響

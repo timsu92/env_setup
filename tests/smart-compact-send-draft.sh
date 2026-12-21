@@ -420,6 +420,32 @@ jq -n '{name: "pj", hooks: {UserPromptSubmit: [{hooks: [{type: "command", comman
 SPAWNER=''; BUSY=1 CPC_PRE="printf '3\\n繼續\\n' > '$CC/hook-late'; spawn_claude late '$T' 'sleep 3.2 # plugin.json' '--plugin-dir=$T/pj'" SC_CLAUDE_PID_CPC=1 cpc nohint 'fix the bug'
 ck cont-slow-hook-plugin-json-abs-dir "keys=C-s 繼續 <CR> box=fix the bug sent=繼續" "keys=$(k1) box=$(cc_rows) sent=$(cc_sent)"
 stop_spawners
+# (#135 round 4) plugin.json's other forms: `hooks` as a path (relative to the plugin), as paths (relative and
+# absolute), and as an object that wraps the events in another `hooks`
+pj_row() {
+  SPAWNER=''; BUSY=1 CPC_PRE="printf '3\\n繼續\\n' > '$CC/hook-late'; spawn_claude late '$T' '$2' '--plugin-dir=$T/$1'" SC_CLAUDE_PID_CPC=1 cpc nohint 'fix the bug'
+  ck "$3" "keys=C-s 繼續 <CR> box=fix the bug sent=繼續" "keys=$(k1) box=$(cc_rows) sent=$(cc_sent)"
+  stop_spawners
+}
+ups_file() { jq -n --arg c "$2" '{hooks: {UserPromptSubmit: [{hooks: [{type: "command", command: $c}]}]}}' > "$1"; }
+mkdir -p "$T/pjs/.claude-plugin" "$T/pjs/more" "$T/pja/.claude-plugin" "$T/pjh/.claude-plugin"
+jq -n '{name: "pjs", hooks: "./more/ups.json"}' > "$T/pjs/.claude-plugin/plugin.json"
+ups_file "$T/pjs/more/ups.json" 'sleep 3.2 # path'
+pj_row pjs 'sleep 3.2 # path' cont-slow-hook-plugin-json-path
+jq -n --arg a "$T/pja-abs.json" '{name: "pja", hooks: ["./rel.json", $a]}' > "$T/pja/.claude-plugin/plugin.json"
+ups_file "$T/pja/rel.json" 'sleep 3.2 # relative path'; ups_file "$T/pja-abs.json" 'sleep 3.2 # absolute path'
+pj_row pja 'sleep 3.2 # relative path' cont-slow-hook-plugin-json-paths-rel
+pj_row pja 'sleep 3.2 # absolute path' cont-slow-hook-plugin-json-paths-abs
+jq -n '{name: "pjh", hooks: {hooks: {UserPromptSubmit: [{hooks: [{type: "command", command: "sleep 3.2 # wrapped"}]}]}}}' > "$T/pjh/.claude-plugin/plugin.json"
+pj_row pjh 'sleep 3.2 # wrapped' cont-slow-hook-plugin-json-wrapped
+# an installed plugin turned on only by an inline --settings (no settings file enables it): its hook counts
+mkdir -p "$T/inl/hooks"; ups_file "$T/inl/hooks/hooks.json" 'sleep 3.2 # inline enabled'
+jq --arg p "$T/inl" '.plugins["inl@mk"] = [{scope: "user", installPath: $p}]' "$CLAUDE_CONFIG_DIR/plugins/installed_plugins.json" > "$T/ip.json"
+mv "$T/ip.json" "$CLAUDE_CONFIG_DIR/plugins/installed_plugins.json"
+IJSON='{"enabledPlugins":{"inl@mk":true}}'
+SPAWNER=''; BUSY=1 CPC_PRE="printf '3\\n繼續\\n' > '$CC/hook-late'; spawn_claude late '$T' 'sleep 3.2 # inline enabled' --settings \"\$IJSON\"" SC_CLAUDE_PID_CPC=1 cpc nohint 'fix the bug'
+ck cont-slow-hook-inline-enabled-plugin "keys=C-s 繼續 <CR> box=fix the bug sent=繼續" "keys=$(k1) box=$(cc_rows) sent=$(cc_sent)"
+stop_spawners
 # claude ends while 繼續's hook still runs: the follower stops at once, presses nothing more, and names the stash
 SPAWNER=''; BUSY=1 CPC_PRE="printf '6\\n繼續\\n' > '$CC/hook-late'; spawner late '$UPS_SLOW' SLOW=6; (sleep 1.5; kill \$SPAWNER) &" SC_CLAUDE_PID_CPC=1 cpc nohint 'fix the bug'
 ck cont-claude-gone-while-settling "keys=C-s 繼續 <CR> note=1" "keys=$(k1) note=$(grep -c 'claude is gone): it is in the stash' "$RLOG")"
@@ -508,6 +534,19 @@ EOC
 EOF
 CPC_STATE="interrupted=1 dirty=5" CPC_PRE="source '$T/ledger-pre'" cpc nohint 'fix the bug'
 ck cont-ledger-record-meanwhile "keys=C-s 繼續 <CR> box=fix the bug note=0" "keys=$(k1) box=$(cc_rows) note=$(grep -c 'a prompt went in meanwhile' "$RLOG")"
+# a ledger record lowers dirty (5 to 2), then a prompt of the user's raises it (to 3, still under 5): that prompt is
+# seen, so 繼續 does not go out
+cat > "$T/ledger-up-pre" <<EOF
+dialog_at_follower 8
+cat >> '$CC/on-capture' <<'EOC'
+n=\$(cat '$CC/dl' 2>/dev/null); f='$SDIR/smart-compact-state'
+[ "\$n" = 2 ] && sed -i 's/^dirty=.*/dirty=2/' "\$f"
+[ "\$n" = 4 ] && sed -i 's/^dirty=.*/dirty=3/' "\$f"
+true
+EOC
+EOF
+CPC_STATE="interrupted=1 dirty=5" CPC_PRE="source '$T/ledger-up-pre'" cpc nohint 'fix the bug'
+ck cont-ledger-then-prompt "keys= box=fix the bug note=1" "keys=$(k1) box=$(cc_rows) note=$(grep -c 'a prompt went in meanwhile' "$RLOG")"
 # a send that pauses (the draft's hook starts 2 s late, so the mark is not taken within a second) shows in
 # box_wait_pid, back to 0 once it goes on
 reset; cc_reset 'fix the bug'; echo "$HINT" > "$CC/hint"; echo 'my own stash' > "$CC/stash"; echo 2 > "$CC/hook-delay"

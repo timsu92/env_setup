@@ -891,10 +891,11 @@ __forced_continue_draft() {
   __state_read "$SDIR"; dirty="$SC_dirty"
   while :; do
     __proc_claude_alive || { __forced_cont_pause 0; __forced_note "claude is gone, nothing typed"; return 0; }
-    # (a prompt of the user's bumps dirty: it went in while this looked again, so the session goes on without 繼續; a
-    # ledger record lowers it, which is no prompt)
+    # (a prompt of the user's bumps dirty over the last look: it went in while this looked again, so the session goes on
+    # without 繼續; a ledger record lowers it, which is no prompt)
     __state_read "$SDIR"
     if [ "${SC_dirty:-0}" -gt "${dirty:-0}" ] 2>/dev/null; then __forced_cont_pause 0; __forced_note "繼續 not sent (a prompt went in meanwhile)"; return 0; fi
+    dirty="$SC_dirty"
     __box_look "$@"; rc=$?
     [ "$rc" = 0 ] && break
     if [ "$rc" = 1 ] && [ "$BOX_LOOK_WHY" != unsure ]; then
@@ -1035,8 +1036,9 @@ __forced_ups_hooks() {
   fi
   for f in "${sets[@]}"; do [ ! -e "$f" ] || files+=("$f"); done
   if [ -e "$cfg/plugins/installed_plugins.json" ]; then
-    # (enabledPlugins of every settings file, `name@marketplace` set to true)
-    en="$( [ "${#files[@]}" = 0 ] || jq -s '[.[] | .enabledPlugins? // {} | to_entries[] | select(.value == true) | .key]' "${files[@]}" 2>/dev/null)" || en=''
+    # (enabledPlugins of every settings file and inline --settings, `name@marketplace` set to true)
+    en="$( [ "$(( ${#files[@]} + ${#inline[@]} ))" = 0 ] || { [ "${#files[@]}" = 0 ] || cat "${files[@]}"; printf '%s\n' "${inline[@]}"; } |
+      jq -s '[.[] | .enabledPlugins? // {} | to_entries[] | select(.value == true) | .key]' 2>/dev/null)" || en=''
     if l="$(jq -r --argjson en "${en:-null}" '
         if (.plugins | type) == "object" and $en != null
         then .plugins | to_entries[] | select(.key as $k | $en | index($k)) | .value | .. | objects | .installPath? | strings

@@ -1076,6 +1076,7 @@ pid   專案      Claude                     context  cache     smart compact   
 | `SMART_COMPACT_SEND_RELEASE_TTL_SEC` | 600 | 放行了而一直沒被拿走的記號，放行之後多久就不再擋下 prompt | `smart-compact-input-field.sh` |
 | `SMART_COMPACT_SEND_WAIT_SEC` | 120 | hook 擋著輸入框草稿等控制端放行的上限，也是記號過期的年齡 | `smart-compact-input-field.sh` |
 | `SMART_COMPACT_CONT_SETTLE_SEC` | 2.5 | compact 完用 Ctrl+S 替草稿送「繼續」之後看框多久，最後 1 秒框一直剛好是「繼續」才當成被擋下 | `hooks/smart-compact-forced.sh` |
+| `SMART_COMPACT_MANAGED_DIR` | `/etc/claude-code` | (測試用) 讀 managed settings (`managed-settings.json` 與 `managed-settings.d/*.json`) 的目錄，用來找「繼續」的 `UserPromptSubmit` hook | `hooks/smart-compact-forced.sh` |
 | `SMART_COMPACT_PROMPT_HOOK_WAIT_SEC` | 10 | 送回被擋下的 prompt 之前，等擋下它的 hook 結束的上限 (故事 14) | `hooks/smart-compact-forced.sh` |
 | `SMART_COMPACT_TYPE_BACK_WAIT_SEC` | 30 | 指令後面多打的文字打回框裡之前，等這次 hook 結束的上限 (故事 20) | `hooks/smart-compact-planned.sh` |
 | `SMART_COMPACT_TYPE_BACK_TRIES` | 50 | 打回上面那段文字之前最多看幾次框 (每次隔 0.2 秒) | `hooks/smart-compact-planned.sh` |

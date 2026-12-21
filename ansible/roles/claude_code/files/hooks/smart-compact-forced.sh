@@ -696,10 +696,12 @@ __forced_still() {
 #   restore in the follower after a stash: Claude Code puts it back once the compact and the
 #           PostCompact hook are over, so this waits for both.
 #   wait    in the follower: a draft that cannot be read whole is checked until it can.
+#   continue in the follower: 繼續 past the draft in the box (__forced_continue_draft).
 # A blocked prompt is compared at once (__forced_after_prompt), never left to `wait`.
 __forced_after() {
   local how="$1" want end restored=0
   shift
+  if [ "$how" = continue ]; then __forced_continue_draft "$@"; return 0; fi
   if [ "$how" = restore ]; then
     end=$(( $(date +%s) + SMART_COMPACT_RESTORE_GIVEUP_SEC ))
     while { kill -0 "$FORCED_HOOK_PID" 2>/dev/null || kill -0 "$FORCED_FLOW_PID" 2>/dev/null; } && [ "$(date +%s)" -lt "$end" ]; do sleep 0.1; done
@@ -843,7 +845,8 @@ __forced_after_prompt() {
 }
 
 
-# __forced_after_draft <backend words...>: a note on FORCED_CMP, and 繼續 only into an empty box.
+# __forced_after_draft <backend words...>: a note on FORCED_CMP, and 繼續 into an empty box or past a draft that
+# is no nudge's (__forced_continue_later).
 __forced_after_draft() {
   if [ -n "$FORCED_draft_mode" ]; then
     case "$FORCED_CMP" in
@@ -857,12 +860,295 @@ __forced_after_draft() {
   if [ "$FORCED_CMP" = empty ] && __forced_still empty "$@"; then
     __mux_send "$@" "$SMART_COMPACT_CONTINUE_TEXT" || true
   else
-    case "$FORCED_CMP" in
-      empty) __forced_note "繼續 not sent (input box: $FORCED_STILL)" ;;
-      dialog|queued|unsure) __forced_note "繼續 not sent (input box: $FORCED_CMP)" ;;
+    case "$FORCED_CMP:$FORCED_draft_mode" in
+      empty:*) __forced_note "繼續 not sent (input box: $FORCED_STILL)" ;;
+      dialog:*|queued:*|unsure:*) __forced_note "繼續 not sent (input box: $FORCED_CMP)" ;;
+      *:|*:stash) __forced_continue_later "$@" ;;
       *) __forced_note "繼續 not sent (input box: draft)" ;;
     esac
   fi
+}
+
+# __forced_continue_later <backend words...>: __forced_continue_draft, in a follower (spawned here when this is
+# the PostCompact hook itself).
+__forced_continue_later() {
+  if [ "${FORCED_IN_FOLLOWER:-0}" = 1 ]; then __forced_continue_draft "$@"; else __forced_spawn_after continue "$@"; fi
+}
+
+# __forced_continue_draft <backend words...>: 繼續 past the draft in the box, in a follower once the hook is over:
+# Claude Code starts the draft's own UserPromptSubmit hook only after PostCompact's. Under the stash hint the
+# draft is sent for the hook to block (__send_draft); with no hint it is stashed with Ctrl+S, and 繼續's
+# accepted submit brings it back. A dialog, or a box (or a tall draft's first row) that cannot be read now, is
+# looked at again every SMART_COMPACT_BOX_POLL_SEC, up to SMART_COMPACT_RESTORE_GIVEUP_SEC, while claude runs and
+# no flow has started; meanwhile and while a send pauses, box_wait_pid is this process (`smart-compact status`).
+__forced_continue_draft() {
+  local end rc dirty t="$SMART_COMPACT_CONTINUE_TEXT"
+  end=$(( $(date +%s) + SMART_COMPACT_RESTORE_GIVEUP_SEC ))
+  while { { [ -n "${FORCED_HOOK_PID:-}" ] && kill -0 "$FORCED_HOOK_PID" 2>/dev/null; } \
+       || { [ -n "${FORCED_FLOW_PID:-}" ] && kill -0 "$FORCED_FLOW_PID" 2>/dev/null; }; } && [ "$(date +%s)" -lt "$end" ]; do
+    sleep 0.1
+  done
+  __state_read "$SDIR"; dirty="$SC_dirty"
+  while :; do
+    __proc_claude_alive || { __forced_cont_pause 0; __forced_note "claude is gone, nothing typed"; return 0; }
+    # (a prompt of the user's bumps dirty over the last look: it went in while this looked again, so the session goes on
+    # without 繼續; a ledger record lowers it, which is no prompt)
+    __state_read "$SDIR"
+    if [ "${SC_dirty:-0}" -gt "${dirty:-0}" ] 2>/dev/null; then __forced_cont_pause 0; __forced_note "繼續 not sent (a prompt went in meanwhile)"; return 0; fi
+    dirty="$SC_dirty"
+    __box_look "$@"; rc=$?
+    [ "$rc" = 0 ] && break
+    if [ "$rc" = 1 ] && [ "$BOX_LOOK_WHY" != unsure ]; then
+      __forced_cont_pause 0
+      __forced_note "繼續 not sent (input box: $([ "$BOX_LOOK_WHY" = slash ] && echo 'a draft that starts with /' || echo "$BOX_LOOK_WHY"))"
+      return 0
+    fi
+    if [ "$(date +%s)" -ge "$end" ] || ! __forced_cont_standby; then
+      __forced_cont_pause 0
+      __forced_note "繼續 not sent (input box: $([ "$rc" = 2 ] && echo dialog || echo 'cannot be read'); gave up)"
+      return 0
+    fi
+    __forced_cont_pause 1
+    sleep "$SMART_COMPACT_BOX_POLL_SEC"
+  done
+  __forced_cont_pause 0
+  case "$BOX_PLAN" in
+    none)
+      if __forced_still empty "$@"; then __mux_send "$@" "$t" || true
+      else __forced_note "繼續 not sent (input box: $FORCED_STILL)"
+      fi ;;
+    stash) __forced_continue_stash "$@" ;;
+    send)
+      SEND_DIR="$SDIR" SEND_ON_PAUSE=__forced_cont_pause SEND_ALIVE=__proc_claude_alive __send_draft "$t" "$@"; rc=$?
+      __forced_cont_pause 0
+      if ! __proc_claude_alive; then
+        # (no prompt of a session that is gone may find the mark or the release later, e.g. after a resume)
+        rm -f "$SDIR/smart-compact-send-mark" "$SDIR/smart-compact-send-taken" "$SDIR/smart-compact-send-release"
+        __forced_note "claude is gone, nothing more typed"; return 0
+      fi
+      case "$rc" in
+        0) __forced_note "繼續 sent past the draft, which the hook blocked back into the input box" ;;
+        1) __forced_note "繼續 not sent (input box: draft)" ;;
+        2) __forced_note "繼續 not sent; the draft was blocked back into the input box" ;;
+        3) __forced_note "繼續 did not go out; the draft was blocked back into the input box" ;;
+        *) __forced_note "繼續 sent; the stashed draft it brought back is still in the input box, the draft below it" ;;
+      esac ;;
+  esac
+}
+
+# __forced_cont_standby: no flow has started since this compact's (the phase is still standby).
+__forced_cont_standby() { __state_read "$SDIR"; [ "$SC_phase" = standby ]; }
+
+# __forced_cont_pause <1|0>: this follower's pid in box_wait_pid while it waits for a box (1), back to 0 (0), only
+# in standby: `smart-compact status` reads it there as 繼續 not going out. Any other phase belongs to a new flow.
+__forced_cont_pause() {
+  local me=$BASHPID
+  __lock "$LOCK" || return 0
+  __state_read "$SDIR"
+  if [ "$SC_phase" = standby ]; then
+    if [ "$1" = 1 ] && [ "$SC_box_wait_pid" = 0 ]; then
+      SC_box_wait_pid=$me SC_box_wait_start="$(__proc_start "$me")"; __state_write "$SDIR"
+    elif [ "$1" = 0 ] && [ "$SC_box_wait_pid" = "$me" ]; then
+      SC_box_wait_pid=0 SC_box_wait_start=0; __state_write "$SDIR"
+    fi
+  fi
+  __unlock
+}
+
+# The window in which a 繼續 that keeps showing under the stash hint counts as blocked rather than not handled yet
+# (Claude Code takes well under 0.1 s for an Enter), and the part of it the box must hold still.
+SMART_COMPACT_CONT_SETTLE_SEC="${SMART_COMPACT_CONT_SETTLE_SEC:-2.5}"
+
+# __forced_cont_look <backend words...>: FORCED_CL from one look after 繼續's Enter on the Ctrl+S path: back (a draft
+# that is not 繼續, no stash hint: the stash came back), cont (exactly 繼續 under the hint), empty (an empty box
+# under the hint: accepted, the stash not back), other (anything else, e.g. text typed over the hint).
+__forced_cont_look() {
+  local st r hint want
+  want="$(printf '%s' "$SMART_COMPACT_CONTINUE_TEXT" | LC_ALL=C tr -d ' \t\r\n')"
+  FORCED_CL=other
+  st="$(BOX_QUEUED_OK=1 __mux_inputbox_state "$@")"
+  r="$(__mux_box_read "$2" "$3")" || return 0
+  read -r hint _ <<< "${r%%$'\n'*}"
+  case "$r" in *$'\n'*) r="${r#*$'\n'}" ;; *) r='' ;; esac
+  r="${r//[$' \n']/}"
+  case "$st" in
+    draft)
+      if [ "$r" = "$want" ]; then [ "$hint" != 1 ] || FORCED_CL=cont
+      elif [ "$hint" != 1 ]; then FORCED_CL=back
+      fi ;;
+    empty|placeholder) [ "$hint" != 1 ] || FORCED_CL=empty ;;
+  esac
+}
+
+# __forced_cont_unstash <backend words...>: a box that still shows exactly 繼續 under the stash hint (looked at once
+# more right before the keys): Ctrl+E Ctrl+U clear it, and Ctrl+S on the empty box pops the draft back. 0: done.
+__forced_cont_unstash() {
+  __forced_cont_look "$@"
+  [ "$FORCED_CL" = cont ] && __mux_key "$@" C-e C-u && __box_cleared "$@" && __mux_key "$@" C-s
+}
+
+# __forced_ticks_now: clock ticks since boot, the unit of a process's start time in /proc/<pid>/stat.
+__forced_ticks_now() {
+  local up hz int frac
+  { read -r up _ < /proc/uptime; } 2>/dev/null || { echo 0; return; }
+  hz="$(getconf CLK_TCK 2>/dev/null)"; case "$hz" in ''|*[!0-9]*) hz=100 ;; esac
+  int="${up%%.*}" frac=0
+  [[ "$up" != *.* ]] || frac="${up#*.}"
+  frac="${frac}00"
+  echo $(( (10#$int * 100 + 10#${frac:0:2}) * hz / 100 ))
+}
+
+# Where the managed settings live (managed-settings.json and the managed-settings.d drop-ins).
+SMART_COMPACT_MANAGED_DIR="${SMART_COMPACT_MANAGED_DIR:-/etc/claude-code}"
+
+# __forced_ups_hooks: FORCED_UPS_CMDS, every UserPromptSubmit hook command Claude Code may run for this session (one
+# per line, a newline inside a command as \x01; as written: Claude Code runs it as `/bin/sh -c <command>` without
+# expanding anything first, not even ${CLAUDE_PLUGIN_ROOT}). From the managed settings and their drop-ins, the user
+# and project settings (the project is claude's working directory), the settings of claude's `--settings <file|json>`,
+# and the hooks of every enabled plugin (of every installed one when what is enabled cannot be told) and of every
+# plugin claude was started with `--plugin-dir`: hooks/hooks.json, and plugin.json's own `hooks` (inline, or paths).
+# FORCED_UPS_OK=0 when a file there cannot be parsed or jq is missing.
+__forced_ups_hooks() {
+  local c cfg cwd f l en i v r
+  local q='.hooks.UserPromptSubmit[]?.hooks[]? | select(.type == "command") | .command | strings | gsub("\n"; "\u0001")'
+  local -a files=() sets=() argv=() inline=() roots=()
+  FORCED_UPS_CMDS='' FORCED_UPS_OK=1
+  command -v jq >/dev/null 2>&1 || { FORCED_UPS_OK=0; return 0; }
+  cfg="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
+  c="$(__proc_claude_pid)"; cwd="$([ -n "$c" ] && readlink "/proc/$c/cwd" 2>/dev/null)"
+  sets=("$SMART_COMPACT_MANAGED_DIR/managed-settings.json" "$SMART_COMPACT_MANAGED_DIR"/managed-settings.d/*.json
+        "$cfg/settings.json" "$cfg/settings.local.json")
+  [ -z "$cwd" ] || sets+=("$cwd/.claude/settings.json" "$cwd/.claude/settings.local.json")
+  # (claude's own arguments: --settings <file|json>, --plugin-dir <dir>, also as --opt=<value>; a relative path is
+  # from claude's working directory)
+  if [ -n "$c" ] && { mapfile -d '' -t argv < "/proc/$c/cmdline"; } 2>/dev/null; then
+    for ((i = 1; i < ${#argv[@]}; i++)); do
+      case "${argv[i]}" in
+        --settings|--plugin-dir) r="${argv[i]#--}" v="${argv[i + 1]:-}"; i=$((i + 1)) ;;
+        --settings=*|--plugin-dir=*) r="${argv[i]%%=*}" r="${r#--}" v="${argv[i]#*=}" ;;
+        *) continue ;;
+      esac
+      [ -n "$v" ] || continue
+      if [ "$r" = settings ] && [[ "$v" =~ ^[[:space:]]*\{ ]]; then inline+=("$v"); continue; fi
+      [ "${v:0:1}" = / ] || v="$cwd/$v"
+      if [ "$r" = settings ]; then sets+=("$v"); else roots+=("$v"); fi
+    done
+  fi
+  for f in "${sets[@]}"; do [ ! -e "$f" ] || files+=("$f"); done
+  if [ -e "$cfg/plugins/installed_plugins.json" ]; then
+    # (enabledPlugins of every settings file and inline --settings, `name@marketplace` set to true)
+    en="$( [ "$(( ${#files[@]} + ${#inline[@]} ))" = 0 ] || { [ "${#files[@]}" = 0 ] || cat "${files[@]}"; printf '%s\n' "${inline[@]}"; } |
+      jq -s '[.[] | .enabledPlugins? // {} | to_entries[] | select(.value == true) | .key]' 2>/dev/null)" || en=''
+    if l="$(jq -r --argjson en "${en:-null}" '
+        if (.plugins | type) == "object" and $en != null
+        then .plugins | to_entries[] | select(.key as $k | $en | index($k)) | .value | .. | objects | .installPath? | strings
+        else .. | objects | .installPath? | strings end' "$cfg/plugins/installed_plugins.json" 2>/dev/null)"; then
+      while IFS= read -r f; do [ -z "$f" ] || roots+=("$f"); done <<< "$l"
+    else
+      FORCED_UPS_OK=0
+    fi
+  fi
+  for r in "${roots[@]}"; do
+    files+=("$r/hooks/hooks.json")
+    [ -e "$r/.claude-plugin/plugin.json" ] || continue
+    # (plugin.json's hooks: an object like hooks.json's `hooks` (C<command>), or one or more paths (P<path>))
+    l="$(jq -r '.hooks // empty | if type == "object" then ((.hooks? // .) | {hooks: .} | '"$q"' | "C" + .)
+        else ((if type == "string" then [.] elif type == "array" then . else [] end)[] | strings | "P" + .) end' \
+        "$r/.claude-plugin/plugin.json" 2>/dev/null)" || { FORCED_UPS_OK=0; continue; }
+    while IFS= read -r v; do
+      case "$v" in
+        C*) FORCED_UPS_CMDS+="${v#C}"$'\n' ;;
+        P/*) files+=("${v#P}") ;;
+        P?*) v="${v#P}"; files+=("$r/${v#./}") ;;
+      esac
+    done <<< "$l"
+  done
+  for f in "${files[@]}"; do
+    [ -e "$f" ] || continue
+    l="$(jq -r "$q" "$f" 2>/dev/null)" || { FORCED_UPS_OK=0; continue; }
+    [ -z "$l" ] || FORCED_UPS_CMDS+="$l"$'\n'
+  done
+  for v in "${inline[@]}"; do
+    l="$(jq -r "$q" <<< "$v" 2>/dev/null)" || { FORCED_UPS_OK=0; continue; }
+    [ -z "$l" ] || FORCED_UPS_CMDS+="$l"$'\n'
+  done
+}
+
+# __forced_hook_running <ticks>: 0 while claude (SC_CLAUDE_PID, or the nearest claude above; another session's claude
+# never counts) runs one of the UserPromptSubmit hooks in FORCED_UPS_CMDS, a direct `/bin/sh -c <command>` child
+# that started at or before <ticks>. Without a hook list (FORCED_UPS_OK=0) any `/bin/sh -c` child counts: one too
+# many only waits longer.
+__forced_hook_running() {
+  local c d st l x
+  local -a f a
+  c="$(__proc_claude_pid)"; [ -n "$c" ] || return 1
+  for d in /proc/[0-9]*; do
+    { read -r st < "$d/stat"; } 2>/dev/null || continue
+    read -r -a f <<< "${st##*) }"
+    [ "${f[1]}" = "$c" ] && [ "${f[0]}" != Z ] && [ "${f[19]:-0}" -le "$1" ] 2>/dev/null || continue
+    a=(); { mapfile -d '' -t a < "$d/cmdline"; } 2>/dev/null
+    [ "${a[0]:-}" = /bin/sh ] && [ "${a[1]:-}" = -c ] && [ "${#a[@]}" = 3 ] || continue
+    [ "${FORCED_UPS_OK:-0}" = 1 ] || return 0
+    x="${a[2]//$'\n'/$'\x01'}"
+    while IFS= read -r l; do [ -n "$l" ] && [ "$l" = "$x" ] && return 0; done <<< "$FORCED_UPS_CMDS"
+  done
+  return 1
+}
+
+# __forced_continue_stash <backend words...>: Ctrl+S, 繼續, and the draft back from the stash once the submit is
+# accepted (at once when idle, once 繼續's hooks let it through while a turn runs). Looked at until
+# SMART_COMPACT_CONT_SETTLE_SEC is over and the box held still for a second with no UserPromptSubmit hook left that
+# claude started up to 0.5 s after the Enter (a slow hook keeps the box as it was): the draft back ends it; 繼續 still there
+# under the hint through that second was blocked: cleared, the draft popped back, so a Ctrl+S of the user's
+# never stashes 繼續 over it; an empty box under the hint through that second was accepted without the stash
+# coming back: one Ctrl+S pops it. Past SMART_COMPACT_SEND_WAIT_SEC, or with claude gone, no key at all.
+__forced_continue_stash() {
+  local rc t0 now last='' since=0 settle f hold=1000000 ticks end
+  __box_stash_send "$SMART_COMPACT_CONTINUE_TEXT" "$@"; rc=$?
+  case "$rc" in
+    0) ;;
+    1) __forced_note "繼續 not sent (Ctrl+S did not empty the input box: the draft may be in the stash; empty the box, then Ctrl+S)"; return 0 ;;
+    2) __forced_note "繼續 not sent (it did not go in; the draft is back in the input box)"; return 0 ;;
+    *)
+      if __forced_cont_unstash "$@"; then __forced_note "繼續 did not go out; cleared, the draft popped back out of the stash"
+      else __forced_note "繼續 did not go out; the draft is in the stash: empty the input box, then Ctrl+S"
+      fi
+      return 0 ;;
+  esac
+  ticks=$(( $(__forced_ticks_now) + $(getconf CLK_TCK 2>/dev/null || echo 100) / 2 ))
+  __forced_ups_hooks
+  end=$(( $(date +%s) + SMART_COMPACT_SEND_WAIT_SEC ))
+  settle="$SMART_COMPACT_CONT_SETTLE_SEC" f=''
+  [[ "$settle" != *.* ]] || f="${settle#*.}"
+  f="${f}000000" settle=$(( 10#${settle%%.*}0 / 10 * 1000000 + 10#${f:0:6} ))
+  t0="${EPOCHREALTIME/./}"
+  while :; do
+    sleep 0.05
+    __forced_cont_look "$@"
+    [ "$FORCED_CL" = back ] && return 0
+    now="${EPOCHREALTIME/./}"
+    [ "$FORCED_CL" = "$last" ] || { last="$FORCED_CL" since=$now; }
+    # (the box counts only once it held still for a second with no such hook left: Claude Code acts on a hook's
+    # answer right after the hook ends)
+    if __forced_hook_running "$ticks"; then since=$now; fi
+    if [ $(( now - t0 )) -ge "$settle" ] && [ $(( now - since )) -ge "$hold" ]; then break; fi
+    if [ "$(date +%s)" -ge "$end" ] || ! __proc_claude_alive; then
+      __forced_note "the draft did not come back after 繼續 (a hook still ran, or claude is gone): it is in the stash (empty the input box, then Ctrl+S)"
+      return 0
+    fi
+  done
+  case "$last" in
+    cont)
+      if __forced_cont_unstash "$@"; then __forced_note "繼續 was blocked; cleared, the draft popped back out of the stash"
+      else __forced_note "繼續 was blocked; the draft is in the stash: empty the input box, then Ctrl+S"
+      fi ;;
+    empty)
+      __forced_cont_look "$@"
+      if [ "$FORCED_CL" = empty ] && __mux_key "$@" C-s; then __forced_note "繼續 sent; the draft did not come back by itself and was popped back out of the stash"
+      else __forced_note "繼續 sent; the draft is in the stash: empty the input box, then Ctrl+S"
+      fi ;;
+    *) __forced_note "the draft did not come back after 繼續: it is in the stash (empty the input box, then Ctrl+S)" ;;
+  esac
 }
 
 # __forced_spawn_after <how> <backend words...>: __forced_after in a follower that outlives the hook. It holds none
@@ -876,7 +1162,7 @@ __forced_spawn_after() {
   cpid="$(__proc_claude_pid)"
   cstart="$([ -n "$cpid" ] && __proc_start "$cpid")"
   ( set -m
-    ( trap - EXIT TERM; trap '' HUP; __RC_FILE=''; __FORCED_IN_CS=0
+    ( trap - EXIT TERM; trap '' HUP; __RC_FILE=''; __FORCED_IN_CS=0 FORCED_IN_FOLLOWER=1
       SC_CLAUDE_PID="$cpid" SC_CLAUDE_START="$cstart"
       echo "smart-compact: restore follower started (pid $BASHPID)" >&2
       __forced_after "$@"; echo "smart-compact: restore follower done" >&2 ) \
@@ -885,8 +1171,9 @@ __forced_spawn_after() {
 
 # __forced_resume <backend words...>: after the switch. A stash goes to the follower; a blocked prompt or a
 # typed-back draft is handled here. 繼續 only when the main agent was interrupted (one only waiting for
-# background work is woken by their hand-back) and into an empty box. The planned flow takes 繼續 as
-# its own only in continuing, which it cannot be in after this flow's compact.
+# background work is woken by their hand-back), into an empty box, or past a draft by a follower
+# (__forced_continue_draft). The planned flow takes 繼續 as its own only in continuing, which it cannot be in
+# after this flow's compact.
 __forced_resume() {
   local box
   box="$(__mux_inputbox_state "$@")"
@@ -899,6 +1186,8 @@ __forced_resume() {
       if __forced_still empty "$@"; then __mux_send "$@" "$SMART_COMPACT_CONTINUE_TEXT" || true
       else __forced_note "繼續 not sent (input box: $FORCED_STILL)"
       fi ;;
+    # (a dialog or a box that cannot be read now may clear up: the follower looks again)
+    draft|dialog|unsure) __forced_spawn_after continue "$@" ;;
     *) __forced_note "繼續 not sent (input box: $box)" ;;
   esac
 }

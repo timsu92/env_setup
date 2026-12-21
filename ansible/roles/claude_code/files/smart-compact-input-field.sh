@@ -1331,15 +1331,18 @@ __send_draft_hook() {
 # __box_look <backend words...>: one look at the box for the forced flow, the decision in BOX_PLAN: none
 # (empty), stash (a draft and no stash hint: Ctrl+S, the rows kept in BOX_DRAFT_ROWS as __box_plan
 # does) or send (a draft and the hint: __send_draft). 0: decided. 2: not now (a dialog). 1: no (the box
-# cannot be read, or the draft starts with / and Enter would run it as a command).
+# cannot be read, or the draft starts with / and Enter would run it as a command), why in BOX_LOOK_WHY: queued,
+# slash, or unsure (the box or the draft's first row cannot be read now).
 __box_look() {
-  local rows head hint more pasted again
-  BOX_PLAN=none BOX_DRAFT_ROWS='' BOX_DRAFT_READABLE=0 BOX_DRAFT_TEXT='' BOX_DRAFT_N=0 BOX_DRAFT_TALL=0
+  local rows head hint more pasted again st rc
+  BOX_PLAN=none BOX_DRAFT_ROWS='' BOX_DRAFT_READABLE=0 BOX_DRAFT_TEXT='' BOX_DRAFT_N=0 BOX_DRAFT_TALL=0 BOX_LOOK_WHY=unsure
   for ((again = 0; again < 3; again++)); do
-    case "$(__mux_inputbox_state "$@")" in
+    st="$(__mux_inputbox_state "$@")"
+    case "$st" in
       empty|placeholder) return 0 ;;
       draft) ;;
       dialog) return 2 ;;
+      queued) BOX_LOOK_WHY=queued; return 1 ;;
       *) return 1 ;;
     esac
     [ "$1" = tmux ] || return 1
@@ -1354,7 +1357,9 @@ __box_look() {
       [ "$more" = 0 ] && [ "$pasted" = 0 ] || BOX_DRAFT_READABLE=0
       return 0
     fi
-    __box_slash_first "$@"; [ "$?" = 1 ] || return 1
+    __box_slash_first "$@"; rc=$?
+    [ "$rc" != 0 ] || BOX_LOOK_WHY=slash
+    [ "$rc" = 1 ] || return 1
     BOX_PLAN=send
     return 0
   done
@@ -1442,7 +1447,8 @@ __box_slash_first_locked() {
 # once the stash hint is gone from a box that holds text: with the hint still there the slot is not
 # empty, so the text is someone's typing and the step pauses instead. SEND_DIR is the directory of the
 # session the box belongs to; SEND_ON_PAUSE, when set, is called with 1 when a step pauses and 0 when it
-# goes on. Not to be called inside a UserPromptSubmit hook of that same session: Claude Code runs the
+# goes on; SEND_ALIVE, when set, is checked before every key and look, and its failure gives up as the
+# hook's end does. Not to be called inside a UserPromptSubmit hook of that same session: Claude Code runs the
 # draft's hook only after it.
 #   0  <text> went in and the hook was released
 #   1  nothing pressed (the box is no draft, the draft starts with / or cannot be told not to, or the
@@ -1489,8 +1495,14 @@ __send_steps() {
   __send_live && __mux_type "$@" "$SEND_TEXT_RAW" || { __send_clear_text "$@"; return 2; }
   __send_until __send_is_text "$@" && __send_live && __mux_cr "$@" || { __send_clear_text "$@"; return 3; }
   # 6. the box left <text> (a blocked 繼續 never does), holds still, no text under the hint; the stash
-  # came back: Ctrl+S
-  __send_until __send_left_text "$@" || { __send_clear_text "$@"; return 3; }
+  # came back: Ctrl+S. A plain text always brings the stash back once accepted, while a turn runs only once
+  # its own hook let it through, so for it an empty box still under the hint is not there yet; a /compact
+  # queued behind the draft's hook with no turn running brings nothing back
+  if [ "${SEND_TEXT_RAW:0:1}" = / ]; then
+    __send_until __send_left_text "$@" || { __send_clear_text "$@"; return 3; }
+  else
+    __send_until __send_left_text_back "$@" || { __send_clear_text "$@"; return 3; }
+  fi
   if [ "$SEND_STATE" != empty ]; then
     __send_key "$@" C-s && __send_until __send_empty "$@" || return 4
   fi
@@ -1498,13 +1510,14 @@ __send_steps() {
 }
 
 # The look of a step: SEND_STATE (empty, draft, dialog or unsure; the queued box counts as empty),
-# SEND_TEXT (the box's text without spaces, '' when empty) and SEND_HINT (1 with the stash hint), from
-# one capture.
+# SEND_TEXT (the box's text without spaces, '' when empty) and SEND_HINT (1 with the stash hint).
 __send_look() {
   local r
   SEND_STATE="$(BOX_QUEUED_OK=1 __mux_inputbox_state "$@")" SEND_TEXT='' SEND_HINT=0
   case "$SEND_STATE" in
-    empty|placeholder) SEND_STATE=empty ;;
+    empty|placeholder)
+      SEND_STATE=empty
+      r="$(__mux_box_read "$2" "$3")" && read -r SEND_HINT _ <<< "${r%%$'\n'*}" ;;
     draft)
       if r="$(__mux_box_read "$2" "$3")"; then
         read -r SEND_HINT _ <<< "${r%%$'\n'*}"
@@ -1522,11 +1535,13 @@ __send_empty() { [ "$SEND_STATE" = empty ]; }
 __send_taken_empty() { [ "$SEND_STATE" = empty ] && [ "$(cat "$SEND_TAKEN" 2>/dev/null)" = "$SEND_TOK" ]; }
 __send_is_text() { [ "$SEND_TEXT" = "$SEND_WANT" ]; }
 __send_left_text() { [ "$SEND_TEXT" != "$SEND_WANT" ] && __send_no_typed; }
+__send_left_text_back() { [ "$SEND_TEXT" != "$SEND_WANT" ] && __send_no_typed && { [ "$SEND_STATE" != empty ] || [ "$SEND_HINT" != 1 ]; }; }
 
 # __send_live [<end>]: the hook still waits for this run (the mark is not taken yet, or taken and not
 # given up) and <end> (SEND_END) is not reached.
 __send_live() {
   [ "$(date +%s)" -lt "${1:-$SEND_END}" ] || return 1
+  [ -z "${SEND_ALIVE:-}" ] || "$SEND_ALIVE" || return 1
   [ "$(cat "$SEND_MARK" 2>/dev/null)" = "$SEND_TOK" ] || [ "$(cat "$SEND_TAKEN" 2>/dev/null)" = "$SEND_TOK" ]
 }
 

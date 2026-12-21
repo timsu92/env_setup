@@ -75,7 +75,7 @@ spec B 寫的是「兩支 hook 合併成一支、一個狀態機」，程式碼�
 - **pending_inject**：subagent 的 tool call 觸發的注入 (`pause` 或 `cancel`)，留給主 agent 下一次 `PostToolUse` 帶出
 - **stop_pending、interrupted**：強制流程專用。`stop_pending=1` 表示停下指示還沒送到主 agent，`interrupted=1` 表示主 agent 確實被打斷了 (compact 後要送「繼續」)。`waiting` 時使用者送出的 prompt 被擋下保存時改回 0，因為那則 prompt 取代「繼續」(故事 4)
 - **ahead**：強制流程專用。`ahead=1` 表示流程啟動時框上方已經有使用者排隊的訊息 (或 `queued` 時使用者又送出了訊息)，`/compact` 排在它後面，所以下一個 `Stop` 只是那則訊息之前的回合結束，phase 留在 `queued` (故事 2 的〈有排隊的訊息時照常排 `/compact`〉)
-- **box_wait_pid**：強制流程專用。啟動時看不懂輸入框，`/compact` 還沒打，這是等框看得懂的背景程序的 PID，0 是沒有。只在 `queued`、`stopping` 時有值，這兩個 phase 帶著它時，背景程序不在了才算逾時。`box_wait_start` 是那個程序的啟動時間，PID 被別的程序重複使用時認得出來 (0 表示不知道)。程序已經結束、只剩沒人回收的殭屍程序時也算不在 (故事 2 的〈輸入框看不懂時照常要求停下，等框看得懂才打 `/compact`〉)
+- **box_wait_pid**：強制流程專用。啟動時看不懂輸入框，`/compact` 還沒打，這是等框看得懂的背景程序的 PID，0 是沒有。在 `queued`、`stopping` 時有值，這兩個 phase 帶著它時，背景程序不在了才算逾時。`standby` 時有值是 compact 完替草稿送「繼續」的背景程序在等框，只給 `smart-compact status` 看，不影響逾時。`box_wait_start` 是那個程序的啟動時間，PID 被別的程序重複使用時認得出來 (0 表示不知道)。程序已經結束、只剩沒人回收的殭屍程序時也算不在 (故事 2 的〈輸入框看不懂時照常要求停下，等框看得懂才打 `/compact`〉)
 - **pc_pid、pc_start**：正在 `waiting` 的 `PostCompact` 程序與它的啟動時間。兩個流程的 `waiting` 都記 `pc_pid`，給 `smart-compact unhold` 用，這個程序不在了 `waiting` 就逾時 (故事 7)。只有計畫流程記 `pc_start`，PID 被別的程序重複使用時認得出來 (0 表示不知道，強制流程一律是 0)
 - **inputbox_fail**：最近一次輸入框檢查無法判斷 (`unsure`)
 
@@ -248,7 +248,7 @@ compact 後的 context 大約還有 83k 到 133k (system prompt、tool 定義、
 5. **主 agent 結束這個回合，`queued` → `stopping`**：`Stop` 事件時，強制流程不看標記，直接改成 `stopping`，第三行顯示 `[stopping]`。它也寫下 `turn_stop`，給 statusline 算回合時間。啟動時有排隊的訊息 (`ahead=1`) 時例外，見下面〈有排隊的訊息時照常排 `/compact`〉
 6. **compact 開始，`stopping` → `compacting`**：排隊的 `/compact` 約 0.1 秒後執行，`PreCompact` 把 phase 改成 `compacting`。`trigger` 是 `manual` 或 `auto` 都算數，因為不管是誰發起的，compact 的效果一樣
 7. **compact 完，`compacting` → `waiting`**：`PostCompact` 記下自己的 PID 到 `pc_pid`，再呼叫一次 gate，這次不帶 `defer`，所以 helper 說 `switch <n>` 就當場切換並確認。全部帳號都用完時就在這裡等 (第二行出現 `⏸  Paused`)。挑帳號用的是 gate 的規則 (分數最高的可用帳號，不看資料新舊)，不是計畫流程的 `planned` 查詢。有別的 session 還要 compact 時，這裡先等它們 (故事 10)，gate 放行之後如果還有一輪在進行，也先擋到那一輪結束才做步驟 8 (故事 14)
-8. (spec F 會改寫) **回到 `standby`，送「繼續」**：先把 phase 寫回 `standby`，讓接下來打入的文字不會撞到進行中的流程。因為 `interrupted=1`，輸入框是 `empty` 或 `placeholder` 時打入 `繼續`。框裡有草稿就不送，在 stderr 留下 `smart-compact: account switched after compact; 繼續 not sent (input box: draft)`。框裡是程式移開後回來的草稿時也一樣不送，而草稿是用 Ctrl+S 暫存的話，要等它回來才知道框是不是空的，所以這一步改由背景程序做 (見下一節)。這個「繼續」經過計畫流程的 `UserPromptSubmit` 時，phase 已經是 `standby`，所以只當成一般 prompt，`dirty` 加 1。步驟 7 等待的期間使用者送出了 prompt 時，這一步改送回那則 prompt，不送「繼續」(故事 4 的〈強制切換期間的 prompt 在 compact 前照常送出，在等待時被擋下保存，等待結束後送回〉)
+8. **回到 `standby`，送「繼續」**：先把 phase 寫回 `standby`，讓接下來打入的文字不會撞到進行中的流程。因為 `interrupted=1`，輸入框是 `empty` 或 `placeholder` 時打入 `繼續`。框裡有草稿時也送，做法見下面〈compact 之後，框裡有草稿時照樣送「繼續」〉，而草稿是用 Ctrl+S 暫存的話，要等它回來才知道框是不是空的，所以這一步改由背景程序做 (見下一節)。這個「繼續」經過計畫流程的 `UserPromptSubmit` 時，phase 已經是 `standby`，所以只當成一般 prompt，`dirty` 加 1。步驟 7 等待的期間使用者送出了 prompt 時，這一步改送回那則 prompt，不送「繼續」(故事 4 的〈強制切換期間的 prompt 在 compact 前照常送出，在等待時被擋下保存，等待結束後送回〉)
 
 ### 框裡有草稿時，暫存位空著就用 Ctrl+S，被占用就送出輸入框草稿讓 hook 擋下
 
@@ -272,12 +272,12 @@ Ctrl+S 之後框沒有變空 (例如 2.1.336 在權限對話框開著時 Ctrl+S 
 3. **等框已經不是送出前的草稿，而且穩定**：以「框變了」當起點，不以「hook 已經開始」當起點，因為 CPU 忙的時候畫面可能比 hook 晚更新。框裡有字而暫存提示還在時不算成立，見下面〈不符預期時暫停〉
 4. **框裡有東西才按 Ctrl+S，確認框變空**：閒著時 Claude Code 在送出的當下把暫存草稿叫回框裡，這一下把它存回去。框是空的 (忙著時暫存草稿不會回來) 就不按，因為這時按會把暫存草稿叫出來
 5. **等 hook 拿走記號、框是空的，打 `/compact …`，確認框剛好是它才按 Enter**：`/compact` 顯示 `Queued`，等草稿的 hook 回應之後才執行
-6. **等框不再是 `/compact` 並穩定，框裡有東西 (送出 `/compact` 也會叫回暫存草稿) 就再按一次 Ctrl+S，確認框變空** (暫存提示還在時同第 3 步)：送的是「繼續」而被擋下時，框一直是「繼續」，這一步不會成立，所以不會把「繼續」存進暫存位
+6. **等框不再是 `/compact` 並穩定，框裡有東西 (送出 `/compact` 也會叫回暫存草稿) 就再按一次 Ctrl+S，確認框變空** (暫存提示還在時同第 3 步)：送的是「繼續」而被擋下時，框一直是「繼續」，這一步不會成立，所以不會把「繼續」存進暫存位。送的是一般文字 (「繼續」) 時，框是空的而暫存提示還在也不算成立：回合進行中排隊的一般文字要等自己的 hook 放行才把暫存草稿叫回框裡 (2.1.353 約 0.1 秒)，太早放行的話草稿會接在隨後叫回的暫存草稿下面。`/compact` 不等，因為沒有回合在跑時，排在草稿的 hook 後面的 `/compact` 不會叫回暫存草稿
 7. **確認框是空的，寫下放行檔** (`smart-compact-send-release`)：hook 回 block，Claude Code 把輸入框草稿放回空的框裡，排隊的 `/compact` 接著執行 (忙著時等回合結束)
 
 整段中位數約 0.6 秒，CPU 爭用時約 1.1 秒 (spec F 的實測)。
 
-**由 prompt 或 handback 觸發時交給背景程序**：#133 的 e2e 在 2.1.346 實測到 (2.1.353 照這個設計的 e2e 全部通過，序列化本身沒有在 2.1.353 單獨重測)，handback 的 `UserPromptSubmit` hook 當控制端時，草稿的 `UserPromptSubmit` hook 在那個 hook 結束之前都沒有開始，草稿一直排在佇列裡。`PreToolUse` 當控制端時，草稿的 hook 在按 Enter 時就開始。只測了這兩種，spec〈送「繼續」〉說「agent 忙著時兩個 hook 同時跑」(兩則排隊的 prompt 都不是在 hook 裡送的)，兩者不衝突但範圍不同，F5 送「繼續」時要重新確認它搶記號的條件。由 `UserPromptSubmit` 啟動的流程因此不在 hook 裡送，照〈輸入框看不懂時照常要求停下，等框看得懂才打 `/compact`〉開等框的背景程序，它等 hook 結束後馬上看框 (不先等 `SMART_COMPACT_BOX_POLL_SEC`)，再照這七步送。這段期間 `box_wait_pid` 是背景程序，所以 `smart-compact status` 會短暫顯示「看不懂輸入框，無法送指令」。由 `PreToolUse` 啟動時 hook 本身就是控制端，草稿的 hook 照常在按 Enter 時開始。
+**由 prompt 或 handback 觸發時交給背景程序**：#133 的 e2e 在 2.1.346 實測到 (2.1.353 照這個設計的 e2e 全部通過，序列化本身沒有在 2.1.353 單獨重測)，handback 的 `UserPromptSubmit` hook 當控制端時，草稿的 `UserPromptSubmit` hook 在那個 hook 結束之前都沒有開始，草稿一直排在佇列裡。`PreToolUse` 當控制端時，草稿的 hook 在按 Enter 時就開始。2.1.353 重測 (`docs/superpowers/spikes/2026-12-21-continue-recheck.md`)，序列化只在閒著時發生：閒著時一則 prompt 的 hook 在跑，下一則的 hook 等它結束才開始；回合進行中送出的 prompt，hook 在 Enter 時就開始，兩個同時跑。`PostCompact` 的 hook 在跑時，草稿的 hook 也等它結束才開始。由 `UserPromptSubmit` 啟動的流程因此不在 hook 裡送，照〈輸入框看不懂時照常要求停下，等框看得懂才打 `/compact`〉開等框的背景程序，它等 hook 結束後馬上看框 (不先等 `SMART_COMPACT_BOX_POLL_SEC`)，再照這七步送。這段期間 `box_wait_pid` 是背景程序，所以 `smart-compact status` 會短暫顯示「看不懂輸入框，無法送指令」。由 `PreToolUse` 啟動時 hook 本身就是控制端，草稿的 hook 照常在按 Enter 時開始。
 
 **不符預期時暫停**：任何一步看到對話框或看不懂的框 (`unsure`)，或者超過 `SMART_COMPACT_SEND_GRACE_SEC` (1 秒) 還沒等到這一步預期的框，就不按下一個鍵，改成每 `SMART_COMPACT_SEND_PAUSE_POLL_SEC` (0.5 秒) 重看一次，等框回到這一步預期的狀態再繼續。暫停期間強制流程把自己的 pid 寫進 `box_wait_pid`，所以 `smart-compact status` 跟等框的背景程序一樣顯示「看不懂輸入框，無法送指令」，繼續時清回 0 (在背景程序裡本來就是它的 pid，不動)。不另外偵測使用者是不是在打字，因為整段只有約 0.6 秒，但按 Ctrl+S 之前一定確認暫存提示已經不見：框裡有字而提示還在，代表暫存位沒有被叫空，框裡是使用者剛打的字，這時按 Ctrl+S 會把它存進暫存位、蓋掉暫存草稿，所以照暫停處理 (等框變空，或逾時後草稿接在使用者的字後面放回)。提示被通知列蓋住而看不到時照樣按。暫存草稿跟輸入框草稿一字不差 (只差空白也算) 時第 3 步永遠不成立，就照暫停與下面的逾時處理。
 
@@ -296,9 +296,24 @@ Ctrl+S 之後框沒有變空 (例如 2.1.336 在權限對話框開著時 Ctrl+S 
 
 compact 完、帳號可用之後，`PostCompact` 依做法收尾：
 
-- **Ctrl+S 暫存的**：草稿要等 `PostCompact` 結束才回到框裡，所以比對不能在 `PostCompact` 裡做。`PostCompact` 結束前開一個背景程序，它不持有 hook 的任何輸出 (Claude Code 等 hook 的輸出結束才算 hook 結束)，訊息寫到 session 目錄的 `smart-compact-restore.log`。它先等 hook 結束，再等最多 `SMART_COMPACT_RESTORE_WAIT_SEC` 秒，直到框裡出現草稿而且連續兩次讀到的一樣，然後跟存下的行比對，只留下一行說明，不按任何鍵。存下的行不是完整原文 (`readable=0`) 時不比對，草稿回來就結束。claude 是在 hook 還在跑的時候先找好的 (連同啟動時間，pid 被重複使用也認得出來)，claude 結束了就什麼都不打。背景程序有自己的 process group 並忽略 SIGHUP，所以 Claude Code 結束 hook 的 process group 或終端機關掉時不會一起被殺。2.1.346 實測 (#102)，Claude Code 不會對 hook 留下的背景程序送 signal，也不會等它們，只要它們不持有 hook 的 stdout。草稿一直沒有回來而框是空的，`interrupted=1` 時才送「繼續」
-- **送出輸入框草稿的**：草稿在 compact 開始前就已經放回框裡，所以框是 `draft`，「繼續」照步驟 8 的規則不送
+- **Ctrl+S 暫存的**：草稿要等 `PostCompact` 結束才回到框裡，所以比對不能在 `PostCompact` 裡做。`PostCompact` 結束前開一個背景程序，它不持有 hook 的任何輸出 (Claude Code 等 hook 的輸出結束才算 hook 結束)，訊息寫到 session 目錄的 `smart-compact-restore.log`。它先等 hook 結束，再等最多 `SMART_COMPACT_RESTORE_WAIT_SEC` 秒，直到框裡出現草稿而且連續兩次讀到的一樣，然後跟存下的行比對，只留下一行說明，不按任何鍵。存下的行不是完整原文 (`readable=0`) 時不比對，草稿回來就結束。claude 是在 hook 還在跑的時候先找好的 (連同啟動時間，pid 被重複使用也認得出來)，claude 結束了就什麼都不打。背景程序有自己的 process group 並忽略 SIGHUP，所以 Claude Code 結束 hook 的 process group 或終端機關掉時不會一起被殺。2.1.346 實測 (#102)，Claude Code 不會對 hook 留下的背景程序送 signal，也不會等它們，只要它們不持有 hook 的 stdout。`interrupted=1` 時，草稿一直沒有回來而框是空的就直接送「繼續」，草稿回來了就照下面〈compact 之後，框裡有草稿時照樣送「繼續」〉送
+- **送出輸入框草稿的**：草稿在 compact 開始前就已經放回框裡，所以框是 `draft`，`interrupted=1` 時照下面〈compact 之後，框裡有草稿時照樣送「繼續」〉送
 - **有排隊的訊息**：`PostCompact` 收尾時框上方有 `Queued` 行，就什麼都不送，也不開背景程序，因為那則訊息在 hook 結束時送出，暫存的草稿跟著回到框裡，背景程序再按 Enter 就會疊在它後面。背景程序等草稿回來時看到排隊的訊息也一樣停下，什麼都不打
+
+#### compact 之後，框裡有草稿時照樣送「繼續」
+
+強制流程打斷過 agent (`interrupted=1`)，compact 完框裡是草稿時，照〈框裡有草稿時，暫存位空著就用 Ctrl+S，被占用就送出輸入框草稿讓 hook 擋下〉的規則把 `/compact` 換成「繼續」(#135)：
+
+- **在 `PostCompact` 結束後的背景程序裡送**：`PostCompact` 的 hook 在跑時，草稿的 `UserPromptSubmit` hook 不會開始 (2.1.353 實測，`docs/superpowers/spikes/2026-12-21-continue-recheck.md`)，在 hook 裡送的話控制端會等到逾時。所以 `PostCompact` 看到框是草稿時開一個背景程序 (寫法同上面 Ctrl+S 暫存的收尾，訊息寫進 `smart-compact-restore.log`)，它等 hook 結束、claude 還在，再看一次框 (`__forced_continue_draft`)。Ctrl+S 暫存的草稿回來之後，原本就在背景程序裡，直接照這裡做
+- **暫存位被占用 (有暫存提示)**：用送出輸入框草稿的七步 (`__send_draft`)，第 5 步等 hook 拿走記號才打「繼續」。compact 剛結束時通常閒著，兩則的 hook 依序執行，但 handback 可能已經開了新回合，忙著時兩則的 hook 同時執行，兩次 Enter 只隔幾毫秒時「繼續」有機會先拿走記號 (2.1.353 實測 16 次有 4 次)，草稿就會被送給 model。第 6 步框還是「繼續」就是被擋下了，不按 Ctrl+S (會把「繼續」存進暫存位、蓋掉暫存草稿)，照暫停處理，放棄前清掉框裡的「繼續」。暫停時背景程序把自己的 pid 寫進 `box_wait_pid` (phase 是 `standby`)，`smart-compact status` 顯示「看不懂輸入框，「繼續」送不出去」，繼續時清回 0。claude 在這段期間結束時馬上放棄，並刪掉記號與放行檔，免得之後 (例如 resume 這個 session) 的第一則 prompt 被當成草稿擋下
+- **暫存位空著 (沒有暫存提示)**：按 Ctrl+S 把草稿存進暫存位，確認框變空，打「繼續」按 Enter。送出被接受時 Claude Code 把草稿叫回框裡：閒著時在 Enter 的當下，回合進行中時在「繼續」的 hook 放行之後 (2.1.353 實測約 0.1 秒)。之後看框至少 `SMART_COMPACT_CONT_SETTLE_SEC` (2.5 秒)，草稿回來就結束。「繼續」的 hook (自己的與別的 plugin 的) 還在跑時框會一直停在送出前的樣子，所以 claude 在 Enter 之後 0.5 秒內開始的 `UserPromptSubmit` hook 都結束、框又靜止 1 秒才判斷。認 hook 的方式：claude 自己的直接子程序 (別的 session 的不算)，指令列是 `/bin/sh -c <指令>`，而 `<指令>` 一字不差等於設定裡某個 `UserPromptSubmit` hook 的指令 (managed settings 與 `managed-settings.d` 的 drop-in、使用者與專案的 settings、claude 指令列的 `--settings <檔案或 JSON>`，以及已啟用 plugin 與 claude 以 `--plugin-dir` 載入的 plugin 的 `hooks/hooks.json` 和 `plugin.json` 裡的 `hooks`。相對路徑從 claude 的工作目錄算，多行的指令照樣比對)，因為 Claude Code 照設定原文、不展開 `${CLAUDE_PLUGIN_ROOT}` 就交給 `/bin/sh -c` (2.1.353 實測)。statusline、MCP server 與 Bash 工具 (`/bin/bash -c`) 因此不算。清單讀不到或解析失敗時退回「任何 `/bin/sh -c` 子程序都算」，多算只會讓流程不按鍵，看最後那 1 秒一直是什麼 (最多等 `SMART_COMPACT_SEND_WAIT_SEC`，到了或 claude 結束就不按鍵，note 說草稿在暫存位)：
+  - **框剛好是「繼續」而暫存提示還在**：被擋下了。按鍵前再看一次，還是這樣才用 Ctrl+E、Ctrl+U 清掉「繼續」，再按一次 Ctrl+S 把草稿叫回框裡，因為留著的話使用者一按 Ctrl+S 就會把它存進暫存位、蓋掉草稿。要等這麼久，是因為 Enter 還沒被處理時框也是這個樣子，太早清會刪到隨後叫回的草稿
+  - **框是空的而暫存提示還在**：送出被接受了，草稿卻沒有回來，按一次 Ctrl+S 把它叫回來
+  - **其他** (例如使用者在提示還在時打了字)：不按鍵，note 說草稿在暫存位，先清空框再按 Ctrl+S
+  - Ctrl+S 之後框沒有變空、「繼續」的 Enter 沒送出時也一樣，note 說草稿可能在暫存位，框剛好是「繼續」時先清掉再叫回
+- **暫時看不清楚就重看**：`PostCompact` 看到對話框或看不懂的框 (例如 pane 停在退不出的 tmux mode) 時一樣交給背景程序。背景程序看到對話框，或看不懂框 (包括超出框高度的草稿讀不到第一列)，每 `SMART_COMPACT_BOX_POLL_SEC` 秒重看，最多 `SMART_COMPACT_RESTORE_GIVEUP_SEC` 秒，claude 結束或有新的流程開始 (phase 不再是 `standby`) 就停。等的期間一樣寫 `box_wait_pid`。這段期間使用者自己送出了 prompt (計畫流程的 `dirty` 變大，ledger 登記讓它變小不算) 就不送「繼續」，留 `繼續 not sent (a prompt went in meanwhile)`
+- **不送的情況**：框是排隊的訊息，暫存位被占用而草稿以 `/` 開頭，或重看到期限都看不清楚，在 `smart-compact-restore.log` 留一行 `繼續 not sent (…)`。claude 已經結束時留 `claude is gone, nothing typed`，送出流程進行到一半才結束時留 `claude is gone, nothing more typed`。都不重試
+- **nudge 移開後打回的草稿** (`retype`) 照舊不送「繼續」
 
 ### 有排隊的訊息時照常排 `/compact`
 
@@ -883,6 +898,7 @@ pid   專案      Claude                     context  cache     smart compact   
 |---|---|---|
 | 狀態檔是 `compacting`，但已超過 900 秒 | compact 超過 15 分鐘沒結束，可能失敗了 | 紅 |
 | 強制流程在 `queued`/`stopping` 等框看得懂 (故事 2 的〈輸入框看不懂時…〉) | 看不懂輸入框，無法送指令 | 紅 |
+| `standby`，而 compact 完替草稿送「繼續」的背景程序在等框 (`box_wait_pid` 的程序還在，故事 2 的〈compact 之後，框裡有草稿時照樣送「繼續」〉) | 看不懂輸入框，「繼續」送不出去 | 紅 |
 | 登記板上是 `skipped`，而框裡現在有草稿 (nudge 清不掉草稿，見故事 11) | 輸入框的草稿清不掉，無法送 compact | 紅 |
 | `paused`，或帶 pause 旗標的 `standby`/`armed`，而且會被等 | 已暫停計畫切換，別的 session 會等它進行下一步 | 黃 |
 | 對話框開著，而且會被等 | 有對話框，其他 session 會等它處理完 | 黃 |
@@ -1052,13 +1068,15 @@ pid   專案      Claude                     context  cache     smart compact   
 | `SMART_COMPACT_BOX_POLL_SEC` | 2 | 對話框開著時強制流程多久再看一次框，也是背景程序等框看得懂、等被擋下的 prompt 讀得完整的間隔 | `hooks/smart-compact-forced.sh` |
 | `SMART_COMPACT_BOX_REDRAW_SEC` | 3 | (spec F 會改寫) 清除超出框高度的草稿時，每按一次鍵等框重畫的上限 (整數秒，最少 1) | `smart-compact-input-field.sh` |
 | `SMART_COMPACT_RESTORE_WAIT_SEC` | 10 | (spec F 會改寫) `PostCompact` 結束後等 Ctrl+S 暫存的草稿回到框裡多久，超過就當成沒有回來 | `hooks/smart-compact-forced.sh` |
-| `SMART_COMPACT_RESTORE_GIVEUP_SEC` | 900 | (spec F 會改寫) 背景程序等 hook 結束與等框讀得完整的上限 | `hooks/smart-compact-forced.sh` |
+| `SMART_COMPACT_RESTORE_GIVEUP_SEC` | 900 | (spec F 會改寫) 背景程序等 hook 結束與等框讀得完整的上限，也是 compact 完替草稿送「繼續」時重看框的上限 | `hooks/smart-compact-forced.sh` |
 | `SMART_COMPACT_SEND_POLL_SEC` | 0.05 | 送出輸入框草稿時每次輪詢與穩定判斷的間隔 | `smart-compact-input-field.sh` |
 | `SMART_COMPACT_SEND_GRACE_SEC` | 1 | 送出輸入框草稿的一步超過這麼久還沒等到預期的框就暫停 | `smart-compact-input-field.sh` |
 | `SMART_COMPACT_SEND_PAUSE_POLL_SEC` | 0.5 | 暫停時多久重看一次框 | `smart-compact-input-field.sh` |
 | `SMART_COMPACT_SLASH_MARK_SEC` | 60 | 超出框高度的草稿讀到以 `/` 開頭後，畫面不變時多久內不再移游標重讀 | `smart-compact-input-field.sh` |
 | `SMART_COMPACT_SEND_RELEASE_TTL_SEC` | 600 | 放行了而一直沒被拿走的記號，放行之後多久就不再擋下 prompt | `smart-compact-input-field.sh` |
 | `SMART_COMPACT_SEND_WAIT_SEC` | 120 | hook 擋著輸入框草稿等控制端放行的上限，也是記號過期的年齡 | `smart-compact-input-field.sh` |
+| `SMART_COMPACT_CONT_SETTLE_SEC` | 2.5 | compact 完用 Ctrl+S 替草稿送「繼續」之後看框多久，最後 1 秒框一直剛好是「繼續」才當成被擋下 | `hooks/smart-compact-forced.sh` |
+| `SMART_COMPACT_MANAGED_DIR` | `/etc/claude-code` | (測試用) 讀 managed settings (`managed-settings.json` 與 `managed-settings.d/*.json`) 的目錄，用來找「繼續」的 `UserPromptSubmit` hook | `hooks/smart-compact-forced.sh` |
 | `SMART_COMPACT_PROMPT_HOOK_WAIT_SEC` | 10 | 送回被擋下的 prompt 之前，等擋下它的 hook 結束的上限 (故事 14) | `hooks/smart-compact-forced.sh` |
 | `SMART_COMPACT_TYPE_BACK_WAIT_SEC` | 30 | 指令後面多打的文字打回框裡之前，等這次 hook 結束的上限 (故事 20) | `hooks/smart-compact-planned.sh` |
 | `SMART_COMPACT_TYPE_BACK_TRIES` | 50 | 打回上面那段文字之前最多看幾次框 (每次隔 0.2 秒) | `hooks/smart-compact-planned.sh` |

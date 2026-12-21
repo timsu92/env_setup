@@ -296,7 +296,8 @@ fol_done() { local i; for ((i = 0; i < 300; i++)); do grep -q 'restore follower 
 cpc() {
   local h="$1"; shift
   reset; cc_reset "$@"
-  if [ "$h" = hint ]; then echo "$HINT" > "$CC/hint"; echo 'my own stash' > "$CC/stash"; fi
+  # (nohint: the slot is empty, and the hint shows once something is stashed)
+  if [ "$h" = hint ]; then echo "$HINT" > "$CC/hint"; echo 'my own stash' > "$CC/stash"; else echo "$HINT" > "$CC/hint-off"; fi
   [ "${BUSY:-0}" = 1 ] && : > "$CC/busy"
   cc_hook "$T/hooks/smart-compact.sh" "$TP"; eval "${CPC_PRE:-}"; cc_draw
   hw_state phase=compacting "${CPC_STATE:-interrupted=1}"
@@ -304,9 +305,13 @@ cpc() {
   [ "${CPC_NOFOL:-0}" = 1 ] || fol_done; cc_settle
 }
 cpc hint 'fix the bug'
-ck cont-send-idle "keys=<CR> C-s 繼續 <CR> box=fix the bug stash=my own stash sent=繼續 phase=standby" "keys=$(k1) box=$(cc_rows) stash=$(cc_stash) sent=$(cc_sent) phase=$(hw phase)"
+ck cont-send-idle "keys=<CR> C-s 繼續 <CR> C-s box=fix the bug stash=my own stash sent=繼續 phase=standby" "keys=$(k1) box=$(cc_rows) stash=$(cc_stash) sent=$(cc_sent) phase=$(hw phase)"
 BUSY=1 cpc hint 'fix the bug'
-ck cont-send-busy "keys=<CR> 繼續 <CR> box=fix the bug stash=my own stash sent=繼續" "keys=$(k1) box=$(cc_rows) stash=$(cc_stash) sent=$(cc_sent)"
+ck cont-send-busy "keys=<CR> 繼續 <CR> C-s box=fix the bug stash=my own stash sent=繼續" "keys=$(k1) box=$(cc_rows) stash=$(cc_stash) sent=$(cc_sent)"
+# 繼續's own hook takes 0.5 s while a turn runs: the stash comes back only then, so the box empty under the hint
+# right after the Enter is not the end of step 6; Ctrl+S once it is back, and the draft comes back alone
+BUSY=1 CPC_PRE="printf '0.5\n繼續\n' > '$CC/hook-late'" cpc hint 'fix the bug'
+ck cont-send-busy-late-pop "keys=<CR> 繼續 <CR> C-s box=fix the bug stash=my own stash sent=繼續" "keys=$(k1) box=$(cc_rows) stash=$(cc_stash) sent=$(cc_sent)"
 # the draft's hook starts 0.5 s after 繼續 could have been typed (two hooks run at once while a turn runs): 繼續 waits
 # for the mark to be taken, so the draft, not 繼續, is the one blocked
 BUSY=1 CPC_PRE="echo 0.5 > '$CC/hook-delay'" cpc hint 'fix the bug'
@@ -318,6 +323,16 @@ ck cont-send-blocked-no-ctrl-s "keys=<CR> C-s 繼續 <CR> C-e C-u box=fix the bu
 # no stash hint: Ctrl+S, 繼續, and its submit brings the draft back
 cpc nohint 'fix the bug'
 ck cont-stash "keys=C-s 繼續 <CR> box=fix the bug stash= sent=繼續" "keys=$(k1) box=$(cc_rows) stash=$(cc_stash) sent=$(cc_sent)"
+# the same while a turn runs (a hand-back opened one): the draft comes back once 繼續's hook lets it through
+BUSY=1 cpc nohint 'fix the bug'
+ck cont-stash-busy "keys=C-s 繼續 <CR> box=fix the bug stash= sent=繼續" "keys=$(k1) box=$(cc_rows) stash=$(cc_stash) sent=$(cc_sent)"
+# Claude Code reads the Enter only 2 s later: 繼續 shows under the hint all that time, which is no block yet, so
+# nothing clears it; the submit then brings the draft back
+CPC_PRE="echo 2 > '$CC/cr-late'" cpc nohint 'fix the bug'
+ck cont-stash-slow-enter "keys=C-s 繼續 <CR> box=fix the bug stash= sent=繼續" "keys=$(k1) box=$(cc_rows) stash=$(cc_stash) sent=$(cc_sent)"
+# accepted, but the draft does not come back by itself (the box stays empty under the hint): one Ctrl+S pops it
+CPC_PRE="printf '%s\n' \"grep -q '^繼續\$' '$CC/submitted' 2>/dev/null && [ -e '$CC/hint-off' ] && [ ! -e '$CC/nopop' ] && { : > '$CC/nopop'; mv '$CC/rows' '$CC/stash'; : > '$CC/rows'; mv '$CC/hint-off' '$CC/hint'; bash '$T/cc.sh' draw; }; true\" > '$CC/on-capture'" cpc nohint 'fix the bug'
+ck cont-stash-no-pop "keys=C-s 繼續 <CR> C-s box=fix the bug stash= note=1" "keys=$(k1) box=$(cc_rows) stash=$(cc_stash) note=$(grep -c 'popped back out of the stash' "$RLOG")"
 # no stash hint and 繼續 blocked: 繼續 is cleared and the draft popped back out of the stash
 CPC_PRE="echo 繼續 > '$CC/hook-block'" cpc nohint 'fix the bug'
 ck cont-stash-blocked "keys=C-s 繼續 <CR> C-e C-u C-s box=fix the bug stash= sent=" "keys=$(k1) box=$(cc_rows) stash=$(cc_stash) sent=$(cc_sent)"
@@ -327,8 +342,44 @@ ck cont-slash-not-sent "keys= box=/clear now note=1" "keys=$(k1) box=$(cc_rows) 
 # the user empties the box before the follower looks: 繼續 straight into it
 CPC_PRE="printf '%s\n' \"grep -q 'restore follower started' '$RLOG' 2>/dev/null && [ -s '$CC/rows' ] && { : > '$CC/rows'; bash '$T/cc.sh' draw; }; true\" > '$CC/on-capture'" cpc nohint 'fix the bug'
 ck cont-empty-at-look "keys=繼續 <CR> sent=繼續" "keys=$(k1) sent=$(cc_sent)"
+# dialog_at_follower <close at look n|never>: a dialog opens at the follower's first look at the box (PostCompact
+# itself still finds the draft) and closes at its nth; at its third look box_wait_pid is kept in $CC/bw
+dialog_at_follower() {
+  cat > "$CC/on-capture" <<EOF
+grep -q 'restore follower started' '$RLOG' 2>/dev/null || exit 0
+n=\$(( \$(cat '$CC/dl' 2>/dev/null || echo 0) + 1 )); echo \$n > '$CC/dl'
+[ \$n = 1 ] && { : > '$CC/dialog'; bash '$T/cc.sh' draw; }
+[ \$n = 3 ] && sed -n 's/^box_wait_pid=//p' '$SDIR/smart-compact-state' > '$CC/bw'
+[ \$n = "$1" ] && { rm -f '$CC/dialog'; bash '$T/cc.sh' draw; }
+true
+EOF
+}
+# a dialog at the follower's first looks: looked at again (box_wait_pid shows it meanwhile), and once it is closed
+# 繼續 goes out
+CPC_PRE="dialog_at_follower 5" cpc nohint 'fix the bug'
+ck cont-dialog-retried "keys=C-s 繼續 <CR> box=fix the bug waiting=yes after=0" "keys=$(k1) box=$(cc_rows) waiting=$([ "$(cat "$CC/bw" 2>/dev/null)" -gt 0 ] 2>/dev/null && echo yes || echo no) after=$(hw box_wait_pid)"
+# the dialog stays: given up after SMART_COMPACT_RESTORE_GIVEUP_SEC, nothing pressed, a note
+SMART_COMPACT_RESTORE_GIVEUP_SEC=1 CPC_PRE="dialog_at_follower never" cpc nohint 'fix the bug'
+ck cont-dialog-gives-up "keys= note=1 after=0" "keys=$(k1) note=$(grep -c 'dialog; gave up' "$RLOG") after=$(hw box_wait_pid)"
+# a send that pauses (the draft's hook starts 2 s late, so the mark is not taken within a second) shows in
+# box_wait_pid, back to 0 once it goes on
+reset; cc_reset 'fix the bug'; echo "$HINT" > "$CC/hint"; echo 'my own stash' > "$CC/stash"; echo 2 > "$CC/hook-delay"
+cc_hook "$T/hooks/smart-compact.sh" "$TP"; cc_draw; hw_state phase=compacting interrupted=1
+send PostCompact --arg trigger manual
+seen=no; for ((i = 0; i < 60; i++)); do [ "$(hw box_wait_pid)" -gt 0 ] 2>/dev/null && { seen=yes; break; }; sleep 0.05; done
+fol_done; cc_settle
+ck cont-pause-status "during=yes after=0 sent=繼續" "during=$seen after=$(hw box_wait_pid) sent=$(cc_sent)"
 # the agent was not interrupted: no 繼續, nothing pressed
 CPC_NOFOL=1 CPC_STATE=interrupted=0 cpc hint 'fix the bug'
 ck cont-not-interrupted "keys= box=fix the bug" "keys=$(k1) box=$(cc_rows)"
+
+# claude ends while the send waits for the mark (the draft's hook has not started): the follower gives up at once,
+# not at the hook's wait, and leaves no mark or release behind for a later prompt of the session
+reset; cc_reset 'fix the bug'; echo "$HINT" > "$CC/hint"; echo 'my own stash' > "$CC/stash"; echo 30 > "$CC/hook-delay"
+cc_hook "$T/hooks/smart-compact.sh" "$TP"; cc_draw; hw_state phase=compacting interrupted=1
+SMART_COMPACT_SEND_WAIT_SEC=60 send_as_claude PostCompact --arg trigger manual
+sleep 1.5; claude_gone; t0=$(date +%s); fol_done
+ck cont-claude-gone "fast=yes mark=no release=no note=1" "fast=$([ $(( $(date +%s) - t0 )) -le 3 ] && echo yes || echo no) mark=$([ -e "$MARK" ] || [ -e "$TAKEN" ] && echo yes || echo no) release=$([ -e "$RELEASE" ] && echo yes || echo no) note=$(grep -c 'claude is gone' "$RLOG")"
+rm -f "$CC/hook"
 
 exit $fail

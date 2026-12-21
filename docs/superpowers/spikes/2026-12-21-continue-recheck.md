@@ -74,6 +74,26 @@
 
 `f1b` 的時間軸：CONT 的 Enter 之後框一直是 `continue please CONT-f1b`，測試用的控制端看到框裡有東西就按 Ctrl+S，於是 CONT 被存進暫存位。spec 第 6 步改成「框還是『繼續』就不按」之後就不會發生，F3 的 `__send_draft` 已經這樣做 (第 6 步等「框不再是 `<text>`」，被擋時一直不成立，照暫停處理)。
 
+## 7：暫存位空著時用 Ctrl+S，回合進行中送出「繼續」，草稿什麼時候回來 (#135 review I1 補測)
+
+`bstash` (`probe/bstash.sh`)：框裡打 `DRAFT-<label> x`，Ctrl+S (暫存位本來是空的)，確認框空、暫存提示出現，打 `CONT-<label>` 按 Enter，之後每 0.05 秒看一次框。忙著是 agent 正在跑 `sleep 8` 的 Bash，測試 hook 對 CONT 立刻放行。
+
+```
+== b1 busy: after C-s box=[] hint=1
+  +0.02 [CONT-b1] hint=1
+  +0.09 [DRAFT-b1 x] hint=0
+== b2 busy: after C-s box=[] hint=1
+  +0.01 [CONT-b2] hint=1
+  +0.09 [DRAFT-b2 x] hint=0
+== i1 idle: after C-s box=[] hint=1
+  +0.02 [CONT-i1] hint=0
+  +0.10 [DRAFT-i1 x] hint=0
+```
+
+- **回合進行中**：CONT 的 hook 放行、排進佇列時，草稿在 Enter 後約 0.09 秒回到框裡，暫存提示消失。CONT 之後跟工具結果一起交給正在跑的回合 (`The user sent a new message while you were working: CONT-b1`)
+- **閒著**：一樣在約 0.1 秒回來
+- 所以「被接受的送出把暫存草稿叫回框裡」在回合進行中也成立，時間點是 prompt 的 hook 放行之後。測試用的框模型 (`tests/lib/cc-box.sh`) 原本寫「忙著時暫存不回來」，照這個結果改成 hook 放行時叫回 (被 hook 擋下的一樣不叫回，同 `f1b`)
+
 ## 對 F5 的影響
 
 - spec〈送「繼續」〉不用改

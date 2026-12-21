@@ -154,6 +154,10 @@ __sc_explain() {
   if [ "$kind" = forced ] && [ "$box_wait" != 0 ] && { [ "$ph" = queued ] || [ "$ph" = stopping ]; }; then
     printf '31 看不懂輸入框，無法送指令'; return
   fi
+  # (after a forced compact: the follower that sends 繼續 past a draft waits for the box; a dead one is ignored)
+  if [ "$ph" = standby ] && [ "$box_wait" != 0 ] && __pid_alive "$box_wait" "${box_wait_start:-0}"; then
+    printf '31 看不懂輸入框，「繼續」送不出去'; return
+  fi
   if [ "$mst" = skipped ] && [ "$mux" != - ]; then
     read -ra mw <<< "$mux"
     box="$(__mux_inputbox_state "${mw[@]}" </dev/null 2>/dev/null)"
@@ -199,7 +203,7 @@ __sc_explain() {
 # last field only, so `column` still aligns the others.
 __sc_status_rows() {
   local pid sid status waiting_for name name_source cwd _rest transcript ctx hot mux need now cache project claude
-  local dir raw kind pause box_wait ph shown skip waited board_value explain
+  local dir raw kind pause box_wait box_wait_start ph shown skip waited board_value explain
   now="$(date +%s)"
   printf 'pid\t專案\tClaude\tcontext\tcache\tsmart compact\t說明\n'
   while IFS=$'\t' read -r pid sid status waiting_for name name_source cwd _rest; do
@@ -217,7 +221,7 @@ __sc_status_rows() {
     fi
     dir=''
     [ "$transcript" = - ] || dir="$(__session_dir "$transcript" "$sid")"
-    read -r raw kind pause box_wait <<< "$(__state_read "$dir"; printf '%s %s %s %s' "$SC_phase" "${SC_kind:--}" "$SC_pause" "$SC_box_wait_pid")"
+    read -r raw kind pause box_wait box_wait_start <<< "$(__state_read "$dir"; printf '%s %s %s %s %s' "$SC_phase" "${SC_kind:--}" "$SC_pause" "$SC_box_wait_pid" "$SC_box_wait_start")"
     ph=standby
     [ -z "$dir" ] || ph="$(__phase_display "$dir" "$now")"
     skip=0

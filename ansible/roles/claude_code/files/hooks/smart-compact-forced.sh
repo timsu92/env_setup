@@ -878,7 +878,9 @@ __forced_continue_later() {
 # __forced_continue_draft <backend words...>: 繼續 past the draft in the box, in a follower once the hook is over:
 # Claude Code starts the draft's own UserPromptSubmit hook only after PostCompact's. Under the stash hint the
 # draft is sent for the hook to block (__send_draft); with no hint it is stashed with Ctrl+S, and 繼續's
-# accepted submit brings it back.
+# accepted submit brings it back. A dialog, or a box (or a tall draft's first row) that cannot be read now, is
+# looked at again every SMART_COMPACT_BOX_POLL_SEC, up to SMART_COMPACT_RESTORE_GIVEUP_SEC, while claude runs and
+# no flow has started; meanwhile and while a send pauses, box_wait_pid is this process (`smart-compact status`).
 __forced_continue_draft() {
   local end rc t="$SMART_COMPACT_CONTINUE_TEXT"
   end=$(( $(date +%s) + SMART_COMPACT_RESTORE_GIVEUP_SEC ))
@@ -886,13 +888,24 @@ __forced_continue_draft() {
        || { [ -n "${FORCED_FLOW_PID:-}" ] && kill -0 "$FORCED_FLOW_PID" 2>/dev/null; }; } && [ "$(date +%s)" -lt "$end" ]; do
     sleep 0.1
   done
-  __proc_claude_alive || { __forced_note "claude is gone, nothing typed"; return 0; }
-  __box_look "$@"; rc=$?
-  case "$rc" in
-    0) ;;
-    2) __forced_note "繼續 not sent (input box: dialog)"; return 0 ;;
-    *) __forced_note "繼續 not sent (input box: $(__mux_inputbox_state "$@"), not one to send past)"; return 0 ;;
-  esac
+  while :; do
+    __proc_claude_alive || { __forced_cont_pause 0; __forced_note "claude is gone, nothing typed"; return 0; }
+    __box_look "$@"; rc=$?
+    [ "$rc" = 0 ] && break
+    if [ "$rc" = 1 ] && [ "$BOX_LOOK_WHY" != unsure ]; then
+      __forced_cont_pause 0
+      __forced_note "繼續 not sent (input box: $([ "$BOX_LOOK_WHY" = slash ] && echo 'a draft that starts with /' || echo "$BOX_LOOK_WHY"))"
+      return 0
+    fi
+    if [ "$(date +%s)" -ge "$end" ] || ! __forced_cont_standby; then
+      __forced_cont_pause 0
+      __forced_note "繼續 not sent (input box: $([ "$rc" = 2 ] && echo dialog || echo 'cannot be read'); gave up)"
+      return 0
+    fi
+    __forced_cont_pause 1
+    sleep "$SMART_COMPACT_BOX_POLL_SEC"
+  done
+  __forced_cont_pause 0
   case "$BOX_PLAN" in
     none)
       if __forced_still empty "$@"; then __mux_send "$@" "$t" || true
@@ -900,7 +913,13 @@ __forced_continue_draft() {
       fi ;;
     stash) __forced_continue_stash "$@" ;;
     send)
-      SEND_DIR="$SDIR" __send_draft "$t" "$@"; rc=$?
+      SEND_DIR="$SDIR" SEND_ON_PAUSE=__forced_cont_pause SEND_ALIVE=__proc_claude_alive __send_draft "$t" "$@"; rc=$?
+      __forced_cont_pause 0
+      if ! __proc_claude_alive; then
+        # (no prompt of a session that is gone may find the mark or the release later, e.g. after a resume)
+        rm -f "$SDIR/smart-compact-send-mark" "$SDIR/smart-compact-send-taken" "$SDIR/smart-compact-send-release"
+        __forced_note "claude is gone, nothing more typed"; return 0
+      fi
       case "$rc" in
         0) __forced_note "繼續 sent past the draft, which the hook blocked back into the input box" ;;
         1) __forced_note "繼續 not sent (input box: draft)" ;;
@@ -911,30 +930,100 @@ __forced_continue_draft() {
   esac
 }
 
+# __forced_cont_standby: no flow has started since this compact's (the phase is still standby).
+__forced_cont_standby() { __state_read "$SDIR"; [ "$SC_phase" = standby ]; }
+
+# __forced_cont_pause <1|0>: this follower's pid in box_wait_pid while it waits for a box (1), back to 0 (0), only
+# in standby: `smart-compact status` reads it there as 繼續 not going out. Any other phase belongs to a new flow.
+__forced_cont_pause() {
+  local me=$BASHPID
+  __lock "$LOCK" || return 0
+  __state_read "$SDIR"
+  if [ "$SC_phase" = standby ]; then
+    if [ "$1" = 1 ] && [ "$SC_box_wait_pid" = 0 ]; then
+      SC_box_wait_pid=$me SC_box_wait_start="$(__proc_start "$me")"; __state_write "$SDIR"
+    elif [ "$1" = 0 ] && [ "$SC_box_wait_pid" = "$me" ]; then
+      SC_box_wait_pid=0 SC_box_wait_start=0; __state_write "$SDIR"
+    fi
+  fi
+  __unlock
+}
+
+# The window in which a 繼續 that keeps showing under the stash hint counts as blocked rather than not handled yet
+# (Claude Code takes well under 0.1 s for an Enter), and the part of it the box must hold still.
+SMART_COMPACT_CONT_SETTLE_SEC="${SMART_COMPACT_CONT_SETTLE_SEC:-2.5}"
+
+# __forced_cont_look <backend words...>: FORCED_CL from one look after 繼續's Enter on the Ctrl+S path: back (a draft
+# that is not 繼續, no stash hint: the stash came back), cont (exactly 繼續 under the hint), empty (an empty box
+# under the hint: accepted, the stash not back), other (anything else, e.g. text typed over the hint).
+__forced_cont_look() {
+  local st r hint want
+  want="$(printf '%s' "$SMART_COMPACT_CONTINUE_TEXT" | LC_ALL=C tr -d ' \t\r\n')"
+  FORCED_CL=other
+  st="$(BOX_QUEUED_OK=1 __mux_inputbox_state "$@")"
+  r="$(__mux_box_read "$2" "$3")" || return 0
+  read -r hint _ <<< "${r%%$'\n'*}"
+  case "$r" in *$'\n'*) r="${r#*$'\n'}" ;; *) r='' ;; esac
+  r="${r//[$' \n']/}"
+  case "$st" in
+    draft)
+      if [ "$r" = "$want" ]; then [ "$hint" != 1 ] || FORCED_CL=cont
+      elif [ "$hint" != 1 ]; then FORCED_CL=back
+      fi ;;
+    empty|placeholder) [ "$hint" != 1 ] || FORCED_CL=empty ;;
+  esac
+}
+
+# __forced_cont_unstash <backend words...>: a box that still shows exactly 繼續 under the stash hint (looked at once
+# more right before the keys): Ctrl+E Ctrl+U clear it, and Ctrl+S on the empty box pops the draft back. 0: done.
+__forced_cont_unstash() {
+  __forced_cont_look "$@"
+  [ "$FORCED_CL" = cont ] && __mux_key "$@" C-e C-u && __box_cleared "$@" && __mux_key "$@" C-s
+}
+
 # __forced_continue_stash <backend words...>: Ctrl+S, 繼續, and the draft back from the stash once the submit is
-# accepted. A 繼續 that stays in the box was blocked: it is cleared and the draft popped back with Ctrl+S, so a
-# Ctrl+S of the user's never stashes 繼續 over it.
+# accepted (at once when idle, once 繼續's hook lets it through while a turn runs). Looked at until
+# SMART_COMPACT_CONT_SETTLE_SEC: the draft back ends it; 繼續 still there under the hint through the last second of
+# it was blocked: cleared, the draft popped back, so a Ctrl+S of the user's never stashes 繼續 over it; an empty
+# box under the hint through that second was accepted without the stash coming back: one Ctrl+S pops it.
 __forced_continue_stash() {
-  local rc i want got
+  local rc t0 now last='' since=0 settle f hold=1000000
   __box_stash_send "$SMART_COMPACT_CONTINUE_TEXT" "$@"; rc=$?
   case "$rc" in
     0) ;;
-    1) __forced_note "繼續 not sent (Ctrl+S did not empty the input box)"; return 0 ;;
+    1) __forced_note "繼續 not sent (Ctrl+S did not empty the input box: the draft may be in the stash; empty the box, then Ctrl+S)"; return 0 ;;
     2) __forced_note "繼續 not sent (it did not go in; the draft is back in the input box)"; return 0 ;;
-    *) __forced_note "繼續 did not go out; the draft is in the stash (Ctrl+S brings it back)"; return 0 ;;
+    *)
+      if __forced_cont_unstash "$@"; then __forced_note "繼續 did not go out; cleared, the draft popped back out of the stash"
+      else __forced_note "繼續 did not go out; the draft is in the stash: empty the input box, then Ctrl+S"
+      fi
+      return 0 ;;
   esac
-  want="$(printf '%s' "$SMART_COMPACT_CONTINUE_TEXT" | LC_ALL=C tr -d ' \t\r\n')"
-  for ((i = 0; i < 20; i++)); do
+  settle="$SMART_COMPACT_CONT_SETTLE_SEC" f=''
+  [[ "$settle" != *.* ]] || f="${settle#*.}"
+  f="${f}000000" settle=$(( 10#${settle%%.*}0 / 10 * 1000000 + 10#${f:0:6} ))
+  t0="${EPOCHREALTIME/./}"
+  while :; do
     sleep 0.05
-    [ "$(__mux_inputbox_state "$@")" = draft ] || continue
-    got="$(__mux_box_text "$2" "$3")" || continue
-    [ "$got" = "$want" ] || return 0
+    __forced_cont_look "$@"
+    [ "$FORCED_CL" = back ] && return 0
+    now="${EPOCHREALTIME/./}"
+    [ "$FORCED_CL" = "$last" ] || { last="$FORCED_CL" since=$now; }
+    [ $(( now - t0 )) -ge "$settle" ] && break
   done
-  if [ "$got" = "$want" ] && __mux_key "$@" C-e C-u && __box_cleared "$@" && __mux_key "$@" C-s; then
-    __forced_note "繼續 was blocked; cleared, the draft popped back out of the stash"
-  else
-    __forced_note "the draft did not come back from the stash after 繼續 (Ctrl+S brings it back)"
-  fi
+  if [ $(( now - since )) -lt "$hold" ]; then last=other; fi
+  case "$last" in
+    cont)
+      if __forced_cont_unstash "$@"; then __forced_note "繼續 was blocked; cleared, the draft popped back out of the stash"
+      else __forced_note "繼續 was blocked; the draft is in the stash: empty the input box, then Ctrl+S"
+      fi ;;
+    empty)
+      __forced_cont_look "$@"
+      if [ "$FORCED_CL" = empty ] && __mux_key "$@" C-s; then __forced_note "繼續 sent; the draft did not come back by itself and was popped back out of the stash"
+      else __forced_note "繼續 sent; the draft is in the stash: empty the input box, then Ctrl+S"
+      fi ;;
+    *) __forced_note "the draft did not come back after 繼續: it is in the stash (empty the input box, then Ctrl+S)" ;;
+  esac
 }
 
 # __forced_spawn_after <how> <backend words...>: __forced_after in a follower that outlives the hook. It holds none

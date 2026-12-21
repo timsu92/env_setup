@@ -168,24 +168,30 @@ append() {  # text: appended to the last row
 }
 pending() { compgen -G "$CC/pending.*" >/dev/null; }
 # submit_prompt: with $CC/hook (line 1 the entry hook, line 2 the transcript path), a submitted prompt runs
-# the hook in the background as Claude Code 2.1.351 does (spec F spikes): while a turn runs ($CC/busy) or
-# another prompt's hook is still running, the prompt is queued and the box empties (the stash stays);
-# otherwise the stash comes back into the box at once (its hint goes). A block puts the prompt back after
-# what the box holds then (a newline between), a pass logs it to $CC/sent (it reached the model).
-# Knobs: hook-delay (the next submitted prompt's hook starts this many seconds late), hook-block (a prompt
-# that is exactly this file's text is blocked at once, without the hook, and brings no stash back).
+# the hook in the background as Claude Code does (spec F spikes): while a turn runs ($CC/busy) or another
+# prompt's hook is still running, the prompt is queued and the box empties. The stash comes back into the
+# box (its hint goes) when the submit is accepted: at once when no turn runs (also when it is queued behind
+# another prompt's hook), and once its own hook lets it through while a turn runs (2.1.353, about 0.1 s after
+# the Enter: spike 2026-12-21); a prompt its hook blocks while a turn runs brings nothing back. A block puts
+# the prompt back after what the box holds then (a newline between), a pass logs it to $CC/sent (it reached
+# the model). Knobs: hook-delay (the next submitted prompt's hook starts this many seconds late), hook-late (line 1
+# seconds, line 2 a text: the hook of a prompt that is exactly that text starts that late), hook-block (a
+# prompt that is exactly this file's text is blocked by some other hook at once: it stays in the box as it
+# was, no stash comes back, and the entry hook does not run).
+pop_stash() { mv "$CC/stash" "$CC/rows"; [ -e "$CC/hint" ] && mv "$CC/hint" "$CC/hint-off"; return 0; }
 submit_prompt() {
-  local text n hook tp delay='' blk=''
+  local text n hook tp delay='' busy=0
   text="$(cat "$CC/rows")"
+  [ -e "$CC/hook-block" ] && [ "$text" = "$(cat "$CC/hook-block")" ] && { draw; return 0; }
   [ -e "$CC/hook-delay" ] && { delay="$(cat "$CC/hook-delay")"; rm -f "$CC/hook-delay"; }
-  [ -e "$CC/hook-block" ] && [ "$text" = "$(cat "$CC/hook-block")" ] && blk=1
-  if [ -n "$blk" ]; then
-    # (a submit that is not accepted brings no stash back)
-    : > "$CC/rows"
-  elif [ -e "$CC/busy" ] || pending; then
-    printf '%s\n' "$text" > "$CC/queued"; : > "$CC/rows"
+  [ -e "$CC/hook-late" ] && [ "$text" = "$(sed -n 2p "$CC/hook-late")" ] && delay="$(sed -n 1p "$CC/hook-late")"
+  if [ -e "$CC/busy" ]; then
+    busy=1; printf '%s\n' "$text" > "$CC/queued"; : > "$CC/rows"
+  elif pending; then
+    printf '%s\n' "$text" > "$CC/queued"
+    if [ -e "$CC/stash" ]; then pop_stash; else : > "$CC/rows"; fi
   elif [ -e "$CC/stash" ]; then
-    mv "$CC/stash" "$CC/rows"; [ -e "$CC/hint" ] && mv "$CC/hint" "$CC/hint-off"
+    pop_stash
   else
     : > "$CC/rows"
   fi
@@ -194,14 +200,14 @@ submit_prompt() {
   : > "$CC/pending.$n"
   jq -n --arg p "$text" --arg tp "$tp" '{session_id: "sess1", transcript_path: $tp, cwd: "/tmp", hook_event_name: "UserPromptSubmit", prompt: $p}' > "$CC/hook-in.$n"
   ( [ -z "$delay" ] || sleep "$delay"
-    if [ -n "$blk" ]; then echo '{"decision":"block","reason":"hook-block"}' > "$CC/hook-out.$n"
-    else "$hook" < "$CC/hook-in.$n" > "$CC/hook-out.$n" 2> "$CC/hook-err.$n"; fi
+    "$hook" < "$CC/hook-in.$n" > "$CC/hook-out.$n" 2> "$CC/hook-err.$n"
     exec 9>>"$CC/lock"; flock 9
     if grep -q '"decision":"block"' "$CC/hook-out.$n"; then
       [ "$(cat "$CC/queued" 2>/dev/null)" != "$text" ] || rm -f "$CC/queued"
       if [ -s "$CC/rows" ]; then printf '%s\n' "$text" >> "$CC/rows"; else printf '%s\n' "$text" > "$CC/rows"; fi
     else
       printf '%s\n' "$text" >> "$CC/sent"
+      [ "$busy" = 1 ] && [ -e "$CC/stash" ] && [ ! -s "$CC/rows" ] && pop_stash
     fi
     rm -f "$CC/pending.$n"; draw ) </dev/null >/dev/null 2>&1 9>&- &
 }
@@ -242,6 +248,12 @@ if [ -e "$CC/copy-mode" ]; then echo "${keys[*]}" >> "$CC/eaten"; exit 0; fi
 if [ "$lit" = 1 ]; then
   t="${keys[-1]}"
   [ -e "$CC/dialog" ] && echo "typed while a dialog is open: $t" >> "$CC/violations"
+  if [ "$t" = $'\r' ] && [ -e "$CC/cr-late" ]; then
+    # (cr-late: this CR is acted on that many seconds later, as a Claude Code slow to read it)
+    d="$(cat "$CC/cr-late")"; rm -f "$CC/cr-late"
+    ( sleep "$d"; bash "$0" send send-keys -l $'\r' ) </dev/null >/dev/null 2>&1 9>&- &
+    exit 0
+  fi
   if [ "$t" = $'\r' ]; then
     cat "$CC/rows" >> "$CC/submitted" 2>/dev/null; echo '<CR>' >> "$CC/submitted"; rm -f "$CC/cursor-row" "$CC/cursor-col"
     if [ -e "$CC/hook" ] && [ -s "$CC/rows" ] && ! head -n1 "$CC/rows" | grep -q '^/compact'; then

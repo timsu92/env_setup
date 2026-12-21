@@ -331,16 +331,54 @@ ck cont-stash-busy "keys=C-s 繼續 <CR> box=fix the bug stash= sent=繼續" "ke
 # nothing clears it; the submit then brings the draft back
 CPC_PRE="echo 2 > '$CC/cr-late'" cpc nohint 'fix the bug'
 ck cont-stash-slow-enter "keys=C-s 繼續 <CR> box=fix the bug stash= sent=繼續" "keys=$(k1) box=$(cc_rows) stash=$(cc_stash) sent=$(cc_sent)"
-# 繼續's hooks take 3 s while a turn runs (the box stays empty under the hint all that time): no Ctrl+S while a hook
-# claude started at the Enter still runs, since it may still let 繼續 through and bring the draft back itself. The
-# hook is a `/bin/sh -c` child of a stand-in claude, as Claude Code runs it.
-spawner() { bash -c "while [ ! -e '$CC/late-started' ]; do sleep 0.02; done; /bin/sh -c 'sleep 3.2; :'; sleep 30" & SPAWNER=$!; }
-SPAWNER=''; BUSY=1 CPC_PRE="printf '3\n繼續\n' > '$CC/hook-late'; spawner" SC_CLAUDE_PID_CPC=1 cpc nohint 'fix the bug'
+# The follower waits for the UserPromptSubmit hooks only: a `/bin/sh -c <command>` child of claude whose command is
+# one of the hook commands of the settings or an enabled plugin's hooks.json, as written (Claude Code 2.1.353 runs them
+# unexpanded, ${CLAUDE_PLUGIN_ROOT} included: spike part 8). A stand-in claude ($SPAWNER, passed as SC_CLAUDE_PID)
+# starts such children for the rows below; the hooks only sleep.
+mkdir -p "$T/inst/hooks" "$T/plg/hooks" "$CLAUDE_CONFIG_DIR/plugins"
+UPS_SLOW="$T/inst/hooks/smart-compact.sh" STATUSLINE="$T/statusline.sh" PLG_CMD='${CLAUDE_PLUGIN_ROOT}/slow.sh'
+printf '#!/bin/bash\nsleep "${SLOW:-3.2}"\n' | tee "$UPS_SLOW" > "$T/plg/slow.sh"; printf '#!/bin/bash\nsleep 60\n' > "$STATUSLINE"
+chmod +x "$UPS_SLOW" "$T/plg/slow.sh" "$STATUSLINE"
+jq -n --arg c "$PLG_CMD" '{hooks: {UserPromptSubmit: [{hooks: [{type: "command", command: $c}]}]}}' > "$T/plg/hooks/hooks.json"
+jq -n --arg p "$T/plg" '{version: 2, plugins: {"slow@mk": [{scope: "user", installPath: $p}]}}' > "$CLAUDE_CONFIG_DIR/plugins/installed_plugins.json"
+ups_settings() {
+  jq -n --arg c "$UPS_SLOW" '{hooks: {UserPromptSubmit: [{hooks: [{type: "command", command: $c}]}]}, enabledPlugins: {"slow@mk": true}}' > "$CLAUDE_CONFIG_DIR/settings.json"
+}
+ups_settings
+# spawner <when: late (once 繼續 is submitted) | now> <command> [env...]: a stand-in claude that runs `/bin/sh -c <command>`
+spawner() {
+  local w="$1" c="$2"; shift 2
+  env "$@" bash -c "[ '$w' = now ] || while [ ! -e '$CC/late-started' ]; do sleep 0.02; done; /bin/sh -c '$c'; sleep 60" & SPAWNER=$!
+}
+stop_spawners() { local p; for p in ${SPAWNER:-} ${OTHER:-}; do pkill -P "$p" 2>/dev/null; kill "$p" 2>/dev/null; done; SPAWNER='' OTHER=''; }
+# 繼續's hook takes 3 s while a turn runs (the box stays empty under the hint all that time): no Ctrl+S while it runs,
+# since it may still let 繼續 through and bring the draft back itself
+SPAWNER=''; BUSY=1 CPC_PRE="printf '3\\n繼續\\n' > '$CC/hook-late'; spawner late '$UPS_SLOW'" SC_CLAUDE_PID_CPC=1 cpc nohint 'fix the bug'
 ck cont-stash-busy-slow-hook "keys=C-s 繼續 <CR> box=fix the bug stash= sent=繼續" "keys=$(k1) box=$(cc_rows) stash=$(cc_stash) sent=$(cc_sent)"
-[ -z "$SPAWNER" ] || kill "$SPAWNER" 2>/dev/null
+stop_spawners
+# the same with another plugin's slow hook (its command as written, ${CLAUDE_PLUGIN_ROOT} unexpanded)
+SPAWNER=''; BUSY=1 CPC_PRE="printf '3\n繼續\n' > '$CC/hook-late'; spawner late '$PLG_CMD' CLAUDE_PLUGIN_ROOT='$T/plg'" SC_CLAUDE_PID_CPC=1 cpc nohint 'fix the bug'
+ck cont-stash-busy-slow-plugin-hook "keys=C-s 繼續 <CR> box=fix the bug stash= sent=繼續" "keys=$(k1) box=$(cc_rows) stash=$(cc_stash) sent=$(cc_sent)"
+stop_spawners
 # accepted, but the draft does not come back by itself (the box stays empty under the hint): one Ctrl+S pops it
-CPC_PRE="printf '%s\n' \"grep -q '^繼續\$' '$CC/submitted' 2>/dev/null && [ -e '$CC/hint-off' ] && [ ! -e '$CC/nopop' ] && { : > '$CC/nopop'; mv '$CC/rows' '$CC/stash'; : > '$CC/rows'; mv '$CC/hint-off' '$CC/hint'; bash '$T/cc.sh' draw; }; true\" > '$CC/on-capture'" cpc nohint 'fix the bug'
+NOPOP="printf '%s\n' \"grep -q '^繼續\$' '$CC/submitted' 2>/dev/null && [ -e '$CC/hint-off' ] && [ ! -e '$CC/nopop' ] && { : > '$CC/nopop'; mv '$CC/rows' '$CC/stash'; : > '$CC/rows'; mv '$CC/hint-off' '$CC/hint'; bash '$T/cc.sh' draw; }; true\" > '$CC/on-capture'"
+CPC_PRE="$NOPOP" cpc nohint 'fix the bug'
 ck cont-stash-no-pop "keys=C-s 繼續 <CR> C-s box=fix the bug stash= note=1" "keys=$(k1) box=$(cc_rows) stash=$(cc_stash) note=$(grep -c 'popped back out of the stash' "$RLOG")"
+# a resident `/bin/sh -c` child of claude that is no UserPromptSubmit hook (a statusline) is not waited for: the
+# accepted 繼續 whose draft did not come back gets its Ctrl+S
+SMART_COMPACT_SEND_WAIT_SEC=6 CPC_PRE="$NOPOP; spawner now '$STATUSLINE'" SC_CLAUDE_PID_CPC=1 cpc nohint 'fix the bug'
+ck cont-statusline-not-a-hook "keys=C-s 繼續 <CR> C-s box=fix the bug" "keys=$(k1) box=$(cc_rows)"
+stop_spawners
+# a UserPromptSubmit hook running under another session's claude is not this one's
+SMART_COMPACT_SEND_WAIT_SEC=6 CPC_PRE="$NOPOP; spawner now '$UPS_SLOW' SLOW=60; OTHER=\$SPAWNER; spawner now '$STATUSLINE'" SC_CLAUDE_PID_CPC=1 cpc nohint 'fix the bug'
+ck cont-other-claude-hook-not-counted "keys=C-s 繼續 <CR> C-s box=fix the bug" "keys=$(k1) box=$(cc_rows)"
+stop_spawners
+# the hook list cannot be read (settings.json is no JSON): any `/bin/sh -c` child of claude counts, so the resident one
+# keeps the follower from pressing anything until SMART_COMPACT_SEND_WAIT_SEC; the draft stays in the stash, named
+echo '{ not json' > "$CLAUDE_CONFIG_DIR/settings.json"
+SMART_COMPACT_SEND_WAIT_SEC=4 CPC_PRE="$NOPOP; spawner now '$STATUSLINE'" SC_CLAUDE_PID_CPC=1 cpc nohint 'fix the bug'
+ck cont-hook-list-unreadable "keys=C-s 繼續 <CR> note=1" "keys=$(k1) note=$(grep -c 'a hook still ran' "$RLOG")"
+stop_spawners; ups_settings
 # no stash hint and 繼續 blocked: 繼續 is cleared and the draft popped back out of the stash
 CPC_PRE="echo 繼續 > '$CC/hook-block'" cpc nohint 'fix the bug'
 ck cont-stash-blocked "keys=C-s 繼續 <CR> C-e C-u C-s box=fix the bug stash= sent=" "keys=$(k1) box=$(cc_rows) stash=$(cc_stash) sent=$(cc_sent)"

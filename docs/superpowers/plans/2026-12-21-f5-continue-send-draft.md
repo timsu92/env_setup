@@ -42,7 +42,7 @@
 - Ruling: `__send_draft` 第 6 步送的是一般文字 (不以 `/` 開頭) 時，框是空的而暫存提示還在不算完成 (第 1 輪發現) — 回合進行中排隊的一般文字要等自己的 hook 放行才把暫存草稿叫回框裡，太早放行的話草稿接在叫回的暫存草稿下面放回、暫存位空掉；`/compact` 不套用，因為沒有回合在跑時排在草稿的 hook 後面的 `/compact` 不叫回暫存草稿 (e2e `send-draft-turn-ends` 實測) — 錯了的代價：一般文字的叫回一直沒發生時要暫停到逾時
 - Ruling: `__send_draft` 加選填的 `SEND_ALIVE` (每次看框與按鍵前檢查)，「繼續」傳 `__proc_claude_alive`；claude 結束時馬上放棄並刪掉記號、拿走的記號與放行檔 (第 1 輪 M6) — 不然背景程序空等 118 秒，留下的記號會擋下之後 (resume) 的第一則 prompt — 錯了的代價：無
 
-- Ruling: Ctrl+S 路線判斷前，等 claude 在「繼續」的 Enter 之後 0.5 秒內開始的 hook 子程序 (`/bin/sh -c`) 都結束，再要框靜止 1 秒 (第 2 輪 N1) — 回合進行中「繼續」的 hook 跑多久，框就停在「框空、提示還在」多久 (2.1.353 實測)，任何 plugin 的 hook 慢過 2.5 秒都會被當成「被接受卻沒叫回」而提早按 Ctrl+S；看 claude 的子程序涵蓋別的 plugin 的 hook，smart-compact 自己留的記號做不到 — 錯了的代價：別的事件的長 hook 在 Enter 前就開始時多等，最多 `SMART_COMPACT_SEND_WAIT_SEC` 後不按鍵、note 說草稿在暫存位
+- Ruling: Ctrl+S 路線判斷前，等 claude 在「繼續」的 Enter 之後 0.5 秒內開始的 `UserPromptSubmit` hook 都結束，再要框靜止 1 秒 (第 2 輪 N1)。hook 是 claude 的直接 `/bin/sh -c <指令>` 子程序、`<指令>` 等於 settings (managed、使用者、專案) 或已啟用 plugin 的 `hooks/hooks.json` 裡的某個 `UserPromptSubmit` 指令原文；清單讀不到時退回任何 `/bin/sh -c` 子程序都算 (使用者裁決) — 回合進行中「繼續」的 hook 跑多久，框就停在「框空、提示還在」多久，任何 plugin 的 hook 慢過 2.5 秒都會被當成「被接受卻沒叫回」而提早按 Ctrl+S；2.1.353 實測 hook 照原文 (`${CLAUDE_PLUGIN_ROOT}` 不展開) 以 `/bin/sh -c` 跑，Bash 工具是 `/bin/bash -c`，比對指令原文就不會把 statusline、MCP server 或別的 session 的 hook 算進去 — 錯了的代價：用 `--plugin-dir` 載入的 plugin 不在清單裡，它的慢 hook 仍會讓流程提早按 Ctrl+S (放行時框不會被清，只會在擋下時多一行「繼續」)；清單讀不到時常駐的 `/bin/sh -c` 子程序會讓流程等到 `SMART_COMPACT_SEND_WAIT_SEC` 後不按鍵、note 說草稿在暫存位
 - Ruling: 重看框期間計畫流程的 `dirty` 變了 (使用者送出了自己的 prompt) 就不送「繼續」(第 2 輪 N3) — 那一輪已經讓 agent 接著做，再送會多一則訊息 — 錯了的代價：別的原因改到 `dirty` 時少送一次「繼續」，留 note
 
 ## Review Focus

@@ -996,27 +996,64 @@ __forced_ticks_now() {
   echo $(( (10#$int * 100 + 10#${frac:0:2}) * hz / 100 ))
 }
 
-# __forced_hook_running <ticks>: 0 while claude (SC_CLAUDE_PID, or the nearest claude above) runs a hook that
-# started at or before <ticks>: Claude Code runs every hook command as a `/bin/sh -c` child of its own, and its
-# Bash tool as `/bin/bash -c`, so only the former count.
+# __forced_ups_hooks: FORCED_UPS_CMDS, every UserPromptSubmit hook command Claude Code may run for this session (one
+# per line, as written: Claude Code runs it as `/bin/sh -c <command>` without expanding anything first, not even
+# ${CLAUDE_PLUGIN_ROOT}), from the managed, user and project settings (the project is claude's working directory)
+# and the hooks/hooks.json of every enabled plugin (of every installed one when what is enabled cannot be told);
+# FORCED_UPS_OK=0 when a file there cannot be parsed or jq is missing.
+__forced_ups_hooks() {
+  local c cfg cwd f l en q='[.hooks.UserPromptSubmit[]?.hooks[]? | select(.type == "command") | .command | strings]'
+  local -a files=() sets=()
+  FORCED_UPS_CMDS='' FORCED_UPS_OK=1
+  command -v jq >/dev/null 2>&1 || { FORCED_UPS_OK=0; return 0; }
+  cfg="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
+  c="$(__proc_claude_pid)"; cwd="$([ -n "$c" ] && readlink "/proc/$c/cwd" 2>/dev/null)"
+  sets=(/etc/claude-code/managed-settings.json "$cfg/settings.json" "$cfg/settings.local.json")
+  [ -z "$cwd" ] || sets+=("$cwd/.claude/settings.json" "$cwd/.claude/settings.local.json")
+  for f in "${sets[@]}"; do [ ! -e "$f" ] || files+=("$f"); done
+  if [ -e "$cfg/plugins/installed_plugins.json" ]; then
+    # (enabledPlugins of every settings file, `name@marketplace` set to true)
+    en="$( [ "${#files[@]}" = 0 ] || jq -s '[.[] | .enabledPlugins? // {} | to_entries[] | select(.value == true) | .key]' "${files[@]}" 2>/dev/null)" || en=''
+    if l="$(jq -r --argjson en "${en:-null}" '
+        if (.plugins | type) == "object" and $en != null
+        then .plugins | to_entries[] | select(.key as $k | $en | index($k)) | .value | .. | objects | .installPath? | strings
+        else .. | objects | .installPath? | strings end' "$cfg/plugins/installed_plugins.json" 2>/dev/null)"; then
+      while IFS= read -r f; do [ -z "$f" ] || files+=("$f/hooks/hooks.json"); done <<< "$l"
+    else
+      FORCED_UPS_OK=0
+    fi
+  fi
+  for f in "${files[@]}"; do
+    [ -e "$f" ] || continue
+    l="$(jq -r "$q | .[]" "$f" 2>/dev/null)" || { FORCED_UPS_OK=0; continue; }
+    [ -z "$l" ] || FORCED_UPS_CMDS+="$l"$'\n'
+  done
+}
+
+# __forced_hook_running <ticks>: 0 while claude (SC_CLAUDE_PID, or the nearest claude above; another session's claude
+# never counts) runs one of the UserPromptSubmit hooks in FORCED_UPS_CMDS, a direct `/bin/sh -c <command>` child
+# that started at or before <ticks>. Without a hook list (FORCED_UPS_OK=0) any `/bin/sh -c` child counts: one too
+# many only waits longer.
 __forced_hook_running() {
-  local c d st cmd
-  local -a f
+  local c d st l
+  local -a f a
   c="$(__proc_claude_pid)"; [ -n "$c" ] || return 1
   for d in /proc/[0-9]*; do
     { read -r st < "$d/stat"; } 2>/dev/null || continue
     read -r -a f <<< "${st##*) }"
     [ "${f[1]}" = "$c" ] && [ "${f[0]}" != Z ] && [ "${f[19]:-0}" -le "$1" ] 2>/dev/null || continue
-    cmd="$({ tr '\0' ' ' < "$d/cmdline"; } 2>/dev/null)"
-    [[ "$cmd" == '/bin/sh -c '* ]] && return 0
+    a=(); { mapfile -d '' -t a < "$d/cmdline"; } 2>/dev/null
+    [ "${a[0]:-}" = /bin/sh ] && [ "${a[1]:-}" = -c ] && [ "${#a[@]}" = 3 ] || continue
+    [ "${FORCED_UPS_OK:-0}" = 1 ] || return 0
+    while IFS= read -r l; do [ -n "$l" ] && [ "$l" = "${a[2]}" ] && return 0; done <<< "$FORCED_UPS_CMDS"
   done
   return 1
 }
 
 # __forced_continue_stash <backend words...>: Ctrl+S, 繼續, and the draft back from the stash once the submit is
 # accepted (at once when idle, once 繼續's hooks let it through while a turn runs). Looked at until
-# SMART_COMPACT_CONT_SETTLE_SEC is over and the box held still for a second with no hook left that claude started
-# up to 0.5 s after the Enter (a slow hook keeps the box as it was): the draft back ends it; 繼續 still there
+# SMART_COMPACT_CONT_SETTLE_SEC is over and the box held still for a second with no UserPromptSubmit hook left that
+# claude started up to 0.5 s after the Enter (a slow hook keeps the box as it was): the draft back ends it; 繼續 still there
 # under the hint through that second was blocked: cleared, the draft popped back, so a Ctrl+S of the user's
 # never stashes 繼續 over it; an empty box under the hint through that second was accepted without the stash
 # coming back: one Ctrl+S pops it. Past SMART_COMPACT_SEND_WAIT_SEC, or with claude gone, no key at all.
@@ -1034,6 +1071,7 @@ __forced_continue_stash() {
       return 0 ;;
   esac
   ticks=$(( $(__forced_ticks_now) + $(getconf CLK_TCK 2>/dev/null || echo 100) / 2 ))
+  __forced_ups_hooks
   end=$(( $(date +%s) + SMART_COMPACT_SEND_WAIT_SEC ))
   settle="$SMART_COMPACT_CONT_SETTLE_SEC" f=''
   [[ "$settle" != *.* ]] || f="${settle#*.}"

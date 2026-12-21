@@ -65,7 +65,7 @@ if [ "$JOBS" = 1 ]; then
 else
   # Measured slow files first so they overlap with the shorter files.
   order=()
-  for name in smart-compact-round.sh smart-compact-send-draft.sh smart-compact-planned.sh \
+  for name in smart-compact-round-hooks.sh smart-compact-round.sh smart-compact-send-draft.sh smart-compact-planned.sh \
       common-helpers.sh smart-compact-draft.sh smart-compact-draft-restore.sh statusline-usage.sh; do
     [ ! -f "$TESTS_DIR/$name" ] || order+=("$TESTS_DIR/$name")
   done

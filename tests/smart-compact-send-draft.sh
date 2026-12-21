@@ -240,11 +240,11 @@ rc="$(bash -c '. "$1"; SEND_DIR="$2" __send_draft "/compact x" tmux "$3" %3; ech
 ck send-other-control-busy-tall "rc=1 keys= taken release" "rc=$rc keys=$(k1) $([ -e "$TAKEN" ] && echo taken || echo none) $([ -e "$RELEASE" ] && echo release || echo none)"
 # (#134 re-review) another send starts while the first row of a tall draft is read (its mark appears after the first Up):
 # checked again before the mark is written, so nothing more is pressed and that send's mark is left as it is
-tall_sd 'fix the bug'; mkdir -p "$SDIR"; OTHER="$CLEAN_PID $(pstart "$CLEAN_PID") $(date +%s)"
-printf '%s\n' "grep -q ' Up' '$FAKE_LOG' && [ ! -e '$MARK' ] && echo '$OTHER' > '$MARK'; exit 0" > "$CC/on-capture"
+tall_sd 'fix the bug'; mkdir -p "$SDIR"; OTOK="$CLEAN_PID $(pstart "$CLEAN_PID") $(date +%s)"
+printf '%s\n' "grep -q ' Up' '$FAKE_LOG' && [ ! -e '$MARK' ] && echo '$OTOK' > '$MARK'; exit 0" > "$CC/on-capture"
 rc="$(bash -c '. "$1"; SEND_DIR="$2" __send_draft "/compact x" tmux "$3" %3; echo $?' _ "$T/smart-compact-common.sh" "$SDIR" "$T/sock" 2>/dev/null)"
 rm -f "$CC/on-capture"
-ck send-other-control-starts-mid-read "rc=1 cr=0 mark=other" "rc=$rc cr=$(keys | grep -c '<CR>') mark=$([ "$(cat "$MARK" 2>/dev/null)" = "$OTHER" ] && echo other || echo "'$(cat "$MARK" 2>/dev/null)'")"
+ck send-other-control-starts-mid-read "rc=1 cr=0 mark=other" "rc=$rc cr=$(keys | grep -c '<CR>') mark=$([ "$(cat "$MARK" 2>/dev/null)" = "$OTOK" ] && echo other || echo "'$(cat "$MARK" 2>/dev/null)'")"
 # a /clear at the top: not sent (Enter would run it), the box as it was, the follower waits for it, and it does not
 # move the cursor again while the box looks the same (one read only, back at the end of the last row)
 tall_sd '/clear everything'

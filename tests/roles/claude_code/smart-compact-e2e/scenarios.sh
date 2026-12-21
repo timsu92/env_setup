@@ -399,7 +399,12 @@ _sd_continued() {
   e2e_wait 30 _restore_done || note "restore log: $(restore_log | tail -n 3 | paste -sd'|'); state: $(state | grep -E '^(phase|kind|interrupted|box_wait_pid)=' | paste -sd' ')"
   ok "繼續 reached the model after the compact" e2e_wait 30 _cont_sent
   e2e_wait 40 _cont_over || note "no Stop after 繼續"
-  sleep 0.5; e2e_wait 30 idle
+  sleep 0.5
+  if [ "${1:-}" = tall ]; then
+    e2e_wait 30 _tall_cont_idle || bad "$SCEN" "tall idle" "the continued turn did not settle"
+  else
+    e2e_wait 30 idle
+  fi
   snap after
 }
 # _sd_payload: the draft put back still carries its pasted text and its image: submitted now, the prompt holds the
@@ -546,6 +551,12 @@ r = [i for i, l in enumerate(L) if l.startswith("──")]
 t, b = r[-2], r[-1]
 print("top=" + L[t].strip("─ ") + " bottom=" + L[b].strip("─ "))
 for l in L[t + 1:b]: print(l[2:].rstrip())'; }
+# A tall input box has its prompt marker above the visible rows.
+_tall_idle() {
+  local s; s="$(cap)"
+  grep -qE '^──.*↑ [0-9]+ more' <<<"$s" && ! grep -q 'esc to interrupt' <<<"$s"
+}
+_tall_cont_idle() { _cont_over && _tall_idle; }
 _tall() { lit "$1"; key M-Enter; local i; for i in $(seq 2 15); do lit "line $i"; [ "$i" -lt 15 ] && key M-Enter; done; }
 d_tall() { _tall "DRAFT first line"; }
 d_tall_clear() { _tall "/clear DRAFT first line"; }
@@ -556,7 +567,7 @@ s_send_draft_tall() {
   local want; want="$(boxv)"
   ok "the draft is taller than the box" grep -qE '↑ [0-9]+ more' "$E/snap-before.txt"
   wait_event 60 PostCompact 1 || bad "$SCEN" "PostCompact" "none in 60 s"
-  _sd_continued
+  _sd_continued tall
   eq "the box shows what it showed before" "$want" "$(boxv)"
   ok "compacted once and switched once" test "$(compacts)/$(switched)" = 1/1
   ok "the draft never reached the model" bash -c '! grep -qF "DRAFT " "$1"' _ "$E/requests.log"
@@ -572,7 +583,9 @@ s_send_draft_tall_clear() {
   _sd_setup busy d_tall_clear
   local want; want="$(boxv)"
   wait_event 30 PreToolUse 1 || bad "$SCEN" "PreToolUse" "none in 30 s"
-  sleep 8; e2e_wait 20 idle
+  sleep 8
+  wait_event 20 Stop 2 || bad "$SCEN" "Stop" "the busy turn did not end"
+  e2e_wait 20 _tall_idle || bad "$SCEN" "tall idle" "the tall box did not settle"
   snap after
   ok "the flow waits for the box (box_wait_pid)" _state_has '^box_wait_pid=[1-9]'
   ok "smart-compact status says the box is not understood" _status_unsure

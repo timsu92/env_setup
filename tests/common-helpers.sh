@@ -1478,7 +1478,8 @@ done
 # give 0 ("cannot tell") just as quickly.
 { ctx_a 1 199372 626; } > "$CTX/one-record"
 CTX_FTAC="$T/ctx-ftac"; CTX_FTAC_PY="$T/ctx-ftac-py"; mkdir -p "$CTX_FTAC" "$CTX_FTAC_PY"
-printf '#!/bin/sh\ncat "%s"\nsleep 3\n' "$CTX/one-record" > "$CTX_FTAC/tac"; chmod +x "$CTX_FTAC/tac"
+# The slow child must exist when the first record reaches the parser; otherwise it can fork during the cleanup scan.
+printf '#!/bin/sh\nsleep 3 & child=$!\ncat "%s"\nwait "$child"\n' "$CTX/one-record" > "$CTX_FTAC/tac"; chmod +x "$CTX_FTAC/tac"
 for b in bash tail grep wc head dirname cat sleep python3; do ln -sf "$(command -v "$b")" "$CTX_FTAC_PY/$b"; done
 cp "$CTX_FTAC/tac" "$CTX_FTAC_PY/tac"
 for b in tmux cswap; do ln -sf "$TESTS_DIR/fakes/$b" "$CTX_FTAC_PY/$b"; done

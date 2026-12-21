@@ -404,6 +404,37 @@ s_send_draft_no_stash() {
   ok "the draft never reached the model" bash -c '! grep -qF "DRAFT " "$1"' _ "$E/requests.log"
   eq "nothing is stashed" "" "$(stash_peek)"
 }
+# a nudge (#134): another session's gate types /compact into this idle session, whose box holds a draft under the
+# user's own stash. It is sent the same way (the nudge runs outside this Claude Code, as __round_nudge does from a gate
+# of another session): this session's hook blocks the draft, /compact runs, the draft is back as typed, the stash stashed
+_board() { printf '%s/smart-compact-round' "/tmp/claude-$(id -u)"; }
+_nudge() { SMART_COMPACT_SELF=nudger bash -c 'source "$1"; __round_nudge "$(date +%s)"' _ "$CL/smart-compact-common.sh"; }
+_round_clear() { bash -c 'source "$1"; __round_clear' _ "$CL/smart-compact-common.sh"; }
+s_nudge_send_draft() {
+  local sid b
+  e2e_setup; e2e_launch
+  big_context
+  stash_it; d_single; sleep 0.6
+  WANT="$(box)"
+  snap before
+  sid="$(events SessionStart .session_id | tail -n1 | tr -d '"')"
+  printf 'started %s\n' "$(date +%s)" > "$(_board)"
+  _nudge
+  b="$(cat "$(_board)" 2>/dev/null)"
+  # (its PreCompact may have turned sent into compacting already)
+  ok "the board has this session sent" grep -Eq "^session $sid (sent|compacting) " <<<"$b"
+  wait_event 60 PostCompact 1 || bad "$SCEN" "PostCompact" "none in 60 s"
+  _round_clear
+  sleep 2; e2e_wait 20 idle
+  snap after
+  eq "the draft is back in the box exactly as typed" "$WANT" "$(box)"
+  ok "compacted once, no switch" test "$(compacts)/$(switched)" = 1/0
+  ok "the draft never reached the model" bash -c '! grep -qF "DRAFT " "$1"' _ "$E/requests.log"
+  ok "the stash never reached the model" bash -c '! grep -qF "STASH saved" "$1"' _ "$E/requests.log"
+  ok "the hook kept a backup of the draft" bash -c 'grep -qF "DRAFT " /tmp/claude-$(id -u)/*/*/smart-compact-draft-sent.*.json'
+  ok "no draft file is left for a comparison" bash -c '! ls /tmp/claude-$(id -u)/*/*/smart-compact-draft 2>/dev/null | grep -q .'
+  eq "the user's own stash is still stashed" "STASH saved draft" "$(stash_peek)"
+}
 # the box cannot be read the moment the draft has gone out (clock-mode, entered by the spy as the draft's hook starts):
 # the flow pauses, `smart-compact status` says the box is not understood, nothing is compacted; out of clock-mode it goes on
 _status_unsure() { smart-compact status 2>/dev/null | grep -q '看不懂輸入框'; }

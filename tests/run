@@ -28,7 +28,7 @@ shopt -s nullglob
 files=("$TESTS_DIR"/*.sh "$TESTS_DIR"/*.zsh)
 
 run_one() {
-  local t="$1" name="${1##*/}" runner log dir
+  local t="$1" name="${1##*/}" runner log dir started=$EPOCHREALTIME
   case "$t" in *.zsh) runner=zsh ;; *) runner=bash ;; esac
   log="$WORK/$name.log"
   dir="$WORK/$name"
@@ -39,6 +39,7 @@ run_one() {
       "$runner" "$t" >"$log" 2>&1; then
     touch "$WORK/$name.ok"
   fi
+  printf '%s %s\n' "$started" "$EPOCHREALTIME" > "$WORK/$name.time"
 }
 
 collect() {
@@ -54,8 +55,8 @@ collect() {
     grep -v -e '^PASS' -e '^FAIL' "$log" | head -40 | sed 's/^/    /'
     failed=1
   fi
-  if [ -n "$LOG_DIR" ]; then cp "$log" "$LOG_DIR/$name.log" || failed=1; fi
-  rm -rf "$WORK/$name" "$log" "$WORK/$name.ok"
+  if [ -n "$LOG_DIR" ]; then cp "$log" "$WORK/$name.time" "$LOG_DIR/" || failed=1; fi
+  rm -rf "$WORK/$name" "$log" "$WORK/$name.ok" "$WORK/$name.time"
 }
 
 [ -z "$LOG_DIR" ] || mkdir -p "$LOG_DIR" || exit 2

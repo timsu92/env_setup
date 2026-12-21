@@ -67,12 +67,13 @@ fi
 # one <scenario>: its own container, the log in $WORK/<scenario>.log, the container's screens
 # (snap-*.txt) and logs copied next to it
 one() {
-  local s="$1" c="$RUN-$1" rc
+  local s="$1" c="$RUN-$1" rc started=$EPOCHREALTIME
   docker run -d --name "$c" --network none -v "$REPO":/repo:ro "$IMAGE" >/dev/null || { echo "FAIL [$s] container did not start" > "$WORK/$s.log"; return; }
   timeout 300 docker exec "$c" bash /repo/tests/roles/claude_code/smart-compact-e2e/scenarios.sh "$s" > "$WORK/$s.log" 2>&1; rc=$?
   [ "$rc" = 0 ] || echo "FAIL [$s] scenarios.sh exited $rc" >> "$WORK/$s.log"
   if [ "$KEEP" = 1 ]; then docker cp "$c:/home/tim/e2e" "$WORK/$s.d" >/dev/null 2>&1; fi
   docker rm -f "$c" >/dev/null 2>&1
+  printf '%s %s\n' "$started" "$EPOCHREALTIME" > "$WORK/$s.time"
 }
 
 running=0

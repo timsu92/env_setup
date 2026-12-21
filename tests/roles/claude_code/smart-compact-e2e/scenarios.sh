@@ -435,6 +435,54 @@ s_nudge_send_draft() {
   ok "no draft file is left for a comparison" bash -c '! ls /tmp/claude-$(id -u)/*/*/smart-compact-draft 2>/dev/null | grep -q .'
   eq "the user's own stash is still stashed" "STASH saved draft" "$(stash_peek)"
 }
+# (#134 review) after a nudge sent the draft, this session is held in PostCompact until the round ends; the user then submits
+# a prompt taller than the box. Measured: Claude Code queues it until PostCompact is over (its UserPromptSubmit does not run
+# during the hold, so the hold does not block it) and the submit brings the user's own stash back into the box. Once the
+# round ends the prompt goes out as typed, and the stash, still in the box, never reaches the model
+# _busy_peer: a second, fake session the round still waits for (a live process with a session record, a big hot transcript,
+# a tmux target and `compacting` on the board), so this session's PostCompact holds until the board is cleared. Being
+# compacting, it does not hold the nudge back. The board is written here
+_busy_peer() {
+  local p st now ts
+  sleep 600 & p=$!; echo "$p" > "$E/peer.pid"
+  st="$(awk '{ sub(/^.*\) /, ""); split($0, f, " "); print f[20] }' /proc/$p/stat)"
+  now="$(date +%s)" ts="$(date -u +%Y-%m-%dT%H:%M:%S.000Z)"
+  mkdir -p "$CL/sessions" "$CL/projects/-peer" "/tmp/claude-$(id -u)/-peer/peer1"
+  printf '{"pid":%s,"sessionId":"peer1","cwd":"/tmp","procStart":"%s","entrypoint":"cli","status":"busy"}\n' "$p" "$st" > "$CL/sessions/$p.json"
+  printf '{"type":"api-request","timestamp":"%s","querySource":"repl_main_thread"}\n{"type":"assistant","isSidechain":false,"timestamp":"%s","message":{"usage":{"input_tokens":300000}}}\n' "$ts" "$ts" > "$CL/projects/-peer/peer1.jsonl"
+  printf 'mux=tmux /nonexistent %%99\n' > "/tmp/claude-$(id -u)/-peer/peer1/smart-compact-state"
+  printf 'started %s\nsession peer1 compacting %s\n' "$now" "$now" > "$(_board)"
+}
+_box_has_stash() { boxv | grep -qF "STASH saved draft"; }
+s_nudge_send_hold_prompt() {
+  local i n
+  e2e_setup; e2e_launch
+  big_context
+  stash_it; d_single; sleep 0.6
+  _busy_peer
+  # (with the account still usable the held gate's planned check would end the round at once: past the threshold it waits)
+  threshold
+  _nudge
+  wait_event 60 PostCompact 1 || bad "$SCEN" "PostCompact" "none in 60 s"
+  sleep 2
+  key C-e; for i in $(seq 1 30); do key C-u; done; sleep 0.4
+  n="$(nevents UserPromptSubmit)"
+  _tall "HOLD first line"; sleep 0.5; key Enter
+  sleep 3
+  snap held
+  note "box while held: $(boxv | paste -sd'|')"
+  ok "held: the prompt's UserPromptSubmit has not run" test "$(nevents UserPromptSubmit)" = "$n"
+  ok "held: the prompt is queued" screen_has 'Queued'
+  ok "held: the submit brought the user's stash back into the box" _box_has_stash
+  # (the peer goes first: past the threshold, a gate would start a round again that waits for it)
+  kill "$(cat "$E/peer.pid")" 2>/dev/null; _round_clear
+  wait_event 30 UserPromptSubmit $((n + 1)) || bad "$SCEN" "prompt" "its UserPromptSubmit never came after the round"
+  sleep 3; e2e_wait 20 idle
+  snap after
+  ok "the prompt reached the model once, as typed" test "$(turns | grep -c 'HOLD first line')" = 1
+  ok "the stash never reached the model" bash -c '! grep -qF "STASH saved" "$1"' _ "$E/requests.log"
+  ok "the draft never reached the model" bash -c '! grep -qF "DRAFT " "$1"' _ "$E/requests.log"
+}
 # the box cannot be read the moment the draft has gone out (clock-mode, entered by the spy as the draft's hook starts):
 # the flow pauses, `smart-compact status` says the box is not understood, nothing is compacted; out of clock-mode it goes on
 _status_unsure() { smart-compact status 2>/dev/null | grep -q '看不懂輸入框'; }

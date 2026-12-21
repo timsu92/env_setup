@@ -953,6 +953,15 @@ __send_draft() {
   return "$rc"
 }
 
+# __send_abort <backend words...>: from a signal trap of the process running __send_draft, before it exits:
+# once the mark is written, what of <text> is in the box is cleared and the release written, as on rc 3.
+# Nothing before that.
+__send_abort() {
+  [ -n "${SEND_TOK:-}" ] || return 0
+  __send_clear_text "$@"
+  __send_release
+}
+
 # __send_target_gone: SEND_TARGET is set and that claude has ended.
 __send_target_gone() {
   local p st

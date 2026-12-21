@@ -909,10 +909,10 @@ __round_nudge_spawn() {
 # `mode=send` draft file says a draft was moved aside this round, so a prompt blocked later in a box
 # taller than the screen is not resubmitted (the user's stash can come back above it).
 __round_nudge_send() {
-  local sid="$1" at="$2" prev="$3" cid="$4" dir="$5" cpid="$6" rc f BOX_PLAN=send BOX_DRAFT_ROWS='' BOX_DRAFT_READABLE=0
+  local sid="$1" at="$2" prev="$3" cid="$4" dir="$5" cpid="$6" rc BOX_PLAN=send BOX_DRAFT_ROWS='' BOX_DRAFT_READABLE=0
   shift 6
-  f="$dir/smart-compact-nudge-send"
-  trap '__round_nudge_sent_done; exit 143' TERM
+  __NUDGE_PID_FILE="$dir/smart-compact-nudge-send" __NUDGE_BACKEND=("$@")
+  trap '__round_nudge_term' TERM
   __box_draft_write "$dir/smart-compact-draft" "$cid" "$at"
   SMART_COMPACT_SEND_WAIT_SEC="$SMART_COMPACT_NUDGE_SEND_WAIT_SEC" SEND_DIR="$dir" \
     SEND_TARGET="$cpid $(__proc_start "$cpid")" __send_draft "/compact $SMART_COMPACT_NUDGE_COMPACT_TEXT" "$@"; rc=$?
@@ -924,10 +924,18 @@ __round_nudge_send() {
   esac
   __round_nudge_sent_done
 }
+# __round_nudge_term: the sender's TERM. A send under way gives up as on rc 3 (__send_abort) and the claim
+# stays. Reads only the sender's __NUDGE_* globals: the trap runs inside __send_draft, whose locals hide
+# any name of __round_nudge_send's.
+__round_nudge_term() {
+  __send_abort "${__NUDGE_BACKEND[@]}"
+  __round_nudge_sent_done
+  exit 143
+}
 # (the pid file only while it is this process's: the spawner may write it after this one is done)
 __round_nudge_sent_done() {
   local p
-  { read -r p _ < "$f"; } 2>/dev/null
-  [ "$p" != "$BASHPID" ] || rm -f "$f"
+  { read -r p _ < "$__NUDGE_PID_FILE"; } 2>/dev/null
+  [ "$p" != "$BASHPID" ] || rm -f "$__NUDGE_PID_FILE"
 }
 

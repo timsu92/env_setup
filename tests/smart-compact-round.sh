@@ -1791,6 +1791,16 @@ kill -TERM -- "-$G" 2>/dev/null; : > "$T/go"
 nsend_done; cc_settle
 ck nudge-send-gate-killed "returned|session sidB sent <t>|box=fix the bug|1|stash=mine" "$gone|$(bsbt)|box=$(cc_rows | paste -sd'|')|$(grep -cxF "/compact $NTXT" "$CC/submitted")|stash=$(cc_stash)" \
   "the gate has returned while /compact waits in sidB's box, and a TERM to its process group does not stop the send: /compact goes out once, the draft is back in the box, the user's stash still stashed"
+# the sender itself gets a TERM while /compact waits in sidB's box: /compact is cleared out of the box, the release lets sidB's
+# hook block the draft, which comes back into the empty box; the sender's pid file is gone, and the taken mark and release
+# are the hook's to remove; the claim stays
+msend 'fix the bug'; hold_at_compact
+mnudge "$NOW"; until_ok 10 "[ -e '$T/held' ]"
+{ read -r sp _ < "$BDIR/smart-compact-nudge-send"; } 2>/dev/null
+kill -TERM "$sp" 2>/dev/null; : > "$T/go"
+until_ok 10 "! kill -0 '$sp' 2>/dev/null"; cc_settle
+ck nudge-send-sender-killed "session sidB sent <t>|box=fix the bug|0|stash=mine|mode=send|backups=1" "$(bsbt)|box=$(cc_rows | paste -sd'|')|$(grep -c '^/compact' "$CC/submitted")|stash=$(cc_stash)|$(sfiles | paste -sd'|')" \
+  "a TERM to the sender while /compact is in sidB's box: /compact cleared and never submitted, the draft back in the box, the user's stash still stashed, the claim stays; left: only the mode=send draft file and the hook's backup (no pid file, mark, taken mark or release)"
 # a pid file without a start time (the sender ended before the spawner read it): not a send under way, even while that pid
 # runs as another process
 nsending() { icx "__round_nudge_sending '$1' && echo sending || echo idle"; }

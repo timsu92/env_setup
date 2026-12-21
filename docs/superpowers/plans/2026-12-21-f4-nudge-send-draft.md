@@ -108,3 +108,18 @@
 
 - [ ] **Step 1：改寫**：故事 11 的草稿段改成「暫存位空著 Ctrl+S，被占用照故事 2 的七步送出」、佔住與回傳碼的處理、`/` 開頭不送；草稿檔只剩 `stash`；拿掉「spec F 會改寫」
 - [ ] **Step 2：commit** `docs(claude): a nudge sends the draft when the stash is taken (#134)`
+
+## 執行紀錄
+
+- **第 0 輪** (`7a162ea..189d9ee` 之前的實作)：Task 1–3 照 plan 完成，交接清單外多拿掉 `__mux_put`、`__pasted_find`、`__pasted_expect` (見〈決策〉實作中追加那一條)
+- **第 1 輪** (task review：Important 4、Minor 6)：nudge 的送出改由脫離的背景程序做 (I1)，佔住寫佔住當下的時間、挑候選時跳過還在送的 session (I2)，控制端等待改成 `SMART_COMPACT_NUDGE_SEND_WAIT_SEC` (I3)，`mode=send` 草稿檔讓框超出畫面的被擋下 prompt 不自動送出 (I4)，舊版 `retype` 檔寫出備份路徑 (m1)，`SEND_TARGET` (m4)，rc 2 留著 `sent` 當退避 (m5)。〈決策〉裡標「第 1 輪」的各條就是這一輪的結果
+- **第 2 輪** (`189d9ee..9b4080a`)：
+  - Ruling: sender 收到 TERM 時，trap 讀 sender 專用的全域變數，照結束碼 3 收尾 (清掉框裡的 `/compact`、寫放行檔、刪自己的 pid 檔) — trap 在 `__send_draft` 裡執行時，原本讀的變數被 local 遮住 — 錯了的代價：無
+  - Ruling: pid 檔沒有啟動時間時不算還在送，由讀的一方判斷 — 啟動時間只有在程序已結束時才讀不到，而且這樣連寫到一半的檔案也涵蓋 — 錯了的代價：無
+  - Ruling: `__send_busy` 移到讀高草稿第一列之前 — 另一個送出還在進行時一個鍵都不按 — 錯了的代價：無
+  - 測試 `nudge-send-gate-killed` 的 TERM 改送到還有成員的 group
+- **第 3 輪** (`9b4080a..1021377`)：
+  - Ruling: 寫控制端記號之前再檢查一次 `__send_busy` — 上一輪把檢查往前移之後，讀高草稿第一列的那幾百毫秒裡另一個控制端可能開始，後寫的記號蓋掉先寫的 — 錯了的代價：多讀兩個小檔案
+  - 殘留：檢查和寫入之間仍不是原子操作，空檔是毫秒級。完全排除要用 `mkdir`/`ln` 搶記號，會動到 F3 的記號協定
+- **merge feat/130** (`e8f4266`、`a47ba6a`、`f6b5026`)：帶進 F5。衝突都保留兩邊 (`__send_live` 同時檢查 `SEND_TARGET` 與 `SEND_ALIVE`、`tests/lib/cc-box.sh` 的 `submit_prompt` 同時有 F5 的 hook 延遲選項與 F4 的 session id)。第 3 輪測試列的變數 `OTHER` 撞到 F5 測試清理背景程序時讀的同名變數，改名 `OTOK`
+- **測試** (Docker，Claude Code 2.1.353)：hook 全套 30 個檔案全過，約 16 分鐘。e2e 53 個情境全過，約 5.5 分鐘

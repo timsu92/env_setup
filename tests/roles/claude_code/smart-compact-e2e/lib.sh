@@ -19,6 +19,9 @@ E2E_KEY=sk-ant-api03-e2efakee2efakee2efakee2efakee2efakee2efakee2efake-E2EKEY000
 e2e_setup() {
   local ev
   mkdir -p "$E/bin" "$CL/hooks" "$CL/skills" "$HOME/.local/bin" "$HOME/work"
+  # The tmux role's tmux.conf, as on the user's machines (extended keys change how send-keys reach
+  # Claude Code); E2E_NO_TMUX_CONF=1 leaves tmux at its defaults.
+  [ "${E2E_NO_TMUX_CONF:-0}" = 1 ] || cp "$REPO/ansible/roles/tmux/files/tmux.conf" "$HOME/.tmux.conf"
   # tasks/hwap-helper.yml, common-helpers.yml and smart-compact.yml: same files, same places, same modes
   install -m 0755 "$SRC/hwap-helper.sh" "$CL/hwap-helper.sh"
   install -m 0644 "$SRC/common-helpers.sh" "$CL/common-helpers.sh"

@@ -338,7 +338,7 @@ s_send_draft_tall() {
   local n; n="$(nevents UserPromptSubmit)"
   key Enter
   wait_event 20 UserPromptSubmit $((n + 1)) || bad "$SCEN" "resubmit" "no UserPromptSubmit"
-  eq "the draft put back is all 15 lines" "\"DRAFT first line\\n$(seq 2 15 | sed 's/^/line /' | paste -sd'|' | sed 's/|/\\\\n/g')\"" "$(events UserPromptSubmit .prompt | tail -n1)"
+  eq "the draft put back is all 15 lines" "$(jq -n --arg p "DRAFT first line$(printf '\nline %s' $(seq 2 15))" '$p')" "$(events UserPromptSubmit .prompt | tail -n1)"
 }
 # a 15-line draft whose hidden first row starts with /clear: Enter would clear the conversation (a built-in command
 # never reaches UserPromptSubmit), so it is not sent: the flow waits for the box (smart-compact status says so), the

@@ -8,6 +8,8 @@ L_REPO=/repo/ansible/roles/claude_code/files
 # The text of a smart compact library variable (the hook's own strings, so rows follow them)
 H() { bash -c '. "$1"; . "$2"; printf %s "${!3}"' _ "$CL/hooks/smart-compact-planned.sh" "$CL/hooks/smart-compact-forced.sh" "$1"; }
 screen_has() { cap | grep -q "$1"; }
+wait_ui() { e2e_wait 10 "$@" || bad "$SCEN" "input redraw" "condition did not become true: $1"; }
+box_matches() { [[ "$(box)" =~ $1 ]]; }
 turns_have() { turns | grep -qF "$1"; }
 turns_lack() { ! turns | grep -qF "$1"; }
 # A turn that makes the transcript look big enough for the forced flow (__context_ready)
@@ -32,7 +34,7 @@ s_forced_draft() {
   e2e_setup; e2e_launch
   big_context '"tool_when":"RUNTOOL","tool_cmd":"sleep 2","tool_gate":"tool.go"'
   start_gated_turn
-  lit "my draft text"; sleep 0.5
+  lit "my draft text"; wait_ui box_is "my draft text"
   threshold; release_tool
   wait_event 40 PostCompact 1 || bad "$SCEN" "PostCompact" "none in 40 s"
   e2e_wait 20 _restore_done || true
@@ -202,11 +204,11 @@ s_blocked_slash_long() {
 s_pause_typeback() {
   e2e_setup; e2e_launch
   turn "warm up"
-  lit "/smart-compact-p"; sleep 1
+  lit "/smart-compact-p"; wait_ui screen_has "/smart-compact-pause .*先不要 compact"
   ok "the frontmatter-only skill is offered in the / menu with its description" screen_has "/smart-compact-pause .*先不要 compact"
-  key C-u; sleep 0.3; key Escape; sleep 0.3
+  key C-u; wait_ui box_empty; key Escape; wait_ui box_empty
   local n; n="$(nreq)"
-  lit "/smart-compact-pause extra words"; sleep 0.4; key Enter
+  lit "/smart-compact-pause extra words"; wait_ui box_is "/smart-compact-pause extra words"; key Enter
   e2e_wait 5 box_is "extra words"
   ok "the text after the command is typed back into the box" box_is "extra words"
   eq "UserPromptSubmit fired with the raw line" '"/smart-compact-pause extra words"' "$(events UserPromptSubmit .prompt | tail -n1)"
@@ -224,7 +226,7 @@ s_pause_typeback() {
 s_pause_typeback_multiline() {
   e2e_setup; e2e_launch
   turn "warm up"
-  lit "/smart-compact-pause line one"; key M-Enter; lit "line two"; sleep 0.4; key Enter
+  lit "/smart-compact-pause line one"; key M-Enter; lit "line two"; wait_ui box_is $'/smart-compact-pause line one\nline two'; key Enter
   e2e_wait 6 box_is $'line one\nline two'
   ok "two typed lines come back as two lines (tmux paste)" box_is $'line one\nline two'
   key C-u C-u C-u; sleep 0.4
@@ -283,7 +285,7 @@ s_screen_no_tmux() {
   ok "SessionStart says smart compact is off (not in tmux)" screen_has "smart-compact: disabled (not in tmux)"
   big_context '"tool_when":"RUNTOOL","tool_cmd":"sleep 2","tool_gate":"tool.go"'
   start_gated_turn
-  lit "screen draft"; sleep 0.5
+  lit "screen draft"; wait_ui box_is "screen draft"
   threshold; release_tool
   e2e_wait 40 _switched_once || bad "$SCEN" "switch" "none in 40 s"
   e2e_wait 20 idle || true
@@ -302,7 +304,7 @@ s_screen_in_tmux_no_keys() {
   ok "SessionStart says smart compact is off (not in tmux)" screen_has "smart-compact: disabled (not in tmux)"
   big_context '"tool_when":"RUNTOOL","tool_cmd":"sleep 2","tool_gate":"tool.go"'
   start_gated_turn
-  lit "screen draft"; sleep 0.5
+  lit "screen draft"; wait_ui box_is "screen draft"
   threshold; release_tool
   e2e_wait 40 _switched_once || bad "$SCEN" "switch" "none in 40 s"
   e2e_wait 20 idle || true
@@ -339,12 +341,28 @@ XC
   chmod +x "$E/bin/xclip"
 }
 _rows12() { local i; for i in $(seq 1 12); do printf 'pasted row %s\n' "$i"; done; }
-d_single() { lit "DRAFT single line"; }
-d_multi() { lit "DRAFT line one"; key M-Enter; lit "line two"; key M-Enter; lit "line three"; }
-d_paste() { lit "DRAFT before "; tpaste "$(_rows12)"; sleep 0.5; lit " after"; }
-d_image() { lit "DRAFT look "; key C-v; sleep 1.2; lit " please"; }
-d_mixed() { lit "DRAFT rich "; tpaste "$(_rows12)"; sleep 0.5; lit " pic "; key C-v; sleep 1.2; lit " end"; }
-stash_it() { lit "STASH saved draft"; sleep 0.3; key C-s; sleep 0.5; }
+d_single() { lit "DRAFT single line"; wait_ui box_is "DRAFT single line"; }
+d_multi() { lit "DRAFT line one"; key M-Enter; lit "line two"; key M-Enter; lit "line three"; wait_ui box_is $'DRAFT line one\nline two\nline three'; }
+d_paste() {
+  lit "DRAFT before "; tpaste "$(_rows12)"
+  wait_ui box_matches '^DRAFT before \[Pasted text #[0-9]+ \+11 lines\]$'
+  lit " after"; wait_ui box_matches '^DRAFT before \[Pasted text #[0-9]+ \+11 lines\] after$'
+}
+d_image() {
+  lit "DRAFT look "; key C-v
+  wait_ui box_matches '^DRAFT look \[Image #[0-9]+\]$'
+  lit " please"; wait_ui box_matches '^DRAFT look \[Image #[0-9]+\] please$'
+}
+d_mixed() {
+  local prefix='^DRAFT rich \[Pasted text #[0-9]+ \+11 lines\]'
+  lit "DRAFT rich "; tpaste "$(_rows12)"; wait_ui box_matches "$prefix"'$'
+  lit " pic "; key C-v; wait_ui box_matches "$prefix"' pic \[Image #[0-9]+\]$'
+  lit " end"; wait_ui box_matches "$prefix"' pic \[Image #[0-9]+\] end$'
+}
+stash_it() {
+  lit "STASH saved draft"; wait_ui box_is "STASH saved draft"
+  key C-s; wait_ui box_empty; wait_ui screen_has "draft stashed"
+}
 # _sd_setup <busy|idle> <draft fn> [stash|nostash]: the session, the stash, the draft; WANT is the box as typed.
 # busy: a turn runs a tool (its PreToolUse starts the flow). idle: a background shell's notice starts it.
 _sd_setup() {
@@ -359,7 +377,7 @@ _sd_setup() {
     turn "BGRUN please"
   fi
   [ "${3:-stash}" = nostash ] || stash_it
-  "$2"; sleep 0.6
+  "$2"
   WANT="$(box)"
   ok "the user's own stash shows the draft stashed hint" bash -c "[ '${3:-stash}' = nostash ] || tmux capture-pane -p -t $PANE | grep -q 'draft stashed'"
   snap before
@@ -399,11 +417,10 @@ _sd_continued() {
   e2e_wait 30 _restore_done || note "restore log: $(restore_log | tail -n 3 | paste -sd'|'); state: $(state | grep -E '^(phase|kind|interrupted|box_wait_pid)=' | paste -sd' ')"
   ok "繼續 reached the model after the compact" e2e_wait 30 _cont_sent
   e2e_wait 40 _cont_over || note "no Stop after 繼續"
-  sleep 0.5
   if [ "${1:-}" = tall ]; then
     e2e_wait 30 _tall_cont_idle || bad "$SCEN" "tall idle" "the continued turn did not settle"
   else
-    e2e_wait 30 idle
+    e2e_wait 30 idle || bad "$SCEN" "idle" "the continued turn did not settle"
   fi
   snap after
 }
@@ -451,7 +468,7 @@ s_nudge_send_draft() {
   local sid b
   e2e_setup; e2e_launch
   big_context
-  stash_it; d_single; sleep 0.6
+  stash_it; d_single
   WANT="$(box)"
   snap before
   sid="$(events SessionStart .session_id | tail -n1 | tr -d '"')"
@@ -462,7 +479,8 @@ s_nudge_send_draft() {
   ok "the board has this session sent" grep -Eq "^session $sid (sent|compacting) " <<<"$b"
   wait_event 60 PostCompact 1 || bad "$SCEN" "PostCompact" "none in 60 s"
   _round_clear
-  sleep 2; e2e_wait 20 idle
+  e2e_wait 20 box_is "$WANT" || bad "$SCEN" "draft restore" "draft not visible"
+  e2e_wait 20 idle || bad "$SCEN" "idle" "box did not settle"
   snap after
   eq "the draft is back in the box exactly as typed" "$WANT" "$(box)"
   ok "compacted once, no switch" test "$(compacts)/$(switched)" = 1/0
@@ -495,7 +513,7 @@ s_nudge_send_hold_prompt() {
   local i n
   e2e_setup; e2e_launch
   big_context
-  stash_it; d_single; sleep 0.6
+  stash_it; d_single
   _busy_peer
   # (with the account still usable the held gate's planned check would end the round at once: past the threshold it waits)
   threshold
@@ -558,8 +576,8 @@ _tall_idle() {
 }
 _tall_cont_idle() { _cont_over && _tall_idle; }
 _tall() { lit "$1"; key M-Enter; local i; for i in $(seq 2 15); do lit "line $i"; [ "$i" -lt 15 ] && key M-Enter; done; }
-d_tall() { _tall "DRAFT first line"; }
-d_tall_clear() { _tall "/clear DRAFT first line"; }
+d_tall() { _tall "DRAFT first line"; wait_ui _last_visible_line "line 15"; }
+d_tall_clear() { _tall "/clear DRAFT first line"; wait_ui _last_visible_line "line 15"; }
 # a 15-line draft that does not start with /: its first row is read (the cursor moved up and back), then it is sent,
 # blocked and put back whole: submitted at the end, the prompt is the 15 lines
 s_send_draft_tall() {
@@ -687,7 +705,7 @@ s_forced_copy_mode() {
   e2e_setup; e2e_launch
   big_context '"tool_when":"RUNTOOL","tool_cmd":"sleep 2","tool_gate":"tool.go"'
   start_gated_turn
-  lit "my draft text"; sleep 0.5
+  lit "my draft text"; wait_ui box_is "my draft text"
   tmux copy-mode -t "$PANE"; tmux send-keys -t "$PANE" -X scroll-up
   threshold; release_tool
   wait_event 40 PostCompact 1 || bad "$SCEN" "PostCompact" "none in 40 s"
@@ -717,7 +735,8 @@ s_dialog_draft() {
   ok "while the dialog is open: it is still open" screen_has "Do you want to proceed"
   key Escape
   wait_event 40 PostCompact 1 || bad "$SCEN" "PostCompact" "none in 40 s"
-  sleep 3; e2e_wait 10 idle
+  e2e_wait 20 box_is $'a draft\nlate prompt' || bad "$SCEN" "draft restore" "box did not settle"
+  e2e_wait 10 idle || bad "$SCEN" "idle" "box did not settle"
   ok "after Esc: compacted once and switched once" test "$(compacts)/$(switched)" = 1/1
   eq "the blocked prompt came back under the stashed draft: the box differs, nothing resubmitted" $'a draft\nlate prompt' "$(box)"
   ok "the blocked prompt never reached the model" turns_lack "late prompt"
@@ -757,7 +776,8 @@ s_forced_unsure_box() {
   ok "the agent got the stop request" req_has "${stop:0:12}"
   tmux copy-mode -q -t "$PANE"
   wait_event 40 PostCompact 1 || bad "$SCEN" "PostCompact" "none in 40 s"
-  sleep 3; e2e_wait 20 idle
+  e2e_wait 30 _cont_over || bad "$SCEN" "Stop" "continued turn did not end"
+  e2e_wait 20 idle || bad "$SCEN" "idle" "box did not settle"
   snap after
   ok "after the clock-mode: compacted once and switched once" test "$(compacts)/$(switched)" = 1/1
   ok "the follower typed the /compact (restore log)" bash -c 'grep -q "/compact typed" <(cat /tmp/claude-$(id -u)/*/*/smart-compact-restore.log)'
@@ -824,7 +844,8 @@ s_busy_queued_ahead() {
 _mux() { bash -c 'source "$1"; shift; "$@"' _ "$CL/smart-compact-common.sh" "$@"; }
 _sock() { tmux display -p '#{socket_path}'; }
 _pane() { tmux display -p -t "$PANE" '#{pane_id}'; }
-_type_lines() { local i; for i in $(seq 1 "$1"); do lit "line $i"; [ "$i" -lt "$1" ] && key M-Enter; done; sleep 0.8; }
+_last_visible_line() { [ "$(boxv | tail -n1)" = "$1" ]; }
+_type_lines() { local i; for i in $(seq 1 "$1"); do lit "line $i"; [ "$i" -lt "$1" ] && key M-Enter; done; wait_ui _last_visible_line "line $1"; }
 s_probe_overflow() {
   e2e_setup; e2e_launch
   _type_lines 40
@@ -833,7 +854,7 @@ s_probe_overflow() {
   ok "the top border reads '─── ↑ 30 more ───'" test "$(sed -E 's/^(─+) (↑ [0-9]+ more) ─+$/\1 \2/' <<<"$top")" = "─── ↑ 30 more"
   eq "the hooks read it as a draft" draft "$(_mux __mux_inputbox_state tmux "$(_sock)" "$(_pane)")"
   eq "__mux_box_read: no hint, overflow, no paste; the rows shown" "0 1 0|line 31" "$(_mux __mux_box_read "$(_sock)" "$(_pane)" | head -n2 | paste -sd'|')"
-  local i; for i in $(seq 1 25); do key Up; done; sleep 0.6
+  local i; for i in $(seq 1 25); do key Up; done; wait_ui screen_has "↑ 9 more"; wait_ui screen_has "↓ 21 more"
   snap middle
   ok "scrolled up: '↑ 9 more' on the top border, '↓ 21 more' on the bottom one" \
     bash -c 'grep -qE "^─+ ↑ 9 more ─" "$1" && grep -qE "^─+ ↓ 21 more ─" "$1"' _ "$E/snap-middle.txt"
@@ -950,11 +971,11 @@ s_probe_box_scroll() {
   key C-u C-u C-u C-u C-u C-u C-u C-u C-u C-u C-u C-u C-u C-u C-u C-u C-u C-u C-u C-u; sleep 0.5
   lit "zz"; sleep 0.3
   tmux send-keys -t "$PANE" -X cancel; note "E cancel outside copy mode: rc=$? box=$(box | paste -sd'|') mode=$(tmux display -p -t "$PANE" '#{pane_in_mode}')"
-  tmux copy-mode -t "$PANE"; sleep 0.3; note "E in copy mode: mode=$(tmux display -p -t "$PANE" '#{pane_in_mode}')"
-  tmux send-keys -t "$PANE" -X cancel; sleep 0.3; note "E cancel inside: rc=$? mode=$(tmux display -p -t "$PANE" '#{pane_in_mode}') box=$(box | paste -sd'|')"
-  tmux copy-mode -t "$PANE"; tmux send-keys -t "$PANE" -X scroll-up; tmux send-keys -t "$PANE" -X scroll-up; sleep 0.3
+  tmux copy-mode -t "$PANE"; note "E in copy mode: mode=$(tmux display -p -t "$PANE" '#{pane_in_mode}')"
+  tmux send-keys -t "$PANE" -X cancel; note "E cancel inside: rc=$? mode=$(tmux display -p -t "$PANE" '#{pane_in_mode}') box=$(box | paste -sd'|')"
+  tmux copy-mode -t "$PANE"; tmux send-keys -t "$PANE" -X scroll-up; tmux send-keys -t "$PANE" -X scroll-up
   note "E scrolled copy mode: mode=$(tmux display -p -t "$PANE" '#{pane_in_mode}') scroll=$(tmux display -p -t "$PANE" '#{scroll_position}')"
-  tmux send-keys -t "$PANE" -X cancel; sleep 0.3; note "E cancel scrolled: mode=$(tmux display -p -t "$PANE" '#{pane_in_mode}') box=$(box | paste -sd'|')"
+  tmux send-keys -t "$PANE" -X cancel; note "E cancel scrolled: mode=$(tmux display -p -t "$PANE" '#{pane_in_mode}') box=$(box | paste -sd'|')"
   # F: how long Claude Code takes to redraw the box after one Ctrl+U (each key sent once the last one showed)
   key C-u C-u C-u C-u C-u C-u C-u C-u C-u C-u C-u C-u C-u C-u C-u C-u C-u C-u C-u C-u; sleep 0.5
   _type_lines 30; local before t0 ms all='' max=0

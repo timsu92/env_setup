@@ -37,6 +37,7 @@ __send_draft <text> <backend words...>
 ```
 - 前提：框是 `draft`。呼叫端已決定要走送出流程 (框裡有字、暫存位被占用)
 - 環境：`SEND_DIR` (記號檔放的目錄，也就是被送的那個 session 的目錄，必填)；`SEND_ON_PAUSE` (選填，函式名，暫停時以 `1`、恢復時以 `0` 呼叫一次)
+- 第 1 步也會確認草稿不以 `/` 開頭，超出框高度時移游標讀第一列 (`__box_slash_first`，F4 的 nudge 呼叫 `__send_draft` 前也該用 `__box_look` 或它判斷)
 - 回傳：`0` 七步都完成，`<text>` 已送出、hook 已放行；`1` 還沒按任何鍵 (框不是 `draft`、草稿以 `/` 開頭、記號寫不進去)，呼叫端可以重新判斷；`2` 已送出輸入框草稿但 `<text>` 沒有送出；`3` `<text>` 打進框裡但沒有送出 (剩下的部分能清就先清掉)；`4` `<text>` 送出了，但它叫回的暫存草稿存不回暫存位，留在框裡 (草稿接在下面放回、暫存位空的)。2 到 4 都已寫放行檔，草稿一定被擋下
 - hook 拿走記號之後，回傳前會等它結束 (最多 1 秒)，所以呼叫端回傳後看到的框就是之後的樣子。2 到 4 之後呼叫端要重新看框，不能直接重試
 - 不能在**被送的那個 session** 的 `UserPromptSubmit` hook 裡呼叫 (草稿的 hook 要等它結束才會跑，2.1.346 實測 handback 的 hook 當控制端的情況)。從別的 session 的 hook 送 (F4 的 nudge) 不受限
@@ -66,6 +67,8 @@ __send_draft <text> <backend words...>
 - Ruling (第 1 輪): 放棄前清掉框裡的 `<text>` (剩下的是它的開頭才清)，離 hook 等待結束不到 2 秒不再按鍵 — 草稿接在 `/compact …` 後面放回時，使用者一按 Enter 就變成 compact 的指示 — 錯了的代價：控制端最多少等 2 秒
 - Ruling (第 1 輪): hook 收到 TERM/HUP 時把記號放回去 — e2e 實測 Esc 會取消草稿的 hook 並再送一次同一則 prompt，那一次落到強制流程會被存成要重送的 prompt — 錯了的代價：別的原因的 TERM 之後下一則 prompt 被擋一次
 - Ruling (第 1 輪): 第 1 步照樣允許排隊的訊息 (spec 寫「沒有排隊的訊息」) — 沿用 #106「`/compact` 排在使用者的訊息後面」，排隊訊息的 hook 在它按 Enter 時就跑完，不會搶記號 — 錯了的代價：無，closing-a-plan 時把 spec 第 1 步改寫
+- Ruling (第 2 輪，coordinator 裁決 I3): 草稿超出框高度時照 `↑ N` 算出 Up 次數，只讀第一列再移回 (`__box_slash_first`，用 nudge 也在用的 `__box_view`/`__box_goto`)，以 `/` 開頭就當成看不懂的框。三個選項：(1) 維持現狀，`/clear` 這類內建指令會被執行，不經 hook (有具體害處)；(2) 這個做法；(3) 上橫線有 `↑` 就不送，推翻 spec「超出框高度照樣送」。選 2 兩者都避開 — 錯了的代價：移游標期間使用者剛好打字時，那一次當成看不懂的框；F4 要保留 `__box_view`/`__box_goto`
+- Ruling (第 2 輪): e2e 一律載入 tmux role 的 tmux.conf (`extended-keys on`) — 使用者的機器就是這樣，extended keys 會改變 send-keys 送進 Claude Code 的方式 — 錯了的代價：e2e 的環境多一個變數，`E2E_NO_TMUX_CONF=1` 可以關掉
 - Ruling: 閒著的情境由背景 shell 的 `<task-notification>` 觸發 (handback 的 `UserPromptSubmit`) — 閒著時沒有 tool 事件，只有 prompt 或 handback 能啟動強制流程，而使用者的 prompt 送出後框是空的 — 錯了的代價：無
 
 ## Review Focus

@@ -150,10 +150,11 @@ __forced_draft_plan() {
   done
 }
 
-# __forced_draft_write: DRAFT_FILE from BOX_PLAN and the BOX_DRAFT_* (none, or a send, whose draft Claude
-# Code puts back itself: no file).
+# __forced_draft_write: DRAFT_FILE from BOX_PLAN and the BOX_DRAFT_* (none: no file). A send's draft
+# comes back by itself and is not compared; its `mode=send` file only says that the user's stash can come
+# back above a prompt blocked later (FORCED_draft_maybe).
 __forced_draft_write() {
-  if [ "$BOX_PLAN" = send ]; then rm -f "$DRAFT_FILE" 2>/dev/null; return 0; fi
+  if [ "$BOX_PLAN" = send ]; then BOX_DRAFT_ROWS='' BOX_DRAFT_READABLE=0 __box_draft_write "$DRAFT_FILE"; return 0; fi
   __box_draft_write "$DRAFT_FILE"
 }
 
@@ -998,7 +999,9 @@ __forced_foreign_after() {
     # (a nudge stashed a draft, even when it is not compared below: it can come back above a blocked prompt)
     FORCED_draft_maybe=1
     __round_read
-    if { [ "$RB_exists" = 1 ] && [ "$RB_id" != "$DF_rid" ]; } || [ $(( $(date +%s) - DF_at )) -ge "$SMART_COMPACT_COMPACT_TTL_SEC" ]; then
+    if [ "$DF_mode" = retype ] || [ "$DF_mode" = retype-pending ]; then
+      __forced_legacy_draft_note
+    elif { [ "$RB_exists" = 1 ] && [ "$RB_id" != "$DF_rid" ]; } || [ $(( $(date +%s) - DF_at )) -ge "$SMART_COMPACT_COMPACT_TTL_SEC" ]; then
       :
     elif [ "$DF_mode" = stash ] && [ "${bw[0]:-}" = tmux ]; then
       FORCED_draft_mode="$DF_mode" FORCED_draft_readable="$DF_readable" FORCED_draft_rows="$DF_rows"
@@ -1009,6 +1012,31 @@ __forced_foreign_after() {
   [ -n "$backend" ] || return 0
   FORCED_CMP=''
   __forced_resume "${bw[@]}"
+}
+
+# __forced_legacy_draft_note: a nudge's draft file from a version that cleared the draft out of the box
+# (`retype`, `retype-pending`): its `saved=` copy, or else its `text=`, kept in a copy, is named in a note,
+# so the user finds a draft that may never have been typed back. Nothing is typed.
+__forced_legacy_draft_note() {
+  local l saved='' text='' got=0 f b
+  while IFS= read -r l; do
+    case "$l" in
+      saved=*) [ -n "$saved" ] || saved="${l#saved=}" ;;
+      text=*) [ -n "$text" ] || { text="${l#text=}"; got=1; } ;;
+      *) break ;;
+    esac
+  done <<< "$DF_rows"
+  b="${saved##*/}"
+  if [ -n "$saved" ] && [ "${saved%/*}" = "$SDIR" ] && [[ "$b" == smart-compact-draft-saved.?* ]] && [[ "$b" != *..* ]] && [ -f "$saved" ]; then
+    f="$saved"
+  elif [ "$got" = 1 ]; then
+    # (\\ is a backslash, \n a newline)
+    text="${text//\\\\/$'\x01'}"; text="${text//\\n/$'\n'}"; text="${text//$'\x01'/\\}"
+    f="$(__draft_save "$text")"
+  else
+    return 0
+  fi
+  __forced_note "a nudge of an older version moved the draft out of the input box; it is kept in ${f:-<nowhere: the copy could not be written>}"
 }
 
 # __forced_prompt_hook_wait <backend words...>: until the hook that blocked the prompt is over, Claude Code
@@ -1076,6 +1104,8 @@ __on_post_compact() {
     FORCED_draft_readable="$(sed -n '2s/^readable=//p' "$DRAFT_FILE" 2>/dev/null)"
     # (a stamp line, which only a nudge's file has, is not a row)
     FORCED_draft_rows="$(sed '1,2d; 3{/^round=[^ ]* at=[0-9]*$/d}' "$DRAFT_FILE" 2>/dev/null)"
+    # (a sent draft is back already: nothing to compare, but the stash may come back above a blocked prompt)
+    if [ "$FORCED_draft_mode" = send ]; then FORCED_draft_mode='' FORCED_draft_rows='' FORCED_draft_maybe=1; fi
   fi
   # Idle first: the text sent below must find no flow running. Going idle
   # clears interrupted, so __forced_resume reads the copy.

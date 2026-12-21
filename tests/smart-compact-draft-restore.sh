@@ -166,6 +166,12 @@ ck fol-more-partial-cr "keys=<CR> follower=no" "keys=$(keys) follower=$(grep -q 
 TP20="$(for i in $(seq 1 20); do printf 'line %s\n' "$i"; done)"
 stash_box 'my draft'; printf '%s\n' "$TP20" >> "$CC/stash"; echo 10 > "$CC/view"; on_back "$POP"; fol "$TP20" 'my draft'; fol_done
 ck fol-prompt-tall-after-stash "keys=0 note=yes" "keys=$(keys | grep -c '<CR>') note=$(log_has 'not resubmitted (input box: tall)')"
+# (#134 review) the same after a sent draft: the draft is back before the compact and is not compared, but the user's own stash can
+# come back above the blocked prompt, so a box taller than the screen is not resubmitted either
+cc_reset 'my stash'; printf '%s\n' "$TP20" >> "$CC/rows"; echo 10 > "$CC/view"; cc_draw
+reset; hw_state phase=compacting; printf '%s' "$TP20" > "$SDIR/smart-compact-prompt"; printf 'mode=send\nreadable=0\n\n' > "$SDIR/smart-compact-draft"
+send PostCompact --arg trigger manual
+ck fol-prompt-tall-after-send "keys=0 note=yes follower=no" "keys=$(keys | grep -c '<CR>') note=$(grep -q 'not resubmitted (input box: tall)' "$T/err" && echo yes || cat "$T/err") follower=$(grep -q 'follower started' "$LOG" 2>/dev/null && echo yes || echo no)"
 
 # ---- a draft another session's nudge cleared out of the box (#100) ----
 # The nudge leaves the rows in this session's smart-compact-draft; the compact is not the forced flow's (standby),
@@ -201,6 +207,15 @@ ck nudged-stash-no-board "done|keys= back=yes" "$w2|keys=$(keys) back=$(log_has 
 # a file of a mode this version no longer writes (a retype from before the nudge sent drafts): not compared, no key
 cc_reset 'fix the bug'; nudged retype board 'fix the bug'; sleep 1.5; board_clear; w2="$(hook_end 30)"
 ck nudged-retype-ignored "done|keys= note=no follower=0" "$w2|keys=$(keys) note=$(grep -qE 'draft (is|did)|not the draft' "$T/err-held" && echo yes || echo no) follower=$(cat "$LOG" 2>/dev/null | grep -c 'follower started')" "a nudge's draft file of mode retype: once the round is over nothing is compared or typed, no follower"
+# (#134 review) a retype-pending file an older version left (the draft out of the box, its CR lost): nothing is typed, but the
+# note names the copy (saved=), or a copy made from text= when there is none
+CP="$SDIR/smart-compact-draft-saved.20261212-000000.abcdef"
+cc_reset; nudged retype-pending board 'text=fix the bug' "saved=$CP" 'fix the bug'; mkdir -p "$SDIR"; printf 'fix the bug\n' > "$CP"
+sleep 1.5; board_clear; hook_end 30 >/dev/null
+ck nudged-legacy-pending-saved-noted "keys= copy=fix the bug note=yes" "keys=$(keys) copy=$(cat "$CP" 2>/dev/null) note=$(grep -qF "kept in $CP" "$T/err-held" && echo yes || cat "$T/err-held")"
+cc_reset; nudged retype-pending board 'text=fix\nthe bug' 'fix the bug'; sleep 1.5; board_clear; hook_end 30 >/dev/null
+newf="$(sed -n 's/.*; it is kept in \(\/.*\)$/\1/p' "$T/err-held" | tail -n1)"
+ck nudged-legacy-pending-text-kept "keys= copy=fix${NL}the bug" "keys=$(keys) copy=$(cat "$newf" 2>/dev/null)"
 stash_box 'something else'; on_back "printf 'something else more\\n' > '$CC/rows'; rm -f '$CC/stash'; bash '$T/cc.sh' draw"
 nudged stash board 'something else'; sleep 1.5; board_clear; hook_end 30 >/dev/null; fol_done
 ck nudged-stash-differs "keys= note=yes" "keys=$(keys) note=$(log_has 'not the draft as it was (input box: differs)')" "the box after the compact is not the draft the nudge saved (the user typed between the look and Ctrl+S): a note, no key"
@@ -211,6 +226,13 @@ send UserPromptSubmit --arg prompt "$TP20"
 { echo 'my draft'; printf '%s\n' "$TP20"; } > "$CC/rows"; echo 10 > "$CC/view"; cc_draw
 board_clear; hook_end 30 >/dev/null
 ck nudged-stale-tall-prompt "keys= note=yes" "keys=$(keys) note=$(grep -q 'not resubmitted (input box: tall)' "$T/err-held" && echo yes || cat "$T/err-held")"
+# (#134 review) a nudge sent the draft (a stamped mode=send file): the prompt blocked while the hold waited is not resubmitted
+# in a box taller than the screen either, and nothing is compared
+cc_reset; nudged send board ''; sleep 1.5
+send UserPromptSubmit --arg prompt "$TP20"
+{ echo 'my stash'; printf '%s\n' "$TP20"; } > "$CC/rows"; echo 10 > "$CC/view"; cc_draw
+board_clear; hook_end 30 >/dev/null
+ck nudged-send-tall-prompt "keys= note=yes follower=0" "keys=$(keys) note=$(grep -q 'not resubmitted (input box: tall)' "$T/err-held" && echo yes || cat "$T/err-held") follower=$(cat "$LOG" 2>/dev/null | grep -c 'follower started')"
 # stale or not a nudge's (#100 review): another round's draft, a stamp 900 s old or more, and a file with no stamp (the
 # forced flow's own) are not compared; the first two are deleted, the forced flow's file is left alone
 stash_box 'something else'; STAMP='round=g0 at=1' nudged stash board 'something else'; sleep 1.5; board_clear; hook_end 30 >/dev/null

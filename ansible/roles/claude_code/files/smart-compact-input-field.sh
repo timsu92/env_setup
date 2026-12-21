@@ -726,6 +726,17 @@ __send_token_live() {
   __pid_alive "$pid" "${start:-0}"
 }
 
+# __send_busy <session dir>: 0 while a live control process holds that session's mark or its taken mark,
+# that is, a send into it is under way.
+__send_busy() {
+  local f t
+  for f in "$1/smart-compact-send-mark" "$1/smart-compact-send-taken"; do
+    t=''; { read -r t < "$f"; } 2>/dev/null
+    [ -n "$t" ] && __send_token_live "$t" && return 0
+  done
+  return 1
+}
+
 # __send_draft_hook <session dir>: on UserPromptSubmit (INPUT is the payload). 0 when this prompt is the
 # draft (the first one after a mark that is not stale): the mark is taken, the payload kept as a 0600 backup, and the block printed once the release
 # comes, the control process is gone or SMART_COMPACT_SEND_WAIT_SEC is over, whichever is first. A TERM or
@@ -896,11 +907,12 @@ __box_slash_first_locked() {
 # once the stash hint is gone from a box that holds text: with the hint still there the slot is not
 # empty, so the text is someone's typing and the step pauses instead. SEND_DIR is the directory of the
 # session the box belongs to; SEND_ON_PAUSE, when set, is called with 1 when a step pauses and 0 when it
-# goes on. Not to be called inside a UserPromptSubmit hook of that same session: Claude Code runs the
-# draft's hook only after it.
+# goes on. SEND_TARGET, when set, is `<pid> <start time>` of that session's claude: once it is gone the send
+# gives up and takes its mark, taken mark and release away (no hook will read them). Not to be called inside a
+# UserPromptSubmit hook of that same session: Claude Code runs the draft's hook only after it.
 #   0  <text> went in and the hook was released
-#   1  nothing pressed (the box is no draft, the draft starts with / or cannot be told not to, or the
-#      mark could not be written)
+#   1  nothing pressed (the box is no draft, the draft starts with / or cannot be told not to, another
+#      send into the session is under way, or the mark could not be written)
 #   2  the draft went out, <text> did not
 #   3  <text> was typed but did not go out: what of it is still in the box is cleared first when it can be
 #   4  <text> went in, but the stash it brought back is still in the box (Ctrl+S did not empty it): the
@@ -909,7 +921,7 @@ __box_slash_first_locked() {
 # sent. Once the hook has the mark, this returns only after it has ended (up to 1 s), so the caller then
 # sees the box as it stays; a caller looks at the box again rather than retrying.
 __send_draft() {
-  local text="$1" want pre tok tmp me rc SEND_TOK SEND_PAUSED=0 SEND_END SEND_HARD_END
+  local text="$1" want pre tok tmp me rc f t SEND_TOK SEND_PAUSED=0 SEND_END SEND_HARD_END
   shift
   [ -n "${SEND_DIR:-}" ] && [ "$1" = tmux ] || return 1
   __send_draft_files "$SEND_DIR"
@@ -919,15 +931,35 @@ __send_draft() {
   want="$(printf '%s' "$text" | LC_ALL=C tr -d ' \t\r\n')"
   me=$BASHPID
   tok="$me $(__proc_start "$me") $(date +%s)"
-  rm -f "$SEND_RELEASE" "$SEND_TAKEN" 2>/dev/null
+  ! __send_busy "$SEND_DIR" || return 1
+  # (a release or taken mark of a live control is that send's, not stale)
+  for f in "$SEND_RELEASE" "$SEND_TAKEN"; do
+    t=''; { read -r t < "$f"; } 2>/dev/null
+    [ -n "$t" ] && __send_token_live "$t" || rm -f "$f" 2>/dev/null
+  done
   tmp="$(mktemp "$SEND_MARK.XXXXXX" 2>/dev/null)" && { printf '%s\n' "$tok" > "$tmp" && mv -f "$tmp" "$SEND_MARK" || { rm -f "$tmp"; false; }; } 2>/dev/null || return 1
   # (no key in the hook's last 2 s, so none lands after its block)
   SEND_TOK="$tok" SEND_HARD_END=$(( $(date +%s) + SMART_COMPACT_SEND_WAIT_SEC )) SEND_END=$(( $(date +%s) + SMART_COMPACT_SEND_WAIT_SEC - 2 ))
   __mux_cr "$@" || { rm -f "$SEND_MARK"; return 1; }
   SEND_PRE="$pre" SEND_WANT="$want" SEND_TEXT_RAW="$text" __send_steps "$@"; rc=$?
   __send_release
+  if __send_target_gone; then
+    for f in "$SEND_MARK" "$SEND_TAKEN" "$SEND_RELEASE"; do
+      [ "$(cat "$f" 2>/dev/null)" != "$SEND_TOK" ] || rm -f "$f"
+    done
+    return "$rc"
+  fi
   __send_hook_end
   return "$rc"
+}
+
+# __send_target_gone: SEND_TARGET is set and that claude has ended.
+__send_target_gone() {
+  local p st
+  [ -n "${SEND_TARGET:-}" ] || return 1
+  read -r p st <<< "$SEND_TARGET"
+  case "$p" in ''|*[!0-9]*) return 1 ;; esac
+  ! __pid_alive "$p" "${st:-0}"
 }
 
 # __send_steps <backend words...>: steps 3 to 6 of __send_draft, its return code.
@@ -978,9 +1010,10 @@ __send_is_text() { [ "$SEND_TEXT" = "$SEND_WANT" ]; }
 __send_left_text() { [ "$SEND_TEXT" != "$SEND_WANT" ] && __send_no_typed; }
 
 # __send_live [<end>]: the hook still waits for this run (the mark is not taken yet, or taken and not
-# given up) and <end> (SEND_END) is not reached.
+# given up), <end> (SEND_END) is not reached and the target claude (SEND_TARGET) still runs.
 __send_live() {
   [ "$(date +%s)" -lt "${1:-$SEND_END}" ] || return 1
+  ! __send_target_gone || return 1
   [ "$(cat "$SEND_MARK" 2>/dev/null)" = "$SEND_TOK" ] || [ "$(cat "$SEND_TAKEN" 2>/dev/null)" = "$SEND_TOK" ]
 }
 

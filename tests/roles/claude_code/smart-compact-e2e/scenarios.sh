@@ -49,7 +49,7 @@ _blocked() {  # <how to type the prompt> <want resubmitted text as JSON string>
   e2e_wait 10 idle
   ok "the prompt was blocked: compacted once before anything reached the model" test "$(compacts)" = 1
   ok "the account was switched once" test "$(switched)" = 1
-  eq "the prompt was resubmitted once, exactly as typed" "$2" "$(turns | tail -n +2)"
+  [ -z "$2" ] || eq "the prompt was resubmitted once, exactly as typed" "$2" "$(turns | tail -n +2)"
   ok "the box is empty afterwards" box_empty
 }
 s_blocked_multiline() {
@@ -59,22 +59,132 @@ s_blocked_multiline() {
 CJK_P="a$(printf '中%.0s' $(seq 48))文字 then some english words 混合的中文句子，標點符號也算寬字元。再來一段很長的中文讓它換行換行換行換行換行換行換行換行換行換行換行換行換行換行換行換行換行。"
 s_blocked_cjk() {
   _blocked 'lit "$CJK_P"' "$(jq -n --arg p "$CJK_P" '$p')"
-  # #96's layout function against what Claude Code drew (before the Enter)
-  local want got
-  want="$(printf %s "$CJK_P" | bash -c '. "$1"; __box_render 96' _ "$CL/hooks/smart-compact-forced.sh")"
-  got="$(python3 - "$E/snap-before.txt" <<'PY'
-import sys
-L = open(sys.argv[1], encoding="utf-8").read().split("\n")
-r = [i for i, l in enumerate(L) if l.startswith("──")]
-print("\n".join(l[2:].rstrip() for l in L[r[-2] + 1:r[-1]]))
-PY
-)"
-  eq "__box_render 96 lays the CJK prompt out as Claude Code drew it" "$got" "$want"
 }
 s_blocked_paste() {
-  _blocked 'lit "before "; tpaste $'"'"'p1\np2\np3\np4\np5'"'"'; sleep 0.4; lit " after"' '"before p1\np2\np3\np4\np5 after"'
-  local p; p="$(events UserPromptSubmit .prompt | sed -n 2p)"
-  note "the blocking hook got: $p"
+  _blocked 'lit "before "; tpaste $'"'"'p1\np2\np3\np4\np5'"'"'; sleep 0.4; lit " after"' ''
+  # (#136) the placeholder Claude Code put back is compared as the paste: resubmitted as it was
+  eq "the resubmitted prompt is the blocked one, paste included" "$(events UserPromptSubmit .prompt | sed -n 2p)" "$(events UserPromptSubmit .prompt | tail -n1)"
+  ok "the model got the paste once" test "$(turns | grep -c 'p1\\np2\\np3\\np4\\np5')" = 1
+}
+# (#136) a blocked prompt with an image: Claude Code puts it back with its [Image #N], compared loosely,
+# resubmitted with the image
+s_blocked_image() {
+  e2e_setup; e2e_launch
+  _png "$HOME/work/pic.png"
+  big_context
+  threshold
+  lit "look at "; tpaste "$HOME/work/pic.png"; sleep 0.6; lit " please"; sleep 0.5
+  local n; n="$(nevents UserPromptSubmit)"
+  key Enter
+  wait_event 40 PostCompact 1 || bad "$SCEN" "PostCompact" "none in 40 s"
+  wait_event 20 UserPromptSubmit $((n + 2)) || true
+  e2e_wait 10 idle
+  ok "compacted once and switched once" test "$(compacts)/$(switched)" = 1/1
+  eq "resubmitted as it was" '"look at [Image #1] please"' "$(events UserPromptSubmit .prompt | tail -n1)"
+  ok "the model got the image" _has_image
+  ok "the box is empty afterwards" box_empty
+}
+_has_image() { all_blocks | grep -q 'user:image'; }
+_blocks_have() { all_blocks | grep -q "$1"; }
+# (#136) a blocked slash command with an image: Claude Code does not put it back, the hook types it and
+# pastes the image's path where [Image #N] was; the model gets the image
+s_blocked_slash_image() {
+  e2e_setup
+  mkdir -p "$CL/commands"; printf 'Echo this: $ARGUMENTS\n' > "$CL/commands/echo.md"
+  e2e_launch
+  _png "$HOME/work/pic.png"
+  big_context
+  threshold
+  lit "/echo look at "; sleep 0.3; tpaste "$HOME/work/pic.png"; sleep 0.6; lit " please"; sleep 0.5
+  local n; n="$(nevents UserPromptSubmit)"
+  key Enter
+  wait_event 40 PostCompact 1 || bad "$SCEN" "PostCompact" "none in 40 s"
+  wait_event 20 UserPromptSubmit $((n + 2)) || true
+  e2e_wait 10 idle
+  snap after
+  ok "compacted once and switched once" test "$(compacts)/$(switched)" = 1/1
+  local got; got="$(events UserPromptSubmit .prompt | tail -n1)"
+  ok "resubmitted: the command, the text around the image, a new [Image #N] where it was" \
+    bash -c '[[ "$1" =~ ^\"/echo\ look\ at\ \[Image\ \#[0-9]+\]\ please\"$ ]]' _ "$got"
+  note "resubmitted prompt: $got (attachments: $(events UserPromptSubmit '.attachments // [] | length' | tail -n1))"
+  ok "the model got the image" _has_image
+  ok "the model got the command's text" _blocks_have 'Echo this: look at \[Image #[0-9]*\] please'
+  ok "the box is empty afterwards" box_empty
+}
+# (#136 review) two images, the second pasted in front of the first: each goes back where its [Image #N] was
+s_blocked_slash_two_images() {
+  e2e_setup
+  mkdir -p "$CL/commands"; printf 'Echo this: $ARGUMENTS\n' > "$CL/commands/echo.md"
+  e2e_launch
+  _png "$HOME/work/a.png" 255; _png "$HOME/work/b.png" 10
+  big_context
+  threshold
+  lit "/echo mid "; tpaste "$HOME/work/a.png"; sleep 0.6; key C-a; sleep 0.3; key Right Right Right Right Right Right; sleep 0.3
+  tpaste "$HOME/work/b.png"; sleep 0.6; lit " start "; sleep 0.5
+  snap before
+  local n; n="$(nevents UserPromptSubmit)"
+  key Enter
+  wait_event 40 PostCompact 1 || bad "$SCEN" "PostCompact" "none in 40 s"
+  wait_event 20 UserPromptSubmit $((n + 2)) || true
+  e2e_wait 10 idle
+  local first got sd
+  first="$(events UserPromptSubmit .prompt | sed -n "$((n + 1))p")"
+  got="$(events UserPromptSubmit .prompt | tail -n1)"
+  note "blocked: $first resubmitted: $got"
+  ok "compacted once and switched once" test "$(compacts)/$(switched)" = 1/1
+  ok "resubmitted with two images" bash -c '[[ "$1" =~ ^\"/echo\ \[Image\ \#[0-9]+\]\ start\ mid\ \[Image\ \#[0-9]+\]\"$ ]]' _ "$got"
+  sd="$(dirname "$(ls -d /tmp/claude-$(id -u)/*/*/images)")"
+  local k1 k2; k1="$(sed 's/[^#]*#\([0-9]*\).*/\1/' <<< "$got")"; k2="$(sed 's/.*#\([0-9]*\).*/\1/' <<< "$got")"
+  eq "the first [Image #N] is image b, as before" "$(sha256sum < "$HOME/work/b.png")" "$(sha256sum < "$(ls "$sd"/images/"$k1".* | head -n1)")"
+  eq "the second is image a" "$(sha256sum < "$HOME/work/a.png")" "$(sha256sum < "$(ls "$sd"/images/"$k2".* | head -n1)")"
+}
+# (#136 review) a blocked slash command with list items and a line ending in ;: typed back, `- ` lines and the ;
+# included (tmux reads a piece starting with - as a flag and a ; ending it as a separator)
+s_blocked_slash_bullets() {
+  e2e_setup
+  mkdir -p "$CL/commands"; printf 'Echo this: $ARGUMENTS\n' > "$CL/commands/echo.md"
+  e2e_launch
+  big_context
+  threshold
+  lit "/echo items"; key M-Enter; tmux send-keys -t "$PANE" -l -- "- one"; key M-Enter
+  tmux send-keys -t "$PANE" -l -- "- two"; tmux send-keys -t "$PANE" -H 3b; sleep 0.5
+  snap before
+  local n; n="$(nevents UserPromptSubmit)"
+  key Enter
+  wait_event 40 PostCompact 1 || bad "$SCEN" "PostCompact" "none in 40 s"
+  wait_event 20 UserPromptSubmit $((n + 2)) || true
+  e2e_wait 10 idle
+  ok "compacted once and switched once" test "$(compacts)/$(switched)" = 1/1
+  eq "the blocked command was the one typed" '"/echo items\n- one\n- two;"' "$(events UserPromptSubmit .prompt | sed -n "$((n + 1))p")"
+  eq "resubmitted as it was" '"/echo items\n- one\n- two;"' "$(events UserPromptSubmit .prompt | tail -n1)"
+  ok "the model got the expanded command" _blocks_have 'Echo this: items'
+  ok "the box is empty afterwards" box_empty
+}
+# (#136, tmux role) every scenario runs under the tmux role's tmux.conf (extended keys, passthrough) by default; these
+# run the blocked-prompt ones without it, so M-Enter, bracketed paste and Enter are checked both ways
+s_notmuxconf_blocked_multiline() { E2E_TMUX_CONF=0 s_blocked_multiline; ok "the server ran with extended-keys off" _extkeys_off; }
+s_notmuxconf_blocked_paste() { E2E_TMUX_CONF=0 s_blocked_paste; ok "the server ran with extended-keys off" _extkeys_off; }
+s_notmuxconf_blocked_slash_image() { E2E_TMUX_CONF=0 s_blocked_slash_image; ok "the server ran with extended-keys off" _extkeys_off; }
+s_notmuxconf_blocked_slash_bullets() { E2E_TMUX_CONF=0 s_blocked_slash_bullets; ok "the server ran with extended-keys off" _extkeys_off; }
+_extkeys_off() { [ "$(tmux show -sv extended-keys 2>/dev/null)" = off ]; }
+# (#136) a long blocked slash command is typed back in pieces, so it goes back as a command, not a paste
+s_blocked_slash_long() {
+  e2e_setup
+  mkdir -p "$CL/commands"; printf 'Echo this: $ARGUMENTS\n' > "$CL/commands/echo.md"
+  e2e_launch
+  big_context
+  threshold
+  local y; y="$(printf 'y%.0s' $(seq 900))"
+  # (typed in pieces a moment apart: one burst of ~800 characters would go in as a paste)
+  local i; lit "/echo "; for ((i = 0; i < 900; i += 100)); do lit "${y:i:100}"; sleep 0.3; done; lit " end"; sleep 0.5
+  local n; n="$(nevents UserPromptSubmit)"
+  key Enter
+  wait_event 40 PostCompact 1 || bad "$SCEN" "PostCompact" "none in 40 s"
+  wait_event 20 UserPromptSubmit $((n + 2)) || true
+  e2e_wait 10 idle
+  ok "compacted once and switched once" test "$(compacts)/$(switched)" = 1/1
+  eq "resubmitted as the same command" "$(jq -n --arg p "/echo $y end" '$p')" "$(events UserPromptSubmit .prompt | tail -n1)"
+  ok "the model got the expanded command" _blocks_have 'Echo this: yyyy'
 }
 
 # ---- /smart-compact-pause: blocked by the hook, extra text typed back (story 20) ----
@@ -728,6 +838,134 @@ s_probe_long_line() {
   lit "$(printf 'x%.0s' $(seq 801))"; sleep 0.8
   if box | grep -q '\[Pasted text'; then note "send-keys -l of 801 characters became a placeholder: $(box)"
   else note "send-keys -l of 801 characters went in as text ($(box | tr -d '\n' | wc -c) characters in the box)"; fi
+  pass "$SCEN" "measured"
+}
+
+# ---- images (#136): a PNG on disk, and what the last main-loop request carried ----
+# _png <path> [red]: a valid 2x2 PNG (the red channel 255 unless given)
+_png() {
+  python3 - "$1" "${2:-255}" <<'PY'
+import struct, sys, zlib
+def chunk(t, d): return struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t + d) & 0xffffffff)
+raw = b"".join(b"\x00" + bytes([int(sys.argv[2]), 0, 0]) * 2 for _ in range(2))
+open(sys.argv[1], "wb").write(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 2, 2, 8, 2, 0, 0, 0))
+    + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
+PY
+}
+# last_blocks: the content blocks of the last user message of the last main-loop request, as
+# "text:<text>" / "image" items joined by " | "
+last_blocks() {
+  python3 - "$E/requests.log" <<'PY'
+import json, sys
+last = None
+for l in open(sys.argv[1], encoding="utf-8").read().splitlines():
+    b = json.loads(l).get("body")
+    if isinstance(b, dict) and b.get("tools"):
+        last = b
+m = [x for x in (last or {}).get("messages", []) if x.get("role") == "user"]
+c = m[-1]["content"] if m else []
+c = [{"type": "text", "text": c}] if isinstance(c, str) else c
+out = []
+for x in c:
+    if x.get("type") == "image": out.append("image")
+    elif x.get("type") == "text" and not x["text"].lstrip().startswith("<system-reminder"): out.append("text:" + x["text"])
+print(" | ".join(out))
+PY
+}
+# probe (#136): where a bracketed paste of an image path lands in the box, with text around it, in a
+# plain prompt and after a slash command; what the hook and the model get
+s_probe_image_path() {
+  e2e_setup
+  mkdir -p "$CL/commands"; printf 'Echo this: $ARGUMENTS\n' > "$CL/commands/echo.md"
+  e2e_launch
+  turn "warm up" >/dev/null
+  _png "$HOME/work/pic.png"
+  local P="$HOME/work/pic.png" n att
+  _probe_case() {  # <label> <keys...as eval>
+    key C-u C-u C-u; sleep 0.3
+    eval "$2"; sleep 0.8
+    note "$1 box: $(box | paste -sd'|')"
+    n="$(nevents Stop)"; key Enter; wait_event 30 Stop $((n + 1)) || note "$1 no Stop"
+    sleep 0.3
+    note "$1 hook prompt: $(events UserPromptSubmit .prompt | tail -n1) attachments: $(events UserPromptSubmit '.attachments // [] | map(.file_path) | join(",")' | tail -n1)"
+    note "$1 model: $(last_blocks)"
+  }
+  _probe_case A 'lit "look at "; tpaste "$P"; sleep 0.6; lit " please"'
+  att="$(events UserPromptSubmit '.attachments[0].file_path // empty' | tail -n1)"
+  _probe_case B 'lit "/echo look at "; sleep 0.3; tpaste "$P"; sleep 0.6; lit " please"'
+  _probe_case C 'tpaste "$P"; sleep 0.6; lit " after the image"'
+  _probe_case D 'lit "/echo glued:"; sleep 0.3; tpaste "$P"; sleep 0.6; lit "tail"'
+  [ -n "$att" ] && _probe_case E 'lit "/echo hook path "; sleep 0.3; tpaste "$att"; sleep 0.6; lit " end"'
+  _probe_case F 'lit "/echo one"; key M-Enter; lit "two"; key M-Enter; lit "three"'
+  _probe_case G 'lit "/echo "; tpaste "$P"; sleep 0.6; tpaste "$P"; sleep 0.6; lit " two"'
+  _probe_case H 'lit "/echo long $(printf "y%.0s" $(seq 900)) end"'
+  _probe_case I 'lit "/echo "; tpaste "$(printf "q1\nq2\nq3\nq4\nq5")"; sleep 0.6; lit " after paste"'
+  pass "$SCEN" "measured"
+}
+
+# all_blocks: every user message of the last main-loop request after the first one, block types and
+# the first 80 characters of each text
+all_blocks() {
+  python3 - "$E/requests.log" <<'PY'
+import json, sys
+last = None
+for l in open(sys.argv[1], encoding="utf-8").read().splitlines():
+    b = json.loads(l).get("body")
+    if isinstance(b, dict) and b.get("tools"):
+        last = b
+out = []
+for i, m in enumerate((last or {}).get("messages", [])[-4:]):
+    c = m.get("content")
+    c = [{"type": "text", "text": c}] if isinstance(c, str) else c
+    for x in c:
+        t = x.get("type")
+        out.append(m["role"] + ":" + (("text:" + x["text"][:80].replace("\n", "\\n")) if t == "text" else t))
+print(" | ".join(out))
+PY
+}
+s_probe_image_path2() {
+  e2e_setup
+  mkdir -p "$CL/commands"; printf 'Echo this: $ARGUMENTS\n' > "$CL/commands/echo.md"
+  e2e_launch
+  turn "warm up" >/dev/null
+  _png "$HOME/work/pic.png"
+  local P="$HOME/work/pic.png" n
+  _probe_case2() {
+    key C-u C-u C-u; sleep 0.3
+    eval "$2"; sleep 0.8
+    note "$1 box: $(box | paste -sd'|')"
+    n="$(nevents Stop)"; key Enter; wait_event 30 Stop $((n + 1)) || note "$1 no Stop"
+    sleep 0.3
+    note "$1 hook prompt: $(events UserPromptSubmit .prompt | tail -n1 | cut -c1-200)"
+    note "$1 model: $(all_blocks)"
+  }
+  _probe_case2 B 'lit "/echo look at "; sleep 0.3; tpaste "$P"; sleep 0.6; lit " please"'
+  note "images dir: $(ls -la /tmp/claude-$(id -u)/*/*/images/ 2>&1 | tr '\n' '|')"
+  note "tmp tree: $(find /tmp/claude-$(id -u) -maxdepth 4 2>&1 | head -30 | tr '\n' '|')"
+  local L900; L900="$(printf "y%.0s" $(seq 900))"
+  _probe_case2 H1 'lit "/echo c100 "; for ((i = 0; i < 900; i += 100)); do lit "${L900:i:100}"; done; lit " end"'
+  _probe_case2 H2 'lit "/echo c100s "; for ((i = 0; i < 900; i += 100)); do lit "${L900:i:100}"; sleep 0.05; done; lit " end"'
+  _probe_case2 H3 'lit "/echo c400 "; for ((i = 0; i < 900; i += 400)); do lit "${L900:i:400}"; done; lit " end"'
+  _probe_case2 H4 'lit "/echo c700 $(printf "z%.0s" $(seq 700))"'
+  _probe_case2 H5 'lit "/echo c799 $(printf "z%.0s" $(seq 790))"'
+  pass "$SCEN" "measured"
+}
+
+# probe (#136): two images, the second pasted in front of the first: the order of attachments, and which
+# file images/<N> holds
+s_probe_two_images() {
+  e2e_setup; e2e_launch
+  turn "warm up" >/dev/null
+  _png "$HOME/work/a.png" 255; _png "$HOME/work/b.png" 10
+  local n sd f
+  lit "mid "; tpaste "$HOME/work/a.png"; sleep 0.6; key C-a; sleep 0.3; tpaste "$HOME/work/b.png"; sleep 0.6; lit " start"; sleep 0.5
+  note "box: $(box | paste -sd'|')"
+  n="$(nevents Stop)"; key Enter; wait_event 30 Stop $((n + 1)) || note "no Stop"
+  note "prompt: $(events UserPromptSubmit .prompt | tail -n1)"
+  note "a=$(sha256sum < "$HOME/work/a.png" | cut -c1-8) b=$(sha256sum < "$HOME/work/b.png" | cut -c1-8)"
+  for f in $(events UserPromptSubmit '.attachments // [] | .[].file_path' | tail -n 2 | tr -d '"'); do note "attachment: $(sha256sum < "$f" | cut -c1-8) ${f##*/}"; done
+  sd="$(dirname "$(ls -d /tmp/claude-$(id -u)/*/*/images)")"
+  for f in "$sd"/images/*; do note "images/${f##*/}: $(sha256sum < "$f" | cut -c1-8)"; done
   pass "$SCEN" "measured"
 }
 

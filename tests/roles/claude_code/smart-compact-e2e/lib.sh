@@ -19,9 +19,6 @@ E2E_KEY=sk-ant-api03-e2efakee2efakee2efakee2efakee2efakee2efakee2efake-E2EKEY000
 e2e_setup() {
   local ev
   mkdir -p "$E/bin" "$CL/hooks" "$CL/skills" "$HOME/.local/bin" "$HOME/work"
-  # The tmux role's tmux.conf, as on the user's machines (extended keys change how send-keys reach
-  # Claude Code); E2E_NO_TMUX_CONF=1 leaves tmux at its defaults.
-  [ "${E2E_NO_TMUX_CONF:-0}" = 1 ] || cp "$REPO/ansible/roles/tmux/files/tmux.conf" "$HOME/.tmux.conf"
   # tasks/hwap-helper.yml, common-helpers.yml and smart-compact.yml: same files, same places, same modes
   install -m 0755 "$SRC/hwap-helper.sh" "$CL/hwap-helper.sh"
   install -m 0644 "$SRC/common-helpers.sh" "$CL/common-helpers.sh"
@@ -101,11 +98,15 @@ e2e_usage() {
        usage: {fiveHour: {pct: 0, resetsAt: $r}, sevenDay: {pct: 0, resetsAt: $r}}}]}' > "$E/cswap.json"
 }
 
-# e2e_launch [tmux|screen|screen-in-tmux] [width] [height]: claude in ~/work. screen runs inside the
+# e2e_launch [tmux|screen|screen-in-tmux] [width] [height]: claude in ~/work (under the tmux role's tmux.conf
+# unless E2E_TMUX_CONF=0). screen runs inside the
 # tmux pane, with TMUX unset (screen) or passed on as a screen opened in a tmux pane does
 # (screen-in-tmux); claude runs in it directly, and the test reads the screen through tmux.
 e2e_launch() {
   local mux="${1:-tmux}" w="${2:-100}" h="${3:-30}" unset_tmux="env -u TMUX -u TMUX_PANE "
+  # The tmux role's ~/.tmux.conf (extended keys, passthrough) is what the server starts with, as on the user's
+  # machines; E2E_TMUX_CONF=0 leaves tmux at its defaults
+  if [ "${E2E_TMUX_CONF:-1}" = 1 ]; then cp "$REPO/ansible/roles/tmux/files/tmux.conf" "$HOME/.tmux.conf"; else rm -f "$HOME/.tmux.conf"; fi
   if [ "$mux" = screen ] || [ "$mux" = screen-in-tmux ]; then
     [ "$mux" = screen ] || unset_tmux=''
     printf 'startup_message off\n' > "$E/screenrc"

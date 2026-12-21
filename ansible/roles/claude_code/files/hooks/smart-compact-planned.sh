@@ -311,15 +311,15 @@ __on_session_start() {
 # __type_back <text>: puts <text> back into the box, because Claude Code clears a blocked slash command
 # and does not put it back. In the background, detached from the hook's output, once the hook and
 # the entry have ended (Claude Code may not take keys while a hook runs), and only on an empty box.
-# What is not typed back is left in smart-compact-typeback.
+# It goes in the way a blocked prompt does (__prompt_put), its pastes as pastes and its images by their
+# files. What is not put back whole is left in smart-compact-typeback.
 SMART_COMPACT_TYPE_BACK_TRIES="${SMART_COMPACT_TYPE_BACK_TRIES:-50}"
 SMART_COMPACT_TYPE_BACK_WAIT_SEC="${SMART_COMPACT_TYPE_BACK_WAIT_SEC:-30}"
 
 
 __type_back() {
-  local text backend flow=$$ entry="$__ENTRY_PID" token
-  __pasted_split "$1"
-  text="$PASTED_TEXT"
+  local text="$1" images backend flow=$$ entry="$__ENTRY_PID" token
+  images="$(__hook_image_paths)"
   local -a bw
   # This command's type-back replaces any earlier one: a new token, and no stale recovery file.
   token="$$.$RANDOM.$(date +%s%N)"
@@ -328,14 +328,14 @@ __type_back() {
   backend="$(__mux_backend)"
   if [ -z "$backend" ]; then
     echo "smart-compact: no tmux, so the text after the command was not put back into the input box (kept in smart-compact-typeback)" >&2
-    __typeback_save "$text"
+    __typeback_save "$(__prompt_copy "$text" "$images")"
     return 0
   fi
   read -r -a bw <<< "$backend"
   (
     trap - EXIT TERM HUP
     __RC_FILE=''
-    keep() { __typeback_save "$text" "$token"; builtin exit 0; }
+    keep() { __typeback_save "$(__prompt_copy "$text" "$images")" "$token"; builtin exit 0; }
     current() { [ "$(cat "$SDIR/smart-compact-typeback.token" 2>/dev/null)" = "$token" ]; }
     # The hook has to be over first: Claude Code may not take keys into the box while it runs.
     hook_over=0
@@ -347,7 +347,7 @@ __type_back() {
     for ((i = 0; i < SMART_COMPACT_TYPE_BACK_TRIES; i++)); do
       current || builtin exit 0   # a later command took over
       case "$(__mux_inputbox_state "${bw[@]}")" in
-        empty|placeholder) __mux_put "${bw[@]}" "$text" || keep; builtin exit 0 ;;
+        empty|placeholder) __prompt_put "${bw[@]}" "$text" "$images" "$SDIR" || keep; builtin exit 0 ;;
         draft) keep ;;
       esac
       sleep 0.2

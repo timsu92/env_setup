@@ -1874,20 +1874,39 @@ ck "pause-cmd-text-cjk" "tmux -S $SOCK send-keys -l -t %3 先看 \$HOME 與 \`ls
 FAKE_SCREEN="$T/screen-draft" FAKE_CURSOR="12 1 0" PCMD='/smart-compact-pause later' pcmd phase=standby
 typer_gone
 ck "pause-cmd-text-draft-not-typed" "" "$(grep ' send-keys ' "$FAKE_LOG")"
-# more than one line (#99): pasted back as one bracketed paste through a named buffer of its own,
-# which the paste deletes; nothing is typed, no CR
+# more than one line: typed back the way a blocked prompt is (#136), M-Enter for each newline; no paste, no CR
 mkdir -p "$T/pbuf"; rm -f "$T/pbuf"/* "$T/pasted"
-FAKE_BUFFER_DIR="$T/pbuf" FAKE_ON_SEND='[ "$1" = paste-buffer ] && cat "$FAKE_SEND_CONTENT_FILE" > "$FAKE_BUFFER_DIR/../pasted"' \
-  PCMD=$'/smart-compact-pause first\nsecond\n' pcmd phase=standby
+FAKE_BUFFER_DIR="$T/pbuf" FAKE_ON_SEND='[ "$1" = paste-buffer ] && cat "$FAKE_SEND_CONTENT_FILE" >> "$FAKE_BUFFER_DIR/../pasted"' \
+  PCMD=$'/smart-compact-pause first\nsecond' pcmd phase=standby
 typer_gone
-ck "pause-cmd-multiline-pasted" "keys=0 paste=1 content=first${NL}second buffers=" "keys=$(grep -c ' send-keys ' "$FAKE_LOG") paste=$(grep -c ' paste-buffer -p -d -b smart-compact-paste-[^ ]* -t %3$' "$FAKE_LOG") content=$(cat "$T/pasted" 2>/dev/null) buffers=$(ls "$T/pbuf")"
+ck "pause-cmd-multiline-typed" "keys=first|M-Enter|second paste=0" "keys=$(grep ' send-keys ' "$FAKE_LOG" | sed 's/.* -t %3 //' | paste -sd'|') paste=$(grep -c ' paste-buffer ' "$FAKE_LOG")"
 st_all "pause-cmd-multiline-state" "phase=standby pause=1"
-# a big paste after the command (the hook gets it inside <pasted_content> wrappers): its text goes back
+# a big paste after the command (inside <pasted_content> wrappers): pasted back as a paste, through a named buffer
+# of its own that the paste deletes
 rm -f "$T/pbuf"/* "$T/pasted"
-FAKE_BUFFER_DIR="$T/pbuf" FAKE_ON_SEND='[ "$1" = paste-buffer ] && cat "$FAKE_SEND_CONTENT_FILE" > "$FAKE_BUFFER_DIR/../pasted"' \
+FAKE_BUFFER_DIR="$T/pbuf" FAKE_ON_SEND='[ "$1" = paste-buffer ] && cat "$FAKE_SEND_CONTENT_FILE" >> "$FAKE_BUFFER_DIR/../pasted"' \
   PCMD=$'/smart-compact-pause \n\n<pasted_content id="7f">\nl1\nl2\nl3\nl4\n</pasted_content id="7f">\n' pcmd phase=standby
 typer_gone
-ck "pause-cmd-pasted-content" "l1${NL}l2${NL}l3${NL}l4" "$(cat "$T/pasted" 2>/dev/null)"
+ck "pause-cmd-pasted-content" "l1${NL}l2${NL}l3${NL}l4${NL}|buffers=" "$(cat "$T/pasted" 2>/dev/null; printf '|')buffers=$(ls "$T/pbuf")"
+# (#136) an image after the command goes back as a bracketed paste of its file's path, where [Image #N] was
+rm -f "$T/pbuf"/* "$T/pasted"; : > "$T/pic.png"
+set_state phase=standby; : > "$FAKE_LOG"
+FAKE_BUFFER_DIR="$T/pbuf" FAKE_ON_SEND='[ "$1" = paste-buffer ] && cat "$FAKE_SEND_CONTENT_FILE" >> "$FAKE_BUFFER_DIR/../pasted"' \
+  SEND_CWD="$R" send UserPromptSubmit --arg prompt '/smart-compact-pause see [Image #1] later' \
+  --argjson attachments "[{\"type\":\"image\",\"media_type\":\"image/png\",\"file_path\":\"$T/pic.png\"}]"
+typer_gone
+ck "pause-cmd-image-pasted" "keys=see | later paste=$T/pic.png" "keys=$(grep ' send-keys ' "$FAKE_LOG" | sed 's/.* -t %3 //' | paste -sd'|') paste=$(cat "$T/pasted" 2>/dev/null)"
+# (#136 review) not put back (the user has a draft): the copy has the pastes' text in place and the image paths
+set_state phase=standby; : > "$FAKE_LOG"
+FAKE_SCREEN="$T/screen-draft" FAKE_CURSOR="12 1 0" SEND_CWD="$R" send UserPromptSubmit \
+  --arg prompt $'/smart-compact-pause see [Image #1] and \n\n<pasted_content id="7f">\nl1\nl2\nl3\nl4\n</pasted_content id="7f">\n' \
+  --argjson attachments "[{\"type\":\"image\",\"media_type\":\"image/png\",\"file_path\":\"$T/pic.png\"}]"
+typer_gone
+ck "pause-cmd-kept-with-images" "see [Image #1] and l1${NL}l2${NL}l3${NL}l4${NL}${NL}# images:${NL}$T/pic.png" "$(cat "$SDIR/smart-compact-typeback" 2>/dev/null)"
+# (#136 round 3) the copy is the text as the hook got it when reading it back gives nothing (an awk that fails)
+mkdir -p "$T/badawk"; printf '#!/bin/bash\ncase "$*" in *"function emit("*) exit 2 ;; esac\nexec /usr/bin/awk "$@"\n' > "$T/badawk/awk"; chmod +x "$T/badawk/awk"
+PATH="$T/badawk:$PATH" PCMD='/smart-compact-pause keep me whole' TMUX_PANE='' pcmd phase=standby
+ck "pause-cmd-kept-when-plan-fails" "keep me whole" "$(cat "$SDIR/smart-compact-typeback" 2>/dev/null)"
 # the typer waits for the registered hook (the entry, which may still run the forced flow) to end, not
 # only for the planned flow: here the planned flow runs on its own with a stand-in entry pid that
 # lives on after it. Nothing is typed while the stand-in lives, the text lands once it has ended.

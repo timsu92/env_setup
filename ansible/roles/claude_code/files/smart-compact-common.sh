@@ -490,6 +490,23 @@ print(v if isinstance(v, str) else json.dumps(v, separators=(",", ":"), ensure_a
   fi
 }
 
+# __hook_image_paths: the file_path of each image in the hook input's attachments, one per line, in order.
+__hook_image_paths() {
+  local py
+  if command -v jq >/dev/null 2>&1; then
+    printf '%s' "$INPUT" | jq -r '(.attachments // [])[] | select(.type == "image") | .file_path // empty' 2>/dev/null
+  else
+    py="$(__json_parser)" || return 0
+    printf '%s' "$INPUT" | "$py" -c '
+import json, sys
+d = json.loads(sys.stdin.read() or "{}")
+for a in d.get("attachments") or []:
+    if isinstance(a, dict) and a.get("type") == "image" and a.get("file_path"):
+        print(a["file_path"])
+' 2>/dev/null
+  fi
+}
+
 # ---- the flows' exit code ----
 # __rc_file_setup: called by each flow once it has loaded the library, never at source time.
 # `exit` is shadowed on purpose: every exit stores its code before it sets __RC_EXITING, and the EXIT

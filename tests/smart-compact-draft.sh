@@ -196,58 +196,158 @@ pc() {
   local p="$1"; shift
   reset; hw_state phase=compacting "$@"
   [ "$p" = - ] || printf '%s' "$p" > "$SDIR/smart-compact-prompt"
+  eval "${PC_SETUP:-:}"
   send PostCompact --arg trigger manual
 }
 err_has() { grep -qF "$1" "$T/err" && echo yes || echo "no: $(cat "$T/err")"; }
+# kept: the copy of the blocked prompt a note named (nothing when no note names one)
+kept() { local f; f="$(sed -n 's/.*; it is kept in \(\/.*\)$/\1/p' "${1:-$T/err}" 2>/dev/null | tail -n1)"; [ -n "$f" ] && cat "$f" 2>/dev/null; }
 cc_reset 'fix the bug'; pc 'fix the bug'
 ck pc-prompt-equal "<CR>" "$(keys)"
 ck pc-prompt-equal-state "standby" "$(hw phase)"
+# (#136) the box is compared loosely: newlines and spaces read as space, a placeholder stands for a paste
+# or an image whatever its content, the rest of the text has to be the same
 cc_reset 'fix the bug'; pc 'fix the  bug'
-ck pc-prompt-space-differs "keys= note=yes" "keys=$(keys) note=$(err_has 'not resubmitted (input box: differs)')"
+ck pc-prompt-spaces-collapsed "<CR>" "$(keys)"
+cc_reset 'fix thebug'; pc 'fix the bug'
+ck pc-prompt-space-removed-differs "keys= note=yes" "keys=$(keys) note=$(err_has 'not resubmitted (input box: differs)')"
+cc_reset 'fix the bug more'; pc 'fix the bug'
+ck pc-prompt-edited-differs "keys= note=yes" "keys=$(keys) note=$(err_has 'not resubmitted (input box: differs)')"
 cc_reset hello world again; FAKE_PANE_WIDTH=14 pc 'hello world again'
 ck pc-prompt-wrapped "<CR>" "$(keys)"
-# two spaces where the row breaks: one is dropped and the other ends the row, which capture-pane trims,
-# so the screen is the same (the spec accepts this: spaces at a row's end cannot be compared)
-cc_reset hello world again; FAKE_PANE_WIDTH=14 pc 'hello  world again'
-ck pc-prompt-wrapped-break-spaces-invisible "<CR>" "$(keys)"
-# two spaces inside a row are seen
-cc_reset 'hello world'; pc 'hello  world'
-ck pc-prompt-inner-spaces-differ "" "$(keys)"
 cc_reset 'line one' 'line two'; pc $'line one\nline two'
 ck pc-prompt-multiline-restored "<CR>" "$(keys)"
-cc_reset '修正這個錯' '誤然後跑測' '試'; FAKE_PANE_WIDTH=14 pc '修正這個錯誤然後跑測試'
-ck pc-prompt-cjk-restored "<CR>" "$(keys)"
+cc_reset 'line one' '' '  indented'; pc $'line one\n\n  indented'
+ck pc-prompt-blank-line-indent "<CR>" "$(keys)"
+# a wrap inside CJK text has no space in the original, whatever the pane's width
+cc_reset '修正這個錯' '誤然後跑測' '試'; pc '修正這個錯誤然後跑測試'
+ck pc-prompt-cjk-soft-wrap "<CR>" "$(keys)"
+# the stash came back first and the prompt follows it on the next row: not the prompt as it was
+cc_reset 'my stash' 'fix the bug'; pc 'fix the bug'
+ck pc-prompt-after-stash-differs "keys= note=yes" "keys=$(keys) note=$(err_has 'not resubmitted (input box: differs)')"
 cc_reset; pc 'fix it'
 ck pc-prompt-empty-cleared "keys= note=yes" "keys=$(keys) note=$(err_has 'not resubmitted (input box: empty)')"
+# `[Pasted text …]` stands for one <pasted_content> of the prompt: nothing is pasted, its lines are not compared
+PP=$'fix \n\n<pasted_content id="ab12">\np1\np2\np3\np4\np5\n</pasted_content id="ab12">\n'
+cc_reset 'fix [Pasted text #7 +4 lines]'; pc "$PP"
+ck pc-prompt-pasted "keys=<CR> pastes=0" "keys=$(keys) pastes=$(pastes)"
+cc_reset 'fix [Pasted text #7 +9 lines]'; pc "$PP"
+ck pc-prompt-pasted-lines-not-compared "<CR>" "$(keys)"
+cc_reset 'fix [Pasted text #7' '+4 lines]'; pc "$PP"
+ck pc-prompt-pasted-wrapped "<CR>" "$(keys)"
+cc_reset '[Pasted text #2 +4 lines]after'; pc $'\n\n<pasted_content id="x">\n1\n2\n3\n4\n5\n</pasted_content id="x">\n\nafter'
+ck pc-prompt-pasted-glued "<CR>" "$(keys)"
+PP2=$'a \n\n<pasted_content id="x">\n1\n2\n3\n4\n</pasted_content id="x">\n and \n\n<pasted_content id="y">\n5\n6\n7\n8\n9\n</pasted_content id="y">\n'
+cc_reset 'a [Pasted text #3 +3 lines] and [Pasted text #4 +4 lines]'; pc "$PP2"
+ck pc-prompt-pasted-two "keys=<CR> pastes=0" "keys=$(keys) pastes=$(pastes)"
+cc_reset 'fix [Pasted text #7 +4 lines] [Pasted text #8 +4 lines]'; pc "$PP"
+ck pc-prompt-pasted-count-differs "keys= pastes=0 note=yes" "keys=$(keys) pastes=$(pastes) note=$(err_has 'not resubmitted (input box: differs)')"
+# `[Image #N]` stands for an image of the prompt, its number is not compared
+cc_reset 'look at [Image #5] please'; pc 'look at [Image #1] please'
+ck pc-prompt-image "<CR>" "$(keys)"
+cc_reset 'look at please'; pc 'look at [Image #1] please'
+ck pc-prompt-image-removed-differs "keys= note=yes" "keys=$(keys) note=$(err_has 'not resubmitted (input box: differs)')"
+# a placeholder cut in two at the row's edge (E14: 47 CJK characters and then an image)
+CJK47="$(printf '中%.0s' $(seq 47))"
+cc_reset "${CJK47}[I" 'mage #1]'; pc "${CJK47}[Image #1]"
+ck pc-prompt-image-hard-cut "<CR>" "$(keys)"
+cc_reset "${CJK47}[I" 'mage #1]x'; pc "${CJK47}[Image #1]"
+ck pc-prompt-image-hard-cut-edited-differs "" "$(keys)"
+# `[...Truncated text …]` stands for any stretch of the prompt
+LONGP="1 $(printf 'w%.0s' $(seq 60))"$'\n'"2 middle line"$'\n'"3 $(printf 'z%.0s' $(seq 40))"
+cc_reset "1 wwwww[...Truncated text #4 +2 lines...]zzz"; pc "$LONGP"
+ck pc-prompt-truncated "<CR>" "$(keys)"
+cc_reset "1 wwwww[...Truncated text #4 +2 lines...]zzzq"; pc "$LONGP"
+ck pc-prompt-truncated-edited-differs "" "$(keys)"
+cc_reset 'see [✦ Team setup guide #3] ok'; pc 'see the whole guide here ok'
+ck pc-prompt-team-guide "<CR>" "$(keys)"
+# taller than the box: the rows shown (with `↑ 10 more`) have to be found in the prompt in order
+TALL=(); for i in $(seq 1 20); do TALL+=("line $i"); done
+cc_reset "${TALL[@]}"; echo 10 > "$CC/view"; cc_draw; pc "$(printf '%s\n' "${TALL[@]}")"
+ck pc-prompt-partial-view "<CR>" "$(keys)"
+cc_reset "${TALL[@]:0:19}" 'line 20 edited'; echo 10 > "$CC/view"; cc_draw; pc "$(printf '%s\n' "${TALL[@]}")"
+ck pc-prompt-partial-view-edited-differs "keys= note=yes" "keys=$(keys) note=$(err_has 'not resubmitted (input box: differs)')"
+# (#136 review) nothing hidden below: the last row shown is the prompt's end, so its last rows deleted are seen
+cc_reset "${TALL[@]:0:18}"; echo 10 > "$CC/view"; cc_draw; pc "$(printf '%s\n' "${TALL[@]}")"
+ck pc-prompt-partial-view-tail-deleted-differs "keys= note=yes" "keys=$(keys) note=$(err_has 'not resubmitted (input box: differs)')"
+# a draft was put aside this time and rows are hidden above: they can be that draft, so no CR
+cc_reset 'my draft' "${TALL[@]}"; echo 10 > "$CC/view"; cc_draw
+PC_SETUP="printf 'mode=retype\\nreadable=1\\nmy draft\\n' > '$SDIR/smart-compact-draft'" pc "$(printf '%s\n' "${TALL[@]}")"
+ck pc-prompt-partial-view-after-draft-differs "keys=0 note=yes" "keys=$(keys | grep -c '<CR>') note=$(err_has 'not resubmitted (input box: tall)')"
 cc_reset; pc '/review the diff'
 ck pc-prompt-empty-slash "/review the diff${NL}<CR>" "$(keys)"
 cc_reset; pc $'/review\nthe diff'
-ck pc-prompt-empty-slash-multiline "keys=<CR> pastes=1 sent=/review${NL}the diff${NL}<CR>" "keys=$(keys) pastes=$(pastes) sent=$(cat "$CC/submitted" 2>/dev/null)"
-# a slash command with 4 lines: pasted, pasted again to expand the placeholder, compared, CR
-cc_reset; pc $'/review\none\ntwo\nthree'
-ck pc-prompt-empty-slash-four-lines "keys=<CR> pastes=2 sent=/review${NL}one${NL}two${NL}three${NL}<CR>" "keys=$(keys) pastes=$(pastes) sent=$(cat "$CC/submitted" 2>/dev/null)"
-# a blocked prompt holding a big paste comes back as its placeholder (spike E1b): the pasted text is
-# pasted again, which expands it in place, then the whole prompt is compared
-PP=$'fix \n\n<pasted_content id="ab12">\np1\np2\np3\np4\np5\n</pasted_content id="ab12">\n'
-cc_reset 'fix [Pasted text #7 +4 lines]'; cc_pasted 7 $'p1\np2\np3\np4\np5'; pc "$PP"
-ck pc-prompt-pasted-expands "keys=<CR> pastes=1 sent=fix p1${NL}p2${NL}p3${NL}p4${NL}p5${NL}<CR>" "keys=$(keys) pastes=$(pastes) sent=$(cat "$CC/submitted" 2>/dev/null)"
-# two pastes in the prompt, two placeholders in the box: each pasted again in order
-PP2=$'a \n\n<pasted_content id="x">\n1\n2\n3\n4\n</pasted_content id="x">\n and \n\n<pasted_content id="y">\n5\n6\n7\n8\n9\n</pasted_content id="y">\n'
-cc_reset 'a [Pasted text #3 +3 lines] and [Pasted text #4 +4 lines]'; cc_pasted 3 $'1\n2\n3\n4'; cc_pasted 4 $'5\n6\n7\n8\n9'; pc "$PP2"
-ck pc-prompt-pasted-two "keys=<CR> pastes=2" "keys=$(keys) pastes=$(pastes)"
-# the placeholders in the box do not match the prompt's pastes (line counts, or how many): nothing is
-# pasted, the box cannot be read whole, a follower waits (nothing typed while it does)
-for c in 'count|fix [Pasted text #7 +9 lines]' 'number|fix [Pasted text #7 +4 lines] [Pasted text #8 +4 lines]'; do
-  cc_reset "${c#*|}"
-  env -i sleep 3600 & FOLLOWER_CLAUDE=$!
-  SC_CLAUDE_PID=$FOLLOWER_CLAUDE pc "$PP"
-  ck "pc-prompt-pasted-mismatch-${c%%|*}" "keys= pastes=0" "keys=$(keys) pastes=$(pastes)"
-  kill "$FOLLOWER_CLAUDE"; wait "$FOLLOWER_CLAUDE" 2>/dev/null; sleep 0.5
-done
-# the slash command with a big paste was not put back: the whole text is pasted (a placeholder, then
-# expanded by the second paste), compared, CR
-cc_reset; pc $'/review \n\n<pasted_content id="q">\nr1\nr2\nr3\nr4\n</pasted_content id="q">\n'
-ck pc-prompt-empty-slash-pasted "keys=<CR> pastes=2 sent=/review r1${NL}r2${NL}r3${NL}r4${NL}<CR>" "keys=$(keys) pastes=$(pastes) sent=$(cat "$CC/submitted" 2>/dev/null)"
+ck pc-prompt-empty-slash-multiline "keys=/review${NL}M-Enter${NL}the diff${NL}<CR> pastes=0 sent=/review${NL}the diff${NL}<CR>" "keys=$(keys) pastes=$(pastes) sent=$(cat "$CC/submitted" 2>/dev/null)"
+# (#136) a slash command's text is typed, at most 200 characters per send-keys (Claude Code takes ~800 at once
+# for a paste, and a pasted slash command is no command)
+LONGS="/echo $(printf 'y%.0s' $(seq 900))"
+cc_reset; pc "$LONGS"
+ck pc-slash-long-chunked "typed=5 pastes=0 sent=${LONGS}${NL}<CR>" "typed=$(keys | grep -vc '<CR>') pastes=$(pastes) sent=$(cat "$CC/submitted" 2>/dev/null)"
+# the image of a slash command goes back as a bracketed paste of its file's path, where [Image #N] was
+: > "$T/pic.png"; printf '%s\n' "$T/pic.png" > "$T/images.list"
+img_setup() { cp "$T/images.list" "$CC/images"; }
+cc_reset; img_setup; PC_SETUP="printf '%s\\n' '$T/pic.png' > '$SDIR/smart-compact-prompt-images'" pc '/echo look at [Image #2] please'
+ck pc-slash-image-attachments "keys=/echo look at ${NL} please${NL}<CR> pastes=1 sent=/echo look at [Image #1] please${NL}<CR>" "keys=$(keys) pastes=$(pastes) sent=$(cat "$CC/submitted" 2>/dev/null)"
+# no attachments (Claude Code 2.1.346): the image Claude Code keeps in the session directory as images/<N>.png
+cc_reset; printf '%s\n' "$SDIR/images/2.png" > "$CC/images"
+PC_SETUP="mkdir -p '$SDIR/images'; : > '$SDIR/images/2.png'" pc '/echo look at [Image #2] please'
+ck pc-slash-image-fallback-dir "keys=/echo look at ${NL} please${NL}<CR> pastes=1" "keys=$(keys) pastes=$(pastes)"
+# the file is gone: a marker that is no placeholder goes in its place, no CR (it would send the prompt without its
+# image), and a copy of the prompt with its image paths is kept
+cc_reset; img_setup; PC_SETUP="printf '%s\\n' '$T/gone.png' > '$SDIR/smart-compact-prompt-images'" pc '/echo look at [Image #2] please'
+ck pc-slash-image-missing "keys=/echo look at ${NL}[圖片遺失 #2]${NL} please pastes=0 note=yes copy=/echo look at [Image #2] please${NL}${NL}# images:${NL}$T/gone.png" \
+  "keys=$(keys) pastes=$(pastes) note=$(err_has 'an image file is gone') copy=$(kept)"
+# (#136) two images, the second pasted in front of the first: attachments are in the order of the numbers, not of
+# the text (measured on 2.1.351), so [Image #2] gets the second path
+: > "$T/a.png"; : > "$T/b.png"; printf '%s\n' "$T/a.png" "$T/b.png" > "$T/images2.list"
+cc_reset; cp "$T/images2.list" "$CC/images"
+PC_SETUP="printf '%s\\n' '$T/a.png' '$T/b.png' > '$SDIR/smart-compact-prompt-images'" pc '/echo [Image #2] mid [Image #1]'
+ck pc-slash-two-images-order "order=$T/b.png|$T/a.png keys=<CR>" "order=$(paste -sd'|' "$CC/pasted-images" 2>/dev/null) keys=$(keys | tail -n1)"
+# attachments first, images/<N> (keyed by the number) for an image whose attachment is gone
+cc_reset; printf '%s\n' "$SDIR/images/1.png" "$T/b.png" > "$CC/images"
+PC_SETUP="mkdir -p '$SDIR/images'; : > '$SDIR/images/1.png'; printf '%s\\n' '$T/gone.png' '$T/b.png' > '$SDIR/smart-compact-prompt-images'" pc '/echo [Image #2] mid [Image #1]'
+ck pc-slash-two-images-mixed "order=$T/b.png|$SDIR/images/1.png keys=<CR>" "order=$(paste -sd'|' "$CC/pasted-images" 2>/dev/null) keys=$(keys | tail -n1)"
+# the image's placeholder shows a moment after the paste: the text after it waits for it
+cc_reset; img_setup; : > "$CC/image-late"; PC_SETUP="printf '%s\\n' '$T/pic.png' > '$SDIR/smart-compact-prompt-images'" pc '/echo look at [Image #2] please'
+ck pc-slash-image-late "sent=/echo look at [Image #1] please${NL}<CR>" "sent=$(cat "$CC/submitted" 2>/dev/null)"
+# (#136 review) tmux reads a typed piece starting with - as a flag (so it goes after --) and a ; ending it as a
+# command separator (so trailing ;s go as hex keys)
+cc_reset; pc $'/echo\n- a\n- b'
+ck pc-slash-bullets "keys=/echo${NL}M-Enter${NL}-- - a${NL}M-Enter${NL}-- - b${NL}<CR> sent=/echo${NL}- a${NL}- b${NL}<CR>" "keys=$(keys) sent=$(cat "$CC/submitted" 2>/dev/null)"
+cc_reset; pc $'/echo a;\nb;;'
+ck pc-slash-semicolons "keys=/echo a${NL}-H 3b${NL}M-Enter${NL}b${NL}-H 3b 3b${NL}<CR> sent=/echo a;${NL}b;;${NL}<CR>" "keys=$(keys) sent=$(cat "$CC/submitted" 2>/dev/null)"
+# a piece of spaces only between two images is not waited for (it does not show in the box's text)
+cc_reset; printf '%s\n' "$T/a.png" "$T/b.png" > "$CC/images"
+PC_SETUP="printf '%s\\n' '$T/a.png' '$T/b.png' > '$SDIR/smart-compact-prompt-images'" pc '/echo [Image #1] [Image #2]'
+ck pc-slash-space-between-images "keys=<CR> fast=yes" "keys=$(keys | tail -n1) fast=$([ "$(cat "$CC/ncap")" -lt 30 ] && echo yes || echo "no: $(cat "$CC/ncap") captures")"
+# (#136 round 3) the box draws a typed piece in two steps: the next piece waits until the box ends with the whole one
+L300="/echo $(printf 'z%.0s' $(seq 300))"
+cc_reset; : > "$CC/type-late"; pc "$L300"
+ck pc-slash-typed-redraw-late "violations= sent=${L300}${NL}<CR>" "violations=$(cat "$CC/violations" 2>/dev/null) sent=$(cat "$CC/submitted" 2>/dev/null)"
+# a full-width space is no ASCII space: kept in what the box has to end with, so the piece is not waited out
+cc_reset; pc '/echo 中文　全形 then more'
+ck pc-slash-fullwidth-space "keys=<CR> fast=yes" "keys=$(keys | tail -n1) fast=$([ "$(cat "$CC/ncap")" -lt 30 ] && echo yes || echo "no: $(cat "$CC/ncap") captures")"
+# pieces of ;s only, starting with -, a multi-byte character before ;, and 20 ;s (sent 16 at most at a time)
+SEMI20="a$(printf ';%.0s' $(seq 20))"
+cc_reset; pc $'/echo\n;;\n-x;\n中;\n'"$SEMI20"
+ck pc-slash-semicolon-shapes "keys=/echo${NL}M-Enter${NL}-H 3b 3b${NL}M-Enter${NL}-- -x${NL}-H 3b${NL}M-Enter${NL}中${NL}-H 3b${NL}M-Enter${NL}a${NL}-H$(printf ' 3b%.0s' $(seq 16))${NL}-H 3b 3b 3b 3b${NL}<CR> sent=/echo${NL};;${NL}-x;${NL}中;${NL}${SEMI20}${NL}<CR>" "keys=$(keys) sent=$(cat "$CC/submitted" 2>/dev/null)"
+# CJK text is cut by characters, at most 200 per send-keys
+CJK250="/echo $(printf '中%.0s' $(seq 250))"
+cc_reset; pc "$CJK250"
+ck pc-slash-long-cjk "typed=2 sent=${CJK250}${NL}<CR>" "typed=$(keys | grep -vc '<CR>') sent=$(cat "$CC/submitted" 2>/dev/null)"
+# (#136 review) Claude Code does not put a slash command back, so when it is not resubmitted a copy is kept and named:
+# the user typed something meanwhile, a dialog, the box filled right before the put-back, a key that failed
+cc_reset 'something new'; pc '/review the diff'
+ck pc-slash-kept-differs "keys= note=yes copy=/review the diff" "keys=$(keys) note=$(err_has 'not resubmitted (input box: differs); it is kept in') copy=$(kept)"
+cc_reset; : > "$CC/dialog"; cc_draw; pc '/review the diff'
+ck pc-slash-kept-dialog "keys= copy=/review the diff" "keys=$(keys) copy=$(kept)"
+cc_reset; printf '[ "$1" = 3 ] && { printf "%%s\\n" "typing" > "%s"; bash "%s" draw; }; true\n' "$CC/rows" "$T/cc.sh" > "$CC/on-capture"; pc '/review the diff'
+ck pc-slash-kept-filled "keys= copy=/review the diff" "keys=$(keys) copy=$(kept)"
+cc_reset; FAKE_FAIL_LIT='/review the diff' pc '/review the diff'
+ck pc-slash-kept-key-failed "note=yes copy=/review the diff" "note=$(err_has 'the keys or the paste that put it back failed); it is kept in') copy=$(kept)"
+# a prompt Claude Code put back is in the box: no copy
+cc_reset 'fix the bug more'; pc 'fix the bug'
+ck pc-prompt-differs-no-copy "copy=" "copy=$(kept)"
 # the box changes between the two reads of the comparison: it is read again until it holds still, then differs
 cc_reset 'fix the bug'
 printf '[ "$1" = 3 ] && { printf "%%s\\n" "fix the bugx" > "%s"; bash "%s" draw; }\n' "$CC/rows" "$T/cc.sh" > "$CC/on-capture"
@@ -285,7 +385,7 @@ ck pc-queued-prompt "keys= note=yes" "keys=$(keys) note=$(err_has 'not resubmitt
 cc_reset; q_on; pc 'fix the bug'
 ck pc-queued-prompt-empty "keys= note=yes" "keys=$(keys) note=$(err_has 'not resubmitted (input box: queued)')"
 cc_reset; q_on; pc '/review the diff'
-ck pc-queued-slash-not-typed "keys= note=yes" "keys=$(keys) note=$(err_has 'not resubmitted (input box: queued)')"
+ck pc-queued-slash-not-typed "keys= note=yes copy=/review the diff" "keys=$(keys) note=$(err_has 'not resubmitted (input box: queued)') copy=$(kept)"
 cc_reset; q_on; pc - interrupted=1
 ck pc-queued-no-continue "keys= note=yes" "keys=$(keys) note=$(err_has '繼續 not sent (input box: queued)')"
 cc_reset 'fix the bug'; q_on
@@ -352,17 +452,25 @@ put_back 'fix the bug'
 hold_off
 ck hold-prompt-resubmitted "end=done keys=<CR> sent=fix the bug phase=standby kept=" \
   "end=$HELD_END keys=$(keys) sent=$(head -n1 "$CC/submitted" 2>/dev/null) phase=$(hw phase) kept=$(cat "$SDIR/smart-compact-prompt" 2>/dev/null)"
+# (#136 review) a slash command with an image while the hold waits: its image's path is kept, and the image goes
+# back by it once the hold is over
+cc_reset; img_setup; hold_on
+send UserPromptSubmit --arg prompt '/echo look at [Image #3]' \
+  --argjson attachments "[{\"type\":\"image\",\"media_type\":\"image/png\",\"file_path\":\"$T/pic.png\"}]"
+ck hold-prompt-images-kept "$T/pic.png" "$(cat "$SDIR/smart-compact-prompt-images" 2>/dev/null)"
+hold_off
+ck hold-prompt-slash-image "pasted=$T/pic.png sent=/echo look at [Image #1]${NL}<CR>" "pasted=$(cat "$CC/pasted-images" 2>/dev/null) sent=$(cat "$CC/submitted" 2>/dev/null)"
 # a multi-line prompt Claude Code put back as it was: one CR
 cc_reset; hold_on
 send UserPromptSubmit --arg prompt $'first line\nsecond line'
 put_back 'first line' 'second line'
 hold_off
 ck hold-prompt-multiline "keys=<CR> sent=first line${NL}second line${NL}<CR>" "keys=$(keys) sent=$(cat "$CC/submitted" 2>/dev/null)"
-# a multi-line slash command, which Claude Code does not put back: one bracketed paste, compared, a CR
+# a multi-line slash command, which Claude Code does not put back: typed back (M-Enter for the newline), compared, a CR
 cc_reset; hold_on
 send UserPromptSubmit --arg prompt $'/review\nthe diff'
 hold_off
-ck hold-prompt-multiline-slash "pastes=1 keys=<CR> sent=/review${NL}the diff${NL}<CR>" "pastes=$(pastes) keys=$(keys) sent=$(cat "$CC/submitted" 2>/dev/null)"
+ck hold-prompt-multiline-slash "pastes=0 keys=/review${NL}M-Enter${NL}the diff${NL}<CR> sent=/review${NL}the diff${NL}<CR>" "pastes=$(pastes) keys=$(keys) sent=$(cat "$CC/submitted" 2>/dev/null)"
 # the user cleared the put-back prompt meanwhile: nothing sent
 cc_reset; hold_on
 send UserPromptSubmit --arg prompt 'fix the bug'

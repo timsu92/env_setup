@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
 # Table rows for the input-box text functions of common-helpers.sh (#96):
-# __box_render (an original text laid out the way Claude Code wraps it in the
-# input box) and __box_unwrap (the box rows of a single-line text back to the
-# text, a typed newline kept as one since #99). CJK is 2 cells. The rows named
+# __box_unwrap (the box rows of a single-line text back to the text, a typed
+# newline kept as one since #99). CJK is 2 cells. The rows named
 # *-346-* are screens of the real Claude Code 2.1.346 (#102, smart-compact-e2e.sh).
 # Usage: box-render.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib/isolation.sh"
@@ -10,12 +9,6 @@ source "$TESTS_DIR/lib/rows.sh"
 LIB="$TESTS_DIR/../ansible/roles/claude_code/files/hooks/smart-compact-forced.sh"
 trap 'rm -rf "$ISO"' EXIT
 NL=$'\n'
-# r <name> <width> <text> <want rows joined by \n>: __box_render
-r() {
-  local got
-  got="$(bash -c '. "$1"; printf "%s" "$3" | __box_render "$2"' _ "$LIB" "$2" "$3")"
-  if [ "$got" = "$4" ]; then pass "$1" "$(printf '%q' "$3") -> $(printf '%q' "$4")"; else bad "$1" "$(printf '%q' "$4")" "$(printf '%q' "$got")"; fi
-}
 # u <name> <width> <rows joined by \n> <want text | !fail>: __box_unwrap
 u() {
   local got rc
@@ -26,41 +19,9 @@ u() {
   else bad "$1" "$(printf '%q' "$4")" "rc=$rc $(printf '%q' "$got")"; fi
 }
 
-r render-fits             10 'hello'                     'hello'
-r render-exact            10 '0123456789'                '0123456789'
-r render-space-break      10 'hello world again'         "hello${NL}world${NL}again"
-r render-space-at-edge    10 '0123456789 abc'            "0123456789${NL}abc"
-r render-hard-cut         10 'abcdefghijklmnop'          "abcdefghij${NL}klmnop"
-r render-hard-cut-long    4  'abcdefghij'                "abcd${NL}efgh${NL}ij"
-r render-multiline        10 $'ab\n\ncd'                 "ab${NL}${NL}cd"
-r render-multiline-wrap   10 $'hello world again\nx'     "hello${NL}world${NL}again${NL}x"
-r render-leading-spaces   8  '  hi there you'            "  hi${NL}there${NL}you"
-r render-trailing-spaces  10 'hi   '                     'hi'
-r render-two-spaces-break 10 'abcdefgh  ij'              "abcdefgh${NL}ij"
-# (#102: Claude Code 2.1.346 drops the spaces that would start a wrapped row, see render-346-spaces-at-wrap)
-r render-spaces-next-row  4  'abc   def'                 "abc${NL}def"
-r render-cjk              6  '中文字測試'                "中文字${NL}測試"
-r render-cjk-odd-width    5  '中文字'                    "中文${NL}字"
-r render-cjk-mixed        6  '修 bug 很快'               "修 bug${NL}很快"
-r render-cjk-fullwidth    4  '（好）'                    "（好${NL}）"
-r render-cjk-48-fit       96 "$(printf '中%.0s' $(seq 48))" "$(printf '中%.0s' $(seq 48))"
-r render-cjk-49-moves     96 "$(printf '中%.0s' $(seq 49))" "$(printf '中%.0s' $(seq 48))${NL}中"
-r render-cjk-odd-boundary 95 "$(printf '中%.0s' $(seq 48))" "$(printf '中%.0s' $(seq 47))${NL}中"
-r render-cjk-after-ascii  6  'ab中文字'                "ab中文${NL}字"
-r render-100-cols         96 "$(printf 'word %.0s' $(seq 20))" "$(printf 'word %.0s' $(seq 18))word${NL}word"
-# (#102) A word wider than the row is cut where it stands, after what is already on the row, unless
-# starting it on the next row saves a cut (wrap-ansi's hard mode, measured on Claude Code 2.1.346); a
-# word that fits a row but not what is left of this one moves whole
-r render-long-word-same-row  10 'ab cdefghijklmnop'        "ab cdefghi${NL}jklmnop"
-r render-long-word-next-row  10 'abcdefg hijklmnopqrstu'   "abcdefg${NL}hijklmnopq${NL}rstu"
-r render-long-word-fits-next 10 'abc defghijk'             "abc${NL}defghijk"
 X94="$(printf 'x%.0s' $(seq 94))" X100="$(printf 'x%.0s' $(seq 100))" C47="$(printf '中%.0s' $(seq 47))" C48="$(printf '中%.0s' $(seq 48))"
-r render-346-spaces-at-wrap  96 "$X94   yyyyyyyyyy"        "$X94${NL}yyyyyyyyyy"
-r render-346-leading-long    96 "  $X100"                  "  ${X100:0:94}${NL}${X100:0:6}"
-r render-346-ascii-long-word 96 "hello ${X100}${X100:0:50}" "hello ${X100:0:90}${NL}${X100:0:60}"
 CJK_IN="a${C48}文字 then some english words 混合的中文句子，標點符號也算寬字元。再來一段很長的中文讓它換行換行換行換行換行換行換行換行換行換行換行換行換行換行換行換行換行。"
 CJK_ROWS="a${C47}${NL}中文字 then some english words 混合的中文句子，標點符號也算寬字元。再來一段很長的中文讓它換行換${NL}行換行換行換行換行換行換行換行換行換行換行換行換行換行換行換行。"
-r render-346-cjk-run         96 "$CJK_IN"                  "$CJK_ROWS"
 # A full row that holds a space, when the row below starts a word that, joined to the row's last
 # word, is wider than a row: a wrap at a space there and a cut inside that one long word lay out to
 # the same rows. Read anyway (spec, the user's 2026-12-13 decision): with a wide character on both

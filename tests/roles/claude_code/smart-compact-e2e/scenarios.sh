@@ -11,7 +11,17 @@ screen_has() { cap | grep -q "$1"; }
 turns_have() { turns | grep -qF "$1"; }
 turns_lack() { ! turns | grep -qF "$1"; }
 # A turn that makes the transcript look big enough for the forced flow (__context_ready)
-big_context() { ctl "{\"input_tokens\":210000${1:+,$1}}"; turn "warm up" >/dev/null; }
+big_context() {
+  ctl '{"input_tokens":210000}'
+  turn "warm up" >/dev/null || bad "$SCEN" "warm up" "no Stop"
+  ctl "{\"input_tokens\":210000${1:+,$1}}"
+}
+# A gated RUNTOOL request must be in progress before we manipulate its input box.
+start_gated_turn() {
+  submit "RUNTOOL please"
+  e2e_wait 15 busy || bad "$SCEN" "busy turn" "not busy"
+}
+release_tool() { touch "$E/tool.go"; }
 # The 5-hour window crosses the gate's threshold: the gate's helper now says `switch 2`
 threshold() { e2e_usage 97; }
 # requests_since <n>: main-loop requests the mock got after line <n> of its log
@@ -20,10 +30,10 @@ nreq() { wc -l < "$E/requests.log"; }
 # ---- forced flow, Ctrl+S stash (story 2) ----
 s_forced_draft() {
   e2e_setup; e2e_launch
-  big_context '"tool_when":"RUNTOOL","tool_cmd":"sleep 2","delay":3'
-  submit "RUNTOOL please"; sleep 1
+  big_context '"tool_when":"RUNTOOL","tool_cmd":"sleep 2","tool_gate":"tool.go"'
+  start_gated_turn
   lit "my draft text"; sleep 0.5
-  threshold
+  threshold; release_tool
   wait_event 40 PostCompact 1 || bad "$SCEN" "PostCompact" "none in 40 s"
   e2e_wait 20 _restore_done || true
   ok "the forced flow compacted once (queued /compact ran after the turn)" test "$(compacts)" = 1
@@ -271,10 +281,10 @@ _at_least_idles() { [ "$(_idles)" -ge "$1" ]; }
 s_screen_no_tmux() {
   e2e_setup; e2e_launch screen
   ok "SessionStart says smart compact is off (not in tmux)" screen_has "smart-compact: disabled (not in tmux)"
-  big_context '"tool_when":"RUNTOOL","tool_cmd":"sleep 2","delay":3'
-  submit "RUNTOOL please"; sleep 1
+  big_context '"tool_when":"RUNTOOL","tool_cmd":"sleep 2","tool_gate":"tool.go"'
+  start_gated_turn
   lit "screen draft"; sleep 0.5
-  threshold
+  threshold; release_tool
   e2e_wait 40 _switched_once || bad "$SCEN" "switch" "none in 40 s"
   e2e_wait 20 idle || true
   ok "switched once, directly" test "$(switched)" = 1
@@ -290,10 +300,10 @@ s_screen_in_tmux_no_keys() {
   local cp; cp="$(pgrep -x claude | head -1)"
   ok "claude has the pane's TMUX and STY" bash -c "tr '\\0' '\\n' < /proc/$cp/environ | grep -q '^TMUX_PANE=' && tr '\\0' '\\n' < /proc/$cp/environ | grep -q '^STY='"
   ok "SessionStart says smart compact is off (not in tmux)" screen_has "smart-compact: disabled (not in tmux)"
-  big_context '"tool_when":"RUNTOOL","tool_cmd":"sleep 2","delay":3'
-  submit "RUNTOOL please"; sleep 1
+  big_context '"tool_when":"RUNTOOL","tool_cmd":"sleep 2","tool_gate":"tool.go"'
+  start_gated_turn
   lit "screen draft"; sleep 0.5
-  threshold
+  threshold; release_tool
   e2e_wait 40 _switched_once || bad "$SCEN" "switch" "none in 40 s"
   e2e_wait 20 idle || true
   ok "switched once, directly" test "$(switched)" = 1
@@ -342,8 +352,8 @@ _sd_setup() {
   [ -z "${SD_ENV:-}" ] || echo "export $SD_ENV" >> "$E/env.sh"
   e2e_launch
   if [ "$1" = busy ]; then
-    big_context '"tool_when":"RUNTOOL","tool_cmd":"sleep 2","delay":6'
-    submit "RUNTOOL please"; sleep 0.5
+    big_context '"tool_when":"RUNTOOL","tool_cmd":"sleep 2","tool_gate":"tool.go","result_gate":"result.go"'
+    start_gated_turn
   else
     big_context '"tool_when":"BGRUN","tool_input":{"command":"sleep 8","description":"bg","run_in_background":true}'
     turn "BGRUN please"
@@ -354,6 +364,13 @@ _sd_setup() {
   ok "the user's own stash shows the draft stashed hint" bash -c "[ '${3:-stash}' = nostash ] || tmux capture-pane -p -t $PANE | grep -q 'draft stashed'"
   snap before
   threshold
+  if [ "$1" = busy ]; then
+    case "$SCEN" in
+      send-draft-turn-ends) ;;
+      send-draft-pause|send-draft-pause-esc|send-draft-timeout) touch "$E/result.go" ;;
+      *) release_tool; touch "$E/result.go" ;;
+    esac
+  fi
 }
 # stash_peek: what the stash holds, popped into the box once it is cleared (destroys the box)
 stash_peek() { key C-e; local i; for i in $(seq 1 30); do key C-u; done; sleep 0.4; key C-s; sleep 0.6; box; }
@@ -508,6 +525,7 @@ _status_unsure() { smart-compact status 2>/dev/null | grep -q '看不懂輸入�
 s_send_draft_pause() {
   _sd_setup busy d_single
   printf 'tmux clock-mode -t %s\n' "$PANE" > "$E/on-draft"
+  release_tool
   wait_event 30 UserPromptSubmit 3 || bad "$SCEN" "draft" "its UserPromptSubmit never came"
   e2e_wait 10 _state_has '^box_wait_pid=[1-9]' || true
   sleep 2
@@ -571,6 +589,7 @@ s_send_draft_tall_clear() {
 s_send_draft_pause_esc() {
   _sd_setup busy d_single
   printf 'tmux send-keys -t %s -l "user typed"\n' "$PANE" > "$E/on-draft"
+  release_tool
   wait_event 30 UserPromptSubmit 3 || bad "$SCEN" "draft" "its UserPromptSubmit never came"
   e2e_wait 10 _state_has '^box_wait_pid=[1-9]' || true
   sleep 1.5
@@ -617,12 +636,15 @@ _settled() { [ "$(switched)" -ge 1 ]; }
 s_send_draft_turn_ends() {
   _sd_setup busy d_single
   tmux clock-mode -t "$PANE"
+  release_tool
   wait_event 30 PreToolUse 1 || bad "$SCEN" "PreToolUse" "none in 30 s"
   sleep 1
   printf 'tmux clock-mode -t %s\n' "$PANE" > "$E/on-draft"
   tmux copy-mode -q -t "$PANE"
   e2e_wait 20 _draft_ups || bad "$SCEN" "draft" "its UserPromptSubmit never came"
+  e2e_wait 10 _state_has '^box_wait_pid=[1-9]' || bad "$SCEN" "draft hook" "follower did not pause"
   local n; n="$(nevents Stop)"
+  touch "$E/result.go"
   wait_event 40 Stop $((n + 1)) || bad "$SCEN" "Stop" "the turn did not end"
   sleep 1
   ok "the turn ended while the draft's hook waited: nothing compacted yet" test "$(compacts)" = 0
@@ -635,6 +657,7 @@ _draft_ups() { events UserPromptSubmit .prompt | grep -c DRAFT; }
 s_send_draft_timeout() {
   SD_ENV=SMART_COMPACT_SEND_WAIT_SEC=8 _sd_setup busy d_single
   printf 'tmux clock-mode -t %s\n' "$PANE" > "$E/on-draft"
+  release_tool
   e2e_wait 30 _switched_once || bad "$SCEN" "switch" "none in 30 s"
   tmux copy-mode -q -t "$PANE"
   sleep 3; e2e_wait 20 idle
@@ -649,11 +672,11 @@ s_send_draft_timeout() {
 # ---- tmux's copy mode (#128): the forced flow leaves it and goes on as with any box ----
 s_forced_copy_mode() {
   e2e_setup; e2e_launch
-  big_context '"tool_when":"RUNTOOL","tool_cmd":"sleep 2","delay":3'
-  submit "RUNTOOL please"; sleep 1
+  big_context '"tool_when":"RUNTOOL","tool_cmd":"sleep 2","tool_gate":"tool.go"'
+  start_gated_turn
   lit "my draft text"; sleep 0.5
   tmux copy-mode -t "$PANE"; tmux send-keys -t "$PANE" -X scroll-up
-  threshold
+  threshold; release_tool
   wait_event 40 PostCompact 1 || bad "$SCEN" "PostCompact" "none in 40 s"
   e2e_wait 20 _restore_done || true
   ok "compacted once and switched once" test "$(compacts)/$(switched)" = 1/1
@@ -668,7 +691,7 @@ s_dialog_draft() {
   e2e_setup
   jq '.permissions.allow = ["Bash(sleep:*)"]' "$CL/settings.json" > "$E/s.json" && mv "$E/s.json" "$CL/settings.json"
   e2e_launch
-  big_context '"tool_when":"DIALOG","tool_cmd":"touch /tmp/e2e-dialog","delay":1'
+  big_context '"tool_when":"DIALOG","tool_cmd":"touch /tmp/e2e-dialog"'
   submit "DIALOG please"
   e2e_wait 15 screen_has "Do you want to proceed" \
     || bad "$SCEN" "dialog" "never opened"
@@ -705,10 +728,10 @@ PY
 }
 s_forced_unsure_box() {
   e2e_setup; e2e_launch
-  big_context '"tool_when":"RUNTOOL","tool_cmd":"sleep 2","delay":3'
-  submit "RUNTOOL please"; sleep 1
+  big_context '"tool_when":"RUNTOOL","tool_cmd":"sleep 2","tool_gate":"tool.go"'
+  start_gated_turn
   tmux clock-mode -t "$PANE"
-  threshold
+  threshold; release_tool
   wait_event 20 PreToolUse 1 || bad "$SCEN" "PreToolUse" "none in 20 s"
   sleep 6
   snap unsure
@@ -739,7 +762,7 @@ first_line() { grep -n -m1 -F "$1" "$E/requests.log" 2>/dev/null | cut -d: -f1 |
 compact_line() { grep -n -m1 'TEXT ONLY' "$E/requests.log" 2>/dev/null | cut -d: -f1 || true; }
 s_busy_prompt() {
   e2e_setup; e2e_launch
-  big_context '"tool_when":"RUNTOOL","tool_cmd":"sleep 8","delay":0'
+  big_context '"tool_when":"RUNTOOL","tool_cmd":"sleep 8"'
   submit "RUNTOOL please"; sleep 2.5
   threshold
   local n; n="$(nevents UserPromptSubmit)"
@@ -763,7 +786,7 @@ s_busy_prompt() {
 # sent a new message while you were working: …", not as a turn of its own: the first run of this scenario saw it)
 s_busy_queued_ahead() {
   e2e_setup; e2e_launch
-  big_context '"tool_when":"RUNTOOL","tool_cmd":"sleep 10","delay":0'
+  big_context '"tool_when":"RUNTOOL","tool_cmd":"sleep 10"'
   submit "RUNTOOL please"; sleep 2.5
   submit "queued first"; sleep 1
   threshold
@@ -809,11 +832,11 @@ s_probe_overflow() {
 # compared), compacted, the draft comes back
 s_forced_overflow_draft() {
   e2e_setup; e2e_launch
-  big_context '"tool_when":"RUNTOOL","tool_cmd":"sleep 2","delay":10'
-  submit "RUNTOOL please"; sleep 1
+  big_context '"tool_when":"RUNTOOL","tool_cmd":"sleep 2","tool_gate":"tool.go"'
+  start_gated_turn
   _type_lines 40
   ok "the draft overflows the box" screen_has "↑ 30 more"
-  threshold
+  threshold; release_tool
   wait_event 40 PostCompact 1 || bad "$SCEN" "PostCompact" "none in 40 s"
   e2e_wait 20 _restore_done || true
   ok "compacted once and switched once" test "$(compacts)/$(switched)" = 1/1

@@ -3,7 +3,8 @@
 # prompt after the mark, and the forced flow's seven steps against the box model (tests/lib/cc-box.sh),
 # whose submitted prompts run the real entry hook in the background. Usage: smart-compact-send-draft.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib/draft-hook.sh"
-export SMART_COMPACT_SEND_WAIT_SEC=4
+# (the flow presses no key in the last 2 s of the wait, so the default here leaves it room under load)
+export SMART_COMPACT_SEND_WAIT_SEC=10
 MARK="$SDIR/smart-compact-send-mark" TAKEN="$SDIR/smart-compact-send-taken" RELEASE="$SDIR/smart-compact-send-release"
 DREASON="$(bash -c '. "$1"; printf %s "$SMART_COMPACT_DRAFT_BLOCK_REASON"' _ "$T/smart-compact-common.sh")"
 BLOCK="{\"decision\":\"block\",\"reason\":\"$DREASON\"}"
@@ -182,13 +183,13 @@ ck send-hook-timeout-no-keys "keys=<CR> box=fix the bug sent= switched=cswap swi
 # wait is over, the draft comes back after the typed text, the start rolls back to a direct switch
 sd 'fix the bug'; seq_set "switch 2" "switch 2" "switch 2"
 printf '%s\n' "grep -q '<CR>' '$CC/submitted' 2>/dev/null && [ ! -e '$CC/typed' ] && { : > '$CC/typed'; echo 'user typed' > '$CC/rows'; bash '$T/cc.sh' draw; }; exit 0" > "$CC/on-capture"
-send PreToolUse --arg tool_name Bash; cc_settle
+SMART_COMPACT_SEND_WAIT_SEC=4 send PreToolUse --arg tool_name Bash; cc_settle
 ck send-user-typed-no-ctrl-s "keys=<CR> stash=my own stash box=user typed|fix the bug sent= switched=cswap switch 2" "keys=$(k1) stash=$(cc_stash) box=$(cc_rows | paste -sd'|') sent=$(cc_sent) switched=$(switched)"
 # the same after a long pause (a dialog right after the draft went out): the user types once it is closed, still no
 # Ctrl+S
 sd 'fix the bug'; seq_set "switch 2" "switch 2" "switch 2"
 printf '%s\n' "grep -q '<CR>' '$CC/submitted' 2>/dev/null && [ ! -e '$CC/dlg-done' ] && { : > '$CC/dlg-done'; : > '$CC/dialog'; bash '$T/cc.sh' draw; }; exit 0" > "$CC/on-capture"
-send_bg PreToolUse --arg tool_name Bash
+SMART_COMPACT_SEND_WAIT_SEC=5 send_bg PreToolUse --arg tool_name Bash
 for ((i = 0; i < 60; i++)); do [ "$(hw box_wait_pid)" -gt 0 ] 2>/dev/null && break; sleep 0.1; done
 sleep 1; flock "$CC/lock" bash -c 'rm -f "$1/dialog"; echo "typed later" > "$1/rows"; bash "$2" draw' _ "$CC" "$T/cc.sh"
 hook_done 10; cc_settle
@@ -209,7 +210,7 @@ ck send-no-key-near-end "keys=<CR> box=fix the bug stash=my own stash sent=" "ke
 # says the stash is in the box, the draft comes back below it
 sd 'fix the bug'
 printf '%s\n' "grep -q '^/compact' '$CC/queued' 2>/dev/null && : > '$CC/cs-noop'; exit 0" > "$CC/on-capture"
-send PreToolUse --arg tool_name Bash; cc_settle
+SMART_COMPACT_SEND_WAIT_SEC=5 send PreToolUse --arg tool_name Bash; cc_settle
 ck send-stash-left-in-box "phase=queued box=my own stash|fix the bug sent= note=1" "phase=$(hw phase) box=$(cc_rows | paste -sd'|') sent=$(cc_sent) note=$(grep -c 'stashed draft came back into the input box' "$T/err")"
 
 # (M4) a message the user queued before the flow: the draft is sent all the same (its hook runs at Enter, after that
@@ -217,5 +218,33 @@ ck send-stash-left-in-box "phase=queued box=my own stash|fix the bug sent= note=
 sd 'fix the bug'; echo 'queued first' > "$CC/queued"; cc_draw
 send PreToolUse --arg tool_name Bash; cc_settle
 ck send-queued-ahead "keys=<CR> /compact <CR> C-s box=fix the bug stash=my own stash ahead=1" "keys=$(k1) box=$(cc_rows | paste -sd'|') stash=$(cc_stash) ahead=$(hw ahead)"
+
+# ---- round 2: a draft taller than the box whose first row is scrolled out (`↑ N more`) ----
+# The model's box shows 4 of the 12 rows; the cursor is on the last row. The first row is read by moving the cursor up
+# exactly as many rows as the counts say (never an Up on the first row: that is a violation in the model) and back.
+TALL=(); for i in $(seq 2 12); do TALL+=("line $i"); done
+tall_sd() { sd "$1" "${TALL[@]}"; echo 4 > "$CC/view"; rm -f "$SC_TMP_BASE"/smart-compact-box-*.slash; cc_draw; }
+ups() { keys | grep -o '\bUp\b' | wc -l; }
+downs() { keys | grep -o '\bDown\b' | wc -l; }
+# a /clear at the top: not sent (Enter would run it), the box as it was, the follower waits for it, and it does not
+# move the cursor again while the box looks the same (one read only, back at the end of the last row)
+tall_sd '/clear everything'
+send PreToolUse --arg tool_name Bash; sleep 0.5
+ck send-tall-slash-not-sent "cr=0 ups=11 downs=11 violations= box_wait=yes" "cr=$(keys | grep -c '<CR>') ups=$(ups) downs=$(downs) violations=$(cat "$CC/violations" 2>/dev/null) box_wait=$([ "$(hw box_wait_pid)" -gt 0 ] 2>/dev/null && echo yes || echo no)"
+ck send-tall-slash-box-kept "/clear everything|line 2|line 3|line 4|line 5|line 6|line 7|line 8|line 9|line 10|line 11|line 12" "$(cc_rows | paste -sd'|')"
+# the same box later, past SMART_COMPACT_SLASH_MARK_SEC (here 0): read once more
+SMART_COMPACT_SLASH_MARK_SEC=0 bash -c '. "$1"; __box_slash_first tmux "$2" %3' _ "$T/smart-compact-common.sh" "$T/sock"
+ck send-tall-slash-mark-expires "rc=0 ups=22" "rc=$? ups=$(ups)"
+rm "$CC/hook"; reset
+# no / at the top: read the same way, back, then sent and blocked, the draft back whole, the stash in its slot
+tall_sd 'line 1'
+send PreToolUse --arg tool_name Bash; cc_settle
+ck send-tall-sent "cr=2 violations= box=line 1|$(printf '%s|' "${TALL[@]}" | sed 's/|$//') stash=my own stash sent=" "cr=$(keys | grep -c '<CR>') violations=$(cat "$CC/violations" 2>/dev/null) box=$(cc_rows | paste -sd'|') stash=$(cc_stash) sent=$(cc_sent)"
+# the user moves the cursor while it is read (the box is not as before once it is back): cannot tell, not sent
+tall_sd 'line 1'
+printf '%s\n' "[ \"\$(grep -c ' Up' '$FAKE_LOG')\" -ge 1 ] && [ ! -e '$CC/moved' ] && { : > '$CC/moved'; echo 9 > '$CC/cursor-row'; bash '$T/cc.sh' draw; }; exit 0" > "$CC/on-capture"
+send PreToolUse --arg tool_name Bash; sleep 0.5
+ck send-tall-moved-not-sent "cr=0 box_wait=yes" "cr=$(keys | grep -c '<CR>') box_wait=$([ "$(hw box_wait_pid)" -gt 0 ] 2>/dev/null && echo yes || echo no)"
+rm "$CC/hook"; reset
 
 exit $fail

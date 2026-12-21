@@ -1109,14 +1109,70 @@ __box_look() {
       [ "$more" = 0 ] && [ "$pasted" = 0 ] || BOX_DRAFT_READABLE=0
       return 0
     fi
-    # (the same test as __send_draft's: the text without spaces and newlines starts with /)
-    # (with `↑ N more` the first row shown is not the draft's first, so a long command is not seen)
-    head="${rows//[$' \n']/}"
-    [ "${head:0:1}" != / ] || return 1
+    __box_slash_first "$@"; [ "$?" = 1 ] || return 1
     BOX_PLAN=send
     return 0
   done
   return 1
+}
+
+# __box_slash_first <backend words...>: whether the draft starts with / (its text without spaces and
+# newlines), which Enter would run as a command (a built-in one never reaches UserPromptSubmit). 0: it
+# does. 1: it does not. 2: cannot tell. A draft taller than the box whose first row is scrolled out
+# (`↑ N more`) is read by moving the cursor to its first row, exactly as many Up as the counts say (an Up
+# more on the first row can recall the history), then back where it was. The move counts only when the
+# box then shows no `↑` and the same total, and the box must look as before once the cursor is back;
+# anything else, or the pane's lock taken, is cannot tell. Claude Code has no key that jumps to the
+# start (docs/superpowers/spikes/2026-12-20-input-jump-to-start.md).
+SMART_COMPACT_SLASH_MARK_SEC="${SMART_COMPACT_SLASH_MARK_SEC:-60}"
+__box_slash_first() {
+  local t rc mark
+  local -a BVR
+  [ "$1" = tmux ] && __box_view "$2" "$3" || return 2
+  if [ "$BV_above" = 0 ]; then
+    __box_view_rows; t="$(printf '%s' "${BVR[*]}")"; t="${t//[$' \n']/}"
+    [ "${t:0:1}" = / ] && return 0
+    return 1
+  fi
+  # (a box already read as a command is not read again for SMART_COMPACT_SLASH_MARK_SEC while it looks the
+  # same, so a follower that looks every few seconds does not keep moving the cursor; an edit hidden
+  # above the screen is seen once that is over)
+  mark="$(__box_key "$2" "$3").slash"
+  t='' rc=''
+  { read -r t rc < "$mark"; } 2>/dev/null
+  [ "$t" != "$(__box_slash_sum | cut -d' ' -f1)" ] || [ $(( $(date +%s) - ${rc:-0} )) -ge "$SMART_COMPACT_SLASH_MARK_SEC" ] || return 0
+  __box_lock "$2" "$3" || return 2
+  __box_slash_first_locked "$2" "$3"; rc=$?
+  __box_unlock
+  if [ "$rc" = 0 ]; then
+    __box_view "$2" "$3" && printf '%s %s\n' "$(__box_slash_sum | cut -d' ' -f1)" "$(date +%s)" > "$mark" 2>/dev/null
+  else
+    rm -f "$mark" 2>/dev/null
+  fi
+  return "$rc"
+}
+# __box_slash_sum: what a fresh __box_view shows, but the cursor's column, which moving up and down may
+# not give back.
+__box_slash_sum() { printf '%s %s %s %s\n%s' "$BV_above" "$BV_below" "$BV_y" "$BV_n" "$BV_rows" | cksum; }
+__box_slash_first_locked() {
+  local c fp t rc=2 x end=0 last
+  local -a BVR
+  __box_view "$1" "$2" || return 2
+  c=$BV_at fp="$(__box_slash_sum)" x=$BV_x
+  __box_view_rows; last="${BVR[BV_y - BV_row]}"
+  [ "$x" -lt $((2 + $(__box_cells "$last"))) ] || end=1
+  if __box_goto "$1" "$2" 0 && [ "$BV_above" = 0 ]; then
+    __box_view_rows; t="$(printf '%s' "${BVR[*]}")"; t="${t//[$' \n']/}"
+    if [ -n "$t" ]; then
+      if [ "${t:0:1}" = / ]; then rc=0; else rc=1; fi
+    fi
+  fi
+  # (back where it was, at the end of the row when it was there, and the box as before: otherwise the
+  # send would not find what it planned on)
+  __box_view "$1" "$2" && __box_goto "$1" "$2" "$c" || return 2
+  if [ "$end" = 1 ] && [ "$BV_x" != "$x" ]; then __mux_key tmux "$1" "$2" C-e; sleep 0.1; __box_view "$1" "$2" || return 2; fi
+  [ "$(__box_slash_sum)" = "$fp" ] || return 2
+  return "$rc"
 }
 
 # __send_draft <text> <backend words...>: the seven steps of spec F: Enter on the draft (the hook holds
@@ -1129,7 +1185,8 @@ __box_look() {
 # goes on. Not to be called inside a UserPromptSubmit hook of that same session: Claude Code runs the
 # draft's hook only after it.
 #   0  <text> went in and the hook was released
-#   1  nothing pressed (the box is no draft, the draft starts with /, or the mark could not be written)
+#   1  nothing pressed (the box is no draft, the draft starts with / or cannot be told not to, or the
+#      mark could not be written)
 #   2  the draft went out, <text> did not
 #   3  <text> was typed but did not go out: what of it is still in the box is cleared first when it can be
 #   4  <text> went in, but the stash it brought back is still in the box (Ctrl+S did not empty it): the
@@ -1144,7 +1201,7 @@ __send_draft() {
   __send_draft_files "$SEND_DIR"
   [ "$(BOX_QUEUED_OK=1 __mux_inputbox_state "$@")" = draft ] || return 1
   pre="$(__mux_box_text "$2" "$3")" || return 1
-  [ "${pre:0:1}" != / ] || return 1
+  __box_slash_first "$@"; [ "$?" = 1 ] || return 1
   want="$(printf '%s' "$text" | LC_ALL=C tr -d ' \t\r\n')"
   me=$BASHPID
   tok="$me $(__proc_start "$me") $(date +%s)"

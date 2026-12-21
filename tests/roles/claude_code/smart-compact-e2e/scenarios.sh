@@ -311,6 +311,53 @@ s_send_draft_pause() {
   tmux copy-mode -q -t "$PANE"
   _sd_check
 }
+# ---- a draft taller than the box (15 lines, `↑ N more` on the top border) ----
+# boxv: the borders and the rows the box shows (box() needs the ❯ row, which is scrolled out here)
+boxv() { cap | python3 -c '
+import sys
+L = sys.stdin.read().split("\n")
+r = [i for i, l in enumerate(L) if l.startswith("──")]
+t, b = r[-2], r[-1]
+print("top=" + L[t].strip("─ ") + " bottom=" + L[b].strip("─ "))
+for l in L[t + 1:b]: print(l[2:].rstrip())'; }
+_tall() { lit "$1"; key M-Enter; local i; for i in $(seq 2 15); do lit "line $i"; [ "$i" -lt 15 ] && key M-Enter; done; }
+d_tall() { _tall "DRAFT first line"; }
+d_tall_clear() { _tall "/clear DRAFT first line"; }
+# a 15-line draft that does not start with /: its first row is read (the cursor moved up and back), then it is sent,
+# blocked and put back whole: submitted at the end, the prompt is the 15 lines
+s_send_draft_tall() {
+  _sd_setup busy d_tall
+  local want; want="$(boxv)"
+  ok "the draft is taller than the box" grep -qE '↑ [0-9]+ more' "$E/snap-before.txt"
+  wait_event 60 PostCompact 1 || bad "$SCEN" "PostCompact" "none in 60 s"
+  sleep 2; e2e_wait 20 idle
+  snap after
+  eq "the box shows what it showed before" "$want" "$(boxv)"
+  ok "compacted once and switched once" test "$(compacts)/$(switched)" = 1/1
+  ok "the draft never reached the model" bash -c '! grep -qF "DRAFT " "$1"' _ "$E/requests.log"
+  local n; n="$(nevents UserPromptSubmit)"
+  key Enter
+  wait_event 20 UserPromptSubmit $((n + 1)) || bad "$SCEN" "resubmit" "no UserPromptSubmit"
+  eq "the draft put back is all 15 lines" "\"DRAFT first line\\n$(seq 2 15 | sed 's/^/line /' | paste -sd'|' | sed 's/|/\\\\n/g')\"" "$(events UserPromptSubmit .prompt | tail -n1)"
+}
+# a 15-line draft whose hidden first row starts with /clear: Enter would clear the conversation (a built-in command
+# never reaches UserPromptSubmit), so it is not sent: the flow waits for the box (smart-compact status says so), the
+# draft stays in the box as it was, nothing is cleared or compacted
+s_send_draft_tall_clear() {
+  _sd_setup busy d_tall_clear
+  local want; want="$(boxv)"
+  wait_event 30 PreToolUse 1 || bad "$SCEN" "PreToolUse" "none in 30 s"
+  sleep 8; e2e_wait 20 idle
+  snap after
+  ok "the flow waits for the box (box_wait_pid)" _state_has '^box_wait_pid=[1-9]'
+  ok "smart-compact status says the box is not understood" _status_unsure
+  eq "the box shows what it showed before" "$want" "$(boxv)"
+  ok "the draft was never submitted" test "$(events UserPromptSubmit .prompt | grep -c 'DRAFT first line')" = 0
+  ok "nothing cleared: no SessionStart from /clear" test "$(events SessionStart 'select(.source == "clear")' | wc -l)" = 0
+  ok "nothing compacted" test "$(compacts)" = 0
+  ok "the /clear never reached the model" bash -c '! grep -qF "DRAFT first line" "$1"' _ "$E/requests.log"
+}
+
 # the user types right after the draft went out (a turn runs, so the stash hint stays): no Ctrl+S, the flow pauses; then
 # the user presses Esc while it is paused, as one does to get rid of something unexpected. The draft must neither reach
 # the model nor be lost (back in the box, or at least in the hook's backup)

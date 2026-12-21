@@ -388,8 +388,8 @@ _sd_setup() {
   threshold
   if [ "$1" = busy ]; then
     case "$SCEN" in
-      send-draft-turn-ends) ;;
-      send-draft-pause|send-draft-pause-esc|send-draft-timeout) touch "$E/result.go" ;;
+      send-draft-turn-ends|send-draft-pause|send-draft-pause-esc) ;;
+      send-draft-timeout) touch "$E/result.go" ;;
       *) release_tool; touch "$E/result.go" ;;
     esac
   fi
@@ -563,6 +563,7 @@ s_send_draft_pause() {
   ok "paused: smart-compact status says the box is not understood" _status_unsure
   ok "paused: nothing compacted, nothing switched" test "$(compacts)/$(switched)" = 0/0
   tmux copy-mode -q -t "$PANE"
+  touch "$E/result.go"
   _sd_check
 }
 # ---- a draft taller than the box (15 lines, `↑ N more` on the top border) ----
@@ -633,6 +634,7 @@ s_send_draft_pause_esc() {
   ok "paused under the hint: no Ctrl+S, the stash hint is still there" screen_has "draft stashed"
   ok "paused: box_wait_pid is set" _state_has '^box_wait_pid=[1-9]'
   key Escape
+  touch "$E/result.go"
   sleep 4
   snap after-esc
   note "after Esc the box holds: $(box | paste -sd'|')"
@@ -678,6 +680,7 @@ s_send_draft_turn_ends() {
   printf 'tmux clock-mode -t %s\n' "$PANE" > "$E/on-draft"
   tmux copy-mode -q -t "$PANE"
   e2e_wait 20 _draft_ups || bad "$SCEN" "draft" "its UserPromptSubmit never came"
+  e2e_wait 10 _clock_mode || bad "$SCEN" "draft hook" "clock-mode not entered again"
   e2e_wait 10 _state_has '^box_wait_pid=[1-9]' || bad "$SCEN" "draft hook" "follower did not pause"
   local n; n="$(nevents Stop)"
   touch "$E/result.go"
@@ -688,6 +691,7 @@ s_send_draft_turn_ends() {
   _sd_check
 }
 _draft_ups() { events UserPromptSubmit .prompt | grep -c DRAFT; }
+_clock_mode() { [ "$(tmux display -p -t "$PANE" '#{pane_mode}')" = clock-mode ]; }
 # the hook's wait is over while the flow is paused (SMART_COMPACT_SEND_WAIT_SEC=8): the draft is blocked, never sent,
 # and the flow gives the compact up and switches directly
 s_send_draft_timeout() {
@@ -740,6 +744,7 @@ s_dialog_draft() {
   ok "while the dialog is open: it is still open" screen_has "Do you want to proceed"
   key Escape
   wait_event 40 PostCompact 1 || bad "$SCEN" "PostCompact" "none in 40 s"
+  e2e_wait 20 _switched_once || bad "$SCEN" "switch" "PostCompact did not switch"
   e2e_wait 20 box_is $'a draft\nlate prompt' || bad "$SCEN" "draft restore" "box did not settle"
   e2e_wait 10 idle || bad "$SCEN" "idle" "box did not settle"
   ok "after Esc: compacted once and switched once" test "$(compacts)/$(switched)" = 1/1

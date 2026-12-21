@@ -1,0 +1,95 @@
+# F5：compact 完送「繼續」改用同一套流程
+
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+
+**Goal:** 強制流程打斷過 agent、compact 完框裡有輸入框草稿時照樣送「繼續」：暫存位被占用就用 F3 的 `__send_draft` (送出草稿、hook 擋下、打「繼續」)，暫存位空著就用 Ctrl+S 暫存再打「繼續」，草稿回到框裡、暫存草稿留在暫存位。
+
+**Architecture:** 新增 `__forced_continue_draft <backend words...>` (強制流程)，只在 `PostCompact` 結束後的背景程序裡跑，因為 `PostCompact` hook 在跑時草稿的 `UserPromptSubmit` hook 不會開始 (spike 2026-12-21 第 5 條)。`PostCompact` 看到框是草稿時開背景程序 (`__forced_spawn_after continue`)，Ctrl+S 暫存的草稿回來之後 (`restore` 背景程序) 直接呼叫。nudge 的 `retype` 草稿檔不動 (F4)。
+
+**Tech Stack:** bash、tmux、Docker (hook 全套、e2e)
+
+**Spec:** docs/superpowers/specs/2026-12-19-smart-compact-send-draft-design.md (〈送「繼續」〉〈暫存位被占用時的新流程〉的適用條件)
+**Ticket:** #135
+**Base:** 7a162ea (`origin/feat/130-send-draft-tmux`)
+**Spike:** docs/superpowers/spikes/2026-12-21-continue-recheck.md (2.1.353 重測，前提成立)
+
+## Acceptance criteria (ticket 原文)
+
+- [ ] e2e 情境：單行、`[Pasted text]`、圖片 × 暫存位有/無暫存草稿，「繼續」送給 model、輸入框草稿沒有送出且回到框裡、暫存草稿在暫存位
+- [ ] 測試列：兩次 Enter 間隔很短時「繼續」不會搶到記號 (等記號被拿走才打)
+- [ ] 測試列：「繼續」被擋下時不按 Ctrl+S
+- [ ] `docs/smart-compact.md` 送「繼續」的段落改寫
+
+## Global Constraints
+
+- 送出流程只用 F3 的 `__send_draft <text> <backend words...>` (`SEND_DIR` 必填)，回傳碼 0 到 4 的意思見 F3 plan 的 Interfaces，不改它的七步
+- 不能在 `PostCompact` 或 `UserPromptSubmit` hook 裡呼叫 `__send_draft`，只在 hook 結束後的背景程序裡
+- 「繼續」是 `SMART_COMPACT_CONTINUE_TEXT`，只在 `interrupted=1` 時送 (現有規則)
+- nudge 與 `retype` 草稿檔 (F4 #134 在改) 不動：`FORCED_draft_mode=retype` 時維持「繼續 not sent」
+- 只在 Docker 跑測試，Claude Code 2.1.353；程式碼註解只寫現在的限制
+
+## 決策
+
+- Ruling: spec 不改，照寫實作 — 2.1.353 重測：忙著時兩個 hook 同時跑 (16 次有 4 次搶錯)，閒著時依序，F3 測到的是閒著的情況，兩者不衝突 — 錯了的代價：無 (等記號被拿走在兩種情況都正確)
+- Ruling: 「繼續」改在 `PostCompact` 結束後的背景程序送 (框是草稿時)，沿用 `__forced_spawn_after`，新增 `how=continue`：先等 hook 結束 (同 `restore`) — spike 第 5 條：`PostCompact` 在跑時草稿的 hook 不開始，在 hook 裡送會等到逾時 — 錯了的代價：status 不受影響 (phase 已是 standby)，多一個背景程序
+- Ruling: 暫存位空著 (沒有暫存提示) 時用 Ctrl+S 暫存草稿再打「繼續」(`__box_stash_send`)，送出被接受時 Claude Code 把草稿叫回框裡 — spec 適用條件「暫存位空著時照舊用 Ctrl+S」，〈送「繼續」〉說「用同一套步驟」 — 錯了的代價：只差在暫存位空著時多一種按法，兩條都有測試
+- Ruling: Ctrl+S 路線送出後框還是「繼續」(被擋下)，就用 Ctrl+E、Ctrl+U 清掉「繼續」(只在框剛好是它時)，再按一次 Ctrl+S 把草稿叫回框裡 — 不叫回的話使用者看到框裡是「繼續」，一按 Ctrl+S 就會把它存進暫存位、蓋掉草稿 — 錯了的代價：多兩個鍵，「繼續」本來就是程式打的字
+- Ruling: 送出流程 (`__send_draft`) 暫停時不寫 `box_wait_pid` (不設 `SEND_ON_PAUSE`) — compact 完 phase 已經是 standby，status 沒有「看不懂輸入框」那一列可以沿用，寫了反而讓 `__phase_expired` 誤判 — 錯了的代價：暫停中 status 看不出在等框 (最多 120 秒)
+- Ruling: 框是 `dialog`、`queued`、`unsure`，或草稿以 `/` 開頭 (`__box_look` 回 1) 時照舊不送，留下 note — 跟框是空的時的規則一樣，背景程序不重試 — 錯了的代價：那種情況使用者要自己打「繼續」
+- Ruling: 送完後不比對草稿，只在 note 說明結果 — 送出流程的草稿由 Claude Code 原樣放回，Ctrl+S 路線的草稿在送出被接受時叫回，兩者都沒有程式打回的字 — 錯了的代價：草稿沒回來時只有 note
+- Ruling: `restore` 背景程序比對完 (`same`、`differs`、`unreadable`) 框是草稿時一樣走 `__forced_continue_draft` — 這就是 Ctrl+S 暫存的流程 compact 完的典型情況 (草稿回來、暫存位空著) — 錯了的代價：無
+
+## Review Focus
+
+- **compact 剛結束、handback 已經開了新回合 (忙著)**：送出流程要等記號被拿走才打「繼續」。測試列 `cont-busy-waits-for-mark` (草稿的 hook 晚 0.5 秒才開始)
+- **「繼續」被別的 hook 擋下**：送出流程不按 Ctrl+S、清掉「繼續」，草稿回來、暫存位不變 (`cont-send-blocked-no-ctrl-s`)；Ctrl+S 路線清掉「繼續」並叫回草稿 (`cont-stash-blocked`)
+- **草稿以 `/` 開頭而暫存位被占用**：不按任何鍵 (`cont-slash-not-sent`)
+- **使用者在背景程序開始前自己把框清空**：框是空的就照舊直接送「繼續」(`cont-empty-at-look`)
+- **claude 在等 hook 結束時就結束了**：什麼都不按 (沿用 `restore` 的檢查，`cont-claude-gone`)
+
+---
+
+### Task 1: 強制流程在 compact 後替草稿送「繼續」
+
+**Files:**
+- Modify: `ansible/roles/claude_code/files/hooks/smart-compact-forced.sh` (`__forced_after`、`__forced_after_draft`、`__forced_resume`、新函式 `__forced_continue_draft`)
+- Modify: `tests/lib/cc-box.sh` (knob `hook-delay`：下一則送出的 prompt 的 hook 晚這麼多秒才開始；knob `hook-block`：送出的 prompt 跟檔案內容一樣時 hook 直接 block)
+- Test: `tests/smart-compact-send-draft.sh` (新一節 `cont-*`)、`tests/smart-compact-draft-restore.sh` (`fol-continue-draft`)、`tests/smart-compact-forced.sh` (`pc-draft-*`)
+
+**Interfaces:**
+- Produces: `__forced_continue_draft <backend words...>`：在 hook 已結束的背景程序裡呼叫，`FORCED_was_interrupted=1`。用 `__box_look` 決定：`none` 送「繼續」、`stash` 用 `__box_stash_send`、`send` 用 `SEND_DIR="$SDIR" __send_draft`，其他留 note。stderr 一行結果
+- `__forced_after continue <backend words...>`：等 `FORCED_HOOK_PID`/`FORCED_FLOW_PID` 結束 (最多 `SMART_COMPACT_RESTORE_GIVEUP_SEC`)、claude 還在，再呼叫上面那個
+
+- [ ] **Step 1: 寫測試列** (`tests/smart-compact-send-draft.sh`，PostCompact、`phase=compacting interrupted=1`、cc_hook、`seq_set "switch 2"`，等 restore log 的 `restore follower done`)
+  - `cont-send-idle`：暫存提示與 `my own stash`，閒著：框 `fix the bug`、暫存 `my own stash`、`sent=繼續`、keys 以 `<CR>` 開頭且有 `繼續`
+  - `cont-send-busy`：同上，忙著
+  - `cont-busy-waits-for-mark`：忙著、`hook-delay 0.5`：`sent=繼續`、框 `fix the bug`、備份裡是 `fix the bug` 不是 `繼續`
+  - `cont-send-blocked-no-ctrl-s`：`hook-block 繼續`：「繼續」之後沒有 `C-s`、暫存 `my own stash`、框 `fix the bug`、`sent=`
+  - `cont-stash`：沒有暫存提示：keys `C-s 繼續 <CR>`、框 `fix the bug`、暫存空、`sent=繼續`
+  - `cont-stash-blocked`：沒有暫存提示、`hook-block 繼續`：框 `fix the bug`、暫存空、`sent=`
+  - `cont-slash-not-sent`：暫存提示、框 `/clear now`：沒有按鍵，note `繼續 not sent`
+  - `cont-empty-at-look`：PostCompact 時框是草稿、背景程序第一次看框前被清空 (on-capture)：keys `繼續 <CR>`
+  - `cont-claude-gone`：`send_as_claude`，hook 結束後馬上 `claude_gone`：沒有按鍵
+  - `fol-continue-draft` 改成 cc_hook、期待 keys `C-s 繼續 <CR>`、框是草稿；`pc-draft-*` 改成 hook 本身不按鍵、restore log 有 `restore follower started`，等它結束
+- [ ] **Step 2: Docker 跑這三個檔，確認新列失敗** (`WT=135 intw.sh`)
+- [ ] **Step 3: 實作** `__forced_continue_draft`、`__forced_after continue`；`__forced_resume` 的 `draft` 與 `__forced_after_draft` 在 `interrupted=1`、`FORCED_draft_mode` 是空或 `stash` 時：在背景程序裡 (`FORCED_IN_FOLLOWER=1`) 直接呼叫，否則開背景程序
+- [ ] **Step 4: Docker 跑 hook 全套，全部 PASS**
+- [ ] **Step 5: Commit** `feat(claude): 繼續 goes out past a draft after the compact (#135)`
+
+### Task 2: e2e
+
+**Files:**
+- Modify: `tests/roles/claude_code/smart-compact-e2e/scenarios.sh`
+
+- [ ] **Step 1**：`_sd_check` 加上「繼續送給 model (request 裡有 `繼續`)、草稿仍在框裡」，等 `restore follower done` 與 idle 之後才看框；新情境 `continue-{single,paste,image}-nostash` (`_sd_setup busy d_x nostash`，`_sd_check nostash`)；`s_forced_draft` 的「no 繼續 into the draft」改成「繼續 送出、草稿沒送出」
+- [ ] **Step 2**：在 base 的程式上跑，確認新斷言失敗 (「繼續」沒有送)
+- [ ] **Step 3**：在 F5 的程式上跑 `send-draft-*`、`continue-*`、`forced-draft` 全部 PASS，最後跑整套
+- [ ] **Step 4: Commit** `test(claude): e2e of 繼續 past a draft after the compact (#135)`
+
+### Task 3: 文件
+
+**Files:**
+- Modify: `docs/smart-compact.md` (故事 2 步驟 8、〈compact 之後〉、〈由 prompt 或 handback 觸發時交給背景程序〉裡 F5 要重新確認的那句)
+
+- [ ] **Step 1**：步驟 8 改寫成「框裡有草稿時 `PostCompact` 結束後由背景程序送：暫存位被占用用送出流程 (等記號被拿走才打「繼續」、框還是「繼續」不按 Ctrl+S)，空著用 Ctrl+S」，附 spike 2026-12-21 的結論；拿掉「(spec F 會改寫)」
+- [ ] **Step 2: Commit** `docs(claude): 繼續 past a draft after the compact (#135)`

@@ -59,13 +59,20 @@ export CC FAKE_SCREEN_DIR="$T/screens"
 cat > "$T/cc.sh" <<'CCEOF'
 #!/usr/bin/env bash
 RULE='────────────────────────────────────────' NB=$'\xc2\xa0'
+# put <line...>: the screen, replaced whole (a capture never sees half of it)
+put() { local f="$FAKE_SCREEN_DIR/${CC_PANE:-%3}"; printf '%s\n' "$@" > "$f.$$"; mv -f "$f.$$" "$f"; }
+putc() { local f="$FAKE_SCREEN_DIR/${CC_PANE:-%3}.cursor"; printf '%s %s %s\n' "$@" > "$f.$$"; mv -f "$f.$$" "$f"; }
 draw() {
   local -a rows=() lines=('● output'); local r y x last
   [ -s "$CC/rows" ] && mapfile -t rows < "$CC/rows"
-  [ -e "$CC/queued" ] && lines+=("❯ $(cat "$CC/queued")" '  ⎿  Queued · ctrl+x ctrl+s to send now')
+  if [ -e "$CC/queued" ]; then
+    local q p='❯ '
+    while IFS= read -r q || [ -n "$q" ]; do lines+=("$p$q"); p="  "; done < "$CC/queued"
+    lines+=('  ⎿  Queued · ctrl+x ctrl+s to send now')
+  fi
   if [ -e "$CC/dialog" ] && [ "${#rows[@]}" = 0 ]; then
     lines+=(' Bash command' ' Do you want to proceed?' ' ❯ 1. Yes' '   2. No' ' tab to amend · esc to cancel')
-    printf '%s\n' "${lines[@]}" > "$FAKE_SCREEN_DIR/${CC_PANE:-%3}"; printf '1 6 0\n' > "$FAKE_SCREEN_DIR/${CC_PANE:-%3}.cursor"; return
+    put "${lines[@]}"; putc 1 6 0; return
   fi
   if [ -e "$CC/dialog" ]; then
     # (as in the 2.1.346 captures: the Send line, then a blank line, or the stash hint when there is one)
@@ -99,8 +106,8 @@ draw() {
   elif [ -e "$CC/more" ]; then lines+=("$RULE $(cat "$CC/more") ─"); else lines+=("$RULE"); fi
   # (a bash match, not a grep: draw runs on every key and capture)
   if [[ "${rows[*]}" == *'[Pasted text #'* ]]; then lines+=('  paste again to expand'); else lines+=('  ? for shortcuts'); fi
-  printf '%s\n' "${lines[@]}" > "$FAKE_SCREEN_DIR/${CC_PANE:-%3}"
-  printf '%s %s %s\n' "$x" "$y" "$([ -e "$CC/copy-mode" ] || [ -e "$CC/mode-stuck" ] && echo 1 || echo 0)" > "$FAKE_SCREEN_DIR/${CC_PANE:-%3}.cursor"
+  put "${lines[@]}"
+  putc "$x" "$y" "$([ -e "$CC/copy-mode" ] || [ -e "$CC/mode-stuck" ] && echo 1 || echo 0)"
 }
 # paste <file> <bracketed 0|1>: the file's text pasted at the end of the box (see the header)
 paste() {
@@ -153,15 +160,46 @@ paste() {
 }
 append() {  # text: appended to the last row
   local -a rows=()
-  rm -f "$CC/placeholder"
+  rm -f "$CC/placeholder" "$CC/goal-col"
   [ -s "$CC/rows" ] && mapfile -t rows < "$CC/rows"
   [ "${#rows[@]}" = 0 ] && rows=('')
   rows[-1]+="$1"
   printf '%s\n' "${rows[@]}" > "$CC/rows"; rm -f "$CC/cursor-row" "$CC/cursor-col"
 }
+pending() { compgen -G "$CC/pending.*" >/dev/null; }
+# submit_prompt: with $CC/hook (line 1 the entry hook, line 2 the transcript path), a submitted prompt runs
+# the hook in the background as Claude Code 2.1.351 does (spec F spikes): while a turn runs ($CC/busy) or
+# another prompt's hook is still running, the prompt is queued and the box empties (the stash stays);
+# otherwise the stash comes back into the box at once (its hint goes). A block puts the prompt back after
+# what the box holds then (a newline between), a pass logs it to $CC/sent (it reached the model).
+submit_prompt() {
+  local text n hook tp
+  text="$(cat "$CC/rows")"
+  if [ -e "$CC/busy" ] || pending; then
+    printf '%s\n' "$text" > "$CC/queued"; : > "$CC/rows"
+  elif [ -e "$CC/stash" ]; then
+    mv "$CC/stash" "$CC/rows"; [ -e "$CC/hint" ] && mv "$CC/hint" "$CC/hint-off"
+  else
+    : > "$CC/rows"
+  fi
+  n=$(( $(cat "$CC/hook-n" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$CC/hook-n"
+  hook="$(sed -n 1p "$CC/hook")" tp="$(sed -n 2p "$CC/hook")"
+  : > "$CC/pending.$n"
+  jq -n --arg p "$text" --arg tp "$tp" '{session_id: "sess1", transcript_path: $tp, cwd: "/tmp", hook_event_name: "UserPromptSubmit", prompt: $p}' > "$CC/hook-in.$n"
+  ( "$hook" < "$CC/hook-in.$n" > "$CC/hook-out.$n" 2> "$CC/hook-err.$n"
+    exec 9>>"$CC/lock"; flock 9
+    if grep -q '"decision":"block"' "$CC/hook-out.$n"; then
+      [ "$(cat "$CC/queued" 2>/dev/null)" != "$text" ] || rm -f "$CC/queued"
+      if [ -s "$CC/rows" ]; then printf '%s\n' "$text" >> "$CC/rows"; else printf '%s\n' "$text" > "$CC/rows"; fi
+    else
+      printf '%s\n' "$text" >> "$CC/sent"
+    fi
+    rm -f "$CC/pending.$n"; draw ) </dev/null >/dev/null 2>&1 9>&- &
+}
 case "$1" in
   draw) draw; exit 0 ;;
   capture)
+    exec 9>>"$CC/lock"; flock 9
     n=$(( $(cat "$CC/ncap" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$CC/ncap"
     [ -e "$CC/late" ] && { append "$(cat "$CC/late")"; rm -f "$CC/late"; draw; }
     [ -e "$CC/late-rest" ] && { append "$(cat "$CC/late-rest")"; rm -f "$CC/late-rest"; draw; }
@@ -169,6 +207,7 @@ case "$1" in
     exit 0 ;;
 esac
 shift  # the fake tmux subcommand and its arguments follow
+exec 9>>"$CC/lock"; flock 9
 case "$1" in
   paste-buffer)
     br=0; for a in "$@"; do [ "$a" = -p ] && br=1; done
@@ -196,7 +235,9 @@ if [ "$lit" = 1 ]; then
   [ -e "$CC/dialog" ] && echo "typed while a dialog is open: $t" >> "$CC/violations"
   if [ "$t" = $'\r' ]; then
     cat "$CC/rows" >> "$CC/submitted" 2>/dev/null; echo '<CR>' >> "$CC/submitted"; rm -f "$CC/cursor-row" "$CC/cursor-col"
-    if head -n1 "$CC/rows" 2>/dev/null | grep -q '^/compact' && [ -e "$CC/busy" ]; then
+    if [ -e "$CC/hook" ] && [ -s "$CC/rows" ] && ! head -n1 "$CC/rows" | grep -q '^/compact'; then
+      submit_prompt
+    elif head -n1 "$CC/rows" 2>/dev/null | grep -q '^/compact' && { [ -e "$CC/busy" ] || pending; }; then
       # (queued behind the turn and drawn as a queued message; a stash comes back at once and the
       # stash hint goes with it until the next Ctrl+S, #102)
       head -n1 "$CC/rows" > "$CC/queued"
@@ -226,7 +267,7 @@ n=${#rows[@]}
 cr="$(cat "$CC/cursor-row" 2>/dev/null)"; [ -n "$cr" ] || cr=$((n - 1)); [ "$cr" -ge 0 ] || cr=0
 ccol="$(cat "$CC/cursor-col" 2>/dev/null)"; [ -n "$ccol" ] || { r="${rows[cr]:-}"; ccol=${#r}; }
 if [ -e "$CC/cursor-off" ] && [ "$n" -gt 0 ]; then cr=$((n - 1)); r="${rows[cr]}"; ccol=$(( ${#r} - $(cat "$CC/cursor-off") )); rm -f "$CC/cursor-off"; fi
-moved=0
+moved=0 goal="$(cat "$CC/goal-col" 2>/dev/null)"
 for k in "${keys[@]}"; do
   case "$k" in
     C-s)
@@ -237,14 +278,17 @@ for k in "${keys[@]}"; do
       elif [ -e "$CC/stash" ]; then mapfile -t rows < "$CC/stash"; rm -f "$CC/stash"; fi
       printf '%s\n' "${rows[@]}" > "$CC/rows"; [ "${#rows[@]}" -gt 0 ] || : > "$CC/rows"
       continue ;;
-    C-e) r="${rows[cr]:-}"; ccol=${#r}; moved=1 ;;
-    M-Enter) [ "${#rows[@]}" -gt 0 ] || rows=(''); rows+=(''); cr=$((${#rows[@]} - 1)); ccol=0; moved=1 ;;
+    C-e) r="${rows[cr]:-}"; ccol=${#r}; goal=''; moved=1 ;;
+    M-Enter) [ "${#rows[@]}" -gt 0 ] || rows=(''); rows+=(''); cr=$((${#rows[@]} - 1)); ccol=0; goal=''; moved=1 ;;
+    # (Up and Down keep the column the cursor had before the first of them, as Claude Code 2.1.353 does)
     Down)
+      [ -n "$goal" ] || goal=$ccol
       if [ "$cr" -lt $((${#rows[@]} - 1)) ]; then cr=$((cr + 1)); else echo "Down on the last row" >> "$CC/violations"; fi
-      r="${rows[cr]:-}"; [ "$ccol" -le "${#r}" ] || ccol=${#r}; moved=1 ;;
+      r="${rows[cr]:-}"; ccol=$goal; [ "$ccol" -le "${#r}" ] || ccol=${#r}; moved=1 ;;
     Up)
+      [ -n "$goal" ] || goal=$ccol
       if [ "$cr" -gt 0 ]; then cr=$((cr - 1)); else echo "Up on the first row" >> "$CC/violations"; fi
-      r="${rows[cr]:-}"; [ "$ccol" -le "${#r}" ] || ccol=${#r}; moved=1 ;;
+      r="${rows[cr]:-}"; ccol=$goal; [ "$ccol" -le "${#r}" ] || ccol=${#r}; moved=1 ;;
     C-u)
       [ -e "$CC/cu-noop" ] && continue
       if [ -e "$CC/before-cu" ] && [ "${#rows[@]}" -gt 0 ]; then rows[cr]+="$(cat "$CC/before-cu")"; ccol=${#rows[cr]}; rm -f "$CC/before-cu"; fi
@@ -256,6 +300,7 @@ for k in "${keys[@]}"; do
       moved=1 ;;
   esac
 done
+if [ -n "$goal" ] && [[ " ${keys[*]} " == *' Up '* || " ${keys[*]} " == *' Down '* ]] && [[ " ${keys[*]} " != *' C-e '* && " ${keys[*]} " != *' C-u '* ]]; then echo "$goal" > "$CC/goal-col"; else rm -f "$CC/goal-col"; fi
 if [ "$moved" = 1 ]; then
   if [ "${#rows[@]}" = 1 ] && [ -z "${rows[0]}" ] || [ "${#rows[@]}" = 0 ]; then : > "$CC/rows"; rm -f "$CC/cursor-row" "$CC/cursor-col"
   else printf '%s\n' "${rows[@]}" > "$CC/rows"; echo "$cr" > "$CC/cursor-row"; echo "$ccol" > "$CC/cursor-col"; fi
@@ -285,4 +330,9 @@ cc_reset() {
 cc_pasted() { mkdir -p "$CC/pastes"; printf '%s' "$2" > "$CC/pastes/$1"; [ "$(cat "$CC/paste-n" 2>/dev/null || echo 0)" -ge "$1" ] || echo "$1" > "$CC/paste-n"; }
 cc_draw() { bash "$T/cc.sh" draw; }
 cc_rows() { cat "$CC/rows" 2>/dev/null; }
+# cc_hook <hook> <transcript path>: submitted prompts run the hook (see submit_prompt); cc_settle waits up to
+# <s> seconds (default 10) for every hook it started to end
+cc_hook() { printf '%s\n%s\n' "$1" "$2" > "$CC/hook"; }
+cc_settle() { local i; for ((i = 0; i < ${1:-10} * 20; i++)); do compgen -G "$CC/pending.*" >/dev/null || return 0; sleep 0.05; done; return 1; }
+cc_sent() { cat "$CC/sent" 2>/dev/null; }
 cc_stash() { cat "$CC/stash" 2>/dev/null; }

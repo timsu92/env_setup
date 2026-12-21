@@ -160,13 +160,13 @@ s_blocked_slash_bullets() {
   ok "the model got the expanded command" _blocks_have 'Echo this: items'
   ok "the box is empty afterwards" box_empty
 }
-# (#136, tmux role) the same blocked-prompt scenarios under the tmux role's tmux.conf (extended keys, passthrough):
-# M-Enter, bracketed paste and Enter still do what they do without it
-s_tmuxconf_blocked_multiline() { E2E_TMUX_CONF=1 s_blocked_multiline; ok "the server ran with extended-keys on" _extkeys_on; }
-s_tmuxconf_blocked_paste() { E2E_TMUX_CONF=1 s_blocked_paste; ok "the server ran with extended-keys on" _extkeys_on; }
-s_tmuxconf_blocked_slash_image() { E2E_TMUX_CONF=1 s_blocked_slash_image; ok "the server ran with extended-keys on" _extkeys_on; }
-s_tmuxconf_blocked_slash_bullets() { E2E_TMUX_CONF=1 s_blocked_slash_bullets; ok "the server ran with extended-keys on" _extkeys_on; }
-_extkeys_on() { [ "$(tmux show -sv extended-keys 2>/dev/null)" = on ]; }
+# (#136, tmux role) every scenario runs under the tmux role's tmux.conf (extended keys, passthrough) by default; these
+# run the blocked-prompt ones without it, so M-Enter, bracketed paste and Enter are checked both ways
+s_notmuxconf_blocked_multiline() { E2E_TMUX_CONF=0 s_blocked_multiline; ok "the server ran with extended-keys off" _extkeys_off; }
+s_notmuxconf_blocked_paste() { E2E_TMUX_CONF=0 s_blocked_paste; ok "the server ran with extended-keys off" _extkeys_off; }
+s_notmuxconf_blocked_slash_image() { E2E_TMUX_CONF=0 s_blocked_slash_image; ok "the server ran with extended-keys off" _extkeys_off; }
+s_notmuxconf_blocked_slash_bullets() { E2E_TMUX_CONF=0 s_blocked_slash_bullets; ok "the server ran with extended-keys off" _extkeys_off; }
+_extkeys_off() { [ "$(tmux show -sv extended-keys 2>/dev/null)" = off ]; }
 # (#136) a long blocked slash command is typed back in pieces, so it goes back as a command, not a paste
 s_blocked_slash_long() {
   e2e_setup
@@ -301,87 +301,252 @@ s_screen_in_tmux_no_keys() {
   ok "the draft was never submitted" turns_lack "screen draft"
 }
 
-# ---- the user's own stash: clear with Ctrl+U, /compact, type back at once ----
-_hint_retype() {  # <how to type the draft> <want box, evaluated after the setup>
-  e2e_setup; e2e_launch
-  big_context '"tool_when":"RUNTOOL","tool_cmd":"sleep 2","delay":4'
-  submit "RUNTOOL please"; sleep 0.8
-  lit "my own stash"; sleep 0.3; key C-s; sleep 0.4
-  eval "$1"; sleep 0.5
-  ok "the user's own stash shows the draft stashed hint" screen_has "draft stashed"
+# ---- the stash is taken: the draft is sent, its hook blocks it, /compact runs after it (spec F, #133) ----
+# The draft goes in after the user's own stash; once the flow is over the box must hold the draft exactly as typed
+# (placeholders and their numbers too), the stash must still be stashed (popped into the cleared box at the end),
+# no request may carry either, and the compact must have run once.
+_png() { python3 - "$1" <<'PY2'
+import struct, sys, zlib
+w = h = 8
+raw = b"".join(b"\x00" + b"\xff\x00\x00" * w for _ in range(h))
+ch = lambda t, d: struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t + d) & 0xffffffff)
+open(sys.argv[1], "wb").write(b"\x89PNG\r\n\x1a\n" + ch(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0))
+                              + ch(b"IDAT", zlib.compress(raw)) + ch(b"IEND", b""))
+PY2
+}
+# a clipboard that holds a PNG, for Ctrl+V
+fake_clip() {
+  _png "$E/img.png"
+  cat > "$E/bin/xclip" <<'XC'
+#!/bin/bash
+case " $* " in
+  *" TARGETS "*) printf 'TARGETS\nimage/png\n' ;;
+  *" image/png "*) cat "$HOME/e2e/img.png" ;;
+  *) exit 1 ;;
+esac
+XC
+  chmod +x "$E/bin/xclip"
+}
+_rows12() { local i; for i in $(seq 1 12); do printf 'pasted row %s\n' "$i"; done; }
+d_single() { lit "DRAFT single line"; }
+d_multi() { lit "DRAFT line one"; key M-Enter; lit "line two"; key M-Enter; lit "line three"; }
+d_paste() { lit "DRAFT before "; tpaste "$(_rows12)"; sleep 0.5; lit " after"; }
+d_image() { lit "DRAFT look "; key C-v; sleep 1.2; lit " please"; }
+d_mixed() { lit "DRAFT rich "; tpaste "$(_rows12)"; sleep 0.5; lit " pic "; key C-v; sleep 1.2; lit " end"; }
+stash_it() { lit "STASH saved draft"; sleep 0.3; key C-s; sleep 0.5; }
+# _sd_setup <busy|idle> <draft fn> [stash|nostash]: the session, the stash, the draft; WANT is the box as typed.
+# busy: a turn runs a tool (its PreToolUse starts the flow). idle: a background shell's notice starts it.
+_sd_setup() {
+  e2e_setup; fake_clip
+  [ -z "${SD_ENV:-}" ] || echo "export $SD_ENV" >> "$E/env.sh"
+  e2e_launch
+  if [ "$1" = busy ]; then
+    big_context '"tool_when":"RUNTOOL","tool_cmd":"sleep 2","delay":6'
+    submit "RUNTOOL please"; sleep 0.5
+  else
+    big_context '"tool_when":"BGRUN","tool_input":{"command":"sleep 8","description":"bg","run_in_background":true}'
+    turn "BGRUN please"
+  fi
+  [ "${3:-stash}" = nostash ] || stash_it
+  "$2"; sleep 0.6
+  WANT="$(box)"
+  ok "the user's own stash shows the draft stashed hint" bash -c "[ '${3:-stash}' = nostash ] || tmux capture-pane -p -t $PANE | grep -q 'draft stashed'"
   snap before
   threshold
-  wait_event 40 PostCompact 1 || bad "$SCEN" "PostCompact" "none in 40 s"
-  sleep 3; e2e_wait 10 idle
-  ok "compacted once" test "$(compacts)" = 1
-  ok "switched once" test "$(switched)" = 1
-  eq "the draft typed back right after /compact is in the box, not submitted, not cleared" "$(eval "$2")" "$(box)"
-  ok "the user's own stash is still stashed" screen_has "draft stashed"
-  ok "the stash never reached the model" turns_lack "my own stash"
-  ok "the draft never reached the model" turns_lack "retype"
 }
-s_hint_retype() { _hint_retype 'lit "the draft to retype"' 'echo "the draft to retype"'; }
-s_hint_retype_wrapped() {
-  # a wrapped first line and a second line, the cursor moved up into the first one (at 96 columns the first
-  # line wraps after 13 words, twice): Down (by screen
-  # row) and Ctrl+E (to the end of the line) take it to the end before Ctrl+U; the draft goes back
-  # as a paste, which Claude Code's stash coming back would beat without the Ctrl+S that restashes it
-  _hint_retype 'lit "$(printf "retype%.0s " $(seq 1 30))end"; key M-Enter; lit "second line"; key Up Up' \
-    'R13="$(printf "retype%.0s " $(seq 1 13))"; printf "%s\n%s\n%s\n%s" "${R13% }" "${R13% }" "$(printf "retype%.0s " $(seq 1 4))end" "second line"'
+# stash_peek: what the stash holds, popped into the box once it is cleared (destroys the box)
+stash_peek() { key C-e; local i; for i in $(seq 1 30); do key C-u; done; sleep 0.4; key C-s; sleep 0.6; box; }
+# _sd_check [stash|nostash]: the four things every scenario checks once the flow is over
+_sd_check() {
+  wait_event 60 PostCompact 1 || bad "$SCEN" "PostCompact" "none in 60 s"
+  sleep 2; e2e_wait 20 idle
+  snap after
+  eq "the draft is back in the box exactly as typed" "$WANT" "$(box)"
+  ok "compacted once and switched once" test "$(compacts)/$(switched)" = 1/1
+  ok "the draft never reached the model" bash -c '! grep -qF "DRAFT " "$1"' _ "$E/requests.log"
+  ok "the stash never reached the model" bash -c '! grep -qF "STASH saved" "$1"' _ "$E/requests.log"
+  ok "the hook kept a backup of the draft" bash -c 'grep -qF "DRAFT " /tmp/claude-$(id -u)/*/*/smart-compact-draft-sent.*.json'
+  if [ "${2:-}" = payload ]; then _sd_payload; return; fi
+  if [ "${1:-stash}" = nostash ]; then eq "nothing is stashed" "" "$(stash_peek)"
+  else eq "the user's own stash is still stashed" "STASH saved draft" "$(stash_peek)"; fi
+}
+# _sd_payload: the draft put back still carries its pasted text and its image: submitted now, the prompt holds the
+# 12 pasted rows, and the request the mock gets holds them and an image block (2.1.346's payload had no
+# attachments field, so the image is checked in the request); that submit brings the user's stash back into the box
+_sd_payload() {
+  local n p; n="$(nevents UserPromptSubmit)"
+  key Enter
+  wait_event 20 UserPromptSubmit $((n + 1)) || bad "$SCEN" "resubmit" "no UserPromptSubmit"
+  p="$(events UserPromptSubmit | tail -n1)"
+  ok "the put-back draft still holds its pasted text" bash -c 'jq -r .prompt <<<"$1" | grep -q "<pasted_content" && jq -r .prompt <<<"$1" | grep -q "pasted row 12"' _ "$p"
+  e2e_wait 20 idle
+  ok "the request of that submit carries the pasted rows and an image block" _last_req_rich
+  eq "that submit brought the user's own stash back into the box" "STASH saved draft" "$(box)"
+}
+s_send_draft_single_busy() { _sd_setup busy d_single; _sd_check; }
+s_send_draft_multi_busy() { _sd_setup busy d_multi; _sd_check; }
+s_send_draft_paste_busy() { _sd_setup busy d_paste; _sd_check; }
+s_send_draft_image_busy() { _sd_setup busy d_image; _sd_check; }
+s_send_draft_mixed_busy() { _sd_setup busy d_mixed; _sd_check stash payload; }
+s_send_draft_single_idle() { _sd_setup idle d_single; _sd_check; }
+s_send_draft_multi_idle() { _sd_setup idle d_multi; _sd_check; }
+s_send_draft_paste_idle() { _sd_setup idle d_paste; _sd_check; }
+s_send_draft_image_idle() { _sd_setup idle d_image; _sd_check; }
+s_send_draft_mixed_idle() { _sd_setup idle d_mixed; _sd_check stash payload; }
+# the stash slot is empty: no hint, so the draft is stashed with Ctrl+S as before (nothing to send)
+s_send_draft_no_stash() {
+  _sd_setup busy d_mixed nostash
+  wait_event 60 PostCompact 1 || bad "$SCEN" "PostCompact" "none in 60 s"
+  e2e_wait 20 _restore_done || true; e2e_wait 20 idle
+  snap after
+  eq "the draft is back in the box exactly as typed" "$WANT" "$(box)"
+  ok "compacted once and switched once" test "$(compacts)/$(switched)" = 1/1
+  ok "the draft never reached the model" bash -c '! grep -qF "DRAFT " "$1"' _ "$E/requests.log"
+  eq "nothing is stashed" "" "$(stash_peek)"
+}
+# the box cannot be read the moment the draft has gone out (clock-mode, entered by the spy as the draft's hook starts):
+# the flow pauses, `smart-compact status` says the box is not understood, nothing is compacted; out of clock-mode it goes on
+_status_unsure() { smart-compact status 2>/dev/null | grep -q '看不懂輸入框'; }
+s_send_draft_pause() {
+  _sd_setup busy d_single
+  printf 'tmux clock-mode -t %s\n' "$PANE" > "$E/on-draft"
+  wait_event 30 UserPromptSubmit 3 || bad "$SCEN" "draft" "its UserPromptSubmit never came"
+  e2e_wait 10 _state_has '^box_wait_pid=[1-9]' || true
+  sleep 2
+  snap paused
+  ok "paused: the pane is in clock-mode" test "$(tmux display -p -t "$PANE" '#{pane_mode}')" = clock-mode
+  ok "paused: box_wait_pid is set" _state_has '^box_wait_pid=[1-9]'
+  ok "paused: smart-compact status says the box is not understood" _status_unsure
+  ok "paused: nothing compacted, nothing switched" test "$(compacts)/$(switched)" = 0/0
+  tmux copy-mode -q -t "$PANE"
+  _sd_check
+}
+# ---- a draft taller than the box (15 lines, `↑ N more` on the top border) ----
+# boxv: the borders and the rows the box shows (box() needs the ❯ row, which is scrolled out here)
+boxv() { cap | python3 -c '
+import sys
+L = sys.stdin.read().split("\n")
+r = [i for i, l in enumerate(L) if l.startswith("──")]
+t, b = r[-2], r[-1]
+print("top=" + L[t].strip("─ ") + " bottom=" + L[b].strip("─ "))
+for l in L[t + 1:b]: print(l[2:].rstrip())'; }
+_tall() { lit "$1"; key M-Enter; local i; for i in $(seq 2 15); do lit "line $i"; [ "$i" -lt 15 ] && key M-Enter; done; }
+d_tall() { _tall "DRAFT first line"; }
+d_tall_clear() { _tall "/clear DRAFT first line"; }
+# a 15-line draft that does not start with /: its first row is read (the cursor moved up and back), then it is sent,
+# blocked and put back whole: submitted at the end, the prompt is the 15 lines
+s_send_draft_tall() {
+  _sd_setup busy d_tall
+  local want; want="$(boxv)"
+  ok "the draft is taller than the box" grep -qE '↑ [0-9]+ more' "$E/snap-before.txt"
+  wait_event 60 PostCompact 1 || bad "$SCEN" "PostCompact" "none in 60 s"
+  sleep 2; e2e_wait 20 idle
+  snap after
+  eq "the box shows what it showed before" "$want" "$(boxv)"
+  ok "compacted once and switched once" test "$(compacts)/$(switched)" = 1/1
+  ok "the draft never reached the model" bash -c '! grep -qF "DRAFT " "$1"' _ "$E/requests.log"
+  local n; n="$(nevents UserPromptSubmit)"
+  key Enter
+  wait_event 20 UserPromptSubmit $((n + 1)) || bad "$SCEN" "resubmit" "no UserPromptSubmit"
+  eq "the draft put back is all 15 lines" "$(jq -n --arg p "DRAFT first line$(printf '\nline %s' $(seq 2 15))" '$p')" "$(events UserPromptSubmit .prompt | tail -n1)"
+}
+# a 15-line draft whose hidden first row starts with /clear: Enter would clear the conversation (a built-in command
+# never reaches UserPromptSubmit), so it is not sent: the flow waits for the box (smart-compact status says so), the
+# draft stays in the box as it was, nothing is cleared or compacted
+s_send_draft_tall_clear() {
+  _sd_setup busy d_tall_clear
+  local want; want="$(boxv)"
+  wait_event 30 PreToolUse 1 || bad "$SCEN" "PreToolUse" "none in 30 s"
+  sleep 8; e2e_wait 20 idle
+  snap after
+  ok "the flow waits for the box (box_wait_pid)" _state_has '^box_wait_pid=[1-9]'
+  ok "smart-compact status says the box is not understood" _status_unsure
+  eq "the box shows what it showed before" "$want" "$(boxv)"
+  ok "the draft was never submitted" test "$(events UserPromptSubmit .prompt | grep -c 'DRAFT first line')" = 0
+  ok "nothing cleared: no SessionStart from /clear" test "$(events SessionStart 'select(.source == "clear")' | wc -l)" = 0
+  ok "nothing compacted" test "$(compacts)" = 0
+  ok "the /clear never reached the model" bash -c '! grep -qF "DRAFT first line" "$1"' _ "$E/requests.log"
 }
 
-# ---- the user's own stash and a draft of several lines, or one taller than the box (#128) ----
-# The draft is cleared (a tall one row by row, the hidden rows scrolled in by moving the cursor first), /compact
-# goes in, and the draft is typed back at once. At the end the test presses Enter itself, so the text the mock
-# gets is compared with what was typed, character for character.
-_retype_exact() {  # <draft text> <how to type it>
-  e2e_setup; e2e_launch
-  big_context '"tool_when":"RUNTOOL","tool_cmd":"sleep 2","delay":6'
-  submit "RUNTOOL please"; sleep 0.8
-  lit "my own stash"; sleep 0.3; key C-s; sleep 0.4
-  eval "$2"; sleep 0.6
-  ok "the user's own stash shows the draft stashed hint" screen_has "draft stashed"
-  snap before
-  threshold
-  wait_event 60 PostCompact 1 || bad "$SCEN" "PostCompact" "none in 60 s"
+# the user types right after the draft went out (a turn runs, so the stash hint stays): no Ctrl+S, the flow pauses; then
+# the user presses Esc while it is paused, as one does to get rid of something unexpected. The draft must neither reach
+# the model nor be lost (back in the box, or at least in the hook's backup)
+s_send_draft_pause_esc() {
+  _sd_setup busy d_single
+  printf 'tmux send-keys -t %s -l "user typed"\n' "$PANE" > "$E/on-draft"
+  wait_event 30 UserPromptSubmit 3 || bad "$SCEN" "draft" "its UserPromptSubmit never came"
+  e2e_wait 10 _state_has '^box_wait_pid=[1-9]' || true
+  sleep 1.5
+  snap paused
+  ok "paused under the hint: no Ctrl+S, the stash hint is still there" screen_has "draft stashed"
+  ok "paused: box_wait_pid is set" _state_has '^box_wait_pid=[1-9]'
+  key Escape
+  sleep 4
+  snap after-esc
+  note "after Esc the box holds: $(box | paste -sd'|')"
+  note "after Esc: compacts=$(compacts) switched=$(switched) phase=$(state | sed -n 's/^phase=//p')"
+  e2e_wait 60 _settled || true
+  sleep 2; e2e_wait 20 idle
+  snap after
+  note "at the end the box holds: $(box | paste -sd'|'); compacts=$(compacts) switched=$(switched)"
+  ok "the draft never reached the model" bash -c '! grep -qF "DRAFT " "$1"' _ "$E/requests.log"
+  ok "the stash never reached the model" bash -c '! grep -qF "STASH saved" "$1"' _ "$E/requests.log"
+  ok "the draft is not lost: it is in the box" bash -c 'grep -qF "DRAFT single line" <<<"$1"' _ "$(box)"
+  # (Esc cancels the draft's hook and Claude Code submits it again: that submit must be taken as the draft too, not
+  # kept as a blocked prompt that the forced flow would send after its compact)
+  ok "Claude Code submitted the draft again after Esc (the premise of putting the mark back)" test "$(events UserPromptSubmit .prompt | grep -cx '"DRAFT single line"')" -ge 2
+  ok "the draft submitted again after Esc was blocked as the draft" bash -c '! grep -q "完成後會自動送出這則 prompt。.*Original prompt: DRAFT" "$1"' _ "$E/debug.txt"
+}
+_last_req_rich() {
+  python3 - "$E/requests.log" <<'PY2'
+import json, sys
+last = None
+for l in open(sys.argv[1], encoding="utf-8"):
+    b = json.loads(l).get("body")
+    if isinstance(b, dict) and b.get("tools"):
+        last = b
+c = [m for m in last["messages"] if m["role"] == "user"][-1]["content"]
+c = c if isinstance(c, list) else [{"type": "text", "text": c}]
+ok = any(x.get("type") == "image" for x in c) and any("pasted row 12" in (x.get("text") or "") for x in c)
+sys.exit(0 if ok else 1)
+PY2
+}
+# (the flow is over one way or the other: compacted, or switched directly)
+_settled() { [ "$(switched)" -ge 1 ]; }
+
+# the turn ends while the draft's hook waits: the flow starts with a box it cannot read (clock-mode), so its follower
+# sends the draft once the box is back; the spy puts the pane into clock-mode again as the draft's hook starts, which
+# pauses the follower until the turn is over, then it goes on
+s_send_draft_turn_ends() {
+  _sd_setup busy d_single
+  tmux clock-mode -t "$PANE"
+  wait_event 30 PreToolUse 1 || bad "$SCEN" "PreToolUse" "none in 30 s"
+  sleep 1
+  printf 'tmux clock-mode -t %s\n' "$PANE" > "$E/on-draft"
+  tmux copy-mode -q -t "$PANE"
+  e2e_wait 20 _draft_ups || bad "$SCEN" "draft" "its UserPromptSubmit never came"
+  local n; n="$(nevents Stop)"
+  wait_event 40 Stop $((n + 1)) || bad "$SCEN" "Stop" "the turn did not end"
+  sleep 1
+  ok "the turn ended while the draft's hook waited: nothing compacted yet" test "$(compacts)" = 0
+  tmux copy-mode -q -t "$PANE"
+  _sd_check
+}
+_draft_ups() { events UserPromptSubmit .prompt | grep -c DRAFT; }
+# the hook's wait is over while the flow is paused (SMART_COMPACT_SEND_WAIT_SEC=8): the draft is blocked, never sent,
+# and the flow gives the compact up and switches directly
+s_send_draft_timeout() {
+  SD_ENV=SMART_COMPACT_SEND_WAIT_SEC=8 _sd_setup busy d_single
+  printf 'tmux clock-mode -t %s\n' "$PANE" > "$E/on-draft"
+  e2e_wait 30 _switched_once || bad "$SCEN" "switch" "none in 30 s"
+  tmux copy-mode -q -t "$PANE"
   sleep 3; e2e_wait 20 idle
   snap after
-  ok "compacted once and switched once" test "$(compacts)/$(switched)" = 1/1
-  ok "the user's own stash is still stashed" screen_has "draft stashed"
-  ok "the stash never reached the model" turns_lack "my own stash"
-  ok "the draft never reached the model" turns_lack "draft line"
-  [ -z "${3:-}" ] || eval "$3"
-  key Enter
-  e2e_wait 40 _prompt_is "$1"
-  ok "the draft typed back is the draft as it was (the prompt the test submitted, pasted parts put in place)" _prompt_is "$1"
-  note "the submitted prompt starts: $(events UserPromptSubmit .prompt | tail -n1 | cut -c1-100)"
-}
-# _prompt_is <text>: the last UserPromptSubmit's prompt, with Claude Code's <pasted_content> wrappers replaced by
-# their text (`\n\n<open>\n<text>\n<close>\n`, and one more `\n` before text that follows unless that is the next
-# wrapper, spike Q4), is exactly <text>
-_prompt_is() {
-  local p; p="$(events UserPromptSubmit .prompt | tail -n1 | jq -r .)"
-  [ "$(python3 -c '
-import re, sys
-p = sys.argv[1]
-r = re.compile(r"(?:\n\n)?<pasted_content id=\"([^\"]*)\">\n(.*?)\n?</pasted_content id=\"\1\">(?:\n(?:\n(?!\n<pasted_content))?)?", re.S)
-sys.stdout.write(r.sub(lambda m: m.group(2), p))' "$p")" = "$1" ]
-}
-LINES3="draft line one
-draft line two $(printf 'wrapped%.0s ' $(seq 1 15))end
-draft line three"
-s_hint_retype_lines() {
-  # three lines, the middle one wrapped, the cursor moved up into it
-  _retype_exact "$LINES3" 'lit "draft line one"; key M-Enter; lit "draft line two $(printf "wrapped%.0s " $(seq 1 15))end"; key M-Enter; lit "draft line three"; key Up Up'
-}
-TALL_DRAFT="$(for i in $(seq 1 13); do printf 'draft line %s\n' "$i"; done)
-draft line 14 $(printf 'wrapped%.0s ' $(seq 1 15))end
-draft line 15"
-s_hint_retype_tall() {
-  # 15 lines (one wrapped) in a box that shows 10 rows: `↑ N more` on its top border
-  _retype_exact "$TALL_DRAFT" 'local i; for i in $(seq 1 13); do lit "draft line $i"; key M-Enter; done; lit "draft line 14 $(printf "wrapped%.0s " $(seq 1 15))end"; key M-Enter; lit "draft line 15"; key Up Up Up' \
-    'ok "...and after it was typed back" screen_has "↑ [0-9]* more"'
-  ok "the box showed only part of the draft before" grep -qE '↑ [0-9]+ more' "$E/snap-before.txt"
+  ok "switched once, no compact" test "$(compacts)/$(switched)" = 0/1
+  ok "the draft never reached the model" bash -c '! grep -qF "DRAFT " "$1"' _ "$E/requests.log"
+  eq "the draft is back in the box" "$WANT" "$(box)"
+  if grep -q "did not release the draft" "$E/debug.txt"; then pass "$SCEN" "the hook's note is in the debug log"
+  else note "the hook's stderr note is not in the debug log"; fi
 }
 
 # ---- tmux's copy mode (#128): the forced flow leaves it and goes on as with any box ----

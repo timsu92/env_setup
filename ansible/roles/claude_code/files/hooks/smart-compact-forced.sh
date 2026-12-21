@@ -136,47 +136,74 @@ __forced_prompt_queued() {
 }
 
 # ---- a draft in the input box ----
-# Ctrl+S goes out at most once per start, only after this hook won the state lock (see the clearing
-# helpers in smart-compact-input-field.sh).
+# Ctrl+S or the draft's Enter goes out at most once per start, only after this hook won the state lock.
 
-# __forced_draft_plan <backend words...>: __box_plan, with what it cannot decide yet (a dialog, a hinted draft
-# that cannot be read whole) waited out every SMART_COMPACT_BOX_POLL_SEC while claude lives. 1: the box
-# cannot be read, or claude is gone.
+# __forced_draft_plan <backend words...>: __box_look, with a dialog waited out every
+# SMART_COMPACT_BOX_POLL_SEC while claude lives. 1: the box cannot be read, or claude is gone.
 __forced_draft_plan() {
   local rc
   while :; do
-    __box_plan "$@"; rc=$?
+    __box_look "$@"; rc=$?
     [ "$rc" = 2 ] || return "$rc"
     __proc_claude_alive || return 1
     sleep "$SMART_COMPACT_BOX_POLL_SEC"
   done
 }
 
-# __forced_draft_write: DRAFT_FILE from BOX_PLAN and the BOX_DRAFT_* (none: no file).
-__forced_draft_write() { __box_draft_write "$DRAFT_FILE"; }
+# __forced_draft_write: DRAFT_FILE from BOX_PLAN and the BOX_DRAFT_* (none, or a send, whose draft Claude
+# Code puts back itself: no file).
+__forced_draft_write() {
+  if [ "$BOX_PLAN" = send ]; then rm -f "$DRAFT_FILE" 2>/dev/null; return 0; fi
+  __box_draft_write "$DRAFT_FILE"
+}
 
-# __forced_act <backend words...>: empties the box as BOX_PLAN says and types /compact. Non-zero when that
-# failed, with the draft left where the user finds it: 3 when /compact went in without its CR, and
-# DRAFT_FILE is then the only copy of its rows. A retype reads the box again first: the user may have
-# typed since the plan, so what goes back is what is there now. The last look right before /compact
+# __forced_act <backend words...>: as BOX_PLAN says, types /compact into the empty box, after a Ctrl+S
+# (stash), or sends the draft first (send, __send_draft). Non-zero when /compact did not go in, with the
+# draft left where the user finds it: 3 when /compact may be in the box without its CR. A send whose
+# box is no draft any more looks again: the user may have changed it since the plan. The last look
+# right before /compact (before the draft's Enter with a send, whose draft then shows as queued itself)
 # notes a message queued since __forced_start looked.
 __forced_act() {
-  local compact="/compact $SMART_COMPACT_FORCED_COMPACT_TEXT" try
+  local compact="/compact $SMART_COMPACT_FORCED_COMPACT_TEXT" try rc
   local BOX_BEFORE_SUBMIT="${FORCED_BEFORE_SUBMIT:-__forced_last_look}"
   case "$BOX_PLAN" in
     none) "$BOX_BEFORE_SUBMIT" "$@" || return 2; __mux_send "$@" "$compact" ;;
     stash) __box_stash_send "$compact" "$@" ;;
-    retype)
+    send)
       for ((try = 0; ; try++)); do
-        __box_unchanged "$@" && break
+        "$BOX_BEFORE_SUBMIT" "$@" || return 2
+        SEND_DIR="$SDIR" SEND_ON_PAUSE=__forced_send_pause __send_draft "$compact" "$@"; rc=$?
+        [ "$rc" = 1 ] || break
         [ "$try" -lt 3 ] || return 1
         __forced_draft_plan "$@" || return 1
         __forced_draft_write
-        [ "$BOX_PLAN" = retype ] || { __forced_act "$@"; return; }
+        [ "$BOX_PLAN" = send ] || { __forced_act "$@"; return; }
       done
-      __box_retype_send "$compact" "$@" ;;
+      case "$rc" in
+        0) return 0 ;;
+        4) echo "smart-compact: your stashed draft came back into the input box and could not be stashed again; the draft that was sent is back below it" >&2; return 0 ;;
+        3) return 3 ;;
+        *) return 1 ;;
+      esac ;;
     *) return 1 ;;
   esac
+}
+
+# __forced_send_pause <1|0>: a send that pauses shows as the flow waiting for a box it cannot read: this
+# process's pid in box_wait_pid, back to 0 when it goes on. The follower's own pid is there already.
+__forced_send_pause() {
+  local me=$BASHPID
+  [ "${FORCED_IN_FOLLOWER:-0}" != 1 ] || return 0
+  __lock "$LOCK" || return 0
+  __state_read "$SDIR"
+  if [ "$SC_kind" = forced ] && { [ "$SC_phase" = queued ] || [ "$SC_phase" = stopping ]; }; then
+    if [ "$1" = 1 ] && [ "$SC_box_wait_pid" = 0 ]; then
+      SC_box_wait_pid=$me SC_box_wait_start="$(__proc_start "$me")"; __state_write "$SDIR"
+    elif [ "$1" = 0 ] && [ "$SC_box_wait_pid" = "$me" ]; then
+      SC_box_wait_pid=0 SC_box_wait_start=0; __state_write "$SDIR"
+    fi
+  fi
+  __unlock
 }
 
 # __forced_last_look <backend words...>: FORCED_LATE_QUEUED=1 when the box reads queued right now (unlike BOX_QUEUED_OK).
@@ -229,6 +256,12 @@ __forced_start() {
     __proc_claude_alive || return 1
     unsure=1 BOX_PLAN=none
   fi
+  # Claude Code runs no other prompt's UserPromptSubmit hook while this one runs, so a send started from
+  # one would wait for the draft's hook forever: it is left to the follower, which starts once this hook
+  # is over.
+  if [ "$BOX_PLAN" = send ] && { [ "$kind" = prompt ] || [ "$kind" = handback ]; }; then
+    unsure=1 BOX_PLAN=none FORCED_FOLLOW_NOW=1
+  fi
   [ "$unsure" = 1 ] || [ "$(BOX_QUEUED_OK=0 __mux_inputbox_state "${bw[@]}")" != queued ] || queued=1
 
   __lock "$LOCK" || return 1
@@ -279,7 +312,6 @@ __forced_start() {
       return 1
     fi
   else
-    BOX_SAVED_PATH=''
     __forced_act "${bw[@]}"; rc=$?
     __forced_sent "$rc" || return 1
     [ "$queued" = 1 ] || [ "$FORCED_LATE_QUEUED" != 1 ] || __forced_late_ahead
@@ -299,26 +331,13 @@ FORCED_UNDONE=0
 __forced_sent() {
   local rc="$1"
   FORCED_UNDONE=0
-  # (a cleared draft that could not be typed back has a copy of its own, named here; nothing deletes it)
-  if [ -n "$BOX_SAVED_PATH" ]; then
-    if [ "$rc" = 3 ]; then
-      echo "smart-compact: /compact was typed but its Enter did not go through; the draft was not typed back and is kept in $BOX_SAVED_PATH" >&2
-    elif [ "${BOX_TALL_BACK:-0}" = 1 ]; then
-      echo "smart-compact: clearing the draft stopped (the input box changed); what was cleared is typed back, and the whole draft is also kept in $BOX_SAVED_PATH" >&2
-    else
-      echo "smart-compact: the draft could not be typed back into the input box; it is kept in $BOX_SAVED_PATH" >&2
-    fi
-  fi
   [ "$rc" != 0 ] || return 0
   if __forced_undo "${2:-}"; then
     FORCED_UNDONE=1
     rm -f "$PROMPT_FILE" "$PROMPT_IMAGES_FILE" 2>/dev/null
   fi
-  # (/compact went in without its CR: these rows are all that is left of the draft, so they stay)
-  if [ "$rc" = 3 ] && [ -n "$BOX_SAVED_PATH" ]; then
-    rm -f "$DRAFT_FILE" 2>/dev/null
-  elif [ "$rc" = 3 ] && [ "$BOX_PLAN" = retype ]; then
-    echo "smart-compact: /compact was typed but its Enter did not go through; the draft was cleared, could not be typed back, and its copy could not be saved (its rows are in $DRAFT_FILE until this flow next starts)" >&2
+  if [ "$rc" = 3 ] && [ "$BOX_PLAN" = send ]; then
+    echo "smart-compact: /compact was typed but did not go out; it was cleared where it could be, and the draft was not sent and comes back into the input box (a copy of the prompt is in $SDIR/smart-compact-draft-sent.*.json)" >&2
   elif [ "$rc" = 3 ]; then
     echo "smart-compact: /compact was typed but its Enter did not go through; the draft is in Claude Code's stash (Ctrl+S on an empty box brings it back), its rows are kept in $DRAFT_FILE" >&2
   else
@@ -385,7 +404,7 @@ __forced_spawn_box_wait() {
   cpid="$(__proc_claude_pid)"
   cstart="$([ -n "$cpid" ] && __proc_start "$cpid")"
   ( set -m
-    ( trap - EXIT TERM; trap '' HUP; __RC_FILE=''; __FORCED_IN_CS=0
+    ( trap - EXIT TERM; trap '' HUP; __RC_FILE=''; __FORCED_IN_CS=0 FORCED_IN_FOLLOWER=1
       SC_CLAUDE_PID="$cpid" SC_CLAUDE_START="$cstart"
       echo "smart-compact: box follower started (pid $BASHPID)" >&2
       __forced_box_wait "$@"; echo "smart-compact: box follower done" >&2 ) \
@@ -402,10 +421,11 @@ __forced_box_wait() {
   end=$(( $(date +%s) + SMART_COMPACT_RESTORE_GIVEUP_SEC ))
   while { kill -0 "$FORCED_HOOK_PID" || kill -0 "$FORCED_FLOW_PID"; } 2>/dev/null && [ "$(date +%s)" -lt "$end" ]; do sleep 0.1; done
   while :; do
-    sleep "$SMART_COMPACT_BOX_POLL_SEC"
+    # (a send left here looks at once: the box was readable)
+    if [ "${FORCED_FOLLOW_NOW:-0}" = 1 ]; then FORCED_FOLLOW_NOW=0; else sleep "$SMART_COMPACT_BOX_POLL_SEC"; fi
     __forced_box_wait_mine "$me" || { echo "smart-compact: the flow moved on, no /compact typed" >&2; return 0; }
     __proc_claude_alive || { echo "smart-compact: claude is gone, no /compact typed" >&2; return 0; }
-    __box_plan "$@" && break
+    __box_look "$@" && break
   done
   [ "$(BOX_QUEUED_OK=0 __mux_inputbox_state "$@")" != queued ] || q=1
   __lock "$LOCK" || return 0
@@ -414,7 +434,6 @@ __forced_box_wait() {
   fi
   __forced_draft_write
   __unlock
-  BOX_SAVED_PATH=''
   __forced_act "$@"; rc=$?
   if ! __forced_sent "$rc" "$me"; then
     if [ "$FORCED_UNDONE" != 1 ]; then echo "smart-compact: the flow moved on, no /compact typed" >&2; return 0; fi
@@ -1123,7 +1142,7 @@ LOCK="$SDIR/smart-compact-state.lock"
 PROMPT_FILE="$SDIR/smart-compact-prompt"
 # The blocked prompt's image paths (attachments[].file_path), one per line, next to PROMPT_FILE.
 PROMPT_IMAGES_FILE="$SDIR/smart-compact-prompt-images"
-# The draft this flow cleared out of the box before its /compact (format in docs/smart-compact.md).
+# The draft this flow stashed with Ctrl+S before its /compact (format in docs/smart-compact.md).
 DRAFT_FILE="$SDIR/smart-compact-draft"
 # `<pid> <start>` of the entry that ran the UserPromptSubmit hook which blocked a prompt while a PostCompact waited.
 PROMPT_HOOK_FILE="$SDIR/smart-compact-prompt-hook"

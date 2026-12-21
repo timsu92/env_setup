@@ -498,20 +498,26 @@ __box_unlock() {
 }
 
 # __box_goto <socket> <pane> <row>: from BV_at (a fresh __box_view) to <row> of the draft by Up or Down,
-# then up to 1 s for the screen to show the cursor there with the same total. 1 otherwise, and the
-# caller moves no more: keys still on their way would add up with any count taken from this screen.
+# at most 40 keys at a time, each batch followed by up to 1 s for the screen to show the cursor where it
+# counted with the same total, and the next batch counted from that screen. 1 otherwise, and the caller
+# moves no more: keys still on their way would add up with any count taken from this screen.
 __box_goto() {
-  local n k i total="$BV_total"
-  local -a keys=()
-  n=$(($3 - BV_at)) k=Down
-  [ "$n" -ge 0 ] || n=$((-n)) k=Up
-  for ((i = 0; i < n; i++)); do keys+=("$k"); done
-  [ "$n" = 0 ] || __box_send_keys tmux "$1" "$2" "${keys[@]}" || return 1
-  for ((i = 0; i < 10; i++)); do
-    __box_view "$1" "$2" && [ "$BV_total" = "$total" ] && [ "$BV_at" = "$3" ] && return 0
-    sleep 0.1
+  local n k i b want total="$BV_total"
+  local -a keys
+  while [ "$BV_at" != "$3" ]; do
+    n=$(($3 - BV_at)) k=Down
+    [ "$n" -ge 0 ] || n=$((-n)) k=Up
+    b=$n; [ "$b" -le 40 ] || b=40
+    if [ "$k" = Up ]; then want=$((BV_at - b)); else want=$((BV_at + b)); fi
+    keys=(); for ((i = 0; i < b; i++)); do keys+=("$k"); done
+    __mux_key tmux "$1" "$2" "${keys[@]}" || return 1
+    for ((i = 0; i < 10; i++)); do
+      __box_view "$1" "$2" && [ "$BV_total" = "$total" ] && [ "$BV_at" = "$want" ] && break
+      sleep 0.1
+    done
+    [ "$i" -lt 10 ] || return 1
   done
-  return 1
+  return 0
 }
 
 # __box_tall_scan <socket> <pane>: every row of a box taller than the screen, in TS_ROWS (TS_N rows),
@@ -1238,4 +1244,356 @@ __prompt_put() {
     esac
   done < <(__prompt_plan "$4")
   return "$rc"
+}
+
+# ---- sending the draft: the stash is taken (spec F, docs/smart-compact.md) ----
+# The control side (__send_draft) writes a mark and presses Enter on the draft; the entry hook takes the
+# mark on the first UserPromptSubmit after it that is not a hand-back (__send_draft_hook), and holds that
+# prompt until the control side writes the release, then blocks it, so Claude Code puts it back. The
+# three files hold the same token, `<control pid> <its start time> <epoch the mark was written>`.
+SMART_COMPACT_SEND_POLL_SEC="${SMART_COMPACT_SEND_POLL_SEC:-0.05}"
+# The hook's whole wait, and the age past which a mark is stale. Claude Code's own UserPromptSubmit
+# timeout is far longer, so this one is what ends the wait.
+SMART_COMPACT_SEND_WAIT_SEC="${SMART_COMPACT_SEND_WAIT_SEC:-120}"
+# A step whose box is not there yet after this long counts as unexpected: paused, looked at less often.
+SMART_COMPACT_SEND_GRACE_SEC="${SMART_COMPACT_SEND_GRACE_SEC:-1}"
+SMART_COMPACT_SEND_PAUSE_POLL_SEC="${SMART_COMPACT_SEND_PAUSE_POLL_SEC:-0.5}"
+SMART_COMPACT_SEND_RELEASE_TTL_SEC="${SMART_COMPACT_SEND_RELEASE_TTL_SEC:-600}"
+
+# __send_draft_files <dir>: SEND_MARK, SEND_TAKEN and SEND_RELEASE in <dir>.
+__send_draft_files() {
+  SEND_MARK="$1/smart-compact-send-mark" SEND_TAKEN="$1/smart-compact-send-taken" SEND_RELEASE="$1/smart-compact-send-release"
+}
+
+# __send_token_live <token>: its control process still runs.
+__send_token_live() {
+  local pid start
+  read -r pid start _ <<< "$1"
+  case "$pid" in ''|*[!0-9]*) return 1 ;; esac
+  __pid_alive "$pid" "${start:-0}"
+}
+
+# __send_draft_hook <session dir>: on UserPromptSubmit (INPUT is the payload). 0 when this prompt is the
+# draft (the first one after a mark that is not stale): the mark is taken, the payload kept as a 0600 backup, and the block printed once the release
+# comes, the control process is gone or SMART_COMPACT_SEND_WAIT_SEC is over, whichever is first. A TERM or
+# HUP the entry noted in SIG_PENDING ends it too, and puts the mark back. 1: not the draft, the flows go on.
+__send_draft_hook() {
+  local tok at end b rel
+  [ -n "${1:-}" ] || return 1
+  __send_draft_files "$1"
+  [ -e "$SEND_MARK" ] || return 1
+  ! __is_handback "$(__hook_field prompt)" || return 1
+  { read -r tok < "$SEND_MARK"; } 2>/dev/null || return 1
+  read -r _ _ at <<< "$tok"
+  case "$at" in ''|*[!0-9]*) at=0 ;; esac
+  rel=''; { read -r rel < "$SEND_RELEASE"; } 2>/dev/null
+  # Released means the Enter went out: whatever comes first is blocked however late it is, up to
+  # SMART_COMPACT_SEND_RELEASE_TTL_SEC after the release (a draft's hook is never that late; a mark
+  # whose Enter never became a prompt must not block the user's prompt hours later). Without a release a
+  # mark is stale with no control process and past the wait.
+  if [ "$rel" = "$tok" ]; then
+    if [ $(( $(date +%s) - $(stat -c %Y "$SEND_RELEASE" 2>/dev/null || echo 0) )) -ge "$SMART_COMPACT_SEND_RELEASE_TTL_SEC" ]; then
+      [ "$(cat "$SEND_MARK" 2>/dev/null)" != "$tok" ] || rm -f "$SEND_MARK"
+      rm -f "$SEND_RELEASE"
+      return 1
+    fi
+  elif [ $(( $(date +%s) - at )) -ge "$SMART_COMPACT_SEND_WAIT_SEC" ] && ! __send_token_live "$tok"; then
+    [ "$(cat "$SEND_MARK" 2>/dev/null)" != "$tok" ] || rm -f "$SEND_MARK"
+    return 1
+  fi
+  # (another hook that got here first has it)
+  mv -f "$SEND_MARK" "$SEND_TAKEN" 2>/dev/null || return 1
+  b="$(umask 077; mktemp --suffix=.json "$1/smart-compact-draft-sent.$(date +%Y%m%d-%H%M%S).XXXXXX" 2>/dev/null)" \
+    && { printf '%s\n' "$INPUT" > "$b" || rm -f "$b"; }
+  end=$(( $(date +%s) + SMART_COMPACT_SEND_WAIT_SEC ))
+  while :; do
+    # (checked first: Esc ends the control process at the same moment. It cancels this hook, and Claude Code
+    # then submits the same prompt again, so the mark goes back for it)
+    if [ -n "${SIG_PENDING:-}" ]; then
+      [ "$(cat "$SEND_TAKEN" 2>/dev/null)" != "$tok" ] || mv -f "$SEND_TAKEN" "$SEND_MARK" 2>/dev/null
+      break
+    fi
+    rel=''; { read -r rel < "$SEND_RELEASE"; } 2>/dev/null
+    [ "$rel" != "$tok" ] || break
+    __send_token_live "$tok" || break
+    if [ "$(date +%s)" -ge "$end" ]; then
+      echo "smart-compact: the control process did not release the draft within ${SMART_COMPACT_SEND_WAIT_SEC} s; blocked" >&2
+      break
+    fi
+    sleep "$SMART_COMPACT_SEND_POLL_SEC"
+  done
+  [ "$(cat "$SEND_RELEASE" 2>/dev/null)" != "$tok" ] || rm -f "$SEND_RELEASE"
+  [ "$(cat "$SEND_TAKEN" 2>/dev/null)" != "$tok" ] || rm -f "$SEND_TAKEN"
+  __emit_block "$SMART_COMPACT_DRAFT_BLOCK_REASON"
+  return 0
+}
+
+# __box_look <backend words...>: one look at the box for the forced flow, the decision in BOX_PLAN: none
+# (empty), stash (a draft and no stash hint: Ctrl+S, the rows kept in BOX_DRAFT_ROWS as __box_plan
+# does) or send (a draft and the hint: __send_draft). 0: decided. 2: not now (a dialog). 1: no (the box
+# cannot be read, or the draft starts with / and Enter would run it as a command).
+__box_look() {
+  local rows head hint more pasted again
+  BOX_PLAN=none BOX_DRAFT_ROWS='' BOX_DRAFT_READABLE=0 BOX_DRAFT_TEXT='' BOX_DRAFT_N=0 BOX_DRAFT_TALL=0
+  for ((again = 0; again < 3; again++)); do
+    case "$(__mux_inputbox_state "$@")" in
+      empty|placeholder) return 0 ;;
+      draft) ;;
+      dialog) return 2 ;;
+      *) return 1 ;;
+    esac
+    [ "$1" = tmux ] || return 1
+    rows="$(__mux_box_read "$2" "$3")" || return 1
+    head="${rows%%$'\n'*}"
+    case "$rows" in *$'\n'*) rows="${rows#*$'\n'}" ;; *) rows='' ;; esac
+    read -r hint more pasted <<< "$head"
+    # The box changed between the two captures (it reads empty now): look again, a few times.
+    [ -n "${rows//[$'\n ']/}" ] || continue
+    if [ "$hint" != 1 ]; then
+      BOX_PLAN=stash BOX_DRAFT_ROWS="$rows" BOX_DRAFT_N="$(printf '%s\n' "$rows" | wc -l)" BOX_DRAFT_READABLE=1
+      [ "$more" = 0 ] && [ "$pasted" = 0 ] || BOX_DRAFT_READABLE=0
+      return 0
+    fi
+    __box_slash_first "$@"; [ "$?" = 1 ] || return 1
+    BOX_PLAN=send
+    return 0
+  done
+  return 1
+}
+
+# __box_slash_first <backend words...>: whether the draft starts with / (its text without spaces and
+# newlines), which Enter would run as a command (a built-in one never reaches UserPromptSubmit). 0: it
+# does. 1: it does not. 2: cannot tell. A draft taller than the box whose first row is scrolled out
+# (`↑ N more`) is read by moving the cursor to its first row, exactly as many Up as the counts say (an Up
+# more on the first row can recall the history), then back where it was. Only a screen that held still
+# for 0.3 s is moved in; the move counts only when the box then shows no `↑` and the same total, and
+# the draft must be as before once the cursor is back; anything else, or the pane's lock taken, is
+# cannot tell. Claude Code has no key that jumps to the
+# start (docs/superpowers/spikes/2026-12-20-input-jump-to-start.md).
+SMART_COMPACT_SLASH_MARK_SEC="${SMART_COMPACT_SLASH_MARK_SEC:-60}"
+__box_slash_first() {
+  local t rc mark
+  local -a BVR
+  [ "$1" = tmux ] && __box_view "$2" "$3" || return 2
+  if [ "$BV_above" = 0 ]; then
+    __box_view_rows; t="$(printf '%s' "${BVR[*]}")"; t="${t//[$' \n']/}"
+    [ "${t:0:1}" = / ] && return 0
+    return 1
+  fi
+  # (a box already read as a command is not read again for SMART_COMPACT_SLASH_MARK_SEC while it looks the
+  # same, so a follower that looks every few seconds does not keep moving the cursor; an edit hidden
+  # above the screen is seen once that is over)
+  mark="$(__box_key "$2" "$3").slash"
+  t='' rc=''
+  { read -r t rc < "$mark"; } 2>/dev/null
+  [ "$t" != "$(__box_slash_sum | cut -d' ' -f1)" ] || [ $(( $(date +%s) - ${rc:-0} )) -ge "$SMART_COMPACT_SLASH_MARK_SEC" ] || return 0
+  __box_lock "$2" "$3" || return 2
+  __box_slash_first_locked "$2" "$3"; rc=$?
+  __box_unlock
+  if [ "$rc" = 0 ]; then
+    __box_view "$2" "$3" && printf '%s %s\n' "$(__box_slash_sum | cut -d' ' -f1)" "$(date +%s)" > "$mark" 2>/dev/null
+  else
+    rm -f "$mark" 2>/dev/null
+  fi
+  return "$rc"
+}
+# __box_slash_sum: what a fresh __box_view shows, but the cursor's column, which moving up and down may
+# not give back.
+__box_slash_sum() { printf '%s %s %s %s\n%s' "$BV_above" "$BV_below" "$BV_y" "$BV_n" "$BV_rows" | cksum; }
+__box_slash_first_locked() {
+  local c c2 t rc=2 x end=0 last fp i
+  local -A was=()
+  local -a BVR
+  __box_view "$1" "$2" || return 2
+  # (someone typing now would have keys land in another row once the cursor moves: the screen must hold
+  # still for 0.3 s first, or nothing is pressed)
+  fp="$(__box_view_sum)"
+  sleep 0.3
+  __box_view "$1" "$2" && [ "$(__box_view_sum)" = "$fp" ] || return 2
+  c=$BV_at x=$BV_x t=$BV_total
+  __box_view_rows
+  for ((i = 0; i < BV_n; i++)); do was[$((BV_above + i))]="${BVR[i]}"; done
+  last="${BVR[BV_y - BV_row]}"
+  [ "$x" -lt $((2 + $(__box_cells "$last"))) ] || end=1
+  if __box_goto "$1" "$2" 0 && [ "$BV_above" = 0 ]; then
+    __box_view_rows; c2="$(printf '%s' "${BVR[*]}")"; c2="${c2//[$' \n']/}"
+    if [ -n "$c2" ]; then
+      if [ "${c2:0:1}" = / ]; then rc=0; else rc=1; fi
+    fi
+  fi
+  # Back to its row (Claude Code keeps the column and the scroll it had), Ctrl+E when it was at the end
+  # of its row and is not. What counts is that the draft is as it was: the same total, and every row
+  # both screens show the same. The cursor's column and the scroll are not compared, so a box whose
+  # cursor did not land quite where it was still goes on.
+  __box_view "$1" "$2" && __box_goto "$1" "$2" "$c" || return 2
+  if [ "$end" = 1 ] && [ "$BV_x" != "$x" ]; then __mux_key tmux "$1" "$2" C-e; sleep 0.1; __box_view "$1" "$2" || return 2; fi
+  [ "$BV_total" = "$t" ] || return 2
+  __box_view_rows
+  for ((i = 0; i < BV_n; i++)); do
+    [ -z "${was[$((BV_above + i))]+x}" ] || [ "${was[$((BV_above + i))]}" = "${BVR[i]}" ] || return 2
+  done
+  return "$rc"
+}
+
+# __send_draft <text> <backend words...>: the seven steps of spec F: Enter on the draft (the hook holds
+# it), the stash that came back put back with Ctrl+S, <text> typed and sent once the hook has the mark,
+# Ctrl+S again for the stash that <text>'s Enter brought back, then the release: the hook blocks and
+# Claude Code puts the draft back into the empty box, and <text> runs after it. A Ctrl+S goes out only
+# once the stash hint is gone from a box that holds text: with the hint still there the slot is not
+# empty, so the text is someone's typing and the step pauses instead. SEND_DIR is the directory of the
+# session the box belongs to; SEND_ON_PAUSE, when set, is called with 1 when a step pauses and 0 when it
+# goes on. Not to be called inside a UserPromptSubmit hook of that same session: Claude Code runs the
+# draft's hook only after it.
+#   0  <text> went in and the hook was released
+#   1  nothing pressed (the box is no draft, the draft starts with / or cannot be told not to, or the
+#      mark could not be written)
+#   2  the draft went out, <text> did not
+#   3  <text> was typed but did not go out: what of it is still in the box is cleared first when it can be
+#   4  <text> went in, but the stash it brought back is still in the box (Ctrl+S did not empty it): the
+#      draft comes back after it, and the stash slot is empty
+# On 2 to 4 the release is written too, so the draft comes back whenever its hook runs and is never
+# sent. Once the hook has the mark, this returns only after it has ended (up to 1 s), so the caller then
+# sees the box as it stays; a caller looks at the box again rather than retrying.
+__send_draft() {
+  local text="$1" want pre tok tmp me rc SEND_TOK SEND_PAUSED=0 SEND_END SEND_HARD_END
+  shift
+  [ -n "${SEND_DIR:-}" ] && [ "$1" = tmux ] || return 1
+  __send_draft_files "$SEND_DIR"
+  [ "$(BOX_QUEUED_OK=1 __mux_inputbox_state "$@")" = draft ] || return 1
+  pre="$(__mux_box_text "$2" "$3")" || return 1
+  __box_slash_first "$@"; [ "$?" = 1 ] || return 1
+  want="$(printf '%s' "$text" | LC_ALL=C tr -d ' \t\r\n')"
+  me=$BASHPID
+  tok="$me $(__proc_start "$me") $(date +%s)"
+  rm -f "$SEND_RELEASE" "$SEND_TAKEN" 2>/dev/null
+  tmp="$(mktemp "$SEND_MARK.XXXXXX" 2>/dev/null)" && { printf '%s\n' "$tok" > "$tmp" && mv -f "$tmp" "$SEND_MARK" || { rm -f "$tmp"; false; }; } 2>/dev/null || return 1
+  # (no key in the hook's last 2 s, so none lands after its block)
+  SEND_TOK="$tok" SEND_HARD_END=$(( $(date +%s) + SMART_COMPACT_SEND_WAIT_SEC )) SEND_END=$(( $(date +%s) + SMART_COMPACT_SEND_WAIT_SEC - 2 ))
+  __mux_cr "$@" || { rm -f "$SEND_MARK"; return 1; }
+  SEND_PRE="$pre" SEND_WANT="$want" SEND_TEXT_RAW="$text" __send_steps "$@"; rc=$?
+  __send_release
+  __send_hook_end
+  return "$rc"
+}
+
+# __send_steps <backend words...>: steps 3 to 6 of __send_draft, its return code.
+__send_steps() {
+  # 3. the box is no longer the draft, holds still, and holds no text under the stash hint
+  __send_until __send_left_draft "$@" || return 2
+  # 4. the stash came back (idle): back into the slot
+  if [ "$SEND_STATE" != empty ]; then
+    __send_key "$@" C-s && __send_until __send_empty "$@" || return 2
+  fi
+  # 5. the hook has the mark and the box is empty: <text>, exactly, then Enter
+  __send_until __send_taken_empty "$@" || return 2
+  __send_live && __mux_type "$@" "$SEND_TEXT_RAW" || { __send_clear_text "$@"; return 2; }
+  __send_until __send_is_text "$@" && __send_live && __mux_cr "$@" || { __send_clear_text "$@"; return 3; }
+  # 6. the box left <text> (a blocked 繼續 never does), holds still, no text under the hint; the stash
+  # came back: Ctrl+S
+  __send_until __send_left_text "$@" || { __send_clear_text "$@"; return 3; }
+  if [ "$SEND_STATE" != empty ]; then
+    __send_key "$@" C-s && __send_until __send_empty "$@" || return 4
+  fi
+  return 0
+}
+
+# The look of a step: SEND_STATE (empty, draft, dialog or unsure; the queued box counts as empty),
+# SEND_TEXT (the box's text without spaces, '' when empty) and SEND_HINT (1 with the stash hint), from
+# one capture.
+__send_look() {
+  local r
+  SEND_STATE="$(BOX_QUEUED_OK=1 __mux_inputbox_state "$@")" SEND_TEXT='' SEND_HINT=0
+  case "$SEND_STATE" in
+    empty|placeholder) SEND_STATE=empty ;;
+    draft)
+      if r="$(__mux_box_read "$2" "$3")"; then
+        read -r SEND_HINT _ <<< "${r%%$'\n'*}"
+        case "$r" in *$'\n'*) r="${r#*$'\n'}" ;; *) r='' ;; esac
+        SEND_TEXT="${r//[$' \n']/}"
+      else
+        SEND_STATE=unsure
+      fi ;;
+  esac
+}
+# (a box holding text under the stash hint is not the stash coming back: Ctrl+S would overwrite it)
+__send_no_typed() { [ "$SEND_STATE" = empty ] || [ "$SEND_HINT" != 1 ]; }
+__send_left_draft() { [ "$SEND_TEXT" != "$SEND_PRE" ] && __send_no_typed; }
+__send_empty() { [ "$SEND_STATE" = empty ]; }
+__send_taken_empty() { [ "$SEND_STATE" = empty ] && [ "$(cat "$SEND_TAKEN" 2>/dev/null)" = "$SEND_TOK" ]; }
+__send_is_text() { [ "$SEND_TEXT" = "$SEND_WANT" ]; }
+__send_left_text() { [ "$SEND_TEXT" != "$SEND_WANT" ] && __send_no_typed; }
+
+# __send_live [<end>]: the hook still waits for this run (the mark is not taken yet, or taken and not
+# given up) and <end> (SEND_END) is not reached.
+__send_live() {
+  [ "$(date +%s)" -lt "${1:-$SEND_END}" ] || return 1
+  [ "$(cat "$SEND_MARK" 2>/dev/null)" = "$SEND_TOK" ] || [ "$(cat "$SEND_TAKEN" 2>/dev/null)" = "$SEND_TOK" ]
+}
+
+# __send_key <backend words...> <key>: one key, only while the hook still waits.
+__send_key() { __send_live && __mux_key "$@"; }
+
+# __send_clear_text <backend words...>: before giving up with <text> (or the start of it) in the box,
+# while the hook still waits: Ctrl+E and Ctrl+U until the box is empty, each only while what is left is
+# the start of <text>, so nothing else is cleared. A draft put back after <text> would otherwise make
+# Enter send it as <text>'s instructions.
+__send_clear_text() {
+  local i
+  for ((i = 0; i < 20; i++)); do
+    __send_look "$@"
+    [ "$SEND_STATE" = draft ] || return 0
+    [ "${SEND_WANT#"$SEND_TEXT"}" != "$SEND_WANT" ] || return 0
+    __send_live "$SEND_HARD_END" && __mux_key "$@" C-e C-u || return 0
+    sleep "$SMART_COMPACT_SEND_POLL_SEC"
+  done
+}
+
+# __send_hook_end: once the hook has the mark, waits up to 1 s for it to end.
+__send_hook_end() {
+  local i
+  for ((i = 0; i < 20; i++)); do
+    [ "$(cat "$SEND_MARK" 2>/dev/null)" != "$SEND_TOK" ] || return 0
+    [ "$(cat "$SEND_TAKEN" 2>/dev/null)" = "$SEND_TOK" ] || return 0
+    sleep "$SMART_COMPACT_SEND_POLL_SEC"
+  done
+}
+
+# __send_until <predicate> <backend words...>: looks every SMART_COMPACT_SEND_POLL_SEC until the predicate
+# holds on two looks in a row that read the same. A dialog, a box that cannot be read, or a step not done
+# within SMART_COMPACT_SEND_GRACE_SEC pauses it (SEND_ON_PAUSE 1, a look every
+# SMART_COMPACT_SEND_PAUSE_POLL_SEC) until it holds. 1 once the hook no longer waits.
+__send_until() {
+  local pred="$1" prev='' cur t0 grace g="$SMART_COMPACT_SEND_GRACE_SEC" f=''
+  shift
+  # (the grace in microseconds, from a number such as 1 or 0.5)
+  [[ "$g" != *.* ]] || f="${g#*.}"
+  f="${f}000000"
+  t0="${EPOCHREALTIME/./}" grace=$(( 10#${g%%.*}0 / 10 * 1000000 + 10#${f:0:6} ))
+  while __send_live; do
+    __send_look "$@"
+    if [ "$SEND_STATE" != dialog ] && [ "$SEND_STATE" != unsure ] && "$pred"; then
+      cur="$SEND_STATE|$SEND_TEXT|$SEND_HINT"
+      if [ "$cur" = "$prev" ]; then __send_pause 0; return 0; fi
+      prev="$cur"
+    else
+      prev=''
+      { [ "$SEND_STATE" = dialog ] || [ "$SEND_STATE" = unsure ] || [ $(( ${EPOCHREALTIME/./} - t0 )) -ge "$grace" ]; } && __send_pause 1
+    fi
+    if [ "$SEND_PAUSED" = 1 ]; then sleep "$SMART_COMPACT_SEND_PAUSE_POLL_SEC"; else sleep "$SMART_COMPACT_SEND_POLL_SEC"; fi
+  done
+  __send_pause 0
+  return 1
+}
+
+# __send_pause <1|0>: SEND_ON_PAUSE once per change.
+__send_pause() {
+  [ "$SEND_PAUSED" != "$1" ] || return 0
+  SEND_PAUSED="$1"
+  [ -z "${SEND_ON_PAUSE:-}" ] || "$SEND_ON_PAUSE" "$1" || true
+}
+
+# __send_release: the hook may block now (given up, it blocks whenever it runs).
+__send_release() {
+  local tmp
+  tmp="$(mktemp "$SEND_RELEASE.XXXXXX" 2>/dev/null)" && { printf '%s\n' "$SEND_TOK" > "$tmp" && mv -f "$tmp" "$SEND_RELEASE" || rm -f "$tmp"; } 2>/dev/null
 }

@@ -45,7 +45,7 @@
 - **「繼續」被別的 hook 擋下**：送出流程不按 Ctrl+S、清掉「繼續」，草稿回來、暫存位不變 (`cont-send-blocked-no-ctrl-s`)；Ctrl+S 路線清掉「繼續」並叫回草稿 (`cont-stash-blocked`)
 - **草稿以 `/` 開頭而暫存位被占用**：不按任何鍵 (`cont-slash-not-sent`)
 - **使用者在背景程序開始前自己把框清空**：框是空的就照舊直接送「繼續」(`cont-empty-at-look`)
-- **claude 在等 hook 結束時就結束了**：什麼都不按 (沿用 `restore` 的檢查，`cont-claude-gone`)
+- **agent 沒有被打斷 (`interrupted=0`)**：不送「繼續」、不按任何鍵 (`cont-not-interrupted`)。claude 在等 hook 結束時就結束的情況沿用 `restore` 的檢查與既有的 `fol_claude` 列，測試裡無法不靠競爭重現，所以沒有另加
 
 ---
 
@@ -69,7 +69,7 @@
   - `cont-stash-blocked`：沒有暫存提示、`hook-block 繼續`：框 `fix the bug`、暫存空、`sent=`
   - `cont-slash-not-sent`：暫存提示、框 `/clear now`：沒有按鍵，note `繼續 not sent`
   - `cont-empty-at-look`：PostCompact 時框是草稿、背景程序第一次看框前被清空 (on-capture)：keys `繼續 <CR>`
-  - `cont-claude-gone`：`send_as_claude`，hook 結束後馬上 `claude_gone`：沒有按鍵
+  - `cont-not-interrupted`：`interrupted=0`：沒有按鍵、沒有背景程序
   - `fol-continue-draft` 改成 cc_hook、期待 keys `C-s 繼續 <CR>`、框是草稿；`pc-draft-*` 改成 hook 本身不按鍵、restore log 有 `restore follower started`，等它結束
 - [ ] **Step 2: Docker 跑這三個檔，確認新列失敗** (`WT=135 intw.sh`)
 - [ ] **Step 3: 實作** `__forced_continue_draft`、`__forced_after continue`；`__forced_resume` 的 `draft` 與 `__forced_after_draft` 在 `interrupted=1`、`FORCED_draft_mode` 是空或 `stash` 時：在背景程序裡 (`FORCED_IN_FOLLOWER=1`) 直接呼叫，否則開背景程序

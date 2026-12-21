@@ -1783,14 +1783,16 @@ ck nudge-send-cr-fails "session sidB sent <t>|box=fix the bug|0|stash=mine" "$(b
   "the Enter of /compact fails: /compact is cleared out of sidB's box, the draft comes back into the empty box, nothing of /compact was submitted, the claim stays, the user's stash still stashed"
 # the gate that nudges ends (its session's Esc sends its hook TERM) while /compact sits in sidB's box: the send runs in a process
 # of its own, in a process group of its own, so it still presses Enter and the draft comes back after /compact has run
-msend 'fix the bug'; hold_at_compact
-set -m; mnudge "$NOW" & G=$!; set +m
+# (the gate's group keeps a member after the gate returns, so the TERM reaches a live group)
+msend 'fix the bug'; hold_at_compact; rm -f "$T/gate-returned"
+set -m; { mnudge "$NOW"; : > "$T/gate-returned"; sleep 30; } & G=$!; set +m
 until_ok 10 "[ -e '$T/held' ]"
-gone=$(kill -0 "$G" 2>/dev/null && echo running || echo returned)
+gone=$([ -e "$T/gate-returned" ] && echo returned || echo running)
+grp=$(kill -0 -- "-$G" 2>/dev/null && echo live || echo empty)
 kill -TERM -- "-$G" 2>/dev/null; : > "$T/go"
 nsend_done; cc_settle
-ck nudge-send-gate-killed "returned|session sidB sent <t>|box=fix the bug|1|stash=mine" "$gone|$(bsbt)|box=$(cc_rows | paste -sd'|')|$(grep -cxF "/compact $NTXT" "$CC/submitted")|stash=$(cc_stash)" \
-  "the gate has returned while /compact waits in sidB's box, and a TERM to its process group does not stop the send: /compact goes out once, the draft is back in the box, the user's stash still stashed"
+ck nudge-send-gate-killed "returned|live|session sidB sent <t>|box=fix the bug|1|stash=mine" "$gone|$grp|$(bsbt)|box=$(cc_rows | paste -sd'|')|$(grep -cxF "/compact $NTXT" "$CC/submitted")|stash=$(cc_stash)" \
+  "the gate has returned while /compact waits in sidB's box, and a TERM to its still live process group does not stop the send: /compact goes out once, the draft is back in the box, the user's stash still stashed"
 # the sender itself gets a TERM while /compact waits in sidB's box: /compact is cleared out of the box, the release lets sidB's
 # hook block the draft, which comes back into the empty box; the sender's pid file is gone, and the taken mark and release
 # are the hook's to remove; the claim stays

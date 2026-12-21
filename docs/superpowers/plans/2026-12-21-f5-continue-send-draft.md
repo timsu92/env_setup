@@ -42,8 +42,9 @@
 - Ruling: `__send_draft` 第 6 步送的是一般文字 (不以 `/` 開頭) 時，框是空的而暫存提示還在不算完成 (第 1 輪發現) — 回合進行中排隊的一般文字要等自己的 hook 放行才把暫存草稿叫回框裡，太早放行的話草稿接在叫回的暫存草稿下面放回、暫存位空掉；`/compact` 不套用，因為沒有回合在跑時排在草稿的 hook 後面的 `/compact` 不叫回暫存草稿 (e2e `send-draft-turn-ends` 實測) — 錯了的代價：一般文字的叫回一直沒發生時要暫停到逾時
 - Ruling: `__send_draft` 加選填的 `SEND_ALIVE` (每次看框與按鍵前檢查)，「繼續」傳 `__proc_claude_alive`；claude 結束時馬上放棄並刪掉記號、拿走的記號與放行檔 (第 1 輪 M6) — 不然背景程序空等 118 秒，留下的記號會擋下之後 (resume) 的第一則 prompt — 錯了的代價：無
 
-- Ruling: Ctrl+S 路線判斷前，等 claude 在「繼續」的 Enter 之後 0.5 秒內開始的 `UserPromptSubmit` hook 都結束，再要框靜止 1 秒 (第 2 輪 N1)。hook 是 claude 的直接 `/bin/sh -c <指令>` 子程序、`<指令>` 等於 settings (managed、使用者、專案) 、已啟用 plugin 或 claude 以 `--plugin-dir` 載入的 plugin 的 `hooks/hooks.json` 裡的某個 `UserPromptSubmit` 指令原文；清單讀不到時退回任何 `/bin/sh -c` 子程序都算 (使用者裁決) — 回合進行中「繼續」的 hook 跑多久，框就停在「框空、提示還在」多久，任何 plugin 的 hook 慢過 2.5 秒都會被當成「被接受卻沒叫回」而提早按 Ctrl+S；2.1.353 實測 hook 照原文 (`${CLAUDE_PLUGIN_ROOT}` 不展開) 以 `/bin/sh -c` 跑，Bash 工具是 `/bin/bash -c`，比對指令原文就不會把 statusline、MCP server 或別的 session 的 hook 算進去 — 錯了的代價：清單讀不到時常駐的 `/bin/sh -c` 子程序會讓流程等到 `SMART_COMPACT_SEND_WAIT_SEC` 後不按鍵、note 說草稿在暫存位
-- Ruling: 重看框期間計畫流程的 `dirty` 變了 (使用者送出了自己的 prompt) 就不送「繼續」(第 2 輪 N3) — 那一輪已經讓 agent 接著做，再送會多一則訊息 — 錯了的代價：別的原因改到 `dirty` 時少送一次「繼續」，留 note
+- Ruling: Ctrl+S 路線判斷前，等 claude 在「繼續」的 Enter 之後 0.5 秒內開始的 `UserPromptSubmit` hook 都結束，再要框靜止 1 秒 (第 2 輪 N1)。hook 是 claude 的直接 `/bin/sh -c <指令>` 子程序、`<指令>` 等於下列來源裡某個 `UserPromptSubmit` 指令原文 (多行的指令照樣比對)：managed 的 `managed-settings.json` 與 `managed-settings.d/*.json`、使用者與專案的 `settings.json` 和 `settings.local.json`、claude 指令列的 `--settings <檔案或 JSON>`、已啟用的 plugin (settings 檔與 inline `--settings` 的 `enabledPlugins`) 和 claude 以 `--plugin-dir` 載入的 plugin 的 `hooks/hooks.json` 與 `plugin.json` 的 `hooks` (內嵌物件或路徑)；清單讀不到或解析失敗時退回任何 `/bin/sh -c` 子程序都算 (使用者裁決，第 2–4 輪補齊來源) — 回合進行中「繼續」的 hook 跑多久，框就停在「框空、提示還在」多久，任何 plugin 的 hook 慢過 2.5 秒都會被當成「被接受卻沒叫回」而提早按 Ctrl+S；2.1.353 實測 hook 照原文 (`${CLAUDE_PLUGIN_ROOT}` 不展開) 以 `/bin/sh -c` 跑，Bash 工具是 `/bin/bash -c`，比對指令原文就不會把 statusline、MCP server 或別的 session 的 hook 算進去 — 錯了的代價：清單讀不到時常駐的 `/bin/sh -c` 子程序會讓流程等到 `SMART_COMPACT_SEND_WAIT_SEC` 後不按鍵、note 說草稿在暫存位
+- Ruling: 重看框期間，計畫流程的 `dirty` 每一圈跟上一圈看到的值比，只在變大時才算使用者送出了自己的 prompt，這時不送「繼續」(第 2 輪 N3、第 3 輪 F1、第 4 輪 N1) — 那一輪已經讓 agent 接著做，再送會多一則訊息；ledger 登記會讓 `dirty` 變小，那不是 prompt — 錯了的代價：別的原因讓 `dirty` 變大時少送一次「繼續」，留 note
+- Ruling: ledger 降與 prompt 升落在同一次看框期間、淨值沒有增加時 (例如 5 降成 2 再升成 4) 仍看不出那則 prompt，不修 — 兩件事要落在同一個 `SMART_COMPACT_BOX_POLL_SEC` 間隔內，而且只在對話框或看不懂的框讓背景程序重看時才會發生 — 錯了的代價：多送一則「繼續」
 
 ## Review Focus
 
@@ -99,3 +100,11 @@
 
 - [ ] **Step 1**：步驟 8 改寫成「框裡有草稿時 `PostCompact` 結束後由背景程序送：暫存位被占用用送出流程 (等記號被拿走才打「繼續」、框還是「繼續」不按 Ctrl+S)，空著用 Ctrl+S」，附 spike 2026-12-21 的結論；拿掉「(spec F 會改寫)」
 - [ ] **Step 2: Commit** `docs(claude): 繼續 past a draft after the compact (#135)`
+
+## 執行紀錄
+
+- 開工前在 2.1.353 重測前提 (spike 第 1–6 條)，spec 不改；實作 `6b5873f`、e2e `7550971`、文件 `31d647d`
+- 第 1 輪：Ctrl+S 路線看清三種結果再按鍵、要連續看到「繼續」加提示才清、standby 時寫 `box_wait_pid` 並在 status 顯示、`__send_draft` 加 `SEND_ALIVE`、一般文字的第 6 步等暫存草稿叫回、PostCompact 看不懂的框也交給背景程序 (`6b3759d`、`c1896da`、`313e31d`)
+- 第 2 輪：Ctrl+S 路線等「繼續」的 `UserPromptSubmit` hook 結束再判斷 (比對 settings 與 plugin 的指令清單，讀不到時退回 `/bin/sh -c`)、結算加 date 上限、使用者自己送出 prompt 時停止、文件補 nothing more typed，再補 `--plugin-dir` 載入的 plugin (`8cb8824`、`3da06e1`、`6c85a92`)
+- 第 3 輪：`dirty` 只在變大時算 prompt；清單補 `managed-settings.d`、`--settings`、`plugin.json` 的 `hooks`、多行指令；補沒有 jq、`--plugin-dir=` 絕對路徑、結算中 claude 結束的測試列 (`6ebf60a`)
+- 第 4 輪：`dirty` 改成每一圈跟上一圈比；inline `--settings` 的 `enabledPlugins` 也算；`plugin.json` 三種外形各一列；spike 第 8 條補 dash 實測；knob 表加 `SMART_COMPACT_MANAGED_DIR` (`cd78465`)

@@ -311,7 +311,7 @@ compact 完、帳號可用之後，`PostCompact` 依做法收尾：
   - **框是空的而暫存提示還在**：送出被接受了，草稿卻沒有回來，按一次 Ctrl+S 把它叫回來
   - **其他** (例如使用者在提示還在時打了字)：不按鍵，note 說草稿在暫存位，先清空框再按 Ctrl+S
   - Ctrl+S 之後框沒有變空、「繼續」的 Enter 沒送出時也一樣，note 說草稿可能在暫存位，框剛好是「繼續」時先清掉再叫回
-- **暫時看不清楚就重看**：背景程序看到對話框，或看不懂框 (包括超出框高度的草稿讀不到第一列)，每 `SMART_COMPACT_BOX_POLL_SEC` 秒重看，最多 `SMART_COMPACT_RESTORE_GIVEUP_SEC` 秒，claude 結束或有新的流程開始 (phase 不再是 `standby`) 就停。等的期間一樣寫 `box_wait_pid`
+- **暫時看不清楚就重看**：`PostCompact` 看到對話框或看不懂的框 (例如 pane 停在退不出的 tmux mode) 時一樣交給背景程序。背景程序看到對話框，或看不懂框 (包括超出框高度的草稿讀不到第一列)，每 `SMART_COMPACT_BOX_POLL_SEC` 秒重看，最多 `SMART_COMPACT_RESTORE_GIVEUP_SEC` 秒，claude 結束或有新的流程開始 (phase 不再是 `standby`) 就停。等的期間一樣寫 `box_wait_pid`
 - **不送的情況**：框是排隊的訊息，暫存位被占用而草稿以 `/` 開頭，或重看到期限都看不清楚，在 `smart-compact-restore.log` 留一行 `繼續 not sent (…)`。claude 已經結束時留 `claude is gone, nothing typed`。都不重試
 - **nudge 移開後打回的草稿** (`retype`) 照舊不送「繼續」
 

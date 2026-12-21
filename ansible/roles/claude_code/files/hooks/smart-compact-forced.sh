@@ -1061,7 +1061,8 @@ __forced_resume() {
       if __forced_still empty "$@"; then __mux_send "$@" "$SMART_COMPACT_CONTINUE_TEXT" || true
       else __forced_note "繼續 not sent (input box: $FORCED_STILL)"
       fi ;;
-    draft) __forced_spawn_after continue "$@" ;;
+    # (a dialog or a box that cannot be read now may clear up: the follower looks again)
+    draft|dialog|unsure) __forced_spawn_after continue "$@" ;;
     *) __forced_note "繼續 not sent (input box: $box)" ;;
   esac
 }

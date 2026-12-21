@@ -361,6 +361,19 @@ ck cont-dialog-retried "keys=C-s 繼續 <CR> box=fix the bug waiting=yes after=0
 # the dialog stays: given up after SMART_COMPACT_RESTORE_GIVEUP_SEC, nothing pressed, a note
 SMART_COMPACT_RESTORE_GIVEUP_SEC=1 CPC_PRE="dialog_at_follower never" cpc nohint 'fix the bug'
 ck cont-dialog-gives-up "keys= note=1 after=0" "keys=$(k1) note=$(grep -c 'dialog; gave up' "$RLOG") after=$(hw box_wait_pid)"
+# the pane is in a mode that cannot be left when PostCompact looks (the box cannot be read): the follower looks
+# again, and once the mode is gone 繼續 goes out past the draft
+cat > "$T/stuck-pre" <<EOF
+: > '$CC/mode-stuck'
+cat > '$CC/on-capture' <<'EOC'
+grep -q 'restore follower started' '$RLOG' 2>/dev/null || exit 0
+n=\$(( \$(cat '$CC/sl' 2>/dev/null || echo 0) + 1 )); echo \$n > '$CC/sl'
+[ \$n = 3 ] && { rm -f '$CC/mode-stuck'; bash '$T/cc.sh' draw; }
+true
+EOC
+EOF
+CPC_PRE="source '$T/stuck-pre'" cpc nohint 'fix the bug'
+ck cont-unsure-at-postcompact "keys=C-s 繼續 <CR> box=fix the bug sent=繼續" "keys=$(k1 | sed 's/-X cancel //g') box=$(cc_rows) sent=$(cc_sent)"
 # a send that pauses (the draft's hook starts 2 s late, so the mark is not taken within a second) shows in
 # box_wait_pid, back to 0 once it goes on
 reset; cc_reset 'fix the bug'; echo "$HINT" > "$CC/hint"; echo 'my own stash' > "$CC/stash"; echo 2 > "$CC/hook-delay"

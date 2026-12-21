@@ -28,10 +28,11 @@ s_forced_draft() {
   e2e_wait 20 _restore_done || true
   ok "the forced flow compacted once (queued /compact ran after the turn)" test "$(compacts)" = 1
   ok "the account was switched once, after the compact" test "$(switched)" = 1
+  ok "繼續 went out past the draft (#135)" e2e_wait 30 _cont_sent
+  e2e_wait 30 idle
   ok "the draft is back in the box as it was" box_is "my draft text"
   ok "the draft was never submitted" turns_lack "my draft text"
   ok "the follower compared it (restore log)" bash -c 'grep -q "the draft is back in the input box" <(cat /tmp/claude-$(id -u)/*/*/smart-compact-restore.log)'
-  ok "no 繼續 into the draft" turns_lack '"繼續"'
 }
 _restore_done() { restore_log | grep -q 'restore follower done'; }
 
@@ -359,16 +360,30 @@ stash_peek() { key C-e; local i; for i in $(seq 1 30); do key C-u; done; sleep 0
 # _sd_check [stash|nostash]: the four things every scenario checks once the flow is over
 _sd_check() {
   wait_event 60 PostCompact 1 || bad "$SCEN" "PostCompact" "none in 60 s"
-  sleep 2; e2e_wait 20 idle
-  snap after
+  _sd_continued
   eq "the draft is back in the box exactly as typed" "$WANT" "$(box)"
   ok "compacted once and switched once" test "$(compacts)/$(switched)" = 1/1
   ok "the draft never reached the model" bash -c '! grep -qF "DRAFT " "$1"' _ "$E/requests.log"
   ok "the stash never reached the model" bash -c '! grep -qF "STASH saved" "$1"' _ "$E/requests.log"
-  ok "the hook kept a backup of the draft" bash -c 'grep -qF "DRAFT " /tmp/claude-$(id -u)/*/*/smart-compact-draft-sent.*.json'
+  [ "${1:-stash}" = nostash ] || ok "the hook kept a backup of the draft" bash -c 'grep -qF "DRAFT " /tmp/claude-$(id -u)/*/*/smart-compact-draft-sent.*.json'
   if [ "${2:-}" = payload ]; then _sd_payload; return; fi
   if [ "${1:-stash}" = nostash ]; then eq "nothing is stashed" "" "$(stash_peek)"
   else eq "the user's own stash is still stashed" "STASH saved draft" "$(stash_peek)"; fi
+}
+# _sd_continued: the follower that sends 繼續 past the draft is done, 繼續 reached the model, and that turn is over
+_cont_sent() { turns | grep -qx '"繼續"'; }
+# _cont_over: a Stop came after 繼續's UserPromptSubmit (the mock answers late, so the request alone is too early)
+_cont_over() {
+  local c s
+  c="$(events UserPromptSubmit 'select(.prompt == "繼續") | ._ts' | tail -n1)"; s="$(events Stop '._ts' | tail -n1)"
+  [ -n "$c" ] && [ -n "$s" ] && python3 -c 'import sys; sys.exit(0 if float(sys.argv[2]) > float(sys.argv[1]) else 1)' "$c" "$s"
+}
+_sd_continued() {
+  e2e_wait 30 _restore_done || note "restore log: $(restore_log | tail -n 3 | paste -sd'|')"
+  ok "繼續 reached the model after the compact" e2e_wait 30 _cont_sent
+  e2e_wait 40 _cont_over || note "no Stop after 繼續"
+  sleep 0.5; e2e_wait 30 idle
+  snap after
 }
 # _sd_payload: the draft put back still carries its pasted text and its image: submitted now, the prompt holds the
 # 12 pasted rows, and the request the mock gets holds them and an image block (2.1.346's payload had no
@@ -393,17 +408,21 @@ s_send_draft_multi_idle() { _sd_setup idle d_multi; _sd_check; }
 s_send_draft_paste_idle() { _sd_setup idle d_paste; _sd_check; }
 s_send_draft_image_idle() { _sd_setup idle d_image; _sd_check; }
 s_send_draft_mixed_idle() { _sd_setup idle d_mixed; _sd_check stash payload; }
-# the stash slot is empty: no hint, so the draft is stashed with Ctrl+S as before (nothing to send)
+# the stash slot is empty: no hint, so the draft is stashed with Ctrl+S as before (nothing to send), and 繼續 too
+# goes out past it with Ctrl+S (#135)
 s_send_draft_no_stash() {
   _sd_setup busy d_mixed nostash
   wait_event 60 PostCompact 1 || bad "$SCEN" "PostCompact" "none in 60 s"
-  e2e_wait 20 _restore_done || true; e2e_wait 20 idle
-  snap after
+  _sd_continued
   eq "the draft is back in the box exactly as typed" "$WANT" "$(box)"
   ok "compacted once and switched once" test "$(compacts)/$(switched)" = 1/1
   ok "the draft never reached the model" bash -c '! grep -qF "DRAFT " "$1"' _ "$E/requests.log"
   eq "nothing is stashed" "" "$(stash_peek)"
 }
+# 繼續 after the compact past a draft in the box, the stash slot empty (#135): single line, paste, image
+s_continue_single_nostash() { _sd_setup busy d_single nostash; _sd_check nostash; }
+s_continue_paste_nostash() { _sd_setup busy d_paste nostash; _sd_check nostash; }
+s_continue_image_nostash() { _sd_setup busy d_image nostash; _sd_check nostash; }
 # the box cannot be read the moment the draft has gone out (clock-mode, entered by the spy as the draft's hook starts):
 # the flow pauses, `smart-compact status` says the box is not understood, nothing is compacted; out of clock-mode it goes on
 _status_unsure() { smart-compact status 2>/dev/null | grep -q '看不懂輸入框'; }
@@ -440,8 +459,7 @@ s_send_draft_tall() {
   local want; want="$(boxv)"
   ok "the draft is taller than the box" grep -qE '↑ [0-9]+ more' "$E/snap-before.txt"
   wait_event 60 PostCompact 1 || bad "$SCEN" "PostCompact" "none in 60 s"
-  sleep 2; e2e_wait 20 idle
-  snap after
+  _sd_continued
   eq "the box shows what it showed before" "$want" "$(boxv)"
   ok "compacted once and switched once" test "$(compacts)/$(switched)" = 1/1
   ok "the draft never reached the model" bash -c '! grep -qF "DRAFT " "$1"' _ "$E/requests.log"

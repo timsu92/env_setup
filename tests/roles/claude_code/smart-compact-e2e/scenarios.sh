@@ -7,6 +7,15 @@ L_REPO=/repo/ansible/roles/claude_code/files
 
 # The text of a smart compact library variable (the hook's own strings, so rows follow them)
 H() { bash -c '. "$1"; . "$2"; printf %s "${!3}"' _ "$CL/hooks/smart-compact-planned.sh" "$CL/hooks/smart-compact-forced.sh" "$1"; }
+submit() {
+  lit "$1"
+  if [[ "$1" == /* ]]; then
+    sleep 0.3
+  else
+    e2e_wait 10 box_is "$1" || bad "$SCEN" "input redraw" "typed prompt not visible"
+  fi
+  key Enter
+}
 screen_has() { cap | grep -q "$1"; }
 wait_ui() { e2e_wait 10 "$@" || bad "$SCEN" "input redraw" "condition did not become true: $1"; }
 box_matches() { [[ "$(box)" =~ $1 ]]; }

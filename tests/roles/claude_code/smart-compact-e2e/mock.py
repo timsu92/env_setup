@@ -10,6 +10,7 @@ object per line ({"ts", "path", "body"}). <dir>/ctl.json is re-read on every req
   tool_cmd     the Bash command when tool_input is not given (default "sleep 3")
   tool_gate    hold tool_use until this file appears in <dir>
   result_gate  hold the tool_result reply until this file appears in <dir>
+  delay        seconds before a main-loop answer (used by the launcher tests)
   compact_delay seconds before the summary
   input_tokens the usage's input_tokens (default 50): what the hooks read as context size
 A compact request (Claude Code's summary prompt) always gets a short <summary>.
@@ -110,8 +111,9 @@ class H(BaseHTTPRequestHandler):
                 if time.monotonic() >= deadline:
                     return self._json({"error": {"message": "test gate timed out"}}, 500)
                 time.sleep(0.05)
-        if is_compact and c.get("compact_delay"):
-            time.sleep(float(c["compact_delay"]))
+        delay = float(c.get("compact_delay", 0)) if is_compact else float(c.get("delay", 0)) if main_loop else 0
+        if delay:
+            time.sleep(delay)
         usage = {"input_tokens": int(c.get("input_tokens", 50)), "output_tokens": 5,
                  "cache_creation_input_tokens": 0, "cache_read_input_tokens": 0}
         mid = "msg_" + uuid.uuid4().hex[:20]

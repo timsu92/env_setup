@@ -138,15 +138,7 @@ lit() { tmux send-keys -t "$PANE" -l "$1"; }
 # tpaste <text>: one bracketed paste, the way a terminal pastes (not named paste: that is coreutils')
 tpaste() { printf '%s' "$1" > "$E/paste.tmp"; tmux load-buffer -b e2e "$E/paste.tmp" && tmux paste-buffer -p -d -b e2e -t "$PANE"; }
 # submit <text>: typed and Enter
-submit() {
-  lit "$1"
-  if [[ "$1" == /* ]]; then
-    sleep 0.3
-  else
-    e2e_wait 10 box_is "$1" || bad "$SCEN" "input redraw" "typed prompt not visible"
-  fi
-  key Enter
-}
+submit() { lit "$1"; sleep 0.3; key Enter; }
 
 # ---- reading ----
 cap() { tmux capture-pane -p -t "$PANE"; }

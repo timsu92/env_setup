@@ -117,7 +117,7 @@ smart compact 在切帳號前要往 Claude Code 的輸入框打 `/compact`。框
 - **用 tmux 的預設 server**，session 名稱照舊 `claude-<shell 的 pid>-<時間>`，`tmux ls` 看得到，`tmux attach -t <名稱>` 接回
 - **Ctrl+Z**：Claude Code 直接當 pane 的程序時，按 Ctrl+Z 會因為 orphaned process group 收不到 SIGTSTP 而卡住 (實測)。所以啟動器在自己開的 pane 設標記 `@claude_launcher`，並在每次開 session 時對 server 下條件式綁定：標記成立時 `suspend-client` (回到外層 shell，Claude Code 照跑)，否則把 Ctrl+Z 原樣送進 pane。重複下同一個綁定不會累積。使用者自己在 tmux.conf 綁過 C-z 時會被蓋掉
 - **不動的 server 設定**：環境變數 (新 session 拿 server 的環境，使用者決定不處理)、`escape-time`、`focus-events`
-- **24-bit 顏色**：外層 terminal 的 `COLORTERM` 是 `truecolor`/`24bit` 時，啟動器設 `CLAUDE_CODE_TMUX_TRUECOLOR=1`，否則 Claude Code 在 tmux 裡會自己降成 256 色。tmux 把 24-bit 傳到外層要 `terminal-features` 的 RGB，這個設定加在 tmux role 的 `~/.tmux.conf`，不由啟動器改 server
+- **24-bit 顏色**：外層 terminal 的 `COLORTERM` 是 `truecolor`/`24bit` 時，啟動器設 `CLAUDE_CODE_TMUX_TRUECOLOR=1`，否則 Claude Code 在 tmux 裡會自己降成 256 色。tmux 把 24-bit 傳到外層要這個 client 有 RGB，所以啟動器同時以 `tmux -T RGB attach` 接上 session，只有這個 client 拿到 RGB。tmux role 的 tmux.conf 不加 RGB，因為它在 server 啟動時只讀一次，沒辦法依各個 client 的外層判斷，而 tmux 3.6 以前也不看 client 的 `COLORTERM` (實測 3.4、3.5a，見 #131)。3.6 以上會自己依 `COLORTERM` 處理
 - **參數**：tmux 會把結尾是 `;` 的參數當成命令分隔，啟動器要讓每個參數原樣傳到 claude
 - **role**：`claude_code` 的依賴從 `screen` 換成 `tmux`。alias 片段改名成 `65-claude-tmux.zsh`，補完片段改名成 `97-claude-tmux-completion.zsh`，舊的 `claude-screen` 與兩個舊片段用 task 刪掉。`screen` role 本身不動
 

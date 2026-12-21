@@ -72,7 +72,7 @@ CSWAP
   python3 - "$E2E_KEY" <<'PY'
 import json, os, sys
 key = sys.argv[1]
-cfg = {"hasCompletedOnboarding": True, "lastOnboardingVersion": os.environ.get("CC_VERSION", "2.1.346"),
+cfg = {"hasCompletedOnboarding": True, "lastOnboardingVersion": os.environ.get("CC_VERSION", "2.1.353"),
        "theme": "dark", "numStartups": 5, "autoUpdates": False, "hasSeenTasksHint": True,
        "autoCompactEnabled": False,
        "customApiKeyResponses": {"approved": [key[-20:]], "rejected": []},

@@ -2,7 +2,7 @@
 # Only the build reaches the network (apt and Claude Code's installer); the scenarios run with
 # --network none and the repo mounted read-only, so the role's files are installed per run.
 FROM ubuntu:24.04
-ARG CC_VERSION=2.1.346
+ARG CC_VERSION=2.1.353
 ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update -qq \
  && apt-get install -y -qq curl ca-certificates tmux screen python3 jq procps locales git less >/dev/null \

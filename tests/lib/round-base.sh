@@ -43,4 +43,3 @@ board() { mkdir -p "$SC_TMP_BASE"; printf '%s\n' "$@" > "$BOARD"; }
 bd() { grep -v '^gen ' "$BOARD" 2>/dev/null; }
 # waiting <now>: the sorted list __round_waiting prints, space separated, in WAIT; stderr in $T/err
 waiting() { WAIT="$(icx "__round_waiting $1" 2>"$T/err" | sort | tr '\n' ' ')"; WAIT="${WAIT% }"; }
-

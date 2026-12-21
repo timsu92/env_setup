@@ -1166,10 +1166,9 @@ __forced_spawn_after() {
 }
 
 # __forced_resume <backend words...>: after the switch. A stash goes to the follower; a blocked prompt is
-# handled here. 繼續 only when the main agent was interrupted (one only waiting for
-# background work is woken by their hand-back) into an empty box, or past a draft by a follower
-# (__forced_continue_draft). The planned flow takes 繼續 as
-# its own only in continuing, which it cannot be in after this flow's compact.
+# handled here. 繼續 only when the main agent was interrupted (one only waiting for background work is
+# woken by their hand-back) into an empty box, or past a draft by a follower (__forced_continue_draft).
+# The planned flow takes 繼續 as its own only in continuing, which it cannot be in after this flow's compact.
 __forced_resume() {
   local box
   box="$(__mux_inputbox_state "$@")"

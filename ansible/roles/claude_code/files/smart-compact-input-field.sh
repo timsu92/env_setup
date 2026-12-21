@@ -913,9 +913,9 @@ __box_slash_first_locked() {
 # empty, so the text is someone's typing and the step pauses instead. SEND_DIR is the directory of the
 # session the box belongs to; SEND_ON_PAUSE, when set, is called with 1 when a step pauses and 0 when it
 # goes on. SEND_TARGET, when set, is `<pid> <start time>` of that session's claude: once it is gone the send
-# gives up and takes its mark, taken mark and release away (no hook will read them). SEND_ALIVE, when set, is checked before every key and look, and its failure
-# gives up as the hook's end does. Not to be called inside a
-# UserPromptSubmit hook of that same session: Claude Code runs the draft's hook only after it.
+# gives up and takes its mark, taken mark and release away (no hook will read them). SEND_ALIVE, when set,
+# is checked before every key and look, and its failure gives up as the hook's end does. Not to be called
+# inside a UserPromptSubmit hook of that same session: Claude Code runs the draft's hook only after it.
 #   0  <text> went in and the hook was released
 #   1  nothing pressed (the box is no draft, the draft starts with / or cannot be told not to, another
 #      send into the session is under way, or the mark could not be written)

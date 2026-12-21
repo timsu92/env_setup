@@ -924,6 +924,7 @@ __round_nudge_send() {
   esac
   __round_nudge_sent_done
 }
+
 # __round_nudge_term: the sender's TERM. A send under way gives up as on rc 3 (__send_abort) and the claim
 # stays. Reads only the sender's __NUDGE_* globals: the trap runs inside __send_draft, whose locals hide
 # any name of __round_nudge_send's.

@@ -932,6 +932,8 @@ __send_draft() {
   want="$(printf '%s' "$text" | LC_ALL=C tr -d ' \t\r\n')"
   me=$BASHPID
   tok="$me $(__proc_start "$me") $(date +%s)"
+  # (again: another send can start while __box_slash_first reads a tall draft)
+  ! __send_busy "$SEND_DIR" || return 1
   # (a release or taken mark of a live control is that send's, not stale)
   for f in "$SEND_RELEASE" "$SEND_TAKEN"; do
     t=''; { read -r t < "$f"; } 2>/dev/null

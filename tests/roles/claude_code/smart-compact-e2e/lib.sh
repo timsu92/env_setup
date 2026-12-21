@@ -92,11 +92,14 @@ e2e_usage() {
        usage: {fiveHour: {pct: 0, resetsAt: $r}, sevenDay: {pct: 0, resetsAt: $r}}}]}' > "$E/cswap.json"
 }
 
-# e2e_launch [tmux|screen|screen-in-tmux] [width] [height]: claude in ~/work. screen runs inside the
+# e2e_launch [tmux|screen|screen-in-tmux] [width] [height]: claude in ~/work (with E2E_TMUX_CONF=1, under the
+# tmux role's tmux.conf). screen runs inside the
 # tmux pane, with TMUX unset (screen) or passed on as a screen opened in a tmux pane does
 # (screen-in-tmux); claude runs in it directly, and the test reads the screen through tmux.
 e2e_launch() {
   local mux="${1:-tmux}" w="${2:-100}" h="${3:-30}" unset_tmux="env -u TMUX -u TMUX_PANE "
+  # E2E_TMUX_CONF=1: the tmux role's ~/.tmux.conf (extended keys, passthrough) is what the server starts with
+  if [ "${E2E_TMUX_CONF:-0}" = 1 ]; then cp "$REPO/ansible/roles/tmux/files/tmux.conf" "$HOME/.tmux.conf"; else rm -f "$HOME/.tmux.conf"; fi
   if [ "$mux" = screen ] || [ "$mux" = screen-in-tmux ]; then
     [ "$mux" = screen ] || unset_tmux=''
     printf 'startup_message off\n' > "$E/screenrc"

@@ -49,7 +49,11 @@
 # line over 800 characters as `[Pasted text #N]`, with the footer `paste again
 # to expand`; the text behind placeholder N is $CC/pastes/N. Pasting the same
 # text again while its placeholder is in the box expands it in place.
-# cc_pasted <N> <text> registers a placeholder the test put into the rows itself.
+# cc_pasted <N> <text> registers a placeholder the test put into the rows itself. A bracketed paste
+# of a line of $CC/images (an image file's path) shows as `[Image #N]`, numbered with the pastes, and the
+# path is logged to $CC/pasted-images; with the knob image-late it shows only at the next capture (Claude
+# Code reads the file first). M-Enter starts a new row. With the knob type-late a typed text shows only its first
+# half until the next capture, and text typed before that is logged to $CC/violations.
 CC="$T/cc"; mkdir -p "$CC" "$T/screens"
 export CC FAKE_SCREEN_DIR="$T/screens"
 cat > "$T/cc.sh" <<'CCEOF'
@@ -112,6 +116,13 @@ paste() {
     [ -z "$t" ] || append "$t"
     return
   fi
+  # an image file's path (listed in $CC/images) becomes `[Image #N]`, numbered with the pastes
+  if [ -e "$CC/images" ] && grep -qxF -- "$t" "$CC/images"; then
+    k=$(( $(cat "$CC/paste-n" 2>/dev/null || echo 0) + 1 )); echo "$k" > "$CC/paste-n"
+    printf '%s\n' "$t" >> "$CC/pasted-images"
+    if [ -e "$CC/image-late" ]; then echo "[Image #$k]" > "$CC/late"; else append "[Image #$k]"; fi
+    return
+  fi
   [ -s "$CC/rows" ] && mapfile -t rows < "$CC/rows"
   mkdir -p "$CC/pastes"
   # the same text again: its placeholder in the box is replaced by the text
@@ -152,6 +163,8 @@ case "$1" in
   draw) draw; exit 0 ;;
   capture)
     n=$(( $(cat "$CC/ncap" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$CC/ncap"
+    [ -e "$CC/late" ] && { append "$(cat "$CC/late")"; rm -f "$CC/late"; draw; }
+    [ -e "$CC/late-rest" ] && { append "$(cat "$CC/late-rest")"; rm -f "$CC/late-rest"; draw; }
     [ -e "$CC/on-capture" ] && bash "$CC/on-capture" "$n"
     exit 0 ;;
 esac
@@ -164,11 +177,14 @@ case "$1" in
   *) exit 0 ;;
 esac
 shift
-lit=0 xcmd=0 keys=()
+lit=0 xcmd=0 hex=0 keys=()
 while [ $# -gt 0 ]; do
-  case "$1" in -l) lit=1 ;; -X) xcmd=1 ;; -t) shift ;; *) keys+=("$1") ;; esac
+  case "$1" in -l) lit=1 ;; -X) xcmd=1 ;; -H) hex=1 ;; --) ;; -t) shift ;; *) keys+=("$1") ;; esac
   shift
 done
+# -H: each key a hex byte, typed as text
+if [ "$hex" = 1 ]; then t=''; for k in "${keys[@]}"; do t+="$(printf "\\x$k")"; done; keys=("$t"); lit=1; fi
+[ "$lit" = 1 ] && [ "${#keys[@]}" = 0 ] && { draw; exit 0; }
 if [ "$xcmd" = 1 ]; then
   # (only copy mode's cancel; the fake tmux runs this only while the pane is in a mode)
   [ "${keys[*]}" = cancel ] && [ -e "$CC/copy-mode" ] || exit 1
@@ -193,7 +209,12 @@ if [ "$lit" = 1 ]; then
       : > "$CC/rows"
     fi
   elif [ ! -e "$CC/dialog" ]; then  # (an open dialog drops typed text)
-    append "$t"
+    if [ -e "$CC/late-rest" ]; then echo "typed before the box showed the last piece: $t" >> "$CC/violations"; append "$(cat "$CC/late-rest")"; rm -f "$CC/late-rest"; fi
+    if [ -e "$CC/type-late" ] && [ "${#t}" -gt 1 ]; then
+      append "${t:0:$(( ${#t} / 2 ))}"; printf '%s' "${t:$(( ${#t} / 2 ))}" > "$CC/late-rest"
+    else
+      append "$t"
+    fi
   fi
   draw; exit 0
 fi
@@ -217,6 +238,7 @@ for k in "${keys[@]}"; do
       printf '%s\n' "${rows[@]}" > "$CC/rows"; [ "${#rows[@]}" -gt 0 ] || : > "$CC/rows"
       continue ;;
     C-e) r="${rows[cr]:-}"; ccol=${#r}; moved=1 ;;
+    M-Enter) [ "${#rows[@]}" -gt 0 ] || rows=(''); rows+=(''); cr=$((${#rows[@]} - 1)); ccol=0; moved=1 ;;
     Down)
       if [ "$cr" -lt $((${#rows[@]} - 1)) ]; then cr=$((cr + 1)); else echo "Down on the last row" >> "$CC/violations"; fi
       r="${rows[cr]:-}"; [ "$ccol" -le "${#r}" ] || ccol=${#r}; moved=1 ;;

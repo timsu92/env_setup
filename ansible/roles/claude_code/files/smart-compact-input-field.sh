@@ -927,11 +927,11 @@ __send_draft() {
   __send_draft_files "$SEND_DIR"
   [ "$(BOX_QUEUED_OK=1 __mux_inputbox_state "$@")" = draft ] || return 1
   pre="$(__mux_box_text "$2" "$3")" || return 1
+  ! __send_busy "$SEND_DIR" || return 1
   __box_slash_first "$@"; [ "$?" = 1 ] || return 1
   want="$(printf '%s' "$text" | LC_ALL=C tr -d ' \t\r\n')"
   me=$BASHPID
   tok="$me $(__proc_start "$me") $(date +%s)"
-  ! __send_busy "$SEND_DIR" || return 1
   # (a release or taken mark of a live control is that send's, not stale)
   for f in "$SEND_RELEASE" "$SEND_TAKEN"; do
     t=''; { read -r t < "$f"; } 2>/dev/null

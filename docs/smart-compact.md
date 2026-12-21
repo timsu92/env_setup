@@ -710,7 +710,7 @@ D 的框裡有使用者打到一半的字時，送鍵的 gate 看框的方式跟
 - **控制端等得比較短**：nudge 的控制端最多等 `SMART_COMPACT_NUDGE_SEND_WAIT_SEC` (20 秒) 就放棄，比佔住的 120 秒短，所以佔住不會在送出途中過期。D 的 hook 照自己的 `SMART_COMPACT_SEND_WAIT_SEC` 等，但每次都先看放行檔，控制端放棄時寫下的放行檔讓它立刻擋下，草稿照樣放回
 - **D 的使用者剛好在打字**：送出流程照故事 2 暫停，不另外偵測，控制端等滿上面的時間就放棄，草稿接在使用者的字後面放回，不會送出 (測試列 `nudge-send-user-types`)。這時佔住的 `sent` 留著 (見下面)，120 秒後才再試，不會每一圈 (15 秒) 都對使用者正在打的框按一次 Enter。nudge 不寫 `box_wait_pid`，因為 D 沒有在跑的流程
 - **送出途中 D 的 claude 結束**：控制端記著 D 的 claude 的 pid 與啟動時間，它不在了就馬上放棄，並把記號、拿走的記號與放行檔刪掉，免得之後 `--resume` 同一個 session 時第一則 prompt 被當成草稿擋下 (測試列 `nudge-send-target-gone`)
-- **還在送的 session 不挑**：挑候選時，D 的目錄裡有還活著的 `smart-compact-nudge-send`，或有活著的控制端拿著的記號 (前一個 nudge 的佔住已經過期、或 D 自己的流程正在送)，就跳過。`__send_draft` 一開始也一樣不按鍵，而且不刪別的控制端還在用的放行檔與拿走的記號 (測試列 `nudge-send-under-way-skipped`、`send-other-control-busy`)
+- **還在送的 session 不挑**：挑候選時，D 的目錄裡有還活著的 `smart-compact-nudge-send`，或有活著的控制端拿著的記號 (前一個 nudge 的佔住已經過期、或 D 自己的流程正在送)，就跳過。`__send_draft` 一開始也一樣不按任何鍵 (連讀高草稿第一列的上下鍵都不按)，而且不刪別的控制端還在用的放行檔與拿走的記號 (測試列 `nudge-send-under-way-skipped`、`send-other-control-busy`、`send-other-control-busy-tall`)
 - **依賴被送的 Claude Code 會原樣放回**：擋下的 prompt 連 placeholder 與圖片一起放回框裡，是 2026-12-19 在 2.1.35x 實測的。閒置很久的 session 可能還跑著更舊的版本 (自動更新不影響已在跑的程序)，那樣的版本若不放回，草稿會從框裡消失，只剩 hook 留在 D 的目錄的 `smart-compact-draft-sent.*.json`
 
 移開草稿要 sleep，而登記板的鎖底下不能 sleep，所以 gate 先在鎖底下記 `session D sent <當下的時間>` 佔住 (不是這一圈開始時的時間，佔住的 120 秒從這裡算)，放開鎖之後才送 Ctrl+S 或送出草稿，同時等待的另一個 gate 在鎖底下看到這個 `sent` 就不送，所以 D 只會收到一次 Ctrl+S (或一次草稿的 Enter) 與一次 `/compact` (測試列 `nudge-two-waiters-one-stash`、`nudge-send-two-waiters`)。之後依結果處理佔住的 `sent`，這些改動只在登記板還是佔住時那一輪、上面還是自己佔住的那一行時才做，D 自己的 `PreCompact` 已經寫了 `compacting`，或登記板已經換成另一輪的話就留著：

@@ -172,10 +172,17 @@ pending() { compgen -G "$CC/pending.*" >/dev/null; }
 # another prompt's hook is still running, the prompt is queued and the box empties (the stash stays);
 # otherwise the stash comes back into the box at once (its hint goes). A block puts the prompt back after
 # what the box holds then (a newline between), a pass logs it to $CC/sent (it reached the model).
+# Knobs: hook-delay (the next submitted prompt's hook starts this many seconds late), hook-block (a prompt
+# that is exactly this file's text is blocked at once, without the hook, and brings no stash back).
 submit_prompt() {
-  local text n hook tp
+  local text n hook tp delay='' blk=''
   text="$(cat "$CC/rows")"
-  if [ -e "$CC/busy" ] || pending; then
+  [ -e "$CC/hook-delay" ] && { delay="$(cat "$CC/hook-delay")"; rm -f "$CC/hook-delay"; }
+  [ -e "$CC/hook-block" ] && [ "$text" = "$(cat "$CC/hook-block")" ] && blk=1
+  if [ -n "$blk" ]; then
+    # (a submit that is not accepted brings no stash back)
+    : > "$CC/rows"
+  elif [ -e "$CC/busy" ] || pending; then
     printf '%s\n' "$text" > "$CC/queued"; : > "$CC/rows"
   elif [ -e "$CC/stash" ]; then
     mv "$CC/stash" "$CC/rows"; [ -e "$CC/hint" ] && mv "$CC/hint" "$CC/hint-off"
@@ -186,7 +193,9 @@ submit_prompt() {
   hook="$(sed -n 1p "$CC/hook")" tp="$(sed -n 2p "$CC/hook")"
   : > "$CC/pending.$n"
   jq -n --arg p "$text" --arg tp "$tp" '{session_id: "sess1", transcript_path: $tp, cwd: "/tmp", hook_event_name: "UserPromptSubmit", prompt: $p}' > "$CC/hook-in.$n"
-  ( "$hook" < "$CC/hook-in.$n" > "$CC/hook-out.$n" 2> "$CC/hook-err.$n"
+  ( [ -z "$delay" ] || sleep "$delay"
+    if [ -n "$blk" ]; then echo '{"decision":"block","reason":"hook-block"}' > "$CC/hook-out.$n"
+    else "$hook" < "$CC/hook-in.$n" > "$CC/hook-out.$n" 2> "$CC/hook-err.$n"; fi
     exec 9>>"$CC/lock"; flock 9
     if grep -q '"decision":"block"' "$CC/hook-out.$n"; then
       [ "$(cat "$CC/queued" 2>/dev/null)" != "$text" ] || rm -f "$CC/queued"

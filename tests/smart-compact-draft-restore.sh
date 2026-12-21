@@ -93,8 +93,9 @@ ck fol-prompt-pasted-restored "keys=<CR> pastes=0 sent=see [Pasted text #2 +3 li
 # 繼續: only into an empty box
 stash_box 'something else'; SMART_COMPACT_RESTORE_WAIT_SEC=$EXPIRE fol - 'something else' interrupted=1; fol_done
 ck fol-continue-empty "keys=繼續${NL}<CR> note=yes" "keys=$(keys) note=$(log_has 'did not come back')"
-stash_box 'something else'; on_back "$POP"; fol - 'something else' interrupted=1; fol_done
-ck fol-continue-draft "keys= note=yes" "keys=$(keys) note=$(log_has '繼續 not sent (input box: draft)')"
+# the draft back: 繼續 all the same (#135), past it: Ctrl+S, 繼續, and its accepted submit brings the draft back
+stash_box 'something else'; cc_hook "$T/hooks/smart-compact.sh" "$TP"; on_back "$POP"; fol - 'something else' interrupted=1; fol_done; cc_settle
+ck fol-continue-draft "keys=C-s${NL}繼續${NL}<CR> box=something else stash= sent=繼續" "keys=$(keys) box=$(cc_rows) stash=$(cc_stash) sent=$(cc_sent)"
 
 # a dialog takes the input area instead of the draft coming back: nothing typed
 # (at the first look, the one the follower always takes; then it waits the dialog out, EXPIRE s)
@@ -127,7 +128,8 @@ fol_claude() {
   send_as_claude PostCompact --arg trigger manual
 }
 stash_box 'something else'; on_back "$POP"; fol_claude - 'something else' interrupted=1; fol_done
-ck fol-claude-found-waits "keys= back=yes" "keys=$(keys) back=$(log_has 'the draft is back')"
+# (the draft is back and the agent was interrupted: 繼續 goes out past it, which the follower does only with claude found)
+ck fol-claude-found-waits "keys=C-s${NL}繼續${NL}<CR> back=yes" "keys=$(keys) back=$(log_has 'the draft is back')"
 claude_gone
 # claude ends while the follower waits: nothing typed (no 繼續 into the empty box)
 stash_box 'something else'; fol_claude - 'something else' interrupted=1; sleep 0.3; claude_gone; fol_done

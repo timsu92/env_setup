@@ -283,4 +283,52 @@ sleep 30 & dead=$!; reset; mark "$dead" 2000; cp "$MARK" "$RELEASE"; touch -d '-
 send UserPromptSubmit --arg prompt 'hours later'
 ck hook-old-release-cleared "out=|no mark|no release" "out=$(out)|$([ -e "$MARK" ] && echo mark || echo no mark)|$([ -e "$RELEASE" ] && echo release || echo no release)"
 
+# ---- 繼續 after the compact (#135): the box holds a draft, the agent was interrupted ----
+# The PostCompact hook only leaves a follower: the draft's own UserPromptSubmit hook would not start while PostCompact
+# runs (spike 2026-12-21). With the stash hint, the follower sends the draft for the hook to block and 繼續 after it;
+# with none, it stashes the draft with Ctrl+S, and 繼續's accepted submit brings it back.
+RLOG="$SDIR/smart-compact-restore.log"
+fol_done() { local i; for ((i = 0; i < 300; i++)); do grep -q 'restore follower done' "$RLOG" 2>/dev/null && return 0; sleep 0.1; done; echo "follower never finished: $(cat "$RLOG" 2>/dev/null)"; }
+# cpc <hint|nohint> <draft rows...>: a forced compacting that interrupted the agent, the draft in the box (with the
+# user's own stash and its hint, or none), the entry hook behind every submitted prompt, PostCompact run, then the
+# follower and every hook it started waited for. BUSY=1: a turn runs (a hand-back opened one); CPC_PRE: shell code
+# run on the model right before PostCompact (knobs).
+cpc() {
+  local h="$1"; shift
+  reset; cc_reset "$@"
+  if [ "$h" = hint ]; then echo "$HINT" > "$CC/hint"; echo 'my own stash' > "$CC/stash"; fi
+  [ "${BUSY:-0}" = 1 ] && : > "$CC/busy"
+  cc_hook "$T/hooks/smart-compact.sh" "$TP"; eval "${CPC_PRE:-}"; cc_draw
+  hw_state phase=compacting "${CPC_STATE:-interrupted=1}"
+  send PostCompact --arg trigger manual
+  [ "${CPC_NOFOL:-0}" = 1 ] || fol_done; cc_settle
+}
+cpc hint 'fix the bug'
+ck cont-send-idle "keys=<CR> C-s 繼續 <CR> box=fix the bug stash=my own stash sent=繼續 phase=standby" "keys=$(k1) box=$(cc_rows) stash=$(cc_stash) sent=$(cc_sent) phase=$(hw phase)"
+BUSY=1 cpc hint 'fix the bug'
+ck cont-send-busy "keys=<CR> 繼續 <CR> box=fix the bug stash=my own stash sent=繼續" "keys=$(k1) box=$(cc_rows) stash=$(cc_stash) sent=$(cc_sent)"
+# the draft's hook starts 0.5 s after 繼續 could have been typed (two hooks run at once while a turn runs): 繼續 waits
+# for the mark to be taken, so the draft, not 繼續, is the one blocked
+BUSY=1 CPC_PRE="echo 0.5 > '$CC/hook-delay'" cpc hint 'fix the bug'
+ck cont-busy-waits-for-mark "box=fix the bug sent=繼續 backup=fix the bug" "box=$(cc_rows) sent=$(cc_sent) backup=$(jq -r .prompt $(backups) 2>/dev/null)"
+# 繼續 is blocked (by some other hook): the box keeps showing it, so no Ctrl+S, which would stash it over the user's
+# stash; it is cleared before the release, the draft comes back alone
+SMART_COMPACT_SEND_WAIT_SEC=4 CPC_PRE="echo 繼續 > '$CC/hook-block'" cpc hint 'fix the bug'
+ck cont-send-blocked-no-ctrl-s "keys=<CR> C-s 繼續 <CR> C-e C-u box=fix the bug stash=my own stash sent=" "keys=$(k1) box=$(cc_rows) stash=$(cc_stash) sent=$(cc_sent)"
+# no stash hint: Ctrl+S, 繼續, and its submit brings the draft back
+cpc nohint 'fix the bug'
+ck cont-stash "keys=C-s 繼續 <CR> box=fix the bug stash= sent=繼續" "keys=$(k1) box=$(cc_rows) stash=$(cc_stash) sent=$(cc_sent)"
+# no stash hint and 繼續 blocked: 繼續 is cleared and the draft popped back out of the stash
+CPC_PRE="echo 繼續 > '$CC/hook-block'" cpc nohint 'fix the bug'
+ck cont-stash-blocked "keys=C-s 繼續 <CR> C-e C-u C-s box=fix the bug stash= sent=" "keys=$(k1) box=$(cc_rows) stash=$(cc_stash) sent=$(cc_sent)"
+# a draft that starts with / under the hint: Enter would run it, nothing is pressed
+cpc hint '/clear now'
+ck cont-slash-not-sent "keys= box=/clear now note=1" "keys=$(k1) box=$(cc_rows) note=$(grep -c '繼續 not sent' "$RLOG")"
+# the user empties the box before the follower looks: 繼續 straight into it
+CPC_PRE="printf '%s\n' \"grep -q 'restore follower started' '$RLOG' 2>/dev/null && [ -s '$CC/rows' ] && { : > '$CC/rows'; bash '$T/cc.sh' draw; }; true\" > '$CC/on-capture'" cpc nohint 'fix the bug'
+ck cont-empty-at-look "keys=繼續 <CR> sent=繼續" "keys=$(k1) sent=$(cc_sent)"
+# the agent was not interrupted: no 繼續, nothing pressed
+CPC_NOFOL=1 CPC_STATE=interrupted=0 cpc hint 'fix the bug'
+ck cont-not-interrupted "keys= box=fix the bug" "keys=$(k1) box=$(cc_rows)"
+
 exit $fail

@@ -696,10 +696,12 @@ __forced_still() {
 #   restore in the follower after a stash: Claude Code puts it back once the compact and the
 #           PostCompact hook are over, so this waits for both.
 #   wait    in the follower: a draft that cannot be read whole is checked until it can.
+#   continue in the follower: 繼續 past the draft in the box (__forced_continue_draft).
 # A blocked prompt is compared at once (__forced_after_prompt), never left to `wait`.
 __forced_after() {
   local how="$1" want end restored=0
   shift
+  if [ "$how" = continue ]; then __forced_continue_draft "$@"; return 0; fi
   if [ "$how" = restore ]; then
     end=$(( $(date +%s) + SMART_COMPACT_RESTORE_GIVEUP_SEC ))
     while { kill -0 "$FORCED_HOOK_PID" 2>/dev/null || kill -0 "$FORCED_FLOW_PID" 2>/dev/null; } && [ "$(date +%s)" -lt "$end" ]; do sleep 0.1; done
@@ -843,7 +845,8 @@ __forced_after_prompt() {
 }
 
 
-# __forced_after_draft <backend words...>: a note on FORCED_CMP, and 繼續 only into an empty box.
+# __forced_after_draft <backend words...>: a note on FORCED_CMP, and 繼續 into an empty box or past a draft that
+# is no nudge's (__forced_continue_later).
 __forced_after_draft() {
   if [ -n "$FORCED_draft_mode" ]; then
     case "$FORCED_CMP" in
@@ -857,11 +860,80 @@ __forced_after_draft() {
   if [ "$FORCED_CMP" = empty ] && __forced_still empty "$@"; then
     __mux_send "$@" "$SMART_COMPACT_CONTINUE_TEXT" || true
   else
-    case "$FORCED_CMP" in
-      empty) __forced_note "繼續 not sent (input box: $FORCED_STILL)" ;;
-      dialog|queued|unsure) __forced_note "繼續 not sent (input box: $FORCED_CMP)" ;;
+    case "$FORCED_CMP:$FORCED_draft_mode" in
+      empty:*) __forced_note "繼續 not sent (input box: $FORCED_STILL)" ;;
+      dialog:*|queued:*|unsure:*) __forced_note "繼續 not sent (input box: $FORCED_CMP)" ;;
+      *:|*:stash) __forced_continue_later "$@" ;;
       *) __forced_note "繼續 not sent (input box: draft)" ;;
     esac
+  fi
+}
+
+# __forced_continue_later <backend words...>: __forced_continue_draft, in a follower (spawned here when this is
+# the PostCompact hook itself).
+__forced_continue_later() {
+  if [ "${FORCED_IN_FOLLOWER:-0}" = 1 ]; then __forced_continue_draft "$@"; else __forced_spawn_after continue "$@"; fi
+}
+
+# __forced_continue_draft <backend words...>: 繼續 past the draft in the box, in a follower once the hook is over:
+# Claude Code starts the draft's own UserPromptSubmit hook only after PostCompact's. Under the stash hint the
+# draft is sent for the hook to block (__send_draft); with no hint it is stashed with Ctrl+S, and 繼續's
+# accepted submit brings it back.
+__forced_continue_draft() {
+  local end rc t="$SMART_COMPACT_CONTINUE_TEXT"
+  end=$(( $(date +%s) + SMART_COMPACT_RESTORE_GIVEUP_SEC ))
+  while { { [ -n "${FORCED_HOOK_PID:-}" ] && kill -0 "$FORCED_HOOK_PID" 2>/dev/null; } \
+       || { [ -n "${FORCED_FLOW_PID:-}" ] && kill -0 "$FORCED_FLOW_PID" 2>/dev/null; }; } && [ "$(date +%s)" -lt "$end" ]; do
+    sleep 0.1
+  done
+  __proc_claude_alive || { __forced_note "claude is gone, nothing typed"; return 0; }
+  __box_look "$@"; rc=$?
+  case "$rc" in
+    0) ;;
+    2) __forced_note "繼續 not sent (input box: dialog)"; return 0 ;;
+    *) __forced_note "繼續 not sent (input box: $(__mux_inputbox_state "$@"), not one to send past)"; return 0 ;;
+  esac
+  case "$BOX_PLAN" in
+    none)
+      if __forced_still empty "$@"; then __mux_send "$@" "$t" || true
+      else __forced_note "繼續 not sent (input box: $FORCED_STILL)"
+      fi ;;
+    stash) __forced_continue_stash "$@" ;;
+    send)
+      SEND_DIR="$SDIR" __send_draft "$t" "$@"; rc=$?
+      case "$rc" in
+        0) __forced_note "繼續 sent past the draft, which the hook blocked back into the input box" ;;
+        1) __forced_note "繼續 not sent (input box: draft)" ;;
+        2) __forced_note "繼續 not sent; the draft was blocked back into the input box" ;;
+        3) __forced_note "繼續 did not go out; the draft was blocked back into the input box" ;;
+        *) __forced_note "繼續 sent; the stashed draft it brought back is still in the input box, the draft below it" ;;
+      esac ;;
+  esac
+}
+
+# __forced_continue_stash <backend words...>: Ctrl+S, 繼續, and the draft back from the stash once the submit is
+# accepted. A 繼續 that stays in the box was blocked: it is cleared and the draft popped back with Ctrl+S, so a
+# Ctrl+S of the user's never stashes 繼續 over it.
+__forced_continue_stash() {
+  local rc i want got
+  __box_stash_send "$SMART_COMPACT_CONTINUE_TEXT" "$@"; rc=$?
+  case "$rc" in
+    0) ;;
+    1) __forced_note "繼續 not sent (Ctrl+S did not empty the input box)"; return 0 ;;
+    2) __forced_note "繼續 not sent (it did not go in; the draft is back in the input box)"; return 0 ;;
+    *) __forced_note "繼續 did not go out; the draft is in the stash (Ctrl+S brings it back)"; return 0 ;;
+  esac
+  want="$(printf '%s' "$SMART_COMPACT_CONTINUE_TEXT" | LC_ALL=C tr -d ' \t\r\n')"
+  for ((i = 0; i < 20; i++)); do
+    sleep 0.05
+    [ "$(__mux_inputbox_state "$@")" = draft ] || continue
+    got="$(__mux_box_text "$2" "$3")" || continue
+    [ "$got" = "$want" ] || return 0
+  done
+  if [ "$got" = "$want" ] && __mux_key "$@" C-e C-u && __box_cleared "$@" && __mux_key "$@" C-s; then
+    __forced_note "繼續 was blocked; cleared, the draft popped back out of the stash"
+  else
+    __forced_note "the draft did not come back from the stash after 繼續 (Ctrl+S brings it back)"
   fi
 }
 
@@ -876,7 +948,7 @@ __forced_spawn_after() {
   cpid="$(__proc_claude_pid)"
   cstart="$([ -n "$cpid" ] && __proc_start "$cpid")"
   ( set -m
-    ( trap - EXIT TERM; trap '' HUP; __RC_FILE=''; __FORCED_IN_CS=0
+    ( trap - EXIT TERM; trap '' HUP; __RC_FILE=''; __FORCED_IN_CS=0 FORCED_IN_FOLLOWER=1
       SC_CLAUDE_PID="$cpid" SC_CLAUDE_START="$cstart"
       echo "smart-compact: restore follower started (pid $BASHPID)" >&2
       __forced_after "$@"; echo "smart-compact: restore follower done" >&2 ) \
@@ -885,8 +957,9 @@ __forced_spawn_after() {
 
 # __forced_resume <backend words...>: after the switch. A stash goes to the follower; a blocked prompt or a
 # typed-back draft is handled here. 繼續 only when the main agent was interrupted (one only waiting for
-# background work is woken by their hand-back) and into an empty box. The planned flow takes 繼續 as
-# its own only in continuing, which it cannot be in after this flow's compact.
+# background work is woken by their hand-back), into an empty box, or past a draft by a follower
+# (__forced_continue_draft). The planned flow takes 繼續 as its own only in continuing, which it cannot be in
+# after this flow's compact.
 __forced_resume() {
   local box
   box="$(__mux_inputbox_state "$@")"
@@ -899,6 +972,7 @@ __forced_resume() {
       if __forced_still empty "$@"; then __mux_send "$@" "$SMART_COMPACT_CONTINUE_TEXT" || true
       else __forced_note "繼續 not sent (input box: $FORCED_STILL)"
       fi ;;
+    draft) __forced_spawn_after continue "$@" ;;
     *) __forced_note "繼續 not sent (input box: $box)" ;;
   esac
 }

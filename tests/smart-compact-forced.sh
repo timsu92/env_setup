@@ -708,9 +708,12 @@ ck "pc-interrupted-state" "standby rc=0" "$(hw phase) rc=$RC"
 PC_STATE="interrupted=0" pc empty "2 1 0" -
 ck "pc-waiting-agent-nothing" "" "$(keys)"
 ck "pc-waiting-agent-state" "standby" "$(hw phase)"
+# a draft: the hook presses nothing itself and leaves 繼續 to a follower that runs once it is over (#135); this
+# screen never changes, so the follower's Ctrl+S does not empty the box and nothing more goes out
 PC_STATE="interrupted=1" pc draft "16 1 0" -
-ck "pc-draft-no-continue" "" "$(keys)"
-grep -q '繼續 not sent (input box: draft)' "$T/err" && pass "pc-draft-note" "stderr" || bad "pc-draft-note" "stderr" "$(cat "$T/err")"
+ck "pc-draft-hook-no-keys" "" "$(keys)"
+for ((i = 0; i < 100; i++)); do grep -q 'restore follower done' "$SDIR/smart-compact-restore.log" 2>/dev/null && break; sleep 0.1; done
+ck "pc-draft-follower" "C-s|1" "$(keys | sed 's/.* //' | paste -sd'|')|$(grep -c '繼續 not sent' "$SDIR/smart-compact-restore.log" 2>/dev/null)"
 # the blocked prompt, put back in the box by Claude Code: CR only when it is still exactly there
 box restored "11 2 0"; reset; hw_state phase=compacting
 printf '%s' $'fix the bug\nin main.c' > "$SDIR/smart-compact-prompt"

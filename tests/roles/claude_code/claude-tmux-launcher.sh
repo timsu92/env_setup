@@ -16,7 +16,7 @@
 set -u
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="$(cd "$HERE/../../.." && pwd)"
-CC_VERSION=2.1.346 JOBS=3 VERBOSE=0 WANT=()
+CC_VERSION=2.1.353 JOBS=3 VERBOSE=0 WANT=()
 while [ $# -gt 0 ]; do
   case "$1" in
     --cc-version) CC_VERSION="$2"; shift ;;

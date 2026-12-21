@@ -1791,6 +1791,14 @@ kill -TERM -- "-$G" 2>/dev/null; : > "$T/go"
 nsend_done; cc_settle
 ck nudge-send-gate-killed "returned|session sidB sent <t>|box=fix the bug|1|stash=mine" "$gone|$(bsbt)|box=$(cc_rows | paste -sd'|')|$(grep -cxF "/compact $NTXT" "$CC/submitted")|stash=$(cc_stash)" \
   "the gate has returned while /compact waits in sidB's box, and a TERM to its process group does not stop the send: /compact goes out once, the draft is back in the box, the user's stash still stashed"
+# a pid file without a start time (the sender ended before the spawner read it): not a send under way, even while that pid
+# runs as another process
+nsending() { icx "__round_nudge_sending '$1' && echo sending || echo idle"; }
+nfresh; mkdir -p "$BDIR"; sleep 30 & sp=$!
+echo "$sp" > "$BDIR/smart-compact-nudge-send"; a=$(nsending "$BDIR")
+echo "$sp $(icx "__proc_start $sp")" > "$BDIR/smart-compact-nudge-send"; b=$(nsending "$BDIR")
+kill "$sp" 2>/dev/null; wait "$sp" 2>/dev/null; rm -f "$BDIR/smart-compact-nudge-send"
+ck nudge-send-pid-no-start "idle|sending" "$a|$b" "a pid file holding a live pid and no start time does not count as a sender (a reused pid would block sidB's nudges); with the start time it does"
 # a second gate's lap while the first send is still under way and its claim has run out (now + 121): sidB is skipped, nothing is
 # typed into its box a second time, and the first send's files are left alone
 msend 'fix the bug'; hold_at_compact

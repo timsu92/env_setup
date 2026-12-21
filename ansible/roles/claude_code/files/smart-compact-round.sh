@@ -884,7 +884,8 @@ SMART_COMPACT_NUDGE_SEND_WAIT_SEC="${SMART_COMPACT_NUDGE_SEND_WAIT_SEC:-20}"
 # still runs (its pid file), or a live control process holds the send mark (__send_busy).
 __round_nudge_sending() {
   local p st
-  { read -r p st < "$1/smart-compact-nudge-send"; } 2>/dev/null && [ -n "$p" ] && __pid_alive "$p" "${st:-0}" && return 0
+  # (no start time: the sender had exited before the spawner read it, and a bare pid may be reused)
+  { read -r p st < "$1/smart-compact-nudge-send"; } 2>/dev/null && [ -n "$p" ] && [ -n "$st" ] && __pid_alive "$p" "$st" && return 0
   __send_busy "$1"
 }
 

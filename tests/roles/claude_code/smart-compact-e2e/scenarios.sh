@@ -379,7 +379,7 @@ _cont_over() {
   [ -n "$c" ] && [ -n "$s" ] && python3 -c 'import sys; sys.exit(0 if float(sys.argv[2]) > float(sys.argv[1]) else 1)' "$c" "$s"
 }
 _sd_continued() {
-  e2e_wait 30 _restore_done || note "restore log: $(restore_log | tail -n 3 | paste -sd'|')"
+  e2e_wait 30 _restore_done || note "restore log: $(restore_log | tail -n 3 | paste -sd'|'); state: $(state | grep -E '^(phase|kind|interrupted|box_wait_pid)=' | paste -sd' ')"
   ok "繼續 reached the model after the compact" e2e_wait 30 _cont_sent
   e2e_wait 40 _cont_over || note "no Stop after 繼續"
   sleep 0.5; e2e_wait 30 idle

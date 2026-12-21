@@ -1494,10 +1494,15 @@ __send_steps() {
   __send_until __send_taken_empty "$@" || return 2
   __send_live && __mux_type "$@" "$SEND_TEXT_RAW" || { __send_clear_text "$@"; return 2; }
   __send_until __send_is_text "$@" && __send_live && __mux_cr "$@" || { __send_clear_text "$@"; return 3; }
-  # 6. the box left <text> (a blocked 繼續 never does), holds still, no text under the hint, and the stash
-  # came back (it does once <text> is accepted: a plain text queued behind a running turn only once its own
-  # hook let it through, so an empty box still under the hint is not there yet): Ctrl+S
-  __send_until __send_left_text_back "$@" || { __send_clear_text "$@"; return 3; }
+  # 6. the box left <text> (a blocked 繼續 never does), holds still, no text under the hint; the stash
+  # came back: Ctrl+S. A plain text always brings the stash back once accepted, while a turn runs only once
+  # its own hook let it through, so for it an empty box still under the hint is not there yet; a /compact
+  # queued behind the draft's hook with no turn running brings nothing back
+  if [ "${SEND_TEXT_RAW:0:1}" = / ]; then
+    __send_until __send_left_text "$@" || { __send_clear_text "$@"; return 3; }
+  else
+    __send_until __send_left_text_back "$@" || { __send_clear_text "$@"; return 3; }
+  fi
   if [ "$SEND_STATE" != empty ]; then
     __send_key "$@" C-s && __send_until __send_empty "$@" || return 4
   fi
@@ -1529,6 +1534,7 @@ __send_left_draft() { [ "$SEND_TEXT" != "$SEND_PRE" ] && __send_no_typed; }
 __send_empty() { [ "$SEND_STATE" = empty ]; }
 __send_taken_empty() { [ "$SEND_STATE" = empty ] && [ "$(cat "$SEND_TAKEN" 2>/dev/null)" = "$SEND_TOK" ]; }
 __send_is_text() { [ "$SEND_TEXT" = "$SEND_WANT" ]; }
+__send_left_text() { [ "$SEND_TEXT" != "$SEND_WANT" ] && __send_no_typed; }
 __send_left_text_back() { [ "$SEND_TEXT" != "$SEND_WANT" ] && __send_no_typed && { [ "$SEND_STATE" != empty ] || [ "$SEND_HINT" != 1 ]; }; }
 
 # __send_live [<end>]: the hook still waits for this run (the mark is not taken yet, or taken and not

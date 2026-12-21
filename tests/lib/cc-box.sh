@@ -52,7 +52,8 @@
 # cc_pasted <N> <text> registers a placeholder the test put into the rows itself. A bracketed paste
 # of a line of $CC/images (an image file's path) shows as `[Image #N]`, numbered with the pastes, and the
 # path is logged to $CC/pasted-images; with the knob image-late it shows only at the next capture (Claude
-# Code reads the file first). M-Enter starts a new row.
+# Code reads the file first). M-Enter starts a new row. With the knob type-late a typed text shows only its first
+# half until the next capture, and text typed before that is logged to $CC/violations.
 CC="$T/cc"; mkdir -p "$CC" "$T/screens"
 export CC FAKE_SCREEN_DIR="$T/screens"
 cat > "$T/cc.sh" <<'CCEOF'
@@ -163,6 +164,7 @@ case "$1" in
   capture)
     n=$(( $(cat "$CC/ncap" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$CC/ncap"
     [ -e "$CC/late" ] && { append "$(cat "$CC/late")"; rm -f "$CC/late"; draw; }
+    [ -e "$CC/late-rest" ] && { append "$(cat "$CC/late-rest")"; rm -f "$CC/late-rest"; draw; }
     [ -e "$CC/on-capture" ] && bash "$CC/on-capture" "$n"
     exit 0 ;;
 esac
@@ -207,7 +209,12 @@ if [ "$lit" = 1 ]; then
       : > "$CC/rows"
     fi
   elif [ ! -e "$CC/dialog" ]; then  # (an open dialog drops typed text)
-    append "$t"
+    if [ -e "$CC/late-rest" ]; then echo "typed before the box showed the last piece: $t" >> "$CC/violations"; append "$(cat "$CC/late-rest")"; rm -f "$CC/late-rest"; fi
+    if [ -e "$CC/type-late" ] && [ "${#t}" -gt 1 ]; then
+      append "${t:0:$(( ${#t} / 2 ))}"; printf '%s' "${t:$(( ${#t} / 2 ))}" > "$CC/late-rest"
+    else
+      append "$t"
+    fi
   fi
   draw; exit 0
 fi

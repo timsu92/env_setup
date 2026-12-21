@@ -208,8 +208,11 @@ __mux_type() {
       *) tmux -S "$2" send-keys -l -t "$3" "$__t" >/dev/null 2>&1 || return ;;
     esac
   fi
-  while [ "$__n" -gt 0 ]; do __k+=(3b); __n=$((__n - 1)); done
-  [ "${#__k[@]}" = 0 ] || tmux -S "$2" send-keys -t "$3" -H "${__k[@]}" >/dev/null 2>&1
+  # (16 at most per send-keys: Claude Code once ignored one with 64 keys or more)
+  while [ "$__n" -gt 0 ]; do
+    __k=(); while [ "$__n" -gt 0 ] && [ "${#__k[@]}" -lt 16 ]; do __k+=(3b); __n=$((__n - 1)); done
+    tmux -S "$2" send-keys -t "$3" -H "${__k[@]}" >/dev/null 2>&1 || return
+  done
 }
 
 # __mux_key <backend words...> <key...>: named keys in one call.
@@ -1156,9 +1159,13 @@ __prompt_text() {
   printf '%s' "$t"
 }
 
-# __prompt_copy <prompt> <image paths, one per line>: __prompt_text, then the image paths under "# images:".
+# __prompt_copy <prompt> <image paths, one per line>: __prompt_text (the prompt as it is when that gives nothing),
+# then the image paths under "# images:".
 __prompt_copy() {
-  __prompt_text "$1"
+  local t
+  t="$(__prompt_text "$1")"
+  [ -n "$t" ] || t="$1"
+  printf '%s' "$t"
   [ -z "$2" ] || printf '\n\n# images:\n%s' "$2"
 }
 
@@ -1205,9 +1212,9 @@ __prompt_put() {
     case "$kind" in
       C) nums="$rec" ;;
       T)
-        # (spaces alone do not show in __mux_box_text, so they are not waited for)
-        case "$rec" in *[![:space:]]*) ;; *) __mux_type "$1" "$2" "$3" "$rec" || return 1; continue ;; esac
-        before="$(__mux_box_text "$2" "$3")" want="${rec//[[:space:]]/}"
+        # (spaces alone do not show in __mux_box_text, which drops ASCII spaces only, so they are not waited for)
+        case "$rec" in *[!\ ]*) ;; *) __mux_type "$1" "$2" "$3" "$rec" || return 1; continue ;; esac
+        before="$(__mux_box_text "$2" "$3")" want="${rec// /}"
         __mux_type "$1" "$2" "$3" "$rec" || return 1
         for ((i = 0; i < 20; i++)); do
           now="$(__mux_box_text "$2" "$3")"

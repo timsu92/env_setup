@@ -64,10 +64,15 @@
 - Ruling (第 1 輪新增)：每打一段文字就等框裡出現它 (最多 1 秒) 再打下一段 — 很長的文字連續送幾十段時 pty 可能把幾段併成一次讀，超過約 800 字就變成貼上 (review M4)；第 1 輪的全套 e2e 在負載下就看到測試自己連打三段 400 字被當成貼上，固定停 0.02 秒不夠可靠 — 錯了的代價：每 200 字多一次截圖；只有空白的一段會等滿 1 秒
 - Ruling (第 1 輪，不修)：打字放回時原文的 tab 會變成 Tab 鍵，框裡少那個字，比對結果是不同而不送 (review M5) — 方向安全，寫進文件的限制 — 錯了的代價：帶 tab 的 slash command 不自動送
 
-- Ruling (第 2 輪新增)：`__mux_type` 對以 `-` 開頭的一段加 `--`、結尾的 `;` 用 `send-keys -H 3b` 送 — tmux 3.4 實測兩者分別會失敗與少字 (re-review N1)；只在需要時加 `--`，其餘送法與 log 不變 — 錯了的代價：結尾 64 個以上的 `;` 一次送 (Claude Code 2.1.346 忽略 64 鍵以上的 send-keys，沒有在 2.1.353 量)
+- Ruling (第 2 輪新增)：`__mux_type` 對以 `-` 開頭的一段加 `--`、結尾的 `;` 用 `send-keys -H 3b` 送 (第 3 輪起每次最多 16 個) — tmux 3.4 實測兩者分別會失敗與少字 (re-review N1)；只在需要時加 `--`，其餘送法與 log 不變 — 錯了的代價：無
 - Ruling (第 2 輪新增)：外部 compact 時 nudge 留下的草稿檔存在 (就算過期不比對) 就當成可能移開過草稿，上面藏著列時不送 — re-review N4 (a)，方向安全 — 錯了的代價：那種罕見情況的很高 prompt 不自動送 (有留原文)
 - Ruling (第 2 輪，不修)：程式自己放回空框後的第二次比對仍套 `tall`，有移開過草稿又很高的 slash command 不會自動送 (re-review N4 (b)) — 方向安全，有留原文 — 錯了的代價：那種情況使用者要自己按 Enter
 - Ruling (第 2 輪，不修)：備份檔 `smart-compact-draft-saved.*` 不自動刪 (re-review N6)，與草稿備份一致
+
+- Ruling (第 3 輪新增)：Claude Code 應該已經放回 (不是 slash command、暫存也回來了) 而框是空的時，只留 note、不存原文，也不放回 — 框是空的表示使用者把放回的 prompt 清掉了，多半是想取消 (spec〈被擋下的 prompt 送回〉的「框是空的：不送」)；原文 Claude Code 放回過一次，使用者看過而選擇清掉，不屬於「放回失敗而遺失」— 錯了的代價：使用者其實是誤清時，要從自己的記憶重打 (re-review N5 第二點)
+- Ruling (第 3 輪新增)：放回時的備份 (`__prompt_copy`) 在把原文讀回成文字失敗 (`__prompt_plan` 沒有輸出) 時改存 hook 拿到的原樣 — 備份是放回失敗時的最後一份，不能也經過同一個可能失敗的步驟 (re-review R3) — 錯了的代價：那種情況的備份帶著 `<pasted_content>` 標籤
+- Ruling (第 3 輪新增)：等一段文字出現時只拿掉 ASCII 空格再比 (跟 `__mux_box_text` 一致)，結尾的 `;` 每次最多 16 個 — 全形空白不是 ASCII 空格，拿掉它會讓每段白等 1 秒 (re-review R1)；64 鍵以上的 send-keys 在 2.1.346 被忽略過，分批就不用量 (re-review R4) — 錯了的代價：無
+- Ruling (第 3 輪，不修)：pane 很窄、看得到的字比一段短，或 slash command 在游標後面顯示 argument-hint 時，每段會等滿 1 秒 (re-review R2) — 只影響速度，下一段晚打而已，結果仍正確 — 錯了的代價：很長的 slash command 在窄 pane 放回時每 200 字多等 1 秒
 
 ## Review Focus
 

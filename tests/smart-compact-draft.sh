@@ -571,6 +571,17 @@ ck pc-slash-semicolons "keys=/echo a${NL}-H 3b${NL}M-Enter${NL}b${NL}-H 3b 3b${N
 cc_reset; printf '%s\n' "$T/a.png" "$T/b.png" > "$CC/images"
 PC_SETUP="printf '%s\\n' '$T/a.png' '$T/b.png' > '$SDIR/smart-compact-prompt-images'" pc '/echo [Image #1] [Image #2]'
 ck pc-slash-space-between-images "keys=<CR> fast=yes" "keys=$(keys | tail -n1) fast=$([ "$(cat "$CC/ncap")" -lt 30 ] && echo yes || echo "no: $(cat "$CC/ncap") captures")"
+# (#136 round 3) the box draws a typed piece in two steps: the next piece waits until the box ends with the whole one
+L300="/echo $(printf 'z%.0s' $(seq 300))"
+cc_reset; : > "$CC/type-late"; pc "$L300"
+ck pc-slash-typed-redraw-late "violations= sent=${L300}${NL}<CR>" "violations=$(cat "$CC/violations" 2>/dev/null) sent=$(cat "$CC/submitted" 2>/dev/null)"
+# a full-width space is no ASCII space: kept in what the box has to end with, so the piece is not waited out
+cc_reset; pc '/echo 中文　全形 then more'
+ck pc-slash-fullwidth-space "keys=<CR> fast=yes" "keys=$(keys | tail -n1) fast=$([ "$(cat "$CC/ncap")" -lt 30 ] && echo yes || echo "no: $(cat "$CC/ncap") captures")"
+# pieces of ;s only, starting with -, a multi-byte character before ;, and 20 ;s (sent 16 at most at a time)
+SEMI20="a$(printf ';%.0s' $(seq 20))"
+cc_reset; pc $'/echo\n;;\n-x;\n中;\n'"$SEMI20"
+ck pc-slash-semicolon-shapes "keys=/echo${NL}M-Enter${NL}-H 3b 3b${NL}M-Enter${NL}-- -x${NL}-H 3b${NL}M-Enter${NL}中${NL}-H 3b${NL}M-Enter${NL}a${NL}-H$(printf ' 3b%.0s' $(seq 16))${NL}-H 3b 3b 3b 3b${NL}<CR> sent=/echo${NL};;${NL}-x;${NL}中;${NL}${SEMI20}${NL}<CR>" "keys=$(keys) sent=$(cat "$CC/submitted" 2>/dev/null)"
 # CJK text is cut by characters, at most 200 per send-keys
 CJK250="/echo $(printf '中%.0s' $(seq 250))"
 cc_reset; pc "$CJK250"

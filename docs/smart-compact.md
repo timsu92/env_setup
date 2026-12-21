@@ -330,11 +330,11 @@ compact 完、帳號可用之後，讀一次框 (框正在變的話，讀到連�
 - **框是空的**：不送，使用者清空多半是想取消。只有 Claude Code 沒有放回時例外，也就是被擋下的是 slash command，或者 Ctrl+S 暫存之後一直沒有回來 (暫存被別的動作蓋掉)，這時程式照下面的方式把原文放回去，再比對一次才按 Enter
 - **有排隊的訊息** (`queued`)：不送，也不放回。使用者在 `PostCompact` 期間送出的訊息會在 hook 結束時送出，這時按 Enter 或放回都會疊在它後面。比對完、按鍵或放回之前再看一次框，這時才排進去的也不送
 - **其他情況**：對話框開著 (`dialog`)、`tall` 或 `unsure` 不送
-- **沒送出、Claude Code 又沒有放回時留一份**：被擋下的是 slash command，或暫存一直沒回來時，上面任何一種沒送出的情況 (包括放回失敗、圖檔不見、hook 等不到結束) 都用 `__draft_save` 把原文 (有圖片時後面接 `# images:` 與圖檔路徑) 存成 session 目錄的 `smart-compact-draft-saved.*` (0600)，note 寫出路徑，因為框裡不一定有它，而 `smart-compact-prompt` 回到 `standby` 時就刪掉了
+- **沒送出、Claude Code 又沒有放回時留一份**：被擋下的是 slash command，或暫存一直沒回來時，上面任何一種沒送出的情況 (包括放回失敗、圖檔不見、hook 等不到結束) 都用 `__draft_save` 把原文 (貼上的內容換回文字，讀不回來時存 hook 拿到的原樣；有圖片時後面接 `# images:` 與圖檔路徑) 存成 session 目錄的 `smart-compact-draft-saved.*` (0600)，note 寫出路徑，因為框裡不一定有它，而 `smart-compact-prompt` 回到 `standby` 時就刪掉了
 
 程式放回原文時 (`__prompt_put`) 照原文的段落依序送：
 
-- **文字**用打字 (`send-keys -l`)，換行用 `M-Enter`。一次打約 800 字以上會被 Claude Code 當成貼上 (slash command 因此整段被包進 `<pasted_content>`，不再是指令)，所以每次最多打 200 個字 (以 UTF-8 字元切)，每打一段就等框的文字以它結尾 (最多 1 秒，只有空白的一段不等) 再打下一段，免得幾段被一起讀進去。分成 400 字以下的多次就照打字收 (2026-12-21 對 2.1.353 實測)。tmux 把以 `-` 開頭的參數當成選項、把結尾的 `;` 當成指令分隔，所以以 `-` 開頭的一段前面加 `--`，結尾的 `;` 改用 `send-keys -H 3b` 送 (tmux 3.4 實測；寫成 `\;` 會把前面的反斜線吃掉)。原文裡的 tab 打出去是 Tab 鍵 (補全)，框裡會少那個字，比對結果是不同而不送
+- **文字**用打字 (`send-keys -l`)，換行用 `M-Enter`。一次打約 800 字以上會被 Claude Code 當成貼上 (slash command 因此整段被包進 `<pasted_content>`，不再是指令)，所以每次最多打 200 個字 (以 UTF-8 字元切)，每打一段就等框的文字以它結尾 (最多 1 秒，只有空白的一段不等) 再打下一段，免得幾段被一起讀進去 (pane 很窄、看得到的字比一段短，或 slash command 在游標後面顯示提示字時，每段會等滿 1 秒)。分成 400 字以下的多次就照打字收 (2026-12-21 對 2.1.353 實測)。tmux 把以 `-` 開頭的參數當成選項、把結尾的 `;` 當成指令分隔，所以以 `-` 開頭的一段前面加 `--`，結尾的 `;` 改用 `send-keys -H 3b` 送 (每次最多 16 個；tmux 3.4 實測；寫成 `\;` 會把前面的反斜線吃掉)。原文裡的 tab 打出去是 Tab 鍵 (補全)，框裡會少那個字，比對結果是不同而不送
 - **貼上** (`<pasted_content>` 裡的文字) 用 bracketed paste 照貼上放回，內文有換行時後面補一個換行 (Claude Code 包起來時吃掉了結尾的換行)。框裡會出現新的 `[Pasted text …]`，比對時一樣對那一段
 - **圖片** (`[Image #N]`) 用 bracketed paste 貼上圖檔的絕對路徑，效果跟把圖拖進 terminal 一樣，Claude Code 在貼上的位置變成新的 `[Image #K]`，前後不加也不吃空白，送出時帶著圖 (2026-12-21 對 2.1.353 實測，slash command 也一樣)。不用 `@路徑`，那是提及檔案，prompt 裡會留著路徑文字。`[Image #N]` 用 hook 拿到的 `attachments`：它的順序是編號的順序，不是文字裡的順序 (2.1.353 實測：先貼的圖在後面時，文字是 `[Image #2] … [Image #1]`，`attachments` 仍是 #1、#2)，所以只在一張圖一筆時照編號排序對應。那個檔不在時退回 Claude Code 也放在 session 目錄的 `images/<N>.*` (以編號對應，2.1.353 也有；較舊的版本 payload 沒有 `attachments`，只有這個)。強制流程擋下 prompt 時把這些路徑存在 `smart-compact-prompt-images`。兩個都找不到檔案時那張圖換成 `[圖片遺失 #N]`，看得出來不是 placeholder，程式不按 Enter
 - 貼上與圖片的 placeholder 稍後才出現，所以每貼一次就等框變了 (圖片是等 `[Image #` 變多) 再送下一段，最多 2 秒

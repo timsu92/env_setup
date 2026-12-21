@@ -1903,6 +1903,10 @@ FAKE_SCREEN="$T/screen-draft" FAKE_CURSOR="12 1 0" SEND_CWD="$R" send UserPrompt
   --argjson attachments "[{\"type\":\"image\",\"media_type\":\"image/png\",\"file_path\":\"$T/pic.png\"}]"
 typer_gone
 ck "pause-cmd-kept-with-images" "see [Image #1] and l1${NL}l2${NL}l3${NL}l4${NL}${NL}# images:${NL}$T/pic.png" "$(cat "$SDIR/smart-compact-typeback" 2>/dev/null)"
+# (#136 round 3) the copy is the text as the hook got it when reading it back gives nothing (an awk that fails)
+mkdir -p "$T/badawk"; printf '#!/bin/bash\ncase "$*" in *"function emit("*) exit 2 ;; esac\nexec /usr/bin/awk "$@"\n' > "$T/badawk/awk"; chmod +x "$T/badawk/awk"
+PATH="$T/badawk:$PATH" PCMD='/smart-compact-pause keep me whole' TMUX_PANE='' pcmd phase=standby
+ck "pause-cmd-kept-when-plan-fails" "keep me whole" "$(cat "$SDIR/smart-compact-typeback" 2>/dev/null)"
 # the typer waits for the registered hook (the entry, which may still run the forced flow) to end, not
 # only for the planned flow: here the planned flow runs on its own with a stand-in entry pid that
 # lives on after it. Nothing is typed while the stand-in lives, the text lands once it has ended.

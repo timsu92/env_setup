@@ -168,8 +168,9 @@ append() {  # text: appended to the last row
   printf '%s\n' "${rows[@]}" > "$CC/rows"; rm -f "$CC/cursor-row" "$CC/cursor-col"
 }
 pending() { compgen -G "$CC/pending.*" >/dev/null; }
-# submit_prompt: with $CC/hook (line 1 the entry hook, line 2 the transcript path), a submitted prompt runs
-# the hook in the background as Claude Code does (spec F spikes): while a turn runs ($CC/busy) or another
+# submit_prompt: with $CC/hook (line 1 the entry hook, line 2 the transcript path, line 3 the session id, sess1
+# when absent), a submitted prompt runs the hook in the background as Claude Code does (spec F spikes): while
+# a turn runs ($CC/busy) or another
 # prompt's hook is still running, the prompt is queued and the box empties. The stash comes back into the
 # box (its hint goes) when the submit is accepted: at once when no turn runs (also when it is queued behind
 # another prompt's hook), and once its own hook lets it through while a turn runs (2.1.353, about 0.1 s after
@@ -182,7 +183,7 @@ pending() { compgen -G "$CC/pending.*" >/dev/null; }
 # was, no stash comes back, and the entry hook does not run).
 pop_stash() { mv "$CC/stash" "$CC/rows"; [ -e "$CC/hint" ] && mv "$CC/hint" "$CC/hint-off"; return 0; }
 submit_prompt() {
-  local text n hook tp delay='' busy=0
+  local text n hook tp sid delay='' busy=0
   text="$(cat "$CC/rows")"
   [ -e "$CC/hook-block" ] && [ "$text" = "$(cat "$CC/hook-block")" ] && { draw; return 0; }
   [ -e "$CC/hook-delay" ] && { delay="$(cat "$CC/hook-delay")"; rm -f "$CC/hook-delay"; }
@@ -198,9 +199,9 @@ submit_prompt() {
     : > "$CC/rows"
   fi
   n=$(( $(cat "$CC/hook-n" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$CC/hook-n"
-  hook="$(sed -n 1p "$CC/hook")" tp="$(sed -n 2p "$CC/hook")"
+  hook="$(sed -n 1p "$CC/hook")" tp="$(sed -n 2p "$CC/hook")" sid="$(sed -n 3p "$CC/hook")"
   : > "$CC/pending.$n"
-  "${CC_JQ:-jq}" -n --arg p "$text" --arg tp "$tp" '{session_id: "sess1", transcript_path: $tp, cwd: "/tmp", hook_event_name: "UserPromptSubmit", prompt: $p}' > "$CC/hook-in.$n"
+  "${CC_JQ:-jq}" -n --arg p "$text" --arg tp "$tp" --arg sid "${sid:-sess1}" '{session_id: $sid, transcript_path: $tp, cwd: "/tmp", hook_event_name: "UserPromptSubmit", prompt: $p}' > "$CC/hook-in.$n"
   ( [ -z "$delay" ] || sleep "$delay"
     "$hook" < "$CC/hook-in.$n" > "$CC/hook-out.$n" 2> "$CC/hook-err.$n"
     exec 9>>"$CC/lock"; flock 9
@@ -353,9 +354,9 @@ cc_reset() {
 cc_pasted() { mkdir -p "$CC/pastes"; printf '%s' "$2" > "$CC/pastes/$1"; [ "$(cat "$CC/paste-n" 2>/dev/null || echo 0)" -ge "$1" ] || echo "$1" > "$CC/paste-n"; }
 cc_draw() { bash "$T/cc.sh" draw; }
 cc_rows() { cat "$CC/rows" 2>/dev/null; }
-# cc_hook <hook> <transcript path>: submitted prompts run the hook (see submit_prompt); cc_settle waits up to
+# cc_hook <hook> <transcript path> [<session id>, default sess1]: submitted prompts run the hook (see submit_prompt); cc_settle waits up to
 # <s> seconds (default 10) for every hook it started to end
-cc_hook() { printf '%s\n%s\n' "$1" "$2" > "$CC/hook"; }
+cc_hook() { printf '%s\n%s\n%s\n' "$1" "$2" "${3:-sess1}" > "$CC/hook"; }
 cc_settle() { local i; for ((i = 0; i < ${1:-10} * 20; i++)); do compgen -G "$CC/pending.*" >/dev/null || return 0; sleep 0.05; done; return 1; }
 cc_sent() { cat "$CC/sent" 2>/dev/null; }
 cc_stash() { cat "$CC/stash" 2>/dev/null; }

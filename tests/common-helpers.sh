@@ -1300,11 +1300,8 @@ want="$(printf 'tmux -S /tmp/s send-keys -l -t %%3 /compact %s\ntmux -S /tmp/s s
 : > "$FAKE_LOG"
 : > "$SCR_LOG"
 out="$(scs 'for f in "__mux_send screen 123.x 2 hi" "__mux_cr screen 123.x 2" "__mux_key screen 123.x 2 C-s" "__mux_type screen 123.x 2 hi" \
-  "__mux_paste screen 123.x 2 x" "__mux_put screen 123.x 2 \"a
-b
-c
-d\""; do eval "$f"; printf "%s " "$?"; done')"
-[ "$out" = "1 1 1 1 1 1 " ] && [ ! -s "$FAKE_LOG" ] && [ ! -s "$SCR_LOG" ] && pass mux-send-screen-backend-fails "screen <sty> <window>: send, cr, key, type, paste and put fail, nothing run" || bad mux-send-screen-backend-fails "1 x6, no calls" "$out $(cat "$FAKE_LOG" "$SCR_LOG")"
+  "__mux_paste screen 123.x 2 x"; do eval "$f"; printf "%s " "$?"; done')"
+[ "$out" = "1 1 1 1 1 " ] && [ ! -s "$FAKE_LOG" ] && [ ! -s "$SCR_LOG" ] && pass mux-send-screen-backend-fails "screen <sty> <window>: send, cr, key, type and paste fail, nothing run" || bad mux-send-screen-backend-fails "1 x5, no calls" "$out $(cat "$FAKE_LOG" "$SCR_LOG")"
 : > "$FAKE_LOG"
 sc '__mux_send "" "" "" x'; rc=$?
 [ "$rc" != 0 ] && [ ! -s "$FAKE_LOG" ] && pass send-no-backend "no backend -> non-zero, nothing sent" || bad send-no-backend "rc=$rc" "$(cat "$FAKE_LOG")"

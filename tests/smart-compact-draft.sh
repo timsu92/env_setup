@@ -270,10 +270,6 @@ ck pc-prompt-partial-view-edited-differs "keys= note=yes" "keys=$(keys) note=$(e
 # (#136 review) nothing hidden below: the last row shown is the prompt's end, so its last rows deleted are seen
 cc_reset "${TALL[@]:0:18}"; echo 10 > "$CC/view"; cc_draw; pc "$(printf '%s\n' "${TALL[@]}")"
 ck pc-prompt-partial-view-tail-deleted-differs "keys= note=yes" "keys=$(keys) note=$(err_has 'not resubmitted (input box: differs)')"
-# a draft was put aside this time and rows are hidden above: they can be that draft, so no CR
-cc_reset 'my draft' "${TALL[@]}"; echo 10 > "$CC/view"; cc_draw
-PC_SETUP="printf 'mode=retype\\nreadable=1\\nmy draft\\n' > '$SDIR/smart-compact-draft'" pc "$(printf '%s\n' "${TALL[@]}")"
-ck pc-prompt-partial-view-after-draft-differs "keys=0 note=yes" "keys=$(keys | grep -c '<CR>') note=$(err_has 'not resubmitted (input box: tall)')"
 cc_reset; pc '/review the diff'
 ck pc-prompt-empty-slash "/review the diff${NL}<CR>" "$(keys)"
 cc_reset; pc $'/review\nthe diff'
@@ -356,22 +352,6 @@ ck pc-prompt-changing "keys= box=fix the bugx" "keys=$(keys) box=$(cc_rows)"
 # a dialog is open over the restored prompt: no CR (Enter would only queue it)
 cc_reset 'fix the bug'; : > "$CC/dialog"; cc_draw; pc 'fix the bug'
 ck pc-prompt-dialog "keys= note=yes" "keys=$(keys) note=$(err_has 'not resubmitted (input box: dialog)')"
-# typed back right after /compact (stash hint): only compared, 繼續 not sent over it
-cc_reset 'fix the bug'
-reset; hw_state phase=compacting interrupted=1; printf 'mode=retype\nreadable=1\nfix the bug\n' > "$SDIR/smart-compact-draft"
-send PostCompact --arg trigger manual
-ck pc-retype-confirmed "keys= back=yes cont=yes gone=yes" "keys=$(keys) back=$(err_has 'the draft is back') cont=$(err_has '繼續 not sent (input box: draft)') gone=$([ -e "$SDIR/smart-compact-draft" ] && echo no || echo yes)"
-cc_reset
-reset; hw_state phase=compacting interrupted=1; printf 'mode=retype\nreadable=1\nfix the bug\n' > "$SDIR/smart-compact-draft"
-send PostCompact --arg trigger manual
-ck pc-retype-gone-continue "keys=繼續${NL}<CR> note=yes" "keys=$(keys) note=$(err_has 'did not come back')"
-cc_reset 'fix the bug'; printf '↓ 2 more' > "$CC/more"; cc_draw
-reset; hw_state phase=compacting interrupted=0; printf 'mode=retype\nreadable=1\nfix the bug\n' > "$SDIR/smart-compact-draft"
-env -i sleep 3600 & FOLLOWER_CLAUDE=$!
-SC_CLAUDE_PID=$FOLLOWER_CLAUDE send PostCompact --arg trigger manual
-ck pc-retype-unreadable-no-keys "" "$(keys)"
-# (the follower it left waiting stops once claude is gone)
-kill "$FOLLOWER_CLAUDE"; wait "$FOLLOWER_CLAUDE" 2>/dev/null; sleep 0.5
 # no draft, no prompt: 繼續 into an empty box as before
 cc_reset; pc - interrupted=1
 ck pc-plain-continue "繼續${NL}<CR>" "$(keys)"
@@ -388,10 +368,6 @@ cc_reset; q_on; pc '/review the diff'
 ck pc-queued-slash-not-typed "keys= note=yes copy=/review the diff" "keys=$(keys) note=$(err_has 'not resubmitted (input box: queued)') copy=$(kept)"
 cc_reset; q_on; pc - interrupted=1
 ck pc-queued-no-continue "keys= note=yes" "keys=$(keys) note=$(err_has '繼續 not sent (input box: queued)')"
-cc_reset 'fix the bug'; q_on
-reset; hw_state phase=compacting interrupted=1; printf 'mode=retype\nreadable=1\nfix the bug\n' > "$SDIR/smart-compact-draft"
-send PostCompact --arg trigger manual
-ck pc-queued-retype "keys= note=yes" "keys=$(keys) note=$(err_has '繼續 not sent (input box: queued)')"
 # a stash: no follower is left behind to press Enter once the queued message has gone out
 cc_reset; printf '%s\n' 'fix the bug' > "$CC/stash"; q_on
 reset; hw_state phase=compacting; printf 'fix the bug' > "$SDIR/smart-compact-prompt"; printf 'mode=stash\nreadable=1\nfix the bug\n' > "$SDIR/smart-compact-draft"

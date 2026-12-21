@@ -123,7 +123,7 @@ sd 'fix the bug'
 send PreToolUse --arg tool_name Bash; cc_settle
 ck send-busy-single-keys "<CR> /compact <CR> C-s" "$(k1)"
 ck send-busy-single-box "box=fix the bug stash=my own stash sent= phase=queued" "box=$(cc_rows) stash=$(cc_stash) sent=$(cc_sent) phase=$(hw phase)"
-ck send-busy-single-out "{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"additionalContext\":\"$STOP\"}}|<none>|" "$(out)|$(draft_file)|$(switched)"
+ck send-busy-single-out "{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"additionalContext\":\"$STOP\"}}|mode=send${NL}readable=0|" "$(out)|$(draft_file)|$(switched)"
 ck send-busy-single-files "none|none|none|0" "$([ -e "$MARK" ] && echo mark || echo none)|$([ -e "$TAKEN" ] && echo taken || echo none)|$([ -e "$RELEASE" ] && echo release || echo none)|$(a=$(hw box_wait_pid); echo "${a:-0}")"
 ck send-busy-single-submitted "fix the bug|<CR>|/compact $COMPACT|<CR>" "$(paste -sd'|' "$CC/submitted")"
 
@@ -214,6 +214,11 @@ sd 'fix the bug'
 printf '%s\n' "grep -q '^/compact' '$CC/queued' 2>/dev/null && : > '$CC/cs-noop'; exit 0" > "$CC/on-capture"
 SMART_COMPACT_SEND_WAIT_SEC=5 send PreToolUse --arg tool_name Bash; cc_settle
 ck send-stash-left-in-box "phase=queued box=my own stash|fix the bug sent= note=1" "phase=$(hw phase) box=$(cc_rows | paste -sd'|') sent=$(cc_sent) note=$(grep -c 'stashed draft came back into the input box' "$T/err")"
+# (#134 review) another control still holds the session's taken mark and its release (a send under way): nothing is pressed
+# and that send's files are left alone
+sd 'fix the bug'; mark; mv "$MARK" "$TAKEN"; cp "$TAKEN" "$RELEASE"
+rc="$(bash -c '. "$1"; SEND_DIR="$2" __send_draft "/compact x" tmux "$3" %3; echo $?' _ "$T/smart-compact-common.sh" "$SDIR" "$T/sock" 2>/dev/null)"
+ck send-other-control-busy "rc=1 keys= taken release" "rc=$rc keys=$(k1) $([ -e "$TAKEN" ] && echo taken || echo none) $([ -e "$RELEASE" ] && echo release || echo none)"
 
 # (M4) a message the user queued before the flow: the draft is sent all the same (its hook runs at Enter, after that
 # message's), and the /compact queues behind both: ahead=1
@@ -228,6 +233,18 @@ TALL=(); for i in $(seq 2 12); do TALL+=("line $i"); done
 tall_sd() { sd "$1" "${TALL[@]}"; echo 4 > "$CC/view"; rm -f "$SC_TMP_BASE"/smart-compact-box-*.slash; cc_draw; }
 ups() { keys | grep -o '\bUp\b' | wc -l; }
 downs() { keys | grep -o '\bDown\b' | wc -l; }
+# (#134 re-review) a send under way and a tall draft: nothing at all is pressed, not even the Ups and Downs that read the
+# first row
+tall_sd 'fix the bug'; mark; mv "$MARK" "$TAKEN"; cp "$TAKEN" "$RELEASE"
+rc="$(bash -c '. "$1"; SEND_DIR="$2" __send_draft "/compact x" tmux "$3" %3; echo $?' _ "$T/smart-compact-common.sh" "$SDIR" "$T/sock" 2>/dev/null)"
+ck send-other-control-busy-tall "rc=1 keys= taken release" "rc=$rc keys=$(k1) $([ -e "$TAKEN" ] && echo taken || echo none) $([ -e "$RELEASE" ] && echo release || echo none)"
+# (#134 re-review) another send starts while the first row of a tall draft is read (its mark appears after the first Up):
+# checked again before the mark is written, so nothing more is pressed and that send's mark is left as it is
+tall_sd 'fix the bug'; mkdir -p "$SDIR"; OTOK="$CLEAN_PID $(pstart "$CLEAN_PID") $(date +%s)"
+printf '%s\n' "grep -q ' Up' '$FAKE_LOG' && [ ! -e '$MARK' ] && echo '$OTOK' > '$MARK'; exit 0" > "$CC/on-capture"
+rc="$(bash -c '. "$1"; SEND_DIR="$2" __send_draft "/compact x" tmux "$3" %3; echo $?' _ "$T/smart-compact-common.sh" "$SDIR" "$T/sock" 2>/dev/null)"
+rm -f "$CC/on-capture"
+ck send-other-control-starts-mid-read "rc=1 cr=0 mark=other" "rc=$rc cr=$(keys | grep -c '<CR>') mark=$([ "$(cat "$MARK" 2>/dev/null)" = "$OTOK" ] && echo other || echo "'$(cat "$MARK" 2>/dev/null)'")"
 # a /clear at the top: not sent (Enter would run it), the box as it was, the follower waits for it, and it does not
 # move the cursor again while the box looks the same (one read only, back at the end of the last row)
 tall_sd '/clear everything'

@@ -753,17 +753,17 @@ __round_nudge_unclaim() {
 # The box is looked at outside the board's lock, because __mux_inputbox_state sleeps; a draft typed
 # after the look is the price. Under the lock the board is read again, so two waiters that picked the
 # same session send once. `sent` goes on the board only after the key went through, so a failed one
-# is tried again next lap. A draft is the exception: clearing it waits for the box, which may not
+# is tried again next lap. A draft is the exception: moving it aside waits for the box, which may not
 # happen under the lock, so `sent` goes on first as a claim. Always 0, prints nothing.
 __round_nudge() {
   # shellcheck disable=SC2086  # the board fields, split on purpose (__RB_VARS)
   local now="${1:-0}" $__RB_VARS
-  local self scan pid sid status waiting_for name name_source cwd roll transcript ctx hot mux need ph dir box i want got act ok claimed prev rc claim_id
+  local self scan pid sid status waiting_for name name_source cwd roll transcript ctx hot mux need ph dir box i want got act ok claimed prev rc claim_id at
   local detail="${2:-}" have_detail=0 held='' want_id="${3:-}"
-  local BOX_PLAN BOX_DRAFT_ROWS BOX_DRAFT_READABLE BOX_DRAFT_TEXT BOX_DRAFT_N BOX_DRAFT_TALL BOX_TALL_BACK DF_mode DF_readable DF_rid DF_at DF_text DF_saved DF_rows BOX_SAVED_PATH
+  local BOX_PLAN BOX_DRAFT_ROWS BOX_DRAFT_READABLE
   # (another session's box: tmux's copy mode is left before each look)
   local BOX_LEAVE_COPY_MODE=1
-  local -a pick_sid=() pick_mux=() pick_dir=() mw=()
+  local -a pick_sid=() pick_mux=() pick_dir=() pick_pid=() mw=()
   [ "$#" -lt 2 ] || have_detail=1
   want="$(printf '%s' "/compact $SMART_COMPACT_NUDGE_COMPACT_TEXT" | LC_ALL=C tr -d ' \t\r\n')"
   case "$now" in ''|*[!0-9]*) now=0 ;; esac
@@ -787,6 +787,8 @@ __round_nudge() {
     ph="$(__phase_display "$dir" "$now" </dev/null 2>/dev/null)"
     case "$ph" in standby|armed) ;; *) continue ;; esac
     ! __session_pause_flag "$dir" </dev/null 2>/dev/null || continue
+    # (a draft is being sent into it: an earlier nudge whose claim has run out, or its own flow)
+    ! __round_nudge_sending "$dir" || continue
     # (a cache that is nearly cold cannot wait; any other waits for the busy sessions, worked out once)
     if ! __cache_nearly_cold "$hot" "$now"; then
       if [ -z "$held" ]; then
@@ -796,13 +798,13 @@ __round_nudge() {
       fi
       [ "$held" = 0 ] || continue
     fi
-    pick_sid+=("$sid") pick_mux+=("$mux") pick_dir+=("$dir")
+    pick_sid+=("$sid") pick_mux+=("$mux") pick_dir+=("$dir") pick_pid+=("$pid")
   done 3<<< "$scan"
   for i in "${!pick_sid[@]}"; do
     sid="${pick_sid[i]}"
     read -ra mw <<< "${pick_mux[i]}"
     box="$(__mux_inputbox_state "${mw[@]}" </dev/null 2>/dev/null)"
-    act=send
+    act=type
     case "$box" in
       empty|placeholder) ;;
       draft)
@@ -811,10 +813,10 @@ __round_nudge() {
           act=cr
         else
           # (anything the look cannot decide now waits for the next lap, nothing sent or marked)
-          __box_plan "${mw[@]}" </dev/null >/dev/null 2>&1 || continue
+          __box_look "${mw[@]}" </dev/null >/dev/null 2>&1 || continue
           case "$BOX_PLAN" in
             none) ;;
-            stash|retype) act="$BOX_PLAN" ;;
+            stash|send) act="$BOX_PLAN" ;;
             *) continue ;;
           esac
         fi ;;
@@ -834,16 +836,15 @@ __round_nudge() {
         cr)
           if __mux_cr "${mw[@]}" </dev/null >/dev/null 2>&1; then
             __round_put "$sid" sent "$now"
-            # (a half-sent nudge of a retype: the draft goes back right after the CR, as the retype does)
-            __box_pending_type_back "${pick_dir[i]}" "$RB_id" "${mw[@]}" </dev/null >/dev/null 2>&1
           else
             ok=0
           fi ;;
-        stash|retype)
-          # (claimed with `sent` under the lock, so a second waiter sends no Ctrl+S of its own; the keys go out
+        stash|send)
+          # (claimed with `sent` under the lock, so a second waiter sends no key of its own; the keys go out
           # after the lock is released, because waiting for the box to empty sleeps)
-          prev="$(__round_mark_of "$sid")" claim_id="$RB_id"
-          __round_put "$sid" sent "$now"
+          # (stamped now, not with the lap's <now>: the claim's SMART_COMPACT_SENT_TTL_SEC runs from here)
+          prev="$(__round_mark_of "$sid")" claim_id="$RB_id" at="$(date +%s)"
+          __round_put "$sid" sent "$at"
           claimed=1 ;;
         *)
           if __mux_send "${mw[@]}" "/compact $SMART_COMPACT_NUDGE_COMPACT_TEXT" </dev/null >/dev/null 2>&1; then
@@ -857,40 +858,85 @@ __round_nudge() {
     __round_unlock
     [ "$RB_exists" = 1 ] || return 0
     [ "$claimed" = 1 ] || continue
-    BOX_SAVED_PATH=''
-    __box_draft_write "${pick_dir[i]}/smart-compact-draft" "$claim_id" "$now"
-    if [ "$act" = stash ]; then
-      __box_stash_send "/compact $SMART_COMPACT_NUDGE_COMPACT_TEXT" "${mw[@]}" </dev/null >/dev/null 2>&1; rc=$?
-    elif __box_unchanged "${mw[@]}" </dev/null 2>/dev/null; then
-      BOX_SAVE_DIR="${pick_dir[i]}" __box_retype_send "/compact $SMART_COMPACT_NUDGE_COMPACT_TEXT" "${mw[@]}" </dev/null >/dev/null 2>&1; rc=$?
-    else
-      # (the box is not what was looked at any more, the user may be typing: the next lap looks again)
-      rc=4
+    if [ "$act" = send ]; then
+      # (in a process of its own, so a signal that ends this gate does not stop it halfway, with /compact typed)
+      __round_nudge_spawn "$sid" "$at" "$prev" "$claim_id" "${pick_dir[i]}" "${pick_pid[i]}" "${mw[@]}"
+      continue
     fi
+    __box_draft_write "${pick_dir[i]}/smart-compact-draft" "$claim_id" "$at"
+    __box_stash_send "/compact $SMART_COMPACT_NUDGE_COMPACT_TEXT" "${mw[@]}" </dev/null >/dev/null 2>&1; rc=$?
     # (3: /compact is in the box but its CR did not go through. The claim stays: a lap after
     # SMART_COMPACT_SENT_TTL_SEC finds the half-sent nudge and sends only the CR, and the draft file stays
     # for the comparison once the draft comes back)
-    # (a retype whose CR is missing has the draft out of the box: the file says so and holds the text, for whoever
-    # sees the /compact go through, this loop's CR on a later lap or that session's PostCompact, to type it back)
-    if [ "$rc" = 3 ] && [ "$act" = retype ]; then
-      BOX_PLAN=retype-pending
-      __box_draft_write "${pick_dir[i]}/smart-compact-draft" "$claim_id" "$now"
-    elif [ "$rc" = 0 ] && [ -n "$BOX_SAVED_PATH" ]; then
-      # (sent, but the draft could not be typed back after it: the file names the copy for that session's PostCompact)
-      __box_draft_write "${pick_dir[i]}/smart-compact-draft" "$claim_id" "$now"
-    fi
     case "$rc" in 0|3) continue ;; esac
     rm -f "${pick_dir[i]}/smart-compact-draft" 2>/dev/null
-    # (no compact is coming, so no PostCompact will name the copy of a draft that could not be typed back: the note
-    # goes into that session's restore log, where the forced flow's follower writes its notes too)
-    if [ -n "$BOX_SAVED_PATH" ] && [ "${BOX_TALL_BACK:-0}" = 1 ]; then
-      printf 'smart-compact: a nudge stopped clearing the draft (the input box changed) and typed back what it cleared; the whole draft is also kept in %s\n' \
-        "$BOX_SAVED_PATH" >> "${pick_dir[i]}/smart-compact-restore.log" 2>/dev/null
-    elif [ -n "$BOX_SAVED_PATH" ]; then
-      printf 'smart-compact: a nudge cleared the draft out of the input box and could not type it back; it is kept in %s\n' \
-        "$BOX_SAVED_PATH" >> "${pick_dir[i]}/smart-compact-restore.log" 2>/dev/null
-    fi
-    __round_nudge_unclaim "$sid" "$now" "$rc" "$prev" "$claim_id" || return 0
+    __round_nudge_unclaim "$sid" "$at" "$rc" "$prev" "$claim_id" || return 0
   done
   return 0
 }
+
+# The control side's wait when a nudge sends a draft (__send_draft's SMART_COMPACT_SEND_WAIT_SEC), well
+# under SMART_COMPACT_SENT_TTL_SEC, so the claim outlives the send. The session's own hook keeps its own
+# wait; a send given up early has written the release, which that hook blocks on at once.
+SMART_COMPACT_NUDGE_SEND_WAIT_SEC="${SMART_COMPACT_NUDGE_SEND_WAIT_SEC:-20}"
+
+# __round_nudge_sending <session dir>: 0 while a draft is being sent into that session: a nudge's sender
+# still runs (its pid file), or a live control process holds the send mark (__send_busy).
+__round_nudge_sending() {
+  local p st
+  # (no start time: the sender had exited before the spawner read it, and a bare pid may be reused)
+  { read -r p st < "$1/smart-compact-nudge-send"; } 2>/dev/null && [ -n "$p" ] && [ -n "$st" ] && __pid_alive "$p" "$st" && return 0
+  __send_busy "$1"
+}
+
+# __round_nudge_spawn <sid> <claim epoch> <prev> <claim id> <dir> <claude pid> <backend words...>:
+# __round_nudge_send in a process that outlives the gate, started like __forced_spawn_after's follower:
+# its own process group, SIGHUP ignored, none of the hook's file descriptors. Its `<pid> <start>` is in
+# <dir>/smart-compact-nudge-send before this returns; it removes the file when it is done.
+__round_nudge_spawn() {
+  local f="$5/smart-compact-nudge-send"
+  ( set -m
+    ( trap - EXIT; trap '' HUP; __round_nudge_send "$@" ) </dev/null >/dev/null 2>&1 &
+    p=$!
+    tmp="$(mktemp "$f.XXXXXX" 2>/dev/null)" && { printf '%s %s\n' "$p" "$(__proc_start "$p")" > "$tmp" && mv -f "$tmp" "$f" || rm -f "$tmp"; }
+  ) </dev/null >/dev/null 2>&1
+}
+
+# __round_nudge_send <sid> <claim epoch> <prev> <claim id> <dir> <claude pid> <backend words...>: sends the
+# session's draft and then /compact (__send_draft, SMART_COMPACT_NUDGE_SEND_WAIT_SEC). 0, 3 and 4 keep the claim (4 noted in the session's restore log); 2
+# (the draft went out, /compact did not) keeps it too, so the next try waits SMART_COMPACT_SENT_TTL_SEC
+# rather than pressing Enter on a box the user is typing in every lap; 1 puts back <prev>. A stamped
+# `mode=send` draft file says a draft was moved aside this round, so a prompt blocked later in a box
+# taller than the screen is not resubmitted (the user's stash can come back above it).
+__round_nudge_send() {
+  local sid="$1" at="$2" prev="$3" cid="$4" dir="$5" cpid="$6" rc BOX_PLAN=send BOX_DRAFT_ROWS='' BOX_DRAFT_READABLE=0
+  shift 6
+  __NUDGE_PID_FILE="$dir/smart-compact-nudge-send" __NUDGE_BACKEND=("$@")
+  trap '__round_nudge_term' TERM
+  __box_draft_write "$dir/smart-compact-draft" "$cid" "$at"
+  SMART_COMPACT_SEND_WAIT_SEC="$SMART_COMPACT_NUDGE_SEND_WAIT_SEC" SEND_DIR="$dir" \
+    SEND_TARGET="$cpid $(__proc_start "$cpid")" __send_draft "/compact $SMART_COMPACT_NUDGE_COMPACT_TEXT" "$@"; rc=$?
+  case "$rc" in
+    4) printf 'smart-compact: a nudge'"'"'s /compact went in, but your stashed draft came back into the input box and could not be stashed again; the draft that was sent is back below it\n' \
+         >> "$dir/smart-compact-restore.log" 2>/dev/null ;;
+    1) rm -f "$dir/smart-compact-draft"; __round_nudge_unclaim "$sid" "$at" 2 "$prev" "$cid" ;;
+    2) rm -f "$dir/smart-compact-draft" ;;
+  esac
+  __round_nudge_sent_done
+}
+
+# __round_nudge_term: the sender's TERM. A send under way gives up as on rc 3 (__send_abort) and the claim
+# stays. Reads only the sender's __NUDGE_* globals: the trap runs inside __send_draft, whose locals hide
+# any name of __round_nudge_send's.
+__round_nudge_term() {
+  __send_abort "${__NUDGE_BACKEND[@]}"
+  __round_nudge_sent_done
+  exit 143
+}
+# (the pid file only while it is this process's: the spawner may write it after this one is done)
+__round_nudge_sent_done() {
+  local p
+  { read -r p _ < "$__NUDGE_PID_FILE"; } 2>/dev/null
+  [ "$p" != "$BASHPID" ] || rm -f "$__NUDGE_PID_FILE"
+}
+

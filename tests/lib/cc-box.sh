@@ -175,7 +175,8 @@ pending() { compgen -G "$CC/pending.*" >/dev/null; }
 # the Enter: spike 2026-12-21); a prompt its hook blocks while a turn runs brings nothing back. A block puts
 # the prompt back after what the box holds then (a newline between), a pass logs it to $CC/sent (it reached
 # the model). Knobs: hook-delay (the next submitted prompt's hook starts this many seconds late), hook-late (line 1
-# seconds, line 2 a text: the hook of a prompt that is exactly that text starts that late), hook-block (a
+# seconds, line 2 a text: the hook of a prompt that is exactly that text starts that late, and late-started is
+# made when it is submitted), hook-block (a
 # prompt that is exactly this file's text is blocked by some other hook at once: it stays in the box as it
 # was, no stash comes back, and the entry hook does not run).
 pop_stash() { mv "$CC/stash" "$CC/rows"; [ -e "$CC/hint" ] && mv "$CC/hint" "$CC/hint-off"; return 0; }
@@ -184,7 +185,7 @@ submit_prompt() {
   text="$(cat "$CC/rows")"
   [ -e "$CC/hook-block" ] && [ "$text" = "$(cat "$CC/hook-block")" ] && { draw; return 0; }
   [ -e "$CC/hook-delay" ] && { delay="$(cat "$CC/hook-delay")"; rm -f "$CC/hook-delay"; }
-  [ -e "$CC/hook-late" ] && [ "$text" = "$(sed -n 2p "$CC/hook-late")" ] && delay="$(sed -n 1p "$CC/hook-late")"
+  [ -e "$CC/hook-late" ] && [ "$text" = "$(sed -n 2p "$CC/hook-late")" ] && { delay="$(sed -n 1p "$CC/hook-late")"; : > "$CC/late-started"; }
   if [ -e "$CC/busy" ]; then
     busy=1; printf '%s\n' "$text" > "$CC/queued"; : > "$CC/rows"
   elif pending; then

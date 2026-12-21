@@ -882,14 +882,18 @@ __forced_continue_later() {
 # looked at again every SMART_COMPACT_BOX_POLL_SEC, up to SMART_COMPACT_RESTORE_GIVEUP_SEC, while claude runs and
 # no flow has started; meanwhile and while a send pauses, box_wait_pid is this process (`smart-compact status`).
 __forced_continue_draft() {
-  local end rc t="$SMART_COMPACT_CONTINUE_TEXT"
+  local end rc dirty t="$SMART_COMPACT_CONTINUE_TEXT"
   end=$(( $(date +%s) + SMART_COMPACT_RESTORE_GIVEUP_SEC ))
   while { { [ -n "${FORCED_HOOK_PID:-}" ] && kill -0 "$FORCED_HOOK_PID" 2>/dev/null; } \
        || { [ -n "${FORCED_FLOW_PID:-}" ] && kill -0 "$FORCED_FLOW_PID" 2>/dev/null; }; } && [ "$(date +%s)" -lt "$end" ]; do
     sleep 0.1
   done
+  __state_read "$SDIR"; dirty="$SC_dirty"
   while :; do
     __proc_claude_alive || { __forced_cont_pause 0; __forced_note "claude is gone, nothing typed"; return 0; }
+    # (a prompt of the user's bumps dirty: it went in while this looked again, so the session goes on without 繼續)
+    __state_read "$SDIR"
+    if [ "$SC_dirty" != "$dirty" ]; then __forced_cont_pause 0; __forced_note "繼續 not sent (a prompt went in meanwhile)"; return 0; fi
     __box_look "$@"; rc=$?
     [ "$rc" = 0 ] && break
     if [ "$rc" = 1 ] && [ "$BOX_LOOK_WHY" != unsure ]; then
@@ -981,13 +985,43 @@ __forced_cont_unstash() {
   [ "$FORCED_CL" = cont ] && __mux_key "$@" C-e C-u && __box_cleared "$@" && __mux_key "$@" C-s
 }
 
+# __forced_ticks_now: clock ticks since boot, the unit of a process's start time in /proc/<pid>/stat.
+__forced_ticks_now() {
+  local up hz int frac
+  { read -r up _ < /proc/uptime; } 2>/dev/null || { echo 0; return; }
+  hz="$(getconf CLK_TCK 2>/dev/null)"; case "$hz" in ''|*[!0-9]*) hz=100 ;; esac
+  int="${up%%.*}" frac=0
+  [[ "$up" != *.* ]] || frac="${up#*.}"
+  frac="${frac}00"
+  echo $(( (10#$int * 100 + 10#${frac:0:2}) * hz / 100 ))
+}
+
+# __forced_hook_running <ticks>: 0 while claude (SC_CLAUDE_PID, or the nearest claude above) runs a hook that
+# started at or before <ticks>: Claude Code runs every hook command as a `/bin/sh -c` child of its own, and its
+# Bash tool as `/bin/bash -c`, so only the former count.
+__forced_hook_running() {
+  local c d st cmd
+  local -a f
+  c="$(__proc_claude_pid)"; [ -n "$c" ] || return 1
+  for d in /proc/[0-9]*; do
+    { read -r st < "$d/stat"; } 2>/dev/null || continue
+    read -r -a f <<< "${st##*) }"
+    [ "${f[1]}" = "$c" ] && [ "${f[0]}" != Z ] && [ "${f[19]:-0}" -le "$1" ] 2>/dev/null || continue
+    cmd="$({ tr '\0' ' ' < "$d/cmdline"; } 2>/dev/null)"
+    [[ "$cmd" == '/bin/sh -c '* ]] && return 0
+  done
+  return 1
+}
+
 # __forced_continue_stash <backend words...>: Ctrl+S, 繼續, and the draft back from the stash once the submit is
-# accepted (at once when idle, once 繼續's hook lets it through while a turn runs). Looked at until
-# SMART_COMPACT_CONT_SETTLE_SEC: the draft back ends it; 繼續 still there under the hint through the last second of
-# it was blocked: cleared, the draft popped back, so a Ctrl+S of the user's never stashes 繼續 over it; an empty
-# box under the hint through that second was accepted without the stash coming back: one Ctrl+S pops it.
+# accepted (at once when idle, once 繼續's hooks let it through while a turn runs). Looked at until
+# SMART_COMPACT_CONT_SETTLE_SEC is over and the box held still for a second with no hook left that claude started
+# up to 0.5 s after the Enter (a slow hook keeps the box as it was): the draft back ends it; 繼續 still there
+# under the hint through that second was blocked: cleared, the draft popped back, so a Ctrl+S of the user's
+# never stashes 繼續 over it; an empty box under the hint through that second was accepted without the stash
+# coming back: one Ctrl+S pops it. Past SMART_COMPACT_SEND_WAIT_SEC, or with claude gone, no key at all.
 __forced_continue_stash() {
-  local rc t0 now last='' since=0 settle f hold=1000000
+  local rc t0 now last='' since=0 settle f hold=1000000 ticks end
   __box_stash_send "$SMART_COMPACT_CONTINUE_TEXT" "$@"; rc=$?
   case "$rc" in
     0) ;;
@@ -999,6 +1033,8 @@ __forced_continue_stash() {
       fi
       return 0 ;;
   esac
+  ticks=$(( $(__forced_ticks_now) + $(getconf CLK_TCK 2>/dev/null || echo 100) / 2 ))
+  end=$(( $(date +%s) + SMART_COMPACT_SEND_WAIT_SEC ))
   settle="$SMART_COMPACT_CONT_SETTLE_SEC" f=''
   [[ "$settle" != *.* ]] || f="${settle#*.}"
   f="${f}000000" settle=$(( 10#${settle%%.*}0 / 10 * 1000000 + 10#${f:0:6} ))
@@ -1009,9 +1045,15 @@ __forced_continue_stash() {
     [ "$FORCED_CL" = back ] && return 0
     now="${EPOCHREALTIME/./}"
     [ "$FORCED_CL" = "$last" ] || { last="$FORCED_CL" since=$now; }
-    [ $(( now - t0 )) -ge "$settle" ] && break
+    # (the box counts only once it held still for a second with no such hook left: Claude Code acts on a hook's
+    # answer right after the hook ends)
+    if __forced_hook_running "$ticks"; then since=$now; fi
+    if [ $(( now - t0 )) -ge "$settle" ] && [ $(( now - since )) -ge "$hold" ]; then break; fi
+    if [ "$(date +%s)" -ge "$end" ] || ! __proc_claude_alive; then
+      __forced_note "the draft did not come back after 繼續 (a hook still ran, or claude is gone): it is in the stash (empty the input box, then Ctrl+S)"
+      return 0
+    fi
   done
-  if [ $(( now - since )) -lt "$hold" ]; then last=other; fi
   case "$last" in
     cont)
       if __forced_cont_unstash "$@"; then __forced_note "繼續 was blocked; cleared, the draft popped back out of the stash"

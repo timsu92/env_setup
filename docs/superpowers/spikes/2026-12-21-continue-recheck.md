@@ -94,6 +94,15 @@
 - **閒著**：一樣在約 0.1 秒回來
 - 所以「被接受的送出把暫存草稿叫回框裡」在回合進行中也成立，時間點是 prompt 的 hook 放行之後。測試用的框模型 (`tests/lib/cc-box.sh`) 原本寫「忙著時暫存不回來」，照這個結果改成 hook 放行時叫回 (被 hook 擋下的一樣不叫回，同 `f1b`)
 
+## 8：「繼續」的 hook 慢的時候，框長什麼樣、hook 是不是 claude 的子程序、放行會不會清框 (#135 re-review N1 補測)
+
+腳本 `probe/ptree.sh`、`probe/pclear.sh`、`probe/phook.sh`。暫存位空著時 Ctrl+S 暫存 `DRAFT-<label> x`，送出 `CONT-<label>`，測試 hook 讓 CONT 的 `UserPromptSubmit` 等 4 秒。
+
+- **框**：回合進行中，Enter 之後框是 `Press up to edit queued messages` 加暫存提示 (也就是空框)，一直到 hook 放行，草稿才回來 (`t1`：+1.02 空框，+3.77 草稿)。閒著時草稿在送出當下就回來，不等 hook (`t2`：+1.03 已經是草稿)。所以 hook 慢時框不會停在「繼續」，而是停在「框空、提示還在」
+- **程序樹**：hook 是 claude 的子程序 `/bin/sh -c /probe/cups-hook.sh`，Bash 工具是 `/bin/bash -c source …shell-snapshots…`，兩者用 `/bin/sh -c` 與 `/bin/bash -c` 分得開。`phook`：用 `__forced_hook_running` (claude 的 `/bin/sh -c` 子程序裡有沒有在 Enter 後 0.5 秒內開始、還沒結束的) 每 0.5 秒看一次，+0.0 到 +3.3 是 yes，+3.9 之後是 no，跟 hook 等 4 秒一致
+- **放行會不會清框**：`pclear`：hook 等待中 (+2 秒) 手動按 Ctrl+S 把草稿叫回框裡。hook 放行 (`c1`) 時框沒有被清，草稿留著，暫存位是空的。hook 擋下 (`c2`) 時 CONT 接在草稿下面放回 (`DRAFT-c2 x|CONT-c2`)，草稿也沒有不見
+- 所以 hook 慢過 2.5 秒時，原本的程式會在「框空、提示還在」時提早按 Ctrl+S。放行時不會因此掉草稿，但擋下時框會變成草稿加「繼續」。現在的程式等這些 hook 結束、框靜止 1 秒才判斷
+
 ## 對 F5 的影響
 
 - spec〈送「繼續」〉不用改

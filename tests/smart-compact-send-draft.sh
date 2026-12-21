@@ -301,7 +301,8 @@ cpc() {
   [ "${BUSY:-0}" = 1 ] && : > "$CC/busy"
   cc_hook "$T/hooks/smart-compact.sh" "$TP"; eval "${CPC_PRE:-}"; cc_draw
   hw_state phase=compacting "${CPC_STATE:-interrupted=1}"
-  send PostCompact --arg trigger manual
+  if [ -n "${SC_CLAUDE_PID_CPC:-}" ] && [ -n "${SPAWNER:-}" ]; then SC_CLAUDE_PID=$SPAWNER send PostCompact --arg trigger manual
+  else send PostCompact --arg trigger manual; fi
   [ "${CPC_NOFOL:-0}" = 1 ] || fol_done; cc_settle
 }
 cpc hint 'fix the bug'
@@ -330,6 +331,13 @@ ck cont-stash-busy "keys=C-s 繼續 <CR> box=fix the bug stash= sent=繼續" "ke
 # nothing clears it; the submit then brings the draft back
 CPC_PRE="echo 2 > '$CC/cr-late'" cpc nohint 'fix the bug'
 ck cont-stash-slow-enter "keys=C-s 繼續 <CR> box=fix the bug stash= sent=繼續" "keys=$(k1) box=$(cc_rows) stash=$(cc_stash) sent=$(cc_sent)"
+# 繼續's hooks take 3 s while a turn runs (the box stays empty under the hint all that time): no Ctrl+S while a hook
+# claude started at the Enter still runs, since it may still let 繼續 through and bring the draft back itself. The
+# hook is a `/bin/sh -c` child of a stand-in claude, as Claude Code runs it.
+spawner() { bash -c "while [ ! -e '$CC/late-started' ]; do sleep 0.02; done; /bin/sh -c 'sleep 3.2; :'; sleep 30" & SPAWNER=$!; }
+SPAWNER=''; BUSY=1 CPC_PRE="printf '3\n繼續\n' > '$CC/hook-late'; spawner" SC_CLAUDE_PID_CPC=1 cpc nohint 'fix the bug'
+ck cont-stash-busy-slow-hook "keys=C-s 繼續 <CR> box=fix the bug stash= sent=繼續" "keys=$(k1) box=$(cc_rows) stash=$(cc_stash) sent=$(cc_sent)"
+[ -z "$SPAWNER" ] || kill "$SPAWNER" 2>/dev/null
 # accepted, but the draft does not come back by itself (the box stays empty under the hint): one Ctrl+S pops it
 CPC_PRE="printf '%s\n' \"grep -q '^繼續\$' '$CC/submitted' 2>/dev/null && [ -e '$CC/hint-off' ] && [ ! -e '$CC/nopop' ] && { : > '$CC/nopop'; mv '$CC/rows' '$CC/stash'; : > '$CC/rows'; mv '$CC/hint-off' '$CC/hint'; bash '$T/cc.sh' draw; }; true\" > '$CC/on-capture'" cpc nohint 'fix the bug'
 ck cont-stash-no-pop "keys=C-s 繼續 <CR> C-s box=fix the bug stash= note=1" "keys=$(k1) box=$(cc_rows) stash=$(cc_stash) note=$(grep -c 'popped back out of the stash' "$RLOG")"
@@ -374,6 +382,18 @@ EOC
 EOF
 CPC_PRE="source '$T/stuck-pre'" cpc nohint 'fix the bug'
 ck cont-unsure-at-postcompact "keys=C-s 繼續 <CR> box=fix the bug sent=繼續" "keys=$(k1 | sed 's/-X cancel //g') box=$(cc_rows) sent=$(cc_sent)"
+# the user sends a prompt of their own while the follower waits for the dialog (the planned flow bumps dirty): the
+# session goes on with that prompt, so no 繼續 once the dialog is gone
+cat > "$T/dirty-pre" <<EOF
+dialog_at_follower 5
+cat >> '$CC/on-capture' <<'EOC'
+n=\$(cat '$CC/dl' 2>/dev/null); f='$SDIR/smart-compact-state'
+[ "\$n" = 2 ] && { grep -q '^dirty=' "\$f" && sed -i 's/^dirty=.*/dirty=9/' "\$f" || echo dirty=9 >> "\$f"; }
+true
+EOC
+EOF
+CPC_PRE="source '$T/dirty-pre'" cpc nohint 'fix the bug'
+ck cont-user-prompt-meanwhile "keys= box=fix the bug note=1" "keys=$(k1) box=$(cc_rows) note=$(grep -c 'a prompt went in meanwhile' "$RLOG")"
 # a send that pauses (the draft's hook starts 2 s late, so the mark is not taken within a second) shows in
 # box_wait_pid, back to 0 once it goes on
 reset; cc_reset 'fix the bug'; echo "$HINT" > "$CC/hint"; echo 'my own stash' > "$CC/stash"; echo 2 > "$CC/hook-delay"

@@ -306,13 +306,13 @@ compact 完、帳號可用之後，`PostCompact` 依做法收尾：
 
 - **在 `PostCompact` 結束後的背景程序裡送**：`PostCompact` 的 hook 在跑時，草稿的 `UserPromptSubmit` hook 不會開始 (2.1.353 實測，`docs/superpowers/spikes/2026-12-21-continue-recheck.md`)，在 hook 裡送的話控制端會等到逾時。所以 `PostCompact` 看到框是草稿時開一個背景程序 (寫法同上面 Ctrl+S 暫存的收尾，訊息寫進 `smart-compact-restore.log`)，它等 hook 結束、claude 還在，再看一次框 (`__forced_continue_draft`)。Ctrl+S 暫存的草稿回來之後，原本就在背景程序裡，直接照這裡做
 - **暫存位被占用 (有暫存提示)**：用送出輸入框草稿的七步 (`__send_draft`)，第 5 步等 hook 拿走記號才打「繼續」。compact 剛結束時通常閒著，兩則的 hook 依序執行，但 handback 可能已經開了新回合，忙著時兩則的 hook 同時執行，兩次 Enter 只隔幾毫秒時「繼續」有機會先拿走記號 (2.1.353 實測 16 次有 4 次)，草稿就會被送給 model。第 6 步框還是「繼續」就是被擋下了，不按 Ctrl+S (會把「繼續」存進暫存位、蓋掉暫存草稿)，照暫停處理，放棄前清掉框裡的「繼續」。暫停時背景程序把自己的 pid 寫進 `box_wait_pid` (phase 是 `standby`)，`smart-compact status` 顯示「看不懂輸入框，「繼續」送不出去」，繼續時清回 0。claude 在這段期間結束時馬上放棄，並刪掉記號與放行檔，免得之後 (例如 resume 這個 session) 的第一則 prompt 被當成草稿擋下
-- **暫存位空著 (沒有暫存提示)**：按 Ctrl+S 把草稿存進暫存位，確認框變空，打「繼續」按 Enter。送出被接受時 Claude Code 把草稿叫回框裡：閒著時在 Enter 的當下，回合進行中時在「繼續」的 hook 放行之後 (2.1.353 實測約 0.1 秒)。之後看框 `SMART_COMPACT_CONT_SETTLE_SEC` (2.5 秒)，草稿回來就結束，否則看最後 1 秒一直是什麼：
+- **暫存位空著 (沒有暫存提示)**：按 Ctrl+S 把草稿存進暫存位，確認框變空，打「繼續」按 Enter。送出被接受時 Claude Code 把草稿叫回框裡：閒著時在 Enter 的當下，回合進行中時在「繼續」的 hook 放行之後 (2.1.353 實測約 0.1 秒)。之後看框至少 `SMART_COMPACT_CONT_SETTLE_SEC` (2.5 秒)，草稿回來就結束。「繼續」的 hook (自己的與別的 plugin 的) 還在跑時框會一直停在送出前的樣子，所以 claude 在 Enter 之後 0.5 秒內開始的 hook (Claude Code 用 `/bin/sh -c` 子程序跑 hook，Bash 工具是 `/bin/bash -c`，2.1.353 實測) 都結束、框又靜止 1 秒才判斷，看最後那 1 秒一直是什麼 (最多等 `SMART_COMPACT_SEND_WAIT_SEC`，到了或 claude 結束就不按鍵，note 說草稿在暫存位)：
   - **框剛好是「繼續」而暫存提示還在**：被擋下了。按鍵前再看一次，還是這樣才用 Ctrl+E、Ctrl+U 清掉「繼續」，再按一次 Ctrl+S 把草稿叫回框裡，因為留著的話使用者一按 Ctrl+S 就會把它存進暫存位、蓋掉草稿。要等這麼久，是因為 Enter 還沒被處理時框也是這個樣子，太早清會刪到隨後叫回的草稿
   - **框是空的而暫存提示還在**：送出被接受了，草稿卻沒有回來，按一次 Ctrl+S 把它叫回來
   - **其他** (例如使用者在提示還在時打了字)：不按鍵，note 說草稿在暫存位，先清空框再按 Ctrl+S
   - Ctrl+S 之後框沒有變空、「繼續」的 Enter 沒送出時也一樣，note 說草稿可能在暫存位，框剛好是「繼續」時先清掉再叫回
-- **暫時看不清楚就重看**：`PostCompact` 看到對話框或看不懂的框 (例如 pane 停在退不出的 tmux mode) 時一樣交給背景程序。背景程序看到對話框，或看不懂框 (包括超出框高度的草稿讀不到第一列)，每 `SMART_COMPACT_BOX_POLL_SEC` 秒重看，最多 `SMART_COMPACT_RESTORE_GIVEUP_SEC` 秒，claude 結束或有新的流程開始 (phase 不再是 `standby`) 就停。等的期間一樣寫 `box_wait_pid`
-- **不送的情況**：框是排隊的訊息，暫存位被占用而草稿以 `/` 開頭，或重看到期限都看不清楚，在 `smart-compact-restore.log` 留一行 `繼續 not sent (…)`。claude 已經結束時留 `claude is gone, nothing typed`。都不重試
+- **暫時看不清楚就重看**：`PostCompact` 看到對話框或看不懂的框 (例如 pane 停在退不出的 tmux mode) 時一樣交給背景程序。背景程序看到對話框，或看不懂框 (包括超出框高度的草稿讀不到第一列)，每 `SMART_COMPACT_BOX_POLL_SEC` 秒重看，最多 `SMART_COMPACT_RESTORE_GIVEUP_SEC` 秒，claude 結束或有新的流程開始 (phase 不再是 `standby`) 就停。等的期間一樣寫 `box_wait_pid`。這段期間使用者自己送出了 prompt (計畫流程的 `dirty` 變了) 就不送「繼續」，留 `繼續 not sent (a prompt went in meanwhile)`
+- **不送的情況**：框是排隊的訊息，暫存位被占用而草稿以 `/` 開頭，或重看到期限都看不清楚，在 `smart-compact-restore.log` 留一行 `繼續 not sent (…)`。claude 已經結束時留 `claude is gone, nothing typed`，送出流程進行到一半才結束時留 `claude is gone, nothing more typed`。都不重試
 - **nudge 移開後打回的草稿** (`retype`) 照舊不送「繼續」
 
 ### 有排隊的訊息時照常排 `/compact`

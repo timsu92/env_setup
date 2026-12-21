@@ -33,7 +33,7 @@
 - Ruling: spec 不改，照寫實作 — 2.1.353 重測：忙著時兩個 hook 同時跑 (16 次有 4 次搶錯)，閒著時依序，F3 測到的是閒著的情況，兩者不衝突 — 錯了的代價：無 (等記號被拿走在兩種情況都正確)
 - Ruling: 「繼續」改在 `PostCompact` 結束後的背景程序送 (框是草稿時)，沿用 `__forced_spawn_after`，新增 `how=continue`：先等 hook 結束 (同 `restore`) — spike 第 5 條：`PostCompact` 在跑時草稿的 hook 不開始，在 hook 裡送會等到逾時 — 錯了的代價：status 不受影響 (phase 已是 standby)，多一個背景程序
 - Ruling: 暫存位空著 (沒有暫存提示) 時用 Ctrl+S 暫存草稿再打「繼續」(`__box_stash_send`)，送出被接受時 Claude Code 把草稿叫回框裡 — spec 適用條件「暫存位空著時照舊用 Ctrl+S」，〈送「繼續」〉說「用同一套步驟」 — 錯了的代價：只差在暫存位空著時多一種按法，兩條都有測試
-- Ruling: Ctrl+S 路線送出後看框 `SMART_COMPACT_CONT_SETTLE_SEC` (2.5 秒)，草稿回來 (框是「繼續」以外的字、暫存提示消失) 就結束；最後 1 秒一直是「框剛好是『繼續』而暫存提示還在」才當成被擋下，按鍵前再看一次，用 Ctrl+E、Ctrl+U 清掉再 Ctrl+S 把草稿叫回；最後 1 秒一直是「框空、提示還在」(被接受卻沒叫回) 就按一次 Ctrl+S；其他情況不按鍵、note 說草稿在暫存位 (第 1 輪 I1、I3) — Enter 還沒被處理時框也是「繼續」加提示，太早清會刪掉隨後叫回的草稿；2.1.353 實測回合進行中草稿約 0.1 秒回來 (spike 第 7 條) — 錯了的代價：被擋下時多等 1.5 秒；Enter 慢過 1.5 秒以上才被處理的機器仍會誤清
+- Ruling: Ctrl+S 路線送出後看框 `SMART_COMPACT_CONT_SETTLE_SEC` (2.5 秒)，草稿回來 (框是「繼續」以外的字、暫存提示消失) 就結束；最後 1 秒一直是「框剛好是『繼續』而暫存提示還在」才當成被擋下，按鍵前再看一次，用 Ctrl+E、Ctrl+U 清掉再 Ctrl+S 把草稿叫回；最後 1 秒一直是「框空、提示還在」(被接受卻沒叫回) 就按一次 Ctrl+S；其他情況不按鍵、note 說草稿在暫存位 (第 1 輪 I1、I3) — Enter 還沒被處理時框也是「繼續」加提示，太早清會刪掉隨後叫回的草稿；2.1.353 實測回合進行中草稿約 0.1 秒回來 (spike 第 7 條) — 錯了的代價：被擋下時多等到 2.5 秒；Claude Code 處理 Enter 慢過 2.5 秒時仍會誤判 (hook 慢的情況由下一條處理)
 - Ruling: 送出流程暫停、背景程序重看框時，在 `standby` 把自己的 pid 寫進 `box_wait_pid` (`SEND_ON_PAUSE=__forced_cont_pause`)，`smart-compact status` 在 `standby` 而那個程序還活著時顯示「看不懂輸入框，「繼續」送不出去」(第 1 輪 I2，照 spec 故事 8) — `__phase_expired` 只在 `queued`/`stopping` 看 `box_wait_pid`，`standby` 寫了不影響逾時；檢查程序活著，背景程序被殺掉後這一列不會留著 — 錯了的代價：status 多一列
 - Ruling: 對話框與看不懂的框 (含高草稿讀不到第一列) 每 `SMART_COMPACT_BOX_POLL_SEC` 重看，最多 `SMART_COMPACT_RESTORE_GIVEUP_SEC`，claude 結束或 phase 不再是 `standby` 就停；排隊的訊息與 `/` 開頭照舊不送、留 note (第 1 輪 M3) — 前兩種過一下就會好，後兩種要使用者動手 — 錯了的代價：背景程序多活一陣子
 - Ruling: 送完後不比對草稿，只在 note 說明結果 — 送出流程的草稿由 Claude Code 原樣放回，Ctrl+S 路線的草稿在送出被接受時叫回，兩者都沒有程式打回的字 — 錯了的代價：草稿沒回來時只有 note
@@ -41,6 +41,9 @@
 
 - Ruling: `__send_draft` 第 6 步送的是一般文字 (不以 `/` 開頭) 時，框是空的而暫存提示還在不算完成 (第 1 輪發現) — 回合進行中排隊的一般文字要等自己的 hook 放行才把暫存草稿叫回框裡，太早放行的話草稿接在叫回的暫存草稿下面放回、暫存位空掉；`/compact` 不套用，因為沒有回合在跑時排在草稿的 hook 後面的 `/compact` 不叫回暫存草稿 (e2e `send-draft-turn-ends` 實測) — 錯了的代價：一般文字的叫回一直沒發生時要暫停到逾時
 - Ruling: `__send_draft` 加選填的 `SEND_ALIVE` (每次看框與按鍵前檢查)，「繼續」傳 `__proc_claude_alive`；claude 結束時馬上放棄並刪掉記號、拿走的記號與放行檔 (第 1 輪 M6) — 不然背景程序空等 118 秒，留下的記號會擋下之後 (resume) 的第一則 prompt — 錯了的代價：無
+
+- Ruling: Ctrl+S 路線判斷前，等 claude 在「繼續」的 Enter 之後 0.5 秒內開始的 hook 子程序 (`/bin/sh -c`) 都結束，再要框靜止 1 秒 (第 2 輪 N1) — 回合進行中「繼續」的 hook 跑多久，框就停在「框空、提示還在」多久 (2.1.353 實測)，任何 plugin 的 hook 慢過 2.5 秒都會被當成「被接受卻沒叫回」而提早按 Ctrl+S；看 claude 的子程序涵蓋別的 plugin 的 hook，smart-compact 自己留的記號做不到 — 錯了的代價：別的事件的長 hook 在 Enter 前就開始時多等，最多 `SMART_COMPACT_SEND_WAIT_SEC` 後不按鍵、note 說草稿在暫存位
+- Ruling: 重看框期間計畫流程的 `dirty` 變了 (使用者送出了自己的 prompt) 就不送「繼續」(第 2 輪 N3) — 那一輪已經讓 agent 接著做，再送會多一則訊息 — 錯了的代價：別的原因改到 `dirty` 時少送一次「繼續」，留 note
 
 ## Review Focus
 

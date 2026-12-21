@@ -25,22 +25,24 @@
 - F3 (#133) 同時改寫暫存位被占用時的流程、清框再打回與超出框高度的掃描：`__box_plan`、`__box_unwrap`、`__mux_put`、`__forced_box_compare`、`__forced_after_draft` 與草稿的測試列不動
 - 程式碼註解只寫現在的限制
 
-## 實測：圖片路徑貼在文字中間 (2026-12-20，Claude Code 2.1.346 與 2.1.351，e2e 的 `probe-image-path`、`probe-image-path2`)
+## 實測：圖片路徑貼在文字中間 (2026-12-21 重測，Claude Code 2.1.353，e2e 的 `probe-image-path`、`probe-image-path2`、`probe-two-images`、`probe-long-line`；2026-12-20 先在 2.1.346 與 2.1.351 量過，結論相同，只有 2.1.346 沒有 `attachments`)
 
 | 打法 | 框 | hook 的 `prompt` | model 收到 |
 |---|---|---|---|
-| `look at ` + 貼路徑 + ` please` | `look at [Image #1] please` | `look at [Image #1] please` | text、image、`[Image: source: …]` |
+| `look at ` + 貼路徑 + ` please` | `look at [Image #1] please` | `look at [Image #1] please`，`attachments` 一筆 | text、image、`[Image: source: …]` |
 | `/echo look at ` + 貼路徑 + ` please` | `/echo look at [Image #2] please` | 同框 | command 展開的 text、image、`Echo this: look at [Image #1] please` |
 | 開頭貼路徑 + ` after the image` | `[Image #3] after the image` | 同框 | text 加 image |
 | `/echo glued:` + 貼路徑 + `tail` | `/echo glued:[Image #4] tail` | 同框 | 有 image |
 | 貼 `attachments[].file_path` (tool-results 底下的路徑) | `/echo hook path [Image #5] end` | 同框 | 有 image |
-| 連貼兩次 | `/echo [Image #5] [Image #6] two` | `attachments` 兩筆 (同一個路徑) | 兩張 |
+| 連貼兩次 | `/echo [Image #6] [Image #7] two` | `attachments` 兩筆 (同一個路徑) | 兩張 |
 
 - **位置**：`[Image #N]` 出現在貼上的位置，前後不加也不吃空白。編號是新的
-- **`attachments` 只有 2.1.351 有**：2.1.346 的 payload 沒有這個欄位。兩版都有 `/tmp/claude-<uid>/<proj>/<session>/images/<N>.png`，也就是 smart compact 的 session 目錄 (`$SDIR`) 底下的 `images/`，N 是 `[Image #N]` 的編號
-- **打字也會變成貼上**：一次 `send-keys -l` 送約 800 字以上，Claude Code 當成貼上變成 `[Pasted text #N]`，slash command 因此整段被包進 `<pasted_content>`、不再是指令。分成每次 400 字以下的多次 `send-keys -l` (不用等) 就照打字收
+- **`attachments`**：2.1.353 有 (2.1.346 沒有)。`/tmp/claude-<uid>/<proj>/<session>/images/<N>.png` (smart compact 的 `$SDIR/images/`) 也還在，N 是 `[Image #N]` 的編號，只留作退路
+- **兩張圖**：先貼圖 A、游標移到開頭再貼圖 B，框與 prompt 是 `[Image #2] startmid [Image #1]`。`attachments` 是 A、B (編號的順序，不是文字的順序)；`images/1.png` 是 A、`images/2.png` 是 B
+- **打字也會變成貼上**：一次 `send-keys -l` 送 801 字就變成 `[Pasted text #N]`，slash command 因此整段被包進 `<pasted_content>`、不再是指令。分成每次 400 字以下的多次 `send-keys -l` 就照打字收
 - **換行**：`M-Enter` 在 slash command 裡一樣是真換行 (`/echo one\ntwo\nthree`)
-- **兩張圖** (`probe-two-images`，第 1 輪)：先貼圖 A、游標移到開頭再貼圖 B，框與 prompt 是 `[Image #2] startmid [Image #1]`。2.1.351 的 `attachments` 是 A、B (編號的順序，不是文字的順序)；兩版的 `images/1.png` 是 A、`images/2.png` 是 B
+- **tmux 的解析** (tmux 3.4)：`send-keys -l "- item"` 失敗 (invalid flag)，加 `--` 才行；`send-keys -l "abc;"` 打出 `abc` (結尾的 `;` 是指令分隔)，`send-keys -H 3b` 打出 `;`
+- **tmux role 的 tmux.conf** (`extended-keys on`、`extkeys`、`allow-passthrough on`)：`tmuxconf-*` 的四個 blocked 情境在它底下通過
 
 ## 決策
 
@@ -52,7 +54,7 @@
 - Ruling: 比對用「每一段在上一段之後最左邊的位置」找 (glob 的貪婪找法)，不回頭試別的位置 — 每個「空白或沒有」後面一定接確定的字，吃不吃空白是確定的，而只有 `*` 的 glob 用最左邊的找法本來就完整 (review M6) — 錯了的代價：無
 - Ruling: 比對前照舊讀到連續兩次一樣才比，不另外存放回當下的快照，也不再有 `unreadable` 與等框讀得完整的背景程序 — spec「讀一次當下的框」，寬鬆比對沒有讀不完整的情況 — 錯了的代價：無
 - Ruling: 程式自己放回時，原文分成文字、貼上、圖片三種段落依序送：文字用 `send-keys -l` 每次最多 200 個字元 (以 UTF-8 字元切，不切半個字)、換行用 `M-Enter`；貼上用 bracketed paste，內文有換行時後面補一個 `\n` (spike Q4)；圖片用 bracketed paste 貼絕對路徑，貼完等框裡的 `[Image #` 變多 (最多 2 秒) 再送下一段 — 實測打字超過約 800 字會被當成貼上，而貼上的 placeholder 與圖片是非同步出現的 — 錯了的代價：每 200 字多一次 tmux 呼叫
-- Ruling (第 1 輪改寫)：`[Image #N]` 先用 `$SDIR/images/<N>.*` (以編號對應)，沒有時用 `attachments` (一張圖一筆時，照編號由小到大對應，因為實測 `attachments` 是編號的順序、不是文字的順序)；兩種都找不到時那張圖打 `[圖片遺失 #N]`，不按 Enter，留 note 與一份原文 — 2.1.346 沒有 `attachments`，`images/<N>` 兩版都有而且對應精確 (2026-12-20 兩張圖的實測)；照字打回 `[Image #N]` 會看起來像真的 placeholder (review M1、M2) — 錯了的代價：Claude Code 改掉 `images/` 的位置時退回 `attachments`
+- Ruling (第 2 輪改寫)：`[Image #N]` 先用 `attachments` (一張圖一筆時，照編號由小到大對應，因為實測 `attachments` 是編號的順序、不是文字的順序)，那個檔不在時退回 `$SDIR/images/<N>.*` (以編號對應)；兩種都找不到時那張圖打 `[圖片遺失 #N]`，不按 Enter，留 note 與一份原文 — 2.1.353 有 `attachments` (2026-12-21 重測)，`images/<N>` 不是公開介面，只當退路；照字打回 `[Image #N]` 會看起來像真的 placeholder (review M1、M2) — 錯了的代價：`attachments` 的順序規則改掉時，有 `images/<N>` 也不會用到它
 - Ruling: 圖片路徑存在 `$SDIR/smart-compact-prompt-images` (一行一個 `file_path`)，跟 `smart-compact-prompt` 同時寫、同時刪 — 不改 `smart-compact-prompt` 的格式，既有讀它的程式與測試不用動 — 錯了的代價：多一個檔
 - Ruling (第 1 輪改寫)：原文的 `<pasted_content>` 與 `[Image #N]` 由 `__prompt_plan` 解析，`__pasted_split` 拿掉 (`__type_back` 改用 `__prompt_put` 之後沒有人用)，它的表格列改成驗 `__prompt_plan`；`__pasted_find`、`__pasted_expect` 留著給 `__mux_put` (F3 的範圍) — 錯了的代價：無
 - Ruling (第 1 輪改寫)：`/smart-compact-pause` 等指令後面多打的字 (`__type_back`) 也用 `__prompt_put` 放回，圖片照路徑還原，貼上照貼上 — 這是被擋下的 slash command，在 spec Problem Statement 與故事 16 的範圍內 (review I3)；原本只打回字，框裡出現一段看起來像 placeholder、其實沒有圖的 `[Image #N]` — 錯了的代價：指令後面的大段貼上放回成 placeholder，不再展開成字
@@ -61,6 +63,11 @@
 - Ruling (第 1 輪新增)：Claude Code 沒有放回 (slash command，或 restore 時暫存沒回來) 而這次沒有送出時，用 `__draft_save` 存一份原文 (有圖時接 `# images:` 與路徑)，note 寫出路徑；涵蓋 `differs`、`queued`、`dialog`/`unsure`/`tall`、放回前框被填、放回失敗、圖檔不見、hook 等不到結束 — `smart-compact-prompt` 回 idle 就刪，框裡又沒有它時原文會整則消失 (review I2)，照 `__forced_saved_keep` 的既有做法 — 錯了的代價：多留一個 0600 的檔
 - Ruling (第 1 輪新增)：每打一段文字就等框裡出現它 (最多 1 秒) 再打下一段 — 很長的文字連續送幾十段時 pty 可能把幾段併成一次讀，超過約 800 字就變成貼上 (review M4)；第 1 輪的全套 e2e 在負載下就看到測試自己連打三段 400 字被當成貼上，固定停 0.02 秒不夠可靠 — 錯了的代價：每 200 字多一次截圖；只有空白的一段會等滿 1 秒
 - Ruling (第 1 輪，不修)：打字放回時原文的 tab 會變成 Tab 鍵，框裡少那個字，比對結果是不同而不送 (review M5) — 方向安全，寫進文件的限制 — 錯了的代價：帶 tab 的 slash command 不自動送
+
+- Ruling (第 2 輪新增)：`__mux_type` 對以 `-` 開頭的一段加 `--`、結尾的 `;` 用 `send-keys -H 3b` 送 — tmux 3.4 實測兩者分別會失敗與少字 (re-review N1)；只在需要時加 `--`，其餘送法與 log 不變 — 錯了的代價：結尾 64 個以上的 `;` 一次送 (Claude Code 2.1.346 忽略 64 鍵以上的 send-keys，沒有在 2.1.353 量)
+- Ruling (第 2 輪新增)：外部 compact 時 nudge 留下的草稿檔存在 (就算過期不比對) 就當成可能移開過草稿，上面藏著列時不送 — re-review N4 (a)，方向安全 — 錯了的代價：那種罕見情況的很高 prompt 不自動送 (有留原文)
+- Ruling (第 2 輪，不修)：程式自己放回空框後的第二次比對仍套 `tall`，有移開過草稿又很高的 slash command 不會自動送 (re-review N4 (b)) — 方向安全，有留原文 — 錯了的代價：那種情況使用者要自己按 Enter
+- Ruling (第 2 輪，不修)：備份檔 `smart-compact-draft-saved.*` 不自動刪 (re-review N6)，與草稿備份一致
 
 ## Review Focus
 

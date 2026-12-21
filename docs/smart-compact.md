@@ -320,7 +320,7 @@ compact 完、帳號可用之後，讀一次框 (框正在變的話，讀到連�
 - **換行與空白**：原文的連續空白、tab 與換行都當成一個空白。框裡列與列之間只有換行時 (自動換行或使用者的換行，畫面上分不出來)，可以對原文的一個空白，也可以什麼都不對，因為英文在空白處換行時吃掉那個空白，中文換行時原文沒有空白。列中間看得到的空白一定要對原文的空白，所以使用者刪掉兩個字之間的空白時算不同。反過來，使用者只增減連續的空白，或在兩個字中間插入換行時看不出來，會送
 - **placeholder**：`[Pasted text #N +M lines]` 與 `[Pasted text #N]` 對原文裡的一段 `<pasted_content id="…">…</pasted_content id="…">` (hook 拿到的貼上包在這裡面，spike E1b)，`[Image #N]` 對原文裡的一個 `[Image #M]`，`[...Truncated text #N +M lines...]` (超過約 10000 字的 prompt 被放回時藏起中間那段) 與 `[✦ Team setup guide #N]` 對原文裡任意一段 (可以是空的)。內容、行數與編號都不比，placeholder 前後的空白也不比，因為 `[P]after` 與 `[P]` 換行再接 `after` 在原文裡一樣
 - **被切開的 placeholder**：placeholder 可能在空白處被換到下一列，也可能在字中間被硬切 (47 個中文字後面直接貼圖時切成 `[I` / `mage #1]`，E14 實測)。程式把框裡所有空白與列界拿掉再找 placeholder，等於同時試過「加空白接」與「直接接」
-- **框太高**：框的上下橫線有 `↑ N more` 或 `↓ N more` 時，看得到的那幾列要能在原文裡依序找到。上面沒有藏起來的列時要從原文開頭比起，下面沒有藏起來的列時 (游標在尾端，通常是這樣) 要比到原文結尾，所以使用者刪掉很高的 prompt 的最後幾列時算不同。上面藏著列、而這次流程有移開過草稿時不送 (`tall`)，因為藏起來的可能是接在 prompt 前面的草稿。看得到的第一列或最後一列剛好是半個 placeholder 時比不中，就不送
+- **框太高**：框的上下橫線有 `↑ N more` 或 `↓ N more` 時，看得到的那幾列要能在原文裡依序找到。上面沒有藏起來的列時要從原文開頭比起，下面沒有藏起來的列時 (游標在尾端，通常是這樣) 要比到原文結尾，所以使用者刪掉很高的 prompt 的最後幾列時算不同。上面藏著列、而這次流程有移開過草稿時不送 (`tall`)，外部 compact 時 nudge 留下的草稿就算已經過期不比對，也一樣算，因為藏起來的可能是接在 prompt 前面的草稿。看得到的第一列或最後一列剛好是半個 placeholder 時比不中，就不送
 - **找法**：每一段在上一段之後最左邊的位置找。列與列之間的「空白或沒有」後面一定接著確定的字，吃不吃空白只有一種可能，所以這樣找不會漏掉其實一樣的框
 
 比對的結果：
@@ -334,10 +334,11 @@ compact 完、帳號可用之後，讀一次框 (框正在變的話，讀到連�
 
 程式放回原文時 (`__prompt_put`) 照原文的段落依序送：
 
-- **文字**用打字 (`send-keys -l`)，換行用 `M-Enter`。一次打約 800 字以上會被 Claude Code 當成貼上 (slash command 因此整段被包進 `<pasted_content>`，不再是指令)，所以每次最多打 200 個字 (以 UTF-8 字元切)，每打一段就等框裡出現它 (最多 1 秒) 再打下一段，免得幾段被一起讀進去。分成 400 字以下的多次就照打字收 (2026-12-20 實測)。原文裡的 tab 打出去是 Tab 鍵 (補全)，框裡會少那個字，比對結果是不同而不送
+- **文字**用打字 (`send-keys -l`)，換行用 `M-Enter`。一次打約 800 字以上會被 Claude Code 當成貼上 (slash command 因此整段被包進 `<pasted_content>`，不再是指令)，所以每次最多打 200 個字 (以 UTF-8 字元切)，每打一段就等框的文字以它結尾 (最多 1 秒，只有空白的一段不等) 再打下一段，免得幾段被一起讀進去。分成 400 字以下的多次就照打字收 (2026-12-21 對 2.1.353 實測)。tmux 把以 `-` 開頭的參數當成選項、把結尾的 `;` 當成指令分隔，所以以 `-` 開頭的一段前面加 `--`，結尾的 `;` 改用 `send-keys -H 3b` 送 (tmux 3.4 實測；寫成 `\;` 會把前面的反斜線吃掉)。原文裡的 tab 打出去是 Tab 鍵 (補全)，框裡會少那個字，比對結果是不同而不送
 - **貼上** (`<pasted_content>` 裡的文字) 用 bracketed paste 照貼上放回，內文有換行時後面補一個換行 (Claude Code 包起來時吃掉了結尾的換行)。框裡會出現新的 `[Pasted text …]`，比對時一樣對那一段
-- **圖片** (`[Image #N]`) 用 bracketed paste 貼上圖檔的絕對路徑，效果跟把圖拖進 terminal 一樣，Claude Code 在貼上的位置變成新的 `[Image #K]`，前後不加也不吃空白，送出時帶著圖 (2026-12-20 對 2.1.346 與 2.1.351 實測，slash command 也一樣)。不用 `@路徑`，那是提及檔案，prompt 裡會留著路徑文字。`[Image #N]` 先用 Claude Code 放在 session 目錄的 `images/<N>.*` (以編號對應，兩版都有)，沒有時用 hook 拿到的 `attachments` (2.1.346 的 payload 沒有這個欄位)。`attachments` 的順序是編號的順序，不是文字裡的順序 (2.1.351 實測：先貼的圖在後面時，文字是 `[Image #2] … [Image #1]`，`attachments` 仍是 #1、#2)，所以只在一張圖一筆時照編號排序對應。強制流程擋下 prompt 時把這些路徑存在 `smart-compact-prompt-images`。兩個都找不到檔案時那張圖換成 `[圖片遺失 #N]`，看得出來不是 placeholder，程式不按 Enter
+- **圖片** (`[Image #N]`) 用 bracketed paste 貼上圖檔的絕對路徑，效果跟把圖拖進 terminal 一樣，Claude Code 在貼上的位置變成新的 `[Image #K]`，前後不加也不吃空白，送出時帶著圖 (2026-12-21 對 2.1.353 實測，slash command 也一樣)。不用 `@路徑`，那是提及檔案，prompt 裡會留著路徑文字。`[Image #N]` 用 hook 拿到的 `attachments`：它的順序是編號的順序，不是文字裡的順序 (2.1.353 實測：先貼的圖在後面時，文字是 `[Image #2] … [Image #1]`，`attachments` 仍是 #1、#2)，所以只在一張圖一筆時照編號排序對應。那個檔不在時退回 Claude Code 也放在 session 目錄的 `images/<N>.*` (以編號對應，2.1.353 也有；較舊的版本 payload 沒有 `attachments`，只有這個)。強制流程擋下 prompt 時把這些路徑存在 `smart-compact-prompt-images`。兩個都找不到檔案時那張圖換成 `[圖片遺失 #N]`，看得出來不是 placeholder，程式不按 Enter
 - 貼上與圖片的 placeholder 稍後才出現，所以每貼一次就等框變了 (圖片是等 `[Image #` 變多) 再送下一段，最多 2 秒
+- **在 tmux role 的 tmux.conf 底下也一樣**：`extended-keys on`、`terminal-features xterm*:extkeys` 與 `allow-passthrough on` 開著時，`M-Enter`、bracketed paste 與 Enter 照樣作用 (e2e 的 `tmuxconf-*` 情境)
 
 沒有送出時在 stderr (背景程序是 `smart-compact-restore.log`) 留下 `the blocked prompt was not resubmitted (input box: …)`，括號裡是 `input box: ` 接 `differs`、`tall`、`empty`、`dialog`、`queued` 或 `unsure`，或者 `put back, but an image file is gone`、`the keys or the paste that put it back failed`、`its UserPromptSubmit hook did not end`。有留一份時後面接 `; it is kept in <路徑>`。
 

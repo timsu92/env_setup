@@ -118,7 +118,13 @@ sd() { reset; cc_reset "$@"; echo "$HINT" > "$CC/hint"; echo 'my own stash' > "$
   cc_hook "$T/hooks/smart-compact.sh" "$TP"; cc_draw; seq_set "switch 2"; }
 k1() { keys | paste -sd' '; }
 # stop_follower: the follower a row left waiting for the box, so it touches no later row's box
-stop_follower() { local p; p="$(hw box_wait_pid)"; [ "${p:-0}" -gt 0 ] 2>/dev/null && kill "$p" 2>/dev/null; sleep 0.2; rm -f "$CC/hook" "$CC/on-capture"; }
+stop_follower() {
+  local p; p="$(hw box_wait_pid)"
+  if [ "${p:-0}" -gt 0 ] 2>/dev/null; then
+    python3 "$TESTS_DIR/lib/wait-processes.py" --terminate "$p" || exit 1
+  fi
+  rm -f "$CC/hook" "$CC/on-capture"
+}
 sd 'fix the bug'
 send PreToolUse --arg tool_name Bash; cc_settle
 ck send-busy-single-keys "<CR> /compact <CR> C-s" "$(k1)"

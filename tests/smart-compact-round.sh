@@ -473,7 +473,9 @@ export PATH="$T/cbin:$PATH"
 iso_guard "$PATH" "$T/cbin"
 rm -f "$VIOL"
 # gate_kill: ends every gate still running (one that waits for ever, a row's last act)
-gate_kill() { pkill -f -- "$T/smart-compact-common.sh" 2>/dev/null; sleep 0.2; }
+gate_kill() {
+  python3 "$TESTS_DIR/lib/wait-processes.py" --terminate --match "$T/smart-compact-common.sh" || exit 1
+}
 gfresh() {
   gate_kill
   fresh; : > "$FAKE_LOG"; rm -f "$T"/g-* "$PLANNED_FILE" "$HCOUNT" "$HCOUNT".* "$DONE_DIR"/*
@@ -1208,7 +1210,9 @@ hook_rcs() {
   done
   HRCS="${r% }"
 }
-hooks_kill() { pkill -f -- "$T/hooks/smart-compact" 2>/dev/null; sleep 0.3; }
+hooks_kill() {
+  python3 "$TESTS_DIR/lib/wait-processes.py" --terminate --match "$T/hooks/smart-compact.sh" || exit 1
+}
 # waits for the background hook of `send ... &` (pid in $1) for $2 seconds: done or running
 hook_done() {
   local i t; t="$(guard "$2")"

@@ -261,7 +261,7 @@ _sd_check() {
   else eq "the user's own stash is still stashed" "STASH saved draft" "$(stash_peek)"; fi
 }
 # _sd_payload: the draft put back still carries its pasted text and its image: submitted now, the prompt holds the
-# 12 pasted rows, and the request the mock gets holds them and an image block (2.1.346's payload has no
+# 12 pasted rows, and the request the mock gets holds them and an image block (2.1.346's payload had no
 # attachments field, so the image is checked in the request); that submit brings the user's stash back into the box
 _sd_payload() {
   local n p; n="$(nevents UserPromptSubmit)"

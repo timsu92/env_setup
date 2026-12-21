@@ -277,7 +277,7 @@ Ctrl+S 之後框沒有變空 (例如 2.1.336 在權限對話框開著時 Ctrl+S 
 
 整段中位數約 0.6 秒，CPU 爭用時約 1.1 秒 (spec F 的實測)。
 
-**由 prompt 或 handback 觸發時交給背景程序**：#133 的 e2e (2.1.346) 實測到，handback 的 `UserPromptSubmit` hook 當控制端時，草稿的 `UserPromptSubmit` hook 在那個 hook 結束之前都沒有開始，草稿一直排在佇列裡。`PreToolUse` 當控制端時，草稿的 hook 在按 Enter 時就開始。只測了這兩種，spec〈送「繼續」〉說「agent 忙著時兩個 hook 同時跑」(兩則排隊的 prompt 都不是在 hook 裡送的)，兩者不衝突但範圍不同，F5 送「繼續」時要重新確認它搶記號的條件。由 `UserPromptSubmit` 啟動的流程因此不在 hook 裡送，照〈輸入框看不懂時照常要求停下，等框看得懂才打 `/compact`〉開等框的背景程序，它等 hook 結束後馬上看框 (不先等 `SMART_COMPACT_BOX_POLL_SEC`)，再照這七步送。這段期間 `box_wait_pid` 是背景程序，所以 `smart-compact status` 會短暫顯示「看不懂輸入框，無法送指令」。由 `PreToolUse` 啟動時 hook 本身就是控制端，草稿的 hook 照常在按 Enter 時開始。
+**由 prompt 或 handback 觸發時交給背景程序**：#133 的 e2e 在 2.1.346 實測到 (2.1.353 照這個設計的 e2e 全部通過，序列化本身沒有在 2.1.353 單獨重測)，handback 的 `UserPromptSubmit` hook 當控制端時，草稿的 `UserPromptSubmit` hook 在那個 hook 結束之前都沒有開始，草稿一直排在佇列裡。`PreToolUse` 當控制端時，草稿的 hook 在按 Enter 時就開始。只測了這兩種，spec〈送「繼續」〉說「agent 忙著時兩個 hook 同時跑」(兩則排隊的 prompt 都不是在 hook 裡送的)，兩者不衝突但範圍不同，F5 送「繼續」時要重新確認它搶記號的條件。由 `UserPromptSubmit` 啟動的流程因此不在 hook 裡送，照〈輸入框看不懂時照常要求停下，等框看得懂才打 `/compact`〉開等框的背景程序，它等 hook 結束後馬上看框 (不先等 `SMART_COMPACT_BOX_POLL_SEC`)，再照這七步送。這段期間 `box_wait_pid` 是背景程序，所以 `smart-compact status` 會短暫顯示「看不懂輸入框，無法送指令」。由 `PreToolUse` 啟動時 hook 本身就是控制端，草稿的 hook 照常在按 Enter 時開始。
 
 **不符預期時暫停**：任何一步看到對話框或看不懂的框 (`unsure`)，或者超過 `SMART_COMPACT_SEND_GRACE_SEC` (1 秒) 還沒等到這一步預期的框，就不按下一個鍵，改成每 `SMART_COMPACT_SEND_PAUSE_POLL_SEC` (0.5 秒) 重看一次，等框回到這一步預期的狀態再繼續。暫停期間強制流程把自己的 pid 寫進 `box_wait_pid`，所以 `smart-compact status` 跟等框的背景程序一樣顯示「看不懂輸入框，無法送指令」，繼續時清回 0 (在背景程序裡本來就是它的 pid，不動)。不另外偵測使用者是不是在打字，因為整段只有約 0.6 秒，但按 Ctrl+S 之前一定確認暫存提示已經不見：框裡有字而提示還在，代表暫存位沒有被叫空，框裡是使用者剛打的字，這時按 Ctrl+S 會把它存進暫存位、蓋掉暫存草稿，所以照暫停處理 (等框變空，或逾時後草稿接在使用者的字後面放回)。提示被通知列蓋住而看不到時照樣按。暫存草稿跟輸入框草稿一字不差 (只差空白也算) 時第 3 步永遠不成立，就照暫停與下面的逾時處理。
 
@@ -287,7 +287,7 @@ Ctrl+S 之後框沒有變空 (例如 2.1.336 在權限對話框開著時 Ctrl+S 
 - **handback 一律放行，不拿走記號**：`<task-notification>` 與 `<agent-message` 開頭的 prompt 被擋下會被 Claude Code 直接丟掉
 - **等放行檔**：放行檔的內容跟記號一樣才算。控制端程序不在了、entry 收到 TERM 或 HUP，或者等滿 `SMART_COMPACT_SEND_WAIT_SEC` (120 秒，Claude Code 給 `UserPromptSubmit` 的 timeout 長得多，所以逾時由這裡決定) 時也一樣 block，輸入框草稿絕不送出。逾時時草稿可能跟還在框裡的暫存草稿接在一起，中間隔一個換行
 - **過期的記號**：沒有放行檔、控制端程序也不在，而且寫下超過 `SMART_COMPACT_SEND_WAIT_SEC` 的記號才算過期，直接刪掉，那則 prompt 照兩個流程的規則處理。Enter 沒有變成 prompt 時留下的記號因此不會擋到很久以後真正要送的 prompt。有放行檔就表示控制端已經按過 Enter (放棄時也會寫)，所以不論多晚都擋下，因為草稿的 hook 可能被別的 `UserPromptSubmit` hook 往後推到控制端放棄之後。代價是 Enter 沒有變成 prompt 時，下一則 prompt 會被擋一次 (放回框裡、有備份)
-- **Esc**：hook 等待中使用者按 Esc，Claude Code 取消這個 hook (送 TERM，控制端的 hook 也一起被取消)，之後把同一則 prompt 再送一次 (2.1.346 的 e2e `send-draft-pause-esc` 實測)。所以收到 TERM 或 HUP 時 hook 把拿走的記號放回去再 block，再送的那一次一樣被當成輸入框草稿擋下，不會落到強制流程變成要重送的 prompt。這時 phase 可能停在 `queued`，等下一個事件依逾時規則處理
+- **Esc**：hook 等待中使用者按 Esc，Claude Code 取消這個 hook (送 TERM，控制端的 hook 也一起被取消)，之後把同一則 prompt 再送一次 (e2e `send-draft-pause-esc`，2.1.346 實測，2.1.353 通過同一個情境)。所以收到 TERM 或 HUP 時 hook 把拿走的記號放回去再 block，再送的那一次一樣被當成輸入框草稿擋下，不會落到強制流程變成要重送的 prompt。這時 phase 可能停在 `queued`，等下一個事件依逾時規則處理
 - **使用者在流程中自己送出的 prompt**：排在輸入框草稿之後，記號已經被拿走，照兩個流程現有的規則處理 (`queued` 時放行並記 `ahead=1`)
 
 **控制端放棄時**：hook 已經不在等，或某個鍵送不出去，就不再按任何鍵。離 hook 的等待結束不到 2 秒時也不再按鍵，免得鍵落在 hook 放回草稿之後。框裡還留著打到一半或沒送出的 `/compact …` 時，只要剩下的是它的開頭就用 Ctrl+E、Ctrl+U 清掉，因為草稿接在它後面放回的話，使用者一按 Enter 草稿就變成 compact 的指示。之後寫下放行檔，草稿的 hook 不論什麼時候開始都會立刻 block。`/compact` 沒送出時照不能啟動的規則把流程放回去並直接切帳號，輸入框草稿由 Claude Code 放回框裡，stderr 說明備份在哪裡。`/compact` 送出了而它叫回的暫存草稿存不回暫存位時，流程照常進行，stderr 說明暫存草稿在框裡、草稿接在它下面。

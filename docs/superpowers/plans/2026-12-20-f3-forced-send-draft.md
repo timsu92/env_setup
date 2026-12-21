@@ -40,7 +40,7 @@ __send_draft <text> <backend words...>
 - 第 1 步也會確認草稿不以 `/` 開頭，超出框高度時移游標讀第一列 (`__box_slash_first`，F4 的 nudge 呼叫 `__send_draft` 前也該用 `__box_look` 或它判斷)
 - 回傳：`0` 七步都完成，`<text>` 已送出、hook 已放行；`1` 還沒按任何鍵 (框不是 `draft`、草稿以 `/` 開頭、記號寫不進去)，呼叫端可以重新判斷；`2` 已送出輸入框草稿但 `<text>` 沒有送出；`3` `<text>` 打進框裡但沒有送出 (剩下的部分能清就先清掉)；`4` `<text>` 送出了，但它叫回的暫存草稿存不回暫存位，留在框裡 (草稿接在下面放回、暫存位空的)。2 到 4 都已寫放行檔，草稿一定被擋下
 - hook 拿走記號之後，回傳前會等它結束 (最多 1 秒)，所以呼叫端回傳後看到的框就是之後的樣子。2 到 4 之後呼叫端要重新看框，不能直接重試
-- 不能在**被送的那個 session** 的 `UserPromptSubmit` hook 裡呼叫 (草稿的 hook 要等它結束才會跑，2.1.346 實測 handback 的 hook 當控制端的情況)。從別的 session 的 hook 送 (F4 的 nudge) 不受限
+- 不能在**被送的那個 session** 的 `UserPromptSubmit` hook 裡呼叫 (草稿的 hook 要等它結束才會跑，2.1.346 實測 handback 的 hook 當控制端的情況，2.1.353 的 e2e 照這個限制通過)。從別的 session 的 hook 送 (F4 的 nudge) 不受限
 - 離 hook 等待結束 (`SMART_COMPACT_SEND_WAIT_SEC`) 不到 2 秒時不再按鍵
 - `<text>` 是 `/compact …` 或「繼續」都可以：第 6 步「框不再是 `<text>`」不成立就暫停，所以「繼續」被擋時不會按 Ctrl+S
 - hook 端：`__send_draft_hook <session dir>`，entry 在 `UserPromptSubmit` 一開始呼叫，`0` 表示這則就是輸入框草稿、已輸出 block，entry 直接結束不跑兩個流程

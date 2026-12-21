@@ -1,12 +1,12 @@
 # Spike：有沒有一個鍵能把輸入框的游標跳到草稿開頭，實測結果
 
 - **目的**：#133 review 的 I3。草稿比框高 (上橫線是 `↑ N more`) 時看不到第一列，以 `/` 開頭的草稿會被當成一般草稿送出，而內建指令 (`/clear`、`/exit`…) 不經過 `UserPromptSubmit`，送出就執行。想找一個鍵讓第一列捲進畫面，只讀那一列
-- **Claude Code 版本**：2.1.346 與 2.1.351 (image `smart-compact-e2e:<版本>`)，Docker、`--network none`，worktree 唯讀掛載，tmux 100x30
-- **probe**：`/tmp/claude-1000/s/601234057246/scratchpad/f3/spike/jump.sh`，輸出 `jump-2.1.346.out`、`jump2-2.1.346.out`、`jump2-2.1.351.out` (同目錄)。每個候選鍵都重新開一個 Claude Code，打 15 行草稿 (第一行 `/clear first line`，之後 `line 2` 到 `line 15`，每行用 Alt+Enter 換行)，游標停在最後一列行尾，框顯示 10 列、上橫線是 `↑ 5 more`。按下候選鍵後記下游標位置與框的上下橫線，再打一個 `X` 看游標實際在哪裡
+- **Claude Code 版本**：2.1.353 (image `smart-compact-e2e:<版本>`)，先前在 2.1.346 與 2.1.351 跑過同一組，結果相同，Docker、`--network none`，worktree 唯讀掛載，tmux 100x30
+- **probe**：`/tmp/claude-1000/s/601234057246/scratchpad/f3/spike/jump.sh`，輸出 `jump3-2.1.353.out` (2.1.346、2.1.351 的是 `jump-2.1.346.out`、`jump2-2.1.346.out`、`jump2-2.1.351.out`，同目錄)。每個候選鍵都重新開一個 Claude Code，打 15 行草稿 (第一行 `/clear first line`，之後 `line 2` 到 `line 15`，每行用 Alt+Enter 換行)，游標停在最後一列行尾，框顯示 10 列、上橫線是 `↑ 5 more`。按下候選鍵後記下游標位置與框的上下橫線，再打一個 `X` 看游標實際在哪裡
 
 ## 結論：沒有一個鍵能跳到草稿開頭
 
-兩個版本的結果完全一樣：
+2.1.353 的結果如下 (2.1.346、2.1.351 完全一樣，`\e[H`、`\e[1;3H`、`\e<`、`\e[7^`、`Escape <`、`C-x C-Home`、`C-g`、`M-a` 只在這兩個版本測過)：
 
 | 按鍵 | 結果 |
 |---|---|

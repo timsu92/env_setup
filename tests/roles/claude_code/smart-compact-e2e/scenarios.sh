@@ -138,6 +138,35 @@ s_blocked_slash_two_images() {
   eq "the first [Image #N] is image b, as before" "$(sha256sum < "$HOME/work/b.png")" "$(sha256sum < "$(ls "$sd"/images/"$k1".* | head -n1)")"
   eq "the second is image a" "$(sha256sum < "$HOME/work/a.png")" "$(sha256sum < "$(ls "$sd"/images/"$k2".* | head -n1)")"
 }
+# (#136 review) a blocked slash command with list items and a line ending in ;: typed back, `- ` lines and the ;
+# included (tmux reads a piece starting with - as a flag and a ; ending it as a separator)
+s_blocked_slash_bullets() {
+  e2e_setup
+  mkdir -p "$CL/commands"; printf 'Echo this: $ARGUMENTS\n' > "$CL/commands/echo.md"
+  e2e_launch
+  big_context
+  threshold
+  lit "/echo items"; key M-Enter; tmux send-keys -t "$PANE" -l -- "- one"; key M-Enter
+  tmux send-keys -t "$PANE" -l -- "- two"; tmux send-keys -t "$PANE" -H 3b; sleep 0.5
+  snap before
+  local n; n="$(nevents UserPromptSubmit)"
+  key Enter
+  wait_event 40 PostCompact 1 || bad "$SCEN" "PostCompact" "none in 40 s"
+  wait_event 20 UserPromptSubmit $((n + 2)) || true
+  e2e_wait 10 idle
+  ok "compacted once and switched once" test "$(compacts)/$(switched)" = 1/1
+  eq "the blocked command was the one typed" '"/echo items\n- one\n- two;"' "$(events UserPromptSubmit .prompt | sed -n "$((n + 1))p")"
+  eq "resubmitted as it was" '"/echo items\n- one\n- two;"' "$(events UserPromptSubmit .prompt | tail -n1)"
+  ok "the model got the expanded command" _blocks_have 'Echo this: items'
+  ok "the box is empty afterwards" box_empty
+}
+# (#136, tmux role) the same blocked-prompt scenarios under the tmux role's tmux.conf (extended keys, passthrough):
+# M-Enter, bracketed paste and Enter still do what they do without it
+s_tmuxconf_blocked_multiline() { E2E_TMUX_CONF=1 s_blocked_multiline; ok "the server ran with extended-keys on" _extkeys_on; }
+s_tmuxconf_blocked_paste() { E2E_TMUX_CONF=1 s_blocked_paste; ok "the server ran with extended-keys on" _extkeys_on; }
+s_tmuxconf_blocked_slash_image() { E2E_TMUX_CONF=1 s_blocked_slash_image; ok "the server ran with extended-keys on" _extkeys_on; }
+s_tmuxconf_blocked_slash_bullets() { E2E_TMUX_CONF=1 s_blocked_slash_bullets; ok "the server ran with extended-keys on" _extkeys_on; }
+_extkeys_on() { [ "$(tmux show -sv extended-keys 2>/dev/null)" = on ]; }
 # (#136) a long blocked slash command is typed back in pieces, so it goes back as a command, not a paste
 s_blocked_slash_long() {
   e2e_setup

@@ -1896,6 +1896,13 @@ FAKE_BUFFER_DIR="$T/pbuf" FAKE_ON_SEND='[ "$1" = paste-buffer ] && cat "$FAKE_SE
   --argjson attachments "[{\"type\":\"image\",\"media_type\":\"image/png\",\"file_path\":\"$T/pic.png\"}]"
 typer_gone
 ck "pause-cmd-image-pasted" "keys=see | later paste=$T/pic.png" "keys=$(grep ' send-keys ' "$FAKE_LOG" | sed 's/.* -t %3 //' | paste -sd'|') paste=$(cat "$T/pasted" 2>/dev/null)"
+# (#136 review) not put back (the user has a draft): the copy has the pastes' text in place and the image paths
+set_state phase=standby; : > "$FAKE_LOG"
+FAKE_SCREEN="$T/screen-draft" FAKE_CURSOR="12 1 0" SEND_CWD="$R" send UserPromptSubmit \
+  --arg prompt $'/smart-compact-pause see [Image #1] and \n\n<pasted_content id="7f">\nl1\nl2\nl3\nl4\n</pasted_content id="7f">\n' \
+  --argjson attachments "[{\"type\":\"image\",\"media_type\":\"image/png\",\"file_path\":\"$T/pic.png\"}]"
+typer_gone
+ck "pause-cmd-kept-with-images" "see [Image #1] and l1${NL}l2${NL}l3${NL}l4${NL}${NL}# images:${NL}$T/pic.png" "$(cat "$SDIR/smart-compact-typeback" 2>/dev/null)"
 # the typer waits for the registered hook (the entry, which may still run the forced flow) to end, not
 # only for the planned flow: here the planned flow runs on its own with a stand-in entry pid that
 # lives on after it. Nothing is typed while the stand-in lives, the text lands once it has ended.

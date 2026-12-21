@@ -328,14 +328,14 @@ __type_back() {
   backend="$(__mux_backend)"
   if [ -z "$backend" ]; then
     echo "smart-compact: no tmux, so the text after the command was not put back into the input box (kept in smart-compact-typeback)" >&2
-    __typeback_save "$text"
+    __typeback_save "$(__prompt_copy "$text" "$images")"
     return 0
   fi
   read -r -a bw <<< "$backend"
   (
     trap - EXIT TERM HUP
     __RC_FILE=''
-    keep() { __typeback_save "$text" "$token"; builtin exit 0; }
+    keep() { __typeback_save "$(__prompt_copy "$text" "$images")" "$token"; builtin exit 0; }
     current() { [ "$(cat "$SDIR/smart-compact-typeback.token" 2>/dev/null)" = "$token" ]; }
     # The hook has to be over first: Claude Code may not take keys into the box while it runs.
     hook_over=0

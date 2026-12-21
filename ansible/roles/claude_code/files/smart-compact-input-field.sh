@@ -194,13 +194,22 @@ __mux_cr() {
 }
 
 # __mux_type <backend words...> <text>: types one line into the box without a CR (a newline would
-# submit). The backend's rc.
+# submit). tmux reads an argument starting with - as a flag unless -- comes first, and a ; ending the
+# last argument as a command separator, so text starting with - gets a --, and the ;s it ends with go as
+# hex keys (3b). The backend's rc.
 __mux_type() {
+  local __t="$4" __n=0 __k=()
   case "$4" in *$'\n'*|'') return 1 ;; esac
-  case "${1:-}" in
-    tmux) tmux -S "$2" send-keys -l -t "$3" "$4" >/dev/null 2>&1 ;;
-    *) return 1 ;;
-  esac
+  [ "${1:-}" = tmux ] || return 1
+  while [ "${__t%;}" != "$__t" ]; do __t="${__t%;}"; __n=$((__n + 1)); done
+  if [ -n "$__t" ]; then
+    case "$__t" in
+      -*) tmux -S "$2" send-keys -l -t "$3" -- "$__t" >/dev/null 2>&1 || return ;;
+      *) tmux -S "$2" send-keys -l -t "$3" "$__t" >/dev/null 2>&1 || return ;;
+    esac
+  fi
+  while [ "$__n" -gt 0 ]; do __k+=(3b); __n=$((__n - 1)); done
+  [ "${#__k[@]}" = 0 ] || tmux -S "$2" send-keys -t "$3" -H "${__k[@]}" >/dev/null 2>&1
 }
 
 # __mux_key <backend words...> <key...>: named keys in one call.
@@ -1133,6 +1142,26 @@ __prompt_plan() {
       printf "C%s\036%s", NI, OUT }' </dev/null
 }
 
+# __prompt_text <prompt>: the prompt with each <pasted_content> replaced by its text, for a copy a person reads.
+__prompt_text() {
+  local rec t=''
+  while IFS= read -r -d $'\036' rec; do
+    case "${rec:0:1}" in
+      T) t+="${rec:1}" ;;
+      N) t+=$'\n' ;;
+      I) t+="[Image #${rec:1}]" ;;
+      P) rec="${rec:1}"; case "$rec" in *$'\n'*) rec="${rec%?}" ;; esac; t+="$rec" ;;
+    esac
+  done < <(__prompt_plan "$1")
+  printf '%s' "$t"
+}
+
+# __prompt_copy <prompt> <image paths, one per line>: __prompt_text, then the image paths under "# images:".
+__prompt_copy() {
+  __prompt_text "$1"
+  [ -z "$2" ] || printf '\n\n# images:\n%s' "$2"
+}
+
 # __prompt_box_count <socket> <pane> <placeholder start without spaces>: how many the box shows
 __prompt_box_count() {
   local __t
@@ -1143,22 +1172,21 @@ __prompt_box_count() {
 }
 
 # __prompt_image <N> <the N of every [Image #N]> <image paths, one per line> <session dir>: the file of [Image #N]:
-# <session dir>/images/<N>.*, where Claude Code keeps it, else the path of attachments that goes with N
-# (attachments are in the order of N, not of the text; only when there is one per image). Nothing when neither
-# is a readable file.
+# the path of attachments that goes with N (attachments are in the order of N, not of the text; only when
+# there is one per image), else <session dir>/images/<N>.*, where Claude Code also keeps it (a fallback: no
+# attachments before 2.1.351). Nothing when neither is a readable file.
 __prompt_image() {
-  local f i
+  local f='' i
   local -a nums paths
-  f="$(compgen -G "$4/images/$1.*" | head -n 1)"
+  read -r -a nums <<< "$2"
+  [ -n "$3" ] && mapfile -t paths <<< "$3"
+  if [ "${#paths[@]}" = "${#nums[@]}" ]; then
+    mapfile -t nums < <(printf '%s\n' "${nums[@]}" | sort -n)
+    for ((i = 0; i < ${#nums[@]}; i++)); do [ "${nums[i]}" = "$1" ] && { f="${paths[i]}"; break; }; done
+  fi
   if [ -z "$f" ] || [ ! -r "$f" ]; then
-    f=''
-    read -r -a nums <<< "$2"
-    [ -n "$3" ] && mapfile -t paths <<< "$3"
-    if [ "${#paths[@]}" = "${#nums[@]}" ]; then
-      mapfile -t nums < <(printf '%s\n' "${nums[@]}" | sort -n)
-      for ((i = 0; i < ${#nums[@]}; i++)); do [ "${nums[i]}" = "$1" ] && { f="${paths[i]}"; break; }; done
-      [ -n "$f" ] && [ -r "$f" ] || f=''
-    fi
+    f="$(compgen -G "$4/images/$1.*" | head -n 1)"
+    [ -n "$f" ] && [ -r "$f" ] || f=''
   fi
   printf '%s' "$f"
 }
@@ -1166,20 +1194,26 @@ __prompt_image() {
 # __prompt_put <backend words...> <prompt> <image paths, one per line> <session dir>: puts the prompt into
 # the box without a CR. Text is typed (a newline is M-Enter), each paste pasted, and each image pasted as
 # its file's path (__prompt_image). Claude Code takes a long typed text for a paste (around 800 characters
-# read at once), hence at most 200 per send-keys, each waited for in the box (up to 1 s) so that pieces are
-# not read together. A paste and an image show up a moment later, so the next key waits for them (up to 2 s). rc 0, 1 when a key or a paste failed,
+# read at once), hence at most 200 per send-keys, each waited for until the box ends with it (up to 1 s) so
+# that pieces are not read together. A paste and an image show up a moment later, so the next key waits for them (up to 2 s). rc 0, 1 when a key or a paste failed,
 # 2 when an image file is missing (SMART_COMPACT_IMAGE_MISSING typed in its place).
 __prompt_put() {
-  local rec kind nums='' f before i rc=0
+  local rec kind nums='' f before want now i rc=0
   [ "${1:-}" = tmux ] || return 1
   while IFS= read -r -d $'\036' rec; do
     kind="${rec:0:1}" rec="${rec:1}"
     case "$kind" in
       C) nums="$rec" ;;
       T)
-        before="$(__mux_box_text "$2" "$3")"
+        # (spaces alone do not show in __mux_box_text, so they are not waited for)
+        case "$rec" in *[![:space:]]*) ;; *) __mux_type "$1" "$2" "$3" "$rec" || return 1; continue ;; esac
+        before="$(__mux_box_text "$2" "$3")" want="${rec//[[:space:]]/}"
         __mux_type "$1" "$2" "$3" "$rec" || return 1
-        for ((i = 0; i < 20; i++)); do [ "$(__mux_box_text "$2" "$3")" != "$before" ] && break; sleep 0.05; done ;;
+        for ((i = 0; i < 20; i++)); do
+          now="$(__mux_box_text "$2" "$3")"
+          [ "$now" != "$before" ] && [[ "$now" == *"$want" ]] && break
+          sleep 0.05
+        done ;;
       N) __mux_key "$1" "$2" "$3" M-Enter || return 1 ;;
       P)
         before="$(__mux_box_text "$2" "$3")"

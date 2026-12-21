@@ -175,11 +175,14 @@ case "$1" in
   *) exit 0 ;;
 esac
 shift
-lit=0 xcmd=0 keys=()
+lit=0 xcmd=0 hex=0 keys=()
 while [ $# -gt 0 ]; do
-  case "$1" in -l) lit=1 ;; -X) xcmd=1 ;; -t) shift ;; *) keys+=("$1") ;; esac
+  case "$1" in -l) lit=1 ;; -X) xcmd=1 ;; -H) hex=1 ;; --) ;; -t) shift ;; *) keys+=("$1") ;; esac
   shift
 done
+# -H: each key a hex byte, typed as text
+if [ "$hex" = 1 ]; then t=''; for k in "${keys[@]}"; do t+="$(printf "\\x$k")"; done; keys=("$t"); lit=1; fi
+[ "$lit" = 1 ] && [ "${#keys[@]}" = 0 ] && { draw; exit 0; }
 if [ "$xcmd" = 1 ]; then
   # (only copy mode's cancel; the fake tmux runs this only while the pane is in a mode)
   [ "${keys[*]}" = cancel ] && [ -e "$CC/copy-mode" ] || exit 1

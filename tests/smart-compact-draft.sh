@@ -554,13 +554,23 @@ ck pc-slash-image-missing "keys=/echo look at ${NL}[圖片遺失 #2]${NL} please
 cc_reset; cp "$T/images2.list" "$CC/images"
 PC_SETUP="printf '%s\\n' '$T/a.png' '$T/b.png' > '$SDIR/smart-compact-prompt-images'" pc '/echo [Image #2] mid [Image #1]'
 ck pc-slash-two-images-order "order=$T/b.png|$T/a.png keys=<CR>" "order=$(paste -sd'|' "$CC/pasted-images" 2>/dev/null) keys=$(keys | tail -n1)"
-# images/<N> first (keyed by the number), attachments for an image it does not have
+# attachments first, images/<N> (keyed by the number) for an image whose attachment is gone
 cc_reset; printf '%s\n' "$SDIR/images/1.png" "$T/b.png" > "$CC/images"
 PC_SETUP="mkdir -p '$SDIR/images'; : > '$SDIR/images/1.png'; printf '%s\\n' '$T/gone.png' '$T/b.png' > '$SDIR/smart-compact-prompt-images'" pc '/echo [Image #2] mid [Image #1]'
 ck pc-slash-two-images-mixed "order=$T/b.png|$SDIR/images/1.png keys=<CR>" "order=$(paste -sd'|' "$CC/pasted-images" 2>/dev/null) keys=$(keys | tail -n1)"
 # the image's placeholder shows a moment after the paste: the text after it waits for it
 cc_reset; img_setup; : > "$CC/image-late"; PC_SETUP="printf '%s\\n' '$T/pic.png' > '$SDIR/smart-compact-prompt-images'" pc '/echo look at [Image #2] please'
 ck pc-slash-image-late "sent=/echo look at [Image #1] please${NL}<CR>" "sent=$(cat "$CC/submitted" 2>/dev/null)"
+# (#136 review) tmux reads a typed piece starting with - as a flag (so it goes after --) and a ; ending it as a
+# command separator (so trailing ;s go as hex keys)
+cc_reset; pc $'/echo\n- a\n- b'
+ck pc-slash-bullets "keys=/echo${NL}M-Enter${NL}-- - a${NL}M-Enter${NL}-- - b${NL}<CR> sent=/echo${NL}- a${NL}- b${NL}<CR>" "keys=$(keys) sent=$(cat "$CC/submitted" 2>/dev/null)"
+cc_reset; pc $'/echo a;\nb;;'
+ck pc-slash-semicolons "keys=/echo a${NL}-H 3b${NL}M-Enter${NL}b${NL}-H 3b 3b${NL}<CR> sent=/echo a;${NL}b;;${NL}<CR>" "keys=$(keys) sent=$(cat "$CC/submitted" 2>/dev/null)"
+# a piece of spaces only between two images is not waited for (it does not show in the box's text)
+cc_reset; printf '%s\n' "$T/a.png" "$T/b.png" > "$CC/images"
+PC_SETUP="printf '%s\\n' '$T/a.png' '$T/b.png' > '$SDIR/smart-compact-prompt-images'" pc '/echo [Image #1] [Image #2]'
+ck pc-slash-space-between-images "keys=<CR> fast=yes" "keys=$(keys | tail -n1) fast=$([ "$(cat "$CC/ncap")" -lt 30 ] && echo yes || echo "no: $(cat "$CC/ncap") captures")"
 # CJK text is cut by characters, at most 200 per send-keys
 CJK250="/echo $(printf '中%.0s' $(seq 250))"
 cc_reset; pc "$CJK250"

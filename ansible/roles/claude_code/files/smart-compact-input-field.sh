@@ -486,20 +486,26 @@ __box_unlock() {
 }
 
 # __box_goto <socket> <pane> <row>: from BV_at (a fresh __box_view) to <row> of the draft by Up or Down,
-# then up to 1 s for the screen to show the cursor there with the same total. 1 otherwise, and the
-# caller moves no more: keys still on their way would add up with any count taken from this screen.
+# at most 40 keys at a time, each batch followed by up to 1 s for the screen to show the cursor where it
+# counted with the same total, and the next batch counted from that screen. 1 otherwise, and the caller
+# moves no more: keys still on their way would add up with any count taken from this screen.
 __box_goto() {
-  local n k i total="$BV_total"
-  local -a keys=()
-  n=$(($3 - BV_at)) k=Down
-  [ "$n" -ge 0 ] || n=$((-n)) k=Up
-  for ((i = 0; i < n; i++)); do keys+=("$k"); done
-  [ "$n" = 0 ] || __box_send_keys tmux "$1" "$2" "${keys[@]}" || return 1
-  for ((i = 0; i < 10; i++)); do
-    __box_view "$1" "$2" && [ "$BV_total" = "$total" ] && [ "$BV_at" = "$3" ] && return 0
-    sleep 0.1
+  local n k i b want total="$BV_total"
+  local -a keys
+  while [ "$BV_at" != "$3" ]; do
+    n=$(($3 - BV_at)) k=Down
+    [ "$n" -ge 0 ] || n=$((-n)) k=Up
+    b=$n; [ "$b" -le 40 ] || b=40
+    if [ "$k" = Up ]; then want=$((BV_at - b)); else want=$((BV_at + b)); fi
+    keys=(); for ((i = 0; i < b; i++)); do keys+=("$k"); done
+    __mux_key tmux "$1" "$2" "${keys[@]}" || return 1
+    for ((i = 0; i < 10; i++)); do
+      __box_view "$1" "$2" && [ "$BV_total" = "$total" ] && [ "$BV_at" = "$want" ] && break
+      sleep 0.1
+    done
+    [ "$i" -lt 10 ] || return 1
   done
-  return 1
+  return 0
 }
 
 # __box_tall_scan <socket> <pane>: every row of a box taller than the screen, in TS_ROWS (TS_N rows),
@@ -1022,6 +1028,7 @@ SMART_COMPACT_SEND_WAIT_SEC="${SMART_COMPACT_SEND_WAIT_SEC:-120}"
 # A step whose box is not there yet after this long counts as unexpected: paused, looked at less often.
 SMART_COMPACT_SEND_GRACE_SEC="${SMART_COMPACT_SEND_GRACE_SEC:-1}"
 SMART_COMPACT_SEND_PAUSE_POLL_SEC="${SMART_COMPACT_SEND_PAUSE_POLL_SEC:-0.5}"
+SMART_COMPACT_SEND_RELEASE_TTL_SEC="${SMART_COMPACT_SEND_RELEASE_TTL_SEC:-600}"
 
 # __send_draft_files <dir>: SEND_MARK, SEND_TAKEN and SEND_RELEASE in <dir>.
 __send_draft_files() {
@@ -1050,9 +1057,17 @@ __send_draft_hook() {
   read -r _ _ at <<< "$tok"
   case "$at" in ''|*[!0-9]*) at=0 ;; esac
   rel=''; { read -r rel < "$SEND_RELEASE"; } 2>/dev/null
-  # Released means the Enter went out: whatever comes first is blocked however late it is. A mark is
-  # stale only with no release, no control process, and past the wait.
-  if [ "$rel" != "$tok" ] && [ $(( $(date +%s) - at )) -ge "$SMART_COMPACT_SEND_WAIT_SEC" ] && ! __send_token_live "$tok"; then
+  # Released means the Enter went out: whatever comes first is blocked however late it is, up to
+  # SMART_COMPACT_SEND_RELEASE_TTL_SEC after the release (a draft's hook is never that late; a mark
+  # whose Enter never became a prompt must not block the user's prompt hours later). Without a release a
+  # mark is stale with no control process and past the wait.
+  if [ "$rel" = "$tok" ]; then
+    if [ $(( $(date +%s) - $(stat -c %Y "$SEND_RELEASE" 2>/dev/null || echo 0) )) -ge "$SMART_COMPACT_SEND_RELEASE_TTL_SEC" ]; then
+      [ "$(cat "$SEND_MARK" 2>/dev/null)" != "$tok" ] || rm -f "$SEND_MARK"
+      rm -f "$SEND_RELEASE"
+      return 1
+    fi
+  elif [ $(( $(date +%s) - at )) -ge "$SMART_COMPACT_SEND_WAIT_SEC" ] && ! __send_token_live "$tok"; then
     [ "$(cat "$SEND_MARK" 2>/dev/null)" != "$tok" ] || rm -f "$SEND_MARK"
     return 1
   fi
@@ -1120,9 +1135,10 @@ __box_look() {
 # newlines), which Enter would run as a command (a built-in one never reaches UserPromptSubmit). 0: it
 # does. 1: it does not. 2: cannot tell. A draft taller than the box whose first row is scrolled out
 # (`↑ N more`) is read by moving the cursor to its first row, exactly as many Up as the counts say (an Up
-# more on the first row can recall the history), then back where it was. The move counts only when the
-# box then shows no `↑` and the same total, and the box must look as before once the cursor is back;
-# anything else, or the pane's lock taken, is cannot tell. Claude Code has no key that jumps to the
+# more on the first row can recall the history), then back where it was. Only a screen that held still
+# for 0.3 s is moved in; the move counts only when the box then shows no `↑` and the same total, and
+# the draft must be as before once the cursor is back; anything else, or the pane's lock taken, is
+# cannot tell. Claude Code has no key that jumps to the
 # start (docs/superpowers/spikes/2026-12-20-input-jump-to-start.md).
 SMART_COMPACT_SLASH_MARK_SEC="${SMART_COMPACT_SLASH_MARK_SEC:-60}"
 __box_slash_first() {
@@ -1155,23 +1171,37 @@ __box_slash_first() {
 # not give back.
 __box_slash_sum() { printf '%s %s %s %s\n%s' "$BV_above" "$BV_below" "$BV_y" "$BV_n" "$BV_rows" | cksum; }
 __box_slash_first_locked() {
-  local c fp t rc=2 x end=0 last
+  local c c2 t rc=2 x end=0 last fp i
+  local -A was=()
   local -a BVR
   __box_view "$1" "$2" || return 2
-  c=$BV_at fp="$(__box_slash_sum)" x=$BV_x
-  __box_view_rows; last="${BVR[BV_y - BV_row]}"
+  # (someone typing now would have keys land in another row once the cursor moves: the screen must hold
+  # still for 0.3 s first, or nothing is pressed)
+  fp="$(__box_view_sum)"
+  sleep 0.3
+  __box_view "$1" "$2" && [ "$(__box_view_sum)" = "$fp" ] || return 2
+  c=$BV_at x=$BV_x t=$BV_total
+  __box_view_rows
+  for ((i = 0; i < BV_n; i++)); do was[$((BV_above + i))]="${BVR[i]}"; done
+  last="${BVR[BV_y - BV_row]}"
   [ "$x" -lt $((2 + $(__box_cells "$last"))) ] || end=1
   if __box_goto "$1" "$2" 0 && [ "$BV_above" = 0 ]; then
-    __box_view_rows; t="$(printf '%s' "${BVR[*]}")"; t="${t//[$' \n']/}"
-    if [ -n "$t" ]; then
-      if [ "${t:0:1}" = / ]; then rc=0; else rc=1; fi
+    __box_view_rows; c2="$(printf '%s' "${BVR[*]}")"; c2="${c2//[$' \n']/}"
+    if [ -n "$c2" ]; then
+      if [ "${c2:0:1}" = / ]; then rc=0; else rc=1; fi
     fi
   fi
-  # (back where it was, at the end of the row when it was there, and the box as before: otherwise the
-  # send would not find what it planned on)
+  # Back to its row (Claude Code keeps the column and the scroll it had), Ctrl+E when it was at the end
+  # of its row and is not. What counts is that the draft is as it was: the same total, and every row
+  # both screens show the same. The cursor's column and the scroll are not compared, so a box whose
+  # cursor did not land quite where it was still goes on.
   __box_view "$1" "$2" && __box_goto "$1" "$2" "$c" || return 2
   if [ "$end" = 1 ] && [ "$BV_x" != "$x" ]; then __mux_key tmux "$1" "$2" C-e; sleep 0.1; __box_view "$1" "$2" || return 2; fi
-  [ "$(__box_slash_sum)" = "$fp" ] || return 2
+  [ "$BV_total" = "$t" ] || return 2
+  __box_view_rows
+  for ((i = 0; i < BV_n; i++)); do
+    [ -z "${was[$((BV_above + i))]+x}" ] || [ "${was[$((BV_above + i))]}" = "${BVR[i]}" ] || return 2
+  done
   return "$rc"
 }
 

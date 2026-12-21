@@ -117,6 +117,8 @@ HINT='  draft stashed · ctrl+s to restore'
 sd() { reset; cc_reset "$@"; echo "$HINT" > "$CC/hint"; echo 'my own stash' > "$CC/stash"; [ "${IDLE:-0}" = 1 ] || : > "$CC/busy"
   cc_hook "$T/hooks/smart-compact.sh" "$TP"; cc_draw; seq_set "switch 2"; }
 k1() { keys | paste -sd' '; }
+# stop_follower: the follower a row left waiting for the box, so it touches no later row's box
+stop_follower() { local p; p="$(hw box_wait_pid)"; [ "${p:-0}" -gt 0 ] 2>/dev/null && kill "$p" 2>/dev/null; sleep 0.2; rm -f "$CC/hook" "$CC/on-capture"; }
 sd 'fix the bug'
 send PreToolUse --arg tool_name Bash; cc_settle
 ck send-busy-single-keys "<CR> /compact <CR> C-s" "$(k1)"
@@ -157,7 +159,7 @@ ck send-stash-equals-draft-box "my own stash|my own stash" "$(cc_rows | paste -s
 sd '/clear now'
 send PreToolUse --arg tool_name Bash; sleep 0.5
 ck send-slash-draft-not-sent "keys= box=/clear now box_wait=yes" "keys=$(k1) box=$(cc_rows) box_wait=$([ "$(hw box_wait_pid)" -gt 0 ] 2>/dev/null && echo yes || echo no)"
-rm "$CC/hook"; reset
+stop_follower; reset
 
 # a dialog opens right after the draft went out: paused (box_wait_pid is the hook's, `smart-compact status` says the box
 # is not understood: the row reads box_wait_pid), and once it is closed the flow goes on
@@ -235,7 +237,7 @@ ck send-tall-slash-box-kept "/clear everything|line 2|line 3|line 4|line 5|line 
 # the same box later, past SMART_COMPACT_SLASH_MARK_SEC (here 0): read once more
 SMART_COMPACT_SLASH_MARK_SEC=0 bash -c '. "$1"; __box_slash_first tmux "$2" %3' _ "$T/smart-compact-common.sh" "$T/sock"
 ck send-tall-slash-mark-expires "rc=0 ups=22" "rc=$? ups=$(ups)"
-rm "$CC/hook"; reset
+stop_follower; reset
 # no / at the top: read the same way, back, then sent and blocked, the draft back whole, the stash in its slot
 tall_sd 'line 1'
 send PreToolUse --arg tool_name Bash; cc_settle
@@ -245,6 +247,40 @@ tall_sd 'line 1'
 printf '%s\n' "[ \"\$(grep -c ' Up' '$FAKE_LOG')\" -ge 1 ] && [ ! -e '$CC/moved' ] && { : > '$CC/moved'; echo 9 > '$CC/cursor-row'; bash '$T/cc.sh' draw; }; exit 0" > "$CC/on-capture"
 send PreToolUse --arg tool_name Bash; sleep 0.5
 ck send-tall-moved-not-sent "cr=0 box_wait=yes" "cr=$(keys | grep -c '<CR>') box_wait=$([ "$(hw box_wait_pid)" -gt 0 ] 2>/dev/null && echo yes || echo no)"
-rm "$CC/hook"; reset
+stop_follower; reset
+
+# ---- round 3 ----
+# (N1) the user keeps typing (every capture finds one more character): the screen never holds still for 0.3 s, so no
+# key goes out at all, and the box is one that cannot be read, which the follower waits for
+tall_sd 'line 1'
+printf '%s\n' "sed -i '\$ s/\$/x/' '$CC/rows'; bash '$T/cc.sh' draw; exit 0" > "$CC/on-capture"
+send PreToolUse --arg tool_name Bash; sleep 0.5
+ck send-tall-typing-no-move "ups=0 cr=0 box_wait=yes" "ups=$(ups) cr=$(keys | grep -c '<CR>') box_wait=$([ "$(hw box_wait_pid)" -gt 0 ] 2>/dev/null && echo yes || echo no)"
+stop_follower; reset
+# (N2) the cursor in the middle of the draft and of its row: read, back to the same row and column, then sent
+tall_sd '/clear everything'
+echo 6 > "$CC/cursor-row"; echo 3 > "$CC/cursor-col"; cc_draw
+send PreToolUse --arg tool_name Bash; sleep 0.5
+ck send-tall-mid-cursor-back "cr=0 ups=6 downs=6 row=6 col=3 violations=" "cr=$(keys | grep -c '<CR>') ups=$(ups) downs=$(downs) row=$(cat "$CC/cursor-row") col=$(cat "$CC/cursor-col") violations=$(cat "$CC/violations" 2>/dev/null)"
+stop_follower; reset
+# (N2) the cursor does not come back to its column (a Claude Code that does not keep it): the draft is as it was, so the
+# reading still counts and the draft is sent
+tall_sd 'line 1'
+echo 2 > "$CC/cursor-col"; echo 11 > "$CC/cursor-row"; cc_draw
+printf '%s\n' "[ -e '$CC/goal-col' ] && rm -f '$CC/goal-col'; exit 0" > "$CC/on-capture"
+send PreToolUse --arg tool_name Bash; cc_settle
+ck send-tall-col-lost-still-sent "cr=2 sent= stash=my own stash" "cr=$(keys | grep -c '<CR>') sent=$(cc_sent) stash=$(cc_stash)"
+# (N5) more than 40 rows above the cursor: the Up go out in batches of 40, each counted from a fresh screen
+TALL=(); for i in $(seq 2 50); do TALL+=("line $i"); done
+tall_sd '/clear everything'
+send PreToolUse --arg tool_name Bash; sleep 0.5
+ck send-tall-batches "ups=49 downs=49 batches=2 violations=" "ups=$(ups) downs=$(downs) batches=$(grep -c ' send-keys -t %3 Up' "$FAKE_LOG") violations=$(cat "$CC/violations" 2>/dev/null)"
+stop_follower; reset
+TALL=(); for i in $(seq 2 12); do TALL+=("line $i"); done
+# (N3) a released mark nobody took: the user's prompt blocks only within SMART_COMPACT_SEND_RELEASE_TTL_SEC of the
+# release; after it, the mark and the release are cleared and the prompt goes to the flows
+sleep 30 & dead=$!; reset; mark "$dead" 2000; cp "$MARK" "$RELEASE"; touch -d '-11 minutes' "$RELEASE"; kill "$dead"; wait "$dead" 2>/dev/null
+send UserPromptSubmit --arg prompt 'hours later'
+ck hook-old-release-cleared "out=|no mark|no release" "out=$(out)|$([ -e "$MARK" ] && echo mark || echo no mark)|$([ -e "$RELEASE" ] && echo release || echo no release)"
 
 exit $fail

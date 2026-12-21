@@ -384,6 +384,7 @@ s_send_draft_pause_esc() {
   ok "the draft is not lost: it is in the box" bash -c 'grep -qF "DRAFT single line" <<<"$1"' _ "$(box)"
   # (Esc cancels the draft's hook and Claude Code submits it again: that submit must be taken as the draft too, not
   # kept as a blocked prompt that the forced flow would send after its compact)
+  ok "Claude Code submitted the draft again after Esc (the premise of putting the mark back)" test "$(events UserPromptSubmit .prompt | grep -cx '"DRAFT single line"')" -ge 2
   ok "the draft submitted again after Esc was blocked as the draft" bash -c '! grep -q "完成後會自動送出這則 prompt。.*Original prompt: DRAFT" "$1"' _ "$E/debug.txt"
 }
 _last_req_rich() {

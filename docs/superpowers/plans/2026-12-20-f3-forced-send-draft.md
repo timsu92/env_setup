@@ -69,6 +69,8 @@ __send_draft <text> <backend words...>
 - Ruling (第 1 輪): 第 1 步照樣允許排隊的訊息 (spec 寫「沒有排隊的訊息」) — 沿用 #106「`/compact` 排在使用者的訊息後面」，排隊訊息的 hook 在它按 Enter 時就跑完，不會搶記號 — 錯了的代價：無，closing-a-plan 時把 spec 第 1 步改寫
 - Ruling (第 2 輪，coordinator 裁決 I3): 草稿超出框高度時照 `↑ N` 算出 Up 次數，只讀第一列再移回 (`__box_slash_first`，用 nudge 也在用的 `__box_view`/`__box_goto`)，以 `/` 開頭就當成看不懂的框。三個選項：(1) 維持現狀，`/clear` 這類內建指令會被執行，不經 hook (有具體害處)；(2) 這個做法；(3) 上橫線有 `↑` 就不送，推翻 spec「超出框高度照樣送」。選 2 兩者都避開 — 錯了的代價：移游標期間使用者剛好打字時，那一次當成看不懂的框；F4 要保留 `__box_view`/`__box_goto`
 - Ruling (第 2 輪): e2e 一律載入 tmux role 的 tmux.conf (`extended-keys on`) — 使用者的機器就是這樣，extended keys 會改變 send-keys 送進 Claude Code 的方式 — 錯了的代價：e2e 的環境多一個變數，`E2E_NO_TMUX_CONF=1` 可以關掉
+- Ruling (第 3 輪): 移游標前要求相隔 0.3 秒兩次畫面一樣，否則一個鍵都不按 (照舊逐列掃描的保護)；移回後只比草稿內容與總列數，不比欄與捲動 — 使用者打字時字會落在游標移到的那一列；欄與捲動比不上就永遠不送，而 2.1.353 實測欄與捲動都會回到原樣 — 錯了的代價：使用者一直打字時那份高草稿不 compact (背景程序等它停)
+- Ruling (第 3 輪): 放行了而沒被拿走的記號，放行 10 分鐘後清掉 (`SMART_COMPACT_SEND_RELEASE_TTL_SEC`) — 草稿的 hook 不會晚那麼久，使用者幾小時後的 prompt 不能被擋 — 錯了的代價：草稿的 hook 晚超過 10 分鐘才到時會被當成普通 prompt
 - Ruling: 閒著的情境由背景 shell 的 `<task-notification>` 觸發 (handback 的 `UserPromptSubmit`) — 閒著時沒有 tool 事件，只有 prompt 或 handback 能啟動強制流程，而使用者的 prompt 送出後框是空的 — 錯了的代價：無
 
 ## Review Focus

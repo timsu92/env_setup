@@ -149,7 +149,7 @@ paste() {
 }
 append() {  # text: appended to the last row
   local -a rows=()
-  rm -f "$CC/placeholder"
+  rm -f "$CC/placeholder" "$CC/goal-col"
   [ -s "$CC/rows" ] && mapfile -t rows < "$CC/rows"
   [ "${#rows[@]}" = 0 ] && rows=('')
   rows[-1]+="$1"
@@ -246,7 +246,7 @@ n=${#rows[@]}
 cr="$(cat "$CC/cursor-row" 2>/dev/null)"; [ -n "$cr" ] || cr=$((n - 1)); [ "$cr" -ge 0 ] || cr=0
 ccol="$(cat "$CC/cursor-col" 2>/dev/null)"; [ -n "$ccol" ] || { r="${rows[cr]:-}"; ccol=${#r}; }
 if [ -e "$CC/cursor-off" ] && [ "$n" -gt 0 ]; then cr=$((n - 1)); r="${rows[cr]}"; ccol=$(( ${#r} - $(cat "$CC/cursor-off") )); rm -f "$CC/cursor-off"; fi
-moved=0
+moved=0 goal="$(cat "$CC/goal-col" 2>/dev/null)"
 for k in "${keys[@]}"; do
   case "$k" in
     C-s)
@@ -257,13 +257,16 @@ for k in "${keys[@]}"; do
       elif [ -e "$CC/stash" ]; then mapfile -t rows < "$CC/stash"; rm -f "$CC/stash"; fi
       printf '%s\n' "${rows[@]}" > "$CC/rows"; [ "${#rows[@]}" -gt 0 ] || : > "$CC/rows"
       continue ;;
-    C-e) r="${rows[cr]:-}"; ccol=${#r}; moved=1 ;;
+    C-e) r="${rows[cr]:-}"; ccol=${#r}; goal=''; moved=1 ;;
+    # (Up and Down keep the column the cursor had before the first of them, as Claude Code 2.1.353 does)
     Down)
+      [ -n "$goal" ] || goal=$ccol
       if [ "$cr" -lt $((${#rows[@]} - 1)) ]; then cr=$((cr + 1)); else echo "Down on the last row" >> "$CC/violations"; fi
-      r="${rows[cr]:-}"; [ "$ccol" -le "${#r}" ] || ccol=${#r}; moved=1 ;;
+      r="${rows[cr]:-}"; ccol=$goal; [ "$ccol" -le "${#r}" ] || ccol=${#r}; moved=1 ;;
     Up)
+      [ -n "$goal" ] || goal=$ccol
       if [ "$cr" -gt 0 ]; then cr=$((cr - 1)); else echo "Up on the first row" >> "$CC/violations"; fi
-      r="${rows[cr]:-}"; [ "$ccol" -le "${#r}" ] || ccol=${#r}; moved=1 ;;
+      r="${rows[cr]:-}"; ccol=$goal; [ "$ccol" -le "${#r}" ] || ccol=${#r}; moved=1 ;;
     C-u)
       [ -e "$CC/cu-noop" ] && continue
       if [ -e "$CC/before-cu" ] && [ "${#rows[@]}" -gt 0 ]; then rows[cr]+="$(cat "$CC/before-cu")"; ccol=${#rows[cr]}; rm -f "$CC/before-cu"; fi
@@ -275,6 +278,7 @@ for k in "${keys[@]}"; do
       moved=1 ;;
   esac
 done
+if [ -n "$goal" ] && [[ " ${keys[*]} " == *' Up '* || " ${keys[*]} " == *' Down '* ]] && [[ " ${keys[*]} " != *' C-e '* && " ${keys[*]} " != *' C-u '* ]]; then echo "$goal" > "$CC/goal-col"; else rm -f "$CC/goal-col"; fi
 if [ "$moved" = 1 ]; then
   if [ "${#rows[@]}" = 1 ] && [ -z "${rows[0]}" ] || [ "${#rows[@]}" = 0 ]; then : > "$CC/rows"; rm -f "$CC/cursor-row" "$CC/cursor-col"
   else printf '%s\n' "${rows[@]}" > "$CC/rows"; echo "$cr" > "$CC/cursor-row"; echo "$ccol" > "$CC/cursor-col"; fi

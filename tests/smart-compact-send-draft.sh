@@ -350,6 +350,11 @@ spawner() {
   local w="$1" c="$2"; shift 2
   env "$@" bash -c "[ '$w' = now ] || while [ ! -e '$CC/late-started' ]; do sleep 0.02; done; /bin/sh -c '$c'; sleep 60" & SPAWNER=$!
 }
+# spawner_pd <rel dir>: spawner late, as a stand-in claude started from $T/pdbase with `--plugin-dir <rel dir>`, that runs
+# that plugin's hook (`/bin/sh -c '${CLAUDE_PLUGIN_ROOT}/pd-slow.sh'`)
+spawner_pd() {
+  ( cd "$T/pdbase" && exec env CLAUDE_PLUGIN_ROOT="$T/pdbase/$1" bash -c "while [ ! -e '$CC/late-started' ]; do sleep 0.02; done; /bin/sh -c '\${CLAUDE_PLUGIN_ROOT}/pd-slow.sh'; sleep 60" claude --plugin-dir "$1" ) & SPAWNER=$!
+}
 stop_spawners() { local p; for p in ${SPAWNER:-} ${OTHER:-}; do pkill -P "$p" 2>/dev/null; kill "$p" 2>/dev/null; done; SPAWNER='' OTHER=''; }
 # 繼續's hook takes 3 s while a turn runs (the box stays empty under the hint all that time): no Ctrl+S while it runs,
 # since it may still let 繼續 through and bring the draft back itself
@@ -364,6 +369,13 @@ stop_spawners
 NOPOP="printf '%s\n' \"grep -q '^繼續\$' '$CC/submitted' 2>/dev/null && [ -e '$CC/hint-off' ] && [ ! -e '$CC/nopop' ] && { : > '$CC/nopop'; mv '$CC/rows' '$CC/stash'; : > '$CC/rows'; mv '$CC/hint-off' '$CC/hint'; bash '$T/cc.sh' draw; }; true\" > '$CC/on-capture'"
 CPC_PRE="$NOPOP" cpc nohint 'fix the bug'
 ck cont-stash-no-pop "keys=C-s 繼續 <CR> C-s box=fix the bug stash= note=1" "keys=$(k1) box=$(cc_rows) stash=$(cc_stash) note=$(grep -c 'popped back out of the stash' "$RLOG")"
+# the same with a plugin claude was started with `--plugin-dir` (a relative path, from claude's working directory): it is
+# in no settings file, and its hook counts all the same
+mkdir -p "$T/pdbase/pd/hooks"; cp "$UPS_SLOW" "$T/pdbase/pd/pd-slow.sh"
+jq -n '{hooks: {UserPromptSubmit: [{hooks: [{type: "command", command: "${CLAUDE_PLUGIN_ROOT}/pd-slow.sh"}]}]}}' > "$T/pdbase/pd/hooks/hooks.json"
+SPAWNER=''; BUSY=1 CPC_PRE="printf '3\n繼續\n' > '$CC/hook-late'; spawner_pd pd" SC_CLAUDE_PID_CPC=1 cpc nohint 'fix the bug'
+ck cont-stash-busy-slow-plugin-dir-hook "keys=C-s 繼續 <CR> box=fix the bug stash= sent=繼續" "keys=$(k1) box=$(cc_rows) stash=$(cc_stash) sent=$(cc_sent)"
+stop_spawners
 # a resident `/bin/sh -c` child of claude that is no UserPromptSubmit hook (a statusline) is not waited for: the
 # accepted 繼續 whose draft did not come back gets its Ctrl+S
 SMART_COMPACT_SEND_WAIT_SEC=6 CPC_PRE="$NOPOP; spawner now '$STATUSLINE'" SC_CLAUDE_PID_CPC=1 cpc nohint 'fix the bug'

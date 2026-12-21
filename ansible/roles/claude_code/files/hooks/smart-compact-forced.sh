@@ -999,11 +999,12 @@ __forced_ticks_now() {
 # __forced_ups_hooks: FORCED_UPS_CMDS, every UserPromptSubmit hook command Claude Code may run for this session (one
 # per line, as written: Claude Code runs it as `/bin/sh -c <command>` without expanding anything first, not even
 # ${CLAUDE_PLUGIN_ROOT}), from the managed, user and project settings (the project is claude's working directory)
-# and the hooks/hooks.json of every enabled plugin (of every installed one when what is enabled cannot be told);
+# and the hooks/hooks.json of every enabled plugin (of every installed one when what is enabled cannot be told) and
+# of every plugin claude was started with --plugin-dir;
 # FORCED_UPS_OK=0 when a file there cannot be parsed or jq is missing.
 __forced_ups_hooks() {
-  local c cfg cwd f l en q='[.hooks.UserPromptSubmit[]?.hooks[]? | select(.type == "command") | .command | strings]'
-  local -a files=() sets=()
+  local c cfg cwd f l en i q='[.hooks.UserPromptSubmit[]?.hooks[]? | select(.type == "command") | .command | strings]'
+  local -a files=() sets=() argv=()
   FORCED_UPS_CMDS='' FORCED_UPS_OK=1
   command -v jq >/dev/null 2>&1 || { FORCED_UPS_OK=0; return 0; }
   cfg="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
@@ -1022,6 +1023,19 @@ __forced_ups_hooks() {
     else
       FORCED_UPS_OK=0
     fi
+  fi
+  # (plugins claude loads with --plugin-dir <dir> or --plugin-dir=<dir>, a relative <dir> from claude's working directory)
+  if [ -n "$c" ] && { mapfile -d '' -t argv < "/proc/$c/cmdline"; } 2>/dev/null; then
+    for ((i = 1; i < ${#argv[@]}; i++)); do
+      case "${argv[i]}" in
+        --plugin-dir) f="${argv[i + 1]:-}"; i=$((i + 1)) ;;
+        --plugin-dir=*) f="${argv[i]#--plugin-dir=}" ;;
+        *) continue ;;
+      esac
+      [ -n "$f" ] || continue
+      [ "${f:0:1}" = / ] || f="$cwd/$f"
+      files+=("$f/hooks/hooks.json")
+    done
   fi
   for f in "${files[@]}"; do
     [ -e "$f" ] || continue

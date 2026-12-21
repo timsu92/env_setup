@@ -16,11 +16,13 @@ turns_lack() { ! turns | grep -qF "$1"; }
 big_context() {
   ctl '{"input_tokens":210000}'
   turn "warm up" >/dev/null || bad "$SCEN" "warm up" "no Stop"
+  e2e_wait 15 idle || bad "$SCEN" "warm up" "box did not settle"
   ctl "{\"input_tokens\":210000${1:+,$1}}"
 }
 # A gated RUNTOOL request must be in progress before we manipulate its input box.
 start_gated_turn() {
   submit "RUNTOOL please"
+  e2e_wait 15 test -e "$E/tool.go.waiting" || bad "$SCEN" "busy turn" "no tool request at the gate"
   e2e_wait 15 busy || bad "$SCEN" "busy turn" "not busy"
 }
 release_tool() { touch "$E/tool.go"; }
@@ -282,6 +284,7 @@ _at_least_idles() { [ "$(_idles)" -ge "$1" ]; }
 # ---- claude run in GNU screen without the launcher: no tmux, so no auto-compact ----
 s_screen_no_tmux() {
   e2e_setup; e2e_launch screen
+  wait_ui screen_has "smart-compact: disabled (not in tmux)"
   ok "SessionStart says smart compact is off (not in tmux)" screen_has "smart-compact: disabled (not in tmux)"
   big_context '"tool_when":"RUNTOOL","tool_cmd":"sleep 2","tool_gate":"tool.go"'
   start_gated_turn
@@ -301,6 +304,7 @@ s_screen_in_tmux_no_keys() {
   e2e_setup; e2e_launch screen-in-tmux
   local cp; cp="$(pgrep -x claude | head -1)"
   ok "claude has the pane's TMUX and STY" bash -c "tr '\\0' '\\n' < /proc/$cp/environ | grep -q '^TMUX_PANE=' && tr '\\0' '\\n' < /proc/$cp/environ | grep -q '^STY='"
+  wait_ui screen_has "smart-compact: disabled (not in tmux)"
   ok "SessionStart says smart compact is off (not in tmux)" screen_has "smart-compact: disabled (not in tmux)"
   big_context '"tool_when":"RUNTOOL","tool_cmd":"sleep 2","tool_gate":"tool.go"'
   start_gated_turn
@@ -428,11 +432,12 @@ _sd_continued() {
 # 12 pasted rows, and the request the mock gets holds them and an image block (2.1.346's payload had no
 # attachments field, so the image is checked in the request); that submit brings the user's stash back into the box
 _sd_payload() {
-  local n p; n="$(nevents UserPromptSubmit)"
+  local n p stops; n="$(nevents UserPromptSubmit)"; stops="$(nevents Stop)"
   key Enter
   wait_event 20 UserPromptSubmit $((n + 1)) || bad "$SCEN" "resubmit" "no UserPromptSubmit"
   p="$(events UserPromptSubmit | tail -n1)"
   ok "the put-back draft still holds its pasted text" bash -c 'jq -r .prompt <<<"$1" | grep -q "<pasted_content" && jq -r .prompt <<<"$1" | grep -q "pasted row 12"' _ "$p"
+  wait_event 30 Stop $((stops + 1)) || bad "$SCEN" "resubmit" "the draft turn did not end"
   e2e_wait 20 idle
   ok "the request of that submit carries the pasted rows and an image block" _last_req_rich
   eq "that submit brought the user's own stash back into the box" "STASH saved draft" "$(box)"
@@ -795,8 +800,8 @@ first_line() { grep -n -m1 -F "$1" "$E/requests.log" 2>/dev/null | cut -d: -f1 |
 compact_line() { grep -n -m1 'TEXT ONLY' "$E/requests.log" 2>/dev/null | cut -d: -f1 || true; }
 s_busy_prompt() {
   e2e_setup; e2e_launch
-  big_context '"tool_when":"RUNTOOL","tool_cmd":"sleep 8"'
-  submit "RUNTOOL please"; sleep 2.5
+  big_context '"tool_when":"RUNTOOL","tool_cmd":"touch ~/e2e/tool-start; sleep 8"'
+  submit "RUNTOOL please"; e2e_wait 15 test -e "$E/tool-start" || bad "$SCEN" "tool start" "tool did not start"
   threshold
   local n; n="$(nevents UserPromptSubmit)"
   submit "busy prompt"; sleep 1.5
@@ -819,8 +824,8 @@ s_busy_prompt() {
 # sent a new message while you were working: …", not as a turn of its own: the first run of this scenario saw it)
 s_busy_queued_ahead() {
   e2e_setup; e2e_launch
-  big_context '"tool_when":"RUNTOOL","tool_cmd":"sleep 10"'
-  submit "RUNTOOL please"; sleep 2.5
+  big_context '"tool_when":"RUNTOOL","tool_cmd":"touch ~/e2e/tool-start; sleep 10"'
+  submit "RUNTOOL please"; e2e_wait 15 test -e "$E/tool-start" || bad "$SCEN" "tool start" "tool did not start"
   submit "queued first"; sleep 1
   threshold
   submit "trigger prompt"; sleep 1.5

@@ -103,6 +103,8 @@ class H(BaseHTTPRequestHandler):
         elif main_loop and any(b.get("type") == "tool_result" for b in blocks if isinstance(b, dict)):
             gate = c.get("result_gate")
         if gate:
+            with open(os.path.join(DIR, gate + ".waiting"), "w", encoding="utf-8"):
+                pass
             deadline = time.monotonic() + 60
             while not os.path.exists(os.path.join(DIR, gate)):
                 if time.monotonic() >= deadline:

@@ -1177,7 +1177,7 @@ __prompt_box_count() {
 # attachments before 2.1.351). Nothing when neither is a readable file.
 __prompt_image() {
   local f='' i
-  local -a nums paths
+  local -a nums=() paths=()
   read -r -a nums <<< "$2"
   [ -n "$3" ] && mapfile -t paths <<< "$3"
   if [ "${#paths[@]}" = "${#nums[@]}" ]; then

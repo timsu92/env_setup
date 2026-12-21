@@ -891,9 +891,10 @@ __forced_continue_draft() {
   __state_read "$SDIR"; dirty="$SC_dirty"
   while :; do
     __proc_claude_alive || { __forced_cont_pause 0; __forced_note "claude is gone, nothing typed"; return 0; }
-    # (a prompt of the user's bumps dirty: it went in while this looked again, so the session goes on without 繼續)
+    # (a prompt of the user's bumps dirty: it went in while this looked again, so the session goes on without 繼續; a
+    # ledger record lowers it, which is no prompt)
     __state_read "$SDIR"
-    if [ "$SC_dirty" != "$dirty" ]; then __forced_cont_pause 0; __forced_note "繼續 not sent (a prompt went in meanwhile)"; return 0; fi
+    if [ "${SC_dirty:-0}" -gt "${dirty:-0}" ] 2>/dev/null; then __forced_cont_pause 0; __forced_note "繼續 not sent (a prompt went in meanwhile)"; return 0; fi
     __box_look "$@"; rc=$?
     [ "$rc" = 0 ] && break
     if [ "$rc" = 1 ] && [ "$BOX_LOOK_WHY" != unsure ]; then
@@ -996,21 +997,42 @@ __forced_ticks_now() {
   echo $(( (10#$int * 100 + 10#${frac:0:2}) * hz / 100 ))
 }
 
+# Where the managed settings live (managed-settings.json and the managed-settings.d drop-ins).
+SMART_COMPACT_MANAGED_DIR="${SMART_COMPACT_MANAGED_DIR:-/etc/claude-code}"
+
 # __forced_ups_hooks: FORCED_UPS_CMDS, every UserPromptSubmit hook command Claude Code may run for this session (one
-# per line, as written: Claude Code runs it as `/bin/sh -c <command>` without expanding anything first, not even
-# ${CLAUDE_PLUGIN_ROOT}), from the managed, user and project settings (the project is claude's working directory)
-# and the hooks/hooks.json of every enabled plugin (of every installed one when what is enabled cannot be told) and
-# of every plugin claude was started with --plugin-dir;
+# per line, a newline inside a command as \x01; as written: Claude Code runs it as `/bin/sh -c <command>` without
+# expanding anything first, not even ${CLAUDE_PLUGIN_ROOT}). From the managed settings and their drop-ins, the user
+# and project settings (the project is claude's working directory), the settings of claude's `--settings <file|json>`,
+# and the hooks of every enabled plugin (of every installed one when what is enabled cannot be told) and of every
+# plugin claude was started with `--plugin-dir`: hooks/hooks.json, and plugin.json's own `hooks` (inline, or paths).
 # FORCED_UPS_OK=0 when a file there cannot be parsed or jq is missing.
 __forced_ups_hooks() {
-  local c cfg cwd f l en i q='[.hooks.UserPromptSubmit[]?.hooks[]? | select(.type == "command") | .command | strings]'
-  local -a files=() sets=() argv=()
+  local c cfg cwd f l en i v r
+  local q='.hooks.UserPromptSubmit[]?.hooks[]? | select(.type == "command") | .command | strings | gsub("\n"; "\u0001")'
+  local -a files=() sets=() argv=() inline=() roots=()
   FORCED_UPS_CMDS='' FORCED_UPS_OK=1
   command -v jq >/dev/null 2>&1 || { FORCED_UPS_OK=0; return 0; }
   cfg="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
   c="$(__proc_claude_pid)"; cwd="$([ -n "$c" ] && readlink "/proc/$c/cwd" 2>/dev/null)"
-  sets=(/etc/claude-code/managed-settings.json "$cfg/settings.json" "$cfg/settings.local.json")
+  sets=("$SMART_COMPACT_MANAGED_DIR/managed-settings.json" "$SMART_COMPACT_MANAGED_DIR"/managed-settings.d/*.json
+        "$cfg/settings.json" "$cfg/settings.local.json")
   [ -z "$cwd" ] || sets+=("$cwd/.claude/settings.json" "$cwd/.claude/settings.local.json")
+  # (claude's own arguments: --settings <file|json>, --plugin-dir <dir>, also as --opt=<value>; a relative path is
+  # from claude's working directory)
+  if [ -n "$c" ] && { mapfile -d '' -t argv < "/proc/$c/cmdline"; } 2>/dev/null; then
+    for ((i = 1; i < ${#argv[@]}; i++)); do
+      case "${argv[i]}" in
+        --settings|--plugin-dir) r="${argv[i]#--}" v="${argv[i + 1]:-}"; i=$((i + 1)) ;;
+        --settings=*|--plugin-dir=*) r="${argv[i]%%=*}" r="${r#--}" v="${argv[i]#*=}" ;;
+        *) continue ;;
+      esac
+      [ -n "$v" ] || continue
+      if [ "$r" = settings ] && [[ "$v" =~ ^[[:space:]]*\{ ]]; then inline+=("$v"); continue; fi
+      [ "${v:0:1}" = / ] || v="$cwd/$v"
+      if [ "$r" = settings ]; then sets+=("$v"); else roots+=("$v"); fi
+    done
+  fi
   for f in "${sets[@]}"; do [ ! -e "$f" ] || files+=("$f"); done
   if [ -e "$cfg/plugins/installed_plugins.json" ]; then
     # (enabledPlugins of every settings file, `name@marketplace` set to true)
@@ -1019,27 +1041,33 @@ __forced_ups_hooks() {
         if (.plugins | type) == "object" and $en != null
         then .plugins | to_entries[] | select(.key as $k | $en | index($k)) | .value | .. | objects | .installPath? | strings
         else .. | objects | .installPath? | strings end' "$cfg/plugins/installed_plugins.json" 2>/dev/null)"; then
-      while IFS= read -r f; do [ -z "$f" ] || files+=("$f/hooks/hooks.json"); done <<< "$l"
+      while IFS= read -r f; do [ -z "$f" ] || roots+=("$f"); done <<< "$l"
     else
       FORCED_UPS_OK=0
     fi
   fi
-  # (plugins claude loads with --plugin-dir <dir> or --plugin-dir=<dir>, a relative <dir> from claude's working directory)
-  if [ -n "$c" ] && { mapfile -d '' -t argv < "/proc/$c/cmdline"; } 2>/dev/null; then
-    for ((i = 1; i < ${#argv[@]}; i++)); do
-      case "${argv[i]}" in
-        --plugin-dir) f="${argv[i + 1]:-}"; i=$((i + 1)) ;;
-        --plugin-dir=*) f="${argv[i]#--plugin-dir=}" ;;
-        *) continue ;;
+  for r in "${roots[@]}"; do
+    files+=("$r/hooks/hooks.json")
+    [ -e "$r/.claude-plugin/plugin.json" ] || continue
+    # (plugin.json's hooks: an object like hooks.json's `hooks` (C<command>), or one or more paths (P<path>))
+    l="$(jq -r '.hooks // empty | if type == "object" then ((.hooks? // .) | {hooks: .} | '"$q"' | "C" + .)
+        else ((if type == "string" then [.] elif type == "array" then . else [] end)[] | strings | "P" + .) end' \
+        "$r/.claude-plugin/plugin.json" 2>/dev/null)" || { FORCED_UPS_OK=0; continue; }
+    while IFS= read -r v; do
+      case "$v" in
+        C*) FORCED_UPS_CMDS+="${v#C}"$'\n' ;;
+        P/*) files+=("${v#P}") ;;
+        P?*) v="${v#P}"; files+=("$r/${v#./}") ;;
       esac
-      [ -n "$f" ] || continue
-      [ "${f:0:1}" = / ] || f="$cwd/$f"
-      files+=("$f/hooks/hooks.json")
-    done
-  fi
+    done <<< "$l"
+  done
   for f in "${files[@]}"; do
     [ -e "$f" ] || continue
-    l="$(jq -r "$q | .[]" "$f" 2>/dev/null)" || { FORCED_UPS_OK=0; continue; }
+    l="$(jq -r "$q" "$f" 2>/dev/null)" || { FORCED_UPS_OK=0; continue; }
+    [ -z "$l" ] || FORCED_UPS_CMDS+="$l"$'\n'
+  done
+  for v in "${inline[@]}"; do
+    l="$(jq -r "$q" <<< "$v" 2>/dev/null)" || { FORCED_UPS_OK=0; continue; }
     [ -z "$l" ] || FORCED_UPS_CMDS+="$l"$'\n'
   done
 }
@@ -1049,7 +1077,7 @@ __forced_ups_hooks() {
 # that started at or before <ticks>. Without a hook list (FORCED_UPS_OK=0) any `/bin/sh -c` child counts: one too
 # many only waits longer.
 __forced_hook_running() {
-  local c d st l
+  local c d st l x
   local -a f a
   c="$(__proc_claude_pid)"; [ -n "$c" ] || return 1
   for d in /proc/[0-9]*; do
@@ -1059,7 +1087,8 @@ __forced_hook_running() {
     a=(); { mapfile -d '' -t a < "$d/cmdline"; } 2>/dev/null
     [ "${a[0]:-}" = /bin/sh ] && [ "${a[1]:-}" = -c ] && [ "${#a[@]}" = 3 ] || continue
     [ "${FORCED_UPS_OK:-0}" = 1 ] || return 0
-    while IFS= read -r l; do [ -n "$l" ] && [ "$l" = "${a[2]}" ] && return 0; done <<< "$FORCED_UPS_CMDS"
+    x="${a[2]//$'\n'/$'\x01'}"
+    while IFS= read -r l; do [ -n "$l" ] && [ "$l" = "$x" ] && return 0; done <<< "$FORCED_UPS_CMDS"
   done
   return 1
 }

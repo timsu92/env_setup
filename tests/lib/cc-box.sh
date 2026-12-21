@@ -55,7 +55,8 @@
 # Code reads the file first). M-Enter starts a new row. With the knob type-late a typed text shows only its first
 # half until the next capture, and text typed before that is logged to $CC/violations.
 CC="$T/cc"; mkdir -p "$CC" "$T/screens"
-export CC FAKE_SCREEN_DIR="$T/screens"
+# (CC_JQ: the model's own jq, found here, so a row can run a hook whose PATH has none)
+export CC FAKE_SCREEN_DIR="$T/screens" CC_JQ="$(command -v jq)"
 cat > "$T/cc.sh" <<'CCEOF'
 #!/usr/bin/env bash
 RULE='────────────────────────────────────────' NB=$'\xc2\xa0'
@@ -199,7 +200,7 @@ submit_prompt() {
   n=$(( $(cat "$CC/hook-n" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$CC/hook-n"
   hook="$(sed -n 1p "$CC/hook")" tp="$(sed -n 2p "$CC/hook")"
   : > "$CC/pending.$n"
-  jq -n --arg p "$text" --arg tp "$tp" '{session_id: "sess1", transcript_path: $tp, cwd: "/tmp", hook_event_name: "UserPromptSubmit", prompt: $p}' > "$CC/hook-in.$n"
+  "${CC_JQ:-jq}" -n --arg p "$text" --arg tp "$tp" '{session_id: "sess1", transcript_path: $tp, cwd: "/tmp", hook_event_name: "UserPromptSubmit", prompt: $p}' > "$CC/hook-in.$n"
   ( [ -z "$delay" ] || sleep "$delay"
     "$hook" < "$CC/hook-in.$n" > "$CC/hook-out.$n" 2> "$CC/hook-err.$n"
     exec 9>>"$CC/lock"; flock 9

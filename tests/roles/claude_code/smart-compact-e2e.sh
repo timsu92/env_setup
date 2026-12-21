@@ -8,12 +8,12 @@
 # after a Claude Code upgrade, with the version the user runs.
 # Usage: bash tests/roles/claude_code/smart-compact-e2e.sh [--cc-version V] [-j N] [--keep] [scenario...]
 #   --cc-version  Claude Code to install (default 2.1.353; the captures in tests/fixtures/cc-2.1.346 are from 2.1.346)
-#   -j            scenarios run at once (default 5)
+#   -j            scenarios run at once (default 4)
 #   --keep        keep the per-scenario logs and screens, and print where they are
 set -u
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="$(cd "$HERE/../../.." && pwd)"
-CC_VERSION=2.1.353 JOBS=5 KEEP=0 WANT=()
+CC_VERSION=2.1.353 JOBS=4 KEEP=0 WANT=()
 while [ $# -gt 0 ]; do
   case "$1" in
     --cc-version) CC_VERSION="$2"; shift ;;

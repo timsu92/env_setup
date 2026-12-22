@@ -328,8 +328,10 @@ hooks_kill
 # A TERM (what `smart-compact unhold` sends) reaches the forced PostCompact while its gate runs `cswap switch`: the
 # signal waits until the switch and the board's bookkeeping for it are done, then the hook ends (rc 1, no key).
 # The switch is held (hold_switch) until the TERM is in; HDONE makes an account active only once its switch finished.
-# forced_switch_term <rc of cswap switch 2>: the row's run; B_HELD is the hook and the switch 1 s after the TERM
+# forced_switch_term <rc of cswap switch 2> [<TERMs>]: the row's run; B_HELD is the hook and the switch 1 s after the
+# TERM (or the TERMs, 0.3 s apart)
 forced_switch_term() {
+  local i
   gfresh; echo sw2 > "$HMODE_FILE"; export HDONE=1 SMART_COMPACT_SWITCH_CLAIM_TTL_SEC=60; sim sidA 300000
   [ "$1" = 0 ] || export STUB_SWITCH_RC_2="$1"
   pstate sidA compacting kind=forced interrupted=1
@@ -337,7 +339,7 @@ forced_switch_term() {
   send sidA PostCompact --arg trigger manual & APID=$!
   KILLS+=("$APID")
   switch_started 30
-  kill -TERM "$(hs sidA pc_pid)"
+  for ((i = 0; i < ${2:-1}; i++)); do [ "$i" = 0 ] || sleep 0.3; kill -TERM "$(hs sidA pc_pid)"; done
   sleep 1
   B_HELD="$(hook_done "$APID" 0)|$(pgrep -f "[/]${T#/}/cbin/cswap switch 2" >/dev/null && echo cswap-running || echo cswap-gone)"
   release_switch
@@ -351,6 +353,28 @@ hooks_kill
 forced_switch_term 1
 ck forced-term-during-failed-switch-held "running|cswap-running" "$B_HELD" "the same with a switch that fails: the hook waits for it too"
 ck forced-term-during-failed-switch-done "1|failed 2|no-claim|0" "$HRCS|$(grep '^failed ' "$BOARD" 2>/dev/null)|$(grep -q '^switching sidA' "$BOARD" 2>/dev/null && echo claim-left || echo no-claim)|$(conts)" "the failed switch is put on the board (failed 2) and the right to switch handed back before the TERM ends the hook"
+hooks_kill
+# a second TERM while the first is held changes nothing: the hook still waits for the switch, then ends once
+forced_switch_term 0 2
+ck forced-two-terms-during-switch "running|cswap-running|1|done|absent|0|standby" "$B_HELD|$HRCS|$([ -e "$DONE_DIR/done-2" ] && echo done || echo cut)|$(has_board)|$(conts)|$(hs sidA phase)" "two TERMs during the switch: the switch finishes and the round is over, then the hook ends with rc 1, no 繼續"
+hooks_kill
+# the same TERM while another session's compact is held (__forced_hold_foreign) and the hold's gate runs a switch that
+# fails: the board stays (failed 2), so the round goes on, yet the TERM ends the hook as soon as the switch is done,
+# not once the round is over
+gfresh; echo sw2 > "$HMODE_FILE"; echo 'switch 2' > "$PLANNED_FILE"; export HDONE=1 SMART_COMPACT_SWITCH_CLAIM_TTL_SEC=60 STUB_SWITCH_RC_2=1
+sim sidA 300000; NOW=$(date +%s); board "started $NOW"
+pstate sidA standby
+hold_switch
+send sidA PostCompact --arg trigger manual & APID=$!
+KILLS+=("$APID")
+switch_started 30
+kill -TERM "$(hs sidA pc_pid)"
+sleep 1
+B_HELD="$(hook_done "$APID" 0)|$(pgrep -f "[/]${T#/}/cbin/cswap switch 2" >/dev/null && echo cswap-running || echo cswap-gone)"
+release_switch
+EXACT=1 hook_rcs 5 "$APID"
+export SMART_COMPACT_SWITCH_CLAIM_TTL_SEC=3
+ck forced-hold-term-during-switch "running|cswap-running|1|present|failed 2|standby|0" "$B_HELD|$HRCS|$(has_board)|$(grep '^failed ' "$BOARD" 2>/dev/null)|$(hs sidA phase)|$(hs sidA held)" "a held compact: the TERM waits for the hold's switch, then ends the hook within 5 s while the round is still on (rc 1, standby, held 0)"
 hooks_kill
 
 # the planned flow's own compact: planned says stay and the account is usable, yet the board stays (it was asked

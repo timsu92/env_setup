@@ -1194,6 +1194,7 @@ __forced_hold_foreign() {
   [ -n "$SDIR" ] || return 0
   if ! __round_exists; then __forced_foreign_draft; return 0; fi
   trap __forced_on_signal TERM HUP
+  __ON_SIGNALS_RELEASED=__forced_cs_leave
   __forced_cs_lock || return 0
   __state_read "$SDIR"
   if [ "$SC_phase" != standby ]; then __unlock; __forced_cs_leave; __forced_foreign_draft; return 0; fi

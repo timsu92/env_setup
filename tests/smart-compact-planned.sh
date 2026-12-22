@@ -1265,7 +1265,7 @@ cat > "$T/late-box" <<LATE
 #!/usr/bin/env bash
 [ ! -e "$T/late-once" ] || exit 0
 bw="\$(sed -n 's/^box_wait_pid=//p' '$SDIR/smart-compact-state' | tail -n1)"
-[ -n "\$bw" ] && [ "\$bw" != 0 ] || exit 0
+[ -n "\$bw" ] && [ "\$bw" != 0 ] && [ "\$bw" != "\${LATE_SKIP_PID:-}" ] || exit 0
 : > "$T/late-once"
 sed -i "s/^phase_at=.*/phase_at=\$(( \$(date +%s) - 500 ))/" '$SDIR/smart-compact-state'
 '$T/hooks/smart-compact.sh' < '$T/notif-other.json' > /dev/null 2>&1
@@ -1284,6 +1284,17 @@ st_all "idle-late-box-state" "phase=to-compact box_wait_pid=0 suppress=0"
 [ "$(st phase_at)" -ge "$T_LATE" ] && pass "idle-late-box-phase-at-reset" "phase_at restarts when the CR goes out" || bad "idle-late-box-phase-at-reset" ">= $T_LATE" "$(st phase_at)"
 send PreCompact --arg trigger manual
 st_all "idle-late-box-precompact-own" "phase=compacting suppress=0"
+# the same with box_wait_pid holding a process that has ended (a forced 繼續 follower that gave up outside
+# standby leaves its pid): the flow's wait takes the field over, so to-compact does not time out either
+sleep 0 & late_dead=$!; wait "$late_dead"
+cp "$T/screen-empty" "$T/screen-live"; rm -f "$T/late-once" "$T/late-mid-phase"
+T_LATE=$(date +%s)
+FAKE_ECHO_TYPED='' SMART_COMPACT_TYPED_WAIT_SEC=10 LATE_SKIP_PID="$late_dead" LATE_SCREEN="$T/screen-compact-typed" FAKE_ON_CAPTURE="$T/late-box" \
+  idle live "2 1 0" box_wait_pid="$late_dead" box_wait_start=1
+ck "idle-late-box-dead-pid-cr" "$EXP_COMPACT" "$(sent)"
+ck "idle-late-box-dead-pid-not-expired-meanwhile" "to-compact" "$(cat "$T/late-mid-phase" 2>/dev/null)"
+st_all "idle-late-box-dead-pid-state" "phase=to-compact box_wait_pid=0 suppress=0"
+[ "$(st phase_at)" -ge "$T_LATE" ] && pass "idle-late-box-dead-pid-phase-at-reset" "phase_at restarts when the CR goes out" || bad "idle-late-box-dead-pid-phase-at-reset" ">= $T_LATE" "$(st phase_at)"
 # the box never shows it: the wait gives up with no CR and leaves phase_at as it was, so once the wait is
 # over the next hook times to-compact out as before
 cp "$T/screen-empty" "$T/screen-live"; rm -f "$T/late-once" "$T/late-mid-phase"

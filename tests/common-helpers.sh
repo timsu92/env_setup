@@ -802,6 +802,10 @@ for ph in to-compact continuing; do
   printf 'phase=%s\nkind=planned\nphase_at=%s\nbox_wait_pid=%s\n' "$ph" "$(( NOW_D - 500 ))" "$dead_pid" > "$d/smart-compact-state"; got+="$(dp) "
 done
 [ "$got" = "to-compact standby continuing standby " ] && pass display-planned-box-wait "an old to-compact/continuing shows while box_wait_pid runs, standby once it ended" || bad display-planned-box-wait "got" "$got"
+# __box_wait_mark 1 takes box_wait_pid over from a process that has ended (or a reused pid), never from one that runs
+bwm() { sc "SC_box_wait_pid=$1 SC_box_wait_start=$2; __box_wait_mark 1 4242 '$T/bwm'; echo \$SC_box_wait_pid"; }
+got="$(bwm 0 0) $(bwm "$dead_pid" 0) $(bwm $$ 1) $(bwm $$ 0)"
+[ "$got" = "4242 4242 4242 $$" ] && pass box-wait-mark-takes-dead "0, an ended pid and a reused pid are taken over, a running one is kept" || bad box-wait-mark-takes-dead "4242 4242 4242 $$" "$got"
 printf 'phase=queued\nkind=planned\nphase_at=%s\n' "$(date +%s)" > "$d/smart-compact-state"
 [ "$(sc "__phase_display '$d' \$(date +%s)")" = "queued" ] && pass display-planned "the same phase with kind=planned is shown" || bad display-planned "got" "$(sc "__phase_display '$d' \$(date +%s)")"
 

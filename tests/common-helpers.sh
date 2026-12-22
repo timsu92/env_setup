@@ -1364,13 +1364,14 @@ on="$(lag_box)"
 LAG_DELAY=0.6 LAG_RULE="$RULE" LAG_NB="$NB" FAKE_ON_SEND="bash $on \"\$@\"" \
   sc '__box_submit "/compact $SMART_COMPACT_PLANNED_COMPACT_TEXT" tmux /tmp/s %3'; rc=$?
 [ "$rc" = 0 ] && [ "$(sends_tmux)" = "$want" ] && pass box-submit-waits-text "the stash path: CR only once the box shows the text (drawn 0.6 s late)" || bad box-submit-waits-text "rc=$rc log" "$(cat -A "$FAKE_LOG")"
-# drawn later than SMART_COMPACT_SEND_GRACE_SEC: the wait counts as paused (BOX_ON_PAUSE 1), then goes on (0) before the CR
+# drawn later than SMART_COMPACT_SEND_GRACE_SEC: the wait counts as paused (BOX_ON_PAUSE 1), then goes on (0, with the
+# wait's rc 0: the box showed it) before the CR
 : > "$FAKE_LOG"
 on="$(lag_box)"
 LAG_DELAY=1.6 LAG_RULE="$RULE" LAG_NB="$NB" FAKE_ON_SEND="bash $on \"\$@\"" \
-  sc 'p() { echo "pause $1" >> "$FAKE_LOG"; }; BOX_ON_PAUSE=p __mux_send tmux /tmp/s %3 "/compact $SMART_COMPACT_PLANNED_COMPACT_TEXT"'; rc=$?
-want="$(printf 'tmux -S /tmp/s send-keys -l -t %%3 /compact %s\npause 1\nshown\npause 0\ntmux -S /tmp/s send-keys -l -t %%3 \r' "$ctext")"
-[ "$rc" = 0 ] && [ "$(sends_tmux)" = "$want" ] && pass send-tmux-paused "drawn 1.6 s late: paused after the grace, back once the box shows it, then the CR" || bad send-tmux-paused "rc=$rc log" "$(cat -A "$FAKE_LOG")"
+  sc 'p() { echo "pause $*" >> "$FAKE_LOG"; }; BOX_ON_PAUSE=p __mux_send tmux /tmp/s %3 "/compact $SMART_COMPACT_PLANNED_COMPACT_TEXT"'; rc=$?
+want="$(printf 'tmux -S /tmp/s send-keys -l -t %%3 /compact %s\npause 1\nshown\npause 0 0\ntmux -S /tmp/s send-keys -l -t %%3 \r' "$ctext")"
+[ "$rc" = 0 ] && [ "$(sends_tmux)" = "$want" ] && pass send-tmux-paused "drawn 1.6 s late: paused after the grace, back with rc 0 once the box shows it, then the CR" || bad send-tmux-paused "rc=$rc log" "$(cat -A "$FAKE_LOG")"
 # BOX_AFTER_TYPE runs right after the typing (the planned 繼續 lets its lock go there), BOX_BEFORE_CR once the box
 # shows the text: its failure (continuing is no longer the flow's) means no CR
 : > "$FAKE_LOG"
@@ -1387,7 +1388,13 @@ t0=$SECONDS
 SMART_COMPACT_TYPED_WAIT_SEC=1 sc '__mux_send tmux /tmp/s %3 "/compact x"'; rc=$?
 want="$(printf 'tmux -S /tmp/s send-keys -l -t %%3 /compact x')"
 [ "$rc" = 3 ] && [ "$(sends_tmux)" = "$want" ] && [ $((SECONDS - t0)) -le 3 ] && pass send-tmux-unseen "a box that never shows the text: no CR, rc 3 once the wait is over" || bad send-tmux-unseen "rc=$rc $((SECONDS - t0)) s log" "$(cat -A "$FAKE_LOG")"
+# the same past SMART_COMPACT_SEND_GRACE_SEC: paused (1), then back with the wait's rc 1 (it gave up), no CR
 : > "$FAKE_LOG"
+SMART_COMPACT_TYPED_WAIT_SEC=2 sc 'p() { echo "pause $*" >> "$FAKE_LOG"; }; BOX_ON_PAUSE=p __mux_send tmux /tmp/s %3 "/compact x"'; rc=$?
+want="$(printf 'tmux -S /tmp/s send-keys -l -t %%3 /compact x\npause 1\npause 0 1')"
+[ "$rc" = 3 ] && [ "$(sends_tmux)" = "$want" ] && pass send-tmux-unseen-paused "a box that never shows the text past the grace: paused, back with rc 1, no CR" || bad send-tmux-unseen-paused "rc=$rc log" "$(cat -A "$FAKE_LOG")"
+: > "$FAKE_LOG"
+want="$(printf 'tmux -S /tmp/s send-keys -l -t %%3 /compact x')"
 SMART_COMPACT_TYPED_WAIT_SEC=1 sc '__box_submit "/compact x" tmux /tmp/s %3'; rc=$?
 [ "$rc" = 3 ] && [ "$(sends_tmux)" = "$want" ] && pass box-submit-unseen "the stash path, box never showing the text: no CR, 3 (no Ctrl+S after it)" || bad box-submit-unseen "rc=$rc log" "$(cat -A "$FAKE_LOG")"
 : > "$FAKE_LOG"

@@ -1,6 +1,19 @@
 #!/usr/bin/env bash
 # Runs every tests/*.sh with bash and every tests/*.zsh with zsh, prints one
-# verdict per file, exits non-zero if any file fails. Usage: bash tests/run
+# verdict per file, exits non-zero if any file fails.
+# Usage: bash tests/run [-j N] [--logs DIR]
+# -j 1 runs serially in the original order; --logs keeps each file’s full output.
+JOBS=4
+LOG_DIR=
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -j) JOBS="${2:-}"; shift ;;
+    --logs) LOG_DIR="${2:-}"; shift ;;
+    *) echo "Usage: bash tests/run [-j N] [--logs DIR]" >&2; exit 2 ;;
+  esac
+  shift
+done
+[[ "$JOBS" =~ ^[1-9][0-9]*$ ]] || { echo "Invalid worker count" >&2; exit 2; }
 unset TMUX TMUX_PANE STY WINDOW CLAUDECODE
 TESTS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 export PATH="$TESTS_DIR/fakes:$PATH"
@@ -9,15 +22,32 @@ for c in tmux cswap; do
   [[ "$p" == "$TESTS_DIR"/fakes/* ]] || { echo "ISOLATION: '$c' resolves to '${p:-nothing}', not tests/fakes" >&2; exit 2; }
 done
 
-failed=0
+WORK="$(mktemp -d)" || exit 2
+trap 'rm -rf "$WORK"' EXIT
 shopt -s nullglob
-for t in "$TESTS_DIR"/*.sh "$TESTS_DIR"/*.zsh; do
+files=("$TESTS_DIR"/*.sh "$TESTS_DIR"/*.zsh)
+
+run_one() {
+  local t="$1" name="${1##*/}" runner log dir started=$EPOCHREALTIME
   case "$t" in *.zsh) runner=zsh ;; *) runner=bash ;; esac
-  log="$(mktemp)"
-  if "$runner" "$t" >"$log" 2>&1 && ! grep -q '^FAIL' "$log"; then
-    echo "PASS ${t##*/} ($(grep -c '^PASS' "$log") rows)"
+  log="$WORK/$name.log"
+  dir="$WORK/$name"
+  mkdir -p "$dir/tmp" "$dir/home" || return 1
+  # The tests create their own ISO directories under TMPDIR. The legacy
+  # statusline cache in /tmp uses a PID-specific name in statusline-usage.sh.
+  if TMPDIR="$dir/tmp" HOME="$dir/home" FAKE_LOG="$dir/fake.log" \
+      "$runner" "$t" >"$log" 2>&1; then
+    touch "$WORK/$name.ok"
+  fi
+  printf '%s %s\n' "$started" "$EPOCHREALTIME" > "$WORK/$name.time"
+}
+
+collect() {
+  local name="${1##*/}" log="$WORK/${1##*/}.log"
+  if [ -e "$WORK/$name.ok" ] && ! grep -q '^FAIL' "$log"; then
+    echo "PASS $name ($(grep -c '^PASS' "$log") rows)"
   else
-    echo "FAIL ${t##*/}"
+    echo "FAIL $name"
     # The FAIL lines (row names) first: noise from the fakes (tmux send-keys ...)
     # can fill the truncated context below and push them out of it.
     grep '^FAIL' "$log" | head -40 | sed 's/^/    /'
@@ -25,6 +55,30 @@ for t in "$TESTS_DIR"/*.sh "$TESTS_DIR"/*.zsh; do
     grep -v -e '^PASS' -e '^FAIL' "$log" | head -40 | sed 's/^/    /'
     failed=1
   fi
-  rm -f "$log"
-done
-exit $failed
+  if [ -n "$LOG_DIR" ]; then cp "$log" "$WORK/$name.time" "$LOG_DIR/" || failed=1; fi
+  rm -rf "$WORK/$name" "$log" "$WORK/$name.ok" "$WORK/$name.time"
+}
+
+[ -z "$LOG_DIR" ] || mkdir -p "$LOG_DIR" || exit 2
+failed=0
+if [ "$JOBS" = 1 ]; then
+  for t in "${files[@]}"; do run_one "$t"; collect "$t"; done
+else
+  # Measured slow files first so they overlap with the shorter files.
+  order=()
+  for name in smart-compact-round-hooks.sh smart-compact-round.sh smart-compact-send-draft.sh smart-compact-planned.sh \
+      common-helpers.sh smart-compact-draft.sh smart-compact-draft-restore.sh statusline-usage.sh; do
+    [ ! -f "$TESTS_DIR/$name" ] || order+=("$TESTS_DIR/$name")
+  done
+  for t in "${files[@]}"; do
+    [[ " ${order[*]} " == *" $t "* ]] || order+=("$t")
+  done
+  running=0
+  for t in "${order[@]}"; do
+    if [ "$running" -ge "$JOBS" ]; then wait -n; running=$((running - 1)); fi
+    run_one "$t" & running=$((running + 1))
+  done
+  wait
+  for t in "${files[@]}"; do collect "$t"; done
+fi
+exit "$failed"

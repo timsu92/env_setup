@@ -390,6 +390,16 @@ if [ "${r%% *}" = rc=0 ] && secs_between "$r" 1.5 4 && [ "$(helper_calls)" = $'\
 else bad gate-switch-ignore-term "timing/log (without kill-after ~8 s)" "$r | $(cat "$FAKE_LOG")"; fi
 
 # SIGTERM while `cswap switch` runs (the fake sleeps 5 s) or while the helper hangs ends the gate at once
+# Record the actual sleep PIDs before exec so the orphan (if any) can be waited on.
+mkdir -p "$T/orphan-bin"
+export ORPHAN_SLEEP_PIDS="$T/orphan-pids" REAL_SLEEP="$(command -v sleep)"
+cat > "$T/orphan-bin/sleep" <<'STUB'
+#!/usr/bin/env bash
+[ "$1" != 5 ] || echo "$$" >> "$ORPHAN_SLEEP_PIDS"
+exec "$REAL_SLEEP" "$@"
+STUB
+chmod +x "$T/orphan-bin/sleep"
+ORIGINAL_PATH="$PATH"; export PATH="$T/orphan-bin:$PATH"
 for what in switch helper; do
   : > "$FAKE_LOG"; seq_set "switch 3" "switch 3"
   if [ "$what" = switch ]; then export STUB_SWITCH_SLEEP=5; else export STUB_HELPER_SLEEP=5; fi
@@ -403,7 +413,11 @@ for what in switch helper; do
   [ "$what" = helper ] && [ -z "$(find "$SC_TMP_BASE" -name 'hwap-helper-out.*')" ] \
     && pass gate-sigterm-helper-tmp "no temp file left behind after TERM" || { [ "$what" = helper ] && bad gate-sigterm-helper-tmp "left" "$(find "$SC_TMP_BASE" -name 'hwap-helper-out.*')"; }
 done
-sleep 5  # the orphaned 5 s sleeps of the two rows above
+export PATH="$ORIGINAL_PATH"
+mapfile -t orphan_pids < "$ORPHAN_SLEEP_PIDS" || { echo "FAIL cleanup: sleep PIDs missing"; exit 1; }
+[ "${#orphan_pids[@]}" -ge 2 ] || { echo "FAIL cleanup: expected both sleeps"; exit 1; }
+python3 "$TESTS_DIR/lib/wait-processes.py" "${orphan_pids[@]}" || exit 1
+unset ORPHAN_SLEEP_PIDS REAL_SLEEP
 
 # defer: no switch and no `accounts` question
 : > "$FAKE_LOG"
@@ -1464,7 +1478,8 @@ done
 # give 0 ("cannot tell") just as quickly.
 { ctx_a 1 199372 626; } > "$CTX/one-record"
 CTX_FTAC="$T/ctx-ftac"; CTX_FTAC_PY="$T/ctx-ftac-py"; mkdir -p "$CTX_FTAC" "$CTX_FTAC_PY"
-printf '#!/bin/sh\ncat "%s"\nsleep 3\n' "$CTX/one-record" > "$CTX_FTAC/tac"; chmod +x "$CTX_FTAC/tac"
+# The slow child must exist when the first record reaches the parser; otherwise it can fork during the cleanup scan.
+printf '#!/bin/sh\nsleep 3 & child=$!\ncat "%s"\nwait "$child"\n' "$CTX/one-record" > "$CTX_FTAC/tac"; chmod +x "$CTX_FTAC/tac"
 for b in bash tail grep wc head dirname cat sleep python3; do ln -sf "$(command -v "$b")" "$CTX_FTAC_PY/$b"; done
 cp "$CTX_FTAC/tac" "$CTX_FTAC_PY/tac"
 for b in tmux cswap; do ln -sf "$TESTS_DIR/fakes/$b" "$CTX_FTAC_PY/$b"; done

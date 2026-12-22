@@ -8,12 +8,12 @@
 # after a Claude Code upgrade, with the version the user runs.
 # Usage: bash tests/roles/claude_code/smart-compact-e2e.sh [--cc-version V] [-j N] [--keep] [scenario...]
 #   --cc-version  Claude Code to install (default 2.1.353; the captures in tests/fixtures/cc-2.1.346 are from 2.1.346)
-#   -j            scenarios run at once (default 3)
+#   -j            scenarios run at once (default 4)
 #   --keep        keep the per-scenario logs and screens, and print where they are
 set -u
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="$(cd "$HERE/../../.." && pwd)"
-CC_VERSION=2.1.353 JOBS=3 KEEP=0 WANT=()
+CC_VERSION=2.1.353 JOBS=4 KEEP=0 WANT=()
 while [ $# -gt 0 ]; do
   case "$1" in
     --cc-version) CC_VERSION="$2"; shift ;;
@@ -24,6 +24,7 @@ while [ $# -gt 0 ]; do
   esac
   shift
 done
+[[ "$JOBS" =~ ^[1-9][0-9]*$ ]] || { echo "Invalid worker count" >&2; exit 2; }
 command -v docker >/dev/null || { echo "smart-compact-e2e.sh needs docker" >&2; exit 2; }
 IMAGE="smart-compact-e2e:$CC_VERSION"
 WORK="$(mktemp -d)"
@@ -48,17 +49,31 @@ if [ "${#WANT[@]}" = 0 ]; then
   fi
   mapfile -t WANT < "$WORK/list"
   [ "${#WANT[@]}" -gt 0 ] || { echo "FAIL no scenario listed" >&2; exit 1; }
+  # Start the longer observations, real timeouts and probes before short scenarios.
+  order=()
+  for s in send-draft-pause-esc idle-after-block nudge-send-hold-prompt \
+      probe-image-path probe-box-scroll send-draft-timeout send-draft-tall-clear \
+      send-draft-mixed-idle send-draft-image-idle send-draft-paste-idle \
+      send-draft-multi-idle send-draft-single-idle busy-queued-ahead busy-prompt \
+      dialog-draft forced-unsure-box send-draft-pause; do
+    [[ " ${WANT[*]} " == *" $s "* ]] && order+=("$s")
+  done
+  for s in "${WANT[@]}"; do
+    [[ " ${order[*]} " == *" $s "* ]] || order+=("$s")
+  done
+  WANT=("${order[@]}")
 fi
 
 # one <scenario>: its own container, the log in $WORK/<scenario>.log, the container's screens
 # (snap-*.txt) and logs copied next to it
 one() {
-  local s="$1" c="$RUN-$1" rc
+  local s="$1" c="$RUN-$1" rc started=$EPOCHREALTIME
   docker run -d --name "$c" --network none -v "$REPO":/repo:ro "$IMAGE" >/dev/null || { echo "FAIL [$s] container did not start" > "$WORK/$s.log"; return; }
   timeout 300 docker exec "$c" bash /repo/tests/roles/claude_code/smart-compact-e2e/scenarios.sh "$s" > "$WORK/$s.log" 2>&1; rc=$?
   [ "$rc" = 0 ] || echo "FAIL [$s] scenarios.sh exited $rc" >> "$WORK/$s.log"
   if [ "$KEEP" = 1 ]; then docker cp "$c:/home/tim/e2e" "$WORK/$s.d" >/dev/null 2>&1; fi
   docker rm -f "$c" >/dev/null 2>&1
+  printf '%s %s\n' "$started" "$EPOCHREALTIME" > "$WORK/$s.time"
 }
 
 running=0

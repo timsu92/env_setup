@@ -200,44 +200,54 @@ hook_end() {
   for ((i = 0; i < $1 * 10; i++)); do kill -0 "$HP" 2>/dev/null || break; sleep 0.1; done
   if kill -0 "$HP" 2>/dev/null; then echo running; else echo done; fi
 }
-stash_box 'something else'; on_back "$POP"; nudged stash board 'something else'; sleep 1.5
+# The foreign PostCompact has published its waiting state and entered the round gate.
+wait_nudged_hold() {
+  local i
+  for ((i = 0; i < 300; i++)); do
+    if [ "$(hw phase)" = waiting ] && grep -q '^helper planned' "$FAKE_LOG"; then return 0; fi
+    sleep 0.1
+  done
+  echo 'FAIL cleanup: foreign PostCompact never entered its hold' >&2
+  exit 1
+}
+stash_box 'something else'; on_back "$POP"; nudged stash board 'something else'; wait_nudged_hold; sleep 1.5
 w1="$(hook_end 0) $(cat "$LOG" 2>/dev/null | grep -c 'restore follower started')"
 board_clear; w2="$(hook_end 30)"; fol_done
 ck nudged-stash-held-then-compared "running 0|done|keys= back=yes draft=<none>" "$w1|$w2|keys=$(keys) back=$(log_has 'the draft is back') draft=$(draft_file)" "a nudge stashed the draft: PostCompact holds while the board is there with no follower yet; the round ends, the hook ends, the draft comes back and is compared in a note, no key, the draft file is used up"
 stash_box 'something else'; on_back "$POP"; nudged stash - 'something else'; w2="$(hook_end 30)"; fol_done
 ck nudged-stash-no-board "done|keys= back=yes" "$w2|keys=$(keys) back=$(log_has 'the draft is back')" "the round was over before the nudged session compacted: no hold, the draft is still compared once it is back"
 # a file of a mode this version no longer writes (a retype from before the nudge sent drafts): not compared, no key
-cc_reset 'fix the bug'; nudged retype board 'fix the bug'; sleep 1.5; board_clear; w2="$(hook_end 30)"
+cc_reset 'fix the bug'; nudged retype board 'fix the bug'; wait_nudged_hold; board_clear; w2="$(hook_end 30)"
 ck nudged-retype-ignored "done|keys= note=no follower=0" "$w2|keys=$(keys) note=$(grep -qE 'draft (is|did)|not the draft' "$T/err-held" && echo yes || echo no) follower=$(cat "$LOG" 2>/dev/null | grep -c 'follower started')" "a nudge's draft file of mode retype: once the round is over nothing is compared or typed, no follower"
 # (#134 review) a retype-pending file an older version left (the draft out of the box, its CR lost): nothing is typed, but the
 # note names the copy (saved=), or a copy made from text= when there is none
 CP="$SDIR/smart-compact-draft-saved.20261212-000000.abcdef"
 cc_reset; nudged retype-pending board 'text=fix the bug' "saved=$CP" 'fix the bug'; mkdir -p "$SDIR"; printf 'fix the bug\n' > "$CP"
-sleep 1.5; board_clear; hook_end 30 >/dev/null
+wait_nudged_hold; board_clear; hook_end 30 >/dev/null
 ck nudged-legacy-pending-saved-noted "keys= copy=fix the bug note=yes" "keys=$(keys) copy=$(cat "$CP" 2>/dev/null) note=$(grep -qF "kept in $CP" "$T/err-held" && echo yes || cat "$T/err-held")"
-cc_reset; nudged retype-pending board 'text=fix\nthe bug' 'fix the bug'; sleep 1.5; board_clear; hook_end 30 >/dev/null
+cc_reset; nudged retype-pending board 'text=fix\nthe bug' 'fix the bug'; wait_nudged_hold; board_clear; hook_end 30 >/dev/null
 newf="$(sed -n 's/.*; it is kept in \(\/.*\)$/\1/p' "$T/err-held" | tail -n1)"
 ck nudged-legacy-pending-text-kept "keys= copy=fix${NL}the bug" "keys=$(keys) copy=$(cat "$newf" 2>/dev/null)"
 stash_box 'something else'; on_back "printf 'something else more\\n' > '$CC/rows'; rm -f '$CC/stash'; bash '$T/cc.sh' draw"
-nudged stash board 'something else'; sleep 1.5; board_clear; hook_end 30 >/dev/null; fol_done
+nudged stash board 'something else'; wait_nudged_hold; board_clear; hook_end 30 >/dev/null; fol_done
 ck nudged-stash-differs "keys= note=yes" "keys=$(keys) note=$(log_has 'not the draft as it was (input box: differs)')" "the box after the compact is not the draft the nudge saved (the user typed between the look and Ctrl+S): a note, no key"
 # (#136 review) a stale nudge draft is not compared, but a prompt blocked while the hold waited is: rows hidden above it
 # can be that draft, so a box taller than the screen is not resubmitted
-cc_reset; STAMP='round=g0 at=1' nudged stash board 'my draft'; sleep 1.5
+cc_reset; STAMP='round=g0 at=1' nudged stash board 'my draft'; wait_nudged_hold
 send UserPromptSubmit --arg prompt "$TP20"
 { echo 'my draft'; printf '%s\n' "$TP20"; } > "$CC/rows"; echo 10 > "$CC/view"; cc_draw
 board_clear; hook_end 30 >/dev/null
 ck nudged-stale-tall-prompt "keys= note=yes" "keys=$(keys) note=$(grep -q 'not resubmitted (input box: tall)' "$T/err-held" && echo yes || cat "$T/err-held")"
 # (#134 review) a nudge sent the draft (a stamped mode=send file): the prompt blocked while the hold waited is not resubmitted
 # in a box taller than the screen either, and nothing is compared
-cc_reset; nudged send board ''; sleep 1.5
+cc_reset; nudged send board ''; wait_nudged_hold
 send UserPromptSubmit --arg prompt "$TP20"
 { echo 'my stash'; printf '%s\n' "$TP20"; } > "$CC/rows"; echo 10 > "$CC/view"; cc_draw
 board_clear; hook_end 30 >/dev/null
 ck nudged-send-tall-prompt "keys= note=yes follower=0" "keys=$(keys) note=$(grep -q 'not resubmitted (input box: tall)' "$T/err-held" && echo yes || cat "$T/err-held") follower=$(cat "$LOG" 2>/dev/null | grep -c 'follower started')"
 # stale or not a nudge's (#100 review): another round's draft, a stamp 900 s old or more, and a file with no stamp (the
 # forced flow's own) are not compared; the first two are deleted, the forced flow's file is left alone
-stash_box 'something else'; STAMP='round=g0 at=1' nudged stash board 'something else'; sleep 1.5; board_clear; hook_end 30 >/dev/null
+stash_box 'something else'; STAMP='round=g0 at=1' nudged stash board 'something else'; wait_nudged_hold; board_clear; hook_end 30 >/dev/null
 sleep 0.3; cc_pop; sleep 0.5
 ck nudged-other-round "keys= follower=0 draft=<none>" "keys=$(keys) follower=$(cat "$LOG" 2>/dev/null | grep -c 'follower started') draft=$(draft_file)" "a draft file stamped with another round: no follower, no key, the file is deleted"
 stash_box 'something else'; STAMP="round=x at=$(( $(date +%s) - 900 ))" nudged stash - 'something else'; hook_end 30 >/dev/null

@@ -378,7 +378,7 @@ __suppress_from_armed() {
 # because the helper must not run under the lock. 0 when it expired one.
 __phase_ttl_check() {
   __planned_owns || return 1
-  __phase_expired planned "$1" "$SC_phase" "$SC_phase_at" "${SC_pc_pid:-0}" "${SC_pc_start:-0}" || return 1
+  __phase_expired planned "$1" "$SC_phase" "$SC_phase_at" "${SC_pc_pid:-0}" "${SC_pc_start:-0}" "${SC_box_wait_pid:-0}" "${SC_box_wait_start:-0}" || return 1
   __suppress_from_armed
   __phase_set standby
   return 0
@@ -401,12 +401,15 @@ __pid_alive() {
 # [<box_wait_start>]]: the timeout table of both flows, on values passed in (the forced flow has
 # FORCED_*, the planned flow and the statusline SC_*). 0 when the phase outlived its timeout. A waiting
 # whose PostCompact is gone has (SIGKILL runs no trap). The forced queued has no timeout, because a
-# long tool call or a subagent may keep the turn going for any length of time.
+# long tool call or a subagent may keep the turn going for any length of time. The planned to-compact
+# and continuing do not run out while <box_wait_pid> runs (the key typed for them waits for the box to
+# show it, up to SMART_COMPACT_TYPED_WAIT_SEC); without it their seconds apply.
 __phase_expired() {
   local ttl
   case "$1:$3:${7:-0}" in
-    forced:queued:0|forced:stopping:0) ;;
+    forced:queued:0|forced:stopping:0|planned:to-compact:0|planned:continuing:0) ;;
     forced:queued:*|forced:stopping:*) ! __pid_alive "$7" "${8:-0}"; return ;;
+    planned:to-compact:*|planned:continuing:*) ! __pid_alive "$7" "${8:-0}" || return 1 ;;
   esac
   if [ "$3" = waiting ]; then
     { [ -n "$5" ] && [ "$5" != 0 ]; } || return 0

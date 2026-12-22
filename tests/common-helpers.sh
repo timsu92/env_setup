@@ -723,6 +723,23 @@ ttl_forced="$T/ttlf"; mkdir -p "$ttl_forced"
 printf 'phase=compacting\nkind=forced\nphase_at=1700000000\n' > "$ttl_forced/smart-compact-state"
 [ "$(sc "__state_read '$ttl_forced'; __phase_ttl_check 1700864000; echo \"\$? \$SC_phase \$SC_kind\"")" = "1 compacting forced" ] && pass ttl-forced-owned "a forced-owned phase is not expired by the planned flow's TTL" || bad ttl-forced-owned "got" "$(sc "__state_read '$ttl_forced'; __phase_ttl_check 1700864000; echo \"\$? \$SC_phase \$SC_kind\"")"
 [ "$(ttl_run to-compact 119)" = "1 to-compact 0 //0 1 2" ] && pass ttl-young "well under the TTL -> unchanged" || bad ttl-young "got" "$(ttl_run to-compact 119)"
+# to-compact and continuing do not time out while box_wait_pid is a process that still runs (the flow typed
+# /compact or 繼續 and waits for the box to show it); once it is gone, or the pid was reused, the TTL applies
+sleep 0 & ttl_dead=$!; wait "$ttl_dead"
+ttl_me_start="$(awk '{ print $22 }' "/proc/$$/stat")"
+for ph in to-compact continuing; do
+  got="$(ttl_run "$ph" 500 "box_wait_pid=$$")|$(ttl_run "$ph" 500 "box_wait_pid=$$
+box_wait_start=$ttl_me_start")"
+  [ "$got" = "1 $ph 0 //0 1 2|1 $ph 0 //0 1 2" ] && pass "ttl-$ph-box-wait-alive" "500 s, box_wait_pid running -> unchanged" || bad "ttl-$ph-box-wait-alive" "got" "$got"
+  got="$(ttl_run "$ph" 500 "box_wait_pid=$ttl_dead")|$(ttl_run "$ph" 500 "box_wait_pid=$$
+box_wait_start=1")"
+  [ "$got" = "0 standby 1 AK/5h/1700004000 1 2|0 standby 1 AK/5h/1700004000 1 2" ] && pass "ttl-$ph-box-wait-gone" "500 s, box_wait_pid ended or reused -> standby" || bad "ttl-$ph-box-wait-gone" "got" "$got"
+  # (a box_wait_pid that ended does not shorten the TTL: a young phase stays)
+  [ "$(ttl_run "$ph" 60 "box_wait_pid=$ttl_dead")" = "1 $ph 0 //0 1 2" ] && pass "ttl-$ph-box-wait-gone-young" "60 s, box_wait_pid ended -> unchanged" || bad "ttl-$ph-box-wait-gone-young" "got" "$(ttl_run "$ph" 60 "box_wait_pid=$ttl_dead")"
+done
+# (only the two phases that type a key wait for the box: compacting and stopped keep their TTL)
+got="$(ttl_run compacting 901 "box_wait_pid=$$")|$(ttl_run stopped 81 "box_wait_pid=$$")"
+[ "$got" = "0 standby 1 AK/5h/1700004000 1 2|0 standby 1 AK/5h/1700004000 1 2" ] && pass ttl-box-wait-other-phases "compacting/stopped expire even with a live box_wait_pid" || bad ttl-box-wait-other-phases "got" "$got"
 
 # paused: a phase of the planned flow that is read back as it is (not dropped as unknown)
 d="$T/paused"; mkdir -p "$d"
@@ -778,6 +795,13 @@ printf 'phase=to-compact\nkind=forced\nphase_at=%s\n' "$(( NOW_D - 1000 ))" > "$
 printf 'phase=to-compact\nkind=forced\nphase_at=%s\n' "$NOW_D" > "$d/smart-compact-state"; r2="$(dp)"
 [ "$r1" = standby ] && pass display-orphan-expired "kind=forced + an old to-compact -> standby" || bad display-orphan-expired "got" "$r1"
 [ "$r2" = to-compact ] && pass display-orphan-fresh "kind=forced + a fresh to-compact is shown" || bad display-orphan-fresh "got" "$r2"
+# __phase_display: an old to-compact/continuing of the planned flow is shown while its box wait runs, standby once it is gone
+got=''
+for ph in to-compact continuing; do
+  printf 'phase=%s\nkind=planned\nphase_at=%s\nbox_wait_pid=%s\n' "$ph" "$(( NOW_D - 500 ))" "$$" > "$d/smart-compact-state"; got+="$(dp) "
+  printf 'phase=%s\nkind=planned\nphase_at=%s\nbox_wait_pid=%s\n' "$ph" "$(( NOW_D - 500 ))" "$dead_pid" > "$d/smart-compact-state"; got+="$(dp) "
+done
+[ "$got" = "to-compact standby continuing standby " ] && pass display-planned-box-wait "an old to-compact/continuing shows while box_wait_pid runs, standby once it ended" || bad display-planned-box-wait "got" "$got"
 printf 'phase=queued\nkind=planned\nphase_at=%s\n' "$(date +%s)" > "$d/smart-compact-state"
 [ "$(sc "__phase_display '$d' \$(date +%s)")" = "queued" ] && pass display-planned "the same phase with kind=planned is shown" || bad display-planned "got" "$(sc "__phase_display '$d' \$(date +%s)")"
 

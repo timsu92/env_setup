@@ -1007,15 +1007,23 @@ __on_notification() {
   BOX_ON_PAUSE=__planned_box_pause __mux_send "${bw[@]}" "$text" || true
 }
 
-# __planned_box_pause <1|0>: while a key of this flow waits for the box to show its text (__box_shows), this
-# process's pid in box_wait_pid, so `smart-compact status` and the statusline say the box cannot be read;
-# back to 0 after. Only while the phase it typed for is still this flow's.
+# __planned_box_pause <1|0> [<rc of the wait>]: while a key of this flow waits for the box to show its text
+# (__box_shows), this process's pid in box_wait_pid, so `smart-compact status` and the statusline say the box
+# cannot be read, and to-compact/continuing do not time out (__phase_expired); back to 0 after. Only while the
+# phase it typed for is still this flow's. A wait that ends with the text shown (rc 0) stamps phase_at anew,
+# so the phase's seconds run from the CR that follows rather than from the typing.
 __planned_box_pause() {
   local me=$BASHPID
   __lock "$LOCK" || return 0
   __state_read "$SDIR"
   if { [ "$SC_phase" = to-compact ] || [ "$SC_phase" = continuing ]; } && __planned_owns; then
-    __box_wait_mark "$1" "$me" "$SDIR"
+    if [ "$1" = 0 ] && [ "${2:-1}" = 0 ]; then
+      SC_phase_at="$(date +%s)"
+      [ "$SC_box_wait_pid" != "$me" ] || SC_box_wait_pid=0 SC_box_wait_start=0
+      __state_write "$SDIR"
+    else
+      __box_wait_mark "$1" "$me" "$SDIR"
+    fi
   fi
   __unlock
 }

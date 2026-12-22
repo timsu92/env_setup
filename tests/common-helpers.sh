@@ -449,6 +449,28 @@ else bad gate-add-busybox "stderr" "$r | $(cat "$T/err")"; fi
 # no timeout command: a plain cswap that exits 143 is just a failure
 [ "$(PATH="$NOTO_PATH" STUB_SWITCH_RC=143 "$(command -v bash)" -c '. "$1"; __run_cswap 3 "$(command -v cswap)" switch 3; echo "rc=$? timed_out=$__CSWAP_TIMED_OUT"' _ "$T/smart-compact-common.sh")" = "rc=143 timed_out=0" ] \
   && pass run-cswap-143-no-timeout "no timeout on PATH, cswap exits 143 -> not a timeout" || bad run-cswap-143-no-timeout "143 without timeout" ""
+# a background child is forgotten once it is reaped: __SLEEP_PID (what a signal handler kills) is empty after
+# __run_cswap and __helper_run, so a handler that runs later never kills a pid the system may have given to another process
+out="$(bash -c '. "$1"; __run_cswap 3 "$(command -v cswap)" list; printf "[%s]" "$__SLEEP_PID"; __HELPER_PATH=true; __helper_run x; printf "[%s]" "$__SLEEP_PID"' _ "$T/smart-compact-common.sh")"
+[ "$out" = "[][]" ] && pass sleep-pid-forgotten "after cswap and the helper are reaped, __SLEEP_PID is empty" || bad sleep-pid-forgotten "[][]" "$out"
+# a signal held during a switch (__HOLD_SIGNALS) and replayed by __release_signals finds no pid to kill: here the helper
+# itself sends the TERM to the shell that runs it, and the replayed handler prints the __SLEEP_PID it would kill
+printf '#!/usr/bin/env bash\nkill -TERM "$PPID"; sleep 0.3\n' > "$T/term-parent"; chmod +x "$T/term-parent"
+out="$(bash -c '. "$1"; held=0
+  on_sig() { if [ "$__HOLD_SIGNALS" = 1 ]; then held=1; return 0; fi; printf "kill [%s]" "${__SLEEP_PID:-}"; }
+  replay() { [ "$held" = 0 ] || on_sig; }
+  trap on_sig TERM; __ON_SIGNALS_RELEASED=replay __HOLD_SIGNALS=1
+  __HELPER_PATH="$2"; __helper_run x; echo " rc=$? held=$held"; __release_signals' _ "$T/smart-compact-common.sh" "$T/term-parent")"
+[ "$out" = " rc=0 held=1
+kill []" ] && pass sleep-pid-replay-no-stale "the TERM held during the helper is replayed after it with no pid to kill" || bad sleep-pid-replay-no-stale "' rc=0 held=1' then 'kill []'" "$out"
+# the same once the pid has gone to another process right after the child was reaped (kill -0 made to answer yes for
+# every pid): whether the child was reaped is asked of bash, not of the pid, so __SLEEP_PID is still emptied, and a held
+# signal's wait does not spin on a pid that is no longer this shell's child
+printf '#!/usr/bin/env bash\nkill -USR1 "$PPID"; sleep 0.3\n' > "$T/usr1-parent"; chmod +x "$T/usr1-parent"
+out="$(timeout 10 bash -c '. "$1"; kill() { [ "$1" = -0 ] && return 0; builtin kill "$@"; }
+  __HELPER_PATH=true; __helper_run x; printf "[%s]" "$__SLEEP_PID"
+  trap : USR1; __HOLD_SIGNALS=1 __HELPER_PATH="$2"; __helper_run x; printf "[%s] rc=%s" "$__SLEEP_PID" "$?"' _ "$T/smart-compact-common.sh" "$T/usr1-parent"; echo " exit=$?")"
+[ "$out" = "[][] rc=0 exit=0" ] && pass sleep-pid-reused "a reused pid: __SLEEP_PID emptied, the held wait ends with the child's status" || bad sleep-pid-reused "[][] rc=0 exit=0" "$out"
 
 # ---- __gate defer (hwap's compact-before-switch) ----
 : > "$FAKE_LOG"
@@ -723,6 +745,23 @@ ttl_forced="$T/ttlf"; mkdir -p "$ttl_forced"
 printf 'phase=compacting\nkind=forced\nphase_at=1700000000\n' > "$ttl_forced/smart-compact-state"
 [ "$(sc "__state_read '$ttl_forced'; __phase_ttl_check 1700864000; echo \"\$? \$SC_phase \$SC_kind\"")" = "1 compacting forced" ] && pass ttl-forced-owned "a forced-owned phase is not expired by the planned flow's TTL" || bad ttl-forced-owned "got" "$(sc "__state_read '$ttl_forced'; __phase_ttl_check 1700864000; echo \"\$? \$SC_phase \$SC_kind\"")"
 [ "$(ttl_run to-compact 119)" = "1 to-compact 0 //0 1 2" ] && pass ttl-young "well under the TTL -> unchanged" || bad ttl-young "got" "$(ttl_run to-compact 119)"
+# to-compact and continuing do not time out while box_wait_pid is a process that still runs (the flow typed
+# /compact or 繼續 and waits for the box to show it); once it is gone, or the pid was reused, the TTL applies
+sleep 0 & ttl_dead=$!; wait "$ttl_dead"
+ttl_me_start="$(awk '{ print $22 }' "/proc/$$/stat")"
+for ph in to-compact continuing; do
+  got="$(ttl_run "$ph" 500 "box_wait_pid=$$")|$(ttl_run "$ph" 500 "box_wait_pid=$$
+box_wait_start=$ttl_me_start")"
+  [ "$got" = "1 $ph 0 //0 1 2|1 $ph 0 //0 1 2" ] && pass "ttl-$ph-box-wait-alive" "500 s, box_wait_pid running -> unchanged" || bad "ttl-$ph-box-wait-alive" "got" "$got"
+  got="$(ttl_run "$ph" 500 "box_wait_pid=$ttl_dead")|$(ttl_run "$ph" 500 "box_wait_pid=$$
+box_wait_start=1")"
+  [ "$got" = "0 standby 1 AK/5h/1700004000 1 2|0 standby 1 AK/5h/1700004000 1 2" ] && pass "ttl-$ph-box-wait-gone" "500 s, box_wait_pid ended or reused -> standby" || bad "ttl-$ph-box-wait-gone" "got" "$got"
+  # (a box_wait_pid that ended does not shorten the TTL: a young phase stays)
+  [ "$(ttl_run "$ph" 60 "box_wait_pid=$ttl_dead")" = "1 $ph 0 //0 1 2" ] && pass "ttl-$ph-box-wait-gone-young" "60 s, box_wait_pid ended -> unchanged" || bad "ttl-$ph-box-wait-gone-young" "got" "$(ttl_run "$ph" 60 "box_wait_pid=$ttl_dead")"
+done
+# (only the two phases that type a key wait for the box: compacting and stopped keep their TTL)
+got="$(ttl_run compacting 901 "box_wait_pid=$$")|$(ttl_run stopped 81 "box_wait_pid=$$")"
+[ "$got" = "0 standby 1 AK/5h/1700004000 1 2|0 standby 1 AK/5h/1700004000 1 2" ] && pass ttl-box-wait-other-phases "compacting/stopped expire even with a live box_wait_pid" || bad ttl-box-wait-other-phases "got" "$got"
 
 # paused: a phase of the planned flow that is read back as it is (not dropped as unknown)
 d="$T/paused"; mkdir -p "$d"
@@ -778,6 +817,17 @@ printf 'phase=to-compact\nkind=forced\nphase_at=%s\n' "$(( NOW_D - 1000 ))" > "$
 printf 'phase=to-compact\nkind=forced\nphase_at=%s\n' "$NOW_D" > "$d/smart-compact-state"; r2="$(dp)"
 [ "$r1" = standby ] && pass display-orphan-expired "kind=forced + an old to-compact -> standby" || bad display-orphan-expired "got" "$r1"
 [ "$r2" = to-compact ] && pass display-orphan-fresh "kind=forced + a fresh to-compact is shown" || bad display-orphan-fresh "got" "$r2"
+# __phase_display: an old to-compact/continuing of the planned flow is shown while its box wait runs, standby once it is gone
+got=''
+for ph in to-compact continuing; do
+  printf 'phase=%s\nkind=planned\nphase_at=%s\nbox_wait_pid=%s\n' "$ph" "$(( NOW_D - 500 ))" "$$" > "$d/smart-compact-state"; got+="$(dp) "
+  printf 'phase=%s\nkind=planned\nphase_at=%s\nbox_wait_pid=%s\n' "$ph" "$(( NOW_D - 500 ))" "$dead_pid" > "$d/smart-compact-state"; got+="$(dp) "
+done
+[ "$got" = "to-compact standby continuing standby " ] && pass display-planned-box-wait "an old to-compact/continuing shows while box_wait_pid runs, standby once it ended" || bad display-planned-box-wait "got" "$got"
+# __box_wait_mark 1 takes box_wait_pid over from a process that has ended (or a reused pid), never from one that runs
+bwm() { sc "SC_box_wait_pid=$1 SC_box_wait_start=$2; __box_wait_mark 1 4242 '$T/bwm'; echo \$SC_box_wait_pid"; }
+got="$(bwm 0 0) $(bwm "$dead_pid" 0) $(bwm $$ 1) $(bwm $$ 0)"
+[ "$got" = "4242 4242 4242 $$" ] && pass box-wait-mark-takes-dead "0, an ended pid and a reused pid are taken over, a running one is kept" || bad box-wait-mark-takes-dead "4242 4242 4242 $$" "$got"
 printf 'phase=queued\nkind=planned\nphase_at=%s\n' "$(date +%s)" > "$d/smart-compact-state"
 [ "$(sc "__phase_display '$d' \$(date +%s)")" = "queued" ] && pass display-planned "the same phase with kind=planned is shown" || bad display-planned "got" "$(sc "__phase_display '$d' \$(date +%s)")"
 
@@ -1336,13 +1386,14 @@ on="$(lag_box)"
 LAG_DELAY=0.6 LAG_RULE="$RULE" LAG_NB="$NB" FAKE_ON_SEND="bash $on \"\$@\"" \
   sc '__box_submit "/compact $SMART_COMPACT_PLANNED_COMPACT_TEXT" tmux /tmp/s %3'; rc=$?
 [ "$rc" = 0 ] && [ "$(sends_tmux)" = "$want" ] && pass box-submit-waits-text "the stash path: CR only once the box shows the text (drawn 0.6 s late)" || bad box-submit-waits-text "rc=$rc log" "$(cat -A "$FAKE_LOG")"
-# drawn later than SMART_COMPACT_SEND_GRACE_SEC: the wait counts as paused (BOX_ON_PAUSE 1), then goes on (0) before the CR
+# drawn later than SMART_COMPACT_SEND_GRACE_SEC: the wait counts as paused (BOX_ON_PAUSE 1), then goes on (0, with the
+# wait's rc 0: the box showed it) before the CR
 : > "$FAKE_LOG"
 on="$(lag_box)"
 LAG_DELAY=1.6 LAG_RULE="$RULE" LAG_NB="$NB" FAKE_ON_SEND="bash $on \"\$@\"" \
-  sc 'p() { echo "pause $1" >> "$FAKE_LOG"; }; BOX_ON_PAUSE=p __mux_send tmux /tmp/s %3 "/compact $SMART_COMPACT_PLANNED_COMPACT_TEXT"'; rc=$?
-want="$(printf 'tmux -S /tmp/s send-keys -l -t %%3 /compact %s\npause 1\nshown\npause 0\ntmux -S /tmp/s send-keys -l -t %%3 \r' "$ctext")"
-[ "$rc" = 0 ] && [ "$(sends_tmux)" = "$want" ] && pass send-tmux-paused "drawn 1.6 s late: paused after the grace, back once the box shows it, then the CR" || bad send-tmux-paused "rc=$rc log" "$(cat -A "$FAKE_LOG")"
+  sc 'p() { echo "pause $*" >> "$FAKE_LOG"; }; BOX_ON_PAUSE=p __mux_send tmux /tmp/s %3 "/compact $SMART_COMPACT_PLANNED_COMPACT_TEXT"'; rc=$?
+want="$(printf 'tmux -S /tmp/s send-keys -l -t %%3 /compact %s\npause 1\nshown\npause 0 0\ntmux -S /tmp/s send-keys -l -t %%3 \r' "$ctext")"
+[ "$rc" = 0 ] && [ "$(sends_tmux)" = "$want" ] && pass send-tmux-paused "drawn 1.6 s late: paused after the grace, back with rc 0 once the box shows it, then the CR" || bad send-tmux-paused "rc=$rc log" "$(cat -A "$FAKE_LOG")"
 # BOX_AFTER_TYPE runs right after the typing (the planned 繼續 lets its lock go there), BOX_BEFORE_CR once the box
 # shows the text: its failure (continuing is no longer the flow's) means no CR
 : > "$FAKE_LOG"
@@ -1359,7 +1410,13 @@ t0=$SECONDS
 SMART_COMPACT_TYPED_WAIT_SEC=1 sc '__mux_send tmux /tmp/s %3 "/compact x"'; rc=$?
 want="$(printf 'tmux -S /tmp/s send-keys -l -t %%3 /compact x')"
 [ "$rc" = 3 ] && [ "$(sends_tmux)" = "$want" ] && [ $((SECONDS - t0)) -le 3 ] && pass send-tmux-unseen "a box that never shows the text: no CR, rc 3 once the wait is over" || bad send-tmux-unseen "rc=$rc $((SECONDS - t0)) s log" "$(cat -A "$FAKE_LOG")"
+# the same past SMART_COMPACT_SEND_GRACE_SEC: paused (1), then back with the wait's rc 1 (it gave up), no CR
 : > "$FAKE_LOG"
+SMART_COMPACT_TYPED_WAIT_SEC=2 sc 'p() { echo "pause $*" >> "$FAKE_LOG"; }; BOX_ON_PAUSE=p __mux_send tmux /tmp/s %3 "/compact x"'; rc=$?
+want="$(printf 'tmux -S /tmp/s send-keys -l -t %%3 /compact x\npause 1\npause 0 1')"
+[ "$rc" = 3 ] && [ "$(sends_tmux)" = "$want" ] && pass send-tmux-unseen-paused "a box that never shows the text past the grace: paused, back with rc 1, no CR" || bad send-tmux-unseen-paused "rc=$rc log" "$(cat -A "$FAKE_LOG")"
+: > "$FAKE_LOG"
+want="$(printf 'tmux -S /tmp/s send-keys -l -t %%3 /compact x')"
 SMART_COMPACT_TYPED_WAIT_SEC=1 sc '__box_submit "/compact x" tmux /tmp/s %3'; rc=$?
 [ "$rc" = 3 ] && [ "$(sends_tmux)" = "$want" ] && pass box-submit-unseen "the stash path, box never showing the text: no CR, 3 (no Ctrl+S after it)" || bad box-submit-unseen "rc=$rc log" "$(cat -A "$FAKE_LOG")"
 : > "$FAKE_LOG"

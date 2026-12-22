@@ -438,6 +438,13 @@ one sidT2i idle; sstate sidT2i phase=continuing kind=planned "phase_at=$NOWS" "b
 expl status-box-wait-planned-continue continuing "$D_BOX_CONT" "continuing with a live box_wait_pid (繼續 typed, the box does not show it): red row"
 one sidT2j idle; sstate sidT2j phase=continuing kind=planned "phase_at=$NOWS" "box_wait_pid=$DEAD" box_wait_start=0
 expl status-box-wait-planned-dead continuing "$D_CONTINUING" "continuing with a box_wait_pid whose process is gone: the usual continuing row"
+# a long box wait: to-compact/continuing older than their 120 s do not time out while the waiting process runs
+one sidT2k idle; sstate sidT2k phase=to-compact kind=planned "phase_at=$((NOWS - 500))" "box_wait_pid=$BGP" box_wait_start=0
+expl status-box-wait-planned-compact-long to-compact "$D_BOX" "to-compact 500 s old with a live box_wait_pid: not timed out, red box row"
+one sidT2l idle; sstate sidT2l phase=continuing kind=planned "phase_at=$((NOWS - 500))" "box_wait_pid=$BGP" box_wait_start=0
+expl status-box-wait-planned-continue-long continuing "$D_BOX_CONT" "continuing 500 s old with a live box_wait_pid: not timed out, red row"
+one sidT2m idle; sstate sidT2m phase=continuing kind=planned "phase_at=$((NOWS - 500))" "box_wait_pid=$DEAD" box_wait_start=0
+expl status-box-wait-planned-long-dead standby "$D_STANDBY" "continuing 500 s old whose box wait has ended: timed out to standby"
 one sidT2c idle; sstate sidT2c inputbox_fail=1
 expl status-inputbox-fail-not-red standby "$D_STANDBY" "inputbox_fail=1 alone (the planned flow let go of a box it could not read): not red, the statusline alone says so"
 one sidT2e waiting ',"waitingFor":"permission prompt"'; sstate sidT2e inputbox_fail=1

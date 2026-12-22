@@ -246,6 +246,13 @@ new_session; state phase=queued kind=forced "phase_at=$((NOW-5))" "$BW" "$BWS"
 render; line3_is "box wait: forced queued" '[queued] · waiting for a readable input box'
 new_session; state phase=continuing "phase_at=$((NOW-5))" "$BW" "$BWS"
 render; line3_is "box wait: planned continuing" '[continuing] · waiting for a readable input box'
+# (a wait longer than the phase's 120 s: the phase does not time out while that process runs)
+for ph in to-compact continuing; do
+  new_session; state phase=$ph "phase_at=$((NOW-500))" "$BW" "$BWS"
+  render; line3_is "box wait: planned $ph past its 120 s" "[$ph] · waiting for a readable input box"
+done
+new_session; state phase=to-compact "phase_at=$((NOW-500))" "box_wait_pid=$BARE_PID" "box_wait_start=1"
+render; line3_is "box wait: planned to-compact past its 120 s, pid reused: timed out" ''
 # (the follower that sends 繼續 after a forced compact waits in standby)
 new_session; state phase=standby "$BW" "$BWS"
 render; line3_is "box wait: standby (繼續 follower)" 'waiting for a readable input box'

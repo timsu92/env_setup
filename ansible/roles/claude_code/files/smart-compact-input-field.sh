@@ -108,13 +108,6 @@ __mux_box_read() {
   printf '%s\n' "$__t"
 }
 
-__mux_pane_width() {
-  local __w
-  __w="$(tmux -S "$1" display-message -p -t "$2" '#{pane_width}' 2>/dev/null)" || return 1
-  case "$__w" in ''|*[!0-9]*) return 1 ;; esac
-  printf '%s' "$__w"
-}
-
 # __mux_dialog_scan < capture: 1 when the dialog footer holds SMART_COMPACT_DIALOG_HINT_RE (a dialog
 # that took the whole input area; only asked when no box was found), else 0.
 __mux_dialog_scan() {
@@ -183,7 +176,7 @@ SMART_COMPACT_TYPED_WAIT_SEC="${SMART_COMPACT_TYPED_WAIT_SEC:-120}"
 # __box_shows <tmux socket> <pane> <text>: waits up to SMART_COMPACT_TYPED_WAIT_SEC for the box to hold
 # <text> (spaces and newlines aside). 1 when it never did. BOX_ON_PAUSE, when set, is called with 1 once the
 # box has not shown it for SMART_COMPACT_SEND_GRACE_SEC (then it is looked at less often, as a paused send
-# step), and with 0 when the wait ends.
+# step), and with 0 and this function's rc when the wait ends.
 __box_shows() {
   local want t0 end grace now paused=0 rc=1
   want="$(printf '%s' "$3" | LC_ALL=C tr -d ' \t\r\n')"
@@ -198,7 +191,7 @@ __box_shows() {
     fi
     if [ "$paused" = 1 ]; then sleep "$SMART_COMPACT_SEND_PAUSE_POLL_SEC"; else sleep "$SMART_COMPACT_SEND_POLL_SEC"; fi
   done
-  [ "$paused" = 0 ] || "$BOX_ON_PAUSE" 0 || true
+  [ "$paused" = 0 ] || "$BOX_ON_PAUSE" 0 "$rc" || true
   return "$rc"
 }
 

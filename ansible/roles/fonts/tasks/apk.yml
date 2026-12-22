@@ -1,0 +1,13 @@
+---
+# unarchive needs GNU tar: busybox's does not pass its tar check.
+- name: Install fonts and Nerd Font prerequisites
+  community.general.apk:
+    name:
+      - ca-certificates  # https download
+      - curl  # fonts.update.zsh
+      - font-noto-cjk
+      - font-noto-emoji
+      - fontconfig  # fc-cache
+      - tar  # unarchive
+      - xz  # unarchive of .tar.xz
+    state: present

@@ -1,0 +1,19 @@
+---
+# JetBrainsMono Nerd Font from the nerd-fonts GitHub release. Only the six
+# upright/italic weights below are installed, not the Mono/Propo variants.
+fonts_nerd_font_repo: ryanoasis/nerd-fonts
+fonts_nerd_font_version: v3.5.1
+fonts_nerd_font_archive: JetBrainsMono.tar.xz
+fonts_nerd_font_sha256: 04d5e8f903693f9dd13e16f867e994834e681eb3c72c0d337a770dcda09010cf
+fonts_nerd_font_url: "https://github.com/{{ fonts_nerd_font_repo }}/releases/download/{{ fonts_nerd_font_version }}/{{ fonts_nerd_font_archive }}"
+fonts_nerd_font_tarball: "/tmp/{{ fonts_nerd_font_version }}-{{ fonts_nerd_font_archive }}"
+fonts_nerd_font_dir: /usr/local/share/fonts/JetBrainsMonoNerdFont
+# Records the installed release tag; fonts.update.zsh rewrites it too.
+fonts_nerd_font_version_file: "{{ fonts_nerd_font_dir }}/VERSION"
+fonts_nerd_font_files:
+  - JetBrainsMonoNerdFont-Regular.ttf
+  - JetBrainsMonoNerdFont-Bold.ttf
+  - JetBrainsMonoNerdFont-Italic.ttf
+  - JetBrainsMonoNerdFont-BoldItalic.ttf
+  - JetBrainsMonoNerdFont-Thin.ttf
+  - JetBrainsMonoNerdFont-ThinItalic.ttf

@@ -1,0 +1,12 @@
+---
+- name: Install fonts and Nerd Font prerequisites
+  ansible.builtin.apt:
+    name:
+      - ca-certificates  # https download
+      - curl  # fonts.update.zsh
+      - fontconfig  # fc-cache
+      - fonts-noto-cjk
+      - fonts-noto-color-emoji
+      - tar  # unarchive
+      - xz-utils  # unarchive of .tar.xz
+    state: present

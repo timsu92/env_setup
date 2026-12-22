@@ -1,0 +1,64 @@
+---
+# Decide whether to install from the recorded release tag, so a version bump
+# upgrades and an unchanged run reports no change.
+- name: Get installed Nerd Font version
+  ansible.builtin.command:
+    cmd: cat {{ fonts_nerd_font_version_file }}
+  register: fonts_nerd_font_installed
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Install JetBrainsMono Nerd Font {{ fonts_nerd_font_version }}
+  when: fonts_nerd_font_installed.stdout | default('') | trim != fonts_nerd_font_version and not ansible_check_mode
+  block:
+    - name: Download Nerd Font archive
+      ansible.builtin.get_url:
+        url: "{{ fonts_nerd_font_url }}"
+        dest: "{{ fonts_nerd_font_tarball }}"
+        checksum: "sha256:{{ fonts_nerd_font_sha256 }}"
+        mode: "0644"
+
+    - name: Remove previous Nerd Font installation
+      ansible.builtin.file:
+        path: "{{ fonts_nerd_font_dir }}"
+        state: absent
+
+    - name: Create Nerd Font directory
+      ansible.builtin.file:
+        path: "{{ fonts_nerd_font_dir }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Extract Nerd Font weights
+      ansible.builtin.unarchive:
+        src: "{{ fonts_nerd_font_tarball }}"
+        dest: "{{ fonts_nerd_font_dir }}"
+        remote_src: true
+        include: "{{ fonts_nerd_font_files }}"
+        owner: root
+        group: root
+        mode: u=rwX,go=rX
+
+    - name: Rebuild font cache
+      ansible.builtin.command:
+        cmd: fc-cache -f {{ fonts_nerd_font_dir }}
+      changed_when: true
+
+    # Written last, so an interrupted install is retried on the next run.
+    - name: Record installed Nerd Font version
+      ansible.builtin.copy:
+        content: "{{ fonts_nerd_font_version }}\n"
+        dest: "{{ fonts_nerd_font_version_file }}"
+        owner: root
+        group: root
+        mode: "0644"
+
+  always:
+    - name: Remove Nerd Font archive
+      ansible.builtin.file:
+        path: "{{ fonts_nerd_font_tarball }}"
+        state: absent
+      changed_when: false

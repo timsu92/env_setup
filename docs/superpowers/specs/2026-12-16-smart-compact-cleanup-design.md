@@ -19,7 +19,7 @@ smart compact 的四份 spec (A 帳號判斷、B 兩種流程合併、C 多 sess
   - 共用的 `common-helpers.sh` 有 4177 行，計畫流程、強制流程、statusline 的東西混在一起，statusline 每次重繪都要讀完
   - role 裡的 comment 大量記錄變更的來歷 (日期、issue 編號、舊 hook 名稱)，違反 CLAUDE.md
   - 識別字還留著舊 hook 的前綴 (`IC_`、`HW_`、`__hw_`)，有些欄位名縮寫到看不出意思 (`wf`、`ns`、`tp`、`kd`、`ep`)
-  - 同一段邏輯寫了好幾份 (暫存目錄路徑、讀 hook 輸入的欄位、phase 逾時表、block 輸出、設 suppress、screen 的 msgwait 包裝)
+  - 同一段邏輯寫了好幾份 (暫存目錄路徑、讀 hook 輸入的欄位、phase 逾時表、block 輸出、設 suppress、screen 的 msgwait 包裝。screen 的支援後來由 spec F #130 的〈拿掉的東西〉整個拿掉)
 - **文件與影片跟程式有出入**：`docs/smart-compact.md` 有幾處跟程式不一致，影片 8:43 說 paused 的 session 會被「一直等」也不對
 
 ## Solution
@@ -51,7 +51,7 @@ smart compact 的四份 spec (A 帳號判斷、B 兩種流程合併、C 多 sess
 13. 身為使用者，我希望我下的 pause (旗標或 `paused`) 只有我能解除 (resume、skip、自己 compact、重開 session)，不會因為換了帳號或窗口就自動消失
 14a. 身為使用者，我希望 cache 已經冷掉的 session 一律不被等，不論它在工作、卡在對話框還是閒置，因為切帳號時它反正要全價重讀
 14b. 身為使用者，我希望在 tmux 裡捲動畫面留下的 copy mode 不會讓強制流程或 nudge 打不進字，因為 copy mode 只是我滑鼠滾了一下，退出不會弄丟任何東西
-14c. 身為使用者，我希望 Ctrl+S 的暫存位已經被占用、草稿又長到超出輸入框高度時，smart compact 一樣能把草稿讀下來、compact 完再原樣打回去，不用停下來等我送出或清掉草稿，因為那些藏起來的行其實捲得出來
+14c. 身為使用者，我希望 Ctrl+S 的暫存位已經被占用、草稿又長到超出輸入框高度時，smart compact 一樣能 compact，compact 完草稿原樣留在框裡，不用停下來等我送出或清掉草稿 (spec F #130 的〈暫存位被占用時的新流程〉推翻了原本的「把草稿讀下來、compact 完再原樣打回去」，現在整份草稿由 hook 擋下、Claude Code 原樣放回，不必讀出藏起來的行)
 14. 身為使用者，我希望 smart compact 的 lib 缺少時，計畫流程與強制流程都回報錯誤，這樣我看得到 hook 壞了，而不是它默默不做事
 
 ### status
@@ -73,7 +73,7 @@ smart compact 的四份 spec (A 帳號判斷、B 兩種流程合併、C 多 sess
 26. 身為維護者，我希望 role 裡的 comment 只留看了程式會覺得奇怪、或有常見做法卻選了另一種的說明，其餘都在 `docs/smart-compact.md`
 27. 身為維護者，我希望 role 裡沒有變更的來歷 (日期、issue 編號、舊 hook 名稱、討論過程)
 28. 身為維護者，我希望識別字不再帶舊 hook 的前綴，從 Claude Code 的 session JSON 讀進來的欄位用可讀的變數名
-29. 身為維護者，我希望同一段邏輯只有一份：暫存目錄路徑、讀 hook 輸入的欄位、phase 的逾時表、block 的輸出、設 suppress、screen 的 msgwait 包裝、行程的結束碼包裝
+29. 身為維護者，我希望同一段邏輯只有一份：暫存目錄路徑、讀 hook 輸入的欄位、phase 的逾時表、block 的輸出、設 suppress、行程的結束碼包裝 (spec F #130 的〈拿掉的東西〉拿掉了 screen，原本列的「screen 的 msgwait 包裝」已經不存在)
 30. 身為使用者，我希望整理之後所有 session 的行為完全不變，正在跑的 session 在部署新版時也不會讀錯 state 或登記板
 31. 身為使用者，我希望只安裝 statusline 時它照樣能用，不需要 smart compact 的檔案
 
@@ -93,7 +93,7 @@ smart compact 的四份 spec (A 帳號判斷、B 兩種流程合併、C 多 sess
   - 由背景程序每隔幾秒重看輸入框，看得懂之後才照原本的規則打 `/compact` (有草稿就先暫存)。背景程序用強制流程現有的那一套 (不繼承 hook 的 stdout，不讓 hook 等它)
   - 這段期間這個 session 留在等待切換的名單上，別的 session 照樣等它，跟對話框開著時一樣
   - nudge 也照原本的規則把它算成正在工作的 session：閒置的 session 要等它開始 compact (或 cache 剩不到 18% 時照常立刻送) 才被 nudge (使用者 2026-12-16 決定。E1 實作時曾裁決不擋 nudge，已撤回，由 E12 改回)
-  - 沒有 tmux 或 screen 的 session 不屬於這條，維持現狀
+  - 沒有 tmux 的 session 不屬於這條，維持現狀 (spec F #130 的〈拿掉的東西〉拿掉了 screen，原本的「沒有 tmux 或 screen」只剩沒有 tmux)
   - status 顯示紅色「看不懂輸入框，無法送指令」
 - **計畫流程的 `waiting` 檢查 PostCompact 程序**：跟強制流程同一條規則，`waiting` 記下的 PostCompact 程序已經不在 (被 SIGKILL，trap 來不及跑) 就算逾時，處理同計畫流程其他 phase 的逾時：回到 `standby` 並設 suppress，離開登記板。statusline 的 phase 顯示用同一條規則。只剩沒人回收的殭屍程序也算不在，強制流程與計畫流程都一樣 (使用者 2026-12-16 決定)
 - **強制流程自己的 `waiting` 收到 prompt**：照 #106 對 `held=1` 的做法，記下 prompt 並 block，等這次等待結束後送回，這時不再送「繼續」
@@ -111,9 +111,9 @@ smart compact 的四份 spec (A 帳號判斷、B 兩種流程合併、C 多 sess
 - **窗口 reset 的特例** (使用者 2026-12-16 決定，選「只算等使用者操作的」)：等待切換中 gate 發現原帳號又能用、helper 的 `planned` 仍回 `switch` 時，名單上還沒 compact 的 session 全都是在等使用者操作的 (對話框開著、`paused`、帶 pause 旗標的 `standby`/`armed`)，就結束這次等待、不切帳號、所有 session 放行。名單上還有在自己跑的 session 時照原本的規則繼續等。名單空了照常切。這個特例只用在帳號用完過的一輪 (強制切換開始或加入過的一輪)：純計畫切換的一輪原帳號一直能用，沒有「又能用」可言，照原本的規則繼續等對話框 (E7 實作時的裁決，task review 與 Codex 都判定符合本條的意思)
 - **pause 只由使用者解除** (使用者 2026-12-16 決定)：pause 旗標與 `paused` 不再因帳號或窗口改變而清掉或當成沒有。解除的方式只剩 resume、skip、使用者自己 compact (`paused` 的離開方式)、`SessionStart` 的 startup/resume/clear，以及強制切換的升級。12-15 的裁決「帳號或窗口已經換了的旗標當成沒有」作廢
 - **cache 冷了一律不等** (使用者 2026-12-16 決定)：點名判斷要不要等一個 session 時，cache 冷 (最後一次請求超過 cache 的有效時間) 就不等，不再只限 `idle`/`shell`。`busy` (例如一個工具跑了超過一小時) 與 `waiting` (卡在對話框) 的 session cache 冷了也不等，不替它送 `/compact`。強制流程的 gate 在它自己的事件照常處理它
-- **tmux 的 copy mode 自動退出** (使用者 2026-12-16 決定)：強制流程看自己的輸入框、nudge 看別的 session 的輸入框時，tmux pane 在 copy mode 就先退出 copy mode 再重看，不再當成看不懂的輸入框 (`unsure`) 等下去。nudge 不分是計畫切換還是強制切換的一輪 (登記板沒有記)，為了系統簡單一律退出。計畫流程打進自己的 session 時不退出，照舊等使用者。退出用 tmux 的 copy mode 指令，pane 不在 copy mode 時這個指令會失敗，不會有任何按鍵送進 Claude Code。screen 不做，因為 screen 查不出 window 在不在 copy mode (`-Q info`、`-Q title` 與 `hardcopy` 在 copy mode 內外都一樣)，盲送退出鍵時若不在 copy mode，鍵會進到 Claude Code，而 Docker 實測用 `-X stuff` 送 ESC 或 `q` 也沒有退出 copy mode
-- **超出框高度的草稿一行一行讀下來** (使用者 2026-12-17 決定，E13 #128)：暫存位已被占用、框的邊上有 `↑ N more` 或 `↓ N more` 時，不再當成讀不出完整原文而停下。先照 `N more` 的數字移動游標，把整個框看一遍，確認沒有使用者自己貼的 `[Pasted text …]` (有的話原文從來沒出現在畫面上，照舊等)；沒有就從最後一行行尾開始，讀一行、Ctrl+U 清一行，藏在上面的行隨著清除捲進畫面，拼回完整原文後照「讀得出來」的規則送出 `/compact` 並打回原文。強制流程與 nudge 都適用，screen 照舊。每清一行前後都重讀框，出現草稿沒有的字就停下並把清掉的打回去。smart compact 自己貼回去而變成 placeholder 的文字本來就會再貼一次展開，不受影響。移動游標與捲動的行為先在真的 Claude Code 上實測。Up/Down 的次數只能從框的行數、游標位置與 `N more` 算出來，永遠不移出輸入框，算不出來就不移動；在第一行按 Up、在最後一行按 Down 的結果不固定 (可能叫出歷史紀錄、沒反應或變成空白行)，不依賴也不測 (使用者 2026-12-17)。copy mode 自動退出與這條都在 E13 做
-- **草稿裡的圖片跟 `[Pasted text …]` 一樣處理** (使用者 2026-12-19 決定，E14)：使用者貼進框的圖片在畫面上只顯示成 `[Image #N]`，清框再打回時打回去的只是這段字，圖片附件就沒了，草稿檔的備份也救不回。所以框裡 (含超出框高度時藏起來的行) 有使用者的 `[Image #N]` 時，當成讀不出完整原文：強制流程等，nudge 跳過這一圈，一個字都不清。強制流程與 nudge 都適用，非 tall 與超出框高度的草稿都適用，計畫流程與 screen 照舊。Ctrl+S 暫存位還空著時走暫存，不清框
+- **tmux 的 copy mode 自動退出** (使用者 2026-12-16 決定)：強制流程看自己的輸入框、nudge 看別的 session 的輸入框時，tmux pane 在 copy mode 就先退出 copy mode 再重看，不再當成看不懂的輸入框 (`unsure`) 等下去。nudge 不分是計畫切換還是強制切換的一輪 (登記板沒有記)，為了系統簡單一律退出。計畫流程打進自己的 session 時不退出，照舊等使用者。退出用 tmux 的 copy mode 指令，pane 不在 copy mode 時這個指令會失敗，不會有任何按鍵送進 Claude Code (spec F #130 的〈拿掉的東西〉拿掉了 screen，原本的「screen 不做，因為 screen 查不出 window 在不在 copy mode」不再適用)
+- **超出框高度的草稿不必讀完，只讀第一列是不是 `/`** (使用者 2026-12-17 決定不再停下，E13 #128。做法由 spec F #130 改成現在這樣，第一列的讀法是使用者 2026-12-20 的裁決，F3 #133)：暫存位已被占用、框的邊上有 `↑ N more` 或 `↓ N more` 時，不當成讀不出完整原文而停下。強制流程與 nudge 都跟其他暫存位被占用的情況一樣，不讀草稿原文、不清框，替使用者按 Enter 送出輸入框草稿，由 `UserPromptSubmit` hook 擋下，Claude Code 原樣放回框裡，`/compact` 排在後面執行。唯一要讀的是草稿第一列是不是以 `/` 開頭，因為 Enter 會把它當成指令執行 (內建指令不經過 hook)。第一列被捲出框外時，等畫面 0.3 秒不變，照 `↑ N more` 的數字剛好按 N 次 Up 移到第一列讀，再移回原來那一列，確認草稿跟移動前一樣。Up/Down 的次數只能從框的行數、游標位置與 `N more` 算出來，永遠不移出輸入框，算不出來就不移動。在第一行按 Up、在最後一行按 Down 的結果不固定 (可能叫出歷史紀錄、沒反應或變成空白行)，不依賴也不測 (使用者 2026-12-17)。以 `/` 開頭或判斷不了時不送，強制流程等框，nudge 等下一圈。程式不清使用者的草稿，只在放棄前清掉自己打進框的 `/compact`，所以不必判斷使用者是不是正在打字，每一步只看框的內容，不符預期就暫停。Ctrl+S 暫存位還空著時照舊用 Ctrl+S，超出框高度的草稿 compact 之後只確認框裡有草稿。copy mode 自動退出在 E13 做 (spec F #130 的〈暫存位被占用時的新流程〉推翻了原本的「讀一行、Ctrl+U 清一行，拼回完整原文後送出 `/compact` 並打回原文」，以及 #128 的「清除時使用者剛好在打字，只靠每清一行前後重讀畫面判斷」(使用者 2026-12-19 決定)。spec F #130 的〈拿掉的東西〉也拿掉了 screen，原本的「screen 照舊」不再適用)
+- **草稿裡的圖片與貼上的文字由 Claude Code 原樣放回，不必等** (使用者 2026-12-19 原本決定遇到就等，E14 #129。同日改由 spec F #130 取代，E14 沒有實作)：暫存位已被占用時不再清框再打回，改成送出輸入框草稿由 hook 擋下，Claude Code 連 `[Pasted text …]`、`[...Truncated text …]` 與 `[Image #N]` (含圖片附件) 一起原樣放回框裡。所以框裡有使用者的圖片或貼上的文字時照常 compact，強制流程不等，nudge 也不跳過。強制流程與 nudge 都適用，不論草稿有沒有超出框高度。hook 擋下時另外把完整的 prompt (含圖檔路徑) 存進 session 目錄當備份。Ctrl+S 暫存位還空著時照舊走暫存，不清框 (spec F #130 的〈暫存位被占用時的新流程〉推翻了原本的「框裡有 `[Image #N]` 時當成讀不出完整原文：強制流程等，nudge 跳過這一圈」，以及只把 `[Pasted text …]` 當成讀不出原文而等的規則。spec F #130 的〈拿掉的東西〉也拿掉了 screen，原本的「計畫流程與 screen 照舊」只剩計畫流程照舊)
 - **lib 缺少**：計畫流程與強制流程都 `exit 1` (Claude Code 當成不擋的錯誤顯示出來)
 
 ### status
@@ -130,7 +130,7 @@ smart compact 的四份 spec (A 帳號判斷、B 兩種流程合併、C 多 sess
 |---|---|---|
 | compacting 逾時 | compact 超過 15 分鐘沒結束，可能失敗了 | 紅 |
 | 強制流程正在等看不懂的輸入框 | 看不懂輸入框，無法送指令 | 紅 |
-| 草稿暫存與清除後輸入框仍不是空的 | 輸入框的草稿清不掉，無法送 compact | 紅 |
+| 草稿用 Ctrl+S 暫存後輸入框仍不是空的 | 輸入框的草稿清不掉，無法送 compact | 紅 |
 | `paused`，或帶 pause 旗標的 `standby`/`armed` | 已暫停計畫切換，別的 session 會等他進行下一步 | 黃 |
 | 對話框開著 | 有對話框，其他 session 會等它處理完 | 黃 |
 | `stopped` | agent 停下了，閒置一陣子後 compact | 藍 |
@@ -140,7 +140,7 @@ smart compact 的四份 spec (A 帳號判斷、B 兩種流程合併、C 多 sess
 | 找不到 transcript | 讀不到對話紀錄，不參與 compact | 灰 |
 | cache 冷 | cache 已冷，不參與 compact | 灰 |
 | context 不足 | context < 200k，不需要 compact | 灰 |
-| 沒有 tmux 或 screen | 不在 tmux/screen 裡，無法自動 compact | 灰 |
+| 沒有 tmux | 不在 tmux 裡，無法自動 compact | 灰 |
 | `Claude` 欄不是 `busy`、`waiting`、`idle`、`shell` | Claude Code 的狀態不明，不參與 compact | 灰 |
 | 登記板上是 `exempt` | 已豁免，這次切帳號前不會等它 | 灰 |
 | 登記板上是 `skipped` (框裡沒有草稿) | 這次切帳號前不會等它 | 灰 |
@@ -149,13 +149,14 @@ smart compact 的四份 spec (A 帳號判斷、B 兩種流程合併、C 多 sess
 | `armed` (沒有 pause 旗標) | 這個 task 做完會 compact 並切帳號 | 綠 |
 | `standby` | 正常運作 | 綠 |
 
+- spec F #130 拿掉了清框再打回，「草稿用 Ctrl+S 暫存後輸入框仍不是空的」這一列只剩 Ctrl+S 暫存不成功的情況 (原本是「草稿暫存與清除後」)。spec F #130 的〈拿掉的東西〉拿掉了 screen，「沒有 tmux」這一列原本是「沒有 tmux 或 screen」，說明是「不在 tmux/screen 裡」
 - 同時符合好幾條時取顏色最優先的一條，順序是紅 > 黃 > 藍 > 灰 > 綠，同色依表格順序。文字與顏色來自同一條。每條都看現在的狀態符不符合，狀態沒有更新就維持上次的結果
 - 黃色的兩列只用在別的 session 真的會等它的時候，cache 冷或已豁免的不算，不符合就往下取 (使用者 2026-12-19 確認，E9)
 - phase 是 `waiting` 時不套用灰色的列，所以 compact 完、context 變小之後顯示綠色的「已 compact，等大家好了一起切帳號」(使用者 2026-12-19 確認，E9)
 - 計畫流程讀不到框而放手留下的失敗紀錄 (`inputbox_fail`) 不進說明欄，只在 statusline 顯示 `input box check failed` (使用者 2026-12-19 決定，E9)
 - 說明欄不用「一輪」這個詞，使用者不記得它是什麼，改寫成「這次切帳號」(使用者 2026-12-19 決定，E9)
 - 只在 stdout 是 terminal 而且沒有 `NO_COLOR` 時上色
-- 現有的 `mux`、`compact` 兩欄的資訊併進說明欄 (沒有 tmux/screen、不參與的原因)
+- 現有的 `mux`、`compact` 兩欄的資訊併進說明欄 (沒有 tmux、不參與的原因。spec F #130 的〈拿掉的東西〉拿掉 screen 之前是「沒有 tmux/screen」)
 
 ### 結構整理
 
@@ -188,22 +189,22 @@ smart compact 的四份 spec (A 帳號判斷、B 兩種流程合併、C 多 sess
   - 讀 hook 輸入欄位的函式兩個流程與調度共用一份，用計畫流程現在的寫法 (非字串轉成 JSON、確認 python 3)；statusline 讀的是自己的輸入，保留自己的
   - 行程的結束碼包裝與 rc 檔的 EXIT trap 共用一份，不在 source 時就設 trap
   - phase 的逾時表只有一份，計畫流程與強制流程的 phase 都查它
-  - block 輸出、設 suppress (沿用 armed 的帳號與窗口)、screen 的 msgwait 包裝各抽成一個函式
+  - block 輸出、設 suppress (沿用 armed 的帳號與窗口) 各抽成一個函式 (原本還有 screen 的 msgwait 包裝，spec F #130 的〈拿掉的東西〉拿掉了 screen)
   - 刪除舊 skill 的兩個 task 合成一個
 
 ### 文件與影片
 
 - `docs/smart-compact.md` 照新行為與新檔案結構改寫，修好只寫分類名的小節標題，以及 review 指出的不一致 (被打斷時進 `paused`、skill 的數量與刪除、等待切換的帳號選擇、常數清單)。下 skip 時已在等待中的 session，照程式寫成「停止等待，登記板上那一行維持 `compacted`」
 - spec D 裡跟 pause 解除、接手之後自己 compact 不換帳號有關的段落直接改寫，並在 spec D 的 issue 留 comment
-- 介紹影片 (repo 外) 依新行為更新，架構、觀眾與製作流程照 E11 (#126) 的本文：強制流程看不懂輸入框、接手之後自己 compact 也會換帳號、窗口 reset 的特例 (只用在帳號用完過的一輪)、pause 只由使用者解除、計畫流程 `waiting` 的程序不見時回到 `standby`、cache 冷了一律不等、copy mode 自動退出、草稿的清除與一行一行讀下來，並改正 8:43 的「一直等」(cache 冷了的 session 不論閒置、在工作還是對話框開著都不再等它，對話框開著的也只等到它的 cache 冷掉)
+- 介紹影片 (repo 外) 依新行為更新，架構、觀眾與製作流程照 E11 (#126) 的本文：強制流程看不懂輸入框、接手之後自己 compact 也會換帳號、窗口 reset 的特例 (只用在帳號用完過的一輪)、pause 只由使用者解除、計畫流程 `waiting` 的程序不見時回到 `standby`、cache 冷了一律不等、copy mode 自動退出，並改正 8:43 的「一直等」(cache 冷了的 session 不論閒置、在工作還是對話框開著都不再等它，對話框開著的也只等到它的 cache 冷掉)。影片已搬到 spec F 的 #126 重新介紹，原本列的「草稿的清除與一行一行讀下來」被 spec F #130 推翻，不再介紹
 - CLAUDE.md 的 commit type 加上 `test`
 
 ## Testing Decisions
 
 - **好的測試**：只看外部行為，也就是餵給 hook 的事件與它的輸出、送出的按鍵、state 與登記板的內容、CLI 與 statusline 的輸出，不測內部函式
 - **seam**：
-  - 行為修正：沿用現有的 hook 測試 (`tests/` 底下的 smart-compact 各檔)。用 fake tmux/screen/cswap 對 hook 送事件，最高的 seam 是註冊的那支 `smart-compact.sh`
-  - 跟真的 Claude Code 互動才看得出來的 (輸入框看不懂時的等待與之後送出 `/compact`、接手之後手動 compact 換帳號、暫存位被占用時多行草稿的清除與打回、超出框高度的草稿一行一行讀下來)，加進 Docker 裡的端到端測試 (`tests/roles/claude_code/smart-compact-e2e.sh`)
+  - 行為修正：沿用現有的 hook 測試 (`tests/` 底下的 smart-compact 各檔)。用 fake tmux/cswap 對 hook 送事件 (spec F #130 的〈拿掉的東西〉拿掉了 screen，原本還有 fake screen)，最高的 seam 是註冊的那支 `smart-compact.sh`
+  - 跟真的 Claude Code 互動才看得出來的 (輸入框看不懂時的等待與之後送出 `/compact`、接手之後手動 compact 換帳號、暫存位被占用時多行草稿與超出框高度的草稿的處理)，加進 Docker 裡的端到端測試 (`tests/roles/claude_code/smart-compact-e2e.sh`)。spec F #130 把後兩項改成送出輸入框草稿，對應的情境換成 `send-draft-*` (例如 `send-draft-multi-idle`、`send-draft-tall`)，原本是「多行草稿的清除與打回、超出框高度的草稿一行一行讀下來」
   - status：對 `smart-compact status` 的輸出做測試，有顏色與無顏色各一份，涵蓋說明對照表的每一列與優先順序
   - 結構整理：不新增 seam。整理前後全套測試都要通過，只允許改 source 路徑與改名，不改斷言。另外在 Docker 跑一次 role，第二次 `changed=0`，並確認只裝 statusline 時它照樣能用
 - **只在 Docker 裡跑**，本機不執行測試、hook、cswap 或 claude
@@ -222,3 +223,5 @@ smart compact 的四份 spec (A 帳號判斷、B 兩種流程合併、C 多 sess
 - 這份 spec 疊在 spec D (#92，PR #114) 之上，integration branch 從 spec D 的分支分出來，PR 加進 stack #80
 - 結構整理的 ticket 排在最前面 (先把要改的地方整理好，再改)，但強制流程看不懂輸入框這一條使用者要求先做
 - 2026-12-16 的討論與決定記錄在 #92 的 review 對話，這份 spec 是它的整理
+- spec F (#130) 的〈暫存位被占用時的新流程〉(使用者 2026-12-19 決定，F3 #133、F4 #134) 推翻了這份 spec 裡清框再打回的三個決定：〈超出框高度的草稿一行一行讀下來〉(E13 #128)、#128 的「清除時只靠畫面判斷使用者有沒有在打字」，以及〈草稿裡的圖片跟 `[Pasted text …]` 一樣處理〉(E14 #129，沒有實作)。現在暫存位被占用時一律送出輸入框草稿由 hook 擋下，Claude Code 原樣放回，只讀草稿第一列是不是 `/`。User Story 14c、〈行為修正〉的這兩條、status 對照表的草稿清除那一列、〈文件與影片〉與 Testing Decisions 已直接改寫成現況
+- spec F (#130) 的〈拿掉的東西〉拿掉了 screen 的全部支援，這份 spec 裡提到 screen 的地方 (User Story 29、強制流程看不懂輸入框的範圍、copy mode 自動退出、status 對照表與欄位、結構整理的函式、測試的 fake) 已直接改寫成現況並註明

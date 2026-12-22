@@ -52,7 +52,9 @@ jobs:
           echo "Claude Code $v"
           echo "version=$v" >> "$GITHUB_OUTPUT"
       - name: Run smart-compact-e2e.sh
-        run: bash tests/roles/claude_code/smart-compact-e2e.sh --cc-version "${{ steps.cc.outputs.version }}" -j "$(nproc)"
+        env:
+          CC_VERSION: ${{ steps.cc.outputs.version }}
+        run: bash tests/roles/claude_code/smart-compact-e2e.sh --cc-version "$CC_VERSION" -j "$(nproc)"
 
   codex-config:
     name: Codex config edits (codex-config.sh)
@@ -81,4 +83,6 @@ jobs:
           echo "Claude Code $v"
           echo "version=$v" >> "$GITHUB_OUTPUT"
       - name: Run claude-tmux-launcher.sh
-        run: bash tests/roles/claude_code/claude-tmux-launcher.sh --cc-version "${{ steps.cc.outputs.version }}" -j "$(nproc)"
+        env:
+          CC_VERSION: ${{ steps.cc.outputs.version }}
+        run: bash tests/roles/claude_code/claude-tmux-launcher.sh --cc-version "$CC_VERSION" -j "$(nproc)"

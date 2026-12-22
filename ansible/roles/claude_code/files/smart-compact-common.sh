@@ -68,7 +68,7 @@ CSWAP_ADD_RETRY_SEC="${CSWAP_ADD_RETRY_SEC:-600}"
 SMART_COMPACT_CONTINUE_TEXT='繼續'
 
 # The reason of the block that hands the draft back (__send_draft_hook): Claude Code shows it to the user.
-SMART_COMPACT_DRAFT_BLOCK_REASON='smart compact 正在送出 /compact，這段輸入框草稿沒有送出，已經放回輸入框。'
+SMART_COMPACT_DRAFT_BLOCK_REASON='smart compact 正在自動送出 /compact 或「繼續」，這段輸入框草稿沒有送給 model，已經原樣放回輸入框。'
 
 # Not the planned flow's text, which says the user is away and to go on: the user may well be at
 # this idle session, and nothing is typed into it after this compact.

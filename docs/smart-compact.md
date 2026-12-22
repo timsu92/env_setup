@@ -967,7 +967,7 @@ pid   專案      Claude                     context  cache     smart compact   
 ### `smart compact` 欄還在等 compact 的用 exempt，有 `,held` 的用 unhold
 
 - **statusline 寫著 `waiting for … to compact: X`，而你不想讓 X compact，或 X 一時回不來**：豁免 X，或在 X 裡下 `/smart-compact-skip` (這個窗口之後的每一輪也不等它)
-- **某個 session 已經 compact 完、被擋住了，而你想讓它先在舊帳號接著做**：unhold 它
+- **某個 session 已經 compact 完、被擋住了，而你想讓它先在舊帳號接著做**：unhold 它。unhold 只結束它的等待，不送任何鍵，要你自己叫它接著做。這只在舊帳號還沒到門檻時有用 (計畫切換開始的一輪)，帳號已經到門檻時，它下一次呼叫 tool 或送出 prompt 會在 gate 停下，照樣等名單清空
 - **不確定時**：先 `smart-compact status`，`smart compact` 欄的 ` · ` 後面是 `to compact`、`compacting`、`/compact sent` 的用 exempt，有 `,held` 的用 unhold
 - **zsh completion 也照這個分**：`smart-compact exempt <TAB>` 只補這一輪還在等的 session，`smart-compact unhold <TAB>` 只補被擋住的。補出來的字是使用者取的名稱、專案、pid、sessionId 中第一個只對到這個 session 的，四個都有歧義的不列
 

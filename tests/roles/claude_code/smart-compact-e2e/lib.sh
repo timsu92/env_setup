@@ -113,7 +113,11 @@ e2e_launch() {
     tmux new-session -d -s "$PANE" -x "$w" -y "$h" -c "$HOME/work" \
       "${unset_tmux}screen -c $E/screenrc -S e2e bash -c 'source $E/env.sh; exec claude --debug-file $E/debug.txt'"
   else
-    tmux new-session -d -s "$PANE" -x "$w" -y "$h" -c "$HOME/work" "source $E/env.sh; exec claude --debug-file $E/debug.txt"
+    # (E2E_NO_EXEC=1: claude runs under the pane's shell, so a test can stop it with SIGSTOP; tmux would
+    # continue a stopped process it started itself)
+    local run="exec claude --debug-file $E/debug.txt"
+    [ "${E2E_NO_EXEC:-0}" = 0 ] || run="claude --debug-file $E/debug.txt; :"
+    tmux new-session -d -s "$PANE" -x "$w" -y "$h" -c "$HOME/work" "source $E/env.sh; $run"
   fi
   # (2.1.346 sometimes asks at startup whether auto mode should become the default: "No, keep
   # manual mode", the second option; Esc only moves the selection there)

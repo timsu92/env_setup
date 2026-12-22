@@ -1004,7 +1004,24 @@ __on_notification() {
   __phase_set "$next"
   __state_write "$SDIR"
   __unlock
-  __mux_send "${bw[@]}" "$text" || true
+  BOX_ON_PAUSE=__planned_box_pause __mux_send "${bw[@]}" "$text" || true
+}
+
+# __planned_box_pause <1|0>: while a key of this flow waits for the box to show its text (__box_shows), this
+# process's pid in box_wait_pid, so `smart-compact status` says the box cannot be read; back to 0 after.
+# Only while the phase it typed for is still this flow's. PLANNED_LOCKED=1: the caller holds the lock.
+__planned_box_pause() {
+  local me=$BASHPID
+  [ "${PLANNED_LOCKED:-0}" = 1 ] || __lock "$LOCK" || return 0
+  __state_read "$SDIR"
+  if { [ "$SC_phase" = to-compact ] || [ "$SC_phase" = continuing ]; } && __planned_owns; then
+    if [ "$1" = 1 ] && [ "$SC_box_wait_pid" = 0 ]; then
+      SC_box_wait_pid=$me SC_box_wait_start="$(__proc_start "$me")"; __state_write "$SDIR"
+    elif [ "$1" = 0 ] && [ "$SC_box_wait_pid" = "$me" ]; then
+      SC_box_wait_pid=0 SC_box_wait_start=0; __state_write "$SDIR"
+    fi
+  fi
+  [ "${PLANNED_LOCKED:-0}" = 1 ] || __unlock
 }
 
 # ---- PostCompact: switch account, pass the gate, send 繼續 ----
@@ -1134,7 +1151,9 @@ __on_post_compact() {
   # since (its UserPromptSubmit took the session over) gets nothing on top of it.
   __lock "$LOCK" || { __cs_leave; return 0; }
   __state_read "$SDIR"
-  if [ "$SC_phase" = continuing ] && __planned_owns; then __mux_send "${bw[@]}" "$SMART_COMPACT_CONTINUE_TEXT" || true; fi
+  if [ "$SC_phase" = continuing ] && __planned_owns; then
+    PLANNED_LOCKED=1 BOX_ON_PAUSE=__planned_box_pause __mux_send "${bw[@]}" "$SMART_COMPACT_CONTINUE_TEXT" || true
+  fi
   __unlock
   __cs_leave
 }

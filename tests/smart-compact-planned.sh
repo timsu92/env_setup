@@ -6,6 +6,8 @@ source "$(dirname "${BASH_SOURCE[0]}")/lib/isolation.sh"
 source "$TESTS_DIR/lib/rows.sh"
 SRC="$TESTS_DIR/../ansible/roles/claude_code/files"
 T="$(mktemp -d)"
+# (#143) a key is followed by its CR only once the box shows what was typed: the fake tmux draws it
+export FAKE_ECHO_TYPED="$T/echo-typed"
 # SC_CLAUDE_PID: a process the test owns with an empty environment, so __mux_backend
 # never picks up the multiplexer of the shell that started the test from /proc.
 env -i sleep 3600 & CLEAN_PID=$!
@@ -93,6 +95,8 @@ set_state() {
   local pc=''
   case " $* " in *" phase=waiting "*) case " $* " in *" pc_pid="*) ;; *) pc="pc_pid=$CLEAN_PID" ;; esac ;; esac
   rm -rf "$SDIR"; mkdir -p "$SDIR"
+  # (a new row starts with nothing typed into the box: a row whose keys got no CR leaves none behind)
+  [ -z "${FAKE_ECHO_TYPED:-}" ] || : > "$FAKE_ECHO_TYPED"
   printf '%s\n' phase=standby phase_at="$(date +%s)" dirty=0 skip=0 suppress=0 $pc "$@" > "$SDIR/smart-compact-state"
 }
 # st <key>: value of a state key ('' when absent), the last line wins like in the reader
@@ -1733,17 +1737,27 @@ export FAKE_ON_CAPTURE="n=\$(( \$(cat '$T/ncap' 2>/dev/null || echo 0) + 1 )); e
 pc_bg; pc_wait 5
 ck "pc-queued-race-nothing-sent" "" "$(sent)"
 st_all "pc-queued-race-state" "phase=standby suppress=1 inputbox_fail=0"
-# (with nothing queued the same run sends 繼續 after two captures, so the row above hit the last look)
+# (with nothing queued the same run sends 繼續 after two captures, so the row above hit the last look; the third
+# capture is the look that shows 繼續 in the box before its CR, #143)
 cp "$T/screen-empty3" "$T/screen-live"; rm -f "$T/ncap"
 export FAKE_ON_CAPTURE="n=\$(( \$(cat '$T/ncap' 2>/dev/null || echo 0) + 1 )); echo \$n > '$T/ncap'; true"
 pc_bg; pc_wait 5
-ck "pc-queued-race-control" "$EXP_CONT|2" "$(sent)|$(cat "$T/ncap")"
+ck "pc-queued-race-control" "$EXP_CONT|3" "$(sent)|$(cat "$T/ncap")"
 # the last look finds no box (unsure): the same takeover as the first look's unsure, with inputbox_fail
 cp "$T/screen-empty3" "$T/screen-live"; rm -f "$T/ncap"
 export FAKE_ON_CAPTURE="n=\$(( \$(cat '$T/ncap' 2>/dev/null || echo 0) + 1 )); echo \$n > '$T/ncap'; [ \$n -ge 2 ] && cp '$T/screen-none' '$T/screen-live'; true"
 pc_bg; pc_wait 5
 ck "pc-last-look-unsure-nothing-sent" "" "$(sent)"
 st_all "pc-last-look-unsure-state" "phase=standby suppress=1 inputbox_fail=1"
+# (#143) 繼續 is typed (under the lock) but the box never shows it (nothing draws what was typed): no CR. Past
+# SMART_COMPACT_SEND_GRACE_SEC its pid is in box_wait_pid (smart-compact status and the statusline read it as a box
+# that cannot be read), and once the wait is over it gives up and box_wait_pid is 0 again
+cp "$T/screen-empty3" "$T/screen-live"; rm -f "$T/bw-seen"
+export FAKE_ON_CAPTURE="sed -n 's/^box_wait_pid=//p' '$SDIR/smart-compact-state' >> '$T/bw-seen'; true"
+FAKE_ECHO_TYPED='' SMART_COMPACT_TYPED_WAIT_SEC=3 pc_bg; pc_wait 10
+ck "pc-continue-unseen-no-cr" "tmux -S $SOCK send-keys -l -t %3 繼續" "$(sent)"
+ck "pc-continue-unseen-box-wait" "yes" "$(grep -qv '^0$' "$T/bw-seen" 2>/dev/null && echo yes || cat "$T/bw-seen")"
+st_all "pc-continue-unseen-state" "phase=continuing box_wait_pid=0"
 # the user's prompt arrives after the flow wrote continuing, before 繼續 (here: during the last look). Its
 # UserPromptSubmit takes the session over, and 繼續 goes out only while continuing is still the flow's own
 # (read under the lock it is sent under): nothing sent

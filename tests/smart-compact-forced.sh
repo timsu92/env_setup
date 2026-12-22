@@ -9,6 +9,8 @@ source "$(dirname "${BASH_SOURCE[0]}")/lib/isolation.sh"
 source "$TESTS_DIR/lib/rows.sh"
 SRC="$TESTS_DIR/../ansible/roles/claude_code/files"
 T="$(mktemp -d)"
+# (#143) a key is followed by its CR only once the box shows what was typed: the fake tmux draws it
+export FAKE_ECHO_TYPED="$T/echo-typed"
 # SC_CLAUDE_PID: a process the test owns with an empty environment, so __mux_backend
 # never picks up the multiplexer of the shell that started the test from /proc.
 env -i sleep 3600 & CLEAN_PID=$!

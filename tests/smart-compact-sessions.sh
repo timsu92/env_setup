@@ -431,6 +431,13 @@ one sidT2f idle; sstate sidT2f phase=standby "box_wait_pid=$BGP" box_wait_start=
 expl status-box-wait-continue standby "$D_BOX_CONT" "standby with a live box_wait_pid (the 繼續 follower waits for the box): red row"
 one sidT2g idle; sstate sidT2g phase=standby "box_wait_pid=$DEAD" box_wait_start=0
 expl status-box-wait-continue-dead standby "$D_STANDBY" "standby with a box_wait_pid whose process is gone: no red row"
+# (#143) the planned flow typed /compact or 繼續 and waits for the box to show it before Enter
+one sidT2h idle; sstate sidT2h phase=to-compact kind=planned "phase_at=$NOWS" "box_wait_pid=$BGP" box_wait_start=0
+expl status-box-wait-planned-compact to-compact "$D_BOX" "to-compact with a live box_wait_pid (/compact typed, the box does not show it): red box row"
+one sidT2i idle; sstate sidT2i phase=continuing kind=planned "phase_at=$NOWS" "box_wait_pid=$BGP" box_wait_start=0
+expl status-box-wait-planned-continue continuing "$D_BOX_CONT" "continuing with a live box_wait_pid (繼續 typed, the box does not show it): red row"
+one sidT2j idle; sstate sidT2j phase=continuing kind=planned "phase_at=$NOWS" "box_wait_pid=$DEAD" box_wait_start=0
+expl status-box-wait-planned-dead continuing "$D_CONTINUING" "continuing with a box_wait_pid whose process is gone: the usual continuing row"
 one sidT2c idle; sstate sidT2c inputbox_fail=1
 expl status-inputbox-fail-not-red standby "$D_STANDBY" "inputbox_fail=1 alone (the planned flow let go of a box it could not read): not red, the statusline alone says so"
 one sidT2e waiting ',"waitingFor":"permission prompt"'; sstate sidT2e inputbox_fail=1

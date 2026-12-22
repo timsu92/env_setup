@@ -168,8 +168,8 @@ __forced_act() {
   local compact="/compact $SMART_COMPACT_FORCED_COMPACT_TEXT" try rc
   local BOX_BEFORE_SUBMIT="${FORCED_BEFORE_SUBMIT:-__forced_last_look}"
   case "$BOX_PLAN" in
-    none) "$BOX_BEFORE_SUBMIT" "$@" || return 2; __mux_send "$@" "$compact" ;;
-    stash) __box_stash_send "$compact" "$@" ;;
+    none) "$BOX_BEFORE_SUBMIT" "$@" || return 2; BOX_ON_PAUSE=__forced_send_pause __mux_send "$@" "$compact" ;;
+    stash) BOX_ON_PAUSE=__forced_send_pause __box_stash_send "$compact" "$@" ;;
     send)
       for ((try = 0; ; try++)); do
         "$BOX_BEFORE_SUBMIT" "$@" || return 2
@@ -854,7 +854,7 @@ __forced_after_draft() {
   fi
   [ "$FORCED_was_interrupted" = 1 ] || return 0
   if [ "$FORCED_CMP" = empty ] && __forced_still empty "$@"; then
-    __mux_send "$@" "$SMART_COMPACT_CONTINUE_TEXT" || true
+    BOX_ON_PAUSE=__forced_cont_pause __mux_send "$@" "$SMART_COMPACT_CONTINUE_TEXT" || true
   else
     case "$FORCED_CMP:$FORCED_draft_mode" in
       empty:*) __forced_note "繼續 not sent (input box: $FORCED_STILL)" ;;
@@ -910,7 +910,7 @@ __forced_continue_draft() {
   __forced_cont_pause 0
   case "$BOX_PLAN" in
     none)
-      if __forced_still empty "$@"; then __mux_send "$@" "$t" || true
+      if __forced_still empty "$@"; then BOX_ON_PAUSE=__forced_cont_pause __mux_send "$@" "$t" || true
       else __forced_note "繼續 not sent (input box: $FORCED_STILL)"
       fi ;;
     stash) __forced_continue_stash "$@" ;;
@@ -1100,7 +1100,7 @@ __forced_hook_running() {
 # coming back: one Ctrl+S pops it. Past SMART_COMPACT_SEND_WAIT_SEC, or with claude gone, no key at all.
 __forced_continue_stash() {
   local rc t0 now last='' since=0 settle f hold=1000000 ticks end
-  __box_stash_send "$SMART_COMPACT_CONTINUE_TEXT" "$@"; rc=$?
+  BOX_ON_PAUSE=__forced_cont_pause __box_stash_send "$SMART_COMPACT_CONTINUE_TEXT" "$@"; rc=$?
   case "$rc" in
     0) ;;
     1) __forced_note "繼續 not sent (Ctrl+S did not empty the input box: the draft may be in the stash; empty the box, then Ctrl+S)"; return 0 ;;
@@ -1178,7 +1178,7 @@ __forced_resume() {
   [ "$FORCED_was_interrupted" = 1 ] || return 0
   case "$box" in
     empty|placeholder)
-      if __forced_still empty "$@"; then __mux_send "$@" "$SMART_COMPACT_CONTINUE_TEXT" || true
+      if __forced_still empty "$@"; then BOX_ON_PAUSE=__forced_cont_pause __mux_send "$@" "$SMART_COMPACT_CONTINUE_TEXT" || true
       else __forced_note "繼續 not sent (input box: $FORCED_STILL)"
       fi ;;
     # (a dialog or a box that cannot be read now may clear up: the follower looks again)

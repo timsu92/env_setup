@@ -499,8 +499,8 @@ ck cont-stash-blocked "keys=C-s 繼續 <CR> C-e C-u C-s box=fix the bug stash= s
 # a draft that starts with / under the hint: Enter would run it, nothing is pressed
 cpc hint '/clear now'
 ck cont-slash-not-sent "keys= box=/clear now note=1" "keys=$(k1) box=$(cc_rows) note=$(grep -c '繼續 not sent' "$RLOG")"
-# the user empties the box before the follower looks: 繼續 straight into it
-CPC_PRE="printf '%s\n' \"grep -q 'restore follower started' '$RLOG' 2>/dev/null && [ -s '$CC/rows' ] && { : > '$CC/rows'; bash '$T/cc.sh' draw; }; true\" > '$CC/on-capture'" cpc nohint 'fix the bug'
+# the user empties the box once, before the follower looks: 繼續 straight into it
+CPC_PRE="rm -f '$CC/user-cleared'; printf '%s\n' \"[ ! -e '$CC/user-cleared' ] && grep -q 'restore follower started' '$RLOG' 2>/dev/null && [ -s '$CC/rows' ] && { : > '$CC/rows'; touch '$CC/user-cleared'; bash '$T/cc.sh' draw; }; true\" > '$CC/on-capture'" cpc nohint 'fix the bug'
 ck cont-empty-at-look "keys=繼續 <CR> sent=繼續" "keys=$(k1) sent=$(cc_sent)"
 # dialog_at_follower <close at look n|never>: a dialog opens at the follower's first look at the box (PostCompact
 # itself still finds the draft) and closes at its nth; at its third look box_wait_pid is kept in $CC/bw

@@ -1306,11 +1306,54 @@ out="$(ibs '5 7 0' 'tmux /tmp/s %3')"
 [ "$out" = queued ] && pass box-tmux-queued-narrow "the Queued line cut short (narrow pane) above a draft -> queued" || bad box-tmux-queued-narrow "got" "$out"
 
 # ---- sending ----
-: > "$FAKE_LOG"
-sc '__mux_send tmux /tmp/s %3 "/compact $SMART_COMPACT_PLANNED_COMPACT_TEXT"'; rc=$?
+# lag_box: a model of Claude Code on a busy machine. It draws the typed text into the empty box only
+# LAG_DELAY s after the keys came; "shown" goes to the log at that moment.
+lag_box() {
+  local d="$T/lag"; mkdir -p "$d"
+  tfix "${HIST[@]}" "$RULE" "❯$NB" "$RULE" '  ? for shortcuts'
+  cat > "$d/on-send" <<'LAG'
+[ "$1" = send-keys ] && [ "$2" = -l ] || exit 0
+last="${*: -1}"
+[ "$last" != $'\r' ] || exit 0
+( sleep "$LAG_DELAY"
+  printf '%s\n' '● old output' '❯ an earlier prompt' '' "$LAG_RULE" "❯$LAG_NB$last" "$LAG_RULE" > "$FAKE_SCREEN"
+  echo shown >> "$FAKE_LOG" ) &
+LAG
+  echo "$d/on-send"
+}
+# the log without the reads of the box
+sends_tmux() { grep -v -e ' capture-pane ' -e ' display-message ' "$FAKE_LOG"; }
 ctext="$(bash -c '. "$1"; printf %s "$SMART_COMPACT_PLANNED_COMPACT_TEXT"' _ "$T/hooks/smart-compact-planned.sh")"
-want="$(printf 'tmux -S /tmp/s send-keys -l -t %%3 /compact %s\ntmux -S /tmp/s send-keys -l -t %%3 \r' "$ctext")"
-[ "$rc" = 0 ] && [ "$(cat "$FAKE_LOG")" = "$want" ] && pass send-tmux "text, then CR, as two send-keys -l calls on -S <socket> -t <pane>" || bad send-tmux "rc=$rc log" "$(cat -A "$FAKE_LOG")"
+want="$(printf 'tmux -S /tmp/s send-keys -l -t %%3 /compact %s\nshown\ntmux -S /tmp/s send-keys -l -t %%3 \r' "$ctext")"
+: > "$FAKE_LOG"
+on="$(lag_box)"
+LAG_DELAY=0.6 LAG_RULE="$RULE" LAG_NB="$NB" FAKE_ON_SEND="bash $on \"\$@\"" \
+  sc '__mux_send tmux /tmp/s %3 "/compact $SMART_COMPACT_PLANNED_COMPACT_TEXT"'; rc=$?
+[ "$rc" = 0 ] && [ "$(sends_tmux)" = "$want" ] && pass send-tmux "text, then CR only once the box shows the text (drawn 0.6 s late), as two send-keys -l calls on -S <socket> -t <pane>" || bad send-tmux "rc=$rc log" "$(cat -A "$FAKE_LOG")"
+# the stash path types into the box it emptied, and its CR waits for the text the same way
+: > "$FAKE_LOG"
+on="$(lag_box)"
+LAG_DELAY=0.6 LAG_RULE="$RULE" LAG_NB="$NB" FAKE_ON_SEND="bash $on \"\$@\"" \
+  sc '__box_submit "/compact $SMART_COMPACT_PLANNED_COMPACT_TEXT" tmux /tmp/s %3'; rc=$?
+[ "$rc" = 0 ] && [ "$(sends_tmux)" = "$want" ] && pass box-submit-waits-text "the stash path: CR only once the box shows the text (drawn 0.6 s late)" || bad box-submit-waits-text "rc=$rc log" "$(cat -A "$FAKE_LOG")"
+# drawn later than SMART_COMPACT_SEND_GRACE_SEC: the wait counts as paused (BOX_ON_PAUSE 1), then goes on (0) before the CR
+: > "$FAKE_LOG"
+on="$(lag_box)"
+LAG_DELAY=1.6 LAG_RULE="$RULE" LAG_NB="$NB" FAKE_ON_SEND="bash $on \"\$@\"" \
+  sc 'p() { echo "pause $1" >> "$FAKE_LOG"; }; BOX_ON_PAUSE=p __mux_send tmux /tmp/s %3 "/compact $SMART_COMPACT_PLANNED_COMPACT_TEXT"'; rc=$?
+want="$(printf 'tmux -S /tmp/s send-keys -l -t %%3 /compact %s\npause 1\nshown\npause 0\ntmux -S /tmp/s send-keys -l -t %%3 \r' "$ctext")"
+[ "$rc" = 0 ] && [ "$(sends_tmux)" = "$want" ] && pass send-tmux-paused "drawn 1.6 s late: paused after the grace, back once the box shows it, then the CR" || bad send-tmux-paused "rc=$rc log" "$(cat -A "$FAKE_LOG")"
+# a box that never shows the text (a dialog, nothing readable): no CR at all (spec F, story 6), and the send
+# gives up after the wait with 1, as when the CR failed
+: > "$FAKE_LOG"
+tfix "${HIST[@]}" '(no input box on this screen)'
+t0=$SECONDS
+SMART_COMPACT_TYPED_WAIT_SEC=1 sc '__mux_send tmux /tmp/s %3 "/compact x"'; rc=$?
+want="$(printf 'tmux -S /tmp/s send-keys -l -t %%3 /compact x')"
+[ "$rc" = 1 ] && [ "$(sends_tmux)" = "$want" ] && [ $((SECONDS - t0)) -le 3 ] && pass send-tmux-unseen "a box that never shows the text: no CR, rc 1 once the wait is over" || bad send-tmux-unseen "rc=$rc $((SECONDS - t0)) s log" "$(cat -A "$FAKE_LOG")"
+: > "$FAKE_LOG"
+SMART_COMPACT_TYPED_WAIT_SEC=1 sc '__box_submit "/compact x" tmux /tmp/s %3'; rc=$?
+[ "$rc" = 3 ] && [ "$(sends_tmux)" = "$want" ] && pass box-submit-unseen "the stash path, box never showing the text: no CR, 3 (no Ctrl+S after it)" || bad box-submit-unseen "rc=$rc log" "$(cat -A "$FAKE_LOG")"
 : > "$FAKE_LOG"
 : > "$SCR_LOG"
 out="$(scs 'for f in "__mux_send screen 123.x 2 hi" "__mux_cr screen 123.x 2" "__mux_key screen 123.x 2 C-s" "__mux_type screen 123.x 2 hi" \

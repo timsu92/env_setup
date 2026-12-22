@@ -173,12 +173,50 @@ __mux_inputbox_state() {
   fi
 }
 
-# __mux_send <backend words...> <text>: types <text> and then CR as two calls (one tmux call turned the
-# CR into a newline). The backend's rc.
+# A CR that Claude Code reads together with the text typed before it becomes a newline in the box, not a
+# submit (one tmux call for both, or two calls while Claude Code is slow to read). So a CR after typed text
+# goes out only once the box shows that text. A box that does not show it (a dialog, say) gets no CR at all,
+# since a CR there could pick a dialog option (spec F, story 6): the send waits as a box that cannot be read,
+# and gives up after this long.
+SMART_COMPACT_TYPED_WAIT_SEC="${SMART_COMPACT_TYPED_WAIT_SEC:-120}"
+
+# __box_shows <tmux socket> <pane> <text>: waits up to SMART_COMPACT_TYPED_WAIT_SEC for the box to hold
+# <text> (spaces and newlines aside). 1 when it never did. BOX_ON_PAUSE, when set, is called with 1 once the
+# box has not shown it for SMART_COMPACT_SEND_GRACE_SEC (then it is looked at less often, as a paused send
+# step), and with 0 when the wait ends.
+__box_shows() {
+  local want t0 end grace now paused=0 rc=1
+  want="$(printf '%s' "$3" | LC_ALL=C tr -d ' \t\r\n')"
+  t0="${EPOCHREALTIME/./}"
+  end=$(( t0 + $(__sec_us "$SMART_COMPACT_TYPED_WAIT_SEC") )) grace=$(( t0 + $(__sec_us "$SMART_COMPACT_SEND_GRACE_SEC") ))
+  while :; do
+    if [ "$(__mux_box_text "$1" "$2")" = "$want" ]; then rc=0; break; fi
+    now="${EPOCHREALTIME/./}"
+    [ "$now" -lt "$end" ] || break
+    if [ "$paused" = 0 ] && [ "$now" -ge "$grace" ] && [ -n "${BOX_ON_PAUSE:-}" ]; then
+      paused=1; "$BOX_ON_PAUSE" 1 || true
+    fi
+    if [ "$paused" = 1 ]; then sleep "$SMART_COMPACT_SEND_PAUSE_POLL_SEC"; else sleep "$SMART_COMPACT_SEND_POLL_SEC"; fi
+  done
+  [ "$paused" = 0 ] || "$BOX_ON_PAUSE" 0 || true
+  return "$rc"
+}
+
+# __sec_us <seconds>: a number such as 3 or 0.5 in microseconds.
+__sec_us() {
+  local f=''
+  [[ "$1" != *.* ]] || f="${1#*.}"
+  f="${f}000000"
+  printf '%s' $(( 10#${1%%.*}0 / 10 * 1000000 + 10#${f:0:6} ))
+}
+
+# __mux_send <backend words...> <text>: types <text>, then a CR once the box shows it (__box_shows), as two
+# calls. The backend's rc; 1 with no CR when the box never showed <text> (it may still be in the box).
 __mux_send() {
   case "${1:-}" in
     tmux)
       tmux -S "$2" send-keys -l -t "$3" "$4" >/dev/null 2>&1 || return
+      __box_shows "$2" "$3" "$4" || return 1
       tmux -S "$2" send-keys -l -t "$3" $'\r' >/dev/null 2>&1
       ;;
     *) return 1 ;;
@@ -382,9 +420,10 @@ __box_cells() {
 }
 
 # __box_submit <text> <backend words...>: types <text> into a box the caller has just emptied, then a
-# CR, as two calls. 0: both went through. 2: <text> did not go in. 3: <text> may be in the box but the
-# CR did not go through even after one retry: the caller must not press Ctrl+S (it would stash <text>
-# over the draft) or type anything after it.
+# CR once the box shows it (__box_shows), as two calls. 0: both went through. 2: <text> did not go in.
+# 3: <text> may be in the box but no CR went through (the box never showed <text>, or the CR failed even
+# after one retry): the caller must not press Ctrl+S (it would stash <text> over the draft) or type
+# anything after it.
 __box_submit() {
   local t="$1" want got
   shift
@@ -395,6 +434,7 @@ __box_submit() {
     __box_cleared "$@" && return 2
     return 3
   fi
+  __box_shows "$2" "$3" "$t" || return 3
   __mux_cr "$@" && return 0
   want="$(printf '%s' "$t" | LC_ALL=C tr -d ' \t\r\n')"
   got="$(__mux_box_text "$2" "$3")" && [ "$got" = "$want" ] && __mux_cr "$@" && return 0

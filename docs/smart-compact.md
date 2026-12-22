@@ -75,7 +75,7 @@ spec B 寫的是「兩支 hook 合併成一支、一個狀態機」，程式碼�
 - **pending_inject**：subagent 的 tool call 觸發的注入 (`pause` 或 `cancel`)，留給主 agent 下一次 `PostToolUse` 帶出
 - **stop_pending、interrupted**：強制流程專用。`stop_pending=1` 表示停下指示還沒送到主 agent，`interrupted=1` 表示主 agent 確實被打斷了 (compact 後要送「繼續」)。`waiting` 時使用者送出的 prompt 被擋下保存時改回 0，因為那則 prompt 取代「繼續」(故事 4)
 - **ahead**：強制流程專用。`ahead=1` 表示流程啟動時框上方已經有使用者排隊的訊息 (或 `queued` 時使用者又送出了訊息)，`/compact` 排在它後面，所以下一個 `Stop` 只是那則訊息之前的回合結束，phase 留在 `queued` (故事 2 的〈有排隊的訊息時照常排 `/compact`〉)
-- **box_wait_pid**：強制流程專用。啟動時看不懂輸入框，`/compact` 還沒打，這是等框看得懂的背景程序的 PID，0 是沒有。在 `queued`、`stopping` 時有值，這兩個 phase 帶著它時，背景程序不在了才算逾時。`standby` 時有值是 compact 完替草稿送「繼續」的背景程序在等框，只給 `smart-compact status` 看，不影響逾時。`box_wait_start` 是那個程序的啟動時間，PID 被別的程序重複使用時認得出來 (0 表示不知道)。程序已經結束、只剩沒人回收的殭屍程序時也算不在 (故事 2 的〈輸入框看不懂時照常要求停下，等框看得懂才打 `/compact`〉)
+- **box_wait_pid**：正在等輸入框的程序的 PID，0 是沒有。強制流程啟動時看不懂輸入框、`/compact` 還沒打的時候，這是等框看得懂的背景程序。在 `queued`、`stopping` 時有值，這兩個 phase 帶著它時，背景程序不在了才算逾時。`standby` 時有值是 compact 完替草稿送「繼續」的背景程序在等框，只給 `smart-compact status` 與 statusline 看，不影響逾時。`box_wait_start` 是那個程序的啟動時間，PID 被別的程序重複使用時認得出來 (0 表示不知道)。程序已經結束、只剩沒人回收的殭屍程序時也算不在 (故事 2 的〈輸入框看不懂時照常要求停下，等框看得懂才打 `/compact`〉)。打了 `/compact` 或「繼續」、等框顯示出那段文字才按 Enter 的程序 (見〈打完字，等框顯示出那段文字才按 Enter〉) 也寫在這裡，計畫流程是在 `to-compact`、`continuing` 時，同樣只給 `smart-compact status` 與 statusline 看
 - **pc_pid、pc_start**：正在 `waiting` 的 `PostCompact` 程序與它的啟動時間。兩個流程的 `waiting` 都記 `pc_pid`，給 `smart-compact unhold` 用，這個程序不在了 `waiting` 就逾時 (故事 7)。只有計畫流程記 `pc_start`，PID 被別的程序重複使用時認得出來 (0 表示不知道，強制流程一律是 0)
 - **inputbox_fail**：最近一次輸入框檢查無法判斷 (`unsure`)
 
@@ -118,6 +118,8 @@ hook 不能執行 slash command，所以 smart compact 用 tmux 的 `send-keys` 
 送「繼續」、重送被擋下的 prompt、還原比對後按 Enter 之前都先看有沒有排隊的訊息，有就什麼都不送，因為兩則一般文字排在一起時，清佇列會把它們併成同一輪送出 (#102 實測)。決定要送之後到真的送鍵之間，訊息也可能剛好排進去，所以送鍵前再截一次畫面，這時才出現 `queued` (或框不再是要送的樣子) 也不送。只有強制流程啟動時例外，它照常打 `/compact` 排在那則訊息後面，因為排在後面的 `/compact` 會被當成 slash command 單獨執行，不會跟訊息合併 (故事 2，#106)。計畫流程在 `idle_prompt` 遇到它跟遇到草稿一樣進入 `paused` (故事 4)，nudge 這一圈不送。
 
 框裡的文字也讀得出來。第一行的第 0 格是 `❯`、第 1 格是 U+00A0，文字從第 2 格開始，續行以 2 個空白開頭，右邊 2 格空著，所以文字寬度是 pane 寬減 4。Claude Code 自己換行 (2.1.346 實測，#102)：以空白分開的字為單位，一個字放不下這一行剩下的空間、但放得下一整行時，整個移到下一行，前面的空白留在行尾。比一整行還寬的字 (很長的英文字，或沒有空白的一段中文) 則從這一行剩下的位置接著排、排滿就切，除非移到下一行開始能少切一次。換到下一行時，開頭的空白不帶過去，但整段文字開頭的空白保留。`capture-pane` 又截掉行尾空白，所以畫面上分不出使用者按的換行與自動換行。被擋下的 prompt 因此用寬鬆比對 (故事 2 的〈由使用者的 prompt 觸發時…〉)，不把原文排版成畫面的樣子。中文字佔兩格，而且不會被拆到兩行，放不下時整個移到下一行 (2.1.346 實測，96 格放得下 48 個中文字)。
+
+**打完字，等框顯示出那段文字才按 Enter**：`/compact`、「繼續」都是先打字、再另外送一個 CR。Claude Code 讀鍵盤輸入時，要是文字和後面的 CR 在同一次讀進去，CR 會變成框裡的換行，不會送出，指令就停在框裡，下面多一行空白，compact 與切帳號都不會發生。兩個 tmux 呼叫之間沒有等待時，機器一忙 (CPU 被限制到 0.25 顆時，270 次裡出現 2 次；先讓 Claude Code 暫停到兩次按鍵都排進去再恢復，每次都會) 就會這樣 (#143 對 2.1.353 實測，不裝 smart compact 也一樣)。所以打完字以後，每 0.05 秒讀一次框，框裡的文字 (去掉空白與換行) 正好是打的那段才送 CR，CR 就一定是另一次讀進去。框一直沒顯示那段文字時 (例如中途開了對話框) 不送 CR，因為對話框裡的 Enter 可能選到某個選項 (故事 6)：超過 `SMART_COMPACT_SEND_GRACE_SEC` 就當成看不懂的框，改成每 `SMART_COMPACT_SEND_PAUSE_POLL_SEC` 看一次，並把自己的 PID 寫進 `box_wait_pid`，`smart-compact status` 與 statusline 都看得到。等到 `SMART_COMPACT_TYPED_WAIT_SEC` (120 秒，和送出草稿時 hook 的等待一樣長) 就放棄，跟 CR 沒送出去時一樣處理。nudge 的 `/compact` 是在登記板的鎖裡打的，只等 `SMART_COMPACT_NUDGE_TYPED_WAIT_SEC` (3 秒)，沒等到就留給下一圈：那時框裡正好是那段 `/compact`，下一圈只補送 CR。被擋下的 prompt 放回框裡之後，原本就先比對框裡的文字才按 Enter，不用另外等
 
 **中文輸入法選字中剛好被送鍵**：選字中的文字還留在輸入法裡，框是空的，所以程式判斷成 `empty` 而打入 `/compact …`，使用者選定的字接在後面 (例如 `/compact …你`)，而按 Enter 選字不會送出 (2026-12-12 在 xterm 加 fcitx5 實測)。程式不處理這個情況，使用者會看到那幾個字跑到 `/compact` 的後面。Ctrl+S 也一樣，選字中的文字留在輸入法裡，不會被暫存。
 
@@ -200,7 +202,7 @@ role 部署 `~/.local/bin/claude-tmux` 與 zsh 片段 `65-claude-tmux.zsh` (`ali
   - 窗口不超過 `context_window_size`。managed、專案層的設定與 `--autocompact` 不讀
 - **第二行的 `⏸  Paused, resuming in <時間>`**：helper 判斷帳號都用完 (`wait`) 時顯示，時間是最早 reset 的帳號加上 120 秒緩衝。gate 正在等的時候也會把預計恢復的時間寫進全機共用的 `/tmp/claude-<uid>/hwap-hold-until`，helper 已經說 `ok` 但緩衝還沒過完時，就從這個檔讀時間
 - **第二行的 `⏸  Paused: waiting for N sessions to compact: <清單>`**：這個 session 自己不在 `waiting`，但它的 gate 因為登記板而暫停時顯示，取代 `resuming in`。清單最多列 3 個 session，每個是專案名稱，使用者取過名稱時接 ` (<名稱>)`，那個 session 卡在對話框時再接 `: <waitingFor>`，超過 3 個時最後接 `, +N more`。只有 1 個時是 `waiting for 1 session to compact`。這一輪有切換失敗的帳號時整段後面接 ` · switch failed: n,n`。資料來自自己的名單檔
-- (spec F 會改寫) **第三行**：有可讀的 ledger 時格式是 `📋 <剩幾個 task> left · budget <預算> [<phase>]`，後面可能接 ` pause` (還沒用到的 pause 旗標，`paused` 時不顯示)、` skip` (這個窗口的 skip，只在它對 statusline 讀的帳號與 hint 還有效時顯示)、` suppressed`、` · no auto-compact: no tmux` (預算 ≤ 4 而且沒有 tmux)、` · input box check failed`。預算 ≤ 4 時整行變成橘色粗體。沒有 ledger 時只在 phase 不是 `standby`，或有 pause 旗標、有效的 skip 時顯示 `[<phase>]` 與旗標。`standby` 不加 phase 標籤，`waiting` 只在下面兩種情況加標籤：
+- (spec F 會改寫) **第三行**：有可讀的 ledger 時格式是 `📋 <剩幾個 task> left · budget <預算> [<phase>]`，後面可能接 ` pause` (還沒用到的 pause 旗標，`paused` 時不顯示)、` skip` (這個窗口的 skip，只在它對 statusline 讀的帳號與 hint 還有效時顯示)、` suppressed`、` · no auto-compact: no tmux` (預算 ≤ 4 而且沒有 tmux)、` · waiting for a readable input box` (`box_wait_pid` 的程序還在：有程序正在等框看得懂，或等框顯示出打的字，`standby` 時也顯示)、` · input box check failed`。預算 ≤ 4 時整行變成橘色粗體。沒有 ledger 時只在 phase 不是 `standby`，或有 pause 旗標、有效的 skip 時顯示 `[<phase>]` 與旗標。`standby` 不加 phase 標籤，`waiting` 只在下面兩種情況加標籤：
   - 這個 session 的 gate 正在等其他 session compact：`[waiting for N sessions to compact: <清單>]`，清單格式同第二行，有切換失敗的帳號時後面接 ` · switch failed: n,n`
   - 名單已經空了 (或 gate 這時沒在等名單)，而這一輪有切換失敗的帳號：`[switch failed: n,n]`
 - **逾時的 phase**：直接顯示成 `standby`，不必等 hook 下次執行
@@ -907,6 +909,7 @@ pid   專案      Claude                     context  cache     smart compact   
 | 狀態檔是 `compacting`，但已超過 900 秒 | compact 超過 15 分鐘沒結束，可能失敗了 | 紅 |
 | 強制流程在 `queued`/`stopping` 等框看得懂 (故事 2 的〈輸入框看不懂時…〉) | 看不懂輸入框，無法送指令 | 紅 |
 | `standby`，而 compact 完替草稿送「繼續」的背景程序在等框 (`box_wait_pid` 的程序還在，故事 2 的〈compact 之後，框裡有草稿時照樣送「繼續」〉) | 看不懂輸入框，「繼續」送不出去 | 紅 |
+| 計畫流程在 `to-compact`/`continuing`，打了 `/compact` 或「繼續」而框一直沒顯示 (`box_wait_pid` 的程序還在，見〈打完字，等框顯示出那段文字才按 Enter〉) | `to-compact` 是「看不懂輸入框，無法送指令」，`continuing` 是「看不懂輸入框，「繼續」送不出去」 | 紅 |
 | 登記板上是 `skipped`，而框裡現在有草稿 (nudge 的 Ctrl+S 沒讓框變空，見故事 11) | 輸入框的草稿清不掉，無法送 compact | 紅 |
 | `paused`，或帶 pause 旗標的 `standby`/`armed`，而且會被等 | 已暫停計畫切換，別的 session 會等它進行下一步 | 黃 |
 | 對話框開著，而且會被等 | 有對話框，其他 session 會等它處理完 | 黃 |

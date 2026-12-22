@@ -847,7 +847,8 @@ __round_nudge() {
           __round_put "$sid" sent "$at"
           claimed=1 ;;
         *)
-          if __mux_send "${mw[@]}" "/compact $SMART_COMPACT_NUDGE_COMPACT_TEXT" </dev/null >/dev/null 2>&1; then
+          if SMART_COMPACT_TYPED_WAIT_SEC="$SMART_COMPACT_NUDGE_TYPED_WAIT_SEC" \
+              __mux_send "${mw[@]}" "/compact $SMART_COMPACT_NUDGE_COMPACT_TEXT" </dev/null >/dev/null 2>&1; then
             __round_put "$sid" sent "$now"
           else
             ok=0
@@ -864,7 +865,8 @@ __round_nudge() {
       continue
     fi
     __box_draft_write "${pick_dir[i]}/smart-compact-draft" "$claim_id" "$at"
-    __box_stash_send "/compact $SMART_COMPACT_NUDGE_COMPACT_TEXT" "${mw[@]}" </dev/null >/dev/null 2>&1; rc=$?
+    SMART_COMPACT_TYPED_WAIT_SEC="$SMART_COMPACT_NUDGE_TYPED_WAIT_SEC" \
+      __box_stash_send "/compact $SMART_COMPACT_NUDGE_COMPACT_TEXT" "${mw[@]}" </dev/null >/dev/null 2>&1; rc=$?
     # (3: /compact is in the box but its CR did not go through. The claim stays: a lap after
     # SMART_COMPACT_SENT_TTL_SEC finds the half-sent nudge and sends only the CR, and the draft file stays
     # for the comparison once the draft comes back)
@@ -874,6 +876,11 @@ __round_nudge() {
   done
   return 0
 }
+
+# How long a nudge's /compact waits for the box to show it before its CR (__box_shows). Short, because the
+# typed nudge waits under the round lock, and a nudge that gave up is finished by a later lap: it finds
+# exactly that /compact in the box and sends only the CR.
+SMART_COMPACT_NUDGE_TYPED_WAIT_SEC="${SMART_COMPACT_NUDGE_TYPED_WAIT_SEC:-3}"
 
 # The control side's wait when a nudge sends a draft (__send_draft's SMART_COMPACT_SEND_WAIT_SEC), well
 # under SMART_COMPACT_SENT_TTL_SEC, so the claim outlives the send. The session's own hook keeps its own

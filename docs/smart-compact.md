@@ -13,6 +13,8 @@
 
 一個 session 的流程只顧得到自己。因為帳號是整台機器共用的，以前某個 session 為了自己的流程 compact 完就切帳號，同一台機器上其他還帶著大 context 的 session 來不及先在舊帳號 compact，下一次請求就要在新帳號全價重讀，等於白白浪費了先 compact 的機會。spec C 把整台機器的一次切帳號叫做**一輪**，從某個 session 真的要切帳號開始，到切完或不再需要切為止。一輪期間有一份機器層級的**登記板**，只要還有需要 compact 的 session 沒完成，誰都不能切，也就是讓這台機器上的 session 都先 compact，最後只切一次。
 
+smart compact 靠打字進 Claude Code 的輸入框來 compact，所以常常要處理使用者打在框裡、還沒送出的內容，這份文件叫它**輸入框草稿**。使用者用 Ctrl+S 存進 Claude Code 暫存位 (一次只放一份，畫面上顯示 `draft stashed`) 的內容叫**暫存草稿**。
+
 這份文件以故事組織，每個故事照時間順序說明流程在哪個 phase、哪個 hook 事件讓它前進、hook 做了什麼 (注入的文字、送出的按鍵、有沒有擋下)，以及 statusline 上看得到什麼。故事 1 到 8 是一個 session 自己的流程 (spec B)，故事 9 到 19 是好幾個 session 一起走完一輪 (spec C)，故事 20 起是使用者控制 (spec #92)。所有內容以跟這份文件同一個 commit 的 `ansible/roles/claude_code/files/` 程式碼為準 (最近一次對照是 spec F (#130) 收尾 (#138)，故事 2、11 處理輸入框草稿的做法是 spec F 的)，跟 spec 或 plan 不一致的地方會另外註明。
 
 ## 登場角色
@@ -59,7 +61,7 @@ spec B 寫的是「兩支 hook 合併成一支、一個狀態機」，程式碼�
   - `stopped`：agent 依要求停下了，等使用者離開 (`idle_prompt`)
   - `paused`：計畫流程停在 compact 之前，等使用者決定 (故事 20)
   - `to-compact`：計畫流程已經打入 `/compact`，等它開始
-  - `queued`：強制流程已經打入 `/compact`，等主 agent 這個回合結束 (輸入框看不懂時還沒打，由背景程序等框看得懂再打。要送出輸入框草稿而流程是由使用者的 prompt 或 handback 啟動的時候也還沒打，由背景程序在 hook 結束後送，見故事 2)
+  - `queued`：強制流程已經打入 `/compact`，等主 agent 這個回合結束 (輸入框看不懂時還沒打，由背景程序等框看得懂再打。要送出輸入框草稿而流程是由使用者的 prompt 或 handback (subagent 或背景 shell 回報結果時送進來的 prompt，見故事 2) 啟動的時候也還沒打，由背景程序在 hook 結束後送，見故事 2)
   - `stopping`：主 agent 已經 `Stop`，等排隊的 `/compact` 開始
   - `compacting`：compact 進行中 (兩種流程共用)
   - `waiting`：compact 完，正在挑帳號或等帳號可用 (兩種流程共用)
@@ -97,7 +99,7 @@ hook 不能執行 slash command，所以 smart compact 用 tmux 的 `send-keys` 
 - `queued`：使用者送出的訊息還排在 Claude Code 的佇列裡，見下面
 - `unsure`：找不到輸入框、讀不到游標，或 pane 在 tmux 的某個 mode 裡 (copy mode 只在下面說的情況才是)
 
-只有 `empty` 與 `placeholder` 會送鍵。強制流程遇到 `draft` 時，暫存位空著就用 Ctrl+S 暫存輸入框草稿，被占用就替使用者送出輸入框草稿讓 hook 擋下 (故事 2 的〈框裡有輸入框草稿時，暫存位空著就用 Ctrl+S，被占用就送出輸入框草稿讓 hook 擋下〉)，compact 完送「繼續」(同一個故事的〈compact 之後，框裡有輸入框草稿時照樣送「繼續」〉) 與替別人送 `/compact` 的 nudge (故事 11) 用同一套做法。輸入框草稿以 `/` 開頭時都不送，因為按 Enter 會把它當成指令執行。計畫流程遇到 `draft` 一律不送鍵，改成暫停或讓使用者接手 (故事 4)。
+只有 `empty` 與 `placeholder` 會送鍵。強制流程遇到 `draft` 時，暫存位空著就用 Ctrl+S 暫存輸入框草稿，被占用就替使用者送出輸入框草稿讓 hook 擋下 (故事 2 的〈框裡有輸入框草稿時，暫存位空著就用 Ctrl+S，被占用就送出輸入框草稿讓 hook 擋下〉)，compact 完送「繼續」(同一個故事的〈compact 之後，框裡有輸入框草稿時照樣送「繼續」〉) 與替別人送 `/compact` 的 nudge (故事 11) 用同一套做法。暫存位被占用而輸入框草稿以 `/` 開頭時都不送，因為送出時按的 Enter 會把它當成指令執行。計畫流程遇到 `draft` 一律不送鍵，改成暫停或讓使用者接手 (故事 4)。
 
 **tmux 的 copy mode 先退出再看**：使用者用滑鼠滾一下畫面，pane 就停在 copy mode，這時打的字都被 copy mode 吃掉。強制流程看自己的輸入框 (包括送出輸入框草稿的每一步、compact 之後比對輸入框草稿與送「繼續」)、nudge 看別的 session 的輸入框時，`#{pane_in_mode}` 不是 0 就先送一次 `tmux send-keys -t <pane> -X cancel` 退出 copy mode，再重新截畫面、讀游標 (使用者 2026-12-16 決定，#128)。nudge 不分計畫切換還是強制切換的一輪，因為登記板沒有記，為了簡單一律退出。退出 copy mode 不會弄丟任何東西，只是畫面跳回最底下。實測 (tmux 3.4)：pane 不在任何 mode 時這個指令回 1 (`not in a mode`)，沒有任何鍵進到 Claude Code，所以只在 `pane_in_mode` 不是 0 時才送，而在 copy mode (包括捲動過的) 時回 0。clock-mode 這種 `-X cancel` 退不出的 mode，或 copy mode 底下還疊著別的 mode (例如 `choose-tree`) 時，送一次之後仍在 mode 裡，就照舊是 `unsure`，不再送第二次。計畫流程打進自己的 session 時不退出，照舊當成 `unsure` 接手，`smart-compact status` 也只看不退出。
 

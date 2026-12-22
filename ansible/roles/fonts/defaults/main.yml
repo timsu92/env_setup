@@ -1,6 +1,6 @@
 ---
 # JetBrainsMono Nerd Font from the nerd-fonts GitHub release. Only the six
-# upright/italic weights below are installed, not the Mono/Propo variants.
+# weights listed in fonts_nerd_font_files are installed.
 fonts_nerd_font_repo: ryanoasis/nerd-fonts
 fonts_nerd_font_version: v3.5.1
 fonts_nerd_font_archive: JetBrainsMono.tar.xz

@@ -8,6 +8,7 @@
       - font-noto-cjk
       - font-noto-emoji
       - fontconfig  # fc-cache
+      - python3  # fonts.update.zsh reads the GitHub API with it
       - tar  # unarchive
       - xz  # unarchive of .tar.xz
     state: present

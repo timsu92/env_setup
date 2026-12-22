@@ -404,6 +404,16 @@ __hot_convert() {
 }
 
 # ---- state writes and locks ----
+# __box_wait_mark <1|0> <pid> <session dir>: on the SC_* just read (under the caller's lock), box_wait_pid
+# becomes <pid> (1, only while it is 0) or 0 again (0, only while it is <pid>), and the state is written.
+__box_wait_mark() {
+  if [ "$1" = 1 ] && [ "$SC_box_wait_pid" = 0 ]; then
+    SC_box_wait_pid="$2" SC_box_wait_start="$(__proc_start "$2")"; __state_write "$3"
+  elif [ "$1" = 0 ] && [ "$SC_box_wait_pid" = "$2" ]; then
+    SC_box_wait_pid=0 SC_box_wait_start=0; __state_write "$3"
+  fi
+}
+
 # Writes every SC_<key> atomically (temp file in the same directory, then mv).
 __state_write() {
   local __k __n __v __tmp

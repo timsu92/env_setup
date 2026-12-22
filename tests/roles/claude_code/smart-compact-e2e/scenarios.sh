@@ -191,6 +191,48 @@ s_notmuxconf_blocked_paste() { E2E_TMUX_CONF=0 s_blocked_paste; ok "the server r
 s_notmuxconf_blocked_slash_image() { E2E_TMUX_CONF=0 s_blocked_slash_image; ok "the server ran with extended-keys off" _extkeys_off; }
 s_notmuxconf_blocked_slash_bullets() { E2E_TMUX_CONF=0 s_blocked_slash_bullets; ok "the server ran with extended-keys off" _extkeys_off; }
 _extkeys_off() { [ "$(tmux show -sv extended-keys 2>/dev/null)" = off ]; }
+# (#143) Claude Code reads its keys late, as on a busy machine: it is stopped for 1 s from the moment a hook
+# types /compact. A CR read together with that text becomes a newline in the box and nothing runs, so the
+# CR has to wait until the box shows the text.
+_slow_read_tmux() {
+  cat > "$E/bin/tmux" <<WRAP
+#!/bin/bash
+last="\${!#}"
+if [[ " \$* " == *" send-keys "* ]]; then
+  if [[ "\$last" == '/compact '* ]] && pid="\$(pgrep -x claude | head -1)" && [ -n "\$pid" ]; then
+    kill -STOP "\$pid"
+    for i in 1 2 3 4 5 6 7 8 9 10; do grep -q '^State:.*T' "/proc/\$pid/status" && { echo "\$EPOCHREALTIME stopped" >> "$E/slow-read"; break; }; sleep 0.02; done
+    ( sleep 1; kill -CONT "\$pid"; echo "\$EPOCHREALTIME resumed" >> "$E/slow-read" ) >/dev/null 2>&1 &
+  elif [ "\$last" = \$'\\r' ]; then
+    # (what the box held when the CR went out: the hook must have seen /compact there, not given up waiting)
+    if /usr/bin/tmux capture-pane -p -t "$PANE" | grep -q '❯.*/compact '; then seen=shown; else seen=unseen; fi
+    echo "\$EPOCHREALTIME cr \$seen" >> "$E/slow-read"
+  fi
+fi
+exec /usr/bin/tmux "\$@"
+WRAP
+  chmod +x "$E/bin/tmux"
+}
+# the first CR after the stop: "after" when Claude Code had been resumed by then
+_slow_read_cr() { awk '$2 == "stopped" { s = 1 } s && $2 == "resumed" { r = 1 } s && $2 == "cr" { print (r ? "after" : "before"); exit }' "$E/slow-read" 2>/dev/null; }
+s_slow_read_compact() {
+  e2e_setup; _slow_read_tmux; E2E_NO_EXEC=1 e2e_launch
+  big_context
+  threshold
+  lit "a prompt on a busy machine"; wait_ui box_is "a prompt on a busy machine"
+  local n; n="$(nevents UserPromptSubmit)"
+  key Enter
+  wait_event 40 PostCompact 1 || bad "$SCEN" "PostCompact" "none in 40 s"
+  wait_event 20 UserPromptSubmit $((n + 2)) || true
+  e2e_wait 10 idle
+  ok "Claude Code was stopped while the hook typed /compact" grep -q ' stopped$' "$E/slow-read"
+  eq "the CR went out only once Claude Code was running again" after "$(_slow_read_cr)"
+  eq "the box showed the whole /compact line when the CR went out (seen, not the wait running out)" shown "$(awk '$2 == "cr" { print $3; exit }' "$E/slow-read")"
+  note "stop, resume, CR: $(awk '{ printf "%s %s; ", $2, $1 }' "$E/slow-read")"
+  ok "compacted once and switched once" test "$(compacts)/$(switched)" = 1/1
+  eq "the blocked prompt was resubmitted once, exactly as typed" '"a prompt on a busy machine"' "$(turns | tail -n +2)"
+  ok "the box is empty afterwards" box_empty
+}
 # (#136) a long blocked slash command is typed back in pieces, so it goes back as a command, not a paste
 s_blocked_slash_long() {
   e2e_setup

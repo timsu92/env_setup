@@ -239,6 +239,21 @@ render; line3_is "inputbox_fail" '📋 2 left · budget 9 [armed] · input box c
 new_session; state phase=armed skip=1 suppress=1 inputbox_fail=1 "ledger=$LEDGER"; hist 3.3
 render; line3_is "all flags, ledger" '📋 2 left · budget 9 [armed] skip suppressed · input box check failed'
 
+# 11b. (#143) A process waits for an input box it can read (box_wait_pid alive): a flag after the others,
+# gone once that process is
+BW="box_wait_pid=$BARE_PID" BWS="box_wait_start=$(awk '{ print $22 }' "/proc/$BARE_PID/stat")"
+new_session; state phase=queued kind=forced "phase_at=$((NOW-5))" "$BW" "$BWS"
+render; line3_is "box wait: forced queued" '[queued] · waiting for a readable input box'
+new_session; state phase=continuing "phase_at=$((NOW-5))" "$BW" "$BWS"
+render; line3_is "box wait: planned continuing" '[continuing] · waiting for a readable input box'
+# (the follower that sends 繼續 after a forced compact waits in standby)
+new_session; state phase=standby "$BW" "$BWS"
+render; line3_is "box wait: standby (繼續 follower)" 'waiting for a readable input box'
+new_session; state phase=continuing "phase_at=$((NOW-5))" "box_wait_pid=$BARE_PID" "box_wait_start=1"
+render; line3_is "box wait: a pid reused by another process shows nothing" '[continuing]'
+new_session; state phase=armed inputbox_fail=1 "$BW" "$BWS" "ledger=$LEDGER"; hist 3.3
+render; line3_is "box wait with a failed check, ledger" '📋 2 left · budget 9 [armed] · waiting for a readable input box · input box check failed'
+
 # 12. A garbage state file renders and exits 0.
 new_session; printf '\377\000garbage\nphase=bogus\nledger\n=\n' > "$SDIR/smart-compact-state"
 RAW="$(printf '{"session_id":"%s","transcript_path":"%s/%s.jsonl","model":{"display_name":"M"}}' "$SID" "$ISO/projects/-sl-proj" "$SID" |

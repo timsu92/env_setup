@@ -2,8 +2,9 @@
 # Runs every tests/*.sh with bash and every tests/*.zsh with zsh, prints one
 # verdict per file, exits non-zero if any file fails.
 # Usage: bash tests/run [-j N] [--logs DIR]
-# -j 1 runs serially in the original order; --logs keeps each file’s full output.
-JOBS=4
+# -j defaults to the CPU count, at most 8; -j 1 runs serially in the original order; --logs keeps each
+# file’s full output.
+JOBS="$(nproc 2>/dev/null || echo 4)"; [ "$JOBS" -le 8 ] 2>/dev/null || JOBS=8
 LOG_DIR=
 while [ $# -gt 0 ]; do
   case "$1" in

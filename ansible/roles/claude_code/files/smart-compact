@@ -158,6 +158,13 @@ __sc_explain() {
   if [ "$ph" = standby ] && [ "$box_wait" != 0 ] && __pid_alive "$box_wait" "${box_wait_start:-0}"; then
     printf '31 看不懂輸入框，「繼續」送不出去'; return
   fi
+  # (the planned flow typed /compact or 繼續 and waits for the box to show it before Enter)
+  if [ "$kind" != forced ] && [ "$box_wait" != 0 ] && __pid_alive "$box_wait" "${box_wait_start:-0}"; then
+    case "$ph" in
+      to-compact) printf '31 看不懂輸入框，無法送指令'; return ;;
+      continuing) printf '31 看不懂輸入框，「繼續」送不出去'; return ;;
+    esac
+  fi
   if [ "$mst" = skipped ] && [ "$mux" != - ]; then
     read -ra mw <<< "$mux"
     box="$(__mux_inputbox_state "${mw[@]}" </dev/null 2>/dev/null)"

@@ -3,6 +3,8 @@ source "$(dirname "${BASH_SOURCE[0]}")/isolation.sh"
 source "$TESTS_DIR/lib/rows.sh"
 SRC="$TESTS_DIR/../ansible/roles/claude_code/files"
 T="$(mktemp -d)"
+# (#143) a key is followed by its CR only once the box shows what was typed: the fake tmux draws it
+export FAKE_ECHO_TYPED="$T/echo-typed"
 # KILLS: every sleep a row starts, killed on exit
 KILLS=()
 # (a gate a row leaves running is a bash -c with the library's path in its command line)

@@ -877,7 +877,8 @@ if [ -n "$__sc_sdir" ] && declare -F __state_read >/dev/null && declare -F __bud
   # /smart-compact-pause not used yet: paused itself is the label), skip (this
   # window's /smart-compact-skip, only while it holds for the account and the
   # usage hint of now, __skip_holds) and suppressed go right after the label,
-  # the failed input box check at the end.
+  # then a process waiting for an input box it can read (box_wait_pid still running), the failed
+  # input box check at the end.
   __sc_flags=""
   [ "$SC_pause" != 1 ] || [ "$__sc_phase" = paused ] || __sc_flags+=" pause"
   __sc_skip=0
@@ -887,6 +888,11 @@ if [ -n "$__sc_sdir" ] && declare -F __state_read >/dev/null && declare -F __bud
   fi
   [ "$__sc_skip" != 1 ] || __sc_flags+=" skip"
   [ "$SC_suppress" != 1 ] || __sc_flags+=" suppressed"
+  __sc_boxwait=""
+  if [ "${SC_box_wait_pid:-0}" != 0 ] && declare -F __pid_alive >/dev/null \
+      && __pid_alive "$SC_box_wait_pid" "${SC_box_wait_start:-0}"; then
+    __sc_boxwait=" · waiting for a readable input box"
+  fi
   __sc_boxfail=""
   [ "$SC_inputbox_fail" != 1 ] || __sc_boxfail=" · input box check failed"
   if [ -n "$SC_ledger" ] && [ -r "$SC_ledger" ]; then
@@ -915,15 +921,15 @@ if [ -n "$__sc_sdir" ] && declare -F __state_read >/dev/null && declare -F __bud
     if [ "$__sc_warn" = 1 ] && declare -F __mux_backend >/dev/null && [ -z "$(__mux_backend)" ]; then
       __sc_text+=" · no auto-compact: no tmux"
     fi
-    __sc_text+="$__sc_boxfail"
+    __sc_text+="$__sc_boxwait$__sc_boxfail"
   else
     __sc_warn=0
     __sc_text=""
-    # (standby shows nothing, except a pause flag waiting for the next planned switch and the
-    # window's skip, which lives in standby)
-    if [ "$__sc_phase" != standby ] || [ "$SC_pause" = 1 ] || [ "$__sc_skip" = 1 ]; then
-      __sc_text="$__sc_label$__sc_flags$__sc_boxfail"
-      __sc_text="${__sc_text# }"
+    # (standby shows nothing, except a pause flag waiting for the next planned switch, the
+    # window's skip, which lives in standby, and the follower that sends 繼續 waiting for the box)
+    if [ "$__sc_phase" != standby ] || [ "$SC_pause" = 1 ] || [ "$__sc_skip" = 1 ] || [ -n "$__sc_boxwait" ]; then
+      __sc_text="$__sc_label$__sc_flags$__sc_boxwait$__sc_boxfail"
+      __sc_text="${__sc_text# }"; __sc_text="${__sc_text#· }"
     fi
   fi
   if [ -n "$__sc_text" ]; then

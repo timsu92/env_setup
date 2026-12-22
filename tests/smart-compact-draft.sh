@@ -392,8 +392,9 @@ ck pc-queued-race-multiline-put "keys= pastes=0 note=yes" "keys=$(keys) pastes=$
 # (the same rows with nothing queued: the keys go in after that many captures, so the rows above hit the last look)
 cc_reset 'fix the bug'; pc 'fix the bug'
 ck pc-queued-race-cr-control "<CR> captures=6" "$(keys) captures=$(cat "$CC/ncap")"
+# (the third capture is the look that shows 繼續 in the box before its CR, #143)
 cc_reset; pc - interrupted=1
-ck pc-queued-race-continue-control "繼續${NL}<CR> captures=2" "$(keys) captures=$(cat "$CC/ncap")"
+ck pc-queued-race-continue-control "繼續${NL}<CR> captures=3" "$(keys) captures=$(cat "$CC/ncap")"
 
 # ---- a prompt while the hold of a foreign compact waits (#106, story 44) ----
 # A round is on and a compact of neither flow ends (Claude Code's auto-compact in a turn, during which

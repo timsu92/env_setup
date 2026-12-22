@@ -449,6 +449,20 @@ else bad gate-add-busybox "stderr" "$r | $(cat "$T/err")"; fi
 # no timeout command: a plain cswap that exits 143 is just a failure
 [ "$(PATH="$NOTO_PATH" STUB_SWITCH_RC=143 "$(command -v bash)" -c '. "$1"; __run_cswap 3 "$(command -v cswap)" switch 3; echo "rc=$? timed_out=$__CSWAP_TIMED_OUT"' _ "$T/smart-compact-common.sh")" = "rc=143 timed_out=0" ] \
   && pass run-cswap-143-no-timeout "no timeout on PATH, cswap exits 143 -> not a timeout" || bad run-cswap-143-no-timeout "143 without timeout" ""
+# a background child is forgotten once it is reaped: __SLEEP_PID (what a signal handler kills) is empty after
+# __run_cswap and __helper_run, so a handler that runs later never kills a pid the system may have given to another process
+out="$(bash -c '. "$1"; __run_cswap 3 "$(command -v cswap)" list; printf "[%s]" "$__SLEEP_PID"; __HELPER_PATH=true; __helper_run x; printf "[%s]" "$__SLEEP_PID"' _ "$T/smart-compact-common.sh")"
+[ "$out" = "[][]" ] && pass sleep-pid-forgotten "after cswap and the helper are reaped, __SLEEP_PID is empty" || bad sleep-pid-forgotten "[][]" "$out"
+# a signal held during a switch (__HOLD_SIGNALS) and replayed by __release_signals finds no pid to kill: here the helper
+# itself sends the TERM to the shell that runs it, and the replayed handler prints the __SLEEP_PID it would kill
+printf '#!/usr/bin/env bash\nkill -TERM "$PPID"; sleep 0.3\n' > "$T/term-parent"; chmod +x "$T/term-parent"
+out="$(bash -c '. "$1"; held=0
+  on_sig() { if [ "$__HOLD_SIGNALS" = 1 ]; then held=1; return 0; fi; printf "kill [%s]" "${__SLEEP_PID:-}"; }
+  replay() { [ "$held" = 0 ] || on_sig; }
+  trap on_sig TERM; __ON_SIGNALS_RELEASED=replay __HOLD_SIGNALS=1
+  __HELPER_PATH="$2"; __helper_run x; echo " rc=$? held=$held"; __release_signals' _ "$T/smart-compact-common.sh" "$T/term-parent")"
+[ "$out" = " rc=0 held=1
+kill []" ] && pass sleep-pid-replay-no-stale "the TERM held during the helper is replayed after it with no pid to kill" || bad sleep-pid-replay-no-stale "' rc=0 held=1' then 'kill []'" "$out"
 
 # ---- __gate defer (hwap's compact-before-switch) ----
 : > "$FAKE_LOG"

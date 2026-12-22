@@ -108,7 +108,8 @@ __run_cswap() {
 }
 
 # __wait_child <pid>: like `wait`, except that while __HOLD_SIGNALS is 1 a deferred trap may have cut the
-# wait short, so it waits again for the child's own status.
+# wait short, so it waits again for the child's own status. Once the child is reaped its pid may go to
+# another process, so __SLEEP_PID, which the flows' signal handlers kill, no longer names it.
 __wait_child() {
   local rc r2
   wait "$1"; rc=$?
@@ -118,6 +119,7 @@ __wait_child() {
     wait "$1"; r2=$?
     [ "$r2" = 127 ] || rc=$r2
   fi
+  if [ "${__SLEEP_PID:-}" = "$1" ] && ! kill -0 "$1" 2>/dev/null; then __SLEEP_PID=; fi
   return "$rc"
 }
 
@@ -339,7 +341,7 @@ __gate() {
                 return 4
               fi
               sleep "$SMART_COMPACT_ROUND_POLL_SEC" >/dev/null 2>&1 & __SLEEP_PID=$!
-              wait "$__SLEEP_PID"
+              __wait_child "$__SLEEP_PID"
               continue ;;
           esac
           # (3: the board could not be written: no claim to make, switch directly)
@@ -441,7 +443,7 @@ __gate() {
     if [ "$wait_s" -gt 120 ] && ! { [[ "$result" == wait\ * ]] && [ "$reset_at" -eq 0 ]; }; then wait_s=120; fi
     if [ -n "$abort_fn" ] && ! "$abort_fn"; then __round_list_drop; __clear_hold_until; return 4; fi
     sleep "$wait_s" >/dev/null 2>&1 & __SLEEP_PID=$!
-    wait "$__SLEEP_PID"
+    __wait_child "$__SLEEP_PID"
   done
 }
 
@@ -472,7 +474,6 @@ __round_hold() {
     fi
     if [ -n "$abort_fn" ] && ! "$abort_fn"; then return 4; fi
     sleep "$SMART_COMPACT_ROUND_POLL_SEC" >/dev/null 2>&1 & __SLEEP_PID=$!
-    wait "$__SLEEP_PID"
-    __SLEEP_PID=
+    __wait_child "$__SLEEP_PID"
   done
 }

@@ -1077,7 +1077,6 @@ __pick_switch() {
   local rc
   [ -x "$__HELPER_PATH" ] || return 1
   __gate __planned_wait_abort '' PC_FAILED planned; rc=$?
-  __SLEEP_PID=
   [ "$rc" = 0 ]
 }
 
@@ -1101,12 +1100,10 @@ __on_post_compact() {
   __pick_switch || true
   __planned_wait_abort || return 0
   __gate __planned_wait_abort '' PC_FAILED; rc=$?
-  __SLEEP_PID=
   [ "$rc" = 4 ] && return 0
   # A round still on holds the follow-up key. The hold takes part in the round, because the sessions it
   # waited for may all have left.
   __round_hold __planned_wait_abort PC_FAILED; rc=$?
-  __SLEEP_PID=
   [ "$rc" = 4 ] && return 0
 
   __planned_wait_abort || return 0

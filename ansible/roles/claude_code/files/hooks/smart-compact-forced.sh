@@ -1206,7 +1206,6 @@ __forced_hold_foreign() {
   __forced_cs_leave
   # (no lock is held while waiting)
   __round_hold __forced_wait_ok FORCED_HOLD_FAILED || true
-  __SLEEP_PID=
   __forced_cs_lock || return 0
   __forced_read
   if [ "$FORCED_phase" = waiting ]; then
@@ -1363,11 +1362,9 @@ __on_post_compact() {
 
   # A helper error (rc 3) resumes anyway, like the planned flow's PostCompact.
   __gate __forced_wait_ok; rc=$?
-  __SLEEP_PID=
   [ "$rc" = 4 ] && return 0
   # A round still on holds the follow-up key until it is over.
   __round_hold __forced_wait_ok FORCED_HOLD_FAILED; rc=$?
-  __SLEEP_PID=
   [ "$rc" = 4 ] && return 0
   __forced_wait_ok || return 0
 

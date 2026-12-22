@@ -469,12 +469,10 @@ __round_hold() {
     now=$(date +%s)
     if [ "$now" -lt "$ask_at" ] || [ $(( now - ask_at )) -ge "$SMART_COMPACT_ROUND_ASK_SEC" ]; then
       __gate "$abort_fn" '' "$fv" planned; rc=$?
-      __SLEEP_PID=
       [ "$rc" != 4 ] || return 4
       if __round_exists; then
         # (stderr off: "skipping rate-limit gate" after a helper error is not true of a hold, which goes on)
         __gate "$abort_fn" '' "$fv" 2>/dev/null; rc=$?
-        __SLEEP_PID=
         [ "$rc" != 4 ] || return 4
       fi
       ask_at=$(date +%s)

@@ -26,7 +26,7 @@ s() {
 
 
 
-s split-none          'fix the bug'                               'fix the bug' ''
+s split-none          'fix the bug'                               'fix the bugX' ''
 s split-one           $'BLOCKME \n\n<pasted_content id="5ec8">\nL00\nL01\nL02\nL03\n</pasted_content id="5ec8">\n' \
                       $'BLOCKME L00\nL01\nL02\nL03'               $'L00\nL01\nL02\nL03'
 s split-no-final-nl   $'see \n\n<pasted_content id="a1">\np1\np2\np3\np4\n</pasted_content id="a1">' \

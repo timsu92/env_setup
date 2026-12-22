@@ -107,19 +107,27 @@ __run_cswap() {
   return "$rc"
 }
 
+# __job_running <pid>: 0 while <pid> is a child of this shell that bash has not reaped yet. Asked of bash's
+# job table, not of the pid: once the child is reaped, its pid may already belong to another process.
+__job_running() {
+  local j
+  for j in $(jobs -pr); do [ "$j" = "$1" ] && return 0; done
+  return 1
+}
+
 # __wait_child <pid>: like `wait`, except that while __HOLD_SIGNALS is 1 a deferred trap may have cut the
-# wait short, so it waits again for the child's own status. Once the child is reaped its pid may go to
-# another process, so __SLEEP_PID, which the flows' signal handlers kill, no longer names it.
+# wait short, so it waits again for the child's own status. Once the child is reaped, __SLEEP_PID, which
+# the flows' signal handlers kill, no longer names it.
 __wait_child() {
   local rc r2
   wait "$1"; rc=$?
   if [ "$rc" -gt 128 ] && [ "${__HOLD_SIGNALS:-0}" = 1 ]; then
-    while kill -0 "$1" 2>/dev/null; do wait "$1"; rc=$?; done
+    while __job_running "$1"; do wait "$1"; rc=$?; done
     # (bash keeps an ended child's status: asked again it gives the child's own, 127 when it has none)
     wait "$1"; r2=$?
     [ "$r2" = 127 ] || rc=$r2
   fi
-  if [ "${__SLEEP_PID:-}" = "$1" ] && ! kill -0 "$1" 2>/dev/null; then __SLEEP_PID=; fi
+  if [ "${__SLEEP_PID:-}" = "$1" ] && ! __job_running "$1"; then __SLEEP_PID=; fi
   return "$rc"
 }
 

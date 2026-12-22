@@ -463,6 +463,14 @@ out="$(bash -c '. "$1"; held=0
   __HELPER_PATH="$2"; __helper_run x; echo " rc=$? held=$held"; __release_signals' _ "$T/smart-compact-common.sh" "$T/term-parent")"
 [ "$out" = " rc=0 held=1
 kill []" ] && pass sleep-pid-replay-no-stale "the TERM held during the helper is replayed after it with no pid to kill" || bad sleep-pid-replay-no-stale "' rc=0 held=1' then 'kill []'" "$out"
+# the same once the pid has gone to another process right after the child was reaped (kill -0 made to answer yes for
+# every pid): whether the child was reaped is asked of bash, not of the pid, so __SLEEP_PID is still emptied, and a held
+# signal's wait does not spin on a pid that is no longer this shell's child
+printf '#!/usr/bin/env bash\nkill -USR1 "$PPID"; sleep 0.3\n' > "$T/usr1-parent"; chmod +x "$T/usr1-parent"
+out="$(timeout 10 bash -c '. "$1"; kill() { [ "$1" = -0 ] && return 0; builtin kill "$@"; }
+  __HELPER_PATH=true; __helper_run x; printf "[%s]" "$__SLEEP_PID"
+  trap : USR1; __HOLD_SIGNALS=1 __HELPER_PATH="$2"; __helper_run x; printf "[%s] rc=%s" "$__SLEEP_PID" "$?"' _ "$T/smart-compact-common.sh" "$T/usr1-parent"; echo " exit=$?")"
+[ "$out" = "[][] rc=0 exit=0" ] && pass sleep-pid-reused "a reused pid: __SLEEP_PID emptied, the held wait ends with the child's status" || bad sleep-pid-reused "[][] rc=0 exit=0" "$out"
 
 # ---- __gate defer (hwap's compact-before-switch) ----
 : > "$FAKE_LOG"

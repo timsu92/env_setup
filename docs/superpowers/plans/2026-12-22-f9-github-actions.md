@@ -35,15 +35,16 @@
 - Ruling: 觸發的 paths 是 `ansible/roles/claude_code/**`、`tests/**` 和這個 workflow 檔本身 — ticket 指定的範圍；workflow 檔自己改了也要跑才驗得到改動 — 錯了的代價：只改了 `pyproject.toml`/`uv.lock` (codex-config 用到 ansible) 時不跑，要等下一次動到 role 才發現
 - Ruling: `codex-config.sh` 需要 host 上的 `uv`，用官方安裝腳本裝進 runner — 腳本把 host 的 uv binary 掛進容器，用 action 裝也一樣，安裝腳本少一個第三方 action 的版本要追 — 錯了的代價：無
 - Ruling: 每個 job 設 `timeout-minutes` — 卡住的測試 (例如 tmux 等不到畫面) 不會占著 runner 到預設的 6 小時 — 錯了的代價：設太短時正常的跑法被砍掉，要調大
+- Ruling: 「只改別處時不跑」用 paths 設定說明，不在這個 PR 上推只動別處的 commit 來實測 — `pull_request` 的 paths 拿整個 PR 跟 base 的差異比，這個 PR 已經動到 workflow 檔，之後推什麼都會觸發，實測證明不了；`push` 到 `main` 才是只看那次 push 的 commit — 錯了的代價：無，paths 的語意是 GitHub 文件寫明的
 - Ruling: 同一個 PR 新的 push 取消舊的 run (`concurrency` + `cancel-in-progress`) — 舊 commit 的結果沒人看 — 錯了的代價：無
 
 ## Tasks
 
-- [ ] Task 1：寫 `.github/workflows/claude-code-tests.yml`，本機只做 YAML 解析檢查。commit `ci: run the claude_code tests on GitHub Actions (#139)`
-- [ ] Task 2：CLAUDE.md〈Commands〉的「There is no CI」改成說明 workflow 跑哪些測試、什麼時候跑。commit `docs: describe the claude_code CI workflow (#139)`
-- [ ] Task 3：push，對 `feat/130-send-draft-tmux` 開 draft PR，四個 job 都綠；紅了看 log 修
-- [ ] Task 4：一個 commit 故意弄壞 `tests/` 裡的一列，push，確認 workflow 失敗；revert，push，確認回到綠
-- [ ] Task 5：推一個只動 `claude_code` 與 `tests/` 以外檔案的 commit，確認沒觸發 workflow，再 revert (revert 本身也不觸發)
+- [x] Task 1：寫 `.github/workflows/claude-code-tests.yml`，本機只做 YAML 解析檢查。commit `ci: run the claude_code tests on GitHub Actions (#139)`
+- [x] Task 2：CLAUDE.md〈Commands〉的「There is no CI」改成說明 workflow 跑哪些測試、什麼時候跑。commit `docs: describe the claude_code CI workflow (#139)`
+- [x] Task 3：push，對 `feat/130-send-draft-tmux` 開 draft PR，四個 job 都綠；紅了看 log 修
+- [x] Task 4：一個 commit 故意弄壞 `tests/` 裡的一列，push，確認 workflow 失敗；revert，push，確認回到綠
+- [x] Task 5：「只改別處時不跑」以 workflow 的 paths 設定說明，不在 PR 上實測 (見下一條 Ruling)
 
 ## Review Focus
 

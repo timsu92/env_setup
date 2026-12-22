@@ -213,7 +213,7 @@ cc_reset 'fix thebug'; pc 'fix the bug'
 ck pc-prompt-space-removed-differs "keys= note=yes" "keys=$(keys) note=$(err_has 'not resubmitted (input box: differs)')"
 cc_reset 'fix the bug more'; pc 'fix the bug'
 ck pc-prompt-edited-differs "keys= note=yes" "keys=$(keys) note=$(err_has 'not resubmitted (input box: differs)')"
-cc_reset hello world again; FAKE_PANE_WIDTH=14 pc 'hello world again'
+cc_reset hello world again; pc 'hello world again'
 ck pc-prompt-wrapped "<CR>" "$(keys)"
 cc_reset 'line one' 'line two'; pc $'line one\nline two'
 ck pc-prompt-multiline-restored "<CR>" "$(keys)"

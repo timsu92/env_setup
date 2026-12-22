@@ -108,13 +108,6 @@ __mux_box_read() {
   printf '%s\n' "$__t"
 }
 
-__mux_pane_width() {
-  local __w
-  __w="$(tmux -S "$1" display-message -p -t "$2" '#{pane_width}' 2>/dev/null)" || return 1
-  case "$__w" in ''|*[!0-9]*) return 1 ;; esac
-  printf '%s' "$__w"
-}
-
 # __mux_dialog_scan < capture: 1 when the dialog footer holds SMART_COMPACT_DIALOG_HINT_RE (a dialog
 # that took the whole input area; only asked when no box was found), else 0.
 __mux_dialog_scan() {

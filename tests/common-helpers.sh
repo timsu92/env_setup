@@ -1343,14 +1343,22 @@ LAG_DELAY=1.6 LAG_RULE="$RULE" LAG_NB="$NB" FAKE_ON_SEND="bash $on \"\$@\"" \
   sc 'p() { echo "pause $1" >> "$FAKE_LOG"; }; BOX_ON_PAUSE=p __mux_send tmux /tmp/s %3 "/compact $SMART_COMPACT_PLANNED_COMPACT_TEXT"'; rc=$?
 want="$(printf 'tmux -S /tmp/s send-keys -l -t %%3 /compact %s\npause 1\nshown\npause 0\ntmux -S /tmp/s send-keys -l -t %%3 \r' "$ctext")"
 [ "$rc" = 0 ] && [ "$(sends_tmux)" = "$want" ] && pass send-tmux-paused "drawn 1.6 s late: paused after the grace, back once the box shows it, then the CR" || bad send-tmux-paused "rc=$rc log" "$(cat -A "$FAKE_LOG")"
+# BOX_AFTER_TYPE runs right after the typing (the planned 繼續 lets its lock go there), BOX_BEFORE_CR once the box
+# shows the text: its failure (continuing is no longer the flow's) means no CR
+: > "$FAKE_LOG"
+on="$(lag_box)"
+LAG_DELAY=0.3 LAG_RULE="$RULE" LAG_NB="$NB" FAKE_ON_SEND="bash $on \"\$@\"" \
+  sc 'a() { echo "after type" >> "$FAKE_LOG"; }; b() { echo "before cr" >> "$FAKE_LOG"; false; }; BOX_AFTER_TYPE=a BOX_BEFORE_CR=b __mux_send tmux /tmp/s %3 "繼續"'; rc=$?
+want="$(printf 'tmux -S /tmp/s send-keys -l -t %%3 繼續\nafter type\nshown\nbefore cr')"
+[ "$rc" = 1 ] && [ "$(sends_tmux)" = "$want" ] && pass send-tmux-before-cr-refused "after the typing, then once shown the check before the CR fails: no CR, rc 1" || bad send-tmux-before-cr-refused "rc=$rc log" "$(cat -A "$FAKE_LOG")"
 # a box that never shows the text (a dialog, nothing readable): no CR at all (spec F, story 6), and the send
-# gives up after the wait with 1, as when the CR failed
+# gives up after the wait with 3 (the text may be in the box)
 : > "$FAKE_LOG"
 tfix "${HIST[@]}" '(no input box on this screen)'
 t0=$SECONDS
 SMART_COMPACT_TYPED_WAIT_SEC=1 sc '__mux_send tmux /tmp/s %3 "/compact x"'; rc=$?
 want="$(printf 'tmux -S /tmp/s send-keys -l -t %%3 /compact x')"
-[ "$rc" = 1 ] && [ "$(sends_tmux)" = "$want" ] && [ $((SECONDS - t0)) -le 3 ] && pass send-tmux-unseen "a box that never shows the text: no CR, rc 1 once the wait is over" || bad send-tmux-unseen "rc=$rc $((SECONDS - t0)) s log" "$(cat -A "$FAKE_LOG")"
+[ "$rc" = 3 ] && [ "$(sends_tmux)" = "$want" ] && [ $((SECONDS - t0)) -le 3 ] && pass send-tmux-unseen "a box that never shows the text: no CR, rc 3 once the wait is over" || bad send-tmux-unseen "rc=$rc $((SECONDS - t0)) s log" "$(cat -A "$FAKE_LOG")"
 : > "$FAKE_LOG"
 SMART_COMPACT_TYPED_WAIT_SEC=1 sc '__box_submit "/compact x" tmux /tmp/s %3'; rc=$?
 [ "$rc" = 3 ] && [ "$(sends_tmux)" = "$want" ] && pass box-submit-unseen "the stash path, box never showing the text: no CR, 3 (no Ctrl+S after it)" || bad box-submit-unseen "rc=$rc log" "$(cat -A "$FAKE_LOG")"

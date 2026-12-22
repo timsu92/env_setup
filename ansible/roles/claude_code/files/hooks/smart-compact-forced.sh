@@ -198,11 +198,7 @@ __forced_send_pause() {
   __lock "$LOCK" || return 0
   __state_read "$SDIR"
   if [ "$SC_kind" = forced ] && { [ "$SC_phase" = queued ] || [ "$SC_phase" = stopping ]; }; then
-    if [ "$1" = 1 ] && [ "$SC_box_wait_pid" = 0 ]; then
-      SC_box_wait_pid=$me SC_box_wait_start="$(__proc_start "$me")"; __state_write "$SDIR"
-    elif [ "$1" = 0 ] && [ "$SC_box_wait_pid" = "$me" ]; then
-      SC_box_wait_pid=0 SC_box_wait_start=0; __state_write "$SDIR"
-    fi
+    __box_wait_mark "$1" "$me" "$SDIR"
   fi
   __unlock
 }
@@ -339,6 +335,8 @@ __forced_sent() {
   fi
   if [ "$rc" = 3 ] && [ "$BOX_PLAN" = send ]; then
     echo "smart-compact: /compact was typed but did not go out; it was cleared where it could be, and the draft was not sent and comes back into the input box (a copy of the prompt is in $SDIR/smart-compact-draft-sent.*.json)" >&2
+  elif [ "$rc" = 3 ] && [ "$BOX_PLAN" = none ]; then
+    echo "smart-compact: /compact was typed but the input box never showed it, so Enter was not pressed; it may still be in the input box" >&2
   elif [ "$rc" = 3 ]; then
     echo "smart-compact: /compact was typed but its Enter did not go through; the draft is in Claude Code's stash (Ctrl+S on an empty box brings it back), its rows are kept in $DRAFT_FILE" >&2
   else
@@ -941,13 +939,7 @@ __forced_cont_pause() {
   local me=$BASHPID
   __lock "$LOCK" || return 0
   __state_read "$SDIR"
-  if [ "$SC_phase" = standby ]; then
-    if [ "$1" = 1 ] && [ "$SC_box_wait_pid" = 0 ]; then
-      SC_box_wait_pid=$me SC_box_wait_start="$(__proc_start "$me")"; __state_write "$SDIR"
-    elif [ "$1" = 0 ] && [ "$SC_box_wait_pid" = "$me" ]; then
-      SC_box_wait_pid=0 SC_box_wait_start=0; __state_write "$SDIR"
-    fi
-  fi
+  [ "$SC_phase" != standby ] || __box_wait_mark "$1" "$me" "$SDIR"
   __unlock
 }
 

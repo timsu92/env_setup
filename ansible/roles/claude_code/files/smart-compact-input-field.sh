@@ -202,7 +202,8 @@ __box_shows() {
   return "$rc"
 }
 
-# __sec_us <seconds>: a number such as 3 or 0.5 in microseconds.
+# __sec_us <seconds>: a number such as 3 or 0.5 in microseconds. (`10#<int>0 / 10` reads an empty integer
+# part, as in .5, as 0.)
 __sec_us() {
   local f=''
   [[ "$1" != *.* ]] || f="${1#*.}"
@@ -211,12 +212,16 @@ __sec_us() {
 }
 
 # __mux_send <backend words...> <text>: types <text>, then a CR once the box shows it (__box_shows), as two
-# calls. The backend's rc; 1 with no CR when the box never showed <text> (it may still be in the box).
+# calls. The backend's rc; 3 with no CR when the box never showed <text> (it may still be in the box).
+# BOX_AFTER_TYPE, when set, runs right after the typing; BOX_BEFORE_CR runs once the box shows <text>, and
+# its failure means no CR (1).
 __mux_send() {
   case "${1:-}" in
     tmux)
       tmux -S "$2" send-keys -l -t "$3" "$4" >/dev/null 2>&1 || return
-      __box_shows "$2" "$3" "$4" || return 1
+      [ -z "${BOX_AFTER_TYPE:-}" ] || "$BOX_AFTER_TYPE" || true
+      __box_shows "$2" "$3" "$4" || return 3
+      [ -z "${BOX_BEFORE_CR:-}" ] || "$BOX_BEFORE_CR" || return 1
       tmux -S "$2" send-keys -l -t "$3" $'\r' >/dev/null 2>&1
       ;;
     *) return 1 ;;

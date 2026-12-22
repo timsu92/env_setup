@@ -877,9 +877,9 @@ __round_nudge() {
   return 0
 }
 
-# How long a nudge's /compact waits for the box to show it before its CR (__box_shows). Short, because the
-# typed nudge waits under the round lock, and a nudge that gave up is finished by a later lap: it finds
-# exactly that /compact in the box and sends only the CR.
+# How long a nudge's /compact waits for the box to show it before its CR (__box_shows). Short, because a
+# nudge that gave up is finished by a later lap (it finds exactly that /compact in the box and sends only the
+# CR), and the typed one waits under the round lock.
 SMART_COMPACT_NUDGE_TYPED_WAIT_SEC="${SMART_COMPACT_NUDGE_TYPED_WAIT_SEC:-3}"
 
 # The control side's wait when a nudge sends a draft (__send_draft's SMART_COMPACT_SEND_WAIT_SEC), well

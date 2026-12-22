@@ -1008,20 +1008,23 @@ __on_notification() {
 }
 
 # __planned_box_pause <1|0>: while a key of this flow waits for the box to show its text (__box_shows), this
-# process's pid in box_wait_pid, so `smart-compact status` says the box cannot be read; back to 0 after.
-# Only while the phase it typed for is still this flow's. PLANNED_LOCKED=1: the caller holds the lock.
+# process's pid in box_wait_pid, so `smart-compact status` and the statusline say the box cannot be read;
+# back to 0 after. Only while the phase it typed for is still this flow's.
 __planned_box_pause() {
   local me=$BASHPID
-  [ "${PLANNED_LOCKED:-0}" = 1 ] || __lock "$LOCK" || return 0
+  __lock "$LOCK" || return 0
   __state_read "$SDIR"
   if { [ "$SC_phase" = to-compact ] || [ "$SC_phase" = continuing ]; } && __planned_owns; then
-    if [ "$1" = 1 ] && [ "$SC_box_wait_pid" = 0 ]; then
-      SC_box_wait_pid=$me SC_box_wait_start="$(__proc_start "$me")"; __state_write "$SDIR"
-    elif [ "$1" = 0 ] && [ "$SC_box_wait_pid" = "$me" ]; then
-      SC_box_wait_pid=0 SC_box_wait_start=0; __state_write "$SDIR"
-    fi
+    __box_wait_mark "$1" "$me" "$SDIR"
   fi
-  [ "${PLANNED_LOCKED:-0}" = 1 ] || __unlock
+  __unlock
+}
+
+# __planned_relock_continuing: the lock again, kept for the CR, and 0 while continuing is still this flow's.
+__planned_relock_continuing() {
+  __lock "$LOCK" || return 1
+  __state_read "$SDIR"
+  [ "$SC_phase" = continuing ] && __planned_owns
 }
 
 # ---- PostCompact: switch account, pass the gate, send 繼續 ----
@@ -1147,12 +1150,14 @@ __on_post_compact() {
     draft|queued) __cs_leave; __planned_takeover continuing || true; return 0 ;;
     *) __cs_leave; __planned_takeover continuing 1 || true; return 0 ;;
   esac
-  # 繼續 goes out under the lock, only while `continuing` is still this flow's: a prompt that came
-  # since (its UserPromptSubmit took the session over) gets nothing on top of it.
+  # 繼續 is typed and its CR goes out under the lock, each only while `continuing` is still this flow's: a
+  # prompt that came since (its UserPromptSubmit took the session over) gets nothing on top of it. The wait
+  # for the box to show 繼續 in between holds no lock, so that UserPromptSubmit is not kept waiting.
   __lock "$LOCK" || { __cs_leave; return 0; }
   __state_read "$SDIR"
   if [ "$SC_phase" = continuing ] && __planned_owns; then
-    PLANNED_LOCKED=1 BOX_ON_PAUSE=__planned_box_pause __mux_send "${bw[@]}" "$SMART_COMPACT_CONTINUE_TEXT" || true
+    BOX_AFTER_TYPE=__unlock BOX_BEFORE_CR=__planned_relock_continuing BOX_ON_PAUSE=__planned_box_pause \
+      __mux_send "${bw[@]}" "$SMART_COMPACT_CONTINUE_TEXT" || true
   fi
   __unlock
   __cs_leave

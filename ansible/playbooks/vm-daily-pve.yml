@@ -12,6 +12,7 @@
   roles:
     - role: pigz
     - role: helm
+    - role: fonts
     - role: xpra
     - role: wireguard_client
     - role: github_cli

@@ -1,0 +1,30 @@
+---
+# Noto CJK + Noto Color Emoji from the distribution, JetBrainsMono Nerd Font
+# from GitHub, and a per-user fontconfig that puts Traditional Chinese first.
+- name: Check the distribution is supported
+  ansible.builtin.assert:
+    that: ansible_facts['distribution'] in ['Ubuntu', 'Debian', 'Alpine']
+    fail_msg: "The fonts role supports Ubuntu, Debian and Alpine, not '{{ ansible_facts['distribution'] }}'"
+    quiet: true
+
+- name: Install distribution fonts (apt)
+  ansible.builtin.include_tasks: apt.yml
+  when: ansible_facts['distribution'] in ['Ubuntu', 'Debian']
+
+- name: Install distribution fonts (apk)
+  ansible.builtin.include_tasks: apk.yml
+  when: ansible_facts['distribution'] == 'Alpine'
+
+- name: Install JetBrainsMono Nerd Font
+  ansible.builtin.include_tasks: nerd-font.yml
+
+- name: Configure fontconfig for setup_user
+  ansible.builtin.include_tasks: fontconfig.yml
+
+- name: Deploy aptu update script for fonts
+  ansible.builtin.template:
+    src: fonts.update.zsh.j2
+    dest: "{{ setup_user_home }}/.config/zsh/update/fonts.update.zsh"
+    owner: "{{ setup_user }}"
+    group: "{{ setup_user }}"
+    mode: "0644"

@@ -1,0 +1,26 @@
+# Updates JetBrainsMono Nerd Font in {{ fonts_nerd_font_dir }}. The Ansible role
+# pins {{ fonts_nerd_font_version }}, so a later playbook run puts that version back.
+# Writing to /usr/local/share/fonts needs root.
+[[ -r "{{ fonts_nerd_font_version_file }}" ]] || return 0
+command -v curl >/dev/null 2>&1 || return 0
+
+local fonts_current
+fonts_current="$(<"{{ fonts_nerd_font_version_file }}")"
+_aptu_update_github_release "{{ fonts_nerd_font_repo }}" "JetBrainsMono Nerd Font" "$fonts_current" || return 0
+
+local fonts_tmp fonts_status=0
+fonts_tmp="$(mktemp -d)" || return 1
+{
+  _aptu_download_github_asset "{{ fonts_nerd_font_repo }}" "$_aptu_release_tag" "{{ fonts_nerd_font_archive }}" "${fonts_tmp}/archive.tar.xz" \
+    && tar -xJf "${fonts_tmp}/archive.tar.xz" -C "$fonts_tmp" {{ fonts_nerd_font_files | join(' ') }} \
+    && print -r -- "$_aptu_release_tag" > "${fonts_tmp}/VERSION" \
+    && _aptu_sudo install -d -o root -g root -m 0755 "{{ fonts_nerd_font_dir }}" \
+    && _aptu_sudo install -o root -g root -m 0644 "${fonts_tmp}"/*.ttf "{{ fonts_nerd_font_dir }}" \
+    && _aptu_sudo fc-cache -f "{{ fonts_nerd_font_dir }}" \
+    && _aptu_sudo install -o root -g root -m 0644 "${fonts_tmp}/VERSION" "{{ fonts_nerd_font_version_file }}" \
+    || fonts_status=1
+} always {
+  rm -rf "$fonts_tmp"
+  unset _aptu_release_tag
+}
+return $fonts_status

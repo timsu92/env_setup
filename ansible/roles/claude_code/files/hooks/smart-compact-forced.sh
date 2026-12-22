@@ -606,10 +606,11 @@ __on_session_start() {
 
 # ---- PostCompact: switch, wait for a usable account, resume ----
 # A signal ends the wait and sends nothing; one that lands while the state lock is held is acted on
-# once it is released (the handler takes the lock).
+# once it is released (the handler takes the lock), and one that lands while __gate switches
+# (__HOLD_SIGNALS) once the switch and its board bookkeeping are done, so a switch is never cut halfway.
 __FORCED_IN_CS=0 __FORCED_SIGNALED=0 __SLEEP_PID=
 __forced_on_signal() {
-  if [ "$__FORCED_IN_CS" = 1 ]; then __FORCED_SIGNALED=1; return 0; fi
+  if [ "$__FORCED_IN_CS" = 1 ] || [ "${__HOLD_SIGNALS:-0}" = 1 ]; then __FORCED_SIGNALED=1; return 0; fi
   __FORCED_IN_CS=1
   [ -n "${__SLEEP_PID:-}" ] && kill "$__SLEEP_PID" 2>/dev/null
   # (a signal that lands inside a board critical section must not leave its lock behind)
@@ -1193,6 +1194,7 @@ __forced_hold_foreign() {
   [ -n "$SDIR" ] || return 0
   if ! __round_exists; then __forced_foreign_draft; return 0; fi
   trap __forced_on_signal TERM HUP
+  __ON_SIGNALS_RELEASED=__forced_cs_leave
   __forced_cs_lock || return 0
   __state_read "$SDIR"
   if [ "$SC_phase" != standby ]; then __unlock; __forced_cs_leave; __forced_foreign_draft; return 0; fi
@@ -1204,7 +1206,6 @@ __forced_hold_foreign() {
   __forced_cs_leave
   # (no lock is held while waiting)
   __round_hold __forced_wait_ok FORCED_HOLD_FAILED || true
-  __SLEEP_PID=
   __forced_cs_lock || return 0
   __forced_read
   if [ "$FORCED_phase" = waiting ]; then
@@ -1349,6 +1350,7 @@ __on_post_compact() {
   __forced_step
   if [ "$FORCED_phase" != compacting ]; then __forced_hold_foreign; return 0; fi
   trap __forced_on_signal TERM HUP
+  __ON_SIGNALS_RELEASED=__forced_cs_leave
   __forced_cs_lock || return 0
   __forced_read
   if [ "$FORCED_phase" != compacting ]; then __unlock; __forced_cs_leave; return 0; fi
@@ -1360,11 +1362,9 @@ __on_post_compact() {
 
   # A helper error (rc 3) resumes anyway, like the planned flow's PostCompact.
   __gate __forced_wait_ok; rc=$?
-  __SLEEP_PID=
   [ "$rc" = 4 ] && return 0
   # A round still on holds the follow-up key until it is over.
   __round_hold __forced_wait_ok FORCED_HOLD_FAILED; rc=$?
-  __SLEEP_PID=
   [ "$rc" = 4 ] && return 0
   __forced_wait_ok || return 0
 

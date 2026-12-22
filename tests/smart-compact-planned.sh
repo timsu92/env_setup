@@ -1255,6 +1255,55 @@ st_all "race-ttl-vs-idle-81-state" "phase=standby suppress=1 suppress_key=ARMK s
 FAKE_ON_CAPTURE="sed -i \"s/^phase_at=.*/phase_at=\$(( \$(date +%s) - 70 ))/\" '$SDIR/smart-compact-state'" idle empty "2 1 0"
 ck "race-ttl-vs-idle-70-sent-once" "$EXP_COMPACT" "$(sent)"
 st_all "race-ttl-vs-idle-70-state" "phase=to-compact suppress=0"
+# A box that shows the typed /compact only after a long wait. Once the flow has marked its wait in box_wait_pid,
+# the capture makes to-compact look 500 s old (a wait past its 120 s) and runs another hook, whose timeout
+# check must leave to-compact alone, then draws the text. The CR goes out, its 120 s start again from there,
+# and the PreCompact that follows is the flow's own compact.
+# late_box <screen with the text drawn>: the FAKE_ON_CAPTURE script for that, once per row ($T/late-once)
+jq -n --arg tp "$TP" --arg cwd "$R" '{session_id: "sess1", transcript_path: $tp, cwd: $cwd, hook_event_name: "Notification", notification_type: "permission_prompt"}' > "$T/notif-other.json"
+cat > "$T/late-box" <<LATE
+#!/usr/bin/env bash
+[ ! -e "$T/late-once" ] || exit 0
+bw="\$(sed -n 's/^box_wait_pid=//p' '$SDIR/smart-compact-state' | tail -n1)"
+[ -n "\$bw" ] && [ "\$bw" != 0 ] && [ "\$bw" != "\${LATE_SKIP_PID:-}" ] || exit 0
+: > "$T/late-once"
+sed -i "s/^phase_at=.*/phase_at=\$(( \$(date +%s) - 500 ))/" '$SDIR/smart-compact-state'
+'$T/hooks/smart-compact.sh' < '$T/notif-other.json' > /dev/null 2>&1
+sed -n 's/^phase=//p' '$SDIR/smart-compact-state' | tail -n1 > '$T/late-mid-phase'
+cp "\$LATE_SCREEN" '$T/screen-live'
+LATE
+chmod +x "$T/late-box"
+printf '%s\n❯%s/compact %s\n%s\n' "$RULE" "$NB" "$COMPACT" "$RULE" > "$T/screen-compact-typed"
+cp "$T/screen-empty" "$T/screen-live"; rm -f "$T/late-once" "$T/late-mid-phase"
+seed 20
+T_LATE=$(date +%s)
+FAKE_ECHO_TYPED='' LATE_SCREEN="$T/screen-compact-typed" FAKE_ON_CAPTURE="$T/late-box" idle live "2 1 0"
+ck "idle-late-box-cr" "$EXP_COMPACT" "$(sent)"
+ck "idle-late-box-not-expired-meanwhile" "to-compact" "$(cat "$T/late-mid-phase" 2>/dev/null)"
+st_all "idle-late-box-state" "phase=to-compact box_wait_pid=0 suppress=0"
+[ "$(st phase_at)" -ge "$T_LATE" ] && pass "idle-late-box-phase-at-reset" "phase_at restarts when the CR goes out" || bad "idle-late-box-phase-at-reset" ">= $T_LATE" "$(st phase_at)"
+send PreCompact --arg trigger manual
+st_all "idle-late-box-precompact-own" "phase=compacting suppress=0"
+# the same with box_wait_pid holding a process that has ended (a forced 繼續 follower that gave up outside
+# standby leaves its pid): the flow's wait takes the field over, so to-compact does not time out either
+sleep 0 & late_dead=$!; wait "$late_dead"
+cp "$T/screen-empty" "$T/screen-live"; rm -f "$T/late-once" "$T/late-mid-phase"
+T_LATE=$(date +%s)
+FAKE_ECHO_TYPED='' SMART_COMPACT_TYPED_WAIT_SEC=10 LATE_SKIP_PID="$late_dead" LATE_SCREEN="$T/screen-compact-typed" FAKE_ON_CAPTURE="$T/late-box" \
+  idle live "2 1 0" box_wait_pid="$late_dead" box_wait_start=1
+ck "idle-late-box-dead-pid-cr" "$EXP_COMPACT" "$(sent)"
+ck "idle-late-box-dead-pid-not-expired-meanwhile" "to-compact" "$(cat "$T/late-mid-phase" 2>/dev/null)"
+st_all "idle-late-box-dead-pid-state" "phase=to-compact box_wait_pid=0 suppress=0"
+[ "$(st phase_at)" -ge "$T_LATE" ] && pass "idle-late-box-dead-pid-phase-at-reset" "phase_at restarts when the CR goes out" || bad "idle-late-box-dead-pid-phase-at-reset" ">= $T_LATE" "$(st phase_at)"
+# the box never shows it: the wait gives up with no CR and leaves phase_at as it was, so once the wait is
+# over the next hook times to-compact out as before
+cp "$T/screen-empty" "$T/screen-live"; rm -f "$T/late-once" "$T/late-mid-phase"
+FAKE_ECHO_TYPED='' SMART_COMPACT_TYPED_WAIT_SEC=3 LATE_SCREEN="$T/screen-empty" FAKE_ON_CAPTURE="$T/late-box" idle live "2 1 0"
+ck "idle-late-box-gives-up-no-cr" "tmux -S $SOCK send-keys -l -t %3 /compact $COMPACT" "$(sent)"
+ck "idle-late-box-gives-up-not-expired-meanwhile" "to-compact" "$(cat "$T/late-mid-phase" 2>/dev/null)"
+st_all "idle-late-box-gives-up-state" "phase=to-compact box_wait_pid=0"
+send Notification --arg notification_type permission_prompt
+st_all "idle-late-box-gives-up-then-expires" "phase=standby suppress=1"
 unset FAKE_SCREEN FAKE_CURSOR
 
 # ---- PostCompact: switch, wait, continue ----
@@ -1758,6 +1807,17 @@ FAKE_ECHO_TYPED='' SMART_COMPACT_TYPED_WAIT_SEC=3 pc_bg; pc_wait 10
 ck "pc-continue-unseen-no-cr" "tmux -S $SOCK send-keys -l -t %3 繼續" "$(sent)"
 ck "pc-continue-unseen-box-wait" "yes" "$(grep -qv '^0$' "$T/bw-seen" 2>/dev/null && echo yes || cat "$T/bw-seen")"
 st_all "pc-continue-unseen-state" "phase=continuing box_wait_pid=0"
+# the box shows 繼續 only after a long wait (late_box above): continuing, 500 s old by then, is not timed out
+# by the hook that runs meanwhile, so the CR goes out, and continuing's 120 s start again from it
+printf '%s\n%s\n%s\n❯%s繼續\n%s\n' '❯ an earlier prompt' '' "$RULE" "$NB" "$RULE" > "$T/screen-cont-typed"
+cp "$T/screen-empty3" "$T/screen-live"; rm -f "$T/late-once" "$T/late-mid-phase"
+unset FAKE_ON_CAPTURE
+T_LATE=$(date +%s)
+FAKE_ECHO_TYPED='' LATE_SCREEN="$T/screen-cont-typed" FAKE_ON_CAPTURE="$T/late-box" pc_bg; pc_wait 15
+ck "pc-continue-late-box-cr" "$EXP_CONT" "$(sent)"
+ck "pc-continue-late-box-not-expired-meanwhile" "continuing" "$(cat "$T/late-mid-phase" 2>/dev/null)"
+st_all "pc-continue-late-box-state" "phase=continuing box_wait_pid=0 suppress=0"
+[ "$(st phase_at)" -ge "$T_LATE" ] && pass "pc-continue-late-box-phase-at-reset" "phase_at restarts when the CR goes out" || bad "pc-continue-late-box-phase-at-reset" ">= $T_LATE" "$(st phase_at)"
 # the user's prompt arrives after the flow wrote continuing, before 繼續 (here: during the last look). Its
 # UserPromptSubmit takes the session over, and 繼續 goes out only while continuing is still the flow's own
 # (read under the lock it is sent under): nothing sent

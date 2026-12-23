@@ -198,6 +198,7 @@ __BOX_COPY_MODE_FMT='#{pane_in_mode}|#{pane_mode}|#{scroll_position}|#{copy_curs
 #   wait  (rc 1) in a mode, the user not idle for that long yet
 #   stuck (rc 2) still in a mode after that cancel (clock-mode, or another mode under it), or the pane
 #                cannot be read; either way the timer is dropped and starts again at the next look
+# BOX_PANE_MODE is the pane's #{pane_mode} as read (e.g. copy-mode, clock-mode).
 SMART_COMPACT_TMUX_COPY_MODE_STALE_SEC="${SMART_COMPACT_TMUX_COPY_MODE_STALE_SEC:-30}"
 __box_copy_mode() {
   local f="$3/smart-compact-copy-mode" q inmode sig now idle stale k='' t1='' t2='' osig='' since tmp every fb=0 go=0
@@ -207,6 +208,7 @@ __box_copy_mode() {
   fi
   q="$(tmux -S "$1" display-message -p -t "$2" "$__BOX_COPY_MODE_FMT" 2>/dev/null)" || { rm -f "$f" 2>/dev/null; printf stuck; return 2; }
   inmode="${q%%|*}" sig="${q#*|}"
+  BOX_PANE_MODE="${sig%%|*}"
   case "$inmode" in
     0) rm -f "$f" 2>/dev/null; printf off; return 0 ;;
     ''|*[!0-9]*) rm -f "$f" 2>/dev/null; printf stuck; return 2 ;;
@@ -242,11 +244,13 @@ __box_copy_mode() {
 }
 
 # __box_copy_waiting <backend words...>: the caller asked to wait for copy mode (BOX_LEAVE_COPY_MODE=idle with
-# BOX_COPY_MODE_DIR) and the user is not idle in it yet (one more look, __box_copy_mode's wait).
+# BOX_COPY_MODE_DIR) and the user is not idle in it yet (one more look, __box_copy_mode's wait, with the pane in
+# copy-mode or view-mode: a mode such as clock-mode is an unreadable box as before, not someone reading).
 __box_copy_waiting() {
+  local rc
   [ "${BOX_LEAVE_COPY_MODE:-0}" = idle ] && [ -n "${BOX_COPY_MODE_DIR:-}" ] && [ "$1" = tmux ] || return 1
-  __box_copy_mode "$2" "$3" "$BOX_COPY_MODE_DIR" >/dev/null
-  [ "$?" = 1 ]
+  __box_copy_mode "$2" "$3" "$BOX_COPY_MODE_DIR" >/dev/null; rc=$?
+  [ "$rc" = 1 ] && { [ "$BOX_PANE_MODE" = copy-mode ] || [ "$BOX_PANE_MODE" = view-mode ]; }
 }
 
 # A CR that Claude Code reads together with the text typed before it becomes a newline in the box, not a

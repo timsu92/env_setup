@@ -1408,6 +1408,15 @@ out="$(FAKE_SCREEN_DIR="$MD" SMART_COMPACT_TMUX_COPY_MODE_IDLE_SEC=30 BOX_LEAVE_
 wait "$FLIP"
 [ "$out|$(xkeys)" = "cleared|0" ] && pass box-cleared-copy-wait "copy mode for 1.6 s, then an empty box -> cleared (the 1 s wait does not run out in copy mode), no cancel" || bad box-cleared-copy-wait "got" "$out|$(cat "$FAKE_LOG")"
 
+# only copy mode counts as someone reading: clock-mode reads as an unreadable box, not as a wait for the user
+cm_reset '2 4 1' 'clock-mode||||||||'
+out="$(FAKE_SCREEN_DIR="$MD" SMART_COMPACT_TMUX_COPY_MODE_IDLE_SEC=30 BOX_LEAVE_COPY_MODE=idle BOX_COPY_MODE_DIR="$CMD" \
+  sc "__box_copy_waiting tmux /tmp/s %3 && echo waiting || echo no")"
+cm_reset '2 4 1'
+out="$out $(FAKE_SCREEN_DIR="$MD" SMART_COMPACT_TMUX_COPY_MODE_IDLE_SEC=30 BOX_LEAVE_COPY_MODE=idle BOX_COPY_MODE_DIR="$CMD" \
+  sc "__box_copy_waiting tmux /tmp/s %3 && echo waiting || echo no")"
+[ "$out" = "no waiting" ] && pass box-copy-waiting-copy-only "clock-mode -> not a wait for the user; copy mode -> waiting" || bad box-copy-waiting-copy-only "got" "$out"
+
 # a screen backend (a state written before smart compact dropped screen) is no backend: nothing runs screen
 : > "$SCR_LOG"
 out="$(FAKE_CURSOR='2 4' scs "__mux_inputbox_state screen 123.x 2")"

@@ -25,7 +25,7 @@ smart compact 靠打字進 Claude Code 的輸入框來 compact，所以常常要
 - **計畫流程**：`hooks/smart-compact-planned.sh`
 - **強制流程**：`hooks/smart-compact-forced.sh`
 - **函式庫**：`common-helpers.sh` 與四個 `smart-compact-*.sh`，見下一節
-- **helper**：`hwap-helper.sh`，唯一判斷「哪個帳號能用」的地方，只讀 `cswap list --json`，從不切換。gate 問它的預設模式 (回 `ok`、`switch <n>`、`wait <resume> <reset>`、`unmanaged` 或 `error:*`)，計畫流程問 `current` (目前帳號的用量與門檻)、`accounts` (每個帳號一行，方案到期的帳號跟預設模式一樣算不可用)、`planned` (compact 後要不要換到明顯更好的帳號)
+- **helper**：`hwap-helper.sh`，唯一判斷「哪個帳號能用」的地方，只讀 `cswap list --json`，從不切換。gate 問它的預設模式 (回 `ok`、`switch <n>`、`wait <resume> <reset>`、`unmanaged` 或 `error:*`)，計畫流程問 `current` (目前帳號的用量與門檻)、`accounts` (每個帳號一行，方案到期的帳號跟預設模式一樣算不可用)、`planned` (compact 後要不要換到明顯更好的帳號)，有切換失敗的帳號要寫出來時，statusline 在原本那次呼叫加上 `--emails`，`smart-compact status` 問 `emails` (都是每個帳號的編號與 email)
 - **用量 hint 檔**：`/tmp/claude-<uid>/usage-<帳號>`，statusline 在 turn 進行中把 Claude Code 自己的用量寫進去，補 cswap 輪詢的落差。只寫 reset 時間跟 cswap 對得上的窗口，目前帳號的 `usageStatus` 不是 ok (例如 token 過期) 時改跟 cswap 的 last good 比對，而且只認還沒 reset 的窗口 (#72)，所以剛切帳號時前一個帳號的凍結數字因為 reset 不同而不會寫成新帳號的 hint。代價是 last good 之後才開始的新窗口在非 ok 時寫不進去，gate 這時照 last good 放行
 - **註冊的事件**：`PreToolUse`、`PostToolUse`、`UserPromptSubmit`、`Stop`、`Notification`、`PreCompact`、`PostCompact`、`SessionStart`，其中 `PreToolUse`、`UserPromptSubmit`、`PostCompact` 的 timeout 是 691200 秒 (約 8 天)，因為它們可能要等帳號 reset。`SubagentStart`、`SubagentStop` 沒有註冊 (見 `tasks/smart-compact.yml`)
 
@@ -192,7 +192,11 @@ role 部署 `~/.local/bin/claude-tmux`、zsh 片段 `65-claude-tmux.zsh` (`alias
 - **`/smart-compact-skip`**：在 session 裡下，這個窗口內每一輪都不等這個 session、不 nudge 它，計畫切換也取消 (故事 4、18)。以前在 session 裡豁免自己的 `/smart-compact-exempt` 只作用在當下一輪，已經由它取代而拿掉
 - **zsh completion**：`~/.config/zsh/interactive/97-smart-compact-completion.zsh`，補全三個子指令，`exempt` 後面補這一輪還在等的 session，`unhold` 後面補被擋住的 session
 
-### statusline 的第二行說 gate 在等什麼與在等誰，第三行說流程的 phase
+### statusline 的第二行說 gate 在等什麼與在等誰，第三行說流程的 phase，切換失敗的帳號另起一行紅字
+
+這一節與下面各故事說的「第二行」「第三行」是沒有紅字行時的位置。紅字行出現時插在第一行之後，原本的第二、三行往下移一行。
+
+- **紅字行 `Couldn't switch to <email>, <email>`**：這一輪有切換失敗的帳號 (故事 16)，而且這個 session 在等名單 (包括 gate 因為名單而暫停) 或 phase 是 `waiting` 時顯示，列出全部失敗的帳號。email 從 cswap 的帳號清單對應，對不到的那個帳號寫 `account <編號>`，例如 `Couldn't switch to a@example.com, account 3`，清單讀不到時全部寫編號。清單裡有兩個帳號是同一個 email (不同組織) 時，email 後面接 ` (account <編號>)`。超過終端機寬度 (Claude Code 給的 `COLUMNS`) 減 4 欄 (Claude Code 在兩側留的空間) 時截掉並接 `…`，跟其他行被 Claude Code 截掉的樣子相同
 
 - **第二行的 context `<已用>/<窗口> (<百分比>%)`**：百分比直接用 Claude Code 給的 `context_window.used_percentage`，2.1.336 起是對 auto-compact 窗口的比例 (關掉 auto-compact 時是對完整窗口)，所以看得出離 auto-compact 還有多遠。Claude Code 不給窗口本身，所以 `<窗口>` 由 statusline 推算，讓它跟百分比用同一個分母，依序是：
   - auto-compact 關掉時 (`DISABLE_COMPACT` 或 `DISABLE_AUTO_COMPACT` 有值，或 `~/.claude/settings.json` 的 `autoCompactEnabled` 是 `false`) 用 `context_window_size`，因為這時百分比一律是對完整窗口，就算設了 `CLAUDE_CODE_AUTO_COMPACT_WINDOW` 也一樣。輸入沒有 `used_percentage` (舊版) 時也用 `context_window_size`
@@ -201,8 +205,8 @@ role 部署 `~/.local/bin/claude-tmux`、zsh 片段 `65-claude-tmux.zsh` (`alias
   - 百分比是 0 或 100 (Claude Code 會把超過的壓在 100) 時估不出來，用設定的值，沒有就用完整窗口
   - 窗口不超過 `context_window_size`。managed、專案層的設定與 `--autocompact` 不讀
 - **第二行的 `⏸  Paused, resuming in <時間>`**：helper 判斷帳號都用完 (`wait`) 時顯示，時間是最早 reset 的帳號加上 120 秒緩衝。gate 正在等的時候也會把預計恢復的時間寫進全機共用的 `/tmp/claude-<uid>/hwap-hold-until`，helper 已經說 `ok` 但緩衝還沒過完時，就從這個檔讀時間
-- **第二行的 `⏸  Paused: waiting for N sessions to compact: <清單>`**：這個 session 的 gate 因為這一輪的名單上還有別的 session 而暫停時顯示，不論它自己 compact 過沒有 (phase 是不是 `waiting`)。它優先於 `resuming in`，因為這時沒有任何事會照時間恢復。清單最多列 3 個 session，每個是專案名稱，使用者取過名稱時接 ` (<名稱>)`，那個 session 卡在對話框時再接 `: <waitingFor>`，超過 3 個時最後接 `, +N more`。只有 1 個時是 `waiting for 1 session to compact`。這一輪有切換失敗的帳號時整段後面接 ` · switch failed: n,n`。資料來自自己的名單檔，gate 問到 `switch` 以外的回答 (例如改成等帳號 reset) 時就刪掉它，所以畫面馬上換成那個回答該有的文字
-- **第三行**：有可讀的 ledger 時格式是 `📋 <剩幾個 task> left · budget <預算> [<phase>]`，後面可能接 ` pause` (還沒用到的 pause 旗標，`paused` 時不顯示)、` skip` (這個窗口的 skip，只在它對 statusline 讀的帳號與 hint 還有效時顯示)、` suppressed`、` · no auto-compact: no tmux` (預算 ≤ 4 而且沒有 tmux)、` · waiting for a readable input box` (有程序正在等這個 session 的輸入框，見狀態檔的〈正在等輸入框的程序〉，`standby` 時也顯示)、` · input box check failed`。預算 ≤ 4 時整行變成橘色粗體。沒有 ledger 時只在 phase 不是 `standby`，或有 pause 旗標、有效的 skip、正在等框的程序時顯示 `[<phase>]` 與旗標。`standby` 不加 phase 標籤，`waiting` 只在這一輪有切換失敗的帳號、而第二行沒有名單可以接它 (名單已經空了，或 gate 這時沒在等名單) 時加標籤 `[switch failed: n,n]`
+- **第二行的 `⏸  Paused: waiting for N sessions to compact: <清單>`**：這個 session 的 gate 因為這一輪的名單上還有別的 session 而暫停時顯示，不論它自己 compact 過沒有 (phase 是不是 `waiting`)。它優先於 `resuming in`，因為這時沒有任何事會照時間恢復。清單最多列 3 個 session，每個是專案名稱，使用者取過名稱時接 ` (<名稱>)`，那個 session 卡在對話框時再接 `: <waitingFor>`，超過 3 個時最後接 `, +N more`。只有 1 個時是 `waiting for 1 session to compact`。資料來自自己的名單檔，gate 問到 `switch` 以外的回答 (例如改成等帳號 reset) 時就刪掉它，所以畫面馬上換成那個回答該有的文字
+- **第三行**：有可讀的 ledger 時格式是 `📋 <剩幾個 task> left · budget <預算> [<phase>]`，後面可能接 ` pause` (還沒用到的 pause 旗標，`paused` 時不顯示)、` skip` (這個窗口的 skip，只在它對 statusline 讀的帳號與 hint 還有效時顯示)、` suppressed`、` · no auto-compact: no tmux` (預算 ≤ 4 而且沒有 tmux)、` · waiting for a readable input box` (有程序正在等這個 session 的輸入框，見狀態檔的〈正在等輸入框的程序〉，`standby` 時也顯示)、` · input box check failed`。預算 ≤ 4 時整行變成橘色粗體。沒有 ledger 時只在 phase 不是 `standby`，或有 pause 旗標、有效的 skip、正在等框的程序時顯示 `[<phase>]` 與旗標。`standby` 與 `waiting` 不加 phase 標籤
 - **逾時的 phase**：直接顯示成 `standby`，不必等 hook 下次執行
 
 **phase `waiting` 有兩種，第二行的 Paused 文字就是分辨的方法**：
@@ -212,7 +216,7 @@ role 部署 `~/.local/bin/claude-tmux`、zsh 片段 `65-claude-tmux.zsh` (`alias
 
 沒有進入 phase 的 gate (`PreToolUse`、`UserPromptSubmit`) 也可能在等這兩種東西，第二行的文字跟上面相同。另外 Claude Code 的 session 紀錄也有一個 `status` 叫 `waiting`，意思是卡在權限確認之類的對話框，跟上面的 phase 無關。它只出現在清單的 `: <waitingFor>` 與 `smart-compact status` 的 `Claude` 欄 (`waiting:<waitingFor>`)。
 
-spec C 說名單清空而帳號都用完時第三行不加標籤，程式碼在這一輪有切換失敗的帳號時仍然顯示 `[switch failed: n,n]`，因為實作時把「不加標籤」解讀成不加名單的標籤。名單原本在第三行，#130 於 2026-12-23 的修訂把它併進第二行的 Paused 文字。
+名單原本在第三行，#130 於 2026-12-23 的修訂把它併進第二行的 Paused 文字。
 
 ## 1. 沒人看著時，計畫切換等 task 做完才停下，compact 完自動接著做
 
@@ -853,7 +857,7 @@ suppress 不會讓 session 離開名單，`/smart-compact-skip` 會 (故事 9)�
 3. **只剩一個候選而它也失敗時**：helper 回 `wait`，所有 session 暫停到最早有帳號 reset 的時候 (通常是目前帳號的窗口)。`failed` 沒有逾時，因為加了逾時就不再是「這一輪不再試」，手動的解法是刪掉登記板檔案
 4. **`failed` 留到登記板被刪為止**：只有一個 session 的一輪也一樣，所以同一個 session 下一次呼叫 gate 仍然排除它，直到 `planned` 說 `stay` 讓登記板被清掉。計畫切換的等待者離開而登記板上沒人時，`failed` 跟著登記板一起刪，下一輪可能再試一次那個帳號
 
-**statusline**：在等名單的 session 第二行是 `⏸  Paused: waiting for … · switch failed: 2`，名單已經空了而還在 `waiting` 的是第三行的 `[switch failed: 2]`。步驟 3 的情況下第二行是 `⏸  Paused, resuming in <時間>`。`smart-compact status` 表格上方那一行接 `，帳號 2 切換失敗`。
+**statusline**：在等名單或 phase 是 `waiting` 的 session，第一行下面多一行紅字 `Couldn't switch to a@example.com` (見〈statusline 的第二行…〉)。步驟 3 的情況下它下面的用量那一行有 `⏸  Paused, resuming in <時間>`。`smart-compact status` 表格上方那一行接 `，切換到 a@example.com 失敗`。
 
 ## 17. 有 session 死掉或一直沒完成時，逾時與租約讓這一輪自己恢復
 
@@ -887,7 +891,7 @@ suppress 不會讓 session 離開名單，`/smart-compact-skip` 會 (故事 9)�
   - 後面接 `,held`：它的 `PostCompact` 正在等 (phase 是 `waiting`，`pc_pid` 活著而且是 smart compact 的 hook)。不只 `held=1` 的外來 compact，在等名單的 `PostCompact` 也算，這就是 unhold 能放開的對象
 - **`說明`**：照下面的對照表取一條，寫這個 session 現在怎麼了
 
-有一輪在進行時，表格上方多一行 `等其他 session compact 完再一起切帳號：<時間> 開始，還在等 <n> 個`，有切換失敗的帳號時接 `，帳號 <n,n> 切換失敗`。時間不是今天時寫成 `MM-DD HH:MM`。例如：
+有一輪在進行時，表格上方多一行 `等其他 session compact 完再一起切帳號：<時間> 開始，還在等 <n> 個`，有切換失敗的帳號時接 `，切換到 <email>, <email> 失敗`，對不到 email 的帳號寫 `帳號 <編號>`，只有一個而對不到時就是 `，切換到帳號 <編號> 失敗`。兩個帳號同一個 email 時一樣接 ` (account <編號>)`。時間不是今天時寫成 `MM-DD HH:MM`。例如：
 
 ```
 等其他 session compact 完再一起切帳號：10:15 開始，還在等 3 個

@@ -138,6 +138,17 @@
 #                                 anything else - -, also a missing/unreadable file
 #   error:<reason>              cswap failed or its output is unusable (one line)
 #
+# --emails (with --with-usage, used by statusline.sh to name the accounts whose
+# switch failed) adds the lines of `emails` below after the usage line, from the
+# same `cswap list`, newline separated and without a trailing one.
+#
+# With the single argument `emails` (used by smart-compact) nothing of the above
+# is printed. Instead
+# one line per cswap account that has an email, sorted by number, each ending in
+# a newline:
+#   <num> <email>
+#   error:<reason>              cswap failed or its output is unusable (one line)
+#
 # With the single argument `planned` (used by the compact flow, after /compact and
 # while it waits, to decide whether to move to a clearly better account)
 # nothing of the above is printed. Instead exactly one line, ending in a newline:
@@ -186,6 +197,8 @@ with_usage=0
 current=0
 accounts=0
 planned=0
+emails=0
+with_emails=0
 stdin_r5=0
 stdin_r7=0
 # --exclude <list> may sit anywhere after the mode: take it out of the argument
@@ -203,6 +216,8 @@ while [ "$#" -gt 0 ]; do
       done
       shift
     fi
+  elif [ "$1" = "--emails" ]; then
+    with_emails=1
   else
     args+=("$1")
   fi
@@ -215,6 +230,8 @@ elif [ "${1:-}" = "accounts" ]; then
   accounts=1
 elif [ "${1:-}" = "planned" ]; then
   planned=1
+elif [ "${1:-}" = "emails" ]; then
+  emails=1
 elif [ "${1:-}" = "--with-usage" ]; then
   with_usage=1
   if [ "${2:-}" = "--stdin-resets" ]; then
@@ -226,9 +243,9 @@ fi
 
 # Prints the answer ($1), plus the usage line ($2, default "usage none") in
 # --with-usage mode. Every exit goes through here so no path forgets line 2.
-# In `current`, `accounts` and `planned` mode the line gets a trailing newline.
+# In `current`, `accounts`, `emails` and `planned` mode the line gets a trailing newline.
 emit() {
-  if [ "$current" = 1 ] || [ "$accounts" = 1 ] || [ "$planned" = 1 ]; then printf '%s\n' "$1"; return; fi
+  if [ "$current" = 1 ] || [ "$accounts" = 1 ] || [ "$emails" = 1 ] || [ "$planned" = 1 ]; then printf '%s\n' "$1"; return; fi
   printf '%s' "$1"
   if [ "$with_usage" = 1 ]; then printf '\n%s' "${2:-usage none}"; fi
 }
@@ -651,6 +668,29 @@ if ! command -v jq >/dev/null 2>&1; then
   [ -n "$py" ] || { emit 'error:no_json_parser'; exit 0; }
 fi
 
+# The "<num> <email>" lines of $json, nothing when no account has an email.
+email_lines() {
+  if [ -z "$py" ]; then
+    printf '%s' "$json" | jq -r '
+      (.accounts // []) | sort_by(.number)[] | select((.email // "") != "") | "\(.number) \(.email)"
+    ' 2>/dev/null
+  else
+    printf '%s' "$json" | "$py" -c '
+import json, sys
+for a in sorted(json.load(sys.stdin).get("accounts") or [], key=lambda x: x.get("number", 0)):
+    if a.get("email"):
+        print("%s %s" % (a.get("number"), a["email"]))
+' 2>/dev/null
+  fi
+}
+
+if [ "$emails" = 1 ]; then
+  [ -n "$json" ] || { emit 'error:cswap_output_unparsable'; exit 0; }
+  em="$(email_lines)" || { emit 'error:cswap_output_unparsable'; exit 0; }
+  [ -z "$em" ] || emit "$em"
+  exit 0
+fi
+
 if [ "$current" = 1 ]; then
   cur=""
   if [ -z "$py" ]; then
@@ -1014,3 +1054,7 @@ PYEOF
   fi
 fi
 emit "$out" "$usage_line"
+if [ "$with_usage" = 1 ] && [ "$with_emails" = 1 ]; then
+  em="$(email_lines)" && [ -n "$em" ] && printf '\n%s' "$em"
+fi
+exit 0

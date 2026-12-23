@@ -1401,16 +1401,22 @@ __send_hook_end() {
 # within SMART_COMPACT_SEND_GRACE_SEC pauses it (SEND_ON_PAUSE 1, a look every
 # SMART_COMPACT_SEND_PAUSE_POLL_SEC) until it holds. 1 once the hook no longer waits.
 __send_until() {
-  local pred="$1" prev='' cur t0 grace g="$SMART_COMPACT_SEND_GRACE_SEC" f='' copyw=0 cw
+  local pred="$1" prev='' cur t0 grace g="$SMART_COMPACT_SEND_GRACE_SEC" f='' copyw=0 cw=1
   shift
   # (the grace in microseconds, from a number such as 1 or 0.5)
   [[ "$g" != *.* ]] || f="${g#*.}"
   f="${f}000000"
   t0="${EPOCHREALTIME/./}" grace=$(( 10#${g%%.*}0 / 10 * 1000000 + 10#${f:0:6} ))
   while __send_live; do
-    __send_look "$@"
-    # (the step after copy mode was left gets a whole wait too)
-    cw=1; [ "$SEND_STATE" != unsure ] || { __box_copy_waiting "$@"; cw=$?; }
+    # (still in copy mode since the last look: only its values are asked for, and the box is looked at once it is left)
+    if [ "$cw" = 0 ]; then __box_copy_waiting "$@"; cw=$?; else cw=1; fi
+    if [ "$cw" != 0 ]; then
+      __send_look "$@"
+      # (the step after copy mode was left gets a whole wait too)
+      if [ "$SEND_STATE" != unsure ]; then cw=1
+      elif [ "$cw" != 2 ]; then __box_copy_waiting "$@"; cw=$?
+      fi
+    fi
     # (a step that would wait in copy mode past the copy mode limit, outside the typed stretch, ends here: also over
     # ends moved past the limit while <text> was typed; a step that needs no waiting goes on as always)
     if [ "$cw" = 0 ] && [ "${SEND_TYPED:-0}" != 1 ] && [ "$(date +%s)" -ge "${SEND_COPY_CAP:-0}" ]; then copyw=1; break; fi
@@ -1435,8 +1441,9 @@ __send_until() {
       elif [ "$SEND_STATE" = dialog ] || [ "$SEND_STATE" = unsure ] || [ $(( ${EPOCHREALTIME/./} - t0 )) -ge "$grace" ]; then __send_pause 1
       fi
     fi
-    # (in copy mode at the usual pace, not the paused one: the look after the user leaves it comes at once)
-    if [ "$SEND_PAUSED" = 1 ] && [ "$cw" != 0 ]; then sleep "$SMART_COMPACT_SEND_PAUSE_POLL_SEC"; else sleep "$SMART_COMPACT_SEND_POLL_SEC"; fi
+    # (in copy mode, or just out of it, at the usual pace, not the paused one: the look after the user leaves it comes at
+    # once)
+    if [ "$SEND_PAUSED" = 1 ] && [ "$cw" = 1 ]; then sleep "$SMART_COMPACT_SEND_PAUSE_POLL_SEC"; else sleep "$SMART_COMPACT_SEND_POLL_SEC"; fi
   done
   [ "$copyw" = 0 ] || SEND_COPY_GAVE_UP=1
   __send_pause 0

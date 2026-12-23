@@ -724,10 +724,11 @@ __forced_note() { echo "smart-compact: account switched after compact; $1" >&2; 
 __forced_copy_wait() {
   local end rc
   [ "${FORCED_IN_FOLLOWER:-0}" = 1 ] || return 1
+  # (before the look at copy mode, which can cancel it: the box of a new flow is not this follower's)
+  __forced_own_phase || return 1
   __box_copy_waiting "$@"; rc=$?
   [ "$rc" != 2 ] || return 0
   [ "$rc" = 0 ] || return 1
-  __forced_own_phase || return 1
   end=$(( $(date +%s) + SMART_COMPACT_RESTORE_GIVEUP_SEC ))
   __forced_cont_pause 1
   while :; do

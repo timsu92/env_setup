@@ -446,8 +446,12 @@ ck fol-copy-continue-stash-cap "again=yes cont=yes" "again=$(log_has "Ctrl+S's w
 # follower still waits for the user to go idle past its own look of 1 s (the phase was armed when it started and still
 # is), then compares
 stash_box 'something else'; echo "$COPYV" > "$CC/copy-mode"; cc_draw; on_back "$POP"
-STATE=$'phase=armed\nkind=planned' SMART_COMPACT_RESTORE_WAIT_SEC=1 SMART_COMPACT_TMUX_COPY_MODE_IDLE_SEC=3 nudged stash board 'something else'; hook_end 30 >/dev/null; fol_done
-ck fol-copy-armed-restore "keys=-X cancel back=yes" "keys=$(keys) back=$(log_has 'the draft is back')"
+rm -f "$CC/armedwait"
+STATE=$'phase=armed\nkind=planned' SMART_COMPACT_RESTORE_WAIT_SEC=1 SMART_COMPACT_TMUX_COPY_MODE_IDLE_SEC=3 nudged stash board 'something else'
+( for ((i = 0; i < 80; i++)); do v="$(sed -n 's/^box_wait_pid=//p' "$SDIR/smart-compact-state" 2>/dev/null)"; [ "${v:-0}" = 0 ] || { echo "$v" > "$CC/armedwait"; break; }; sleep 0.1; done ) & SAMPLER=$!
+hook_end 30 >/dev/null; fol_done; wait "$SAMPLER"
+# (round 8) while it waits, its pid is in box_wait_pid (armed: `smart-compact status` shows the copy mode wait)
+ck fol-copy-armed-restore "keys=-X cancel back=yes marked=yes" "keys=$(keys) back=$(log_has 'the draft is back') marked=$([ -s "$CC/armedwait" ] && echo yes || echo no)"
 rm -f "$BOARD" "$CC/copy-mode"
 
 # (#147 round 7) a new flow starts while the follower still waits for the stash, before it waits for copy mode: once
@@ -459,5 +463,14 @@ stash_box 'something else'; echo "$COPYV" > "$CC/copy-mode"; cc_draw; rm -f "$LO
   sleep 3.5; rm -f "$CC/copy-mode"; bash "$T/cc.sh" draw ) & NEWF=$!
 SMART_COMPACT_RESTORE_WAIT_SEC=1 SMART_COMPACT_TMUX_COPY_MODE_IDLE_SEC=30 fol - 'something else'; fol_done; wait "$NEWF"
 ck fol-copy-new-flow-first "keys=" "keys=$(keys)"
+
+# (#147 round 8) the same order (the hook's look, the follower's one look, then the check), a new flow starts at the
+# follower's look, and the user leaves copy mode at the check: the follower presses nothing and sends no cancel (the box is the new
+# flow's)
+CQN="n=\$(( \$(cat '$CC/cq' 2>/dev/null || echo 0) + 1 )); echo \$n > '$CC/cq'; [ \$n = 2 ] && printf 'phase=queued\\nkind=forced\\nphase_at=%s\\n' \$(( \$(date +%s) + 5 )) > '$SDIR/smart-compact-state'; [ \$n = 3 ] && { rm -f '$CC/copy-mode'; bash '$T/cc.sh' draw; }; true"
+cc_reset; echo 'something else' > "$CC/stash"; echo "$COPYV" > "$CC/copy-mode"; cc_draw; reset; rm -f "$CC/cq"; hw_state phase=compacting
+printf 'mode=stash\nreadable=1\nsomething else\n' > "$SDIR/smart-compact-draft"
+FAKE_ON_COPY_QUERY="$CQN" SMART_COMPACT_RESTORE_WAIT_SEC=0 SMART_COMPACT_TMUX_COPY_MODE_IDLE_SEC=30 send PostCompact --arg trigger manual; fol_done
+ck fol-copy-just-left-new-flow "keys=" "keys=$(keys)"
 
 exit $fail

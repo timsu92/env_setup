@@ -51,6 +51,14 @@
 - Ruling (修正第 1 輪): compact 之後的收尾 (暫存草稿回來後的比對與送「繼續」、被擋下的 prompt 重送、讀不全的草稿) 遇到 copy mode 的 `unsure` 時，在背景程序裡每 `SMART_COMPACT_BOX_POLL_SEC` 秒重看，最多 `SMART_COMPACT_RESTORE_GIVEUP_SEC`；`PostCompact` hook 裡的 prompt 比對改交給背景程序，不在 hook 裡等。Ctrl+S 後等框變空的 1 秒、送「繼續」後的 2.5 秒檢查在 copy mode 的時間不算 — ticket 寫明 compact 後也要等；在 hook 裡等會讓 Claude Code 停住 — 錯了的代價：無
 - Ruling: 時間用 `EPOCHREALTIME` 的微秒計，常數可以寫小數 (`0.5`) — 測試把閒置時間調到 1 秒左右，整數秒的誤差會讓測試列不穩 — 錯了的代價：無
 
+- Ruling (修正第 2 輪): 一次判斷裡第二次看 copy mode 時發現它剛退出 (使用者自己退出，或這一次的 cancel)，`__box_copy_waiting` 回 2，呼叫端重讀一次框，不拿上一眼的 `unsure` 放棄 — 兩次查詢之間剛好跨過閒置門檻時，原本會把可讀的框當成看不懂而放棄收尾 — 錯了的代價：無 (多讀一次框)
+- Ruling (修正第 2 輪): `/compact` 或「繼續」打進框之後，copy mode 的延長不受 600 秒上限限制，一直延長到 copy mode 退出再照原步驟按 Enter — copy mode 裡清不掉框裡的字，這時放棄會讓被擋回來的草稿接在 `/compact` 後面，使用者按 Enter 就把草稿當成 `/compact` 的指示送出；等候有界，因為使用者停手滿閒置時間 copy mode 就自動退出 — 錯了的代價：使用者在打字後到 Enter 生效之間的不到一秒內進入 copy mode、又連續操作很久時，hook 一直擋著草稿
+- Ruling (修正第 2 輪): Ctrl+S 之後等框變空在 copy mode 裡的時間也套 600 秒上限，到了回 1 並設 `BOX_COPY_GAVE_UP=1`，強制流程照送出放棄的規則交給背景程序 (送「繼續」那次則回頭重看框) — 跟送出途中的規則一致，不讓 PreToolUse hook 無限擋著 — 錯了的代價：無
+- Ruling (修正第 2 輪): 交給背景程序前寫入 `box_wait_pid` 失敗時，先還原啟動寫的狀態 (`__forced_undo`) 並刪掉被擋下的 prompt，再照原本「不能啟動」的規則直接切帳號，留一行說明；寫入時也接受欄位裡還是自己的 pid (暫停的送出拿鎖失敗時留下的) — 狀態檔寫不進去時背景程序也無法接手，留著 forced/queued 而直接切帳號會讓 phase 卡到逾時 — 錯了的代價：極少數 (狀態檔寫不進去) 時沒有 compact 就切帳號
+- Ruling (修正第 2 輪): 延長紀錄寫不進去時控制端也不延長，留一行說明 — 「hook 擋下前 2 秒內不按鍵」靠兩邊期限一致 — 錯了的代價：這種情況下送出照未延長的期限放棄
+- Ruling (修正第 2 輪): 計時檔路徑由 `__box_copy_file` 統一決定 (session 目錄或暫存目錄)，使用者退出時清的也是它；退回暫存目錄的說明只在紀錄檔第一次建立時印 — 送出步驟每 50 毫秒看一次框，每次重新計時都印會洗版 — 錯了的代價：無
+- Ruling (修正第 2 輪): `smart-compact status` 在有程序等框、而 pane 現在停在 copy mode 時顯示黃色「輸入框在 tmux 的 copy mode，等使用者離開才送指令」(`queued`/`stopping`) 或「…才接著做」(`standby`)，只讀 pane 的 mode，不動計時 — 這時是在等使用者，不是框看不懂，而 `standby` 的收尾也可能是重送 prompt，不一定是「繼續」 — 錯了的代價：無。statusline 第三行的 ` · waiting for a readable input box` 沒有改 (statusline 每次重畫都要多問一次 tmux)
+
 ## 給下游 (F13 nudge、F14 計畫流程)
 
 - **nudge**：`__round_nudge` 把 `local BOX_LEAVE_COPY_MODE=1` 改成 `idle`，再加 `local BOX_COPY_MODE_DIR=<對方的 session 目錄>`。還在等時框是 `unsure`，nudge 本來就跳過這一圈。計時在對方的目錄，所以換別的 gate 來看時接著算

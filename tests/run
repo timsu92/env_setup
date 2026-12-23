@@ -45,7 +45,8 @@ run_one() {
 
 collect() {
   local name="${1##*/}" log="$WORK/${1##*/}.log"
-  if [ -e "$WORK/$name.ok" ] && ! grep -q '^FAIL' "$log"; then
+  # a helper called before it is defined only prints "command not found": its rows never ran
+  if [ -e "$WORK/$name.ok" ] && ! grep -q '^FAIL' "$log" && ! grep -v '^PASS' "$log" | grep -q 'command not found'; then
     echo "PASS $name ($(grep -c '^PASS' "$log") rows)"
   else
     echo "FAIL $name"

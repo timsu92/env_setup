@@ -12,6 +12,7 @@ T="$(mktemp -d)"
 KILLS=()
 trap 'kill "${KILLS[@]}" 2>/dev/null; rm -rf "$T" "$ISO"' EXIT
 cp "$SRC/common-helpers.sh" "$SRC"/smart-compact-*.sh "$T/"
+cp "$SRC/hwap-helper.sh" "$T/" && chmod +x "$T/hwap-helper.sh"
 ic() { bash -c 'set -u; SMART_COMPACT_HELPERS="$1" . "$2"; shift 2; "$@"' _ "$T/smart-compact-common.sh" "$SRC/smart-compact" "$@"; }
 
 export SMART_COMPACT_SESSIONS_DIR="$T/sessions" SMART_COMPACT_PROJECTS_DIR="$T/projects"
@@ -360,32 +361,6 @@ hot_nj() { ic_nojq __cache_hot_until "$T/projects/-x/$1.jsonl" 2>&1; }
 nq1="$(hot_nj sidQ1)"; nq2="$(hot_nj sidQ2)"; nnow="$(date +%s)"
 ck status-hot-output-style-nojq "hot|cold" "$([ "$nq1" -gt "$nnow" ] && echo hot || echo cold)|$([ "$nq2" -gt "$nnow" ] && echo hot || echo cold)" "without jq (python 3 reads them): the outputStyle request is hot, repl_main_thread_x is not"
 
-# no transcript to be found: the context is ? (not 0) and the cache is cold. Without the
-# transcript's path the session's state directory is not known either, so the phase is standby
-fresh; live
-srow "$LP" "$LS" busy sidU1 /x/a n1 user
-sc status
-ck status-unknown-context "$(want_row "$LP" 'a (n1)' busy '?' 冷 standby "$D_NO_TRANSCRIPT")" "$(row_of "$LP")" "no transcript found: context ?, cache 冷, and the no-transcript row (before the cache row)"
-cck status-unknown-context "$LP" "$D_NO_TRANSCRIPT"
-# a transcript that cannot be read: the path is known, the context is not; the cache heat cannot be read either
-if [ "$(id -u)" != 0 ]; then
-  fresh; live; P1=$LP; live; P2=$LP
-  srow "$P1" "$(pstart "$P1")" busy sidU2 /x/a n1 user; transcript sidU2 250000 600; mux_state sidU2 "tmux /s %1"; chmod 000 "$T/projects/-x/sidU2.jsonl"
-  srow "$P2" "$LS" idle sidU3 /x/b n2 user; transcript sidU3 250000 600; mux_state sidU3 "tmux /s %2"; chmod 000 "$T/projects/-x/sidU3.jsonl"
-  sc status
-  chmod 600 "$T/projects/-x/sidU2.jsonl" "$T/projects/-x/sidU3.jsonl"
-  ck status-unreadable-transcript-busy "$(want_row "$P1" 'a (n1)' busy '?' 冷 standby "$D_COLD")" "$(row_of "$P1")" "unreadable transcript, busy: context ?, the cache counts as cold"
-  ck status-unreadable-transcript-idle "$(want_row "$P2" 'b (n2)' idle '?' 冷 standby "$D_COLD")" "$(row_of "$P2")" "unreadable transcript, idle: context ?, the cache row"
-else
-  echo "SKIP [status-unreadable-transcript-busy] running as root"
-fi
-
-# ---- smart-compact status: the phase, the flags and the table of 說明 ----
-# one session per check: busy, 300000 tokens, a hot cache and a tmux mux unless said otherwise. NOWS is now.
-NOWS="$(date +%s)"
-# one <sessionId> <status> [extra json]: a fresh list with that session alone, its pid in LP
-one() { rm -rf "$T/projects" "$SC_TMP_BASE"; mkdir -p "$SC_TMP_BASE"; fresh; live; srow "$LP" "$LS" "$2" "$1" /x/p - derived "${3:-}"; transcript "$1" "${CTX:-300000}" "${AGO:-600}"; }
-# expl <label> <smart compact> <說明> <what>: checks fields 6 and 7 of LP's row after a status call
 ESC=$'\e'
 # color_of <說明>: the SGR color of that row of the table (red 31, yellow 33, blue 34, gray 90, green 32)
 color_of() {
@@ -414,6 +389,32 @@ cck() {
   case "$r" in *"${ESC}[${code}m${3}${ESC}[0m") pass "$1-color" "on a terminal: the 說明 in color $code" ;;
     *) bad "$1-color" "the 說明 in color $code" "$r" ;; esac
 }
+# no transcript to be found: the context is ? (not 0) and the cache is cold. Without the
+# transcript's path the session's state directory is not known either, so the phase is standby
+fresh; live
+srow "$LP" "$LS" busy sidU1 /x/a n1 user
+sc status
+ck status-unknown-context "$(want_row "$LP" 'a (n1)' busy '?' 冷 standby "$D_NO_TRANSCRIPT")" "$(row_of "$LP")" "no transcript found: context ?, cache 冷, and the no-transcript row (before the cache row)"
+cck status-unknown-context "$LP" "$D_NO_TRANSCRIPT"
+# a transcript that cannot be read: the path is known, the context is not; the cache heat cannot be read either
+if [ "$(id -u)" != 0 ]; then
+  fresh; live; P1=$LP; live; P2=$LP
+  srow "$P1" "$(pstart "$P1")" busy sidU2 /x/a n1 user; transcript sidU2 250000 600; mux_state sidU2 "tmux /s %1"; chmod 000 "$T/projects/-x/sidU2.jsonl"
+  srow "$P2" "$LS" idle sidU3 /x/b n2 user; transcript sidU3 250000 600; mux_state sidU3 "tmux /s %2"; chmod 000 "$T/projects/-x/sidU3.jsonl"
+  sc status
+  chmod 600 "$T/projects/-x/sidU2.jsonl" "$T/projects/-x/sidU3.jsonl"
+  ck status-unreadable-transcript-busy "$(want_row "$P1" 'a (n1)' busy '?' 冷 standby "$D_COLD")" "$(row_of "$P1")" "unreadable transcript, busy: context ?, the cache counts as cold"
+  ck status-unreadable-transcript-idle "$(want_row "$P2" 'b (n2)' idle '?' 冷 standby "$D_COLD")" "$(row_of "$P2")" "unreadable transcript, idle: context ?, the cache row"
+else
+  echo "SKIP [status-unreadable-transcript-busy] running as root"
+fi
+
+# ---- smart-compact status: the phase, the flags and the table of 說明 ----
+# one session per check: busy, 300000 tokens, a hot cache and a tmux mux unless said otherwise. NOWS is now.
+NOWS="$(date +%s)"
+# one <sessionId> <status> [extra json]: a fresh list with that session alone, its pid in LP
+one() { rm -rf "$T/projects" "$SC_TMP_BASE"; mkdir -p "$SC_TMP_BASE"; fresh; live; srow "$LP" "$LS" "$2" "$1" /x/p - derived "${3:-}"; transcript "$1" "${CTX:-300000}" "${AGO:-600}"; }
+# expl <label> <smart compact> <說明> <what>: checks fields 6 and 7 of LP's row after a status call
 expl() { sc status; ck "$1" "$2|$3" "$(col_of "$LP" 6)|$(col_of "$LP" 7)" "$4"; cck "$1" "$LP" "$3"; }
 # a sleep standing in for a background process that is still there; DEAD a pid that has ended
 live; BGP=$LP
@@ -788,8 +789,8 @@ ck unhold-reused-pid "1||alpha: not held|yes" "$SC_RC|$SC_OUT|$(cat "$T/err")|$(
 RSTART=1700000000
 RTIME="$(date -d "@$RSTART" "+%m-%d %H:%M")"   # (RSTART is not today: month-day and time)
 RNOW="$(date +%s)"
-# rline <time> <n> [failed]: the line before the header
-rline() { printf '等其他 session compact 完再一起切帳號：%s 開始，還在等 %s 個' "$1" "$2"; [ -z "${3:-}" ] || printf '，帳號 %s 切換失敗' "$3"; }
+# rline <time> <n> [failed]: the line before the header, <failed> being its whole last part
+rline() { printf '等其他 session compact 完再一起切帳號：%s 開始，還在等 %s 個' "$1" "$2"; [ -z "${3:-}" ] || printf '，%s' "$3"; }
 # rsess <sessionId> <cwd> [name] [nameSource] [context]: a live session that needs a compact (busy, a hot
 # cache, a mux, 300000 tokens unless said otherwise), its pid in LP
 rsess() {
@@ -809,9 +810,22 @@ round_board "started $RSTART" "session sidC exempt $RNOW"
 sc status
 ck status-round-summary "$(rline "$RTIME" 1)
 $HEADER|0|" "$(printf '%s\n' "$SC_OUT" | head -n2)|$SC_RC|$(cat "$T/err")" "a board, sidB to wait for and sidC exempt: the line says since when and how many are still waited for, then the same header"
-round_board "started $RSTART" "failed 2,3" "session sidC exempt $RNOW"
-sc status
-ck status-round-failed "$(rline "$RTIME" 1 2,3)" "$(printf '%s\n' "$SC_OUT" | head -n1)" "the board has failed accounts: the line names them after the count"
+# the failed accounts are named by the emails of cswap's list (the fake one), by number without one
+printf '{"accounts":[{"number":1,"email":"sc-a@example.com","active":true},{"number":2,"email":"sc-b@example.com"},{"number":3,"email":"sc-c@example.com"}]}' > "$T/cswap-emails.json"
+rfailed() { # <row> <failed> <want> <what>
+  round_board "started $RSTART" "failed $2" "session sidC exempt $RNOW"
+  STUB_JSON="$T/cswap-emails.json" sc status
+  ck "$1" "$(rline "$RTIME" 1 "$3")" "$(printf '%s\n' "$SC_OUT" | head -n1)" "$4"
+}
+rfailed status-round-failed 2 '切換到 sc-b@example.com 失敗' "the board has a failed account: the line names its email after the count"
+rfailed status-round-failed-many 2,3 '切換到 sc-b@example.com, sc-c@example.com 失敗' "several failed accounts: all of them"
+rfailed status-round-failed-unmapped 4 '切換到帳號 4 失敗' "an account cswap's list does not have: its number"
+rfailed status-round-failed-partly 4,2 '切換到帳號 4, sc-b@example.com 失敗' "each account on its own"
+printf '{"accounts":[{"number":1,"email":"sc-a@example.com","active":true},{"number":2,"email":"sc-a@example.com"}]}' > "$T/cswap-dup.json"
+round_board "started $RSTART" "failed 2" "session sidC exempt $RNOW"
+STUB_JSON="$T/cswap-dup.json" sc status
+ck status-round-failed-duplicate-email "$(rline "$RTIME" 1 '切換到 sc-a@example.com (account 2) 失敗')" "$(printf '%s\n' "$SC_OUT" | head -n1)" "one email in two accounts: the number tells which"
+STUB_FAIL=1 rfailed status-round-failed-cswap-fails 2 '切換到帳號 2 失敗' "cswap's list fails: the number"
 
 rstart; rsess sidB /x/beta two user; PB=$LP; rsess sidC /x/gamma; PC=$LP
 rsess sidD /x/delta; PD=$LP; rsess sidE /x/eps - derived 100000; PE=$LP

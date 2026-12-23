@@ -208,6 +208,90 @@ SMART_COMPACT_SEND_WAIT_SEC=2 send PreToolUse --arg tool_name Bash; cc_settle
 rm -f "$CC/dialog" "$CC/on-capture"; bash "$T/cc.sh" draw
 ck send-hook-timeout-no-keys "keys=<CR> box=fix the bug sent= switched=cswap switch 2" "keys=$(k1) box=$(cc_rows) sent=$(cc_sent) switched=$(switched)"
 
+# ---- tmux's copy mode in the middle of the send (#147) ----
+# copy mode right after the draft went out, the user moves the cursor for a while (past the hook's own 5 s), then stops:
+# the wait is moved on while copy mode waits, so once idle (2 s) copy mode is left and the send goes on: /compact, no switch
+COPYV='copy-mode|0|2|27|0||||'
+sd 'fix the bug'; seq_set "switch 2" "switch 2" "switch 2"
+printf '%s\n' "grep -q '<CR>' '$CC/submitted' 2>/dev/null && [ ! -e '$CC/copied' ] && { : > '$CC/copied'; echo '$COPYV' > '$CC/copy-mode'; bash '$T/cc.sh' draw; }; exit 0" > "$CC/on-capture"
+SMART_COMPACT_SEND_WAIT_SEC=5 SMART_COMPACT_TMUX_COPY_MODE_IDLE_SEC=2 send_bg PreToolUse --arg tool_name Bash
+for ((i = 0; i < 100; i++)); do [ -e "$CC/copied" ] && break; sleep 0.1; done
+for v in 'copy-mode|0|3|27|0||||' 'copy-mode|0|3|26|0||||' 'copy-mode|0|3|26|1|3|26|3|26'; do
+  sleep 1.5; [ -e "$CC/copy-mode" ] && { echo "$v" > "$CC/copy-mode"; bash "$T/cc.sh" draw; }
+done
+hook_done 20; cc_settle
+ck send-copy-mode-extends "keys=<CR> -X cancel /compact <CR> C-s box=fix the bug stash=my own stash switched= phase=queued" \
+  "keys=$(k1) box=$(cc_rows) stash=$(cc_stash) switched=$(switched) phase=$(hw phase)"
+ck send-copy-mode-extend-file "none" "$([ -e "$SDIR/smart-compact-send-extend" ] && echo left || echo none)"
+# still in copy mode when SMART_COMPACT_SEND_COPY_MODE_MAX_SEC (7 s) is over: the send gives up, the draft comes back,
+# and the flow waits for the box (a follower), no direct switch; once the user leaves copy mode it sends again
+sd 'fix the bug'; seq_set "switch 2" "switch 2" "switch 2"
+printf '%s\n' "grep -q '<CR>' '$CC/submitted' 2>/dev/null && [ ! -e '$CC/copied' ] && { : > '$CC/copied'; echo '$COPYV' > '$CC/copy-mode'; bash '$T/cc.sh' draw; }; exit 0" > "$CC/on-capture"
+SMART_COMPACT_SEND_WAIT_SEC=6 SMART_COMPACT_SEND_COPY_MODE_MAX_SEC=7 SMART_COMPACT_TMUX_COPY_MODE_IDLE_SEC=60 send PreToolUse --arg tool_name Bash
+ck send-copy-mode-cap-waits "switched= phase=queued box_wait=yes" "switched=$(switched) phase=$(hw phase) box_wait=$([ "$(hw box_wait_pid)" -gt 0 ] 2>/dev/null && echo yes || echo no)"
+rm -f "$CC/on-capture" "$CC/copy-mode"; bash "$T/cc.sh" draw
+for ((i = 0; i < 100; i++)); do [ "$(hw box_wait_pid)" = 0 ] && break; sleep 0.2; done; cc_settle
+ck send-copy-mode-cap-resends "compact=yes switched= box_wait=0" "compact=$(k1 | grep -q '/compact <CR>' && echo yes || echo no) switched=$(switched) box_wait=$(hw box_wait_pid)"
+stop_follower
+
+# (round 2, M2) copy mode after /compact is typed, before its Enter: the copy mode limit does not apply once the text is
+# typed (stopping there would leave /compact in front of the draft that comes back), so the send waits for copy mode to
+# be left (here once idle) and goes on: the Enter, no switch, the draft back alone
+sd 'fix the bug'; seq_set "switch 2" "switch 2" "switch 2"
+printf '%s\n' "grep -q 'send-keys -l -t %3 /compact' '$FAKE_LOG' 2>/dev/null && [ ! -e '$CC/copied' ] && { : > '$CC/copied'; echo '$COPYV' > '$CC/copy-mode'; bash '$T/cc.sh' draw; }; exit 0" > "$CC/on-capture"
+SMART_COMPACT_SEND_WAIT_SEC=5 SMART_COMPACT_SEND_COPY_MODE_MAX_SEC=3 SMART_COMPACT_TMUX_COPY_MODE_IDLE_SEC=4 send PreToolUse --arg tool_name Bash; cc_settle
+ck send-copy-mode-typed-waits "keys=<CR> /compact -X cancel <CR> C-s box=fix the bug switched= phase=queued" \
+  "keys=$(k1) box=$(cc_rows) switched=$(switched) phase=$(hw phase)"
+
+# (round 3, Codex P2-2) copy mode once /compact is in (the box left it) and the stash is being put back: the limit
+# applies again, so the send ends at it (rc 4: the compact went in, nothing typed again), no endless wait, no switch
+sd 'fix the bug'; seq_set "switch 2" "switch 2" "switch 2"
+printf '%s\n' "grep -q 'send-keys -t %3 C-s' '$FAKE_LOG' 2>/dev/null && [ ! -e '$CC/copied' ] && { : > '$CC/copied'; echo '$COPYV' > '$CC/copy-mode'; bash '$T/cc.sh' draw; }; exit 0" > "$CC/on-capture"
+SMART_COMPACT_SEND_WAIT_SEC=5 SMART_COMPACT_SEND_COPY_MODE_MAX_SEC=4 SMART_COMPACT_TMUX_COPY_MODE_IDLE_SEC=60 send_bg PreToolUse --arg tool_name Bash
+ended="$(hook_done 20 && echo ended || echo running)"
+ck send-copy-mode-queued-capped "ended compact=1 switched= phase=queued" "$ended compact=$(grep -c "send-keys -l -t %3 /compact" "$FAKE_LOG") switched=$(switched) phase=$(hw phase)"
+rm -f "$CC/on-capture" "$CC/copy-mode"; bash "$T/cc.sh" draw; [ "$ended" = ended ] || { kill "$HOOK_PID" 2>/dev/null; wait "$HOOK_PID" 2>/dev/null; }
+# (round 5) copy mode after /compact is typed lasts past the copy mode limit (3 s); once the user leaves it, the rest
+# needs no waiting and goes on as always: the Enter, the stash pressed back in, the draft alone in the box
+sd 'fix the bug'; seq_set "switch 2" "switch 2" "switch 2"
+rm -f "$CC/capcopy"
+printf '%s\n' "grep -q 'send-keys -l -t %3 /compact' '$FAKE_LOG' 2>/dev/null && [ ! -e '$CC/copied' ] && { : > '$CC/copied'; echo '$COPYV' > '$CC/copy-mode'; bash '$T/cc.sh' draw; }; [ ! -e '$CC/copy-mode' ] || echo x >> '$CC/capcopy'; exit 0" > "$CC/on-capture"
+( for ((i = 0; i < 100; i++)); do [ -e "$CC/copied" ] && break; sleep 0.1; done; sleep 4; rm -f "$CC/copy-mode"; bash "$T/cc.sh" draw ) & LEAVER=$!
+SMART_COMPACT_SEND_WAIT_SEC=5 SMART_COMPACT_SEND_COPY_MODE_MAX_SEC=3 SMART_COMPACT_TMUX_COPY_MODE_IDLE_SEC=60 send PreToolUse --arg tool_name Bash; wait "$LEAVER"; cc_settle
+ck send-copy-mode-past-limit-goes-on "keys=<CR> /compact <CR> C-s box=fix the bug switched= phase=queued" "keys=$(k1) box=$(cc_rows) switched=$(switched) phase=$(hw phase)"
+# (round 7) while a step waits in copy mode it looks as often as any step (every 50 ms, not the paused 0.5 s), so the
+# look after the user leaves comes at once: about 4 s of copy mode is well over 20 copy mode queries
+ck send-copy-mode-polls-fast "fast" "$([ "$(grep -c 'display-message -p -t %3 #{pane_in_mode}|' "$FAKE_LOG")" -gt 20 ] && echo fast || echo "slow: $(grep -c 'display-message -p -t %3 #{pane_in_mode}|' "$FAKE_LOG")")"
+# (round 8) while it waits in copy mode a step asks tmux only for the copy mode values, not the whole screen: about 4 s
+# of copy mode, and the screen is captured at most a few times in it (the look that found it)
+ck send-copy-mode-asks-mode-only "few" "$([ "$(wc -l < "$CC/capcopy" 2>/dev/null || echo 0)" -le 3 ] && echo few || echo "many: $(wc -l < "$CC/capcopy")")"
+rm -f "$CC/on-capture"
+# (round 8, Codex P2) the user leaves copy mode right after a look captured the box in it (between the capture and the
+# copy mode query after that look, the second one: the look's own is the first): the next look comes at the usual pace,
+# not after the paused 0.5 s
+sd 'fix the bug'; seq_set "switch 2" "switch 2" "switch 2"; rm -f "$CC/cq" "$CC/left-at" "$CC/cap-after"
+printf '%s\n' "grep -q 'send-keys -l -t %3 /compact' '$FAKE_LOG' 2>/dev/null && [ ! -e '$CC/copied' ] && { : > '$CC/copied'; echo '$COPYV' > '$CC/copy-mode'; bash '$T/cc.sh' draw; }; [ -e '$CC/left-at' ] && [ ! -e '$CC/cap-after' ] && date +%s%N > '$CC/cap-after'; exit 0" > "$CC/on-capture"
+LEAVEQ="[ -e '$CC/copied' ] || exit 0; n=\$(( \$(cat '$CC/cq' 2>/dev/null || echo 0) + 1 )); echo \$n > '$CC/cq'; [ \$n = 2 ] && { rm -f '$CC/copy-mode'; bash '$T/cc.sh' draw; date +%s%N > '$CC/left-at'; }; true"
+FAKE_ON_COPY_QUERY="$LEAVEQ" SMART_COMPACT_SEND_WAIT_SEC=10 SMART_COMPACT_TMUX_COPY_MODE_IDLE_SEC=60 send PreToolUse --arg tool_name Bash; cc_settle
+ck send-copy-mode-left-look-soon "soon" "$([ -s "$CC/left-at" ] && [ -s "$CC/cap-after" ] && [ $(( ($(cat "$CC/cap-after") - $(cat "$CC/left-at")) / 1000000 )) -lt 300 ] && echo soon || echo "late: $(cat "$CC/left-at" "$CC/cap-after" 2>/dev/null | paste -sd' ')")"
+rm -f "$CC/on-capture"
+# (round 4/5, Codex P2-1) the same, and copy mode again right after that Ctrl+S: that step would wait in copy mode past
+# the limit, so it ends at once (rc 4: the compact is in), not at the ends moved on while /compact was typed (10 s)
+sd 'fix the bug'; seq_set "switch 2" "switch 2" "switch 2"
+printf '%s\n' "grep -q 'send-keys -l -t %3 /compact' '$FAKE_LOG' 2>/dev/null && [ ! -e '$CC/copied' ] && { : > '$CC/copied'; echo '$COPYV' > '$CC/copy-mode'; bash '$T/cc.sh' draw; }; grep -q 'send-keys -t %3 C-s' '$FAKE_LOG' 2>/dev/null && [ ! -e '$CC/copied2' ] && { : > '$CC/copied2'; date +%s > '$CC/copied2-at'; echo '$COPYV' > '$CC/copy-mode'; bash '$T/cc.sh' draw; }; exit 0" > "$CC/on-capture"
+( for ((i = 0; i < 100; i++)); do [ -e "$CC/copied" ] && break; sleep 0.1; done; sleep 4; rm -f "$CC/copy-mode"; bash "$T/cc.sh" draw ) & LEAVER=$!
+SMART_COMPACT_SEND_WAIT_SEC=10 SMART_COMPACT_SEND_COPY_MODE_MAX_SEC=3 SMART_COMPACT_TMUX_COPY_MODE_IDLE_SEC=60 send PreToolUse --arg tool_name Bash; done_at=$(date +%s); wait "$LEAVER"
+ck send-copy-mode-past-limit-ends "compact=1 switched= soon=yes" "compact=$(grep -c "send-keys -l -t %3 /compact" "$FAKE_LOG") switched=$(switched) soon=$([ -s "$CC/copied2-at" ] && [ $(( done_at - $(cat "$CC/copied2-at") )) -le 4 ] && echo yes || echo no)"
+rm -f "$CC/on-capture" "$CC/copy-mode"; bash "$T/cc.sh" draw
+# (round 3, N1) the hook's end cannot be moved on (its file cannot be written): a send in copy mode after /compact is
+# typed gives up at the hook's own end, and the note says /compact may still be at the top of the box
+sd 'fix the bug'; seq_set "switch 2" "switch 2" "switch 2"
+mkdir -p "$SDIR/smart-compact-send-extend"; chmod 555 "$SDIR/smart-compact-send-extend"
+printf '%s\n' "grep -q 'send-keys -l -t %3 /compact' '$FAKE_LOG' 2>/dev/null && [ ! -e '$CC/copied' ] && { : > '$CC/copied'; echo '$COPYV' > '$CC/copy-mode'; bash '$T/cc.sh' draw; }; exit 0" > "$CC/on-capture"
+SMART_COMPACT_SEND_WAIT_SEC=4 SMART_COMPACT_TMUX_COPY_MODE_IDLE_SEC=60 send PreToolUse --arg tool_name Bash; cc_settle
+ck send-copy-mode-no-extend-note "note=yes copy=yes" "note=$(grep -q 'may still be at the top of the input box' "$T/err" && echo yes || echo no) copy=$(grep -q 'smart-compact-draft-sent' "$T/err" && echo yes || echo no)"
+chmod 755 "$SDIR/smart-compact-send-extend"; rm -f "$CC/on-capture" "$CC/copy-mode"; bash "$T/cc.sh" draw
+
 # ---- round 1 of the review ----
 # (I2) the user types right after the draft went out (a turn runs, so the stash stays in its slot and its hint stays
 # on screen): that text is the user's, so no Ctrl+S, which would overwrite the stash; the step pauses until the hook's
@@ -508,6 +592,20 @@ ck cont-send-tall-stash-back "keys=<CR> C-s 繼續 <CR> C-s box=fix the bug stas
 # text: the unreadable looks count as unsure, so no Ctrl+S
 SMART_COMPACT_SEND_WAIT_SEC=60 BUSY=1 CPC_PRE="$(oc_use unreadable-then-typed)" cpc hint 'fix the bug'
 ck cont-send-busy-unreadable-then-typed "keys=<CR> 繼續 <CR> stash=my own stash" "keys=$(k1) stash=$(cc_stash)"
+# (#147 round 6) busy (step 4 does not see the stash), the user goes into tmux's copy mode while step 6 waits, the stash
+# comes back meanwhile, and copy mode is left: the looks in copy mode were the user reading, not the hint hidden, so the
+# text with no hint after the empty box under it is the stash back: Ctrl+S
+# (on a timer once copy mode is on: in copy mode the steps ask for its values only, no captures to count)
+oc copy-then-back "[ \$n = 4 ] && { echo '$COPYV' > '$CC/copy-mode'; D; ( sleep 1; mv '$CC/stash' '$CC/rows'; mv '$CC/hint' '$CC/hint-off'; D; sleep 1; rm -f '$CC/copy-mode'; D ) </dev/null >/dev/null 2>&1 & }; true"
+SMART_COMPACT_SEND_WAIT_SEC=60 SMART_COMPACT_TMUX_COPY_MODE_IDLE_SEC=60 BUSY=1 CPC_PRE="$(oc_use copy-then-back)" cpc hint 'fix the bug'
+ck cont-send-busy-copy-mode-back "keys=<CR> 繼續 <CR> C-s box=fix the bug stash=my own stash" "keys=$(k1) box=$(cc_rows) stash=$(cc_stash)"
+# (#147 round 9) busy, copy mode while step 6 waits; the user leaves it before a look's capture (the query between two
+# looks finds it left), and that capture cannot be read; then text with no hint: that unreadable look was outside copy
+# mode, so it counts as the hint maybe hidden, and the text gets no Ctrl+S
+oc copy-left-unreadable "[ \$n = 4 ] && { echo '$COPYV' > '$CC/copy-mode'; D; }; if [ -e '$CC/leftq' ]; then m=\$(( \$(cat '$CC/lm' 2>/dev/null || echo 0) + 1 )); echo \$m > '$CC/lm'; [ \$m = 1 ] && printf 'unreadable\\n' > \"\$S\"; [ \$m = 2 ] && { echo TYPED > '$CC/rows'; mv '$CC/hint' '$CC/hint-later'; D; }; fi; true"
+LEFTQ="[ -e '$CC/copy-mode' ] || exit 0; q=\$(( \$(cat '$CC/lq' 2>/dev/null || echo 0) + 1 )); echo \$q > '$CC/lq'; [ \$q = 4 ] && { rm -f '$CC/copy-mode'; bash '$T/cc.sh' draw; : > '$CC/leftq'; }; true"
+FAKE_ON_COPY_QUERY="$LEFTQ" SMART_COMPACT_SEND_WAIT_SEC=60 SMART_COMPACT_TMUX_COPY_MODE_IDLE_SEC=60 BUSY=1 CPC_PRE="rm -f '$CC/leftq' '$CC/lm' '$CC/lq'; $(oc_use copy-left-unreadable)" cpc hint 'fix the bug'
+ck cont-send-busy-left-then-unreadable "keys=<CR> 繼續 <CR> stash=my own stash" "keys=$(k1) stash=$(cc_stash)"
 # no stash hint: Ctrl+S, 繼續, and its submit brings the draft back
 cpc nohint 'fix the bug'
 ck cont-stash "keys=C-s 繼續 <CR> box=fix the bug stash= sent=繼續" "keys=$(k1) box=$(cc_rows) stash=$(cc_stash) sent=$(cc_sent)"

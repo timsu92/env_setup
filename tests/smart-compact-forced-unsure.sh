@@ -3,7 +3,8 @@
 # same (queued, the stop request goes out) but types no /compact; a follower looks at the box every
 # SMART_COMPACT_BOX_POLL_SEC and types /compact once it can be read, the way __forced_start would have.
 # The box is tests/lib/cc-box.sh's model; a mode that `send-keys -X cancel` cannot leave (its mode-stuck knob, like
-# tmux's clock-mode) is what makes it unsure. tmux's copy mode is left instead (#128): the last section.
+# tmux's clock-mode) is what makes it unsure. tmux's copy mode is waited for the same way until the user is idle in it
+# (#147): the copy mode section.
 # Usage: smart-compact-forced-unsure.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib/draft-hook.sh"
 LOG="$SDIR/smart-compact-restore.log"
@@ -248,17 +249,101 @@ ck unsure-fail-keys "C-s" "$(keys)"
 ck unsure-fail-switched "cswap switch 2" "$(switched)"
 ck unsure-fail-state "standby kind= box_wait_pid=0 draft=<none>" "$(hw phase) kind=$(hw kind) box_wait_pid=$(hw box_wait_pid) draft=$(draft_file)"
 
-# ---- tmux's copy mode (#128): left with one `-X cancel`, then the start goes on as with a readable box ----
+# ---- tmux's copy mode (#147): the start waits as on an unreadable box until the user is idle in it ----
+# (the copy mode values are the copy-mode knob's text; SMART_COMPACT_TMUX_COPY_MODE_IDLE_SEC is 1 s here)
 copy_start() {
-  reset; cc_reset "$@"; : > "$CC/copy-mode"; cc_draw; seq_set "switch 2"
-  send PreToolUse --arg tool_name Bash
+  [ "${#BW_PIDS[@]}" = 0 ] || kill "${BW_PIDS[@]}" 2>/dev/null
+  reset; cc_reset "$@"; echo 'copy-mode|0|2|27|0||||' > "$CC/copy-mode"; cc_draw; seq_set "switch 2"
+  SMART_COMPACT_TMUX_COPY_MODE_IDLE_SEC=1 send PreToolUse --arg tool_name Bash
+  BW="$(hw box_wait_pid)"
+  case "$BW" in ''|0) ;; *) BW_PIDS+=("$BW") ;; esac
 }
+mode_is() { [ -e "$CC/copy-mode" ] && echo still || echo gone; }
 copy_start
-ck copy-mode-empty "cancels=1 first=-X cancel keys=/compact${NL}<CR> phase=queued box_wait_pid=0 mode=gone" \
-  "cancels=$(cancels) first=$(all_keys | head -n1) keys=$(keys) phase=$(hw phase) box_wait_pid=$(hw box_wait_pid) mode=$([ -e "$CC/copy-mode" ] && echo still || echo gone)"
-ck copy-mode-empty-out "$(ctx PreToolUse)" "$(out)"
+ck copy-mode-waits "cancels=0 keys= phase=queued follower=alive mode=still" \
+  "cancels=$(cancels) keys=$(keys) phase=$(hw phase) follower=$(alive "$BW") mode=$(mode_is)"
+ck copy-mode-waits-out "$(ctx PreToolUse)" "$(out)"
+# the user keeps moving the cursor and selecting, a change every 0.5 s for 2.5 s: no cancel, nothing typed
+for v in 'copy-mode|0|3|27|0||||' 'copy-mode|0|3|26|0||||' 'copy-mode|0|3|26|1|3|26|3|26' 'copy-mode|0|8|25|1|3|26|8|25' 'copy-mode|0|8|25|0||||'; do
+  sleep 0.5; echo "$v" > "$CC/copy-mode"; cc_draw
+done
+sleep 0.5
+ck copy-mode-active-no-cancel "cancels=0 keys= follower=alive mode=still" "cancels=$(cancels) keys=$(keys) follower=$(alive "$BW") mode=$(mode_is)"
+# then nothing changes: the idle time after the last change, one cancel and the /compact
+bw_done
+ck copy-mode-idle-left "cancels=1 keys=/compact${NL}<CR> phase=queued box_wait_pid=0 mode=gone" \
+  "cancels=$(cancels) keys=$(keys) phase=$(hw phase) box_wait_pid=$(hw box_wait_pid) mode=$(mode_is)"
+ck copy-mode-timer-dropped "gone" "$([ -e "$SDIR/smart-compact-copy-mode" ] && echo kept || echo gone)"
+# a draft: Ctrl+S once copy mode is left
 copy_start 'my draft'
+bw_done
 ck copy-mode-draft "cancels=1 keys=C-s${NL}/compact${NL}<CR> stash=my draft box_wait_pid=0" "cancels=$(cancels) keys=$(keys) stash=$(cc_stash) box_wait_pid=$(hw box_wait_pid)"
+# the user leaves copy mode: the next look goes on, no cancel
+copy_start
+sleep 0.3; rm -f "$CC/copy-mode"; cc_draw; bw_done
+ck copy-mode-user-left "cancels=0 keys=/compact${NL}<CR> box_wait_pid=0" "cancels=$(cancels) keys=$(keys) box_wait_pid=$(hw box_wait_pid)"
+
+# (round 2, M3) copy mode right after the start's Ctrl+S: the wait for an empty box stops at the copy mode limit and the
+# box is left to a follower (no direct switch); once copy mode is left the follower types /compact
+[ "${#BW_PIDS[@]}" = 0 ] || kill "${BW_PIDS[@]}" 2>/dev/null
+reset; cc_reset 'my draft'; seq_set "switch 2" "switch 2" "switch 2"
+printf '%s\n' "grep -q 'send-keys -t %3 C-s' '$FAKE_LOG' && [ ! -e '$CC/copied' ] && { : > '$CC/copied'; echo 'copy-mode|0|2|27|0||||' > '$CC/copy-mode'; bash '$T/cc.sh' draw; }; true" > "$CC/on-capture"
+SMART_COMPACT_SEND_COPY_MODE_MAX_SEC=1 SMART_COMPACT_TMUX_COPY_MODE_IDLE_SEC=60 send PreToolUse --arg tool_name Bash
+BW="$(hw box_wait_pid)"; case "$BW" in ''|0) ;; *) BW_PIDS+=("$BW") ;; esac
+ck copy-mode-stash-cap-waits "switched= phase=queued follower=alive" "switched=$(switched) phase=$(hw phase) follower=$(alive "$BW")"
+rm -f "$CC/on-capture" "$CC/copy-mode"; cc_draw; bw_done
+ck copy-mode-stash-cap-compact "keys=C-s${NL}/compact${NL}<CR> switched=" "keys=$(keys) switched=$(switched)"
+# (round 3, N2) the Ctrl+S had stashed the draft: the follower's empty box keeps the stash's copy for after the compact
+ck copy-mode-stash-cap-backup "mode=stash${NL}readable=1${NL}my draft" "$(draft_file | grep -v '^round=')"
+# (round 2, M4) the claim after a send given up in copy mode takes the place this flow's own pid may still hold
+reset; hw_state phase=queued box_wait_pid=0
+got="$(bash -c '. "$1"; SDIR="$2" STATE_FILE="$2/smart-compact-state" LOCK="$2/smart-compact-state.lock"
+  sed -i "s/^box_wait_pid=.*/box_wait_pid=$$/" "$STATE_FILE"; __forced_box_wait_claim && echo claimed || echo failed' _ "$T/hooks/smart-compact-forced.sh" "$SDIR")"
+ck copy-mode-claim-own-pid "claimed" "$got"
+
+# (round 3, Codex P2-1) the follower could not be handed the box after a send given up in copy mode: the start goes
+# back from queued or from stopping (box_wait_pid 0 or this flow's own), the blocked prompt dropped, rc 1 (direct switch);
+# a start that cannot be put back switches nothing (rc 0) and keeps the prompt, with a note
+hof() {  # <phase> [readonly]: __forced_copy_handover_failed on a fresh forced start in <phase>
+  reset; hw_state "phase=$1" interrupted=1 box_wait_pid=0; printf 'p' > "$SDIR/smart-compact-prompt"
+  bash -c '. "$1"; SDIR="$2" STATE_FILE="$2/smart-compact-state" LOCK="$2/smart-compact-state.lock" PROMPT_FILE="$2/smart-compact-prompt" PROMPT_IMAGES_FILE="$2/x"
+    o_phase=standby o_kind= o_at=0 o_pend= o_pause=0 o_sup=0 o_skey= o_swin= o_sres=0 o_sp=0 o_int=0 o_pc=0 n_flags="0|0|||0" kind="${KIND:-main}"
+    sed -i "s/^box_wait_pid=.*/box_wait_pid=$$/" "$STATE_FILE"
+    [ "${3:-}" != readonly ] || { chmod 555 "$SDIR"; chmod 444 "$STATE_FILE"; }
+    __forced_copy_handover_failed; echo "rc=$?"' _ "$T/hooks/smart-compact-forced.sh" "$SDIR" "${2:-}" 2>"$T/hof.err"
+  chmod 755 "$SDIR" 2>/dev/null; chmod 644 "$SDIR/smart-compact-state" 2>/dev/null
+}
+got="$(hof queued)"
+ck copy-handover-failed-queued "rc=1 standby prompt=gone" "$got $(hw phase) prompt=$([ -e "$SDIR/smart-compact-prompt" ] && echo kept || echo gone)"
+got="$(hof stopping)"
+ck copy-handover-failed-stopping "rc=1 standby prompt=gone" "$got $(hw phase) prompt=$([ -e "$SDIR/smart-compact-prompt" ] && echo kept || echo gone)"
+got="$(hof queued readonly)"
+ck copy-handover-failed-unwritable "rc=0 queued prompt=kept note=yes" "$got $(hw phase) prompt=$([ -e "$SDIR/smart-compact-prompt" ] && echo kept || echo gone) note=$(grep -q 'not switching' "$T/hof.err" && echo yes || echo no)"
+# (round 4, m1) started by the prompt itself: that prompt was not blocked, so its copy goes (no resubmit after a compact);
+# here the start cannot be put back because another compact took the flow over (compacting)
+got="$(KIND=prompt hof compacting)"
+ck copy-handover-failed-unwritable-prompt "rc=0 prompt=gone" "$got prompt=$([ -e "$SDIR/smart-compact-prompt" ] && echo kept || echo gone)"
+# (round 4, Codex P2-2) the follower itself cannot start (or take over box_wait_pid): the same rule in __forced_follow_box,
+# the real caller (the spawn made to fail): put back -> 1 (switch), prompt gone; cannot be put back -> 2 (no switch)
+hfb() {  # [readonly]: __forced_follow_box with a spawn that prints no pid, on a queued start holding box_wait_pid
+  reset; hw_state phase=queued interrupted=1 box_wait_pid=0; printf 'p' > "$SDIR/smart-compact-prompt"
+  bash -c '. "$1"; SDIR="$2" STATE_FILE="$2/smart-compact-state" LOCK="$2/smart-compact-state.lock" PROMPT_FILE="$2/smart-compact-prompt" PROMPT_IMAGES_FILE="$2/x"
+    o_phase=standby o_kind= o_at=0 o_pend= o_pause=0 o_sup=0 o_skey= o_swin= o_sres=0 o_sp=0 o_int=0 o_pc=0 n_flags="0|0|||0" kind=main
+    sed -i "s/^box_wait_pid=.*/box_wait_pid=$$/" "$STATE_FILE"
+    __forced_spawn_box_wait() { :; }
+    [ "${3:-}" != readonly ] || { chmod 555 "$SDIR"; chmod 444 "$STATE_FILE"; }
+    __forced_follow_box tmux s %3; echo "rc=$?"' _ "$T/hooks/smart-compact-forced.sh" "$SDIR" "${1:-}" 2>"$T/hfb.err"
+  chmod 755 "$SDIR" 2>/dev/null; chmod 644 "$SDIR/smart-compact-state" 2>/dev/null
+}
+got="$(hfb)"
+ck follow-box-failed-undone "rc=1 standby prompt=gone" "$got $(hw phase) prompt=$([ -e "$SDIR/smart-compact-prompt" ] && echo kept || echo gone)"
+got="$(hfb readonly)"
+ck follow-box-failed-not-undone "rc=2 queued prompt=kept note=yes" "$got $(hw phase) prompt=$([ -e "$SDIR/smart-compact-prompt" ] && echo kept || echo gone) note=$(grep -q 'not switching' "$T/hfb.err" && echo yes || echo no)"
+# (round 4, m2) a follower whose /compact could not go in keeps the stash's copy it kept for an empty box
+reset; hw_state phase=queued; printf 'mode=stash\nreadable=1\nmy draft\n' > "$SDIR/smart-compact-draft"
+bash -c '. "$1"; SDIR="$2" STATE_FILE="$2/smart-compact-state" LOCK="$2/smart-compact-state.lock" PROMPT_FILE="$2/p" PROMPT_IMAGES_FILE="$2/x" DRAFT_FILE="$2/smart-compact-draft"
+  BOX_PLAN=none; __forced_sent 2 999999' _ "$T/hooks/smart-compact-forced.sh" "$SDIR" 2>/dev/null
+ck sent-failed-keeps-stash-copy "mode=stash" "$(head -n1 "$SDIR/smart-compact-draft" 2>/dev/null)"
 
 # ---- no tmux: the direct switch, as before ----
 reset; cc_reset; unsure_on; seq_set "switch 2" "switch 2" "switch 2"

@@ -787,19 +787,102 @@ s_send_draft_timeout() {
   else note "the hook's stderr note is not in the debug log"; fi
 }
 
-# ---- tmux's copy mode (#128): the forced flow leaves it and goes on as with any box ----
-s_forced_copy_mode() {
-  e2e_setup; e2e_launch
+# copy mode as the draft's hook starts (the flow sends the draft, the user's stash being taken), idle time 10 s, the
+# hook's own wait 8 s: the wait is moved on while copy mode waits, so once idle the send goes on and compacts (#147)
+s_send_draft_copy_mode() {
+  SD_ENV="SMART_COMPACT_SEND_WAIT_SEC=8 SMART_COMPACT_TMUX_COPY_MODE_IDLE_SEC=10" _sd_setup busy d_single
+  printf 'tmux copy-mode -t %s\n' "$PANE" > "$E/on-draft"
+  e2e_wait 30 _draft_ups || bad "$SCEN" "draft" "its UserPromptSubmit never came"
+  e2e_wait 10 _in_copy || bad "$SCEN" "copy mode" "not entered as the draft's hook started"
+  sleep 9
+  ok "past the hook's own 8 s, still in copy mode: nothing switched yet" test "$(switched)" = 0
+  _sd_check
+}
+
+# ---- tmux's copy mode (#147): the forced flow waits until the user is idle in it, then leaves it and goes on ----
+# _copy_setup <idle seconds>: a draft in the box, the pane in copy mode (entered from the keyboard: Claude Code takes
+# the mouse itself), and the forced flow started on a tool call; it waits with a follower
+_copy_setup() {
+  e2e_setup
+  echo "export SMART_COMPACT_TMUX_COPY_MODE_IDLE_SEC=$1" >> "$E/env.sh"
+  e2e_launch
   big_context '"tool_when":"RUNTOOL","tool_cmd":"sleep 2","tool_gate":"tool.go"'
   start_gated_turn
   lit "my draft text"; wait_ui box_is "my draft text"
-  tmux copy-mode -t "$PANE"; tmux send-keys -t "$PANE" -X scroll-up
+  tmux copy-mode -t "$PANE"
   threshold; release_tool
-  wait_event 40 PostCompact 1 || bad "$SCEN" "PostCompact" "none in 40 s"
-  e2e_wait 20 _restore_done || true
+  wait_event 20 PreToolUse 1 || bad "$SCEN" "PreToolUse" "none in 20 s"
+  e2e_wait 10 _state_has '^box_wait_pid=[1-9]' || bad "$SCEN" "follower" "the flow did not wait for the box"
+}
+_in_copy() { [ "$(tmux display -p -t "$PANE" '#{pane_in_mode}')" != 0 ]; }
+_out_of_copy() { ! _in_copy; }
+_copy_check_after() {
+  e2e_wait 40 _restore_done || bad "$SCEN" "restore" "the stashed draft's follower did not finish"
   ok "compacted once and switched once" test "$(compacts)/$(switched)" = 1/1
   ok "the copy mode was left" test "$(tmux display -p -t "$PANE" '#{pane_in_mode}')" = 0
-  ok "no box follower: the flow did not wait for the box" bash -c '! grep -q "box follower started" <(cat /tmp/claude-$(id -u)/*/*/smart-compact-restore.log)'
+  ok "the follower typed the /compact (restore log)" bash -c 'grep -q "/compact typed" <(cat /tmp/claude-$(id -u)/*/*/smart-compact-restore.log)'
+  ok "the draft is back in the box as it was" box_is "my draft text"
+  ok "the draft was never submitted" turns_lack "my draft text"
+}
+# the user moves the cursor and selects for 16 s (a change every 2 s, idle time 6 s): copy mode stays, nothing is
+# typed; once they stop, copy mode is left no sooner than the idle time and the flow goes on
+s_forced_copy_mode() {
+  _copy_setup 6
+  local i last k
+  local -a acts=(cursor-up cursor-up begin-selection cursor-left cursor-up cursor-right clear-selection cursor-up)
+  for k in "${acts[@]}"; do
+    sleep 2; tmux send-keys -t "$PANE" -X "$k"; last=$EPOCHREALTIME
+    _in_copy || break
+  done
+  snap active
+  ok "while the user works in copy mode: still in copy mode" _in_copy
+  ok "while the user works in copy mode: no /compact" test "$(compacts)" = 0
+  ok "while the user works in copy mode: the flow still waits" _state_has '^box_wait_pid=[1-9]'
+  e2e_wait 20 _out_of_copy || bad "$SCEN" "idle" "copy mode not left 20 s after the last change"
+  i="$(awk -v a="$last" -v b="$EPOCHREALTIME" 'BEGIN { printf "%.1f", b - a }')"
+  note "copy mode left ${i} s after the last change (idle time 6 s)"
+  ok "copy mode left no sooner than the idle time after the last change" awk -v d="$i" 'BEGIN { exit !(d >= 5.9) }'
+  wait_event 40 PostCompact 1 || bad "$SCEN" "PostCompact" "none in 40 s"
+  _copy_check_after
+}
+# the user leaves copy mode themselves (idle time 60 s): the flow goes on at its next look
+s_forced_copy_mode_user_left() {
+  _copy_setup 60
+  sleep 3
+  ok "before the user leaves: no /compact" test "$(compacts)" = 0
+  local t0=$EPOCHREALTIME t
+  tmux send-keys -t "$PANE" -X cancel
+  wait_event 20 PreCompact 1 || bad "$SCEN" "PreCompact" "none in 20 s after the user left copy mode"
+  t="$(awk -v a="$t0" -v b="$EPOCHREALTIME" 'BEGIN { printf "%.1f", b - a }')"
+  note "the compact started ${t} s after the user left copy mode"
+  ok "the compact started well before the idle time (within 10 s)" awk -v d="$t" 'BEGIN { exit !(d < 10) }'
+  wait_event 40 PostCompact 1 || bad "$SCEN" "PostCompact" "none in 40 s"
+  _copy_check_after
+}
+
+# the user goes into copy mode while the compact runs (idle time 6 s): after the compact the draft's follower waits,
+# no 繼續 while copy mode is on; once idle, copy mode is left, the draft is back and 繼續 goes out past it
+s_forced_copy_mode_after_compact() {
+  e2e_setup
+  echo "export SMART_COMPACT_TMUX_COPY_MODE_IDLE_SEC=6" >> "$E/env.sh"
+  e2e_launch
+  big_context '"tool_when":"RUNTOOL","tool_cmd":"sleep 2","tool_gate":"tool.go"'
+  start_gated_turn
+  lit "my draft text"; wait_ui box_is "my draft text"
+  threshold; release_tool
+  wait_event 40 PreCompact 1 || bad "$SCEN" "PreCompact" "none in 40 s"
+  tmux copy-mode -t "$PANE"
+  wait_event 40 PostCompact 1 || bad "$SCEN" "PostCompact" "none in 40 s"
+  sleep 2
+  snap waiting
+  ok "after the compact, in copy mode: still in copy mode" _in_copy
+  ok "after the compact, in copy mode: no 繼續 yet" turns_lack '"繼續"'
+  e2e_wait 30 _out_of_copy || bad "$SCEN" "idle" "copy mode not left 30 s after the compact"
+  e2e_wait 40 _restore_done || bad "$SCEN" "restore" "the stashed draft's follower did not finish"
+  e2e_wait 30 turns_have '"繼續"' || bad "$SCEN" "繼續" "never reached the model"
+  e2e_wait 20 idle || true
+  ok "compacted once and switched once" test "$(compacts)/$(switched)" = 1/1
+  ok "繼續 reached the model after copy mode was left" turns_have '"繼續"'
   ok "the draft is back in the box as it was" box_is "my draft text"
   ok "the draft was never submitted" turns_lack "my draft text"
 }

@@ -144,13 +144,26 @@ __sc_round_value() {
 
 # __sc_explain: "<SGR color> <說明>" of one row of __sc_status_rows, from its locals. The table, and why some
 # rows look only at sessions the round would wait for, is in docs/smart-compact.md: the first row that
-# applies, red before yellow before blue before gray before green.
+# applies, red before yellow before blue before gray before green, except that the yellow copy mode rows come
+# before the red unreadable box rows they stand in for.
 __sc_explain() {
   local mst box mw=()
   case "$board_value" in '/compact sent'*) mst=sent ;; *) mst="${board_value%%,*}" ;; esac
   if [ "$raw" = compacting ] && [ "$ph" = standby ]; then
     printf '31 compact 超過 %s 分鐘沒結束，可能失敗了' "$(( SMART_COMPACT_COMPACT_TTL_SEC / 60 ))"; return
   fi
+  # (the box waited for because the user is reading in tmux's copy mode: only a look at the pane, nothing moved)
+  read -ra mw <<< "$mux"
+  if [ "$box_wait" != 0 ] && [ "${mw[0]:-}" = tmux ] && __box_in_copy_mode "${mw[1]:-}" "${mw[2]:-}" </dev/null 2>/dev/null; then
+    if [ "$kind" = forced ] && { [ "$ph" = queued ] || [ "$ph" = stopping ]; }; then
+      printf '33 輸入框在 tmux 的 copy mode，等使用者離開才送指令'; return
+    fi
+    # (armed: a nudge's stash is put back while the planned flow is armed)
+    if { [ "$ph" = standby ] || [ "$ph" = armed ]; } && __pid_alive "$box_wait" "${box_wait_start:-0}"; then
+      printf '33 輸入框在 tmux 的 copy mode，等使用者離開才接著做'; return
+    fi
+  fi
+  mw=()
   if [ "$kind" = forced ] && [ "$box_wait" != 0 ] && { [ "$ph" = queued ] || [ "$ph" = stopping ]; }; then
     printf '31 看不懂輸入框，無法送指令'; return
   fi

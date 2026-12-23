@@ -392,4 +392,85 @@ ck nudged-early-exit-compared "keys= back=yes" "keys=$(keys) back=$(log_has 'the
 rm -f "$BOARD"
 unset SMART_COMPACT_ROUND_POLL_SEC
 
+
+# ---- tmux's copy mode after the compact (#147): the follower waits for the user to go idle, then goes on ----
+# (the user went into copy mode while the compact ran; the copy-mode knob holds its values; idle 1 s)
+COPYV='copy-mode|0|2|27|0||||'
+# the stash comes back while the pane is in copy mode: once idle, copy mode is left, the draft compared, 繼續 past it
+stash_box 'something else'; cc_hook "$T/hooks/smart-compact.sh" "$TP"; echo "$COPYV" > "$CC/copy-mode"; cc_draw; on_back "$POP"
+SMART_COMPACT_TMUX_COPY_MODE_IDLE_SEC=1 fol - 'something else' interrupted=1; fol_done; cc_settle
+ck fol-copy-continue "keys=-X cancel${NL}C-s${NL}繼續${NL}<CR> back=yes sent=繼續" "keys=$(keys) back=$(log_has 'the draft is back') sent=$(cc_sent)"
+# the blocked prompt back with the stash, in copy mode: the user leaves copy mode by hand, so no cancel, then the CR
+# (looks in copy mode read no screen, so the user's leaving is played on a timer once the follower runs)
+stash_box 'fix the bug'; echo "$COPYV" > "$CC/copy-mode"; cc_draw; rm -f "$LOG"
+( for ((i = 0; i < 100; i++)); do grep -q 'restore follower started' "$LOG" 2>/dev/null && break; sleep 0.1; done
+  sleep 1.5; rm -f "$CC/copy-mode"; mv "$CC/stash" "$CC/rows"; bash "$T/cc.sh" draw ) & LEAVER=$!
+SMART_COMPACT_TMUX_COPY_MODE_IDLE_SEC=30 fol 'fix the bug' 'fix the bug'; fol_done; wait "$LEAVER"
+ck fol-copy-prompt-user-left "keys=<CR>" "keys=$(keys)"
+# no stash, the blocked prompt already back in the box, the pane in copy mode at PostCompact: the hook leaves it to a
+# follower (it never waits in the hook), which sends the CR once the user is idle
+cc_reset 'fix the bug'; echo "$COPYV" > "$CC/copy-mode"; cc_draw
+SMART_COMPACT_TMUX_COPY_MODE_IDLE_SEC=1 fol 'fix the bug' -
+ck fol-copy-prompt-now-hook "keys= follower=yes" "keys=$(keys) follower=$(grep -q 'restore follower started' "$LOG" 2>/dev/null && echo yes || echo no)"
+fol_done
+ck fol-copy-prompt-now "keys=-X cancel${NL}<CR>" "keys=$(keys)"
+# copy mode entered right after 繼續's Enter on the Ctrl+S path: the settle waits for copy mode to be left before it
+# judges, so the draft that came back is seen as back (no wrong "it is in the stash" note)
+stash_box 'something else'; cc_hook "$T/hooks/smart-compact.sh" "$TP"; on_back "$POP"
+printf '%s\n' "grep -q '繼續' '$CC/submitted' 2>/dev/null && [ ! -e '$CC/copied' ] && { : > '$CC/copied'; echo '$COPYV' > '$CC/copy-mode'; bash '$T/cc.sh' draw; }" "$(cat "$CC/on-capture")" > "$CC/on-capture"
+SMART_COMPACT_TMUX_COPY_MODE_IDLE_SEC=1 fol - 'something else' interrupted=1; fol_done; cc_settle
+ck fol-copy-after-continue "keys=C-s${NL}繼續${NL}<CR>${NL}-X cancel stash-note=no" "keys=$(keys) stash-note=$(grep -q 'in the stash' "$LOG" && echo yes || echo no)"
+
+
+# (round 3, N4) the user leaves copy mode between the look that read unsure and the next one (the third copy mode query:
+# the hook's first look, the comparison's look, then the check whether to wait): the PostCompact hook compares again at
+# once and sends the CR itself, no cancel, no follower
+CQ="n=\$(( \$(cat '$CC/cq' 2>/dev/null || echo 0) + 1 )); echo \$n > '$CC/cq'; [ \$n = 3 ] && { rm -f '$CC/copy-mode'; bash '$T/cc.sh' draw; }; true"
+cc_reset 'fix the bug'; echo "$COPYV" > "$CC/copy-mode"; cc_draw
+FAKE_ON_COPY_QUERY="$CQ" SMART_COMPACT_TMUX_COPY_MODE_IDLE_SEC=30 fol 'fix the bug' -
+ck fol-copy-prompt-now-just-left "keys=<CR> follower=no" "keys=$(keys) follower=$(grep -q 'restore follower started' "$LOG" 2>/dev/null && echo yes || echo no)"
+# the same in the restore follower (the hook's look, the follower's look, then the check): it looks again and compares
+cc_reset 'something else'; echo "$COPYV" > "$CC/copy-mode"; cc_draw; reset; hw_state phase=compacting
+printf 'mode=stash\nreadable=1\nsomething else\n' > "$SDIR/smart-compact-draft"
+FAKE_ON_COPY_QUERY="$CQ" SMART_COMPACT_TMUX_COPY_MODE_IDLE_SEC=30 send PostCompact --arg trigger manual; fol_done
+ck fol-copy-restore-just-left "keys= back=yes" "keys=$(keys) back=$(log_has 'the draft is back')"
+# 繼續's Ctrl+S, then copy mode until the copy mode limit (1 s): the follower looks at the box again, and once the user
+# leaves copy mode it sends 繼續 into the box
+stash_box 'something else'; cc_hook "$T/hooks/smart-compact.sh" "$TP"; on_back "$POP"
+printf '%s\n' "grep -q 'send-keys -t %3 C-s' '$FAKE_LOG' 2>/dev/null && [ ! -e '$CC/copied' ] && { : > '$CC/copied'; echo '$COPYV' > '$CC/copy-mode'; bash '$T/cc.sh' draw; }" "$(cat "$CC/on-capture")" > "$CC/on-capture"
+( for ((i = 0; i < 200; i++)); do [ -e "$CC/copied" ] && break; sleep 0.1; done; sleep 3; rm -f "$CC/copy-mode"; bash "$T/cc.sh" draw ) & LEAVER=$!
+SMART_COMPACT_SEND_COPY_MODE_MAX_SEC=1 SMART_COMPACT_TMUX_COPY_MODE_IDLE_SEC=60 fol - 'something else' interrupted=1; fol_done; wait "$LEAVER"; cc_settle
+ck fol-copy-continue-stash-cap "again=yes cont=yes" "again=$(log_has "Ctrl+S's wait gave up") cont=$(keys | grep -q '^繼續$' && echo yes || echo no)"
+
+# (#147 round 6) a nudge's stash restored while the planned flow is armed (not standby), the pane in copy mode: the
+# follower still waits for the user to go idle past its own look of 1 s (the phase was armed when it started and still
+# is), then compares
+stash_box 'something else'; echo "$COPYV" > "$CC/copy-mode"; cc_draw; on_back "$POP"
+rm -f "$CC/armedwait"
+STATE=$'phase=armed\nkind=planned' SMART_COMPACT_RESTORE_WAIT_SEC=1 SMART_COMPACT_TMUX_COPY_MODE_IDLE_SEC=3 nudged stash board 'something else'
+( for ((i = 0; i < 80; i++)); do v="$(sed -n 's/^box_wait_pid=//p' "$SDIR/smart-compact-state" 2>/dev/null)"; [ "${v:-0}" = 0 ] || { echo "$v" > "$CC/armedwait"; break; }; sleep 0.1; done ) & SAMPLER=$!
+hook_end 30 >/dev/null; fol_done; wait "$SAMPLER"
+# (round 8) while it waits, its pid is in box_wait_pid (armed: `smart-compact status` shows the copy mode wait)
+ck fol-copy-armed-restore "keys=-X cancel back=yes marked=yes" "keys=$(keys) back=$(log_has 'the draft is back') marked=$([ -s "$CC/armedwait" ] && echo yes || echo no)"
+rm -f "$BOARD" "$CC/copy-mode"
+
+# (#147 round 7) a new flow starts while the follower still waits for the stash, before it waits for copy mode: once
+# the user leaves copy mode the follower presses nothing (the box is the new flow's)
+# (the restore log is gone first: the last case's "started" line would let the new flow start before this follower does)
+stash_box 'something else'; echo "$COPYV" > "$CC/copy-mode"; cc_draw; rm -f "$LOG"
+( for ((i = 0; i < 100; i++)); do grep -q 'restore follower started' "$LOG" 2>/dev/null && break; sleep 0.1; done
+  printf 'phase=queued\nkind=forced\nphase_at=%s\n' "$(( $(date +%s) + 5 ))" > "$SDIR/smart-compact-state"
+  sleep 3.5; rm -f "$CC/copy-mode"; bash "$T/cc.sh" draw ) & NEWF=$!
+SMART_COMPACT_RESTORE_WAIT_SEC=1 SMART_COMPACT_TMUX_COPY_MODE_IDLE_SEC=30 fol - 'something else'; fol_done; wait "$NEWF"
+ck fol-copy-new-flow-first "keys=" "keys=$(keys)"
+
+# (#147 round 8) the same order (the hook's look, the follower's one look, then the check), a new flow starts at the
+# follower's look, and the user leaves copy mode at the check: the follower presses nothing and sends no cancel (the box is the new
+# flow's)
+CQN="n=\$(( \$(cat '$CC/cq' 2>/dev/null || echo 0) + 1 )); echo \$n > '$CC/cq'; [ \$n = 2 ] && printf 'phase=queued\\nkind=forced\\nphase_at=%s\\n' \$(( \$(date +%s) + 5 )) > '$SDIR/smart-compact-state'; [ \$n = 3 ] && { rm -f '$CC/copy-mode'; bash '$T/cc.sh' draw; }; true"
+cc_reset; echo 'something else' > "$CC/stash"; echo "$COPYV" > "$CC/copy-mode"; cc_draw; reset; rm -f "$CC/cq"; hw_state phase=compacting
+printf 'mode=stash\nreadable=1\nsomething else\n' > "$SDIR/smart-compact-draft"
+FAKE_ON_COPY_QUERY="$CQN" SMART_COMPACT_RESTORE_WAIT_SEC=0 SMART_COMPACT_TMUX_COPY_MODE_IDLE_SEC=30 send PostCompact --arg trigger manual; fol_done
+ck fol-copy-just-left-new-flow "keys=" "keys=$(keys)"
+
 exit $fail

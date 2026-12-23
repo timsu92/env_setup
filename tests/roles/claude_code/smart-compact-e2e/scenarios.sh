@@ -543,6 +543,8 @@ s_nudge_send_draft() {
   ok "the draft never reached the model" bash -c '! grep -qF "DRAFT " "$1"' _ "$E/requests.log"
   ok "the stash never reached the model" bash -c '! grep -qF "STASH saved" "$1"' _ "$E/requests.log"
   ok "the hook kept a backup of the draft" bash -c 'grep -qF "DRAFT " /tmp/claude-$(id -u)/*/*/smart-compact-draft-sent.*.json'
+  # (the PostCompact hook that deletes it may still be running when the box looks done)
+  e2e_wait 10 bash -c '! ls /tmp/claude-$(id -u)/*/*/smart-compact-draft 2>/dev/null | grep -q .'
   ok "no draft file is left for a comparison" bash -c '! ls /tmp/claude-$(id -u)/*/*/smart-compact-draft 2>/dev/null | grep -q .'
   eq "the user's own stash is still stashed" "STASH saved draft" "$(stash_peek)"
 }

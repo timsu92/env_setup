@@ -309,6 +309,7 @@ line2_of() { printf '%s' "$TXT" | sed -n 2p; }
 PL='⏸  Paused: waiting for 2 sessions to compact: alpha, beta (work): permission prompt'
 # line2_has <name> <text>
 line2_has() { has "$(line2_of)" "$2" && ok "$1" || bad "$1" "line2 '$(line2_of)'"; }
+line2_lacks() { has "$(line2_of)" "$2" && bad "$1" "line2 '$(line2_of)' has '$2'" || ok "$1"; }
 
 rreset
 new_session; wstate; rboard; rlist 5 g1 "$D_ALPHA" "$D_BETA"; render
@@ -344,12 +345,15 @@ line2_has "round-waiting-reason-only-when-waiting" '⏸  Paused: waiting for 1 s
 
 new_session; fstate; rboard; rlist 40 g1 "$D_ALPHA"; render
 line3_is "round-list-stale" ''
+line2_lacks "round-list-stale: no list on line 2" 'Paused: waiting for'
 new_session; fstate; rboard; rlist 33 g1 "$D_ALPHA"; render
 line2_has "round-list-fresh-edge" '⏸  Paused: waiting for 1 session to compact: alpha'
 new_session; fstate; rboard; rlist 5 g0 "$D_ALPHA"; render
 line3_is "round-list-other-round" ''
+line2_lacks "round-list-other-round: no list on line 2" 'Paused: waiting for'
 new_session; fstate; rboard; render
 line3_is "round-no-list" ''
+line2_lacks "round-no-list: no list on line 2" 'Paused: waiting for'
 # the poll interval sets the window: 2 x poll + 5
 new_session; fstate; rboard; rlist 40 g1 "$D_ALPHA"
 SMART_COMPACT_ROUND_POLL_SEC=30 render

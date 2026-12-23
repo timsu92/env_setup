@@ -18,8 +18,9 @@ SMART_COMPACT_BOX_POLL_SEC="${SMART_COMPACT_BOX_POLL_SEC:-2}"
 # Every look at this session's own box leaves tmux's copy mode first (__mux_inputbox_state).
 BOX_LEAVE_COPY_MODE=1
 
-# How long a stashed draft gets to come back after the PostCompact hook ended.
-SMART_COMPACT_RESTORE_WAIT_SEC="${SMART_COMPACT_RESTORE_WAIT_SEC:-10}"
+# How long the follower looks for a stashed draft that is not back after the PostCompact hook ended, before it
+# decides (one back with no stash hint ends the wait at once).
+SMART_COMPACT_RESTORE_WAIT_SEC="${SMART_COMPACT_RESTORE_WAIT_SEC:-2}"
 SMART_COMPACT_RESTORE_GIVEUP_SEC="${SMART_COMPACT_RESTORE_GIVEUP_SEC:-900}"
 
 # Claude Code puts a blocked prompt back only after its UserPromptSubmit hook ended: how long the
@@ -689,6 +690,39 @@ __forced_still() {
   return 1
 }
 
+# How often the follower looks while a stashed draft has not come back yet after the PostCompact hook ended.
+SMART_COMPACT_RESTORE_POLL_SEC="${SMART_COMPACT_RESTORE_POLL_SEC:-0.5}"
+
+# __forced_restore_class <backend words...>: one look after a stash that should come back: back (a draft, no stash
+# hint), typed (a draft under the hint: the stash is still in its slot, the text is someone's typing), empty, dialog,
+# queued or unsure.
+__forced_restore_class() {
+  local st r h=0
+  st="$(__mux_inputbox_state "$@")"
+  case "$st" in
+    empty|placeholder|draft) r="$(__mux_box_read "$2" "$3")" || { echo unsure; return 0; }; read -r h _ <<< "${r%%$'\n'*}" ;;
+    dialog|queued) echo "$st"; return 0 ;;
+    *) echo unsure; return 0 ;;
+  esac
+  case "$st:$h" in draft:1) echo typed ;; draft:*) echo back ;; *) echo empty ;; esac
+}
+
+# __forced_restore_wait <backend words...>: FORCED_RB from __forced_restore_class, looked at every
+# SMART_COMPACT_RESTORE_POLL_SEC until it is back, typed or queued, or SMART_COMPACT_RESTORE_WAIT_SEC is over (with
+# FORCED_RB_QUICK=1, 1 s of looks every 0.1 s, after a key); gone once claude has ended.
+__forced_restore_wait() {
+  local end poll="$SMART_COMPACT_RESTORE_POLL_SEC" wait="$SMART_COMPACT_RESTORE_WAIT_SEC"
+  [ "${FORCED_RB_QUICK:-0}" != 1 ] || poll=0.1 wait=1
+  end=$(( ${EPOCHREALTIME/./} + $(__sec_us "$wait") ))
+  while :; do
+    __proc_claude_alive || { FORCED_RB=gone; return 0; }
+    FORCED_RB="$(__forced_restore_class "$@")"
+    case "$FORCED_RB" in back|typed|queued) return 0 ;; esac
+    [ "${EPOCHREALTIME/./}" -lt "$end" ] || return 0
+    sleep "$poll"
+  done
+}
+
 # __forced_after <how> <backend words...>: what goes into the box after the compact (the rules are in
 # docs/smart-compact.md, story 2). <how>:
 #   now     in PostCompact, for a blocked prompt only: the box already holds what it will hold.
@@ -698,34 +732,58 @@ __forced_still() {
 #   continue in the follower: 繼續 past the draft in the box (__forced_continue_draft).
 # A blocked prompt is compared at once (__forced_after_prompt).
 __forced_after() {
-  local how="$1" want end restored=0
+  local how="$1" want end restored=0 popped FORCED_RESTORING=0
   shift
   if [ "$how" = continue ]; then __forced_continue_draft "$@"; return 0; fi
+  [ "$how" != restore ] || FORCED_RESTORING=1
   if [ "$how" = restore ]; then
     end=$(( $(date +%s) + SMART_COMPACT_RESTORE_GIVEUP_SEC ))
     while { kill -0 "$FORCED_HOOK_PID" 2>/dev/null || kill -0 "$FORCED_FLOW_PID" 2>/dev/null; } && [ "$(date +%s)" -lt "$end" ]; do sleep 0.1; done
-    end=$(( $(date +%s) + SMART_COMPACT_RESTORE_WAIT_SEC ))
+    [ "${FORCED_draft_stale:-0}" != 1 ] || __forced_note "the draft file is a nudge's from an earlier round or 900 s old; the input box is checked all the same"
+    __forced_restore_wait "$@"
+    # (the look after a Ctrl+S on the empty box goes through the same cases; only a box still empty then is a stash
+    # slot that was empty too)
+    popped=0
     while :; do
-      case "$(__mux_inputbox_state "$@")" in
-        draft) restored=1; break ;;
-        empty|placeholder|dialog) ;;
-        queued) __forced_queued_note 1; return 0 ;;
-        *)
-          if [ "$FORCED_had_prompt" = 1 ]; then __forced_prompt_note "input box: unsure" 1
-          else __forced_note "the input box could not be read after the compact (draft not checked)"
+      case "$FORCED_RB" in
+        gone)
+          # claude is gone: nothing is typed into a box no one will read
+          if [ "$FORCED_had_prompt" = 1 ]; then __forced_prompt_note "claude is gone, nothing typed" "$(__forced_prompt_not_back restore 0)"
+          else __forced_note "claude is gone, nothing typed"
           fi
           return 0 ;;
+        back)
+          restored=1
+          [ "$popped" = 0 ] || __forced_note "the draft did not come back by itself; Ctrl+S popped it back out of the stash"
+          break ;;
+        queued) __forced_queued_note 1; return 0 ;;
+        typed)
+          # (a blocked prompt put back over the stash looks the same as typing: it is compared first)
+          if [ "$FORCED_had_prompt" = 1 ]; then
+            __forced_prompt_compare "$@"
+            # (the same box goes on to __forced_after_prompt, which compares it again and checks the placeholders)
+            if [ "$FORCED_CMP" = same ]; then restored=1; break; fi
+            if [ "$FORCED_CMP" = differs ]; then __forced_prompt_note "$SMART_COMPACT_PROMPT_UNDER_HINT" 1
+            else __forced_prompt_note "input box: $FORCED_CMP, under the stash hint; the stash may still be in its slot" 1
+            fi
+            return 0
+          fi
+          FORCED_CMP=typed; __forced_after_draft "$@"; return 0 ;;
+        empty)
+          [ "$popped" = 0 ] || { FORCED_popped_nothing=1; break; }
+          # (an empty box: Ctrl+S pops the stash, and does nothing when the stash slot is empty)
+          __forced_still empty "$@" && __mux_key "$@" C-s || break
+          popped=1
+          FORCED_RB_QUICK=1 __forced_restore_wait "$@" ;;
+        unsure)
+          if [ "$FORCED_had_prompt" = 1 ]; then __forced_prompt_note "input box: unsure; the prompt may still be in the stash" 1
+          else __forced_note "the input box could not be read after the compact (draft not checked; it may still be in the stash: empty the input box, then Ctrl+S)"
+          fi
+          [ "$FORCED_was_interrupted" != 1 ] || __forced_note "繼續 not sent (input box: unsure)"
+          return 0 ;;
+        *) break ;;
       esac
-      [ "$(date +%s)" -lt "$end" ] && __proc_claude_alive || break
-      sleep 0.2
     done
-    # claude is gone: nothing is typed into a box no one will read
-    if ! __proc_claude_alive; then
-      if [ "$FORCED_had_prompt" = 1 ]; then __forced_prompt_note "claude is gone, nothing typed" "$(__forced_prompt_not_back restore "$restored")"
-      else __forced_note "claude is gone, nothing typed"
-      fi
-      return 0
-    fi
   fi
   # A stash whose rows were not the whole text: nothing to compare, say what is there.
   if [ "$FORCED_had_prompt" != 1 ] && [ -n "$FORCED_draft_mode" ] && [ "$FORCED_draft_readable" != 1 ]; then
@@ -736,6 +794,8 @@ __forced_after() {
       dialog|queued) ;;
       *) FORCED_CMP=unsure ;;
     esac
+    # (nothing to compare with: a draft is looked at again for a stash hint hidden for a moment)
+    [ "$how" != restore ] || [ "$FORCED_CMP" != same ] || __forced_hint_recheck "$@"
     __forced_after_draft "$@"
     return 0
   fi
@@ -750,7 +810,23 @@ __forced_after() {
     done
     __proc_claude_alive || { __forced_note "claude is gone, nothing typed"; return 0; }
   fi
+  [ "$FORCED_CMP" != differs ] || __forced_hint_recheck "$@"
   __forced_after_draft "$@"
+}
+
+# How long a draft that is back but not as it was is looked at again for the stash hint: one hidden for a moment (a
+# notification over it) makes text typed over the stash look like the draft back.
+SMART_COMPACT_RESTORE_HINT_SEC="${SMART_COMPACT_RESTORE_HINT_SEC:-2}"
+
+# __forced_hint_recheck <backend words...>: FORCED_CMP=typed once a look every SMART_COMPACT_RESTORE_POLL_SEC, up to
+# SMART_COMPACT_RESTORE_HINT_SEC, finds the draft under the stash hint.
+__forced_hint_recheck() {
+  local end
+  end=$(( ${EPOCHREALTIME/./} + $(__sec_us "$SMART_COMPACT_RESTORE_HINT_SEC") ))
+  while [ "${EPOCHREALTIME/./}" -lt "$end" ]; do
+    sleep "$SMART_COMPACT_RESTORE_POLL_SEC"
+    [ "$(__forced_restore_class "$@")" != typed ] || { FORCED_CMP=typed; return 0; }
+  done
 }
 
 # __forced_keep_images: the hook input's image paths into PROMPT_IMAGES_FILE (none: no file). The caller has
@@ -768,7 +844,7 @@ __forced_keep_images() {
 # __forced_prompt_compare <backend words...>: compares the box with the blocked prompt (__prompt_same) once two
 # reads 0.2 s apart are the same, so a box still changing is not compared halfway. FORCED_CMP: same,
 # differs, tall (taller than the screen while a draft was, or may have been, put aside this time: what is hidden
-# above can be that draft), empty, dialog, queued or unsure.
+# above can be that draft; with FORCED_RESTORING=1, after a stash, rows hidden below too), empty, dialog, queued or unsure.
 __forced_prompt_compare() {
   local prev='' cur='' up down i box
   FORCED_CMP=differs
@@ -789,6 +865,8 @@ __forced_prompt_compare() {
   read -r up down _ <<< "${cur%%$'\n'*}"
   case "$up$down" in ''|*[!0-9]*) FORCED_CMP=unsure; return 0 ;; esac
   if [ "$up" -gt 0 ] && { [ -n "${FORCED_draft_mode:-}" ] || [ "${FORCED_draft_maybe:-0}" = 1 ]; }; then FORCED_CMP=tall; return 0; fi
+  # (after a stash, rows hidden below are not compared either, and could be text typed during the compact)
+  if [ "$down" -gt 0 ] && [ "${FORCED_RESTORING:-0}" = 1 ]; then FORCED_CMP=tall; return 0; fi
   case "$cur" in *$'\n'*) cur="${cur#*$'\n'}" ;; *) cur='' ;; esac
   if printf '%s\n' "$cur" | __prompt_same "$FORCED_prompt" "$up" "$down"; then FORCED_CMP=same; fi
 }
@@ -810,14 +888,27 @@ __forced_prompt_note() {
   __forced_note "the blocked prompt was not resubmitted ($1); it is kept in ${f:-<nowhere: the copy could not be written>}"
 }
 
+# The note's reason when the box holds other text than the blocked prompt under the stash hint: the stash (the prompt, or a
+# draft stashed before it) stayed in its slot.
+SMART_COMPACT_PROMPT_UNDER_HINT='other text is in the input box under the stash hint, so the stash stayed in its slot: move that text out of the box (cut or send it), then Ctrl+S on the empty box'
+
 # __forced_after_prompt <how> <restored 0|1> <backend words...>: a CR only when the box shows the blocked prompt.
 # When Claude Code does not put it back, it goes into the empty box first, and a copy is kept whenever it is
 # not resubmitted.
 __forced_after_prompt() {
-  local lost
+  local lost how="$1"
   lost="$(__forced_prompt_not_back "$1" "$2")"
   shift 2
   __forced_prompt_compare "$@"
+  if [ "$how" = restore ] && [ "$FORCED_CMP" = differs ]; then
+    __forced_hint_recheck "$@"
+    if [ "$FORCED_CMP" = typed ]; then __forced_prompt_note "$SMART_COMPACT_PROMPT_UNDER_HINT" 1; return 0; fi
+  fi
+  # (after a stash, a placeholder in the box is no proof it is the prompt: it matches any paste or image of the prompt,
+  # and the user may have pasted during the compact; a box that cannot be read for it counts as one)
+  if [ "$how" = restore ] && [ "$FORCED_CMP" = same ] && __box_has_placeholder "$2" "$3"; then
+    __forced_prompt_note "input box: a placeholder (a paste, an image or a truncated text) that may not be the prompt's" 1; return 0
+  fi
   if [ "$FORCED_CMP" = empty ] && [ "$lost" = 1 ]; then
     if ! __forced_still empty "$@"; then
       __forced_prompt_note "input box: $FORCED_STILL" 1; return 0
@@ -840,6 +931,19 @@ __forced_after_prompt() {
 }
 
 
+# __forced_draft_lost_note: the box is empty after the compact (FORCED_popped_nothing=1: a Ctrl+S on it brought
+# nothing back); rows that are the whole text are kept in a copy, named in the note.
+__forced_draft_lost_note() {
+  local f t="the draft did not come back to the input box"
+  [ "${FORCED_popped_nothing:-0}" != 1 ] || t="$t, and Ctrl+S on the empty box brought nothing back"
+  if [ "$FORCED_draft_readable" = 1 ] && [ -n "$FORCED_draft_rows" ]; then
+    f="$(__draft_save "$FORCED_draft_rows")"
+    __forced_note "$t; its rows are kept in ${f:-<nowhere: the copy could not be written>}"
+  else
+    __forced_note "$t"
+  fi
+}
+
 # __forced_after_draft <backend words...>: a note on FORCED_CMP, and 繼續 into an empty box or past a draft that
 # is no nudge's (__forced_continue_later).
 __forced_after_draft() {
@@ -847,8 +951,9 @@ __forced_after_draft() {
     case "$FORCED_CMP" in
       same) [ "$FORCED_draft_readable" = 1 ] && __forced_note "the draft is back in the input box" \
         || __forced_note "a draft is back in the input box (not compared: it was not readable whole)" ;;
-      empty) __forced_note "the draft did not come back to the input box" ;;
-      *) __forced_note "the input box after the compact is not the draft as it was (input box: $FORCED_CMP)" ;;
+      empty) __forced_draft_lost_note ;;
+      typed) __forced_note "text was typed into the input box meanwhile, so the draft stayed in the stash: empty the input box, then Ctrl+S" ;;
+      *) __forced_note "the input box after the compact is not the draft as it was (input box: $FORCED_CMP); if the draft is not in it, it may still be in the stash: empty the input box, then Ctrl+S" ;;
     esac
   fi
   [ "$FORCED_was_interrupted" = 1 ] || return 0
@@ -877,7 +982,7 @@ __forced_continue_later() {
 # looked at again every SMART_COMPACT_BOX_POLL_SEC, up to SMART_COMPACT_RESTORE_GIVEUP_SEC, while claude runs and
 # no flow has started; meanwhile and while a send pauses, box_wait_pid is this process (`smart-compact status`).
 __forced_continue_draft() {
-  local end rc dirty t="$SMART_COMPACT_CONTINUE_TEXT"
+  local end rc dirty f t="$SMART_COMPACT_CONTINUE_TEXT" FORCED_SET_TICKS FORCED_SET_FROM FORCED_SET_HOOK_AT
   end=$(( $(date +%s) + SMART_COMPACT_RESTORE_GIVEUP_SEC ))
   while { { [ -n "${FORCED_HOOK_PID:-}" ] && kill -0 "$FORCED_HOOK_PID" 2>/dev/null; } \
        || { [ -n "${FORCED_FLOW_PID:-}" ] && kill -0 "$FORCED_FLOW_PID" 2>/dev/null; }; } && [ "$(date +%s)" -lt "$end" ]; do
@@ -914,7 +1019,9 @@ __forced_continue_draft() {
       fi ;;
     stash) __forced_continue_stash "$@" ;;
     send)
-      SEND_DIR="$SDIR" SEND_ON_PAUSE=__forced_cont_pause SEND_ALIVE=__proc_claude_alive __send_draft "$t" "$@"; rc=$?
+      FORCED_SET_TICKS='' FORCED_SET_FROM=0 FORCED_SET_HOOK_AT=0
+      SEND_DIR="$SDIR" SEND_ON_PAUSE=__forced_cont_pause SEND_ALIVE=__proc_claude_alive SEND_STASH_SETTLED=__forced_cont_settled \
+        __send_draft "$t" "$@"; rc=$?
       __forced_cont_pause 0
       if ! __proc_claude_alive; then
         # (no prompt of a session that is gone may find the mark or the release later, e.g. after a resume)
@@ -922,13 +1029,44 @@ __forced_continue_draft() {
         __forced_note "claude is gone, nothing more typed"; return 0
       fi
       case "$rc" in
-        0) __forced_note "繼續 sent past the draft, which the hook blocked back into the input box" ;;
+        0)
+          case "$SEND_STASH_RESULT" in
+            stayed) __forced_note "繼續 sent past the draft, which the hook blocked back into the input box; your stashed draft did not come back and is still in the stash (your next submit brings it back)" ;;
+            typed)
+              f="${SEND_BACKUP:+a copy is in $SEND_BACKUP}"
+              __forced_note "繼續 sent past the draft; text was typed into the input box meanwhile, the draft is back below it (${f:-no copy of this draft was written}), and your stashed draft is still in the stash: cut everything in the box to somewhere else (so the box is empty), then Ctrl+S on the empty box" ;;
+            unknown)
+              f="${SEND_BACKUP:+a copy of the input-box draft only is in $SEND_BACKUP}"
+              __forced_note "繼續 sent past the draft, so no Ctrl+S: the text now at the top of the input box could not be identified, with your input-box draft below it. It may be your stashed draft, which has come back (there is no other copy of it), or text typed meanwhile. Do not send or clear the box yet: first copy everything in it somewhere safe. Then, if your stashed draft is in it, it is back: keep it and separate the two. If it is not, empty the box and press Ctrl+S to get it back. (${f:-No copy of the input-box draft was written.})" ;;
+            *) __forced_note "繼續 sent past the draft, which the hook blocked back into the input box" ;;
+          esac ;;
         1) __forced_note "繼續 not sent (input box: draft)" ;;
         2) __forced_note "繼續 not sent; the draft was blocked back into the input box" ;;
         3) __forced_note "繼續 did not go out; the draft was blocked back into the input box" ;;
         *) __forced_note "繼續 sent; the stashed draft it brought back is still in the input box, the draft below it" ;;
       esac ;;
   esac
+}
+
+# __forced_cont_settled: SEND_STASH_SETTLED of 繼續's send (__send_draft step 6 under the stash hint), by
+# __forced_continue_stash's rule: SMART_COMPACT_CONT_SETTLE_SEC after 繼續's Enter, no UserPromptSubmit hook left that
+# claude started from its Enter going out (the draft's own hook, started before it, waits for the release) up to 0.5 s
+# after the tmux call that sent it came back, and the box as it is for a second since then. The caller sets
+# FORCED_SET_TICKS='' and FORCED_SET_HOOK_AT=0 before the send.
+__forced_cont_settled() {
+  local now hz t
+  if [ -z "$FORCED_SET_TICKS" ]; then
+    hz="$(getconf CLK_TCK 2>/dev/null)"; case "$hz" in ''|*[!0-9]*) hz=100 ;; esac
+    # (now read with the uptime: the forks around it must not shift the window)
+    read -r t now <<< "$(__forced_ticks_now with-now)"
+    FORCED_SET_FROM=$(( t - (now - SEND_TEXT_CR_SENT) * hz / 1000000 - hz / 50 ))
+    FORCED_SET_TICKS=$(( t - (now - SEND_TEXT_CR_AT) * hz / 1000000 + hz / 2 ))
+    __forced_ups_hooks
+  fi
+  now="${EPOCHREALTIME/./}"
+  if __forced_hook_running "$FORCED_SET_TICKS" "$FORCED_SET_FROM"; then FORCED_SET_HOOK_AT=$now; return 1; fi
+  [ $(( now - SEND_TEXT_CR_AT )) -ge "$(__sec_us "$SMART_COMPACT_CONT_SETTLE_SEC")" ] || return 1
+  [ $(( now - SEND_SAME_SINCE )) -ge 1000000 ] && [ $(( now - FORCED_SET_HOOK_AT )) -ge 1000000 ]
 }
 
 # __forced_cont_standby: no flow has started since this compact's (the phase is still standby).
@@ -976,15 +1114,16 @@ __forced_cont_unstash() {
   [ "$FORCED_CL" = cont ] && __mux_key "$@" C-e C-u && __box_cleared "$@" && __mux_key "$@" C-s
 }
 
-# __forced_ticks_now: clock ticks since boot, the unit of a process's start time in /proc/<pid>/stat.
+# __forced_ticks_now [with-now]: clock ticks since boot, the unit of a process's start time in /proc/<pid>/stat; with-now,
+# then the EPOCHREALTIME (no dot) read right with it.
 __forced_ticks_now() {
-  local up hz int frac
-  { read -r up _ < /proc/uptime; } 2>/dev/null || { echo 0; return; }
+  local up hz int frac at="${EPOCHREALTIME/./}"
+  { read -r up _ < /proc/uptime; at="${EPOCHREALTIME/./}"; } 2>/dev/null || { echo "0${1:+ $at}"; return; }
   hz="$(getconf CLK_TCK 2>/dev/null)"; case "$hz" in ''|*[!0-9]*) hz=100 ;; esac
   int="${up%%.*}" frac=0
   [[ "$up" != *.* ]] || frac="${up#*.}"
   frac="${frac}00"
-  echo $(( (10#$int * 100 + 10#${frac:0:2}) * hz / 100 ))
+  echo "$(( (10#$int * 100 + 10#${frac:0:2}) * hz / 100 ))${1:+ $at}"
 }
 
 # Where the managed settings live (managed-settings.json and the managed-settings.d drop-ins).
@@ -1063,9 +1202,9 @@ __forced_ups_hooks() {
   done
 }
 
-# __forced_hook_running <ticks>: 0 while claude (SC_CLAUDE_PID, or the nearest claude above; another session's claude
-# never counts) runs one of the UserPromptSubmit hooks in FORCED_UPS_CMDS, a direct `/bin/sh -c <command>` child
-# that started at or before <ticks>. Without a hook list (FORCED_UPS_OK=0) any `/bin/sh -c` child counts: one too
+# __forced_hook_running <ticks> [<from ticks>]: 0 while claude (SC_CLAUDE_PID, or the nearest claude above; another
+# session's claude never counts) runs one of the UserPromptSubmit hooks in FORCED_UPS_CMDS, a direct `/bin/sh -c <command>`
+# child that started at or before <ticks> (and at or after <from ticks>). Without a hook list (FORCED_UPS_OK=0) any `/bin/sh -c` child counts: one too
 # many only waits longer.
 __forced_hook_running() {
   local c d st l x
@@ -1074,7 +1213,7 @@ __forced_hook_running() {
   for d in /proc/[0-9]*; do
     { read -r st < "$d/stat"; } 2>/dev/null || continue
     read -r -a f <<< "${st##*) }"
-    [ "${f[1]}" = "$c" ] && [ "${f[0]}" != Z ] && [ "${f[19]:-0}" -le "$1" ] 2>/dev/null || continue
+    [ "${f[1]}" = "$c" ] && [ "${f[0]}" != Z ] && [ "${f[19]:-0}" -le "$1" ] && [ "${f[19]:-0}" -ge "${2:-0}" ] 2>/dev/null || continue
     a=(); { mapfile -d '' -t a < "$d/cmdline"; } 2>/dev/null
     [ "${a[0]:-}" = /bin/sh ] && [ "${a[1]:-}" = -c ] && [ "${#a[@]}" = 3 ] || continue
     [ "${FORCED_UPS_OK:-0}" = 1 ] || return 0
@@ -1266,14 +1405,14 @@ __forced_foreign_draft() {
   __forced_foreign_after
 }
 
-# __forced_foreign_after: what goes back into the box after a foreign compact: the nudge's stashed draft (a
-# note, never a key; stale when the board is another round or it is COMPACT_TTL old) and a prompt blocked
+# __forced_foreign_after: what goes back into the box after a foreign compact: the nudge's stashed draft (checked
+# as the forced flow's stash is, a stale one too: the board is another round or it is COMPACT_TTL old) and a prompt blocked
 # while the hold waited (by the blocked prompt's rules). No 繼續: the agent was not interrupted.
 __forced_foreign_after() {
   # shellcheck disable=SC2086  # the board fields, split on purpose (__RB_VARS)
   local backend $__RB_VARS
   local -a bw
-  FORCED_was_interrupted=0 FORCED_draft_mode='' FORCED_draft_readable=0 FORCED_draft_rows='' FORCED_draft_maybe=0
+  FORCED_was_interrupted=0 FORCED_draft_mode='' FORCED_draft_readable=0 FORCED_draft_rows='' FORCED_draft_maybe=0 FORCED_draft_stale=0
   backend="$(__mux_backend)"
   read -r -a bw <<< "$backend"
   if [ -n "$DF_rid" ]; then
@@ -1282,10 +1421,11 @@ __forced_foreign_after() {
     __round_read
     if [ "$DF_mode" = retype ] || [ "$DF_mode" = retype-pending ]; then
       __forced_legacy_draft_note
-    elif { [ "$RB_exists" = 1 ] && [ "$RB_id" != "$DF_rid" ]; } || [ $(( $(date +%s) - DF_at )) -ge "$SMART_COMPACT_COMPACT_TTL_SEC" ]; then
-      :
     elif [ "$DF_mode" = stash ] && [ "${bw[0]:-}" = tmux ]; then
-      FORCED_draft_mode="$DF_mode" FORCED_draft_readable="$DF_readable" FORCED_draft_rows="$DF_rows"
+      FORCED_draft_mode="$DF_mode" FORCED_draft_readable="$DF_readable" FORCED_draft_rows="$DF_rows" FORCED_draft_stale=0
+      if { [ "$RB_exists" = 1 ] && [ "$RB_id" != "$DF_rid" ]; } || [ $(( $(date +%s) - DF_at )) -ge "$SMART_COMPACT_COMPACT_TTL_SEC" ]; then
+        FORCED_draft_stale=1
+      fi
     fi
   fi
   [ "$FORCED_had_prompt" != 1 ] || __forced_prompt_hook_wait "${bw[@]}" || FORCED_had_prompt=0

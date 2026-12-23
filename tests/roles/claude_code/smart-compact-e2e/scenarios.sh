@@ -543,8 +543,35 @@ s_nudge_send_draft() {
   ok "the draft never reached the model" bash -c '! grep -qF "DRAFT " "$1"' _ "$E/requests.log"
   ok "the stash never reached the model" bash -c '! grep -qF "STASH saved" "$1"' _ "$E/requests.log"
   ok "the hook kept a backup of the draft" bash -c 'grep -qF "DRAFT " /tmp/claude-$(id -u)/*/*/smart-compact-draft-sent.*.json'
+  # (the PostCompact hook that deletes it may still be running when the box looks done)
+  e2e_wait 10 bash -c '! ls /tmp/claude-$(id -u)/*/*/smart-compact-draft 2>/dev/null | grep -q .'
   ok "no draft file is left for a comparison" bash -c '! ls /tmp/claude-$(id -u)/*/*/smart-compact-draft 2>/dev/null | grep -q .'
   eq "the user's own stash is still stashed" "STASH saved draft" "$(stash_peek)"
+}
+# (#146) text typed into the box while the compact runs keeps the stashed draft in the stash (spike 2026-12-23, the only
+# case seen to do that). It needs an idle compact (a /compact queued behind a turn brings the stash back at once), which
+# a nudge gives: the draft is stashed with Ctrl+S, /compact runs at once, the user types meanwhile. The follower presses
+# no Ctrl+S over the typing, the note says how to get the draft back, and doing that brings it back
+s_nudge_stash_typed_during_compact() {
+  e2e_setup; e2e_launch
+  big_context '"compact_delay":6'
+  lit "my draft text"; wait_ui box_is "my draft text"
+  printf 'started %s\n' "$(date +%s)" > "$(_board)"
+  _nudge
+  wait_event 40 PreCompact 1 || bad "$SCEN" "PreCompact" "none in 40 s"
+  sleep 1; lit "TYPED"
+  wait_event 60 PostCompact 1 || bad "$SCEN" "PostCompact" "none in 60 s"
+  _round_clear
+  e2e_wait 40 _restore_done || bad "$SCEN" "follower" "not done in 40 s"
+  e2e_wait 20 idle
+  snap after
+  ok "compacted once" test "$(compacts)" = 1
+  ok "the follower said the draft stayed in the stash and how to get it back" bash -c 'grep -q "the draft stayed in the stash: empty the input box, then Ctrl+S" <(cat /tmp/claude-$(id -u)/*/*/smart-compact-restore.log)'
+  ok "the typed text is alone in the box" box_is "TYPED"
+  ok "neither the draft nor the typed text reached the model" eval 'turns_lack "my draft text" && turns_lack TYPED'
+  key C-u; e2e_wait 10 box_empty || bad "$SCEN" "clear the box" "box not empty"
+  key C-s
+  ok "emptying the box and Ctrl+S bring the draft back (it was not overwritten)" e2e_wait 10 box_is "my draft text"
 }
 # (#134 review) after a nudge sent the draft, this session is held in PostCompact until the round ends; the user then submits
 # a prompt taller than the box. Measured: Claude Code queues it until PostCompact is over (its UserPromptSubmit does not run

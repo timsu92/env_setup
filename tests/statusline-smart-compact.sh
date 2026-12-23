@@ -374,14 +374,17 @@ has "$(line2_of)" 'Paused' && bad "ttl-waiting-gone-line2" "line2 '$(line2_of)' 
 [ "$(cat "$SDIR/smart-compact-state")|$(cat "$RBOARD")" = "$BEFORE" ] && ok "ttl-waiting-gone-readonly" || bad "ttl-waiting-gone-readonly" "the state or the board changed"
 new_session; pcstate "pc_pid=0"; rboard; rlist 5 g1 "$D_ALPHA"; render
 line3_is "ttl-waiting-no-pid" '📋 2 left · budget 9'
+line2_lacks "ttl-waiting-no-pid: no list on line 2" 'Paused: waiting for'
 # a pid that is another process now (its start time is not the PostCompact's) counts as gone
 new_session; pcstate "pc_pid=$BARE_PID" "pc_start=1"; rboard; rlist 5 g1 "$D_ALPHA"; render
 line3_is "ttl-waiting-pid-reused" '📋 2 left · budget 9'
+line2_lacks "ttl-waiting-pid-reused: no list on line 2" 'Paused: waiting for'
 # a PostCompact that exited but was never reaped (a zombie) is gone
 bash -c 'sleep 0 & echo $! > "$1"; exec sleep 300' _ "$T/zombie" & ZP=$!
 for ((i = 0; i < 50; i++)); do z="$(cat "$T/zombie" 2>/dev/null)"; [ -n "$z" ] && [ "$(sed 's/.*) //; s/ .*//' "/proc/$z/stat" 2>/dev/null)" = Z ] && break; sleep 0.1; done
 new_session; pcstate "pc_pid=$z" "pc_start=$(pstart "$z")"; rboard; rlist 5 g1 "$D_ALPHA"; render
 line3_is "ttl-waiting-zombie" '📋 2 left · budget 9'
+line2_lacks "ttl-waiting-zombie: no list on line 2" 'Paused: waiting for'
 kill "$ZP" 2>/dev/null
 # the forced flow's waiting whose PostCompact is gone: the same, no round text on either line
 new_session; state phase=waiting kind=forced "phase_at=$((NOW-5))" "pc_pid=$PC_DEAD" held=1; rboard; rlist 5 g1 "$D_ALPHA"; render
@@ -448,6 +451,7 @@ rm -f "$SC_TMP_BASE"/smart-compact-round-list.*; render
 # a list file without a board never counts, even one that names no round
 rreset; new_session; fstate; printf '%s \n%s\n' "$(date +%s)" "$D_ALPHA" > "$SC_TMP_BASE/smart-compact-round-list.$SID"; render
 line3_is "round-no-board-empty-id" ''
+line2_lacks "round-no-board-empty-id: no list on line 2" 'Paused: waiting for'
 new_session; state phase=standby; rlist 5 g1 "$D_ALPHA"; render
 has "$TXT" 'Paused' && bad "round-no-board-standby" "$TXT" || ok "round-no-board-standby"
 

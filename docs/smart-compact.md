@@ -201,7 +201,7 @@ role 部署 `~/.local/bin/claude-tmux`、zsh 片段 `65-claude-tmux.zsh` (`alias
   - 百分比是 0 或 100 (Claude Code 會把超過的壓在 100) 時估不出來，用設定的值，沒有就用完整窗口
   - 窗口不超過 `context_window_size`。managed、專案層的設定與 `--autocompact` 不讀
 - **第二行的 `⏸  Paused, resuming in <時間>`**：helper 判斷帳號都用完 (`wait`) 時顯示，時間是最早 reset 的帳號加上 120 秒緩衝。gate 正在等的時候也會把預計恢復的時間寫進全機共用的 `/tmp/claude-<uid>/hwap-hold-until`，helper 已經說 `ok` 但緩衝還沒過完時，就從這個檔讀時間
-- **第二行的 `⏸  Paused: waiting for N sessions to compact: <清單>`**：這個 session 的 gate 因為這一輪的名單上還有別的 session 而暫停時顯示，不論它自己 compact 過沒有 (phase 是不是 `waiting`)。它優先於 `resuming in`，因為這時沒有任何事會照時間恢復。清單最多列 3 個 session，每個是專案名稱，使用者取過名稱時接 ` (<名稱>)`，那個 session 卡在對話框時再接 `: <waitingFor>`，超過 3 個時最後接 `, +N more`。只有 1 個時是 `waiting for 1 session to compact`。這一輪有切換失敗的帳號時整段後面接 ` · switch failed: n,n`。資料來自自己的名單檔
+- **第二行的 `⏸  Paused: waiting for N sessions to compact: <清單>`**：這個 session 的 gate 因為這一輪的名單上還有別的 session 而暫停時顯示，不論它自己 compact 過沒有 (phase 是不是 `waiting`)。它優先於 `resuming in`，因為這時沒有任何事會照時間恢復。清單最多列 3 個 session，每個是專案名稱，使用者取過名稱時接 ` (<名稱>)`，那個 session 卡在對話框時再接 `: <waitingFor>`，超過 3 個時最後接 `, +N more`。只有 1 個時是 `waiting for 1 session to compact`。這一輪有切換失敗的帳號時整段後面接 ` · switch failed: n,n`。資料來自自己的名單檔，gate 問到 `switch` 以外的回答 (例如改成等帳號 reset) 時就刪掉它，所以畫面馬上換成那個回答該有的文字
 - **第三行**：有可讀的 ledger 時格式是 `📋 <剩幾個 task> left · budget <預算> [<phase>]`，後面可能接 ` pause` (還沒用到的 pause 旗標，`paused` 時不顯示)、` skip` (這個窗口的 skip，只在它對 statusline 讀的帳號與 hint 還有效時顯示)、` suppressed`、` · no auto-compact: no tmux` (預算 ≤ 4 而且沒有 tmux)、` · waiting for a readable input box` (有程序正在等這個 session 的輸入框，見狀態檔的〈正在等輸入框的程序〉，`standby` 時也顯示)、` · input box check failed`。預算 ≤ 4 時整行變成橘色粗體。沒有 ledger 時只在 phase 不是 `standby`，或有 pause 旗標、有效的 skip、正在等框的程序時顯示 `[<phase>]` 與旗標。`standby` 不加 phase 標籤，`waiting` 只在這一輪有切換失敗的帳號、而第二行沒有名單可以接它 (名單已經空了，或 gate 這時沒在等名單) 時加標籤 `[switch failed: n,n]`
 - **逾時的 phase**：直接顯示成 `standby`，不必等 hook 下次執行
 
@@ -541,7 +541,7 @@ compact 後的 context 本來就還有約 83k 到 133k，context 不到 200000 �
 ### `PostCompact` 程序被殺掉時，兩個流程都在下一個事件回到 `standby`
 
 - **SIGTERM、SIGHUP**：見故事 4，兩個流程都會清理
-- **SIGKILL**：不會執行任何 trap。兩個流程都記了 `pc_pid`，下一個事件發現那個程序不在了就當成逾時 (上表)。statusline 用同一條規則，所以畫面上馬上顯示成 `standby`，但它不寫狀態檔也不碰登記板，這些等下一個事件。被殺的 gate 最後寫的名單檔在下一個事件之前還在，也可能還算新鮮 (35 秒內)，所以 statusline 讀到的原始 phase 是 `waiting` 而顯示成逾時時不讀名單檔，第二行不顯示 `⏸  Paused: waiting for …`，第三行也沒有名單
+- **SIGKILL**：不會執行任何 trap。兩個流程都記了 `pc_pid`，下一個事件發現那個程序不在了就當成逾時 (上表)。statusline 用同一條規則，所以畫面上馬上顯示成 `standby`，但它不寫狀態檔也不碰登記板，這些等下一個事件。被殺的 gate 最後寫的名單檔在下一個事件之前還在，也可能還算新鮮 (35 秒內)，所以 statusline 讀到的原始 phase 是 `waiting` 而顯示成逾時時不讀名單檔，第二行不顯示 `⏸  Paused: waiting for …`
 - **計畫流程也離開登記板**：被殺的 `PostCompact` 裡的 gate 沒辦法自己離開那一輪，所以逾時的那個事件替它做：登記板上這個 session 那一行還是被殺的 gate 留下的 `compacted` 時拿掉它 (在機器鎖底下確認，而且登記板要還是當時看到的那一輪，換成新的一輪就什麼都不改)，登記板上沒有別的 session、也沒有還有效的切換權時連登記板一起刪 (只刪當時看到的 `gen`)，再刪掉自己的名單檔，跟 gate 發現 phase 不再是自己的 `waiting` 時一樣 (故事 9)。登記板上沒有這一行時不碰登記板，因為強制切換剛開始的一輪在第一個 session `PreCompact` 之前一行都沒有，看起來像空的。那一行已經是別的狀態時也不碰，因為下一個事件是 `PreCompact` 時，entry 同時跑的強制流程可能已經把它記成 `compacting`，這一輪要等它 compact 完。逾時發生在 `PreCompact` 時，計畫流程也不拿掉那一行，而是在機器鎖底下把仍是 `compacted` 的那一行改成 `compacting` (跟強制流程記的一樣，時間是現在)，登記板也不刪。兩個流程誰先跑結果都一樣，而拿掉的話，計畫流程先跑時這一行會有一瞬間不在登記板上，拿著切換權的 gate 可能剛好在這時切帳號，這個 session 卻正要 compact。全機共用的 `hwap-hold-until` 不清，因為別的 session 的 gate 可能剛寫過。強制流程的 `waiting` 逾時不碰登記板，它那一行維持 `compacted`，這一輪本來就不等它
 - **claude 本身結束**：兩個流程等待時都會檢查 claude 程序還在不在 (`__proc_claude_alive`)，不在就停止等待，不送任何東西
 

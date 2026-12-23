@@ -341,8 +341,10 @@ ck cont-send-idle "keys=<CR> C-s 繼續 <CR> C-s box=fix the bug stash=my own st
 BUSY=1 cpc hint 'fix the bug'
 ck cont-send-busy "keys=<CR> 繼續 <CR> C-s box=fix the bug stash=my own stash sent=繼續" "keys=$(k1) box=$(cc_rows) stash=$(cc_stash) sent=$(cc_sent)"
 # 繼續's own hook takes 0.5 s while a turn runs: the stash comes back only then, so the box empty under the hint
-# right after the Enter is not the end of step 6; Ctrl+S once it is back, and the draft comes back alone
-BUSY=1 CPC_PRE="printf '0.5\n繼續\n' > '$CC/hook-late'" cpc hint 'fix the bug'
+# right after the Enter is not the end of step 6; Ctrl+S once it is back, and the draft comes back alone. (The model runs
+# that hook with no `/bin/sh -c` under claude, so the follower cannot see it run: a longer settle keeps a loaded machine,
+# where the entry hook takes seconds, from ending step 6 before the hook passes)
+export SMART_COMPACT_CONT_SETTLE_SEC=8; BUSY=1 CPC_PRE="printf '0.5\n繼續\n' > '$CC/hook-late'" cpc hint 'fix the bug'; unset SMART_COMPACT_CONT_SETTLE_SEC
 ck cont-send-busy-late-pop "keys=<CR> 繼續 <CR> C-s box=fix the bug stash=my own stash sent=繼續" "keys=$(k1) box=$(cc_rows) stash=$(cc_stash) sent=$(cc_sent)"
 # the draft's hook starts 0.5 s after 繼續 could have been typed (two hooks run at once while a turn runs): 繼續 waits
 # for the mark to be taken, so the draft, not 繼續, is the one blocked

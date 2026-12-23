@@ -831,6 +831,8 @@ __send_draft_hook() {
   done
   [ "$(cat "$SEND_RELEASE" 2>/dev/null)" != "$tok" ] || rm -f "$SEND_RELEASE"
   [ "$(cat "$SEND_TAKEN" 2>/dev/null)" != "$tok" ] || rm -f "$SEND_TAKEN"
+  # (a control that never read it, e.g. one that was killed, leaves it here)
+  [ "$(head -n1 "$1/smart-compact-send-backup" 2>/dev/null)" != "$tok" ] || rm -f "$1/smart-compact-send-backup"
   __emit_block "$SMART_COMPACT_DRAFT_BLOCK_REASON"
   return 0
 }
@@ -999,11 +1001,8 @@ __send_draft() {
   SEND_TOK="$tok" SEND_HARD_END=$(( $(date +%s) + SMART_COMPACT_SEND_WAIT_SEC )) SEND_END=$(( $(date +%s) + SMART_COMPACT_SEND_WAIT_SEC - 2 ))
   __mux_cr "$@" || { rm -f "$SEND_MARK"; return 1; }
   SEND_PRE="$pre" SEND_WANT="$want" SEND_TEXT_RAW="$text" __send_steps "$@"; rc=$?
+  __send_backup_take
   __send_release
-  # (SEND_BACKUP: the hook's backup of this draft, when it wrote one)
-  t='' f=''
-  { read -r t && read -r f; } < "$SEND_DIR/smart-compact-send-backup" 2>/dev/null && [ "$t" = "$SEND_TOK" ] && SEND_BACKUP="$f"
-  [ "$t" != "$SEND_TOK" ] || rm -f "$SEND_DIR/smart-compact-send-backup"
   if __send_target_gone; then
     for f in "$SEND_MARK" "$SEND_TAKEN" "$SEND_RELEASE"; do
       [ "$(cat "$f" 2>/dev/null)" != "$SEND_TOK" ] || rm -f "$f"
@@ -1020,7 +1019,18 @@ __send_draft() {
 __send_abort() {
   [ -n "${SEND_TOK:-}" ] || return 0
   __send_clear_text "$@"
+  __send_backup_take
   __send_release
+}
+
+# __send_backup_take: SEND_BACKUP, the path the hook wrote this send's backup to ('' when it wrote none), and that note
+# of the hook's taken away. Before the release: the hook writes it when it takes the mark.
+__send_backup_take() {
+  local t='' f=''
+  { read -r t && read -r f; } < "$SEND_DIR/smart-compact-send-backup" 2>/dev/null
+  [ "$t" = "$SEND_TOK" ] || return 0
+  SEND_BACKUP="$f"
+  rm -f "$SEND_DIR/smart-compact-send-backup"
 }
 
 # __send_target_gone: SEND_TARGET is set and that claude has ended.

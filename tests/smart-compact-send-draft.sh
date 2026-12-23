@@ -258,6 +258,9 @@ printf '%s\n' "grep -q 'send-keys -l -t %3 /compact' '$FAKE_LOG' 2>/dev/null && 
 ( for ((i = 0; i < 100; i++)); do [ -e "$CC/copied" ] && break; sleep 0.1; done; sleep 4; rm -f "$CC/copy-mode"; bash "$T/cc.sh" draw ) & LEAVER=$!
 SMART_COMPACT_SEND_WAIT_SEC=5 SMART_COMPACT_SEND_COPY_MODE_MAX_SEC=3 SMART_COMPACT_TMUX_COPY_MODE_IDLE_SEC=60 send PreToolUse --arg tool_name Bash; wait "$LEAVER"; cc_settle
 ck send-copy-mode-past-limit-goes-on "keys=<CR> /compact <CR> C-s box=fix the bug switched= phase=queued" "keys=$(k1) box=$(cc_rows) switched=$(switched) phase=$(hw phase)"
+# (round 7) while a step waits in copy mode it looks as often as any step (every 50 ms, not the paused 0.5 s), so the
+# look after the user leaves comes at once: about 4 s of copy mode is well over 20 copy mode queries
+ck send-copy-mode-polls-fast "fast" "$([ "$(grep -c 'display-message -p -t %3 #{pane_in_mode}|' "$FAKE_LOG")" -gt 20 ] && echo fast || echo "slow: $(grep -c 'display-message -p -t %3 #{pane_in_mode}|' "$FAKE_LOG")")"
 rm -f "$CC/on-capture"
 # (round 4/5, Codex P2-1) the same, and copy mode again right after that Ctrl+S: that step would wait in copy mode past
 # the limit, so it ends at once (rc 4: the compact is in), not at the ends moved on while /compact was typed (10 s)

@@ -402,7 +402,7 @@ SMART_COMPACT_TMUX_COPY_MODE_IDLE_SEC=1 fol - 'something else' interrupted=1; fo
 ck fol-copy-continue "keys=-X cancel${NL}C-s${NL}繼續${NL}<CR> back=yes sent=繼續" "keys=$(keys) back=$(log_has 'the draft is back') sent=$(cc_sent)"
 # the blocked prompt back with the stash, in copy mode: the user leaves copy mode by hand, so no cancel, then the CR
 # (looks in copy mode read no screen, so the user's leaving is played on a timer once the follower runs)
-stash_box 'fix the bug'; echo "$COPYV" > "$CC/copy-mode"; cc_draw
+stash_box 'fix the bug'; echo "$COPYV" > "$CC/copy-mode"; cc_draw; rm -f "$LOG"
 ( for ((i = 0; i < 100; i++)); do grep -q 'restore follower started' "$LOG" 2>/dev/null && break; sleep 0.1; done
   sleep 1.5; rm -f "$CC/copy-mode"; mv "$CC/stash" "$CC/rows"; bash "$T/cc.sh" draw ) & LEAVER=$!
 SMART_COMPACT_TMUX_COPY_MODE_IDLE_SEC=30 fol 'fix the bug' 'fix the bug'; fol_done; wait "$LEAVER"
@@ -449,5 +449,15 @@ stash_box 'something else'; echo "$COPYV" > "$CC/copy-mode"; cc_draw; on_back "$
 STATE=$'phase=armed\nkind=planned' SMART_COMPACT_RESTORE_WAIT_SEC=1 SMART_COMPACT_TMUX_COPY_MODE_IDLE_SEC=3 nudged stash board 'something else'; hook_end 30 >/dev/null; fol_done
 ck fol-copy-armed-restore "keys=-X cancel back=yes" "keys=$(keys) back=$(log_has 'the draft is back')"
 rm -f "$BOARD" "$CC/copy-mode"
+
+# (#147 round 7) a new flow starts while the follower still waits for the stash, before it waits for copy mode: once
+# the user leaves copy mode the follower presses nothing (the box is the new flow's)
+# (the restore log is gone first: the last case's "started" line would let the new flow start before this follower does)
+stash_box 'something else'; echo "$COPYV" > "$CC/copy-mode"; cc_draw; rm -f "$LOG"
+( for ((i = 0; i < 100; i++)); do grep -q 'restore follower started' "$LOG" 2>/dev/null && break; sleep 0.1; done
+  printf 'phase=queued\nkind=forced\nphase_at=%s\n' "$(( $(date +%s) + 5 ))" > "$SDIR/smart-compact-state"
+  sleep 3.5; rm -f "$CC/copy-mode"; bash "$T/cc.sh" draw ) & NEWF=$!
+SMART_COMPACT_RESTORE_WAIT_SEC=1 SMART_COMPACT_TMUX_COPY_MODE_IDLE_SEC=30 fol - 'something else'; fol_done; wait "$NEWF"
+ck fol-copy-new-flow-first "keys=" "keys=$(keys)"
 
 exit $fail

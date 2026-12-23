@@ -719,22 +719,20 @@ __forced_note() { echo "smart-compact: account switched after compact; $1" >&2; 
 # __forced_copy_wait <backend words...>: in a follower, when the box reads unsure because the user works in tmux's
 # copy mode (__box_copy_waiting): looked at every SMART_COMPACT_BOX_POLL_SEC (box_wait_pid this process meanwhile,
 # `smart-compact status`) until copy mode is left, by the user or once idle (0: the caller looks again). 1 at once
-# when that is not why, and when a mode that cannot be left stays, claude is gone, a new flow started (the phase is
-# no longer the one this wait started in: a nudge's stash is restored in armed too) or SMART_COMPACT_RESTORE_GIVEUP_SEC
-# is over.
+# when that is not why, and when a mode that cannot be left stays, claude is gone, a new flow started
+# (__forced_own_phase) or SMART_COMPACT_RESTORE_GIVEUP_SEC is over.
 __forced_copy_wait() {
-  local end rc ph
+  local end rc
   [ "${FORCED_IN_FOLLOWER:-0}" = 1 ] || return 1
   __box_copy_waiting "$@"; rc=$?
   [ "$rc" != 2 ] || return 0
   [ "$rc" = 0 ] || return 1
+  __forced_own_phase || return 1
   end=$(( $(date +%s) + SMART_COMPACT_RESTORE_GIVEUP_SEC ))
-  __state_read "$SDIR"; ph="$SC_phase"
   __forced_cont_pause 1
   while :; do
     sleep "$SMART_COMPACT_BOX_POLL_SEC"
-    __state_read "$SDIR"
-    if ! __proc_claude_alive || [ "$SC_phase" != "$ph" ] || [ "$(date +%s)" -ge "$end" ]; then rc=1; break; fi
+    if ! __proc_claude_alive || ! __forced_own_phase || [ "$(date +%s)" -ge "$end" ]; then rc=1; break; fi
     __box_copy_mode "$2" "$3" "$BOX_COPY_MODE_DIR" >/dev/null; rc=$?
     [ "$rc" = 1 ] || break
   done
@@ -1194,13 +1192,22 @@ __forced_cont_settled() {
 # __forced_cont_standby: no flow has started since this compact's (the phase is still standby).
 __forced_cont_standby() { __state_read "$SDIR"; [ "$SC_phase" = standby ]; }
 
-# __forced_cont_pause <1|0>: this follower's pid in box_wait_pid while it waits for a box (1), back to 0 (0), only
-# in standby: `smart-compact status` reads it there as 繼續 not going out. Any other phase belongs to a new flow.
+# __forced_own_phase: the state read, and its phase still the one this follower was started in (its phase and
+# phase_at, FORCED_FOLLOW_PHASE: a nudge's stash is restored while the planned flow is armed too); with none known,
+# standby. Any other is a new flow's.
+__forced_own_phase() {
+  __state_read "$SDIR"
+  if [ -n "${FORCED_FOLLOW_PHASE:-}" ]; then [ "$SC_phase|$SC_phase_at" = "$FORCED_FOLLOW_PHASE" ]; else [ "$SC_phase" = standby ]; fi
+}
+
+# __forced_cont_pause <1|0>: this follower's pid in box_wait_pid while it waits for a box (1), only while the phase is
+# still its own (__forced_own_phase: standby, or armed for a nudge's stash), back to 0 (0): `smart-compact status`
+# reads it as 繼續 not going out, or as copy mode waited out. Any other phase belongs to a new flow.
 __forced_cont_pause() {
   local me=$BASHPID
   __lock "$LOCK" || return 0
-  __state_read "$SDIR"
-  [ "$SC_phase" != standby ] || __box_wait_mark "$1" "$me" "$SDIR"
+  # (__box_wait_mark never takes over a live process's mark, and only clears its own)
+  if __forced_own_phase || [ "$1" = 0 ]; then __box_wait_mark "$1" "$me" "$SDIR"; fi
   __unlock
 }
 
@@ -1419,12 +1426,14 @@ __forced_continue_stash() {
 # in a process group of its own and ignores SIGHUP, so a kill aimed at the hook's group or the end
 # of the terminal does not take it along; TERM still ends it.
 __forced_spawn_after() {
-  local cpid cstart
+  local cpid cstart ph
   FORCED_HOOK_PID=$PPID FORCED_FLOW_PID=$$
   cpid="$(__proc_claude_pid)"
   cstart="$([ -n "$cpid" ] && __proc_start "$cpid")"
+  # (the phase this follower's work belongs to: any change of it later is a new flow, __forced_copy_wait)
+  ph="$(__state_read "$SDIR"; printf '%s|%s' "$SC_phase" "$SC_phase_at")"
   ( set -m
-    ( trap - EXIT TERM; trap '' HUP; __RC_FILE=''; __FORCED_IN_CS=0 FORCED_IN_FOLLOWER=1
+    ( trap - EXIT TERM; trap '' HUP; __RC_FILE=''; __FORCED_IN_CS=0 FORCED_IN_FOLLOWER=1 FORCED_FOLLOW_PHASE="$ph"
       SC_CLAUDE_PID="$cpid" SC_CLAUDE_START="$cstart"
       echo "smart-compact: restore follower started (pid $BASHPID)" >&2
       __forced_after "$@"; echo "smart-compact: restore follower done" >&2 ) \

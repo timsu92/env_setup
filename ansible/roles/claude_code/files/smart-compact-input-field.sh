@@ -1424,7 +1424,8 @@ __send_until() {
     else
       prev=''
       # (a dialog or a box that cannot be read while step 6 waits: the hint may be hidden by the time it reads again. Not
-      # tmux's copy mode: the user reads there, and the keys go to tmux, not into the box)
+      # tmux's copy mode: the keyboard goes to tmux there, not into the box; a tmux paste can still reach the box, the same
+      # rare case as typing between two looks)
       if [ "${SEND_SETTLING:-0}" = 1 ] && { [ "$SEND_STATE" = dialog ] || { [ "$SEND_STATE" = unsure ] && [ "$cw" = 1 ]; }; }; then
         SEND_SAW_HIDDEN=1
       fi
@@ -1434,7 +1435,8 @@ __send_until() {
       elif [ "$SEND_STATE" = dialog ] || [ "$SEND_STATE" = unsure ] || [ $(( ${EPOCHREALTIME/./} - t0 )) -ge "$grace" ]; then __send_pause 1
       fi
     fi
-    if [ "$SEND_PAUSED" = 1 ]; then sleep "$SMART_COMPACT_SEND_PAUSE_POLL_SEC"; else sleep "$SMART_COMPACT_SEND_POLL_SEC"; fi
+    # (in copy mode at the usual pace, not the paused one: the look after the user leaves it comes at once)
+    if [ "$SEND_PAUSED" = 1 ] && [ "$cw" != 0 ]; then sleep "$SMART_COMPACT_SEND_PAUSE_POLL_SEC"; else sleep "$SMART_COMPACT_SEND_POLL_SEC"; fi
   done
   [ "$copyw" = 0 ] || SEND_COPY_GAVE_UP=1
   __send_pause 0

@@ -438,6 +438,9 @@ sstate sidT2c phase=queued kind=forced "phase_at=$NOWS" "box_wait_pid=$BGP" box_
 FAKE_CURSOR='2 4 1' FAKE_COPY='copy-mode|0|0|0|0||||' expl status-box-wait-copy queued "$D_COPY" "the forced flow waits for the box, the pane in copy mode: yellow copy mode row"
 one sidT2d idle; sstate sidT2d phase=standby "box_wait_pid=$BGP" box_wait_start=0
 FAKE_CURSOR='2 4 1' FAKE_COPY='copy-mode|0|0|0|0||||' expl status-box-wait-copy-after standby "$D_COPY_AFTER" "after the compact a follower waits, the pane in copy mode: yellow, says nothing of 繼續"
+# (#147 round 7) a nudge's stash restored while the planned flow is armed: its follower waits for copy mode the same way
+one sidT2e idle; sstate sidT2e phase=armed kind=planned "phase_at=$NOWS" "box_wait_pid=$BGP" box_wait_start=0
+FAKE_CURSOR='2 4 1' FAKE_COPY='copy-mode|0|0|0|0||||' expl status-box-wait-copy-armed armed "$D_COPY_AFTER" "armed with a live box_wait_pid, the pane in copy mode: the same yellow row as after a forced compact"
 one sidT2g idle; sstate sidT2g phase=standby "box_wait_pid=$DEAD" box_wait_start=0
 expl status-box-wait-continue-dead standby "$D_STANDBY" "standby with a box_wait_pid whose process is gone: no red row"
 # (#143) the planned flow typed /compact or 繼續 and waits for the box to show it before Enter

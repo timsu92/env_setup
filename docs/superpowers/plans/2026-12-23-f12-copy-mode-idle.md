@@ -1,0 +1,69 @@
+# F12：copy mode 的閒置偵測，強制流程改成等使用者閒置才退出
+
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+
+**Goal:** 強制流程看自己的輸入框時，pane 在 tmux 的 copy mode 就等，使用者的捲動、copy mode 游標或框選有變化就重新計時，從最後一次變化起連續 `SMART_COMPACT_TMUX_COPY_MODE_IDLE_SEC` (120 秒) 沒有變化才送 `-X cancel` 退出並繼續。使用者自己退出時下一次看框就繼續。
+
+**Architecture:** 函式庫多一個 `__box_copy_mode <socket> <pane> <dir>`：讀一次 pane 的 mode 與一組「使用者操作才會變」的 format (spike 決定)，跟 `<dir>/smart-compact-copy-mode` 記的上一次比，變了就重新計時，滿閒置時間才送一次 cancel。回 `off`/`wait`/`stuck` (rc 0/1/2)。`__mux_inputbox_state` 在呼叫者設 `BOX_LEAVE_COPY_MODE=idle` 與 `BOX_COPY_MODE_DIR=<被看的 session 的目錄>` 時用它決定要不要退出，還在等時照舊回 `unsure`。強制流程把 `BOX_LEAVE_COPY_MODE=1` 改成 `idle`，目錄是自己的 session 目錄，所以既有的「看不懂的框」等法 (背景程序每 `SMART_COMPACT_BOX_POLL_SEC` 秒重看、狀態檔記著在等框、送出輸入框草稿的步驟暫停) 原封不動接手。`BOX_LEAVE_COPY_MODE=1` (立刻退出) 留給 nudge，F13 再改。
+
+**Tech Stack:** bash、tmux 3.4、tests/fakes/tmux、tests/lib/cc-box.sh、smart-compact e2e (真 tmux + 真 Claude Code)
+
+**Spec:** docs/superpowers/specs/2026-12-19-smart-compact-send-draft-design.md，以及 #130 的 2026-12-23 修訂留言〈tmux 的 copy mode：一律先等，使用者閒置才退出〉
+**Ticket:** #147
+**Base:** 010383a
+
+## Acceptance criteria (ticket 原文)
+
+- [ ] 真 tmux 的 e2e：進 copy mode 後持續捲動、移動游標、框選時不退出；停止操作滿閒置時間後退出並繼續送；使用者自己退出時馬上繼續
+- [ ] 測試列：閒置計時遇到變化重來、滿時間才 cancel、自己退出、退不出的 mode
+- [ ] 測試裡閒置時間可以調短，不讓測試多等 120 秒
+- [ ] 文件〈hook 靠打字進輸入框來 compact 與送「繼續」〉的 copy mode 段落改寫，Docker hook 全套與 e2e 通過
+
+## Spike 結果 (docs/superpowers/spikes/2026-12-23-copy-mode-idle-signals.md)
+
+- 使用者操作時會變的：`copy_cursor_x`/`copy_cursor_y` (移動游標)、`selection_present` 與 `selection_start_*`/`selection_end_*` (框選)、`scroll_position` (捲動，只在 pane 有歷史時；Claude Code 在 alternate screen 裡沒有歷史，一直是 0)
+- 使用者沒動也會變的：只有 `history_size` (程式輸出時變大)，所以不放進比較。copy mode 看的是進入時的畫面，輸出不改變捲動位置與游標
+- Claude Code 2.1.353 開了滑鼠回報，滾輪與拖曳交給 Claude Code，tmux 不會因為滑鼠進入 copy mode。滑鼠能進入 copy mode 的 pane 裡，它的捲動與框選改變的也是同一組值
+- clock-mode 的 `-X cancel` 失敗，`choose-tree` 疊在 copy mode 上時讀不到 copy mode 游標
+
+比較的值：`#{pane_mode}|#{scroll_position}|#{copy_cursor_x}|#{copy_cursor_y}|#{selection_present}|#{selection_start_x}|#{selection_start_y}|#{selection_end_x}|#{selection_end_y}`，前面接 `#{pane_in_mode}|` 判斷在不在 mode 裡。
+
+## Global Constraints
+
+- 測試只在 Docker 裡跑，全套 hook 測試與 e2e 包在 `flock …/heavy-docker.lock` 裡，平行度最多 `-j 4`
+- 不減少既有測試覆蓋。文件與測試的 email 只用 example.com
+- 只改強制流程。nudge (`__round_nudge` 的 `BOX_LEAVE_COPY_MODE=1`)、計畫流程 (照舊 `unsure` 接手)、`smart-compact status` (只看不退出) 不動
+
+## 決策
+
+- Ruling: 比較的值用 spike 確認過的那組 format，不含 `history_size` — 程式輸出時只有它會變，放進去的話 Claude Code 在跑工具時使用者沒動也一直算還在 — 錯了的代價：tmux 改了某個 format 的行為時，閒置會被誤判 (多等或早退)，e2e 的 copy mode 情境會抓到
+- Ruling: 計時記在被看的 session 目錄的 `smart-compact-copy-mode`，內容是 pane (socket 與 pane id)、開始計時的時間、上一次看的時間與那組值 — ticket 指定記在 session 目錄，讓 F13 換別的 gate 來看時接著同一個計時；記 pane 是因為同一個目錄換了 pane (session 換了 tmux) 時舊紀錄不算 — 錯了的代價：無
+- Ruling: 紀錄上一次被看是在閒置時間以前時，當成新的開始重新計時 — 這段期間沒人看，使用者可能退出又重新進入 copy mode，而游標剛好停在同一個位置，沿用舊的開始時間會一看就退出，把正在讀畫面的使用者踢出去；重新計時最多讓這次多等一個閒置時間 — 錯了的代價：多等一次閒置時間
+- Ruling: 不在 copy mode 時刪掉紀錄，退出 (不論成不成功) 後也刪掉 — 下一次進入 copy mode 從頭計時；退不出的 mode 每滿一次閒置時間再試一次 cancel，跟以前「每看一次都送一次」一樣不會打進 Claude Code (tmux 在 mode 裡才接受 `-X`) — 錯了的代價：無
+- Ruling: 不分是哪一種 mode，同一組值滿閒置時間沒變就送 cancel — copy mode 以外的 mode (clock-mode、`choose-tree`) 以前也是送一次 cancel，退不出就是 `unsure`，現在只是延後到閒置之後；`choose-tree` 裡移動選項不改變這組值，使用者在選單裡停留超過閒置時間會被退出一層 — 錯了的代價：在 Claude Code 的 pane 上開 `choose-tree` 超過 120 秒的人會被退出選單，回到底下的 copy mode (再等一次閒置時間)
+- Ruling: 還在等時 `__mux_inputbox_state` 照舊回 `unsure`，不新增一種狀態 — 強制流程每個看框的地方已經把 `unsure` 當成「等」(啟動時交給背景程序並在狀態檔記著在等框、送出輸入框草稿的步驟暫停、compact 後交給背景程序)，ticket 要求照現有的「等框」顯示；新狀態要改每個呼叫點，漏一個就可能把 copy mode 當成框裡沒字而按鍵 — 錯了的代價：F14 要區分「在 copy mode 裡等」與「看不懂」時不能只看回傳值，要先呼叫 `__box_copy_mode` (見〈給下游〉)
+- Ruling: `BOX_LEAVE_COPY_MODE=idle` 而沒給 `BOX_COPY_MODE_DIR` 時不退出，當成 `unsure` — 沒地方記計時就無法判斷閒置，寧可等也不把使用者踢出去；呼叫者忘了給目錄時 e2e/測試列會看到流程一直等 — 錯了的代價：設定錯時流程卡在等框，直到使用者自己退出 copy mode
+- Ruling: 送出輸入框草稿的途中 (hook 正擋著輸入框草稿、最多等 `SMART_COMPACT_SEND_WAIT_SEC` 120 秒) 使用者才進 copy mode 時，照現有的暫停等法，hook 的時間到了就放棄這次送出 (輸入框草稿照舊回到框裡，流程照「送不出去」的規則走) — hook 的等待上限是 Claude Code 那一端的限制，不能為了等閒置拉長；縮短途中的閒置時間又會違反「使用者在操作就不退出」。要在送出的那一兩秒內剛好進入 copy mode 並持續操作才會碰到 — 錯了的代價：這種情況下 session 沒有 compact 就直接切帳號，新帳號全價重讀 context
+- Ruling: 時間用 `EPOCHREALTIME` 的微秒計，常數可以寫小數 (`0.5`) — 測試把閒置時間調到 1 秒左右，整數秒的誤差會讓測試列不穩 — 錯了的代價：無
+
+## 給下游 (F13 nudge、F14 計畫流程)
+
+- **nudge**：`__round_nudge` 把 `local BOX_LEAVE_COPY_MODE=1` 改成 `idle`，再加 `local BOX_COPY_MODE_DIR=<對方的 session 目錄>`。還在等時框是 `unsure`，nudge 本來就跳過這一圈。計時在對方的目錄，所以換別的 gate 來看時接著算
+- **計畫流程**：看框之前先呼叫 `__box_copy_mode <socket> <pane> "$SDIR"`：rc 1 (`wait`) 就是使用者還在 copy mode 裡，這時等 (不當成 `unsure` 接手、`stopped` 不逾時)；rc 0 (`off`，不在 mode 裡或剛退出) 照常看框；rc 2 (`stuck`) 照舊是看不懂。也可以直接設 `BOX_LEAVE_COPY_MODE=idle` 與 `BOX_COPY_MODE_DIR`，但這樣分不出 `unsure` 是哪一種
+
+## Tasks
+
+- [ ] Task 1：fake tmux 回答 copy mode 的那組值 (`display-message` 的 format 含 `copy_cursor` 時印 `<pane_in_mode>|<那個 pane 的 .copy 檔，沒有就是固定的預設值>`)，cc-box 的 `copy-mode` knob 的內容就是那組值，`cc_draw` 寫進 `.copy`。檔頭說明更新
+- [ ] Task 2 (TDD)：函式庫的 `SMART_COMPACT_TMUX_COPY_MODE_IDLE_SEC` 與 `__box_copy_mode`，`__mux_inputbox_state` 的 `idle`。測試列放在 `tests/common-helpers.sh` 既有的 copy mode 列旁邊：第一次看到開始計時不 cancel、值變了重新計時、滿時間才 cancel 並回 `off`、使用者自己退出時刪掉紀錄、cancel 退不出 (clock-mode) 與底下還有 mode 時 `stuck`、紀錄是別的 pane 或太久沒人看時重新計時、沒給目錄時不 cancel、`=1` 的立刻退出照舊。commit `feat(claude): copy mode idle detection in the box library (#147)`
+- [ ] Task 3 (TDD)：強制流程改用 `idle`。`tests/smart-compact-forced-unsure.sh` 的 copy mode 段改寫：啟動時在 copy mode 就由背景程序等框 (`box_wait_pid`、不 cancel)、持續有變化時不 cancel、停止變化滿時間後 cancel 並打 `/compact`、使用者自己退出時下一次看框就打。commit `feat(claude): the forced flow waits for copy mode to go idle (#147)`
+- [ ] Task 4：e2e 的 `forced-copy-mode` 改寫成真 tmux 的三種情況 (閒置時間調短，例如 6 秒)：持續移動游標與框選時不退出、停止後滿時間退出並繼續送；使用者自己退出時馬上繼續。commit `test(claude): e2e of copy mode idle waits (#147)`
+- [ ] Task 5：`docs/smart-compact.md`〈hook 靠打字進輸入框來 compact 與送「繼續」〉的 copy mode 段落改寫，其他提到強制流程退出 copy mode 的地方 (`unsure` 的定義、〈輸入框看不懂時…〉、計畫流程與 nudge 的對照) 跟著改。commit `docs(claude): forced flow waits for copy mode to go idle (#147)`
+- [ ] Task 6：merge `feat/130-send-draft-tmux` 的最新頭，Docker 全套 hook 測試與 e2e
+
+## Review Focus
+
+- **不會在使用者操作時退出**：每一個會讓 `__mux_inputbox_state` 送 cancel 的路徑都經過 `__box_copy_mode` 的閒置判斷，`=1` 只剩 nudge 在用
+- **計時重來的條件**：值變了、換了 pane、太久沒人看都重新計時，紀錄在不在 copy mode 時刪掉，避免沿用舊的開始時間而一看就退出
+- **`unsure` 的等法**：強制流程每個看框的呼叫點遇到 copy mode 都走既有的等框路徑，沒有新的狀態值漏接
+- **退不出的 mode**：clock-mode 與疊著的 mode 照舊是 `unsure`，cancel 只在 mode 裡送，不會變成打進 Claude Code 的鍵
+- **測試時間**：測試列與 e2e 都把閒置時間調短，fake 與真 tmux 的值格式一致 (同一個 format 字串)

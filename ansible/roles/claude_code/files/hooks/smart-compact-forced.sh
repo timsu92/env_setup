@@ -969,7 +969,7 @@ __forced_continue_later() {
 # looked at again every SMART_COMPACT_BOX_POLL_SEC, up to SMART_COMPACT_RESTORE_GIVEUP_SEC, while claude runs and
 # no flow has started; meanwhile and while a send pauses, box_wait_pid is this process (`smart-compact status`).
 __forced_continue_draft() {
-  local end rc dirty t="$SMART_COMPACT_CONTINUE_TEXT" FORCED_SET_TICKS FORCED_SET_FROM FORCED_SET_HOOK_AT
+  local end rc dirty f t="$SMART_COMPACT_CONTINUE_TEXT" FORCED_SET_TICKS FORCED_SET_FROM FORCED_SET_HOOK_AT
   end=$(( $(date +%s) + SMART_COMPACT_RESTORE_GIVEUP_SEC ))
   while { { [ -n "${FORCED_HOOK_PID:-}" ] && kill -0 "$FORCED_HOOK_PID" 2>/dev/null; } \
        || { [ -n "${FORCED_FLOW_PID:-}" ] && kill -0 "$FORCED_FLOW_PID" 2>/dev/null; }; } && [ "$(date +%s)" -lt "$end" ]; do
@@ -1019,7 +1019,9 @@ __forced_continue_draft() {
         0)
           case "$SEND_STASH_RESULT" in
             stayed) __forced_note "繼續 sent past the draft, which the hook blocked back into the input box; your stashed draft did not come back and is still in the stash (your next submit brings it back)" ;;
-            typed) __forced_note "繼續 sent past the draft; text was typed into the input box meanwhile, the draft is back below it, and your stashed draft is still in the stash: empty the input box, then Ctrl+S" ;;
+            typed)
+              f="$(ls -t "$SDIR"/smart-compact-draft-sent.*.json 2>/dev/null | head -n1)"
+              __forced_note "繼續 sent past the draft; text was typed into the input box meanwhile, the draft is back below it (a copy is in ${f:-<no copy found>}), and your stashed draft is still in the stash: send or move out everything in the box, then Ctrl+S on the empty box" ;;
             *) __forced_note "繼續 sent past the draft, which the hook blocked back into the input box" ;;
           esac ;;
         1) __forced_note "繼續 not sent (input box: draft)" ;;

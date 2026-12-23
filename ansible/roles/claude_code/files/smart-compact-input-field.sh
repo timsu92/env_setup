@@ -954,8 +954,8 @@ __box_slash_first_locked() {
 # gives up and takes its mark, taken mark and release away (no hook will read them). SEND_ALIVE, when set,
 # is checked before every key and look, and its failure gives up as the hook's end does. Not to be called
 # inside a UserPromptSubmit hook of that same session: Claude Code runs the draft's hook only after it.
-# SEND_STASH_SETTLED, when set, is a function that says (0) whether a plain <text>'s step 6, still under the stash
-# hint after <text>'s Enter (SEND_TEXT_CR_AT) and with the box as it is since SEND_SAME_SINCE, may take the stash for
+# SEND_STASH_SETTLED, when set, is a function that says (0) whether a plain <text>'s step 6, with an empty box or text
+# still under the stash hint after <text>'s Enter (SEND_TEXT_CR_AT) and with the box as it is since SEND_SAME_SINCE, may take the stash for
 # staying in its slot; without it that step waits. SEND_STASH_RESULT is then stayed (an empty box) or typed (text in
 # the box, the draft comes back after it), with no Ctrl+S; else empty.
 #   0  <text> went in and the hook was released
@@ -1042,9 +1042,9 @@ __send_steps() {
   if [ "${SEND_TEXT_RAW:0:1}" = / ]; then
     __send_until __send_left_text "$@" || { __send_clear_text "$@"; return 3; }
   else
-    __send_until __send_left_text_back "$@" || { __send_clear_text "$@"; return 3; }
-    # (still under the hint once SEND_STASH_SETTLED let it end: the stash stayed in its slot, no Ctrl+S)
-    if [ "$SEND_HINT" = 1 ]; then
+    SEND_SETTLING=1 __send_until __send_left_text_back "$@" || { __send_clear_text "$@"; return 3; }
+    # (empty or still under the hint once SEND_STASH_SETTLED let it end: the stash stayed in its slot, no Ctrl+S)
+    if __send_stash_pending; then
       if [ "$SEND_STATE" = empty ]; then SEND_STASH_RESULT=stayed; else SEND_STASH_RESULT=typed; fi
       return 0
     fi
@@ -1084,13 +1084,15 @@ __send_empty() { [ "$SEND_STATE" = empty ]; }
 __send_taken_empty() { [ "$SEND_STATE" = empty ] && [ "$(cat "$SEND_TAKEN" 2>/dev/null)" = "$SEND_TOK" ]; }
 __send_is_text() { [ "$SEND_TEXT" = "$SEND_WANT" ]; }
 __send_left_text() { [ "$SEND_TEXT" != "$SEND_WANT" ] && __send_no_typed; }
-# (a plain text: under the hint, the box is empty or someone's typing while the stash may still come back; it counts only
-# once the caller's SEND_STASH_SETTLED says the stash will not)
+# (a plain text: an empty box, or text under the hint (someone's typing), while the stash may still come back; it counts
+# only once the caller's SEND_STASH_SETTLED says the stash will not. An empty box with no hint is asked too: the hint
+# can be hidden for a moment)
 __send_left_text_back() {
   [ "$SEND_TEXT" != "$SEND_WANT" ] || return 1
-  [ "$SEND_HINT" = 1 ] || return 0
+  __send_stash_pending || return 0
   [ -n "${SEND_STASH_SETTLED:-}" ] && "$SEND_STASH_SETTLED"
 }
+__send_stash_pending() { [ "$SEND_STATE" = empty ] || [ "$SEND_HINT" = 1 ]; }
 
 # __send_live [<end>]: the hook still waits for this run (the mark is not taken yet, or taken and not
 # given up), <end> (SEND_END) is not reached and the target claude (SEND_TARGET) still runs.
@@ -1148,13 +1150,18 @@ __send_until() {
       prev="$cur"
     else
       prev=''
-      { [ "$SEND_STATE" = dialog ] || [ "$SEND_STATE" = unsure ] || [ $(( ${EPOCHREALTIME/./} - t0 )) -ge "$grace" ]; } && __send_pause 1
+      # (with SEND_SETTLING, <text> gone from a box that waits for SEND_STASH_SETTLED is no step running late)
+      { [ "$SEND_STATE" = dialog ] || [ "$SEND_STATE" = unsure ] \
+        || { [ $(( ${EPOCHREALTIME/./} - t0 )) -ge "$grace" ] && ! __send_settling; }; } && __send_pause 1
     fi
     if [ "$SEND_PAUSED" = 1 ]; then sleep "$SMART_COMPACT_SEND_PAUSE_POLL_SEC"; else sleep "$SMART_COMPACT_SEND_POLL_SEC"; fi
   done
   __send_pause 0
   return 1
 }
+
+# __send_settling: SEND_SETTLING is set, the box left <text> and the stash may still come back (__send_stash_pending).
+__send_settling() { [ "${SEND_SETTLING:-0}" = 1 ] && [ "$SEND_TEXT" != "$SEND_WANT" ] && __send_stash_pending; }
 
 # __send_pause <1|0>: SEND_ON_PAUSE once per change.
 __send_pause() {

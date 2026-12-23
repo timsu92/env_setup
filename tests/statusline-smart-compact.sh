@@ -20,11 +20,13 @@ for d in deploy nolib; do
   cat > "$T/$d/hwap-helper.sh" <<'STUB'
 #!/usr/bin/env bash
 echo "${1:-default}" >> "$STUB_LOG"
+all=" $* "
 case "${1:-}" in
   current)  printf '%s\n' "$STUB_CURRENT" ;;
   accounts) printf '%s\n' "$STUB_ACCOUNTS" ;;
   emails)   printf '%s\n' "$STUB_EMAILS" ;;
-  --with-usage) printf '%s\n%s' "$STUB_DECISION" "$STUB_USAGE" ;;
+  --with-usage) printf '%s\n%s' "$STUB_DECISION" "$STUB_USAGE"
+                case "$all" in *" --emails "*) echo with-emails >> "$STUB_LOG"; printf '\n%s' "$STUB_EMAILS" ;; esac ;;
   *) printf '%s' "$STUB_DECISION" ;;
 esac
 STUB
@@ -59,7 +61,7 @@ render() {
   local dir="${1:-deploy}"
   RAW="$(printf '{"session_id":"%s","transcript_path":"%s/%s.jsonl","model":{"display_name":"M"},"workspace":{"current_dir":"%s"}}' \
       "$SID" "$ISO/projects/-sl-proj" "$SID" "$T" |
-    env STATUSLINE_COLS="${COLS:-200}" CLAUDE_CONFIG_DIR="$T/cfg" SC_CLAUDE_PID="$BARE_PID" ${BACKEND_ENV:-} \
+    env -u TERM STATUSLINE_COLS="${COLS-200}" COLUMNS="${COLUMNS_ENV:-}" CLAUDE_CONFIG_DIR="$T/cfg" SC_CLAUDE_PID="$BARE_PID" ${BACKEND_ENV:-} \
         STUB_LOG="$T/log" STUB_DECISION=ok STUB_USAGE=none \
         STUB_CURRENT="${CURRENT:-usage k1 67 0 20 0 97 99 120 3}" STUB_ACCOUNTS="" STUB_EMAILS="${EMAILS-$DEFAULT_EMAILS}" \
         "$BASH_BIN" "$T/$dir/statusline.sh" 2>/dev/null)"
@@ -479,6 +481,35 @@ new_session; wstate; rboard 1,2,3; rlist 5 g1 "$D_ALPHA"; COLS=44 render
 line_is "failed-truncated" 2 "Couldn't switch to sw-a@example.com, sw…"
 new_session; wstate; rboard 2; rlist 5 g1 "$D_ALPHA"; COLS=39 render
 line_is "failed-just-fits" 2 "Couldn't switch to sw-b@example.com"
+
+# without STATUSLINE_COLS (a test seam) the width is the COLUMNS Claude Code sets, tput or not
+new_session; wstate; rboard 1,2,3; rlist 5 g1 "$D_ALPHA"; COLS='' COLUMNS_ENV=44 render
+line_is "failed-columns-env" 2 "Couldn't switch to sw-a@example.com, sw…"
+new_session; wstate; rboard 1,2,3; rlist 5 g1 "$D_ALPHA"; COLS='' COLUMNS_ENV=200 render
+line_is "failed-columns-env-wide" 2 "Couldn't switch to sw-a@example.com, sw-b@example.com, sw-c@example.com"
+# one email in two organizations: the number tells the accounts apart
+DUP=$'1 sw-a@example.com\n2 sw-a@example.com\n3 sw-c@example.com'
+new_session; wstate; rboard 1,2,3; rlist 5 g1 "$D_ALPHA"; EMAILS="$DUP" render
+line_is "failed-duplicate-email" 2 "Couldn't switch to sw-a@example.com (account 1), sw-a@example.com (account 2), sw-c@example.com"
+new_session; wstate; rboard 2; rlist 5 g1 "$D_ALPHA"; EMAILS="$DUP" render
+line_is "failed-duplicate-email-one-failed" 2 "Couldn't switch to sw-a@example.com (account 2)"
+# the emails come with the render's one --with-usage call, asked for only when the red line shows
+new_session; wstate; rboard 2; rlist 5 g1 "$D_ALPHA"; render
+[ "$(grep -c '^emails$' <<<"$CALLS")" = 0 ] && [ "$(grep -c '^--with-usage$' <<<"$CALLS")" = 1 ] && [ "$(grep -c '^with-emails$' <<<"$CALLS")" = 1 ] \
+  && ok "failed-emails-in-usage-call" || bad "failed-emails-in-usage-call" "$CALLS"
+new_session; wstate; rboard; rlist 5 g1 "$D_ALPHA"; render
+[ "$(grep -c '^with-emails$' <<<"$CALLS")" = 0 ] && ok "failed-none: no emails asked" || bad "failed-none: emails asked" "$CALLS"
+# with the real helper and the fake cswap: one `cswap list` for a render with the red line, and the
+# usage line is still read right with the email lines after it
+mkdir -p "$T/real"
+cp "$FILES/statusline.sh" "$FILES/common-helpers.sh" "$FILES/hwap-helper.sh" "$T/real/"
+chmod +x "$T/real/statusline.sh" "$T/real/hwap-helper.sh"
+printf '{"accounts":[{"number":1,"email":"ic-test@example.invalid","active":true,"usageStatus":"ok","usage":{"fiveHour":{"pct":31},"sevenDay":{"pct":52}},"usageAgeSeconds":3},{"number":2,"email":"sw-b@example.com","active":false}]}' > "$T/cswap.json"
+new_session; fstate; rboard 2; rlist 5 g1 "$D_ALPHA"; : > "$T/cswap.log"
+STUB_JSON="$T/cswap.json" FAKE_LOG="$T/cswap.log" render real
+line_is "failed-real-helper" 2 "Couldn't switch to sw-b@example.com"
+has "$(line_of 3)" '31%/52%' && ok "failed-real-helper: usage still read" || bad "failed-real-helper: usage" "$TXT"
+[ "$(grep -c '^cswap list' "$T/cswap.log")" = 1 ] && ok "failed-real-helper: one cswap list" || bad "failed-real-helper: cswap calls" "$(cat "$T/cswap.log")"
 
 # no board: the list file alone changes nothing
 rreset; new_session; fstate; rlist 5 g1 "$D_ALPHA"; render; WITH="$SAME"

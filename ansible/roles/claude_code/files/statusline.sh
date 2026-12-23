@@ -12,9 +12,9 @@ __HELPERS_LIB="$(dirname "${BASH_SOURCE[0]}")/common-helpers.sh"
 INPUT="$(cat)"
 export INPUT_JSON="$INPUT"
 
-# Terminal width for flex-spacer math. Honors STATUSLINE_COLS env override
-# (used by parity tests); otherwise tries tput, finally falls back to 80.
-STATUSLINE_COLS=${STATUSLINE_COLS:-$(tput cols 2>/dev/null || echo 80)}
+# Terminal width. Honors STATUSLINE_COLS env override (used by tests); otherwise
+# the COLUMNS Claude Code sets, then tput, finally 80.
+STATUSLINE_COLS=${STATUSLINE_COLS:-${COLUMNS:-$(tput cols 2>/dev/null || echo 80)}}
 
 # Visible-character length: strip CSI SGR sequences then count chars.
 # Wide glyphs (emoji, CJK) count as 1 column — same simplification as the
@@ -692,18 +692,6 @@ __round_info() {
 }
 # A waiting that expired lost its PostCompact, whose gate wrote the list file: what it waited for is over.
 [ "$__sc_raw_phase" = waiting ] && [ "$__sc_phase" != waiting ] || __round_info
-# The accounts this round failed to switch to, on a line of their own between the first and the
-# second: shown while this session waits for the round or for an account. Cut to 4 columns short of
-# the terminal, where Claude Code would cut it with … as well. Without common-helpers.sh __rd_failed
-# is empty. The emails are asked for only then.
-if [ -n "$__rd_failed" ] && { [ "$__rd_n" -gt 0 ] || [ "$__sc_phase" = waiting ]; }; then
-  __emails=""
-  [ ! -x "$__HELPER_PATH" ] || __emails="$("$__HELPER_PATH" emails)"
-  __emit '1;38;2;224;104;104' "$(__truncate "Couldn't switch to $(__account_names "$__rd_failed" "$__emails" "account ")" $((STATUSLINE_COLS - 4)))"
-  __reset
-  printf '\n'
-  __reset
-fi
 five_hour_pct="$(__field 'rate_limits.five_hour.used_percentage')"
 seven_day_pct="$(__field 'rate_limits.seven_day.used_percentage')"
 __five_resets="$(__field 'rate_limits.five_hour.resets_at')"
@@ -714,12 +702,30 @@ __stdin_p5="$five_hour_pct"; __stdin_p7="$seven_day_pct"
 __stdin_r5="$(__norm_int "$__five_resets")"; __stdin_r7="$(__norm_int "$__seven_resets")"
 # One hwap-helper.sh call per render: its first line is the pause/switch answer
 # used further down, its second line is the active cswap account's usage.
+# The accounts this round failed to switch to are shown while this session waits for the round or for
+# an account. Their emails come with the same call, asked for only then. Without common-helpers.sh
+# __rd_failed is empty.
+__failed_shown=0
+if [ -n "$__rd_failed" ] && { [ "$__rd_n" -gt 0 ] || [ "$__sc_phase" = waiting ]; }; then __failed_shown=1; fi
 __helper=""
 __helper_usage=""
 if [ -x "$__HELPER_PATH" ]; then
-  __helper_out="$("$__HELPER_PATH" --with-usage --stdin-resets "$__stdin_r5" "$__stdin_r7")"
+  __helper_args=(--with-usage --stdin-resets "$__stdin_r5" "$__stdin_r7")
+  [ "$__failed_shown" = 0 ] || __helper_args+=(--emails)
+  __helper_out="$("$__HELPER_PATH" "${__helper_args[@]}")"
   __helper="${__helper_out%%$'\n'*}"
   case "$__helper_out" in *$'\n'*) __helper_usage="${__helper_out#*$'\n'}" ;; esac
+fi
+# A line of their own between the first and the second. Cut to 4 columns short of the terminal, where
+# Claude Code would cut it with … as well.
+if [ "$__failed_shown" = 1 ]; then
+  # the usage line, then one "<num> <email>" line each
+  __emails=""
+  case "$__helper_usage" in *$'\n'*) __emails="${__helper_usage#*$'\n'}" ;; esac
+  __emit '1;38;2;224;104;104' "$(__truncate "Couldn't switch to $(__account_names "$__rd_failed" "$__emails" "account ")" $((STATUSLINE_COLS - 4)))"
+  __reset
+  printf '\n'
+  __reset
 fi
 # Where the numbers come from. Mid-turn, Claude Code's own are fresh. Idle, they
 # are frozen (and may even belong to the account before a switch), so use

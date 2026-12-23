@@ -276,16 +276,22 @@ __round_read() {
 }
 
 # __account_names <list> <emails> <prefix>: how the accounts of the comma separated <list> are shown,
-# as "a, b": the email `hwap-helper.sh emails` printed for the number, else <prefix><number>. No
-# control character of an email is printed: the result goes to a terminal.
+# as "a, b": the email `hwap-helper.sh emails` printed for the number, followed by " (account
+# <number>)" when another number has the same one, else <prefix><number>. No control character of an
+# email is printed: the result goes to a terminal.
 __account_names() {
-  local num n email name out=""
+  local num n email own name out=""
   for num in ${1//,/ }; do
-    name="$3$num"
+    own="" name="$3$num"
     while read -r n email; do
-      email="${email//[[:cntrl:]]/}"
-      if [ "$n" = "$num" ] && [ -n "$email" ]; then name="$email"; break; fi
+      if [ "$n" = "$num" ] && [ -n "$email" ]; then own="$email"; break; fi
     done <<< "$2"
+    if [ -n "$own" ]; then
+      name="${own//[[:cntrl:]]/}"
+      while read -r n email; do
+        if [ "$n" != "$num" ] && [ "$email" = "$own" ]; then name+=" (account $num)"; break; fi
+      done <<< "$2"
+    fi
     out+="${out:+, }$name"
   done
   printf '%s' "$out"

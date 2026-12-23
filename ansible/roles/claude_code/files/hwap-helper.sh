@@ -138,8 +138,12 @@
 #                                 anything else - -, also a missing/unreadable file
 #   error:<reason>              cswap failed or its output is unusable (one line)
 #
-# With the single argument `emails` (used by statusline.sh and smart-compact to
-# name the accounts whose switch failed) nothing of the above is printed. Instead
+# --emails (with --with-usage, used by statusline.sh to name the accounts whose
+# switch failed) adds the lines of `emails` below after the usage line, from the
+# same `cswap list`, newline separated and without a trailing one.
+#
+# With the single argument `emails` (used by smart-compact) nothing of the above
+# is printed. Instead
 # one line per cswap account that has an email, sorted by number, each ending in
 # a newline:
 #   <num> <email>
@@ -194,6 +198,7 @@ current=0
 accounts=0
 planned=0
 emails=0
+with_emails=0
 stdin_r5=0
 stdin_r7=0
 # --exclude <list> may sit anywhere after the mode: take it out of the argument
@@ -211,6 +216,8 @@ while [ "$#" -gt 0 ]; do
       done
       shift
     fi
+  elif [ "$1" = "--emails" ]; then
+    with_emails=1
   else
     args+=("$1")
   fi
@@ -661,21 +668,25 @@ if ! command -v jq >/dev/null 2>&1; then
   [ -n "$py" ] || { emit 'error:no_json_parser'; exit 0; }
 fi
 
-if [ "$emails" = 1 ]; then
-  [ -n "$json" ] || { emit 'error:cswap_output_unparsable'; exit 0; }
-  em=""
+# The "<num> <email>" lines of $json, nothing when no account has an email.
+email_lines() {
   if [ -z "$py" ]; then
-    em="$(printf '%s' "$json" | jq -r '
+    printf '%s' "$json" | jq -r '
       (.accounts // []) | sort_by(.number)[] | select((.email // "") != "") | "\(.number) \(.email)"
-    ' 2>/dev/null)" || { emit 'error:cswap_output_unparsable'; exit 0; }
+    ' 2>/dev/null
   else
-    em="$(printf '%s' "$json" | "$py" -c '
+    printf '%s' "$json" | "$py" -c '
 import json, sys
 for a in sorted(json.load(sys.stdin).get("accounts") or [], key=lambda x: x.get("number", 0)):
     if a.get("email"):
         print("%s %s" % (a.get("number"), a["email"]))
-' 2>/dev/null)" || { emit 'error:cswap_output_unparsable'; exit 0; }
+' 2>/dev/null
   fi
+}
+
+if [ "$emails" = 1 ]; then
+  [ -n "$json" ] || { emit 'error:cswap_output_unparsable'; exit 0; }
+  em="$(email_lines)" || { emit 'error:cswap_output_unparsable'; exit 0; }
   [ -z "$em" ] || emit "$em"
   exit 0
 fi
@@ -1043,3 +1054,7 @@ PYEOF
   fi
 fi
 emit "$out" "$usage_line"
+if [ "$with_usage" = 1 ] && [ "$with_emails" = 1 ]; then
+  em="$(email_lines)" && [ -n "$em" ] && printf '\n%s' "$em"
+fi
+exit 0

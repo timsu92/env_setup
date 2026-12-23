@@ -252,6 +252,9 @@ __gate() {
     else
       result="error:hwap_helper_not_found ($__HELPER_PATH)"
     fi
+    # The list file describes a wait for the round, which only a `switch` answer leads to: any other answer
+    # leaves that wait, and a stale list would hide the statusline's `resuming in`.
+    case "$result" in switch\ *) ;; *) __round_list_drop ;; esac
     if [ "$pl" = 1 ]; then
       # Planned mode acts on a well-formed `switch <num>` for an account that has not failed, nothing else.
       [[ "$result" =~ $switch_re ]] || return 1

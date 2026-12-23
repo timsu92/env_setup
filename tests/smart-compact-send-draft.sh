@@ -267,10 +267,11 @@ ck send-copy-mode-polls-fast "fast" "$([ "$(grep -c 'display-message -p -t %3 #{
 ck send-copy-mode-asks-mode-only "few" "$([ "$(wc -l < "$CC/capcopy" 2>/dev/null || echo 0)" -le 3 ] && echo few || echo "many: $(wc -l < "$CC/capcopy")")"
 rm -f "$CC/on-capture"
 # (round 8, Codex P2) the user leaves copy mode right after a look captured the box in it (between the capture and the
-# copy mode query of that look): the next look comes at the usual pace, not after the paused 0.5 s
+# copy mode query after that look, the second one: the look's own is the first): the next look comes at the usual pace,
+# not after the paused 0.5 s
 sd 'fix the bug'; seq_set "switch 2" "switch 2" "switch 2"; rm -f "$CC/cq" "$CC/left-at" "$CC/cap-after"
 printf '%s\n' "grep -q 'send-keys -l -t %3 /compact' '$FAKE_LOG' 2>/dev/null && [ ! -e '$CC/copied' ] && { : > '$CC/copied'; echo '$COPYV' > '$CC/copy-mode'; bash '$T/cc.sh' draw; }; [ -e '$CC/left-at' ] && [ ! -e '$CC/cap-after' ] && date +%s%N > '$CC/cap-after'; exit 0" > "$CC/on-capture"
-LEAVEQ="[ -e '$CC/copied' ] || exit 0; n=\$(( \$(cat '$CC/cq' 2>/dev/null || echo 0) + 1 )); echo \$n > '$CC/cq'; [ \$n = 6 ] && { rm -f '$CC/copy-mode'; bash '$T/cc.sh' draw; date +%s%N > '$CC/left-at'; }; true"
+LEAVEQ="[ -e '$CC/copied' ] || exit 0; n=\$(( \$(cat '$CC/cq' 2>/dev/null || echo 0) + 1 )); echo \$n > '$CC/cq'; [ \$n = 2 ] && { rm -f '$CC/copy-mode'; bash '$T/cc.sh' draw; date +%s%N > '$CC/left-at'; }; true"
 FAKE_ON_COPY_QUERY="$LEAVEQ" SMART_COMPACT_SEND_WAIT_SEC=10 SMART_COMPACT_TMUX_COPY_MODE_IDLE_SEC=60 send PreToolUse --arg tool_name Bash; cc_settle
 ck send-copy-mode-left-look-soon "soon" "$([ -s "$CC/left-at" ] && [ -s "$CC/cap-after" ] && [ $(( ($(cat "$CC/cap-after") - $(cat "$CC/left-at")) / 1000000 )) -lt 300 ] && echo soon || echo "late: $(cat "$CC/left-at" "$CC/cap-after" 2>/dev/null | paste -sd' ')")"
 rm -f "$CC/on-capture"
@@ -598,6 +599,13 @@ ck cont-send-busy-unreadable-then-typed "keys=<CR> 繼續 <CR> stash=my own stas
 oc copy-then-back "[ \$n = 4 ] && { echo '$COPYV' > '$CC/copy-mode'; D; ( sleep 1; mv '$CC/stash' '$CC/rows'; mv '$CC/hint' '$CC/hint-off'; D; sleep 1; rm -f '$CC/copy-mode'; D ) </dev/null >/dev/null 2>&1 & }; true"
 SMART_COMPACT_SEND_WAIT_SEC=60 SMART_COMPACT_TMUX_COPY_MODE_IDLE_SEC=60 BUSY=1 CPC_PRE="$(oc_use copy-then-back)" cpc hint 'fix the bug'
 ck cont-send-busy-copy-mode-back "keys=<CR> 繼續 <CR> C-s box=fix the bug stash=my own stash" "keys=$(k1) box=$(cc_rows) stash=$(cc_stash)"
+# (#147 round 9) busy, copy mode while step 6 waits; the user leaves it before a look's capture (the query between two
+# looks finds it left), and that capture cannot be read; then text with no hint: that unreadable look was outside copy
+# mode, so it counts as the hint maybe hidden, and the text gets no Ctrl+S
+oc copy-left-unreadable "[ \$n = 4 ] && { echo '$COPYV' > '$CC/copy-mode'; D; }; if [ -e '$CC/leftq' ]; then m=\$(( \$(cat '$CC/lm' 2>/dev/null || echo 0) + 1 )); echo \$m > '$CC/lm'; [ \$m = 1 ] && printf 'unreadable\\n' > \"\$S\"; [ \$m = 2 ] && { echo TYPED > '$CC/rows'; mv '$CC/hint' '$CC/hint-later'; D; }; fi; true"
+LEFTQ="[ -e '$CC/copy-mode' ] || exit 0; q=\$(( \$(cat '$CC/lq' 2>/dev/null || echo 0) + 1 )); echo \$q > '$CC/lq'; [ \$q = 4 ] && { rm -f '$CC/copy-mode'; bash '$T/cc.sh' draw; : > '$CC/leftq'; }; true"
+FAKE_ON_COPY_QUERY="$LEFTQ" SMART_COMPACT_SEND_WAIT_SEC=60 SMART_COMPACT_TMUX_COPY_MODE_IDLE_SEC=60 BUSY=1 CPC_PRE="rm -f '$CC/leftq' '$CC/lm' '$CC/lq'; $(oc_use copy-left-unreadable)" cpc hint 'fix the bug'
+ck cont-send-busy-left-then-unreadable "keys=<CR> 繼續 <CR> stash=my own stash" "keys=$(k1) stash=$(cc_stash)"
 # no stash hint: Ctrl+S, 繼續, and its submit brings the draft back
 cpc nohint 'fix the bug'
 ck cont-stash "keys=C-s 繼續 <CR> box=fix the bug stash= sent=繼續" "keys=$(k1) box=$(cc_rows) stash=$(cc_stash) sent=$(cc_sent)"

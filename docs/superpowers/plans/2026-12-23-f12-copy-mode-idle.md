@@ -71,6 +71,7 @@
 - Ruling (修正第 7 輪，協調者裁決): copy mode 期間的讀不出來仍然不記「提示可能被遮住」(不恢復第 6 輪之前的做法，否則第 6 輪修的常見情況又不按)；離開 copy mode 到下一次看框之間，使用者打字或貼上、又剛好提示被蓋住、第 4 步沒讀全時會按 Ctrl+S，這個縫跟 F11 例外在 copy mode 之外接受的情況相同。為了縮小這個縫，copy mode 期間與剛離開 copy mode 的那一次，步驟用 `SMART_COMPACT_SEND_POLL_SEC` (0.05 秒) 看，不用暫停時的 0.5 秒；copy mode 期間每次只問 tmux 一次 copy mode 的值 (一次 `display-message`，計時紀錄最多每秒寫一次)，不截畫面，問到已經離開才在同一輪做完整看框 (截畫面、讀游標)，所以離開後最晚 0.05 秒內就看到框 (第 8 輪) — 代價是最長 600 秒的 copy mode 期間每秒約 20 次 `display-message`，比原本每 0.5 秒一次完整看框 (一次截畫面加三次 `display-message`) 多出約 12 次 tmux 呼叫 — 錯了的代價：縫內真的有人貼上時，那段字會被按回暫存位
 - Ruling (修正第 7 輪): armed 時還原 nudge 暫存草稿的背景程序在 copy mode 裡等待時，也登記 `box_wait_pid`，`smart-compact status` 在 armed 有存活的 `box_wait_pid` 且 pane 在 copy mode 時顯示黃色「…才接著做」；登記沿用 `__box_wait_mark`，不會蓋掉別的存活程序的紀錄 — 錯了的代價：等待期間計畫流程開始打 `/compact` 時，它自己的登記要等這個背景程序發現 phase 變了、清掉紀錄之後才寫得進去 (最多一次看框的間隔)
 - Ruling (修正第 8 輪): 背景程序在 copy mode 等待前先確認 phase 還是自己的，再去看 copy mode — 看 copy mode 本身可能送出 cancel，或發現使用者剛離開而直接回頭看框，兩者都早於原本的所有權檢查，新流程開始後舊背景程序會退出別人的 copy mode 或按 Ctrl+S — 錯了的代價：無
+- Ruling (修正第 9 輪): 送出步驟在 copy mode 裡等、問到使用者已經離開之後做的那次完整看框，若讀不出來，照一般讀不出來的規則處理 (第 6 步照樣記「提示可能被遮住」，也照暫停的 0.5 秒看)；只有截畫面時還在 copy mode、截完才離開的那一次不記、照 0.05 秒看 — 前者的截畫面已經在 copy mode 之外，讀不出來就跟平常一樣可能是提示被蓋住，不記的話第 4 步沒讀全時，下一次看到使用者打的字會被按 Ctrl+S 存進暫存位、蓋掉暫存草稿 — 錯了的代價：無
 
 ## 給下游 (F13 nudge、F14 計畫流程)
 

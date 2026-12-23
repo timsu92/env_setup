@@ -1412,9 +1412,10 @@ __send_until() {
     if [ "$cw" = 0 ]; then __box_copy_waiting "$@"; cw=$?; else cw=1; fi
     if [ "$cw" != 0 ]; then
       __send_look "$@"
-      # (the step after copy mode was left gets a whole wait too)
+      # (the step after copy mode was left gets a whole wait too. An unreadable look is asked about copy mode again:
+      # one left before this look's capture is no copy mode for it (1), only one left after it is (2))
       if [ "$SEND_STATE" != unsure ]; then cw=1
-      elif [ "$cw" != 2 ]; then __box_copy_waiting "$@"; cw=$?
+      else __box_copy_waiting "$@"; cw=$?
       fi
     fi
     # (a step that would wait in copy mode past the copy mode limit, outside the typed stretch, ends here: also over

@@ -2,7 +2,7 @@
 # behind the fake tmux, driven by FAKE_ON_SEND / FAKE_ON_CAPTURE, so a hook's
 # keys change the screen the way the spike saw Claude Code 2.1.336 do it:
 #   C-s      a draft goes to the one-slot stash and the box empties; on an
-#            empty box it pops the stash back
+#            empty box it pops the stash back, the stash hint going with it
 #   C-u      clears the last row, or removes an empty last row (N rows: 2N-1)
 #   -l text  appends to the last row; a CR submits the box (logged to
 #            $CC/submitted); a /compact submitted while $CC/busy exists is
@@ -299,7 +299,7 @@ for k in "${keys[@]}"; do
       [ -e "$CC/before-cs" ] && { append "$(cat "$CC/before-cs")"; rm -f "$CC/before-cs"; rows=(); mapfile -t rows < "$CC/rows"; }
       rm -f "$CC/cursor-row" "$CC/cursor-col"; moved=0
       if [ "${#rows[@]}" -gt 0 ]; then printf '%s\n' "${rows[@]}" > "$CC/stash"; rows=(); [ -e "$CC/hint-off" ] && mv "$CC/hint-off" "$CC/hint"
-      elif [ -e "$CC/stash" ]; then mapfile -t rows < "$CC/stash"; rm -f "$CC/stash"; fi
+      elif [ -e "$CC/stash" ]; then mapfile -t rows < "$CC/stash"; rm -f "$CC/stash"; [ -e "$CC/hint" ] && mv "$CC/hint" "$CC/hint-off"; fi
       printf '%s\n' "${rows[@]}" > "$CC/rows"; [ "${#rows[@]}" -gt 0 ] || : > "$CC/rows"
       continue ;;
     C-e) r="${rows[cr]:-}"; ccol=${#r}; goal=''; moved=1 ;;

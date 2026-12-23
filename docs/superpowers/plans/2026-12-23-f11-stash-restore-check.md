@@ -1,0 +1,80 @@
+# F11：暫存草稿沒回來時，看框與提示決定
+
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+
+**Goal:** 送出之後暫存草稿該回到框裡卻沒回來時，不再不動或空等：先看是不是預期的樣子，不是就合看框與 `draft stashed` 提示，框是空的就按一次 Ctrl+S 叫回，框裡有字就不按鍵並在紀錄寫明草稿在暫存位、怎麼叫回。
+
+**Architecture:** 三處依賴「暫存草稿會自己回來」的程式各自改判斷，共用同一組規則：
+- 強制流程 Ctrl+S 暫存後送 `/compact` 的收尾 (`__forced_after restore`，背景程序)：hook 結束後每 `SMART_COMPACT_RESTORE_POLL_SEC` (0.5 秒) 看一次，最多 `SMART_COMPACT_RESTORE_WAIT_SEC` (由 10 秒改成 2 秒)。框是輸入框草稿而沒有提示就照舊比對；框是輸入框草稿而提示還在 (compact 中打了字) 就不按鍵、寫明草稿在暫存位；到期時框還是空的就按一次 Ctrl+S
+- nudge Ctrl+S 暫存後送 `/compact` 的收尾：走同一個背景程序，所以規則相同；登記板已換輪或超過 900 秒的草稿檔也照樣交給背景程序看框，紀錄多寫一行說明它是較早一輪的
+- 送出輸入框草稿第 6 步送一般文字 (「繼續」)：框是空的或框裡有字而提示還在時，等呼叫端給的 `SEND_STASH_SETTLED` 說可以下判斷 (強制流程用 `__forced_continue_stash` 同一套：Enter 後至少 `SMART_COMPACT_CONT_SETTLE_SEC`、框靜止 1 秒、`UserPromptSubmit` hook 都結束)，就算完成、不按 Ctrl+S，結果寫在 `SEND_STASH_RESULT` (`stayed`/`typed`)，強制流程照它寫紀錄
+
+**Tech Stack:** bash、tmux、Docker (hook 全套、e2e)
+
+**Spec:** docs/superpowers/specs/2026-12-19-smart-compact-send-draft-design.md，以及 #130 的 2026-12-23 修訂留言〈暫存草稿：先照預期找，不對再看框與提示一起判斷〉
+**Ticket:** #146
+**Base:** 010383a (`feat/130-send-draft-tmux`)
+**Spike:** docs/superpowers/spikes/2026-12-23-stash-restore-after-send.md (這次搬進來的實測：各種送出之後暫存草稿都會回來，唯一留在暫存位的是 compact 中框裡打了字)
+
+## Acceptance criteria (ticket 原文)
+
+- [ ] 測試列：三處各自的「如預期回來」「文字沒從 draft 回來而框是空的 → 按一次 Ctrl+S」「文字沒從 draft 回來而框裡有使用者的字 → 不按鍵、紀錄寫明在暫存位」「提示暫時看不到」
+- [ ] 第 6 步送「繼續」後草稿沒回來時，不再等滿約 2 分鐘，紀錄不再說「繼續」沒送出
+- [ ] nudge 的收尾在登記板換輪或超過 900 秒時也留紀錄
+- [ ] e2e：compact 進行中在框裡打字 (實測唯一會讓草稿留在暫存位的情況)，compact 完草稿仍在暫存位、沒有被蓋掉，紀錄寫明怎麼叫回
+- [ ] 這次的實測報告搬進 `docs/superpowers/spikes/`
+- [ ] 文件對應段落改寫，Docker hook 全套與 e2e 通過
+
+## Global Constraints
+
+- 唯一禁止的動作是框裡有字時按 Ctrl+S (會蓋掉暫存草稿)。每次 Ctrl+S 前再看一次框還是空的 (`__forced_still empty`)
+- 暫存位空著時在空框按 Ctrl+S 沒有任何作用 (使用者確認過)，所以空框按一次不需要先確定暫存位有東西
+- 送 `/compact` 的第 6 步 (`__send_left_text`) 不改：`/compact` 之後暫存草稿本來就該留在暫存位
+- 只在 Docker 跑測試；F12 (#147) 同時在改強制流程的 copy mode，merge 時自己解衝突
+
+## 決策
+
+- Ruling: 收尾的等待改成「預期的樣子 (輸入框草稿、沒有提示) 一出現就往下走，否則每 0.5 秒重看、最多 2 秒」，`SMART_COMPACT_RESTORE_WAIT_SEC` 從 10 改 2，新增 `SMART_COMPACT_RESTORE_POLL_SEC` 0.5 — spec 修訂「不固定等幾秒」「每 0.5 秒重看，至多 2 秒」；實測暫存草稿在所有 `PostCompact` hook 結束後 0.02 到 0.08 秒回來 — 錯了的代價：別的 plugin 的 `PostCompact` hook 比我們的慢超過 2 秒時，我們在它還在跑時按 Ctrl+S 叫回草稿 (實測 `compact_type_restash`：compact 中空框按 Ctrl+S 草稿立刻回來)，結果一樣是草稿在框裡，只是早一點
+- Ruling: 到期時框是空的就按一次 Ctrl+S，不論提示在不在 — 提示在：草稿在暫存位，按了就叫回；提示不在：暫存位空的就沒有作用，被通知列蓋住就叫回，兩種都不會蓋掉東西 — 錯了的代價：使用者在這 2 秒內自己按 Ctrl+S 暫存了別的東西時，它被叫回框裡 (不遺失)
+- Ruling: 按了之後還是空的 (暫存位真的空了)，輸入框草稿讀得完整就存一份副本並在紀錄寫出路徑 — 這時草稿已經不在 Claude Code 裡，副本是唯一找得回的地方，`__draft_save` 現成 — 錯了的代價：session 目錄多一個 0600 的小檔
+- Ruling: 框是輸入框草稿而提示還在 (compact 中打了字) 就不按鍵，紀錄寫「草稿在暫存位：清空框再按 Ctrl+S」；被擋下的 prompt 也一樣，並照舊存副本 — 提示表示暫存位有東西，框裡的字是使用者打的，按 Ctrl+S 會蓋掉暫存草稿 — 錯了的代價：無 (不按鍵)
+- Ruling: 框是輸入框草稿、沒有提示、但跟存下的行不同時，在同一個 2 秒內重看提示，出現就改判成上一條；一直沒出現就照舊寫 `differs`，並補一句「若這不是你的草稿，它可能還在暫存位」 — 這是「提示暫時看不到」唯一會改變結論的情況：被通知列蓋住的提示會讓框裡打的字看起來像草稿回來了 — 錯了的代價：差異框多等最多 2 秒才寫紀錄
+- Ruling: 框一直讀不懂或是對話框，到期就不按鍵，紀錄照舊寫框的狀態並補「草稿可能還在暫存位」 — spec「仍判斷不出來就不按鍵並寫明草稿可能在暫存位」 — 錯了的代價：對話框之後才回來的草稿只有紀錄、不比對
+- Ruling: nudge 的草稿檔過期 (換輪或 900 秒) 時照樣交給背景程序，紀錄第一行說明它來自較早一輪 — ticket 要求換輪與逾時也要處理、留紀錄；新規則下唯一會按的鍵是空框的 Ctrl+S，對不相干的框也不會蓋掉東西 — 錯了的代價：過期檔對應的暫存草稿早就回來過時，多一行無關的紀錄
+- Ruling: 第 6 步送「繼續」時，框是空的而提示還在，在 `SMART_COMPACT_CONT_SETTLE_SEC` 之後、框靜止 1 秒、Enter 後 0.5 秒內開始的 `UserPromptSubmit` hook 都結束時算完成，不按 Ctrl+S — 第 6 步要的結果就是暫存草稿在暫存位 (成功時也是叫回來再存回去)，按 Ctrl+S 叫回再存回是兩個多餘的鍵；等 hook 是因為忙著時「繼續」被放行後暫存草稿才回來，太早放行的話輸入框草稿會接在它後面 — 錯了的代價：送出流程多 2.5 到 4 秒 (取代原本的約 118 秒)
+- Ruling: 第 6 步框裡有字而提示還在 (使用者在「繼續」被接受後打了字)，同樣等上一條的條件，然後不按鍵、放行，輸入框草稿接在使用者的字後面放回，紀錄寫明暫存草稿在暫存位 — 原本也是這個結果，只是等到逾時並誤報「繼續」沒送出 — 錯了的代價：被擋下的「繼續」又被使用者改過 (框不再剛好是「繼續」) 時誤判成送出，機率很低
+- Ruling: 等待條件以呼叫端給的函式 (`SEND_STASH_SETTLED`) 判斷，沒給時維持原本的「不算完成」 — 判斷 hook 還在不在跑的程式在強制流程裡，nudge 只送 `/compact`，不會走到這裡 — 錯了的代價：無
+- Ruling: 第 6 步框是輸入框草稿而沒有提示時照舊按 Ctrl+S，不另外重看提示 — 這就是第 6 步預期的樣子 (暫存草稿回來了)，重看會讓每次成功的送出多等 2 秒；被蓋住的提示加上使用者剛好打字的組合沿用文件既有的「提示被通知列蓋住時照樣按」 — 錯了的代價：提示被蓋住而使用者剛好在打字時蓋掉暫存草稿 (既有風險，沒有變大)
+
+## Review Focus
+
+- **compact 中在框裡打字** (實測唯一留在暫存位的情況)：背景程序不按 Ctrl+S，紀錄寫明怎麼叫回。測試列 `fol-typed-during-compact`、nudge 的 `nudged-stash-typed`，e2e `forced-draft-typed-during-compact`
+- **空框按 Ctrl+S 的時機**：只在 2 秒到期、按之前再看一次還是空的才按 (`fol-not-back-popped`、`nudged-stash-not-back-popped`)。框在等待中變成輸入框草稿 (晚回來) 時不按 (`fol-draft-restored` 系列沿用)
+- **第 6 步不再空等**：`cont-send-stash-stays` 在約 4 秒內結束，回傳 0，紀錄說「繼續」送出了、暫存草稿在暫存位
+- **提示暫時看不到**：差異框重看提示 (`fol-hint-late`、`nudged-stash-hint-late`)；第 6 步空框沒有提示時照舊算完成、不按鍵 (`cont-send-hint-hidden`)
+- **過期的 nudge 草稿檔**：`nudged-other-round`、`nudged-old-stamp` 改成會留紀錄
+
+---
+
+### Task 1: 強制流程與 nudge 的收尾
+
+**Files:** `ansible/roles/claude_code/files/hooks/smart-compact-forced.sh`、`tests/smart-compact-draft-restore.sh`
+
+- [ ] 紅：新增 `fol-not-back-popped`、`fol-not-back-nothing`、`fol-typed-during-compact`、`fol-hint-late`、`fol-prompt-typed`；nudge 的 `nudged-stash-not-back-popped`、`nudged-stash-typed`、`nudged-stash-hint-late`；改 `nudged-other-round`、`nudged-old-stamp` 的期待
+- [ ] 綠：`__forced_restore_class`、改寫 `__forced_after restore` 的等待、空框 Ctrl+S、`typed` 的紀錄、差異框重看提示、過期草稿檔交給背景程序
+- [ ] 舊列裡依賴「沒回來就不按鍵」的 (`fol-continue-empty`、`fol-prompt-not-restored*`) 改成暫存位真的空了 (拿掉模型的暫存)，期待多一個 C-s
+
+### Task 2: 第 6 步送「繼續」
+
+**Files:** `ansible/roles/claude_code/files/smart-compact-input-field.sh`、`hooks/smart-compact-forced.sh`、`tests/smart-compact-send-draft.sh`
+
+- [ ] 紅：`cont-send-stash-stays` (框空、提示在：回傳 0、不按第二個 C-s、幾秒內結束、紀錄不說沒送出)、`cont-send-typed` (框裡有字、提示在：不按 C-s、紀錄寫在暫存位)、`cont-send-hint-hidden`
+- [ ] 綠：`__send_look` 記下這個樣子從何時開始 (`SEND_SAME_SINCE`)、第 5 步記 Enter 的時間、`__send_left_text_back` 加 `SEND_STASH_SETTLED`、`SEND_STASH_RESULT`；強制流程 `__forced_cont_settled` 與 rc 0 的紀錄
+
+### Task 3: e2e、spike、文件
+
+- [ ] e2e `forced-draft-typed-during-compact`：compact 期間 (`compact_delay`) 在框裡打字，compact 完框裡是打的字、紀錄寫明草稿在暫存位，清空框再按 Ctrl+S 叫回原本的輸入框草稿
+- [ ] spike 搬到 `docs/superpowers/spikes/2026-12-23-stash-restore-after-send.md` (腳本一起放在同名目錄)
+- [ ] `docs/smart-compact.md`：收尾段、第 6 步、「繼續」的「等記號被拿走」改寫、nudge 的過期草稿檔、常數表
+
+## 執行紀錄

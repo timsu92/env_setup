@@ -263,7 +263,7 @@ __sc_status_rows() {
 __sc_status() {
   # shellcheck disable=SC2086  # the board fields, split on purpose (__RB_VARS)
   local $__RB_VARS
-  local sc_waiting n=0 line align="${1:-}" color="${2:-}"
+  local sc_waiting n=0 line failed align="${1:-}" color="${2:-}"
   __sc_round_load "$(date +%s)"
   if [ "$RB_exists" = 1 ]; then
     [ -z "$sc_waiting" ] || n="$(printf '%s\n' "$sc_waiting" | wc -l)"
@@ -273,7 +273,13 @@ __sc_status() {
       line="$(date -d "@$RB_started" '+%m-%d %H:%M')"
     fi
     line="等其他 session compact 完再一起切帳號：$line 開始，還在等 $n 個"
-    [ -z "$RB_failed" ] || line+="，帳號 $RB_failed 切換失敗"
+    if [ -n "$RB_failed" ]; then
+      # by email, as cswap's list has them; by number without one or when the list cannot be had
+      __helper_run emails || true
+      failed="$(__account_names "$RB_failed" "$__HELPER_OUT" '帳號 ')"
+      case "$failed" in 帳號\ *) ;; *) failed=" $failed" ;; esac
+      line+="，切換到$failed 失敗"
+    fi
     printf '%s\n' "$line"
   fi
   if [ "$align" = column ]; then

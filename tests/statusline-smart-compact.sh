@@ -20,10 +20,13 @@ for d in deploy nolib; do
   cat > "$T/$d/hwap-helper.sh" <<'STUB'
 #!/usr/bin/env bash
 echo "${1:-default}" >> "$STUB_LOG"
+all=" $* "
 case "${1:-}" in
   current)  printf '%s\n' "$STUB_CURRENT" ;;
   accounts) printf '%s\n' "$STUB_ACCOUNTS" ;;
-  --with-usage) printf '%s\n%s' "$STUB_DECISION" "$STUB_USAGE" ;;
+  emails)   printf '%s\n' "$STUB_EMAILS" ;;
+  --with-usage) printf '%s\n%s' "$STUB_DECISION" "$STUB_USAGE"
+                case "$all" in *" --emails "*) echo with-emails >> "$STUB_LOG"; printf '\n%s' "$STUB_EMAILS" ;; esac ;;
   *) printf '%s' "$STUB_DECISION" ;;
 esac
 STUB
@@ -52,14 +55,15 @@ check() { if [ "$2" = 1 ]; then echo "PASS $1"; else echo "FAIL $1 -> $3"; fail=
 SID=''; SDIR=''
 new_session() { n=$((n+1)); SID="icsl-$$-$n"; SDIR="$PROJ/$SID"; mkdir -p "$SDIR"; rm -f "$HIST"; : > "$T/log"; }
 state() { printf '%s\n' "$@" > "$SDIR/smart-compact-state"; }
+DEFAULT_EMAILS=$'1 sw-a@example.com\n2 sw-b@example.com\n3 sw-c@example.com'
 # render [deploy|nolib]: sets RAW, TXT, CALLS (helper modes, one per line)
 render() {
   local dir="${1:-deploy}"
   RAW="$(printf '{"session_id":"%s","transcript_path":"%s/%s.jsonl","model":{"display_name":"M"},"workspace":{"current_dir":"%s"}}' \
       "$SID" "$ISO/projects/-sl-proj" "$SID" "$T" |
-    env STATUSLINE_COLS=200 CLAUDE_CONFIG_DIR="$T/cfg" SC_CLAUDE_PID="$BARE_PID" ${BACKEND_ENV:-} \
+    env -u TERM STATUSLINE_COLS="${COLS-200}" COLUMNS="${COLUMNS_ENV:-}" CLAUDE_CONFIG_DIR="$T/cfg" SC_CLAUDE_PID="$BARE_PID" ${BACKEND_ENV:-} \
         STUB_LOG="$T/log" STUB_DECISION=ok STUB_USAGE=none \
-        STUB_CURRENT="${CURRENT:-usage k1 67 0 20 0 97 99 120 3}" STUB_ACCOUNTS="" \
+        STUB_CURRENT="${CURRENT:-usage k1 67 0 20 0 97 99 120 3}" STUB_ACCOUNTS="" STUB_EMAILS="${EMAILS-$DEFAULT_EMAILS}" \
         "$BASH_BIN" "$T/$dir/statusline.sh" 2>/dev/null)"
   TXT="$(printf '%s' "$RAW" | sed 's/\x1b\[[0-9;]*m//g')"
   SAME="$(printf '%s' "$TXT" | sed '1s/^[^ ]* //')"   # the first glyph is random
@@ -334,11 +338,11 @@ line2_has "round-waiting-dead" '⏸  Paused: waiting for 1 session to compact: a
 # a waiting status without a reason has no ": " after it
 new_session; fstate; rboard; rlist 5 g1 "s-b${TB}beta${TB}-${TB}waiting${TB}-"; render
 line2_has "round-waiting-no-reason" '⏸  Paused: waiting for 1 session to compact: beta'
-# only a waiting phase takes the round's label: another phase keeps its own, and its failed accounts stay off the line
+# the last line keeps its own phase label under the round's text (and under the red line, the board having failed accounts)
 new_session; state phase=armed "ledger=$LEDGER"; hist 3.3; rboard 2; rlist 5 g1 "$D_ALPHA" "$D_BETA"; render
-line3_is "round-label-only-when-waiting" '📋 2 left · budget 9 [armed]'
+[ "$(printf '%s' "$TXT" | sed -n 4p)" = '📋 2 left · budget 9 [armed]' ] && ok "round-label-only-when-waiting" || bad "round-label-only-when-waiting" "$TXT"
 new_session; state phase=standby "ledger=$LEDGER"; hist 3.3; rboard 2; rlist 5 g1 "$D_ALPHA"; render
-line3_is "round-label-standby-ledger" '📋 2 left · budget 9'
+[ "$(printf '%s' "$TXT" | sed -n 4p)" = '📋 2 left · budget 9' ] && ok "round-label-standby-ledger" || bad "round-label-standby-ledger" "$TXT"
 # only a waiting status has a reason after it
 new_session; fstate; rboard; rlist 5 g1 "s-b${TB}beta${TB}-${TB}busy${TB}leftover"; render
 line2_has "round-waiting-reason-only-when-waiting" '⏸  Paused: waiting for 1 session to compact: beta'
@@ -425,24 +429,87 @@ new_session; state phase=armed; rboard; rlist 5 g1 "$D_ALPHA"; render
 LINE2="$(line2_of)"
 has "$LINE2" 'Paused: waiting' && ok "round-paused-armed-too" || bad "round-paused-armed-too" "line2 '$LINE2'"
 
-# the failed accounts
-new_session; wstate; rboard 2,3; rlist 5 g1 "$D_ALPHA" "$D_BETA"; render
-line2_has "round-failed-waiting" "$PL · switch failed: 2,3"
-line3_is "round-failed-waiting: not again on line 3" '📋 2 left · budget 9'
-new_session; state phase=standby; rboard 2; rlist 5 g1 "$D_ALPHA" "$D_BETA"; render
-LINE2="$(line2_of)"
-has "$LINE2" '⏸  Paused: waiting for 2 sessions to compact: alpha, beta (work): permission prompt · switch failed: 2' \
-  && ok "round-failed-paused" || bad "round-failed-paused" "line2 '$LINE2'"
+# the failed accounts: a red line of their own between the first and the second line
+line_of() { printf '%s' "$TXT" | sed -n "$1p"; }
+lines() { printf '%s\n' "$TXT" | wc -l; }
+# line_is <name> <line number> <text>
+line_is() { [ "$(line_of "$2")" = "$3" ] && ok "$1" || bad "$1" "line$2 '$(line_of "$2")' want '$3'"; }
+# third_has <name> <text>: the Paused text is on line 3, below the red line
+third_has() { has "$(line_of 3)" "$2" && ok "$1" || bad "$1" "line3 '$(line_of 3)' lacks '$2'"; }
+OLD_TEXT='switch failed'
+new_session; wstate; rboard 2; rlist 5 g1 "$D_ALPHA" "$D_BETA"; render
+line_is "failed-one" 2 "Couldn't switch to sw-b@example.com"
+third_has "failed-one: the Paused text moves to line 3" "$PL "
+line_is "failed-one: the budget line moves to line 4" 4 '📋 2 left · budget 9'
+[ "$(lines)" = 4 ] && ! has "$TXT" "$OLD_TEXT" && ok "failed-one: four lines, no old text" || bad "failed-one: four lines, no old text" "$TXT"
+has "$RAW" $'\033[1;38;2;224;104;104m'"Couldn't switch to" && ok "failed-one: red" || bad "failed-one: red" "$(printf '%s' "$RAW" | od -c | head -20)"
+new_session; wstate; rboard 2,3; rlist 5 g1 "$D_ALPHA"; render
+line_is "failed-many" 2 "Couldn't switch to sw-b@example.com, sw-c@example.com"
+# an account cswap's list has no email for is named by its number
+new_session; wstate; rboard 4; rlist 5 g1 "$D_ALPHA"; render
+line_is "failed-unmapped" 2 "Couldn't switch to account 4"
+new_session; wstate; rboard 2,4; rlist 5 g1 "$D_ALPHA"; render
+line_is "failed-partly-mapped" 2 "Couldn't switch to sw-b@example.com, account 4"
+new_session; wstate; rboard 2,3; rlist 5 g1 "$D_ALPHA"; EMAILS='error:cswap_timeout' render
+line_is "failed-helper-error" 2 "Couldn't switch to account 2, account 3"
+new_session; wstate; rboard 2; rlist 5 g1 "$D_ALPHA"; EMAILS="$(printf '2 sw\033]0;x\a@example.com\r')" render
+line_is "failed-control-chars" 2 "Couldn't switch to sw]0;x@example.com"
+# a session that is not waiting itself, paused by its gate
+new_session; state phase=standby; rboard 2; rlist 5 g1 "$D_ALPHA"; render
+line_is "failed-paused" 2 "Couldn't switch to sw-b@example.com"
+third_has "failed-paused: Paused below it" '⏸  Paused: waiting for 1 session to compact: alpha'
+[ "$(lines)" = 3 ] && ok "failed-paused: three lines" || bad "failed-paused: three lines" "$TXT"
+# waiting for an account: with and without a ledger, and with a stale list
 new_session; fstate; rboard 2; render
-line3_is "round-failed-account-wait" '[switch failed: 2]'
+line_is "failed-account-wait" 2 "Couldn't switch to sw-b@example.com"
+[ "$(lines)" = 3 ] && ! has "$TXT" "$OLD_TEXT" && ok "failed-account-wait: no label line" || bad "failed-account-wait: no label line" "$TXT"
 new_session; wstate; rboard 2; render
-line3_is "round-failed-account-wait-ledger" '📋 2 left · budget 9 [switch failed: 2]'
-new_session; state phase=standby; rboard 2; render
-has "$TXT" 'switch failed' && bad "round-failed-working" "$TXT" || ok "round-failed-working"
-[ "$(printf '%s\n' "$TXT" | wc -l)" = 2 ] && ok "round-failed-working: two lines" || bad "round-failed-working: two lines" "$TXT"
-# a stale list does not count as waiting for the round, but the account wait still shows the failure
+line_is "failed-account-wait-ledger" 2 "Couldn't switch to sw-b@example.com"
+line_is "failed-account-wait-ledger: no label" 4 '📋 2 left · budget 9'
 new_session; fstate; rboard 2; rlist 40 g1 "$D_ALPHA"; render
-line3_is "round-failed-stale-list" '[switch failed: 2]'
+line_is "failed-stale-list" 2 "Couldn't switch to sw-b@example.com"
+# not waiting for the round or an account: nothing, and no extra cswap call
+new_session; state phase=standby; rboard 2; render
+! has "$TXT" "Couldn't" && [ "$(lines)" = 2 ] && ok "failed-working: nothing" || bad "failed-working: nothing" "$TXT"
+[ "$(grep -c '^emails$' <<<"$CALLS")" = 0 ] && ok "failed-working: no emails call" || bad "failed-working: emails call" "$CALLS"
+new_session; state phase=armed "ledger=$LEDGER"; hist 3.3; rboard 2; render
+! has "$TXT" "Couldn't" && ok "failed-armed: nothing" || bad "failed-armed: nothing" "$TXT"
+new_session; wstate; rboard; rlist 5 g1 "$D_ALPHA"; render
+! has "$TXT" "Couldn't" && [ "$(grep -c '^emails$' <<<"$CALLS")" = 0 ] && ok "failed-none: no line, no emails call" || bad "failed-none" "$TXT / $CALLS"
+# longer than the terminal: cut with … like Claude Code cuts every status line, 4 columns short of the width
+new_session; wstate; rboard 1,2,3; rlist 5 g1 "$D_ALPHA"; COLS=44 render
+line_is "failed-truncated" 2 "Couldn't switch to sw-a@example.com, sw…"
+new_session; wstate; rboard 2; rlist 5 g1 "$D_ALPHA"; COLS=39 render
+line_is "failed-just-fits" 2 "Couldn't switch to sw-b@example.com"
+
+# without STATUSLINE_COLS (a test seam) the width is the COLUMNS Claude Code sets, tput or not
+new_session; wstate; rboard 1,2,3; rlist 5 g1 "$D_ALPHA"; COLS='' COLUMNS_ENV=44 render
+line_is "failed-columns-env" 2 "Couldn't switch to sw-a@example.com, sw…"
+new_session; wstate; rboard 1,2,3; rlist 5 g1 "$D_ALPHA"; COLS='' COLUMNS_ENV=200 render
+line_is "failed-columns-env-wide" 2 "Couldn't switch to sw-a@example.com, sw-b@example.com, sw-c@example.com"
+# one email in two organizations: the number tells the accounts apart
+DUP=$'1 sw-a@example.com\n2 sw-a@example.com\n3 sw-c@example.com'
+new_session; wstate; rboard 1,2,3; rlist 5 g1 "$D_ALPHA"; EMAILS="$DUP" render
+line_is "failed-duplicate-email" 2 "Couldn't switch to sw-a@example.com (account 1), sw-a@example.com (account 2), sw-c@example.com"
+new_session; wstate; rboard 2; rlist 5 g1 "$D_ALPHA"; EMAILS="$DUP" render
+line_is "failed-duplicate-email-one-failed" 2 "Couldn't switch to sw-a@example.com (account 2)"
+# the emails come with the render's one --with-usage call, asked for only when the red line shows
+new_session; wstate; rboard 2; rlist 5 g1 "$D_ALPHA"; render
+[ "$(grep -c '^emails$' <<<"$CALLS")" = 0 ] && [ "$(grep -c '^--with-usage$' <<<"$CALLS")" = 1 ] && [ "$(grep -c '^with-emails$' <<<"$CALLS")" = 1 ] \
+  && ok "failed-emails-in-usage-call" || bad "failed-emails-in-usage-call" "$CALLS"
+new_session; wstate; rboard; rlist 5 g1 "$D_ALPHA"; render
+[ "$(grep -c '^with-emails$' <<<"$CALLS")" = 0 ] && ok "failed-none: no emails asked" || bad "failed-none: emails asked" "$CALLS"
+# with the real helper and the fake cswap: one `cswap list` for a render with the red line, and the
+# usage line is still read right with the email lines after it
+mkdir -p "$T/real"
+cp "$FILES/statusline.sh" "$FILES/common-helpers.sh" "$FILES/hwap-helper.sh" "$T/real/"
+chmod +x "$T/real/statusline.sh" "$T/real/hwap-helper.sh"
+printf '{"accounts":[{"number":1,"email":"ic-test@example.invalid","active":true,"usageStatus":"ok","usage":{"fiveHour":{"pct":31},"sevenDay":{"pct":52}},"usageAgeSeconds":3},{"number":2,"email":"sw-b@example.com","active":false}]}' > "$T/cswap.json"
+new_session; fstate; rboard 2; rlist 5 g1 "$D_ALPHA"; : > "$T/cswap.log"
+STUB_JSON="$T/cswap.json" FAKE_LOG="$T/cswap.log" render real
+line_is "failed-real-helper" 2 "Couldn't switch to sw-b@example.com"
+has "$(line_of 3)" '31%/52%' && ok "failed-real-helper: usage still read" || bad "failed-real-helper: usage" "$TXT"
+[ "$(grep -c '^cswap list' "$T/cswap.log")" = 1 ] && ok "failed-real-helper: one cswap list" || bad "failed-real-helper: cswap calls" "$(cat "$T/cswap.log")"
 
 # no board: the list file alone changes nothing
 rreset; new_session; fstate; rlist 5 g1 "$D_ALPHA"; render; WITH="$SAME"

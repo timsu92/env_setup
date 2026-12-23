@@ -314,12 +314,7 @@ __forced_start() {
     __forced_act "${bw[@]}"; rc=$?
     if [ "$rc" = 5 ]; then
       # (the send gave up in copy mode: this flow's pid holds the place, then the follower waits for the box)
-      if ! __forced_box_wait_claim; then
-        echo "smart-compact: the input box was left to wait for copy mode, but the state could not be written; switching without a compact" >&2
-        __forced_undo
-        rm -f "$PROMPT_FILE" "$PROMPT_IMAGES_FILE" 2>/dev/null
-        return 1
-      fi
+      if ! __forced_box_wait_claim; then __forced_copy_handover_failed; return; fi
       __forced_follow_box "${bw[@]}" || return 1
     else
       __forced_sent "$rc" || return 1
@@ -346,7 +341,9 @@ __forced_sent() {
     FORCED_UNDONE=1
     rm -f "$PROMPT_FILE" "$PROMPT_IMAGES_FILE" 2>/dev/null
   fi
-  if [ "$rc" = 3 ] && [ "$BOX_PLAN" = send ]; then
+  if [ "$rc" = 3 ] && [ "$BOX_PLAN" = send ] && [ "${SEND_COPY_GAVE_UP:-0}" = 1 ]; then
+    echo "smart-compact: /compact was typed but did not go out while the input box was in copy mode; /compact may still be at the top of the input box, above the draft that comes back: delete it before you send (a copy of the draft is in $SDIR/smart-compact-draft-sent.*.json)" >&2
+  elif [ "$rc" = 3 ] && [ "$BOX_PLAN" = send ]; then
     echo "smart-compact: /compact was typed but did not go out; it was cleared where it could be, and the draft was not sent and comes back into the input box (a copy of the prompt is in $SDIR/smart-compact-draft-sent.*.json)" >&2
   elif [ "$rc" = 3 ] && [ "$BOX_PLAN" = none ]; then
     echo "smart-compact: /compact was typed but the input box never showed it, so Enter was not pressed; it may still be in the input box" >&2
@@ -358,8 +355,8 @@ __forced_sent() {
   return 1
 }
 
-# __forced_undo [<box wait pid>]: puts back what __forced_start's write changed, only while the file still holds
-# that start. The user's flags go back only while they are as that write left them: a pause or resume
+# __forced_undo [<box wait pid>|-]: puts back what __forced_start's write changed, only while the file still holds
+# that start (with -: queued or stopping, box_wait_pid 0 or this flow's own). The user's flags go back only while they are as that write left them: a pause or resume
 # since is the user's newer word. A paused whose flag the user cleared goes back as stopped.
 # FORCED_UNDO_MARK records the state it wrote, for a later look that nothing has moved on since.
 FORCED_UNDO_MARK=''
@@ -368,7 +365,8 @@ __forced_undo() {
   __lock "$LOCK" || return 1
   __state_read "$SDIR"
   if [ "$SC_kind" = forced ] && { { [ -z "${1:-}" ] && [ "$SC_phase" = queued ]; } \
-      || { [ -n "${1:-}" ] && [ "$SC_box_wait_pid" = "$1" ] && { [ "$SC_phase" = queued ] || [ "$SC_phase" = stopping ]; }; }; }; then
+      || { [ "${1:-}" = - ] && { [ "$SC_box_wait_pid" = 0 ] || [ "$SC_box_wait_pid" = $$ ]; } && { [ "$SC_phase" = queued ] || [ "$SC_phase" = stopping ]; }; } \
+      || { [ -n "${1:-}" ] && [ "${1:-}" != - ] && [ "$SC_box_wait_pid" = "$1" ] && { [ "$SC_phase" = queued ] || [ "$SC_phase" = stopping ]; }; }; }; then
     SC_phase="$o_phase" SC_kind="$o_kind" SC_phase_at="$o_at" SC_pending_inject="$o_pend"
     if [ "$SC_pause|$SC_suppress|$SC_suppress_key|$SC_suppress_win|$SC_suppress_resets" = "$n_flags" ]; then
       SC_pause="$o_pause"
@@ -396,6 +394,19 @@ __forced_follow_box() {
     rm -f "$PROMPT_FILE" "$PROMPT_IMAGES_FILE" 2>/dev/null
     return 1
   fi
+}
+
+# __forced_copy_handover_failed: a send given up in copy mode, and box_wait_pid could not take this flow's pid for a
+# follower. The start goes back (queued or stopping, box_wait_pid 0 or this flow's own) and the blocked prompt is
+# dropped: 1, the caller switches directly. A start that cannot be put back switches nothing (its prompt kept): 0.
+__forced_copy_handover_failed() {
+  if __forced_undo -; then
+    echo "smart-compact: the input box was to wait for copy mode, but the state could not take the follower; switching without a compact" >&2
+    rm -f "$PROMPT_FILE" "$PROMPT_IMAGES_FILE" 2>/dev/null
+    return 1
+  fi
+  echo "smart-compact: the input box was to wait for copy mode, but the state could neither take the follower nor be put back; not switching" >&2
+  return 0
 }
 
 # __forced_box_wait_claim: this flow's pid into box_wait_pid of the flow __forced_start wrote (still queued or
@@ -473,7 +484,8 @@ __forced_box_wait() {
     if ! __forced_box_wait_mine "$me"; then
       __unlock; echo "smart-compact: the flow moved on, no /compact typed" >&2; return 0
     fi
-    __forced_draft_write
+    # (an empty box after a Ctrl+S that stashed the draft before copy mode came: its copy stays for after the compact)
+    if [ "$BOX_PLAN" != none ] || ! __box_draft_read "$DRAFT_FILE" || [ "$DF_mode" != stash ]; then __forced_draft_write; fi
     __unlock
     __forced_act "$@"; rc=$?
     [ "$rc" = 5 ] || break

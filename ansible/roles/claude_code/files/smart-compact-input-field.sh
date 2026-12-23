@@ -1095,7 +1095,7 @@ __box_slash_first_locked() {
 # sees the box as it stays; a caller looks at the box again rather than retrying. SEND_COPY_GAVE_UP=1 when it
 # gave up while a step still waited for the user in copy mode (SMART_COMPACT_SEND_COPY_MODE_MAX_SEC was over).
 __send_draft() {
-  local text="$1" want pre tok tmp me rc f t SEND_TOK SEND_PAUSED=0 SEND_END SEND_HARD_END SEND_COPY_CAP SEND_TYPED=0
+  local text="$1" want pre tok tmp me rc f t SEND_TOK SEND_PAUSED=0 SEND_END SEND_HARD_END SEND_COPY_CAP SEND_TYPED=0 SEND_EXTEND_NOTED=0
   SEND_COPY_GAVE_UP=0
   shift
   [ -n "${SEND_DIR:-}" ] && [ "$1" = tmux ] || return 1
@@ -1172,6 +1172,8 @@ __send_steps() {
   else
     __send_until __send_left_text_back "$@" || { __send_clear_text "$@"; return 3; }
   fi
+  # (<text> is out of the box: the copy mode limit holds again)
+  SEND_TYPED=2
   if [ "$SEND_STATE" != empty ]; then
     __send_key "$@" C-s && __send_until __send_empty "$@" || return 4
   fi
@@ -1277,9 +1279,10 @@ __send_until() {
 }
 
 # __send_extend: a step waits for the user in copy mode: the hook's end (SEND_EXTEND) moves to a full
-# SMART_COMPACT_SEND_WAIT_SEC from now, no later than SEND_COPY_CAP until <text> is typed (stopping after that would
-# leave <text> in front of the draft that comes back; once idle, copy mode is left by itself), and SEND_END and
-# SEND_HARD_END with it, only once the hook can read it: both ends stay the same.
+# SMART_COMPACT_SEND_WAIT_SEC from now, no later than SEND_COPY_CAP except while <text> is typed and not yet seen
+# gone from the box (SEND_TYPED=1: stopping then would leave <text> in front of the draft that comes back; once idle,
+# copy mode is left by itself), and SEND_END and SEND_HARD_END with it, only once the hook can read it: else both
+# ends stay the same (one note per send).
 __send_extend() {
   local want tmp
   want=$(( $(date +%s) + SMART_COMPACT_SEND_WAIT_SEC ))
@@ -1289,7 +1292,8 @@ __send_extend() {
       && { printf '%s %s\n' "$SEND_TOK" "$want" > "$tmp" && mv -f "$tmp" "$SEND_EXTEND" || { rm -f "$tmp"; false; }; } 2>/dev/null; then
     SEND_HARD_END="$want" SEND_END=$(( want - 2 ))
   else
-    echo "smart-compact: $SEND_EXTEND cannot be written; the send's wait is not moved on for copy mode" >&2
+    [ "${SEND_EXTEND_NOTED:-0}" = 1 ] || echo "smart-compact: $SEND_EXTEND cannot be written; the send's wait is not moved on for copy mode" >&2
+    SEND_EXTEND_NOTED=1
   fi
 }
 

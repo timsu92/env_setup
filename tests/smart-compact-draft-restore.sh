@@ -290,4 +290,25 @@ printf '%s\n' "grep -q '繼續' '$CC/submitted' 2>/dev/null && [ ! -e '$CC/copie
 SMART_COMPACT_TMUX_COPY_MODE_IDLE_SEC=1 fol - 'something else' interrupted=1; fol_done; cc_settle
 ck fol-copy-after-continue "keys=C-s${NL}繼續${NL}<CR>${NL}-X cancel stash-note=no" "keys=$(keys) stash-note=$(grep -q 'in the stash' "$LOG" && echo yes || echo no)"
 
+
+# (round 3, N4) the user leaves copy mode between the look that read unsure and the next one (the third copy mode query:
+# the hook's first look, the comparison's look, then the check whether to wait): the PostCompact hook compares again at
+# once and sends the CR itself, no cancel, no follower
+CQ="n=\$(( \$(cat '$CC/cq' 2>/dev/null || echo 0) + 1 )); echo \$n > '$CC/cq'; [ \$n = 3 ] && { rm -f '$CC/copy-mode'; bash '$T/cc.sh' draw; }; true"
+cc_reset 'fix the bug'; echo "$COPYV" > "$CC/copy-mode"; cc_draw
+FAKE_ON_COPY_QUERY="$CQ" SMART_COMPACT_TMUX_COPY_MODE_IDLE_SEC=30 fol 'fix the bug' -
+ck fol-copy-prompt-now-just-left "keys=<CR> follower=no" "keys=$(keys) follower=$(grep -q 'restore follower started' "$LOG" 2>/dev/null && echo yes || echo no)"
+# the same in the restore follower (the hook's look, the follower's look, then the check): it looks again and compares
+cc_reset 'something else'; echo "$COPYV" > "$CC/copy-mode"; cc_draw; reset; hw_state phase=compacting
+printf 'mode=stash\nreadable=1\nsomething else\n' > "$SDIR/smart-compact-draft"
+FAKE_ON_COPY_QUERY="$CQ" SMART_COMPACT_TMUX_COPY_MODE_IDLE_SEC=30 send PostCompact --arg trigger manual; fol_done
+ck fol-copy-restore-just-left "keys= back=yes" "keys=$(keys) back=$(log_has 'the draft is back')"
+# 繼續's Ctrl+S, then copy mode until the copy mode limit (1 s): the follower looks at the box again, and once the user
+# leaves copy mode it sends 繼續 into the box
+stash_box 'something else'; cc_hook "$T/hooks/smart-compact.sh" "$TP"; on_back "$POP"
+printf '%s\n' "grep -q 'send-keys -t %3 C-s' '$FAKE_LOG' 2>/dev/null && [ ! -e '$CC/copied' ] && { : > '$CC/copied'; echo '$COPYV' > '$CC/copy-mode'; bash '$T/cc.sh' draw; }" "$(cat "$CC/on-capture")" > "$CC/on-capture"
+( for ((i = 0; i < 200; i++)); do [ -e "$CC/copied" ] && break; sleep 0.1; done; sleep 3; rm -f "$CC/copy-mode"; bash "$T/cc.sh" draw ) & LEAVER=$!
+SMART_COMPACT_SEND_COPY_MODE_MAX_SEC=1 SMART_COMPACT_TMUX_COPY_MODE_IDLE_SEC=60 fol - 'something else' interrupted=1; fol_done; wait "$LEAVER"; cc_settle
+ck fol-copy-continue-stash-cap "again=yes cont=yes" "again=$(log_has "Ctrl+S's wait gave up") cont=$(keys | grep -q '^繼續$' && echo yes || echo no)"
+
 exit $fail

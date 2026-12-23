@@ -144,7 +144,8 @@ __sc_round_value() {
 
 # __sc_explain: "<SGR color> <說明>" of one row of __sc_status_rows, from its locals. The table, and why some
 # rows look only at sessions the round would wait for, is in docs/smart-compact.md: the first row that
-# applies, red before yellow before blue before gray before green.
+# applies, red before yellow before blue before gray before green, except that the yellow copy mode rows come
+# before the red unreadable box rows they stand in for.
 __sc_explain() {
   local mst box mw=()
   case "$board_value" in '/compact sent'*) mst=sent ;; *) mst="${board_value%%,*}" ;; esac

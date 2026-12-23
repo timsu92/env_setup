@@ -1443,6 +1443,11 @@ now=$(date +%s)
 out="$(sc "SEND_TOK='1 2 3' SEND_COPY_CAP=$((now + 100)) SEND_HARD_END=$now SEND_END=$((now - 2)) SEND_EXTEND='$T/no-such-dir/x'; __send_extend; echo \"\$SEND_HARD_END \$SEND_END\"" 2>"$T/ext.err")"
 [ "$out|$(grep -c 'cannot' "$T/ext.err")" = "$now $((now - 2))|1" ] && pass send-extend-write-fails "SEND_EXTEND cannot be written -> both ends stay, one note" || bad send-extend-write-fails "got" "$out|$(cat "$T/ext.err")"
 
+# (round 3, N3) the hook's end cannot be written: its note once per send, not at every look
+now=$(date +%s)
+sc "SEND_TOK='1 2 3' SEND_COPY_CAP=$((now + 100)) SEND_HARD_END=$now SEND_END=$((now - 2)) SEND_EXTEND='$T/no-such-dir/x'; __send_extend; sleep 1.1; __send_extend" 2>"$T/ext2.err" >/dev/null
+[ "$(grep -c 'cannot' "$T/ext2.err")" = 1 ] && pass send-extend-note-once "two failed writes a second apart -> one note" || bad send-extend-note-once "stderr" "$(cat "$T/ext2.err")"
+
 # a screen backend (a state written before smart compact dropped screen) is no backend: nothing runs screen
 : > "$SCR_LOG"
 out="$(FAKE_CURSOR='2 4' scs "__mux_inputbox_state screen 123.x 2")"

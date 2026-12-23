@@ -293,11 +293,32 @@ BW="$(hw box_wait_pid)"; case "$BW" in ''|0) ;; *) BW_PIDS+=("$BW") ;; esac
 ck copy-mode-stash-cap-waits "switched= phase=queued follower=alive" "switched=$(switched) phase=$(hw phase) follower=$(alive "$BW")"
 rm -f "$CC/on-capture" "$CC/copy-mode"; cc_draw; bw_done
 ck copy-mode-stash-cap-compact "keys=C-s${NL}/compact${NL}<CR> switched=" "keys=$(keys) switched=$(switched)"
+# (round 3, N2) the Ctrl+S had stashed the draft: the follower's empty box keeps the stash's copy for after the compact
+ck copy-mode-stash-cap-backup "mode=stash${NL}readable=1${NL}my draft" "$(draft_file | grep -v '^round=')"
 # (round 2, M4) the claim after a send given up in copy mode takes the place this flow's own pid may still hold
 reset; hw_state phase=queued box_wait_pid=0
 got="$(bash -c '. "$1"; SDIR="$2" STATE_FILE="$2/smart-compact-state" LOCK="$2/smart-compact-state.lock"
   sed -i "s/^box_wait_pid=.*/box_wait_pid=$$/" "$STATE_FILE"; __forced_box_wait_claim && echo claimed || echo failed' _ "$T/hooks/smart-compact-forced.sh" "$SDIR")"
 ck copy-mode-claim-own-pid "claimed" "$got"
+
+# (round 3, Codex P2-1) the follower could not be handed the box after a send given up in copy mode: the start goes
+# back from queued or from stopping (box_wait_pid 0 or this flow's own), the blocked prompt dropped, rc 1 (direct switch);
+# a start that cannot be put back switches nothing (rc 0) and keeps the prompt, with a note
+hof() {  # <phase> [readonly]: __forced_copy_handover_failed on a fresh forced start in <phase>
+  reset; hw_state "phase=$1" interrupted=1 box_wait_pid=0; printf 'p' > "$SDIR/smart-compact-prompt"
+  bash -c '. "$1"; SDIR="$2" STATE_FILE="$2/smart-compact-state" LOCK="$2/smart-compact-state.lock" PROMPT_FILE="$2/smart-compact-prompt" PROMPT_IMAGES_FILE="$2/x"
+    o_phase=standby o_kind= o_at=0 o_pend= o_pause=0 o_sup=0 o_skey= o_swin= o_sres=0 o_sp=0 o_int=0 o_pc=0 n_flags="0|0|||0"
+    sed -i "s/^box_wait_pid=.*/box_wait_pid=$$/" "$STATE_FILE"
+    [ "${3:-}" != readonly ] || { chmod 555 "$SDIR"; chmod 444 "$STATE_FILE"; }
+    __forced_copy_handover_failed; echo "rc=$?"' _ "$T/hooks/smart-compact-forced.sh" "$SDIR" "${2:-}" 2>"$T/hof.err"
+  chmod 755 "$SDIR" 2>/dev/null; chmod 644 "$SDIR/smart-compact-state" 2>/dev/null
+}
+got="$(hof queued)"
+ck copy-handover-failed-queued "rc=1 standby prompt=gone" "$got $(hw phase) prompt=$([ -e "$SDIR/smart-compact-prompt" ] && echo kept || echo gone)"
+got="$(hof stopping)"
+ck copy-handover-failed-stopping "rc=1 standby prompt=gone" "$got $(hw phase) prompt=$([ -e "$SDIR/smart-compact-prompt" ] && echo kept || echo gone)"
+got="$(hof queued readonly)"
+ck copy-handover-failed-unwritable "rc=0 queued prompt=kept note=yes" "$got $(hw phase) prompt=$([ -e "$SDIR/smart-compact-prompt" ] && echo kept || echo gone) note=$(grep -q 'not switching' "$T/hof.err" && echo yes || echo no)"
 
 # ---- no tmux: the direct switch, as before ----
 reset; cc_reset; unsure_on; seq_set "switch 2" "switch 2" "switch 2"

@@ -35,7 +35,8 @@
 # script's status (0 with no script), so a model can say whether the command left the mode.
 # A `display-message` whose format holds `copy_cursor` must be exactly __box_copy_mode's query (else it fails); it prints
 # `<pane_in_mode of the cursor answer>|<copy>`, <copy> being $FAKE_SCREEN_DIR/<pane>.copy when that file
-# exists, else $FAKE_COPY, else `copy-mode|0|0|0|0||||` (the rest of that query's format: pane_mode,
+# exists, else $FAKE_COPY, else `copy-mode|0|0|0|0||||` ($FAKE_ON_COPY_QUERY, when set, is run with bash first, so
+# a test can leave the mode right at that look; the rest of that query's format: pane_mode,
 # scroll_position, copy_cursor_x/y, selection_present, selection_start_x/y, selection_end_x/y).
 # $FAKE_ECHO_TYPED, when set, is a file holding the text typed into the box since the last CR: a
 # `send-keys -l <text>` other than a lone CR adds <text> to it, a lone CR empties it, and while it holds
@@ -135,6 +136,11 @@ for ((n = 1; n <= $#; n++)); do
         # (the exact format of __BOX_COPY_MODE_FMT: a changed query must change this fake too)
         [ "${*: -1}" = '#{pane_in_mode}|#{pane_mode}|#{scroll_position}|#{copy_cursor_x}|#{copy_cursor_y}|#{selection_present}|#{selection_start_x}|#{selection_start_y}|#{selection_end_x}|#{selection_end_y}' ] \
           || { echo "fake tmux: unknown copy mode format: ${*: -1}" >&2; exit 1; }
+        # (a test's script run first, the way $FAKE_ON_CAPTURE is for captures)
+        if [ -n "${FAKE_ON_COPY_QUERY:-}" ]; then
+          bash -c "$FAKE_ON_COPY_QUERY"
+          [ -z "${FAKE_SCREEN_DIR:-}" ] || [ -z "$target" ] || [ ! -r "$FAKE_SCREEN_DIR/$target.cursor" ] || cursor="$(cat "$FAKE_SCREEN_DIR/$target.cursor")"
+        fi
         read -r _ _ inmode _ <<< "$cursor"
         copy="${FAKE_COPY:-copy-mode|0|0|0|0||||}"
         if [ -n "${FAKE_SCREEN_DIR:-}" ] && [ -n "$target" ] && [ -r "$FAKE_SCREEN_DIR/$target.copy" ]; then

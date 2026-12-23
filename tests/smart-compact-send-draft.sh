@@ -220,6 +220,23 @@ SMART_COMPACT_SEND_WAIT_SEC=5 SMART_COMPACT_SEND_COPY_MODE_MAX_SEC=3 SMART_COMPA
 ck send-copy-mode-typed-waits "keys=<CR> /compact -X cancel <CR> C-s box=fix the bug switched= phase=queued" \
   "keys=$(k1) box=$(cc_rows) switched=$(switched) phase=$(hw phase)"
 
+# (round 3, Codex P2-2) copy mode once /compact is in (the box left it) and the stash is being put back: the limit
+# applies again, so the send ends at it (rc 4: the compact went in, nothing typed again), no endless wait, no switch
+sd 'fix the bug'; seq_set "switch 2" "switch 2" "switch 2"
+printf '%s\n' "grep -q 'send-keys -t %3 C-s' '$FAKE_LOG' 2>/dev/null && [ ! -e '$CC/copied' ] && { : > '$CC/copied'; echo '$COPYV' > '$CC/copy-mode'; bash '$T/cc.sh' draw; }; exit 0" > "$CC/on-capture"
+SMART_COMPACT_SEND_WAIT_SEC=5 SMART_COMPACT_SEND_COPY_MODE_MAX_SEC=4 SMART_COMPACT_TMUX_COPY_MODE_IDLE_SEC=60 send_bg PreToolUse --arg tool_name Bash
+ended="$(hook_done 20 && echo ended || echo running)"
+ck send-copy-mode-queued-capped "ended compact=1 switched= phase=queued" "$ended compact=$(grep -c "send-keys -l -t %3 /compact" "$FAKE_LOG") switched=$(switched) phase=$(hw phase)"
+rm -f "$CC/on-capture" "$CC/copy-mode"; bash "$T/cc.sh" draw; [ "$ended" = ended ] || { kill "$HOOK_PID" 2>/dev/null; wait "$HOOK_PID" 2>/dev/null; }
+# (round 3, N1) the hook's end cannot be moved on (its file cannot be written): a send in copy mode after /compact is
+# typed gives up at the hook's own end, and the note says /compact may still be at the top of the box
+sd 'fix the bug'; seq_set "switch 2" "switch 2" "switch 2"
+mkdir -p "$SDIR/smart-compact-send-extend"; chmod 555 "$SDIR/smart-compact-send-extend"
+printf '%s\n' "grep -q 'send-keys -l -t %3 /compact' '$FAKE_LOG' 2>/dev/null && [ ! -e '$CC/copied' ] && { : > '$CC/copied'; echo '$COPYV' > '$CC/copy-mode'; bash '$T/cc.sh' draw; }; exit 0" > "$CC/on-capture"
+SMART_COMPACT_SEND_WAIT_SEC=4 SMART_COMPACT_TMUX_COPY_MODE_IDLE_SEC=60 send PreToolUse --arg tool_name Bash; cc_settle
+ck send-copy-mode-no-extend-note "note=yes copy=yes" "note=$(grep -q 'may still be at the top of the input box' "$T/err" && echo yes || echo no) copy=$(grep -q 'smart-compact-draft-sent' "$T/err" && echo yes || echo no)"
+chmod 755 "$SDIR/smart-compact-send-extend"; rm -f "$CC/on-capture" "$CC/copy-mode"; bash "$T/cc.sh" draw
+
 # ---- round 1 of the review ----
 # (I2) the user types right after the draft went out (a turn runs, so the stash stays in its slot and its hint stays
 # on screen): that text is the user's, so no Ctrl+S, which would overwrite the stash; the step pauses until the hook's

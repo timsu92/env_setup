@@ -1417,6 +1417,32 @@ out="$out $(FAKE_SCREEN_DIR="$MD" SMART_COMPACT_TMUX_COPY_MODE_IDLE_SEC=30 BOX_L
   sc "__box_copy_waiting tmux /tmp/s %3 && echo waiting || echo no")"
 [ "$out" = "no waiting" ] && pass box-copy-waiting-copy-only "clock-mode -> not a wait for the user; copy mode -> waiting" || bad box-copy-waiting-copy-only "got" "$out"
 
+# (round 2, M1) copy mode left between the look that read unsure and the next one: "just left", the caller reads again
+cw() { FAKE_SCREEN_DIR="$MD" FAKE_ON_SEND="printf '2 4 0\n' > '$MD/%3.cursor'" SMART_COMPACT_TMUX_COPY_MODE_IDLE_SEC="${IDLE:-30}" \
+  BOX_LEAVE_COPY_MODE=idle BOX_COPY_MODE_DIR="$CMD" sc "__box_copy_waiting tmux /tmp/s %3; echo \$?"; }
+cm_reset '2 4 1'; cw >/dev/null; printf '2 4 0\n' > "$MD/%3.cursor"; out="$(cw) $(cw)"
+[ "$out" = "2 1" ] && pass box-copy-waiting-user-left "left by hand since the last look -> 2 (read again), then 1 (not a wait)" || bad box-copy-waiting-user-left "got" "$out"
+cm_reset '2 4 1'; IDLE=0.3 cw >/dev/null; sleep 0.4; out="$(IDLE=0.3 cw)"
+[ "$out|$(xkeys)" = "2|1" ] && pass box-copy-waiting-idle-left "the idle time runs out at this look: cancelled -> 2 (read again)" || bad box-copy-waiting-idle-left "got" "$out|$(cat "$FAKE_LOG")"
+# (round 2, M6) the timer kept in the temp dir: dropped too when the user leaves, and its note printed once
+cm_reset '2 4 1'; rm -f "$SC_TMP_BASE"/smart-compact-box-*.copy-mode
+cmx >/dev/null; n1="$(grep -c 'copy mode' "$T/cmx.err")"
+printf 'copy-mode|0|9|9|0||||\n' > "$MD/%3.copy"; cmx >/dev/null; n2="$(grep -c 'copy mode' "$T/cmx.err")"
+had="$(ls "$SC_TMP_BASE"/smart-compact-box-*.copy-mode 2>/dev/null | wc -l)"
+printf '2 4 0\n' > "$MD/%3.cursor"
+FAKE_SCREEN_DIR="$MD" BOX_LEAVE_COPY_MODE=idle BOX_COPY_MODE_DIR="$T/no-such-dir" sc "__mux_inputbox_state tmux /tmp/s %3" >/dev/null
+left="$(ls "$SC_TMP_BASE"/smart-compact-box-*.copy-mode 2>/dev/null | wc -l)"
+[ "$n1|$n2|$had|$left" = "1|0|1|0" ] && pass copy-idle-fallback-once-cleared "temp dir timer: one note (none when the values change), dropped when the user leaves" || bad copy-idle-fallback-once-cleared "n1|n2|had|left" "$n1|$n2|$had|$left"
+# (round 2, M3) Ctrl+S's wait for an empty box in copy mode stops at SMART_COMPACT_SEND_COPY_MODE_MAX_SEC: 1, BOX_COPY_GAVE_UP=1
+cm_reset '2 4 1'; t0=$(date +%s)
+out="$(FAKE_SCREEN_DIR="$MD" SMART_COMPACT_TMUX_COPY_MODE_IDLE_SEC=30 SMART_COMPACT_SEND_COPY_MODE_MAX_SEC=1 BOX_LEAVE_COPY_MODE=idle BOX_COPY_MODE_DIR="$CMD" \
+  sc "__box_cleared tmux /tmp/s %3; echo \"rc=\$? gave_up=\$BOX_COPY_GAVE_UP\"")"
+[ "$out|$([ $(( $(date +%s) - t0 )) -le 4 ] && echo soon)" = "rc=1 gave_up=1|soon" ] && pass box-cleared-copy-cap "copy mode past the send's copy mode limit (1 s) -> 1 with BOX_COPY_GAVE_UP=1" || bad box-cleared-copy-cap "got" "$out"
+# (round 2, M5) the hook's end cannot be written: the control side does not move its own end either (and says so)
+now=$(date +%s)
+out="$(sc "SEND_TOK='1 2 3' SEND_COPY_CAP=$((now + 100)) SEND_HARD_END=$now SEND_END=$((now - 2)) SEND_EXTEND='$T/no-such-dir/x'; __send_extend; echo \"\$SEND_HARD_END \$SEND_END\"" 2>"$T/ext.err")"
+[ "$out|$(grep -c 'cannot' "$T/ext.err")" = "$now $((now - 2))|1" ] && pass send-extend-write-fails "SEND_EXTEND cannot be written -> both ends stay, one note" || bad send-extend-write-fails "got" "$out|$(cat "$T/ext.err")"
+
 # a screen backend (a state written before smart compact dropped screen) is no backend: nothing runs screen
 : > "$SCR_LOG"
 out="$(FAKE_CURSOR='2 4' scs "__mux_inputbox_state screen 123.x 2")"

@@ -149,9 +149,9 @@ __mux_inputbox_state() {
         fi ;;
       esac
       # (out of any mode: a timer kept from before is dropped, so coming back into copy mode starts over)
-      if [ "$__mode" = 0 ] && [ "${BOX_LEAVE_COPY_MODE:-0}" = idle ] && [ -n "${BOX_COPY_MODE_DIR:-}" ] \
-          && [ -e "$BOX_COPY_MODE_DIR/smart-compact-copy-mode" ]; then
-        rm -f "$BOX_COPY_MODE_DIR/smart-compact-copy-mode" 2>/dev/null
+      if [ "$__mode" = 0 ] && [ "${BOX_LEAVE_COPY_MODE:-0}" = idle ] && [ -n "${BOX_COPY_MODE_DIR:-}" ]; then
+        __leave="$(__box_copy_file "$2" "$3" "$BOX_COPY_MODE_DIR")"
+        [ ! -e "$__leave" ] || rm -f "$__leave" 2>/dev/null
       fi
       case "$__y" in ''|*[!0-9]*) printf unsure; return 0 ;; esac
       [ "$__mode" = 0 ] || { printf unsure; return 0; }
@@ -200,17 +200,24 @@ __BOX_COPY_MODE_FMT='#{pane_in_mode}|#{pane_mode}|#{scroll_position}|#{copy_curs
 #                cannot be read; either way the timer is dropped and starts again at the next look
 # BOX_PANE_MODE is the pane's #{pane_mode} as read (e.g. copy-mode, clock-mode).
 SMART_COMPACT_TMUX_COPY_MODE_STALE_SEC="${SMART_COMPACT_TMUX_COPY_MODE_STALE_SEC:-30}"
-__box_copy_mode() {
-  local f="$3/smart-compact-copy-mode" q inmode sig now idle stale k='' t1='' t2='' osig='' since tmp every fb=0 go=0
-  if [ ! -d "$3" ] || [ ! -w "$3" ]; then
-    f="$(__box_key "$1" "$2").copy-mode" fb=1
-    mkdir -p "${f%/*}" 2>/dev/null
+# __box_copy_file <socket> <pane> <dir>: where __box_copy_mode keeps that pane's timer: <dir>/smart-compact-copy-mode,
+# or a file of the pane's under the temp dir when <dir> cannot be written.
+__box_copy_file() {
+  if [ -d "$3" ] && [ -w "$3" ]; then printf '%s' "$3/smart-compact-copy-mode"
+  else printf '%s' "$(__box_key "$1" "$2").copy-mode"
   fi
+}
+# BOX_COPY_LEFT=1 when this look found copy mode left since the last one (by the user, or by its own cancel).
+__box_copy_mode() {
+  local f q inmode sig now idle stale k='' t1='' t2='' osig='' since tmp every fb=0 go=0
+  BOX_COPY_LEFT=0
+  f="$(__box_copy_file "$1" "$2" "$3")"
+  if [ "$f" != "$3/smart-compact-copy-mode" ]; then fb=1; mkdir -p "${f%/*}" 2>/dev/null; fi
   q="$(tmux -S "$1" display-message -p -t "$2" "$__BOX_COPY_MODE_FMT" 2>/dev/null)" || { rm -f "$f" 2>/dev/null; printf stuck; return 2; }
   inmode="${q%%|*}" sig="${q#*|}"
   BOX_PANE_MODE="${sig%%|*}"
   case "$inmode" in
-    0) rm -f "$f" 2>/dev/null; printf off; return 0 ;;
+    0) [ ! -e "$f" ] || BOX_COPY_LEFT=1; rm -f "$f" 2>/dev/null; printf off; return 0 ;;
     ''|*[!0-9]*) rm -f "$f" 2>/dev/null; printf stuck; return 2 ;;
   esac
   now="${EPOCHREALTIME/./}" idle="$(__sec_us "$SMART_COMPACT_TMUX_COPY_MODE_IDLE_SEC")"
@@ -226,7 +233,7 @@ __box_copy_mode() {
   if [ "$go" = 0 ] && { [ "$since" != "$t1" ] || [ $((now - t2)) -ge "$every" ]; }; then
     if tmp="$(mktemp "$f.XXXXXX" 2>/dev/null)" \
         && { printf '%s\n%s %s\n%s\n' "$1 $2" "$since" "$now" "$sig" > "$tmp" && mv -f "$tmp" "$f" || { rm -f "$tmp"; false; }; } 2>/dev/null; then
-      [ "$fb" = 0 ] || [ "$since" = "$t1" ] || echo "smart-compact: $3 cannot be written; the copy mode timer of pane $2 is kept in $f" >&2
+      [ "$fb" = 0 ] || [ -n "$k" ] || echo "smart-compact: $3 cannot be written; the copy mode timer of pane $2 is kept in $f" >&2
     else
       echo "smart-compact: the copy mode timer of pane $2 cannot be kept anywhere ($f); leaving copy mode now" >&2
       go=1
@@ -238,19 +245,32 @@ __box_copy_mode() {
     q="$(tmux -S "$1" display-message -p -t "$2" '#{cursor_x} #{cursor_y} #{pane_in_mode}' 2>/dev/null)"
     read -r _ _ q _ <<< "$q"
     [ "$q" = 0 ] || { printf stuck; return 2; }
+    BOX_COPY_LEFT=1
     printf off; return 0
   fi
   printf wait; return 1
 }
 
-# __box_copy_waiting <backend words...>: the caller asked to wait for copy mode (BOX_LEAVE_COPY_MODE=idle with
-# BOX_COPY_MODE_DIR) and the user is not idle in it yet (one more look, __box_copy_mode's wait, with the pane in
-# copy-mode or view-mode: a mode such as clock-mode is an unreadable box as before, not someone reading).
+# __box_copy_waiting <backend words...>: after a look that read unsure, whether that was the user in copy mode, for
+# callers that asked to wait for it (BOX_LEAVE_COPY_MODE=idle with BOX_COPY_MODE_DIR). One more look
+# (__box_copy_mode). 0: the user is not idle in it yet, with the pane in copy-mode or view-mode (a mode such as
+# clock-mode is an unreadable box as before, not someone reading). 2: copy mode was left since the look before (by
+# the user, or by the cancel of this look): look at the box again. 1: neither.
 __box_copy_waiting() {
   local rc
   [ "${BOX_LEAVE_COPY_MODE:-0}" = idle ] && [ -n "${BOX_COPY_MODE_DIR:-}" ] && [ "$1" = tmux ] || return 1
   __box_copy_mode "$2" "$3" "$BOX_COPY_MODE_DIR" >/dev/null; rc=$?
+  [ "$rc" != 0 ] || [ "$BOX_COPY_LEFT" != 1 ] || return 2
   [ "$rc" = 1 ] && { [ "$BOX_PANE_MODE" = copy-mode ] || [ "$BOX_PANE_MODE" = view-mode ]; }
+}
+
+# __box_in_copy_mode <socket> <pane>: the pane is in copy-mode or view-mode now. Only looks (no timer, no key).
+__box_in_copy_mode() {
+  local q m
+  q="$(tmux -S "$1" display-message -p -t "$2" "$__BOX_COPY_MODE_FMT" 2>/dev/null)" || return 1
+  m="${q#*|}"; m="${m%%|*}"
+  case "${q%%|*}" in ''|0|*[!0-9]*) return 1 ;; esac
+  [ "$m" = copy-mode ] || [ "$m" = view-mode ]
 }
 
 # A CR that Claude Code reads together with the text typed before it becomes a newline in the box, not a
@@ -410,13 +430,22 @@ __box_draft_read() {
 
 # __box_cleared <backend words...>: waits up to 1 s for the box to read
 # empty (or a placeholder: nothing typed). Looks while the user works in copy mode (__box_copy_waiting) do
-# not count: the wait goes on until copy mode is left.
+# not count: the wait goes on until copy mode is left, for up to SMART_COMPACT_SEND_COPY_MODE_MAX_SEC, then 1 with
+# BOX_COPY_GAVE_UP=1.
 __box_cleared() {
-  local i=0
+  local i=0 cap rc
+  BOX_COPY_GAVE_UP=0
+  cap=$(( $(date +%s) + SMART_COMPACT_SEND_COPY_MODE_MAX_SEC ))
   while [ "$i" -lt 10 ]; do
     case "$(__mux_inputbox_state "$@")" in
       empty|placeholder) return 0 ;;
-      unsure) if __box_copy_waiting "$@"; then sleep 0.5; continue; fi ;;
+      unsure)
+        __box_copy_waiting "$@"; rc=$?
+        if [ "$rc" = 0 ]; then
+          [ "$(date +%s)" -lt "$cap" ] || { BOX_COPY_GAVE_UP=1; return 1; }
+          sleep 0.5; continue
+        fi
+        [ "$rc" != 2 ] || continue ;;
     esac
     sleep 0.1; i=$((i + 1))
   done
@@ -1066,7 +1095,7 @@ __box_slash_first_locked() {
 # sees the box as it stays; a caller looks at the box again rather than retrying. SEND_COPY_GAVE_UP=1 when it
 # gave up while a step still waited for the user in copy mode (SMART_COMPACT_SEND_COPY_MODE_MAX_SEC was over).
 __send_draft() {
-  local text="$1" want pre tok tmp me rc f t SEND_TOK SEND_PAUSED=0 SEND_END SEND_HARD_END SEND_COPY_CAP
+  local text="$1" want pre tok tmp me rc f t SEND_TOK SEND_PAUSED=0 SEND_END SEND_HARD_END SEND_COPY_CAP SEND_TYPED=0
   SEND_COPY_GAVE_UP=0
   shift
   [ -n "${SEND_DIR:-}" ] && [ "$1" = tmux ] || return 1
@@ -1131,6 +1160,7 @@ __send_steps() {
   fi
   # 5. the hook has the mark and the box is empty: <text>, exactly, then Enter
   __send_until __send_taken_empty "$@" || return 2
+  SEND_TYPED=1
   __send_live && __mux_type "$@" "$SEND_TEXT_RAW" || { __send_clear_text "$@"; return 2; }
   __send_until __send_is_text "$@" && __send_live && __mux_cr "$@" || { __send_clear_text "$@"; return 3; }
   # 6. the box left <text> (a blocked 繼續 never does), holds still, no text under the hint; the stash
@@ -1218,7 +1248,7 @@ __send_hook_end() {
 # within SMART_COMPACT_SEND_GRACE_SEC pauses it (SEND_ON_PAUSE 1, a look every
 # SMART_COMPACT_SEND_PAUSE_POLL_SEC) until it holds. 1 once the hook no longer waits.
 __send_until() {
-  local pred="$1" prev='' cur t0 grace g="$SMART_COMPACT_SEND_GRACE_SEC" f='' copyw=0
+  local pred="$1" prev='' cur t0 grace g="$SMART_COMPACT_SEND_GRACE_SEC" f='' copyw=0 cw
   shift
   # (the grace in microseconds, from a number such as 1 or 0.5)
   [[ "$g" != *.* ]] || f="${g#*.}"
@@ -1227,7 +1257,8 @@ __send_until() {
   while __send_live; do
     __send_look "$@"
     # (the step after copy mode was left gets a whole wait too)
-    if [ "$SEND_STATE" = unsure ] && __box_copy_waiting "$@"; then copyw=1; __send_extend
+    cw=1; [ "$SEND_STATE" != unsure ] || { __box_copy_waiting "$@"; cw=$?; }
+    if [ "$cw" = 0 ]; then copyw=1; __send_extend
     elif [ "$copyw" = 1 ]; then copyw=0; __send_extend
     fi
     if [ "$SEND_STATE" != dialog ] && [ "$SEND_STATE" != unsure ] && "$pred"; then
@@ -1245,16 +1276,21 @@ __send_until() {
   return 1
 }
 
-# __send_extend: a step waits for the user in copy mode: SEND_END and SEND_HARD_END move to a full
-# SMART_COMPACT_SEND_WAIT_SEC from now (no later than SEND_COPY_CAP), and the hook's end with them (SEND_EXTEND).
+# __send_extend: a step waits for the user in copy mode: the hook's end (SEND_EXTEND) moves to a full
+# SMART_COMPACT_SEND_WAIT_SEC from now, no later than SEND_COPY_CAP until <text> is typed (stopping after that would
+# leave <text> in front of the draft that comes back; once idle, copy mode is left by itself), and SEND_END and
+# SEND_HARD_END with it, only once the hook can read it: both ends stay the same.
 __send_extend() {
   local want tmp
   want=$(( $(date +%s) + SMART_COMPACT_SEND_WAIT_SEC ))
-  [ "$want" -le "${SEND_COPY_CAP:-0}" ] || want="${SEND_COPY_CAP:-0}"
+  [ "${SEND_TYPED:-0}" = 1 ] || [ "$want" -le "${SEND_COPY_CAP:-0}" ] || want="${SEND_COPY_CAP:-0}"
   [ "$want" -gt "$SEND_HARD_END" ] || return 0
-  SEND_HARD_END="$want" SEND_END=$(( want - 2 ))
-  tmp="$(mktemp "$SEND_EXTEND.XXXXXX" 2>/dev/null)" \
-    && { printf '%s %s\n' "$SEND_TOK" "$want" > "$tmp" && mv -f "$tmp" "$SEND_EXTEND" || rm -f "$tmp"; } 2>/dev/null
+  if tmp="$(mktemp "$SEND_EXTEND.XXXXXX" 2>/dev/null)" \
+      && { printf '%s %s\n' "$SEND_TOK" "$want" > "$tmp" && mv -f "$tmp" "$SEND_EXTEND" || { rm -f "$tmp"; false; }; } 2>/dev/null; then
+    SEND_HARD_END="$want" SEND_END=$(( want - 2 ))
+  else
+    echo "smart-compact: $SEND_EXTEND cannot be written; the send's wait is not moved on for copy mode" >&2
+  fi
 }
 
 # __send_pause <1|0>: SEND_ON_PAUSE once per change.

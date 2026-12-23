@@ -61,6 +61,44 @@ ck fol-draft-differs "keys= note=yes" "keys=$(keys) note=$(log_has 'not the draf
 stash_box 'fix the bug'; on_back "$POP"; fol 'fix the bug' 'fix the bug'; fol_done
 ck fol-prompt-restored "<CR>" "$(keys)"
 
+# ---- the draft does not come back by itself (#146) ----
+HINT='  draft stashed · ctrl+s to restore'
+# the box stays empty under the stash hint: one Ctrl+S once the wait is over pops the draft back, which is then compared
+stash_box 'something else'; echo "$HINT" > "$CC/hint"; SMART_COMPACT_RESTORE_WAIT_SEC=$EXPIRE fol - 'something else'; fol_done
+ck fol-not-back-popped "keys=C-s box=something else popped=yes back=yes" "keys=$(keys) box=$(cc_rows) popped=$(log_has 'popped it back out of the stash') back=$(log_has 'the draft is back')"
+# the stash slot is empty as well (Ctrl+S brings nothing back): the rows are kept in a copy, named in the note
+stash_box 'something else'; rm -f "$CC/stash"; SMART_COMPACT_RESTORE_WAIT_SEC=$EXPIRE fol - 'something else'; fol_done
+f="$(sed -n 's/.*did not come back to the input box.*kept in \(\/.*\)$/\1/p' "$LOG" | tail -n1)"
+ck fol-not-back-nothing "keys=C-s copy=something else" "keys=$(keys) copy=$(cat "$f" 2>/dev/null)"
+# text typed into the box during the compact (the only case seen to keep the draft in the stash, spike 2026-12-23): the
+# hint stays over the typed text; no key, the note says the draft is in the stash and how to get it back
+typed_box() { cc_reset 'TYPED'; printf '%s\n' "$@" > "$CC/stash"; echo "$HINT" > "$CC/hint"; cc_draw; }
+typed_box 'something else'; fol - 'something else'; fol_done
+ck fol-typed-during-compact "keys= box=TYPED stash=something else note=yes" "keys=$(keys) box=$(cc_rows) stash=$(cc_stash) note=$(log_has 'stayed in the stash: empty the input box, then Ctrl+S')"
+typed_box 'fix the bug'; fol 'fix the bug' 'fix the bug'; fol_done
+ck fol-prompt-typed "keys= stash=fix the bug note=yes" "keys=$(keys) stash=$(cc_stash) note=$(log_has 'the stash stayed in its slot')"
+# the hint is hidden at first (a notification over it) and shows a moment later: the typed text is not taken for the
+# draft back (no "not the draft as it was" alone), the note says the draft is in the stash
+typed_box 'something else'; mv "$CC/hint" "$CC/hint-later"; cc_draw; on_back "mv '$CC/hint-later' '$CC/hint'; bash '$T/cc.sh' draw" 4
+fol - 'something else'; fol_done
+ck fol-hint-late "keys= note=yes" "keys=$(keys) note=$(log_has 'stayed in the stash: empty the input box, then Ctrl+S')"
+# (#146 review) a message gets queued right after the follower's Ctrl+S: the look after the key handles it as the first
+# look does (no 繼續, nothing compared), not as a stash that did not come back
+stash_box 'something else'; echo "$HINT" > "$CC/hint"
+printf '%s\n' "grep -q ' send-keys -t %3 C-s' '$FAKE_LOG' && [ ! -e '$CC/queued' ] && { echo later > '$CC/queued'; bash '$T/cc.sh' draw; }; true" > "$CC/on-capture"
+SMART_COMPACT_RESTORE_WAIT_SEC=$EXPIRE fol - 'something else' interrupted=1; fol_done
+ck fol-popped-then-queued "keys=C-s queued=yes compared=no" "keys=$(keys) queued=$(log_has '繼續 not sent (input box: queued)') compared=$(grep -q 'not the draft as it was' "$LOG" && echo yes || echo no)"
+# (#146 review) rows that were not the whole text (readable=0) and the hint hidden for a moment: the typed text is not taken
+# for the draft back
+typed_box 'line 7' 'line 8'; mv "$CC/hint" "$CC/hint-later"; cc_draw; on_back "mv '$CC/hint-later' '$CC/hint'; bash '$T/cc.sh' draw" 4
+reset; hw_state phase=compacting; printf 'mode=stash\nreadable=0\nline 7\nline 8\n' > "$SDIR/smart-compact-draft"
+send PostCompact --arg trigger manual; fol_done
+ck fol-unreadable-hint-late "keys= note=yes" "keys=$(keys) note=$(log_has 'stayed in the stash: empty the input box, then Ctrl+S')"
+# (#146 review) the same with a blocked prompt in the stash: the prompt is not compared as differing alone, its copy is kept
+typed_box 'fix the bug'; mv "$CC/hint" "$CC/hint-later"; cc_draw; on_back "mv '$CC/hint-later' '$CC/hint'; bash '$T/cc.sh' draw" 4
+fol 'fix the bug' 'fix the bug'; fol_done
+ck fol-prompt-hint-late "keys= note=yes kept=yes" "keys=$(keys) note=$(log_has 'stayed in its slot') kept=$(log_has 'it is kept in')"
+
 stash_box 'half typed' 'fix the bug'; on_back "$POP"; fol 'fix the bug' 'half typed'; fol_done
 ck fol-prompt-differs "keys= note=yes" "keys=$(keys) note=$(log_has 'not resubmitted (input box: differs)')"
 
@@ -71,28 +109,31 @@ printf '%s\n' "bash '$CC/pop.sh'; if [ -s '$CC/rows' ] && [ -e '$CC/seen' ]; the
 fol 'fix the bug' 'fix the bug'; fol_done
 ck fol-prompt-cleared "keys= note=yes" "keys=$(keys) note=$(log_has 'not resubmitted (input box: empty)')"
 
-# never put back (the stash was overwritten): typed back, compared, CR
-stash_box 'fix the bug'; SMART_COMPACT_RESTORE_WAIT_SEC=$EXPIRE fol 'fix the bug' 'fix the bug'; fol_done
-ck fol-prompt-not-restored "fix the bug${NL}<CR>" "$(keys)"
+# never put back (the stash was overwritten): the Ctrl+S on the empty box brings nothing back, so it is typed back,
+# compared, CR
+stash_box 'fix the bug'; rm -f "$CC/stash"; SMART_COMPACT_RESTORE_WAIT_SEC=$EXPIRE fol 'fix the bug' 'fix the bug'; fol_done
+ck fol-prompt-not-restored "C-s${NL}fix the bug${NL}<CR>" "$(keys)"
 
 # never put back, more than one line: typed back with M-Enter for the newline, compared, CR
-stash_box $'fix\nthe bug'; SMART_COMPACT_RESTORE_WAIT_SEC=$EXPIRE fol $'fix\nthe bug' $'fix\nthe bug'; fol_done
-ck fol-prompt-multiline-not-restored "keys=fix${NL}M-Enter${NL}the bug${NL}<CR> pastes=0" "keys=$(keys) pastes=$(pastes)"
+stash_box $'fix\nthe bug'; rm -f "$CC/stash"; SMART_COMPACT_RESTORE_WAIT_SEC=$EXPIRE fol $'fix\nthe bug' $'fix\nthe bug'; fol_done
+ck fol-prompt-multiline-not-restored "keys=C-s${NL}fix${NL}M-Enter${NL}the bug${NL}<CR> pastes=0" "keys=$(keys) pastes=$(pastes)"
 # (#136 review) never put back, and putting it back fails: a copy of the prompt is kept and named
-stash_box 'fix the bug'; FAKE_FAIL_LIT='fix the bug' SMART_COMPACT_RESTORE_WAIT_SEC=$EXPIRE fol 'fix the bug' 'fix the bug'; fol_done
+stash_box 'fix the bug'; rm -f "$CC/stash"; FAKE_FAIL_LIT='fix the bug' SMART_COMPACT_RESTORE_WAIT_SEC=$EXPIRE fol 'fix the bug' 'fix the bug'; fol_done
 f="$(sed -n 's/.*; it is kept in \(\/.*\)$/\1/p' "$LOG" | tail -n1)"
-ck fol-prompt-not-restored-kept "keys=fix the bug copy=fix the bug" "keys=$(keys) copy=$(cat "$f" 2>/dev/null)"
+ck fol-prompt-not-restored-kept "keys=C-s${NL}fix the bug copy=fix the bug" "keys=$(keys) copy=$(cat "$f" 2>/dev/null)"
 # (#136) never put back, with a paste: the paste goes back as a paste, its placeholder is compared as the paste, CR
-stash_box 'x'; SMART_COMPACT_RESTORE_WAIT_SEC=$EXPIRE fol $'see \n\n<pasted_content id="k">\na\nb\nc\nd\n</pasted_content id="k">\n\n after' 'x'; fol_done
-ck fol-prompt-pasted-not-restored "keys=see ${NL} after${NL}<CR> pastes=1 sent=see [Pasted text #1 +4 lines] after${NL}<CR>" "keys=$(keys) pastes=$(pastes) sent=$(cat "$CC/submitted" 2>/dev/null)"
-# put back as its placeholder (a big paste in the prompt): compared as that paste, nothing pasted, CR
+stash_box 'x'; rm -f "$CC/stash"; SMART_COMPACT_RESTORE_WAIT_SEC=$EXPIRE fol $'see \n\n<pasted_content id="k">\na\nb\nc\nd\n</pasted_content id="k">\n\n after' 'x'; fol_done
+ck fol-prompt-pasted-not-restored "keys=C-s${NL}see ${NL} after${NL}<CR> pastes=1 sent=see [Pasted text #1 +4 lines] after${NL}<CR>" "keys=$(keys) pastes=$(pastes) sent=$(cat "$CC/submitted" 2>/dev/null)"
+# put back as its placeholder (a big paste in the prompt) after a stash: a placeholder matches any paste, so after a
+# stash, when the user may have pasted during the compact, it is no proof the box is the prompt (#146): no Enter, the
+# copy is kept and named
 stash_box 'see [Pasted text #2 +3 lines]'; cc_pasted 2 $'a\nb\nc\nd'; on_back "$POP"
 fol $'see \n\n<pasted_content id="k">\na\nb\nc\nd\n</pasted_content id="k">\n' 'see [Pasted text #2 +3 lines]'; fol_done
-ck fol-prompt-pasted-restored "keys=<CR> pastes=0 sent=see [Pasted text #2 +3 lines]${NL}<CR>" "keys=$(keys) pastes=$(pastes) sent=$(cat "$CC/submitted" 2>/dev/null)"
+ck fol-prompt-pasted-restored "keys= pastes=0 kept=yes" "keys=$(keys) pastes=$(pastes) kept=$(log_has 'placeholder')"
 
-# 繼續: only into an empty box
-stash_box 'something else'; SMART_COMPACT_RESTORE_WAIT_SEC=$EXPIRE fol - 'something else' interrupted=1; fol_done
-ck fol-continue-empty "keys=繼續${NL}<CR> note=yes" "keys=$(keys) note=$(log_has 'did not come back')"
+# 繼續: only into an empty box (the stash slot empty too: the Ctrl+S brings nothing back)
+stash_box 'something else'; rm -f "$CC/stash"; SMART_COMPACT_RESTORE_WAIT_SEC=$EXPIRE fol - 'something else' interrupted=1; fol_done
+ck fol-continue-empty "keys=C-s${NL}繼續${NL}<CR> note=yes" "keys=$(keys) note=$(log_has 'did not come back')"
 # the draft back: 繼續 all the same (#135), past it: Ctrl+S, 繼續, and its accepted submit brings the draft back
 stash_box 'something else'; cc_hook "$T/hooks/smart-compact.sh" "$TP"; on_back "$POP"; fol - 'something else' interrupted=1; fol_done; cc_settle
 ck fol-continue-draft "keys=C-s${NL}繼續${NL}<CR> box=something else stash= sent=繼續" "keys=$(keys) box=$(cc_rows) stash=$(cc_stash) sent=$(cc_sent)"
@@ -104,8 +145,17 @@ SMART_COMPACT_RESTORE_WAIT_SEC=$EXPIRE fol 'fix the bug' 'fix the bug'; fol_done
 ck fol-dialog "keys= note=yes" "keys=$(keys) note=$(log_has 'not resubmitted (input box: dialog)')"
 # the box cannot be found at all: nothing typed, and the prompt (its stash not back) is kept in a copy
 stash_box 'fix the bug'; on_back "printf 'something else entirely\\n' > '$FAKE_SCREEN_DIR/%3'"
-fol 'fix the bug' 'fix the bug'; fol_done
-ck fol-unsure "keys= note=yes" "keys=$(keys) note=$(log_has 'not resubmitted (input box: unsure); it is kept in')"
+SMART_COMPACT_RESTORE_WAIT_SEC=$EXPIRE fol 'fix the bug' 'fix the bug'; fol_done
+ck fol-unsure "keys= note=yes" "keys=$(keys) note=$(log_has 'not resubmitted (input box: unsure; the prompt may still be in the stash); it is kept in')"
+# (#146 re-review) the box cannot be read at the first look, or at the look after the Ctrl+S, while the agent was
+# interrupted: the note says 繼續 was not sent
+stash_box 'something else'; on_back "printf 'something else entirely\\n' > '$FAKE_SCREEN_DIR/%3'" 1
+SMART_COMPACT_RESTORE_WAIT_SEC=$EXPIRE fol - 'something else' interrupted=1; fol_done
+ck fol-unsure-interrupted "keys= note=yes" "keys=$(keys) note=$(log_has '繼續 not sent (input box: unsure)')"
+stash_box 'something else'; echo "$HINT" > "$CC/hint"
+printf '%s\n' "grep -q ' send-keys -t %3 C-s' '$FAKE_LOG' && printf 'something else entirely\\n' > '$FAKE_SCREEN_DIR/%3'; true" > "$CC/on-capture"
+SMART_COMPACT_RESTORE_WAIT_SEC=$EXPIRE fol - 'something else' interrupted=1; fol_done
+ck fol-popped-unsure-interrupted "keys=C-s note=yes" "keys=$(keys) note=$(log_has '繼續 not sent (input box: unsure)')"
 
 # a queued message (#101): the user sent something meanwhile, so nothing goes in after it
 # with the draft back: no CR
@@ -231,13 +281,13 @@ ck nudged-legacy-pending-text-kept "keys= copy=fix${NL}the bug" "keys=$(keys) co
 stash_box 'something else'; on_back "printf 'something else more\\n' > '$CC/rows'; rm -f '$CC/stash'; bash '$T/cc.sh' draw"
 nudged stash board 'something else'; wait_nudged_hold; board_clear; hook_end 30 >/dev/null; fol_done
 ck nudged-stash-differs "keys= note=yes" "keys=$(keys) note=$(log_has 'not the draft as it was (input box: differs)')" "the box after the compact is not the draft the nudge saved (the user typed between the look and Ctrl+S): a note, no key"
-# (#136 review) a stale nudge draft is not compared, but a prompt blocked while the hold waited is: rows hidden above it
-# can be that draft, so a box taller than the screen is not resubmitted
+# (#136 review) a prompt blocked while the hold waited after a stale nudge draft (checked by the follower since #146):
+# rows hidden above it can be that draft, so a box taller than the screen is not resubmitted
 cc_reset; STAMP='round=g0 at=1' nudged stash board 'my draft'; wait_nudged_hold
 send UserPromptSubmit --arg prompt "$TP20"
 { echo 'my draft'; printf '%s\n' "$TP20"; } > "$CC/rows"; echo 10 > "$CC/view"; cc_draw
-board_clear; hook_end 30 >/dev/null
-ck nudged-stale-tall-prompt "keys= note=yes" "keys=$(keys) note=$(grep -q 'not resubmitted (input box: tall)' "$T/err-held" && echo yes || cat "$T/err-held")"
+board_clear; hook_end 30 >/dev/null; fol_done
+ck nudged-stale-tall-prompt "keys= note=yes" "keys=$(keys) note=$(log_has 'not resubmitted (input box: tall)')"
 # (#134 review) a nudge sent the draft (a stamped mode=send file): the prompt blocked while the hold waited is not resubmitted
 # in a box taller than the screen either, and nothing is compared
 cc_reset; nudged send board ''; wait_nudged_hold
@@ -245,14 +295,95 @@ send UserPromptSubmit --arg prompt "$TP20"
 { echo 'my stash'; printf '%s\n' "$TP20"; } > "$CC/rows"; echo 10 > "$CC/view"; cc_draw
 board_clear; hook_end 30 >/dev/null
 ck nudged-send-tall-prompt "keys= note=yes follower=0" "keys=$(keys) note=$(grep -q 'not resubmitted (input box: tall)' "$T/err-held" && echo yes || cat "$T/err-held") follower=$(cat "$LOG" 2>/dev/null | grep -c 'follower started')"
-# stale or not a nudge's (#100 review): another round's draft, a stamp 900 s old or more, and a file with no stamp (the
-# forced flow's own) are not compared; the first two are deleted, the forced flow's file is left alone
+# stale or not a nudge's (#100 review): another round's draft and a stamp 900 s old or more are used up and checked all
+# the same (#146), with a note that says so; a file with no stamp (the forced flow's own) is left alone
 stash_box 'something else'; STAMP='round=g0 at=1' nudged stash board 'something else'; wait_nudged_hold; board_clear; hook_end 30 >/dev/null
-sleep 0.3; cc_pop; sleep 0.5
-ck nudged-other-round "keys= follower=0 draft=<none>" "keys=$(keys) follower=$(cat "$LOG" 2>/dev/null | grep -c 'follower started') draft=$(draft_file)" "a draft file stamped with another round: no follower, no key, the file is deleted"
+sleep 0.3; cc_pop; fol_done
+ck nudged-other-round "keys= follower=1 draft=<none> stale=yes back=yes" "keys=$(keys) follower=$(cat "$LOG" 2>/dev/null | grep -c 'follower started') draft=$(draft_file) stale=$(log_has 'from an earlier round or 900 s old') back=$(log_has 'the draft is back')" "a draft file stamped with another round: checked by the follower with a note that it is stale, no key, the file is deleted"
 stash_box 'something else'; STAMP="round=x at=$(( $(date +%s) - 900 ))" nudged stash - 'something else'; hook_end 30 >/dev/null
-sleep 0.3; cc_pop; sleep 0.5
-ck nudged-old-stamp "keys= follower=0 draft=<none>" "keys=$(keys) follower=$(cat "$LOG" 2>/dev/null | grep -c 'follower started') draft=$(draft_file)" "no board and the stamp is 900 s old (a nudge whose session never compacted then): no follower, the file is deleted"
+sleep 0.3; cc_pop; fol_done
+ck nudged-old-stamp "keys= follower=1 draft=<none> stale=yes back=yes" "keys=$(keys) follower=$(cat "$LOG" 2>/dev/null | grep -c 'follower started') draft=$(draft_file) stale=$(log_has 'from an earlier round or 900 s old') back=$(log_has 'the draft is back')" "no board and the stamp is 900 s old (a nudge whose session never compacted then): checked all the same, with the note, the file is deleted"
+# (#146) a stale file whose draft did not come back: the empty box under the hint still gets its one Ctrl+S
+stash_box 'something else'; echo "$HINT" > "$CC/hint"; STAMP='round=g0 at=1' SMART_COMPACT_RESTORE_WAIT_SEC=$EXPIRE nudged stash board 'something else'; wait_nudged_hold; board_clear; hook_end 30 >/dev/null; fol_done
+ck nudged-other-round-popped "keys=C-s box=something else stale=yes" "keys=$(keys) box=$(cc_rows) stale=$(log_has 'from an earlier round or 900 s old')"
+# (#146) the nudge's stash not back (empty box under the hint): one Ctrl+S pops it
+stash_box 'something else'; echo "$HINT" > "$CC/hint"; SMART_COMPACT_RESTORE_WAIT_SEC=$EXPIRE nudged stash board 'something else'; wait_nudged_hold; board_clear; hook_end 30 >/dev/null; fol_done
+ck nudged-stash-not-back-popped "keys=C-s box=something else popped=yes" "keys=$(keys) box=$(cc_rows) popped=$(log_has 'popped it back out of the stash')"
+# (#146) text typed into the nudged box during its compact: no key, the note says the draft is in the stash
+typed_box 'something else'; nudged stash board 'something else'; wait_nudged_hold; board_clear; hook_end 30 >/dev/null; fol_done
+ck nudged-stash-typed "keys= box=TYPED stash=something else note=yes" "keys=$(keys) box=$(cc_rows) stash=$(cc_stash) note=$(log_has 'stayed in the stash: empty the input box, then Ctrl+S')"
+# (#146) the same with the hint hidden for a moment
+typed_box 'something else'; mv "$CC/hint" "$CC/hint-later"; cc_draw; on_back "mv '$CC/hint-later' '$CC/hint'; bash '$T/cc.sh' draw" 4
+nudged stash board 'something else'; wait_nudged_hold; board_clear; hook_end 30 >/dev/null; fol_done
+ck nudged-stash-hint-late "keys= note=yes" "keys=$(keys) note=$(log_has 'stayed in the stash: empty the input box, then Ctrl+S')"
+# (#146 review) a prompt blocked while the hold waited is put back into the box over the nudge's stash, whose hint stays: it
+# is the prompt, not typing, so it is compared and resubmitted (that submit brings the stash back)
+cc_reset 'my draft'; nudged stash board 'my draft'; wait_nudged_hold
+send UserPromptSubmit --arg prompt 'fix the bug'
+mv "$CC/rows" "$CC/stash"; echo 'fix the bug' > "$CC/rows"; echo "$HINT" > "$CC/hint"; cc_draw
+board_clear; hook_end 30 >/dev/null; fol_done
+ck nudged-prompt-under-hint "keys=<CR> stayed=no" "keys=$(keys) stayed=$(grep -q 'stayed in' "$LOG" && echo yes || echo no)"
+# (#146 review) other text than the prompt under the hint: not resubmitted, the copy is kept, the note says the stash
+# stayed in its slot and how to get it back without losing the text
+cc_reset 'my draft'; nudged stash board 'my draft'; wait_nudged_hold
+send UserPromptSubmit --arg prompt 'fix the bug'
+mv "$CC/rows" "$CC/stash"; echo 'TYPED' > "$CC/rows"; echo "$HINT" > "$CC/hint"; cc_draw
+board_clear; hook_end 30 >/dev/null; fol_done
+ck nudged-other-text-under-hint "keys= note=yes kept=yes" "keys=$(keys) note=$(log_has 'stayed in its slot') kept=$(log_has 'it is kept in')"
+# (#146 re-review) a prompt that is all one paste, and another paste's placeholder under the hint (pasted during the
+# compact): placeholders match any paste, so this is not taken for the prompt; no Enter, the copy is kept
+cc_reset 'my draft'; nudged stash board 'my draft'; wait_nudged_hold
+send UserPromptSubmit --arg prompt $'\n\n<pasted_content id="k">\na\nb\nc\nd\n</pasted_content id="k">\n'
+mv "$CC/rows" "$CC/stash"; echo '[Pasted text #7 +40 lines]' > "$CC/rows"; echo "$HINT" > "$CC/hint"; cc_draw
+board_clear; hook_end 30 >/dev/null; fol_done
+ck nudged-paste-under-hint "keys= kept=yes" "keys=$(keys) kept=$(log_has 'it is kept in')"
+# (#146 re-review) the same with an image: a prompt that is one image, another image's placeholder under the hint
+cc_reset 'my draft'; nudged stash board 'my draft'; wait_nudged_hold
+send UserPromptSubmit --arg prompt '[Image #1]' --argjson attachments '[{"type":"image","media_type":"image/png","file_path":"/x/image-1.png"}]'
+mv "$CC/rows" "$CC/stash"; echo '[Image #9]' > "$CC/rows"; echo "$HINT" > "$CC/hint"; cc_draw
+board_clear; hook_end 30 >/dev/null; fol_done
+ck nudged-image-under-hint "keys= kept=yes" "keys=$(keys) kept=$(log_has 'it is kept in')"
+# (#146 re-review) the blocked prompt taller than the box under the hint: the note says what the comparison found (tall),
+# not that other text is in the box
+cc_reset 'my draft'; nudged stash board 'my draft'; wait_nudged_hold
+send UserPromptSubmit --arg prompt "$TP20"
+mv "$CC/rows" "$CC/stash"; printf '%s\n' "$TP20" > "$CC/rows"; echo 10 > "$CC/view"; echo "$HINT" > "$CC/hint"; cc_draw
+board_clear; hook_end 30 >/dev/null; fol_done
+ck nudged-tall-under-hint "keys= note=yes other=no" "keys=$(keys) note=$(log_has 'input box: tall') other=$(grep -q 'other text is in the input box' "$LOG" && echo yes || echo no)"
+# (#146 round 3) a placeholder cut over two rows (a narrow pane) is found as the comparison finds it, spaces and row
+# breaks taken out: no Enter
+cc_reset 'my draft'; nudged stash board 'my draft'; wait_nudged_hold
+send UserPromptSubmit --arg prompt $'\n\n<pasted_content id="k">\na\nb\nc\nd\n</pasted_content id="k">\n'
+mv "$CC/rows" "$CC/stash"; printf '%s\n' '[Pasted text #7 +4' '0 lines]' > "$CC/rows"; echo "$HINT" > "$CC/hint"; cc_draw
+board_clear; hook_end 30 >/dev/null; fol_done
+ck nudged-split-placeholder-under-hint "keys= kept=yes" "keys=$(keys) kept=$(log_has 'it is kept in')"
+# (#146 round 3) a truncated-text placeholder (the comparison takes it for any stretch): no Enter
+cc_reset 'my draft'; nudged stash board 'my draft'; wait_nudged_hold
+send UserPromptSubmit --arg prompt 'fix the bug'
+mv "$CC/rows" "$CC/stash"; echo '[...Truncated text #3 +12 lines...]' > "$CC/rows"; echo "$HINT" > "$CC/hint"; cc_draw
+board_clear; hook_end 30 >/dev/null; fol_done
+ck nudged-truncated-under-hint "keys= kept=yes" "keys=$(keys) kept=$(log_has 'it is kept in')"
+# (#146 round 3) the hint hidden (the box reads as the draft back) and another paste's placeholder in the box: no Enter
+cc_reset 'my draft'; nudged stash board 'my draft'; wait_nudged_hold
+send UserPromptSubmit --arg prompt $'\n\n<pasted_content id="k">\na\nb\nc\nd\n</pasted_content id="k">\n'
+mv "$CC/rows" "$CC/stash"; echo '[Pasted text #7 +40 lines]' > "$CC/rows"; rm -f "$CC/hint"; cc_draw
+board_clear; hook_end 30 >/dev/null; fol_done
+ck nudged-paste-hint-hidden "keys= kept=yes" "keys=$(keys) kept=$(log_has 'it is kept in')"
+# (#146 round 4) the blocked prompt put back with rows hidden below it (`↓ N more`): what is hidden is not compared, so
+# after a stash it is tall, no Enter
+cc_reset 'my draft'; nudged stash board 'my draft'; wait_nudged_hold
+send UserPromptSubmit --arg prompt "$TP20"
+mv "$CC/rows" "$CC/stash"; printf '%s\n' "$TP20" > "$CC/rows"; echo 10 > "$CC/view"; echo 0 > "$CC/cursor-row"; echo 0 > "$CC/cursor-col"; rm -f "$CC/hint"; cc_draw
+board_clear; hook_end 30 >/dev/null; fol_done
+ck nudged-rows-hidden-below "keys= note=yes" "keys=$(keys) note=$(log_has 'input box: tall')"
+# (#146 round 4) a team setup guide placeholder under the hint (the comparison takes it for any stretch): no Enter
+cc_reset 'my draft'; nudged stash board 'my draft'; wait_nudged_hold
+send UserPromptSubmit --arg prompt 'fix the bug'
+mv "$CC/rows" "$CC/stash"; echo '[✦ Team setup guide #2]' > "$CC/rows"; echo "$HINT" > "$CC/hint"; cc_draw
+board_clear; hook_end 30 >/dev/null; fol_done
+ck nudged-team-guide-under-hint "keys= kept=yes" "keys=$(keys) kept=$(log_has 'it is kept in')"
+# (#146 round 4) a box that cannot be read counts as one holding a placeholder (no Enter on what was not seen)
+ck box-unreadable-has-placeholder "has" "$(bash -c '. "$1"; __box_has_placeholder "$2" %99 && echo has || echo none' _ "$T/smart-compact-common.sh" "$T/sock")"
 stash_box 'something else'; nudged stash - 'something else'; sed -i 3d "$SDIR/smart-compact-draft"; hook_end 30 >/dev/null
 ck nudged-unstamped-kept "keys= follower=0 mode=stash" "keys=$(keys) follower=$(cat "$LOG" 2>/dev/null | grep -c 'follower started') mode=$(head -n1 "$SDIR/smart-compact-draft" 2>/dev/null | sed 's/^mode=//')" "a draft file with no stamp is the forced flow's own: a foreign compact leaves it alone"
 # the hold exits early (the phase is not standby: the planned flow is armed): the draft is still compared

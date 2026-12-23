@@ -1,0 +1,50 @@
+cfg_args_on|cmd:/config autoCompact=true
+cfg_args_same|cmd:/config autoCompact=false
+cfg_args_other|cmd:/config verbose=true
+cfg_args_bad|cmd:/config nosuchkey=1
+cfg_dialog_esc|dialog_esc:/config
+cfg_dialog_toggle|dialog_toggle:/config
+cost|dialog_esc:/cost
+status|dialog_esc:/status
+context|cmd:/context
+help|dialog_esc:/help
+model_esc|dialog_esc:/model
+model_enter|dialog_enter:/model
+model_arg|cmd:/model sonnet
+clear|clear:/clear
+custom|cmd:/myping
+unknown|cmd:/nosuchcommand
+compact|compact:/compact
+compact_slow|compact_slow:/compact
+compact_type|compact_type:/compact
+compact_type_early|compact_type_early:/compact
+compact_type_restash|compact_type_restash:/compact
+compact_slowtype|compact_slowtype:/compact
+busy_cfg_args|busy:/config autoCompact=true
+busy_cfg_dialog|busy_dialog:/config
+busy_cost|busy_dialog:/cost
+busy_model|busy_dialog:/model
+busy_custom|busy:/myping
+busy_compact|busy:/compact
+busy_text|busy:plain queued text
+compact_held|compact_held:/compact
+compact_type_send|compact_type_send:/compact
+cfg_fullscreen|cmd@fullscreen:/config autoCompact=true
+cfg_history|cmd@history:/config autoCompact=true
+cfg_tab|cmd@tab:/config autoCompact=true
+cfg_paste|cmd@paste:/config autoCompact=true
+cfg_fast|cmd@fast:/config autoCompact=true
+cfg_afterturn|cmd@afterturn:/config autoCompact=true
+cfg_cjk|cmd@cjk:/config autoCompact=true
+cfg_long|cmd@long:/config autoCompact=true
+cfg_multi|cmd@multi:/config autoCompact=true
+cfg_twice|cmd@twice:/config autoCompact=true
+fs_history|cmd@fullscreen+history:/config autoCompact=true
+fs_cfg_dialog|dialog_esc@fullscreen:/config
+fs_cost|dialog_esc@fullscreen:/cost
+fs_model|dialog_esc@fullscreen:/model
+fs_clear|clear@fullscreen:/clear
+fs_custom|cmd@fullscreen:/myping
+fs_compact_slow|compact_slow@fullscreen:/compact
+fs_compact_type|compact_type@fullscreen:/compact
+fs_busy_cfg|busy@fullscreen:/config autoCompact=true

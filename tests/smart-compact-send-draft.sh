@@ -438,11 +438,17 @@ ck cont-send-hidden-and-typed-at-once "keys=<CR> C-s 繼續 <CR> stash=my own st
 oc unreadable-then-typed "[ \$n = 4 ] && { printf 'unreadable\\n' > \"\$S\"; }; [ \$n = 12 ] && { echo TYPED > '$CC/rows'; mv '$CC/hint' '$CC/hint-later'; D; }; [ \$n -gt 4 ] && [ \$n -lt 12 ] && printf 'unreadable\\n' > \"\$S\"; true"
 SMART_COMPACT_SEND_WAIT_SEC=60 CPC_PRE="$(oc_use unreadable-then-typed)" cpc hint 'fix the bug'
 ck cont-send-unreadable-then-typed "keys=<CR> C-s 繼續 <CR> stash=my own stash" "keys=$(k1) stash=$(cc_stash)"
-# (#146 round 5) idle, step 4 sees the stash come back but cannot read it whole (taller than the box): step 6 does not
-# take text with no hint for it unchecked; the hint hidden and text typed within one look's interval: no Ctrl+S
-oc hidden-and-typed-tall "[ \$n = 10 ] && { echo TYPED > '$CC/rows'; mv '$CC/hint' '$CC/hint-later'; D; }; true"
-SMART_COMPACT_SEND_WAIT_SEC=60 CPC_PRE="printf '%s\n' \"\$TALLSTASH\" > '$CC/stash'; echo 10 > '$CC/view'; $(oc_use hidden-and-typed-tall)" cpc hint 'fix the bug'
+# (#146 round 6) idle, step 4 sees the stash come back but cannot read it whole (taller than the box): there is nothing
+# whole to compare with, so after the hint was seen hidden (an empty box with no hint), text that then appears gets no
+# Ctrl+S
+oc hidden-then-typed-tall "[ \$n = 6 ] && { mv '$CC/hint' '$CC/hint-later'; D; }; [ \$n = 12 ] && { echo TYPED > '$CC/rows'; D; }; true"
+SMART_COMPACT_SEND_WAIT_SEC=60 CPC_PRE="printf '%s\n' \"\$TALLSTASH\" > '$CC/stash'; echo 10 > '$CC/view'; $(oc_use hidden-then-typed-tall)" cpc hint 'fix the bug'
 ck cont-send-tall-stash-hidden-and-typed "keys=<CR> C-s 繼續 <CR> stash=$(printf '%s' "$TALLSTASH" | head -n1)" "keys=$(k1) stash=$(cc_stash | head -n1)"
+# (#146 round 6) idle, the same tall stash comes back the usual way (the empty box under the hint turns into it with no
+# hint at one look): taken for the stash back as when busy, Ctrl+S, the draft does not end up below it
+oc tall-normal-back "[ \$n = 10 ] && { mv '$CC/stash' '$CC/rows'; mv '$CC/hint' '$CC/hint-off'; D; }; true"
+SMART_COMPACT_SEND_WAIT_SEC=60 CPC_PRE="printf '%s\n' \"\$TALLSTASH\" > '$CC/stash'; echo 10 > '$CC/view'; $(oc_use tall-normal-back)" cpc hint 'fix the bug'
+ck cont-send-tall-stash-back "keys=<CR> C-s 繼續 <CR> C-s box=fix the bug stash=$(printf '%s' "$TALLSTASH" | head -n1)" "keys=$(k1) box=$(cc_rows) stash=$(cc_stash | head -n1)"
 # (#146 round 5) busy (step 4 does not see the stash), the box unreadable for a while (the hint hidden meanwhile), then
 # text: the unreadable looks count as unsure, so no Ctrl+S
 SMART_COMPACT_SEND_WAIT_SEC=60 BUSY=1 CPC_PRE="$(oc_use unreadable-then-typed)" cpc hint 'fix the bug'

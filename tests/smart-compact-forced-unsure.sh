@@ -283,6 +283,22 @@ copy_start
 sleep 0.3; rm -f "$CC/copy-mode"; cc_draw; bw_done
 ck copy-mode-user-left "cancels=0 keys=/compact${NL}<CR> box_wait_pid=0" "cancels=$(cancels) keys=$(keys) box_wait_pid=$(hw box_wait_pid)"
 
+# (round 2, M3) copy mode right after the start's Ctrl+S: the wait for an empty box stops at the copy mode limit and the
+# box is left to a follower (no direct switch); once copy mode is left the follower types /compact
+[ "${#BW_PIDS[@]}" = 0 ] || kill "${BW_PIDS[@]}" 2>/dev/null
+reset; cc_reset 'my draft'; seq_set "switch 2" "switch 2" "switch 2"
+printf '%s\n' "grep -q 'send-keys -t %3 C-s' '$FAKE_LOG' && [ ! -e '$CC/copied' ] && { : > '$CC/copied'; echo 'copy-mode|0|2|27|0||||' > '$CC/copy-mode'; bash '$T/cc.sh' draw; }; true" > "$CC/on-capture"
+SMART_COMPACT_SEND_COPY_MODE_MAX_SEC=1 SMART_COMPACT_TMUX_COPY_MODE_IDLE_SEC=60 send PreToolUse --arg tool_name Bash
+BW="$(hw box_wait_pid)"; case "$BW" in ''|0) ;; *) BW_PIDS+=("$BW") ;; esac
+ck copy-mode-stash-cap-waits "switched= phase=queued follower=alive" "switched=$(switched) phase=$(hw phase) follower=$(alive "$BW")"
+rm -f "$CC/on-capture" "$CC/copy-mode"; cc_draw; bw_done
+ck copy-mode-stash-cap-compact "keys=C-s${NL}/compact${NL}<CR> switched=" "keys=$(keys) switched=$(switched)"
+# (round 2, M4) the claim after a send given up in copy mode takes the place this flow's own pid may still hold
+reset; hw_state phase=queued box_wait_pid=0
+got="$(bash -c '. "$1"; SDIR="$2" STATE_FILE="$2/smart-compact-state" LOCK="$2/smart-compact-state.lock"
+  sed -i "s/^box_wait_pid=.*/box_wait_pid=$$/" "$STATE_FILE"; __forced_box_wait_claim && echo claimed || echo failed' _ "$T/hooks/smart-compact-forced.sh" "$SDIR")"
+ck copy-mode-claim-own-pid "claimed" "$got"
+
 # ---- no tmux: the direct switch, as before ----
 reset; cc_reset; unsure_on; seq_set "switch 2" "switch 2" "switch 2"
 (unset TMUX TMUX_PANE; send PreToolUse --arg tool_name Bash)

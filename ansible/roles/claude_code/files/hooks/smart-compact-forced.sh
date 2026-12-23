@@ -171,7 +171,11 @@ __forced_act() {
   local BOX_BEFORE_SUBMIT="${FORCED_BEFORE_SUBMIT:-__forced_last_look}"
   case "$BOX_PLAN" in
     none) "$BOX_BEFORE_SUBMIT" "$@" || return 2; BOX_ON_PAUSE=__forced_send_pause __mux_send "$@" "$compact" ;;
-    stash) BOX_ON_PAUSE=__forced_send_pause __box_stash_send "$compact" "$@" ;;
+    stash)
+      BOX_ON_PAUSE=__forced_send_pause __box_stash_send "$compact" "$@"; rc=$?
+      # (Ctrl+S's wait for an empty box ran out while the user worked in copy mode)
+      [ "$rc" != 1 ] || [ "${BOX_COPY_GAVE_UP:-0}" != 1 ] || return 5
+      return "$rc" ;;
     send)
       for ((try = 0; ; try++)); do
         "$BOX_BEFORE_SUBMIT" "$@" || return 2
@@ -310,7 +314,12 @@ __forced_start() {
     __forced_act "${bw[@]}"; rc=$?
     if [ "$rc" = 5 ]; then
       # (the send gave up in copy mode: this flow's pid holds the place, then the follower waits for the box)
-      __forced_box_wait_claim || return 1
+      if ! __forced_box_wait_claim; then
+        echo "smart-compact: the input box was left to wait for copy mode, but the state could not be written; switching without a compact" >&2
+        __forced_undo
+        rm -f "$PROMPT_FILE" "$PROMPT_IMAGES_FILE" 2>/dev/null
+        return 1
+      fi
       __forced_follow_box "${bw[@]}" || return 1
     else
       __forced_sent "$rc" || return 1
@@ -390,11 +399,11 @@ __forced_follow_box() {
 }
 
 # __forced_box_wait_claim: this flow's pid into box_wait_pid of the flow __forced_start wrote (still queued or
-# stopping, no follower), so __forced_follow_box can hand it over. 1 when the state moved on or cannot be written.
+# stopping, no follower; this flow's own pid may still be there from a paused send), so __forced_follow_box can hand it over. 1 when the state moved on or cannot be written.
 __forced_box_wait_claim() {
   __lock "$LOCK" || return 1
   __state_read "$SDIR"
-  if [ "$SC_kind" = forced ] && [ "${SC_box_wait_pid:-0}" = 0 ] && { [ "$SC_phase" = queued ] || [ "$SC_phase" = stopping ]; }; then
+  if [ "$SC_kind" = forced ] && { [ "${SC_box_wait_pid:-0}" = 0 ] || [ "$SC_box_wait_pid" = $$ ]; } && { [ "$SC_phase" = queued ] || [ "$SC_phase" = stopping ]; }; then
     SC_box_wait_pid=$$ SC_box_wait_start="$(__proc_start $$)"
     __state_write "$SDIR" || { __unlock; return 1; }
     __unlock; return 0
@@ -684,7 +693,10 @@ __forced_note() { echo "smart-compact: account switched after compact; $1" >&2; 
 # SMART_COMPACT_RESTORE_GIVEUP_SEC is over.
 __forced_copy_wait() {
   local end rc
-  [ "${FORCED_IN_FOLLOWER:-0}" = 1 ] && __box_copy_waiting "$@" || return 1
+  [ "${FORCED_IN_FOLLOWER:-0}" = 1 ] || return 1
+  __box_copy_waiting "$@"; rc=$?
+  [ "$rc" != 2 ] || return 0
+  [ "$rc" = 0 ] || return 1
   end=$(( $(date +%s) + SMART_COMPACT_RESTORE_GIVEUP_SEC ))
   __forced_cont_pause 1
   while :; do
@@ -881,8 +893,12 @@ __forced_after_prompt() {
   shift 2
   __forced_prompt_compare "$@"
   # (copy mode is never waited out in the hook, which would hold Claude Code: a follower does it)
-  if [ "$FORCED_CMP" = unsure ] && [ "${FORCED_IN_FOLLOWER:-0}" != 1 ] && __box_copy_waiting "$@"; then
-    __forced_spawn_after prompt "$@"; return 0
+  if [ "$FORCED_CMP" = unsure ] && [ "${FORCED_IN_FOLLOWER:-0}" != 1 ]; then
+    __box_copy_waiting "$@"
+    case $? in
+      0) __forced_spawn_after prompt "$@"; return 0 ;;
+      2) __forced_prompt_compare "$@" ;;
+    esac
   fi
   while [ "$FORCED_CMP" = unsure ] && __forced_copy_wait "$@"; do __forced_prompt_compare "$@"; done
   if [ "$FORCED_CMP" = empty ] && [ "$lost" = 1 ]; then
@@ -1171,7 +1187,12 @@ __forced_continue_stash() {
   BOX_ON_PAUSE=__forced_cont_pause __box_stash_send "$SMART_COMPACT_CONTINUE_TEXT" "$@"; rc=$?
   case "$rc" in
     0) ;;
-    1) __forced_note "繼續 not sent (Ctrl+S did not empty the input box: the draft may be in the stash; empty the box, then Ctrl+S)"; return 0 ;;
+    1)
+      if [ "${BOX_COPY_GAVE_UP:-0}" = 1 ]; then
+        __forced_note "Ctrl+S's wait gave up while the input box was in copy mode; looking at it again"
+        __forced_continue_draft "$@"; return 0
+      fi
+      __forced_note "繼續 not sent (Ctrl+S did not empty the input box: the draft may be in the stash; empty the box, then Ctrl+S)"; return 0 ;;
     2) __forced_note "繼續 not sent (it did not go in; the draft is back in the input box)"; return 0 ;;
     *)
       if __forced_cont_unstash "$@"; then __forced_note "繼續 did not go out; cleared, the draft popped back out of the stash"

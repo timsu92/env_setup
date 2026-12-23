@@ -151,6 +151,17 @@ __sc_explain() {
   if [ "$raw" = compacting ] && [ "$ph" = standby ]; then
     printf '31 compact 超過 %s 分鐘沒結束，可能失敗了' "$(( SMART_COMPACT_COMPACT_TTL_SEC / 60 ))"; return
   fi
+  # (the box waited for because the user is reading in tmux's copy mode: only a look at the pane, nothing moved)
+  read -ra mw <<< "$mux"
+  if [ "$box_wait" != 0 ] && [ "${mw[0]:-}" = tmux ] && __box_in_copy_mode "${mw[1]:-}" "${mw[2]:-}" </dev/null 2>/dev/null; then
+    if [ "$kind" = forced ] && { [ "$ph" = queued ] || [ "$ph" = stopping ]; }; then
+      printf '33 輸入框在 tmux 的 copy mode，等使用者離開才送指令'; return
+    fi
+    if [ "$ph" = standby ] && __pid_alive "$box_wait" "${box_wait_start:-0}"; then
+      printf '33 輸入框在 tmux 的 copy mode，等使用者離開才接著做'; return
+    fi
+  fi
+  mw=()
   if [ "$kind" = forced ] && [ "$box_wait" != 0 ] && { [ "$ph" = queued ] || [ "$ph" = stopping ]; }; then
     printf '31 看不懂輸入框，無法送指令'; return
   fi

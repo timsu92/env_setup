@@ -242,6 +242,8 @@ HEADER="pid${TAB}專案${TAB}Claude${TAB}context${TAB}cache${TAB}smart compact${
 D_TIMEOUT='compact 超過 15 分鐘沒結束，可能失敗了'
 D_BOX='看不懂輸入框，無法送指令'
 D_BOX_CONT='看不懂輸入框，「繼續」送不出去'
+D_COPY='輸入框在 tmux 的 copy mode，等使用者離開才送指令'
+D_COPY_AFTER='輸入框在 tmux 的 copy mode，等使用者離開才接著做'
 D_DRAFT='輸入框的草稿清不掉，無法送 compact'
 D_PAUSED='已暫停計畫切換，別的 session 會等它進行下一步'
 D_DIALOG='有對話框，其他 session 會等它處理完'
@@ -389,7 +391,7 @@ ESC=$'\e'
 color_of() {
   case "$1" in
     "$D_TIMEOUT"|"$D_BOX"|"$D_BOX_CONT"|"$D_DRAFT") echo 31 ;;
-    "$D_PAUSED"|"$D_DIALOG") echo 33 ;;
+    "$D_PAUSED"|"$D_DIALOG"|"$D_COPY"|"$D_COPY_AFTER") echo 33 ;;
     "$D_STOPPED"|"$D_COMPACTING"|"$D_CONTINUING") echo 34 ;;
     "$D_SKIP"|"$D_NO_TRANSCRIPT"|"$D_COLD"|"$D_CONTEXT"|"$D_NO_MUX"|"$D_STATUS"|"$D_EXEMPT"|"$D_SKIPPED") echo 90 ;;
     "$D_WAITING_ROUND"|"$D_WAITING"|"$D_ARMED"|"$D_STANDBY") echo 32 ;;
@@ -429,6 +431,12 @@ expl status-box-wait-stopping stopping "$D_BOX" "stopping with the box wait: red
 # (#135) after a forced compact, the follower that sends 繼續 past a draft waits for the box: standby with its pid
 one sidT2f idle; sstate sidT2f phase=standby "box_wait_pid=$BGP" box_wait_start=0
 expl status-box-wait-continue standby "$D_BOX_CONT" "standby with a live box_wait_pid (the 繼續 follower waits for the box): red row"
+# (#147 round 2, M7) the box waited for because the pane is in tmux's copy mode: the user is reading, yellow, no 繼續
+FAKE_CURSOR='2 4 1' FAKE_COPY='copy-mode|0|0|0|0||||' one sidT2c idle
+sstate sidT2c phase=queued kind=forced "phase_at=$NOWS" "box_wait_pid=$BGP" box_wait_start=0
+FAKE_CURSOR='2 4 1' FAKE_COPY='copy-mode|0|0|0|0||||' expl status-box-wait-copy queued "$D_COPY" "the forced flow waits for the box, the pane in copy mode: yellow copy mode row"
+one sidT2d idle; sstate sidT2d phase=standby "box_wait_pid=$BGP" box_wait_start=0
+FAKE_CURSOR='2 4 1' FAKE_COPY='copy-mode|0|0|0|0||||' expl status-box-wait-copy-after standby "$D_COPY_AFTER" "after the compact a follower waits, the pane in copy mode: yellow, says nothing of 繼續"
 one sidT2g idle; sstate sidT2g phase=standby "box_wait_pid=$DEAD" box_wait_start=0
 expl status-box-wait-continue-dead standby "$D_STANDBY" "standby with a box_wait_pid whose process is gone: no red row"
 # (#143) the planned flow typed /compact or 繼續 and waits for the box to show it before Enter

@@ -211,6 +211,15 @@ for ((i = 0; i < 100; i++)); do [ "$(hw box_wait_pid)" = 0 ] && break; sleep 0.2
 ck send-copy-mode-cap-resends "compact=yes switched= box_wait=0" "compact=$(k1 | grep -q '/compact <CR>' && echo yes || echo no) switched=$(switched) box_wait=$(hw box_wait_pid)"
 stop_follower
 
+# (round 2, M2) copy mode after /compact is typed, before its Enter: the copy mode limit does not apply once the text is
+# typed (stopping there would leave /compact in front of the draft that comes back), so the send waits for copy mode to
+# be left (here once idle) and goes on: the Enter, no switch, the draft back alone
+sd 'fix the bug'; seq_set "switch 2" "switch 2" "switch 2"
+printf '%s\n' "grep -q 'send-keys -l -t %3 /compact' '$FAKE_LOG' 2>/dev/null && [ ! -e '$CC/copied' ] && { : > '$CC/copied'; echo '$COPYV' > '$CC/copy-mode'; bash '$T/cc.sh' draw; }; exit 0" > "$CC/on-capture"
+SMART_COMPACT_SEND_WAIT_SEC=5 SMART_COMPACT_SEND_COPY_MODE_MAX_SEC=3 SMART_COMPACT_TMUX_COPY_MODE_IDLE_SEC=4 send PreToolUse --arg tool_name Bash; cc_settle
+ck send-copy-mode-typed-waits "keys=<CR> /compact -X cancel <CR> C-s box=fix the bug switched= phase=queued" \
+  "keys=$(k1) box=$(cc_rows) switched=$(switched) phase=$(hw phase)"
+
 # ---- round 1 of the review ----
 # (I2) the user types right after the draft went out (a turn runs, so the stash stays in its slot and its hint stays
 # on screen): that text is the user's, so no Ctrl+S, which would overwrite the stash; the step pauses until the hook's

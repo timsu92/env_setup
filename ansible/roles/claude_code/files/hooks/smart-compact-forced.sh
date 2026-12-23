@@ -951,7 +951,7 @@ __forced_continue_later() {
 # looked at again every SMART_COMPACT_BOX_POLL_SEC, up to SMART_COMPACT_RESTORE_GIVEUP_SEC, while claude runs and
 # no flow has started; meanwhile and while a send pauses, box_wait_pid is this process (`smart-compact status`).
 __forced_continue_draft() {
-  local end rc dirty t="$SMART_COMPACT_CONTINUE_TEXT"
+  local end rc dirty t="$SMART_COMPACT_CONTINUE_TEXT" FORCED_SET_TICKS FORCED_SET_FROM FORCED_SET_HOOK_AT
   end=$(( $(date +%s) + SMART_COMPACT_RESTORE_GIVEUP_SEC ))
   while { { [ -n "${FORCED_HOOK_PID:-}" ] && kill -0 "$FORCED_HOOK_PID" 2>/dev/null; } \
        || { [ -n "${FORCED_FLOW_PID:-}" ] && kill -0 "$FORCED_FLOW_PID" 2>/dev/null; }; } && [ "$(date +%s)" -lt "$end" ]; do
@@ -988,7 +988,9 @@ __forced_continue_draft() {
       fi ;;
     stash) __forced_continue_stash "$@" ;;
     send)
-      SEND_DIR="$SDIR" SEND_ON_PAUSE=__forced_cont_pause SEND_ALIVE=__proc_claude_alive __send_draft "$t" "$@"; rc=$?
+      FORCED_SET_TICKS='' FORCED_SET_FROM=0 FORCED_SET_HOOK_AT=0
+      SEND_DIR="$SDIR" SEND_ON_PAUSE=__forced_cont_pause SEND_ALIVE=__proc_claude_alive SEND_STASH_SETTLED=__forced_cont_settled \
+        __send_draft "$t" "$@"; rc=$?
       __forced_cont_pause 0
       if ! __proc_claude_alive; then
         # (no prompt of a session that is gone may find the mark or the release later, e.g. after a resume)
@@ -996,13 +998,37 @@ __forced_continue_draft() {
         __forced_note "claude is gone, nothing more typed"; return 0
       fi
       case "$rc" in
-        0) __forced_note "繼續 sent past the draft, which the hook blocked back into the input box" ;;
+        0)
+          case "$SEND_STASH_RESULT" in
+            stayed) __forced_note "繼續 sent past the draft, which the hook blocked back into the input box; your stashed draft did not come back and is still in the stash (your next submit brings it back)" ;;
+            typed) __forced_note "繼續 sent past the draft; text was typed into the input box meanwhile, the draft is back below it, and your stashed draft is still in the stash: empty the input box, then Ctrl+S" ;;
+            *) __forced_note "繼續 sent past the draft, which the hook blocked back into the input box" ;;
+          esac ;;
         1) __forced_note "繼續 not sent (input box: draft)" ;;
         2) __forced_note "繼續 not sent; the draft was blocked back into the input box" ;;
         3) __forced_note "繼續 did not go out; the draft was blocked back into the input box" ;;
         *) __forced_note "繼續 sent; the stashed draft it brought back is still in the input box, the draft below it" ;;
       esac ;;
   esac
+}
+
+# __forced_cont_settled: SEND_STASH_SETTLED of 繼續's send (__send_draft step 6 under the stash hint), by
+# __forced_continue_stash's rule: SMART_COMPACT_CONT_SETTLE_SEC after 繼續's Enter, no UserPromptSubmit hook left that
+# claude started from its Enter (the draft's own hook, started before it, waits for the release) up to 0.5 s after it,
+# and the box as it is for a second since then. The caller sets FORCED_SET_TICKS='' and FORCED_SET_HOOK_AT=0 before
+# the send.
+__forced_cont_settled() {
+  local now hz
+  now="${EPOCHREALTIME/./}"
+  if [ -z "$FORCED_SET_TICKS" ]; then
+    hz="$(getconf CLK_TCK 2>/dev/null)"; case "$hz" in ''|*[!0-9]*) hz=100 ;; esac
+    FORCED_SET_FROM=$(( $(__forced_ticks_now) - (now - SEND_TEXT_CR_AT) * hz / 1000000 - hz / 50 ))
+    FORCED_SET_TICKS=$(( FORCED_SET_FROM + hz / 50 + hz / 2 ))
+    __forced_ups_hooks
+  fi
+  if __forced_hook_running "$FORCED_SET_TICKS" "$FORCED_SET_FROM"; then FORCED_SET_HOOK_AT=$now; return 1; fi
+  [ $(( now - SEND_TEXT_CR_AT )) -ge "$(__sec_us "$SMART_COMPACT_CONT_SETTLE_SEC")" ] || return 1
+  [ $(( now - SEND_SAME_SINCE )) -ge 1000000 ] && [ $(( now - FORCED_SET_HOOK_AT )) -ge 1000000 ]
 }
 
 # __forced_cont_standby: no flow has started since this compact's (the phase is still standby).
@@ -1137,9 +1163,9 @@ __forced_ups_hooks() {
   done
 }
 
-# __forced_hook_running <ticks>: 0 while claude (SC_CLAUDE_PID, or the nearest claude above; another session's claude
-# never counts) runs one of the UserPromptSubmit hooks in FORCED_UPS_CMDS, a direct `/bin/sh -c <command>` child
-# that started at or before <ticks>. Without a hook list (FORCED_UPS_OK=0) any `/bin/sh -c` child counts: one too
+# __forced_hook_running <ticks> [<from ticks>]: 0 while claude (SC_CLAUDE_PID, or the nearest claude above; another
+# session's claude never counts) runs one of the UserPromptSubmit hooks in FORCED_UPS_CMDS, a direct `/bin/sh -c <command>`
+# child that started at or before <ticks> (and at or after <from ticks>). Without a hook list (FORCED_UPS_OK=0) any `/bin/sh -c` child counts: one too
 # many only waits longer.
 __forced_hook_running() {
   local c d st l x
@@ -1148,7 +1174,7 @@ __forced_hook_running() {
   for d in /proc/[0-9]*; do
     { read -r st < "$d/stat"; } 2>/dev/null || continue
     read -r -a f <<< "${st##*) }"
-    [ "${f[1]}" = "$c" ] && [ "${f[0]}" != Z ] && [ "${f[19]:-0}" -le "$1" ] 2>/dev/null || continue
+    [ "${f[1]}" = "$c" ] && [ "${f[0]}" != Z ] && [ "${f[19]:-0}" -le "$1" ] && [ "${f[19]:-0}" -ge "${2:-0}" ] 2>/dev/null || continue
     a=(); { mapfile -d '' -t a < "$d/cmdline"; } 2>/dev/null
     [ "${a[0]:-}" = /bin/sh ] && [ "${a[1]:-}" = -c ] && [ "${#a[@]}" = 3 ] || continue
     [ "${FORCED_UPS_OK:-0}" = 1 ] || return 0

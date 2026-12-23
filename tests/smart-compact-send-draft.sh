@@ -352,6 +352,21 @@ ck cont-busy-waits-for-mark "box=fix the bug sent=繼續 backup=fix the bug" "bo
 # stash; it is cleared before the release, the draft comes back alone
 SMART_COMPACT_SEND_WAIT_SEC=4 CPC_PRE="echo 繼續 > '$CC/hook-block'" cpc hint 'fix the bug'
 ck cont-send-blocked-no-ctrl-s "keys=<CR> C-s 繼續 <CR> C-e C-u box=fix the bug stash=my own stash sent=" "keys=$(k1) box=$(cc_rows) stash=$(cc_stash) sent=$(cc_sent)"
+# (#146) 繼續 is accepted but the user's stash does not come back (the box stays empty under the hint): step 6 is done once
+# the box held still past the settle, with no second Ctrl+S (the stash is where step 6 wants it), long before the wait
+# runs out, and the note says 繼續 went out
+KEEPSTASH="printf '%s\n' \"grep -q '^繼續\$' '$CC/submitted' 2>/dev/null && [ -e '$CC/hint-off' ] && [ ! -e '$CC/kept' ] && { : > '$CC/kept'; mv '$CC/rows' '$CC/stash'; : > '$CC/rows'; mv '$CC/hint-off' '$CC/hint'; bash '$T/cc.sh' draw; }; true\" > '$CC/on-capture'"
+t0=$(date +%s); SMART_COMPACT_SEND_WAIT_SEC=60 CPC_PRE="$KEEPSTASH" cpc hint 'fix the bug'; dt=$(( $(date +%s) - t0 ))
+ck cont-send-stash-stays "keys=<CR> C-s 繼續 <CR> box=fix the bug stash=my own stash sent=繼續 fast=yes note=yes" "keys=$(k1) box=$(cc_rows) stash=$(cc_stash) sent=$(cc_sent) fast=$([ "$dt" -le 15 ] && echo yes || echo "no (${dt}s)") note=$(grep -q 'is still in the stash' "$RLOG" && ! grep -q 'did not go out' "$RLOG" && echo yes || cat "$RLOG")"
+# (#146) the same, and the user types into the empty box under the hint: no Ctrl+S (it would stash the typing over the
+# stash), the draft comes back below the typed text, the note says where the stash is
+KEEPTYPED="printf '%s\n' \"grep -q '^繼續\$' '$CC/submitted' 2>/dev/null && [ -e '$CC/hint-off' ] && [ ! -e '$CC/kept' ] && { : > '$CC/kept'; mv '$CC/rows' '$CC/stash'; echo TYPED > '$CC/rows'; mv '$CC/hint-off' '$CC/hint'; bash '$T/cc.sh' draw; }; true\" > '$CC/on-capture'"
+SMART_COMPACT_SEND_WAIT_SEC=60 CPC_PRE="$KEEPTYPED" cpc hint 'fix the bug'
+ck cont-send-typed "keys=<CR> C-s 繼續 <CR> box=TYPED${NL}fix the bug stash=my own stash note=yes" "keys=$(k1) box=$(cc_rows) stash=$(cc_stash) note=$(grep -q 'text was typed into the input box meanwhile' "$RLOG" && echo yes || cat "$RLOG")"
+# (#146) the stash does not come back and its hint is hidden (no hint over the empty box): done at once, no Ctrl+S
+KEEPHIDDEN="printf '%s\n' \"grep -q '^繼續\$' '$CC/submitted' 2>/dev/null && [ -e '$CC/hint-off' ] && [ ! -e '$CC/kept' ] && { : > '$CC/kept'; mv '$CC/rows' '$CC/stash'; : > '$CC/rows'; bash '$T/cc.sh' draw; }; true\" > '$CC/on-capture'"
+t0=$(date +%s); SMART_COMPACT_SEND_WAIT_SEC=60 CPC_PRE="$KEEPHIDDEN" cpc hint 'fix the bug'; dt=$(( $(date +%s) - t0 ))
+ck cont-send-hint-hidden "keys=<CR> C-s 繼續 <CR> box=fix the bug stash=my own stash fast=yes" "keys=$(k1) box=$(cc_rows) stash=$(cc_stash) fast=$([ "$dt" -le 15 ] && echo yes || echo "no (${dt}s)")"
 # no stash hint: Ctrl+S, 繼續, and its submit brings the draft back
 cpc nohint 'fix the bug'
 ck cont-stash "keys=C-s 繼續 <CR> box=fix the bug stash= sent=繼續" "keys=$(k1) box=$(cc_rows) stash=$(cc_stash) sent=$(cc_sent)"

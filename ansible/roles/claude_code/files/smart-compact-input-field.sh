@@ -954,6 +954,10 @@ __box_slash_first_locked() {
 # gives up and takes its mark, taken mark and release away (no hook will read them). SEND_ALIVE, when set,
 # is checked before every key and look, and its failure gives up as the hook's end does. Not to be called
 # inside a UserPromptSubmit hook of that same session: Claude Code runs the draft's hook only after it.
+# SEND_STASH_SETTLED, when set, is a function that says (0) whether a plain <text>'s step 6, still under the stash
+# hint after <text>'s Enter (SEND_TEXT_CR_AT) and with the box as it is since SEND_SAME_SINCE, may take the stash for
+# staying in its slot; without it that step waits. SEND_STASH_RESULT is then stayed (an empty box) or typed (text in
+# the box, the draft comes back after it), with no Ctrl+S; else empty.
 #   0  <text> went in and the hook was released
 #   1  nothing pressed (the box is no draft, the draft starts with / or cannot be told not to, another
 #      send into the session is under way, or the mark could not be written)
@@ -965,8 +969,9 @@ __box_slash_first_locked() {
 # sent. Once the hook has the mark, this returns only after it has ended (up to 1 s), so the caller then
 # sees the box as it stays; a caller looks at the box again rather than retrying.
 __send_draft() {
-  local text="$1" want pre tok tmp me rc f t SEND_TOK SEND_PAUSED=0 SEND_END SEND_HARD_END
+  local text="$1" want pre tok tmp me rc f t SEND_TOK SEND_PAUSED=0 SEND_END SEND_HARD_END SEND_LOOK_KEY='' SEND_SAME_SINCE=0 SEND_TEXT_CR_AT=0
   shift
+  SEND_STASH_RESULT=''
   [ -n "${SEND_DIR:-}" ] && [ "$1" = tmux ] || return 1
   __send_draft_files "$SEND_DIR"
   [ "$(BOX_QUEUED_OK=1 __mux_inputbox_state "$@")" = draft ] || return 1
@@ -1029,6 +1034,7 @@ __send_steps() {
   __send_until __send_taken_empty "$@" || return 2
   __send_live && __mux_type "$@" "$SEND_TEXT_RAW" || { __send_clear_text "$@"; return 2; }
   __send_until __send_is_text "$@" && __send_live && __mux_cr "$@" || { __send_clear_text "$@"; return 3; }
+  SEND_TEXT_CR_AT="${EPOCHREALTIME/./}"
   # 6. the box left <text> (a blocked 繼續 never does), holds still, no text under the hint; the stash
   # came back: Ctrl+S. A plain text always brings the stash back once accepted, while a turn runs only once
   # its own hook let it through, so for it an empty box still under the hint is not there yet; a /compact
@@ -1037,6 +1043,11 @@ __send_steps() {
     __send_until __send_left_text "$@" || { __send_clear_text "$@"; return 3; }
   else
     __send_until __send_left_text_back "$@" || { __send_clear_text "$@"; return 3; }
+    # (still under the hint once SEND_STASH_SETTLED let it end: the stash stayed in its slot, no Ctrl+S)
+    if [ "$SEND_HINT" = 1 ]; then
+      if [ "$SEND_STATE" = empty ]; then SEND_STASH_RESULT=stayed; else SEND_STASH_RESULT=typed; fi
+      return 0
+    fi
   fi
   if [ "$SEND_STATE" != empty ]; then
     __send_key "$@" C-s && __send_until __send_empty "$@" || return 4
@@ -1045,7 +1056,8 @@ __send_steps() {
 }
 
 # The look of a step: SEND_STATE (empty, draft, dialog or unsure; the queued box counts as empty),
-# SEND_TEXT (the box's text without spaces, '' when empty) and SEND_HINT (1 with the stash hint).
+# SEND_TEXT (the box's text without spaces, '' when empty), SEND_HINT (1 with the stash hint) and SEND_SAME_SINCE
+# (EPOCHREALTIME without the dot when the box first looked like this).
 __send_look() {
   local r
   SEND_STATE="$(BOX_QUEUED_OK=1 __mux_inputbox_state "$@")" SEND_TEXT='' SEND_HINT=0
@@ -1062,6 +1074,8 @@ __send_look() {
         SEND_STATE=unsure
       fi ;;
   esac
+  r="$SEND_STATE|$SEND_TEXT|$SEND_HINT"
+  [ "$r" = "${SEND_LOOK_KEY:-}" ] || { SEND_LOOK_KEY="$r"; SEND_SAME_SINCE="${EPOCHREALTIME/./}"; }
 }
 # (a box holding text under the stash hint is not the stash coming back: Ctrl+S would overwrite it)
 __send_no_typed() { [ "$SEND_STATE" = empty ] || [ "$SEND_HINT" != 1 ]; }
@@ -1070,7 +1084,13 @@ __send_empty() { [ "$SEND_STATE" = empty ]; }
 __send_taken_empty() { [ "$SEND_STATE" = empty ] && [ "$(cat "$SEND_TAKEN" 2>/dev/null)" = "$SEND_TOK" ]; }
 __send_is_text() { [ "$SEND_TEXT" = "$SEND_WANT" ]; }
 __send_left_text() { [ "$SEND_TEXT" != "$SEND_WANT" ] && __send_no_typed; }
-__send_left_text_back() { [ "$SEND_TEXT" != "$SEND_WANT" ] && __send_no_typed && { [ "$SEND_STATE" != empty ] || [ "$SEND_HINT" != 1 ]; }; }
+# (a plain text: under the hint, the box is empty or someone's typing while the stash may still come back; it counts only
+# once the caller's SEND_STASH_SETTLED says the stash will not)
+__send_left_text_back() {
+  [ "$SEND_TEXT" != "$SEND_WANT" ] || return 1
+  [ "$SEND_HINT" = 1 ] || return 0
+  [ -n "${SEND_STASH_SETTLED:-}" ] && "$SEND_STASH_SETTLED"
+}
 
 # __send_live [<end>]: the hook still waits for this run (the mark is not taken yet, or taken and not
 # given up), <end> (SEND_END) is not reached and the target claude (SEND_TARGET) still runs.

@@ -369,7 +369,7 @@ ck cont-send-stash-stays "keys=<CR> C-s 繼續 <CR> box=fix the bug stash=my own
 # does not say to empty the box (that would delete the draft)
 KEEPTYPED="printf '%s\n' \"grep -q '^繼續\$' '$CC/submitted' 2>/dev/null && [ -e '$CC/hint-off' ] && [ ! -e '$CC/kept' ] && { : > '$CC/kept'; mv '$CC/rows' '$CC/stash'; echo TYPED > '$CC/rows'; mv '$CC/hint-off' '$CC/hint'; bash '$T/cc.sh' draw; }; true\" > '$CC/on-capture'"
 SMART_COMPACT_SEND_WAIT_SEC=60 CPC_PRE="$KEEPTYPED" cpc hint 'fix the bug'
-ck cont-send-typed "keys=<CR> C-s 繼續 <CR> box=TYPED${NL}fix the bug stash=my own stash note=yes" "keys=$(k1) box=$(cc_rows) stash=$(cc_stash) note=$(grep -q 'text was typed into the input box meanwhile' "$RLOG" && ! grep -q 'empty the input box' "$RLOG" && grep -q 'cut it elsewhere (so the box is empty)' "$RLOG" && grep -q 'smart-compact-draft-sent\.' "$RLOG" && echo yes || cat "$RLOG")"
+ck cont-send-typed "keys=<CR> C-s 繼續 <CR> box=TYPED${NL}fix the bug stash=my own stash note=yes" "keys=$(k1) box=$(cc_rows) stash=$(cc_stash) note=$(grep -q 'text was typed into the input box meanwhile' "$RLOG" && ! grep -q 'empty the input box' "$RLOG" && grep -q 'cut everything in the box to somewhere else (so the box is empty)' "$RLOG" && grep -q 'smart-compact-draft-sent\.' "$RLOG" && echo yes || cat "$RLOG")"
 # (#146 review) the stash does not come back and its hint is hidden (no hint over the empty box): step 6 waits for the
 # settle all the same (the stash may still be on its way) instead of ending at once, and presses no Ctrl+S. Timed from
 # 繼續's submit (its hook input is written then) to the end of the draft's hook (released after step 6)
@@ -410,9 +410,9 @@ SMART_COMPACT_SEND_WAIT_SEC=60 CPC_PRE="$(oc_use typed-hidden)" cpc hint 'fix th
 ck cont-send-typed-then-hidden "keys=<CR> C-s 繼續 <CR> stash=my own stash" "keys=$(k1) stash=$(cc_stash)"
 # the hint hidden, then text with no hint that shows the stash read at step 4 only in part (it was taller than the box
 # then): no Ctrl+S, though the stash it is
-TALL="$(for i in $(seq 1 14); do printf 'stash row %s\n' "$i"; done)"
+TALLSTASH="$(for i in $(seq 1 14); do printf 'stash row %s\n' "$i"; done)"
 OC_HINT=: oc tall-back "[ \$n = 20 ] && { mv '$CC/stash' '$CC/rows'; D; }; true"
-SMART_COMPACT_SEND_WAIT_SEC=60 CPC_PRE="printf '%s\n' \"\$TALL\" > '$CC/stash'; echo 10 > '$CC/view'; $(oc_use tall-back)" cpc hint 'fix the bug'
+SMART_COMPACT_SEND_WAIT_SEC=60 CPC_PRE="printf '%s\n' \"\$TALLSTASH\" > '$CC/stash'; echo 10 > '$CC/view'; $(oc_use tall-back)" cpc hint 'fix the bug'
 ck cont-send-partial-stash "keys=<CR> C-s 繼續 <CR> note=yes" "keys=$(k1) note=$(grep -q 'could not be identified' "$RLOG" && echo yes || cat "$RLOG")"
 # the hint hidden, text appears, then the hint shows over it while looked at again: typed, no Ctrl+S
 OC_HINT=: oc hint-returns "[ \$n = 10 ] && { echo TYPED > '$CC/rows'; D; }; [ \$n = 14 ] && { mv '$CC/hint-off' '$CC/hint'; D; }; true"
@@ -438,6 +438,15 @@ ck cont-send-hidden-and-typed-at-once "keys=<CR> C-s 繼續 <CR> stash=my own st
 oc unreadable-then-typed "[ \$n = 4 ] && { printf 'unreadable\\n' > \"\$S\"; }; [ \$n = 12 ] && { echo TYPED > '$CC/rows'; mv '$CC/hint' '$CC/hint-later'; D; }; [ \$n -gt 4 ] && [ \$n -lt 12 ] && printf 'unreadable\\n' > \"\$S\"; true"
 SMART_COMPACT_SEND_WAIT_SEC=60 CPC_PRE="$(oc_use unreadable-then-typed)" cpc hint 'fix the bug'
 ck cont-send-unreadable-then-typed "keys=<CR> C-s 繼續 <CR> stash=my own stash" "keys=$(k1) stash=$(cc_stash)"
+# (#146 round 5) idle, step 4 sees the stash come back but cannot read it whole (taller than the box): step 6 does not
+# take text with no hint for it unchecked; the hint hidden and text typed within one look's interval: no Ctrl+S
+oc hidden-and-typed-tall "[ \$n = 10 ] && { echo TYPED > '$CC/rows'; mv '$CC/hint' '$CC/hint-later'; D; }; true"
+SMART_COMPACT_SEND_WAIT_SEC=60 CPC_PRE="printf '%s\n' \"\$TALLSTASH\" > '$CC/stash'; echo 10 > '$CC/view'; $(oc_use hidden-and-typed-tall)" cpc hint 'fix the bug'
+ck cont-send-tall-stash-hidden-and-typed "keys=<CR> C-s 繼續 <CR> stash=$(printf '%s' "$TALLSTASH" | head -n1)" "keys=$(k1) stash=$(cc_stash | head -n1)"
+# (#146 round 5) busy (step 4 does not see the stash), the box unreadable for a while (the hint hidden meanwhile), then
+# text: the unreadable looks count as unsure, so no Ctrl+S
+SMART_COMPACT_SEND_WAIT_SEC=60 BUSY=1 CPC_PRE="$(oc_use unreadable-then-typed)" cpc hint 'fix the bug'
+ck cont-send-busy-unreadable-then-typed "keys=<CR> 繼續 <CR> stash=my own stash" "keys=$(k1) stash=$(cc_stash)"
 # no stash hint: Ctrl+S, 繼續, and its submit brings the draft back
 cpc nohint 'fix the bug'
 ck cont-stash "keys=C-s 繼續 <CR> box=fix the bug stash= sent=繼續" "keys=$(k1) box=$(cc_rows) stash=$(cc_stash) sent=$(cc_sent)"

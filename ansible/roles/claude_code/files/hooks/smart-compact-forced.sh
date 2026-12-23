@@ -1034,7 +1034,7 @@ __forced_continue_draft() {
             stayed) __forced_note "繼續 sent past the draft, which the hook blocked back into the input box; your stashed draft did not come back and is still in the stash (your next submit brings it back)" ;;
             typed)
               f="${SEND_BACKUP:+a copy is in $SEND_BACKUP}"
-              __forced_note "繼續 sent past the draft; text was typed into the input box meanwhile, the draft is back below it (${f:-no copy of this draft was written}), and your stashed draft is still in the stash: cut it elsewhere (so the box is empty), then Ctrl+S on the empty box" ;;
+              __forced_note "繼續 sent past the draft; text was typed into the input box meanwhile, the draft is back below it (${f:-no copy of this draft was written}), and your stashed draft is still in the stash: cut everything in the box to somewhere else (so the box is empty), then Ctrl+S on the empty box" ;;
             unknown)
               f="${SEND_BACKUP:+a copy of the input-box draft only is in $SEND_BACKUP}"
               __forced_note "繼續 sent past the draft, so no Ctrl+S: the text now at the top of the input box could not be identified, with your input-box draft below it. It may be your stashed draft, which has come back (there is no other copy of it), or text typed meanwhile. Do not send or clear the box yet: first copy everything in it somewhere safe. Then, if your stashed draft is in it, it is back: keep it and separate the two. If it is not, empty the box and press Ctrl+S to get it back. (${f:-No copy of the input-box draft was written.})" ;;

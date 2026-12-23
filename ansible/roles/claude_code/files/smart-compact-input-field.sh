@@ -996,7 +996,7 @@ __box_slash_first_locked() {
 # sent. Once the hook has the mark, this returns only after it has ended (up to 1 s), so the caller then
 # sees the box as it stays; a caller looks at the box again rather than retrying.
 __send_draft() {
-  local text="$1" want pre tok tmp me rc f t SEND_TOK SEND_PAUSED=0 SEND_END SEND_HARD_END SEND_LOOK_KEY='' SEND_SAME_SINCE=0 SEND_TEXT_CR_AT=0 SEND_STASH_ROWS='' SEND_SAW_HIDDEN=0
+  local text="$1" want pre tok tmp me rc f t SEND_TOK SEND_PAUSED=0 SEND_END SEND_HARD_END SEND_LOOK_KEY='' SEND_SAME_SINCE=0 SEND_TEXT_CR_AT=0 SEND_STASH_ROWS='' SEND_STASH_SEEN=0 SEND_SAW_HIDDEN=0
   shift
   SEND_STASH_RESULT='' SEND_BACKUP=''
   [ -n "${SEND_DIR:-}" ] && [ "$1" = tmux ] || return 1
@@ -1067,7 +1067,7 @@ __send_steps() {
   __send_until __send_left_draft "$@" || return 2
   # 4. the stash came back (idle): back into the slot
   if [ "$SEND_STATE" != empty ]; then
-    __send_stash_read "$2" "$3"
+    SEND_STASH_SEEN=1; __send_stash_read "$2" "$3"
     __send_key "$@" C-s && __send_until __send_empty "$@" || return 2
   fi
   # 5. the hook has the mark and the box is empty: <text>, exactly, then Enter
@@ -1159,9 +1159,10 @@ __send_stash_read() {
 # looked at again every SMART_COMPACT_RESTORE_POLL_SEC, up to SMART_COMPACT_RESTORE_HINT_SEC, for the hint. 1 when it
 # is empty or under the hint again (the caller waits for the settle once more). Then, whenever the stash was read whole
 # at step 4 (SEND_STASH_ROWS), the text counts as the stash back (Ctrl+S) only when its rows are exactly those, with no
-# hint; else, after such a look, SEND_STASH_RESULT=unknown (no Ctrl+S: it could put someone's typing over the stash).
-# With neither (busy, nothing unsure seen) the text is the stash back, as an empty box under the hint that turns into
-# text with no hint at one look is the stash coming back.
+# hint; else SEND_STASH_RESULT=unknown (no Ctrl+S: it could put someone's typing over the stash). So is a stash step 4
+# saw come back but could not read whole (SEND_STASH_SEEN). Only when step 4 did not see it at all (busy) and nothing
+# unsure was seen is the text the stash back unchecked, as an empty box under the hint that turns into text with no hint
+# at one look is the stash coming back.
 __send_pending_or_hidden() {
   local end r more hint
   ! __send_stash_pending || return 0
@@ -1172,7 +1173,7 @@ __send_pending_or_hidden() {
       __send_look "$@"
       { [ "$SEND_STATE" = draft ] || [ "$SEND_STATE" = empty ]; } && __send_stash_pending && return 1
     done
-  elif [ -z "$SEND_STASH_ROWS" ]; then
+  elif [ -z "$SEND_STASH_ROWS" ] && [ "${SEND_STASH_SEEN:-0}" != 1 ]; then
     return 0
   fi
   if [ -n "$SEND_STASH_ROWS" ] && r="$(__mux_box_read "$2" "$3")"; then

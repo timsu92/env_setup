@@ -996,7 +996,7 @@ __box_slash_first_locked() {
 # sent. Once the hook has the mark, this returns only after it has ended (up to 1 s), so the caller then
 # sees the box as it stays; a caller looks at the box again rather than retrying.
 __send_draft() {
-  local text="$1" want pre tok tmp me rc f t SEND_TOK SEND_PAUSED=0 SEND_END SEND_HARD_END SEND_LOOK_KEY='' SEND_SAME_SINCE=0 SEND_TEXT_CR_AT=0 SEND_STASH_ROWS='' SEND_SAW_HIDDEN=0
+  local text="$1" want pre tok tmp me rc f t SEND_TOK SEND_PAUSED=0 SEND_END SEND_HARD_END SEND_LOOK_KEY='' SEND_SAME_SINCE=0 SEND_TEXT_CR_SENT=0 SEND_TEXT_CR_AT=0 SEND_STASH_ROWS='' SEND_SAW_HIDDEN=0
   shift
   SEND_STASH_RESULT='' SEND_BACKUP=''
   [ -n "${SEND_DIR:-}" ] && [ "$1" = tmux ] || return 1
@@ -1073,7 +1073,9 @@ __send_steps() {
   # 5. the hook has the mark and the box is empty: <text>, exactly, then Enter
   __send_until __send_taken_empty "$@" || return 2
   __send_live && __mux_type "$@" "$SEND_TEXT_RAW" || { __send_clear_text "$@"; return 2; }
-  __send_until __send_is_text "$@" && __send_live && __mux_cr "$@" || { __send_clear_text "$@"; return 3; }
+  # (SEND_TEXT_CR_SENT when the Enter goes out, SEND_TEXT_CR_AT once the tmux call is back: Claude Code can start the
+  # prompt's hooks in between)
+  __send_until __send_is_text "$@" && __send_live && SEND_TEXT_CR_SENT="${EPOCHREALTIME/./}" && __mux_cr "$@" || { __send_clear_text "$@"; return 3; }
   SEND_TEXT_CR_AT="${EPOCHREALTIME/./}"
   # 6. the box left <text> (a blocked 繼續 never does), holds still, no text under the hint; the stash
   # came back: Ctrl+S. A plain text always brings the stash back once accepted, while a turn runs only once
@@ -1114,12 +1116,13 @@ __send_look() {
         SEND_STATE=empty
         r="$(__mux_box_read "$2" "$3")" && read -r SEND_HINT _ <<< "${r%%$'\n'*}"
         # (the state and the rows are two captures: text in the rows of a box the state saw empty, other than the
-        # line an empty box shows while prompts are queued, came in between, such as the stash coming back with its
-        # hint already gone; a box no longer empty at a third capture is looked at again, not taken as empty with no
-        # hint; unsure if it keeps changing)
+        # line an empty box shows while prompts are queued, may have come in between, such as the stash coming back
+        # with its hint already gone, and so may the text in the rows of a box that showed a placeholder; a box that
+        # no longer looks the same at a third capture is looked at again, not taken as empty with no hint; unsure if
+        # it keeps changing)
         case "$r" in *$'\n'*) r="${r#*$'\n'}" ;; *) r='' ;; esac
-        if [ "$raw" = empty ] && [ -n "${r//[$' \n']/}" ] && ! [[ "$r" =~ $SMART_COMPACT_QUEUED_BOX_RE ]] \
-          && [ "$(BOX_QUEUED_OK=1 __mux_inputbox_state "$@")" != empty ]; then
+        if { [ "$raw" = placeholder ] || { [ -n "${r//[$' \n']/}" ] && ! [[ "$r" =~ $SMART_COMPACT_QUEUED_BOX_RE ]]; }; } \
+          && [ "$(BOX_QUEUED_OK=1 __mux_inputbox_state "$@")" != "$raw" ]; then
           [ "$i" -lt 2 ] && continue; SEND_STATE=unsure
         fi ;;
       draft)

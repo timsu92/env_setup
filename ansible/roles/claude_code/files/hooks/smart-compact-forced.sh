@@ -1050,16 +1050,17 @@ __forced_continue_draft() {
 
 # __forced_cont_settled: SEND_STASH_SETTLED of 繼續's send (__send_draft step 6 under the stash hint), by
 # __forced_continue_stash's rule: SMART_COMPACT_CONT_SETTLE_SEC after 繼續's Enter, no UserPromptSubmit hook left that
-# claude started from its Enter (the draft's own hook, started before it, waits for the release) up to 0.5 s after it,
-# and the box as it is for a second since then. The caller sets FORCED_SET_TICKS='' and FORCED_SET_HOOK_AT=0 before
-# the send.
+# claude started from its Enter going out (the draft's own hook, started before it, waits for the release) up to 0.5 s
+# after the tmux call that sent it came back, and the box as it is for a second since then. The caller sets
+# FORCED_SET_TICKS='' and FORCED_SET_HOOK_AT=0 before the send.
 __forced_cont_settled() {
-  local now hz
+  local now hz t
   now="${EPOCHREALTIME/./}"
   if [ -z "$FORCED_SET_TICKS" ]; then
     hz="$(getconf CLK_TCK 2>/dev/null)"; case "$hz" in ''|*[!0-9]*) hz=100 ;; esac
-    FORCED_SET_FROM=$(( $(__forced_ticks_now) - (now - SEND_TEXT_CR_AT) * hz / 1000000 - hz / 50 ))
-    FORCED_SET_TICKS=$(( FORCED_SET_FROM + hz / 50 + hz / 2 ))
+    t="$(__forced_ticks_now)"
+    FORCED_SET_FROM=$(( t - (now - SEND_TEXT_CR_SENT) * hz / 1000000 - hz / 50 ))
+    FORCED_SET_TICKS=$(( t - (now - SEND_TEXT_CR_AT) * hz / 1000000 + hz / 2 ))
     __forced_ups_hooks
   fi
   if __forced_hook_running "$FORCED_SET_TICKS" "$FORCED_SET_FROM"; then FORCED_SET_HOOK_AT=$now; return 1; fi

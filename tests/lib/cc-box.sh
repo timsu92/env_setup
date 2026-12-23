@@ -180,7 +180,8 @@ pending() { compgen -G "$CC/pending.*" >/dev/null; }
 # much later), hook-late (line 1 seconds, line 2 a text: the same for the hook of a prompt that is exactly that text, and late-started is
 # made when its hook starts, after the tmux call that pressed Enter), hook-block (a
 # prompt that is exactly this file's text is blocked by some other hook at once: it stays in the box as it
-# was, no stash comes back, and the entry hook does not run).
+# was, no stash comes back, and the entry hook does not run), hook-early (line 1 seconds, line 2 a text: the hook of a
+# prompt that is exactly that text starts at once, and the tmux call that pressed Enter comes back that much later).
 pop_stash() { mv "$CC/stash" "$CC/rows"; [ -e "$CC/hint" ] && mv "$CC/hint" "$CC/hint-off"; return 0; }
 # send_callers: this model script and the fake tmux call above it that ran it (the pids, nearest first)
 send_callers() {
@@ -215,6 +216,8 @@ submit_prompt() {
   # (requested once the tmux call that pressed Enter has returned: Claude Code starts the hook only after the key
   # arrives, so a follower timing the hook from its Enter must not see it start before that)
   w="$(send_callers)"
+  # (hook-early: the hook starts at once, before the tmux call is back; that call comes back that many seconds later)
+  if [ -e "$CC/hook-early" ] && [ "$text" = "$(sed -n 2p "$CC/hook-early")" ]; then w=""; SEND_RETURN_LATE="$(sed -n 1p "$CC/hook-early")"; fi
   ( export -p > "$CC/hook-env.$n"
     [ -z "$delay" ] || printf '%s\n' "$delay" > "$CC/hook-delay-run.$n"
     for p in $w; do while kill -0 "$p" 2>/dev/null; do sleep 0.01; done; done
@@ -222,6 +225,8 @@ submit_prompt() {
     printf '%s\n' "$n" > "$CC_HOST_FIFO"
     for ((i = 0; i < 500; i++)); do [ -s "$CC/hook-pid.$n" ] && break; sleep 0.01; done
     p="$(cat "$CC/hook-pid.$n" 2>/dev/null)"
+    # (no pid: the stand-in never ran the hook, so the prompt is neither sent nor blocked)
+    [ -n "$p" ] || { echo "the stand-in claude did not start the hook of prompt $n in 5 s: $text" >> "$CC/violations"; exit 0; }
     # (done once gone or a zombie: the stand-in reaps its children only now and then)
     while [ -n "$p" ] && { read -r st < "/proc/$p/stat"; } 2>/dev/null && st="${st##*) }" && [ "${st%% *}" != Z ]; do sleep 0.02; done
     exec 9>>"$CC/lock"; flock 9
@@ -280,7 +285,7 @@ if [ "$lit" = 1 ]; then
   if [ "$t" = $'\r' ]; then
     cat "$CC/rows" >> "$CC/submitted" 2>/dev/null; echo '<CR>' >> "$CC/submitted"; rm -f "$CC/cursor-row" "$CC/cursor-col"
     if [ -e "$CC/hook" ] && [ -s "$CC/rows" ] && ! head -n1 "$CC/rows" | grep -q '^/compact'; then
-      submit_prompt
+      submit_prompt; [ -z "${SEND_RETURN_LATE:-}" ] || sleep "$SEND_RETURN_LATE"
     elif head -n1 "$CC/rows" 2>/dev/null | grep -q '^/compact' && { [ -e "$CC/busy" ] || pending; }; then
       # (queued behind the turn and drawn as a queued message; a stash comes back at once and the
       # stash hint goes with it until the next Ctrl+S, #102)
@@ -377,7 +382,7 @@ exec 3<> "$1"
 host_vars="$(compgen -e)"
 while :; do
   if ! read -r -t 5 n <&3; then kill -0 "$2" 2>/dev/null || exit 0; continue; fi
-  cmd="$(sed -n 1p "$CC/hook")"; delay="$(cat "$CC/hook-delay-run.$n" 2>/dev/null)"
+  if [ -e "$CC/hook-cmd.$n" ]; then cmd="$(cat "$CC/hook-cmd.$n")"; else cmd="$(sed -n 1p "$CC/hook")"; fi; delay="$(cat "$CC/hook-delay-run.$n" 2>/dev/null)"
   # (the child becomes `/bin/sh -c` at once, with builtins only before the exec: a follower looking at it in between
   # would not take it for a hook)
   envf="$CC/hook-env.$n"
@@ -406,6 +411,16 @@ cc_hook() {
 }
 # cc_settings_hook <command>: <command> listed as a UserPromptSubmit hook in $CLAUDE_CONFIG_DIR/settings.json (as the role
 # installs the entry hook), so a follower counts it among the hooks it waits for; the rest of the file is kept
+# cc_host_spawn <command>: the stand-in claude runs <command> now as a `/bin/sh -c` child with no input, a hook
+# that no Enter of the test started (listed in settings.json like the entry hook)
+cc_host_spawn() {
+  local n="x$RANDOM$RANDOM" i
+  printf '%s\n' "$1" > "$CC/hook-cmd.$n"; : > "$CC/hook-in.$n"; export -p > "$CC/hook-env.$n"
+  cc_settings_hook "$1"
+  printf '%s\n' "$n" > "$CC_HOST_FIFO"
+  for ((i = 0; i < 500; i++)); do [ -s "$CC/hook-pid.$n" ] && return 0; sleep 0.01; done
+  echo "the stand-in claude did not start: $1" >> "$CC/violations"
+}
 cc_settings_hook() {
   local f="$CLAUDE_CONFIG_DIR/settings.json" t
   t="$(mktemp)"

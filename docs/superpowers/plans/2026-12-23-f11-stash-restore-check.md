@@ -48,7 +48,7 @@
 
 ## Review Focus
 
-- **compact 中在框裡打字** (實測唯一留在暫存位的情況)：背景程序不按 Ctrl+S，紀錄寫明怎麼叫回。測試列 `fol-typed-during-compact`、nudge 的 `nudged-stash-typed`，e2e `forced-draft-typed-during-compact`
+- **compact 中在框裡打字** (實測唯一留在暫存位的情況)：背景程序不按 Ctrl+S，紀錄寫明怎麼叫回。測試列 `fol-typed-during-compact`、nudge 的 `nudged-stash-typed`，e2e `nudge-stash-typed-during-compact`
 - **空框按 Ctrl+S 的時機**：只在 2 秒到期、按之前再看一次還是空的才按 (`fol-not-back-popped`、`nudged-stash-not-back-popped`)。框在等待中變成輸入框草稿 (晚回來) 時不按 (`fol-draft-restored` 系列沿用)
 - **第 6 步不再空等**：`cont-send-stash-stays` 在約 4 秒內結束，回傳 0，紀錄說「繼續」送出了、暫存草稿在暫存位
 - **提示暫時看不到**：差異框重看提示 (`fol-hint-late`、`nudged-stash-hint-late`)；第 6 步空框沒有提示時照舊算完成、不按鍵 (`cont-send-hint-hidden`)
@@ -73,8 +73,13 @@
 
 ### Task 3: e2e、spike、文件
 
-- [ ] e2e `forced-draft-typed-during-compact`：compact 期間 (`compact_delay`) 在框裡打字，compact 完框裡是打的字、紀錄寫明草稿在暫存位，清空框再按 Ctrl+S 叫回原本的輸入框草稿
+- [x] e2e `nudge-stash-typed-during-compact`：compact 期間 (`compact_delay`) 在框裡打字，compact 完框裡是打的字、紀錄寫明草稿在暫存位，清空框再按 Ctrl+S 叫回原本的輸入框草稿
 - [ ] spike 搬到 `docs/superpowers/spikes/2026-12-23-stash-restore-after-send.md` (腳本一起放在同名目錄)
 - [ ] `docs/smart-compact.md`：收尾段、第 6 步、「繼續」的「等記號被拿走」改寫、nudge 的過期草稿檔、常數表
 
 ## 執行紀錄
+
+- e2e 原本打算從強制流程測 (`forced-draft-typed-during-compact`)，實跑發現兩條強制流程的路都碰不到「閒著時 Ctrl+S 暫存再 compact」：由工具事件觸發時 `/compact` 排在回合後面，排隊的當下暫存草稿就回來了 (spike 附帶的一點)；由 prompt 觸發時框是空的，根本沒有暫存。nudge 送的是閒著的 session，所以改用 nudge 測，背景程序與強制流程是同一段
+- 模型 (`tests/lib/cc-box.sh`) 的 Ctrl+S 在空框叫回暫存時，暫存提示原本留著，跟 Claude Code 不同 (spike 的時間軸：叫回後提示就換掉)，新規則會把它讀成「框裡有字、提示還在」，所以一起改成提示跟著消失
+- 第 6 步的判斷函式要排除輸入框草稿自己的 hook：它在「繼續」的 Enter 之前就開始、一直等放行，只用「Enter 後 0.5 秒內開始」當上限的話永遠算成還有 hook 在跑。`__forced_hook_running` 加了選填的下限 (Enter 前 20 ms)
+- `nudged-other-round`、`nudged-old-stamp`、`fol-typed-during-compact`、`fol-prompt-typed` 寫好時實作已經先寫了，沒有先看到紅

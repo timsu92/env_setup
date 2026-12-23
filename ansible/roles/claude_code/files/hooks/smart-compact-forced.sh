@@ -732,9 +732,10 @@ __forced_restore_wait() {
 #   continue in the follower: 繼續 past the draft in the box (__forced_continue_draft).
 # A blocked prompt is compared at once (__forced_after_prompt).
 __forced_after() {
-  local how="$1" want end restored=0 popped
+  local how="$1" want end restored=0 popped FORCED_RESTORING=0
   shift
   if [ "$how" = continue ]; then __forced_continue_draft "$@"; return 0; fi
+  [ "$how" != restore ] || FORCED_RESTORING=1
   if [ "$how" = restore ]; then
     end=$(( $(date +%s) + SMART_COMPACT_RESTORE_GIVEUP_SEC ))
     while { kill -0 "$FORCED_HOOK_PID" 2>/dev/null || kill -0 "$FORCED_FLOW_PID" 2>/dev/null; } && [ "$(date +%s)" -lt "$end" ]; do sleep 0.1; done
@@ -843,7 +844,7 @@ __forced_keep_images() {
 # __forced_prompt_compare <backend words...>: compares the box with the blocked prompt (__prompt_same) once two
 # reads 0.2 s apart are the same, so a box still changing is not compared halfway. FORCED_CMP: same,
 # differs, tall (taller than the screen while a draft was, or may have been, put aside this time: what is hidden
-# above can be that draft), empty, dialog, queued or unsure.
+# above can be that draft; with FORCED_RESTORING=1, after a stash, rows hidden below too), empty, dialog, queued or unsure.
 __forced_prompt_compare() {
   local prev='' cur='' up down i box
   FORCED_CMP=differs
@@ -864,6 +865,8 @@ __forced_prompt_compare() {
   read -r up down _ <<< "${cur%%$'\n'*}"
   case "$up$down" in ''|*[!0-9]*) FORCED_CMP=unsure; return 0 ;; esac
   if [ "$up" -gt 0 ] && { [ -n "${FORCED_draft_mode:-}" ] || [ "${FORCED_draft_maybe:-0}" = 1 ]; }; then FORCED_CMP=tall; return 0; fi
+  # (after a stash, rows hidden below are not compared either, and could be text typed during the compact)
+  if [ "$down" -gt 0 ] && [ "${FORCED_RESTORING:-0}" = 1 ]; then FORCED_CMP=tall; return 0; fi
   case "$cur" in *$'\n'*) cur="${cur#*$'\n'}" ;; *) cur='' ;; esac
   if printf '%s\n' "$cur" | __prompt_same "$FORCED_prompt" "$up" "$down"; then FORCED_CMP=same; fi
 }
@@ -1031,7 +1034,7 @@ __forced_continue_draft() {
             stayed) __forced_note "繼續 sent past the draft, which the hook blocked back into the input box; your stashed draft did not come back and is still in the stash (your next submit brings it back)" ;;
             typed)
               f="${SEND_BACKUP:+a copy is in $SEND_BACKUP}"
-              __forced_note "繼續 sent past the draft; text was typed into the input box meanwhile, the draft is back below it (${f:-no copy of this draft was written}), and your stashed draft is still in the stash: cut or copy elsewhere everything in the box, then Ctrl+S on the empty box" ;;
+              __forced_note "繼續 sent past the draft; text was typed into the input box meanwhile, the draft is back below it (${f:-no copy of this draft was written}), and your stashed draft is still in the stash: cut it elsewhere (so the box is empty), then Ctrl+S on the empty box" ;;
             unknown)
               f="${SEND_BACKUP:+a copy of the input-box draft only is in $SEND_BACKUP}"
               __forced_note "繼續 sent past the draft, so no Ctrl+S: the text now at the top of the input box could not be identified, with your input-box draft below it. It may be your stashed draft, which has come back (there is no other copy of it), or text typed meanwhile. Do not send or clear the box yet: first copy everything in it somewhere safe. Then, if your stashed draft is in it, it is back: keep it and separate the two. If it is not, empty the box and press Ctrl+S to get it back. (${f:-No copy of the input-box draft was written.})" ;;

@@ -7,7 +7,8 @@
 # at column 0 and is at least 8 rule chars, because a short or indented run of them is draft text.
 # Prints "<box lines> <0-based line of the first one> <1 if text> <dialog> <queued> <queued box>", or
 # nothing with no box. With `text`, the box's text with every space removed instead. With `rows`,
-# "<hint> <more> <pasted>" and then the rows (prompt prefix or 2-space indent and trailing spaces
+# "<hint> <more> <pasted>" (pasted: a paste placeholder by SMART_COMPACT_PASTED_RE, rows joined by a space; the full set of
+# placeholders, found however a row cuts them, is __rows_have_placeholder's) and then the rows (prompt prefix or 2-space indent and trailing spaces
 # dropped). With `view`, "<box lines> <first line> <N of ↑ N more> <M of ↓ M more> <hint> <pasted>" and
 # then the rows. Byte-based (LC_ALL=C).
 __mux_box_scan() {
@@ -515,10 +516,15 @@ SMART_COMPACT_PLACEHOLDER_RE='\[(Pastedtext#[0-9]+(\+[0-9]+lines)?|Image#[0-9]+|
 
 # __box_has_placeholder <socket> <pane>: 0 when the box shows a placeholder (SMART_COMPACT_PLACEHOLDER_RE), or cannot be read.
 __box_has_placeholder() {
-  local r LC_ALL=C
+  local r
   r="$(__mux_box_read "$1" "$2")" || return 0
   case "$r" in *$'\n'*) r="${r#*$'\n'}" ;; *) r='' ;; esac
-  r="${r//[$' \n']/}"
+  __rows_have_placeholder "$r"
+}
+# __rows_have_placeholder <rows>: 0 when rows already read (as __mux_box_read gives them, without its first line) hold a
+# placeholder.
+__rows_have_placeholder() {
+  local r="${1//[$' \n']/}" LC_ALL=C
   [[ "$r" =~ $SMART_COMPACT_PLACEHOLDER_RE ]]
 }
 
@@ -1139,31 +1145,39 @@ __send_stash_pending() { [ "$SEND_STATE" = empty ] || [ "$SEND_HINT" = 1 ]; }
 # __send_stash_read <socket> <pane>: SEND_STASH_ROWS, the stash as step 4 sees it back in the box, only when the box
 # shows it whole (no `↑`/`↓ N more`, no placeholder); else ''.
 __send_stash_read() {
-  local r more
+  local r more rows=''
   SEND_STASH_ROWS=''
   r="$(__mux_box_read "$1" "$2")" || return 0
   read -r _ more _ <<< "${r%%$'\n'*}"
-  [ "$more" = 0 ] && ! __box_has_placeholder "$1" "$2" || return 0
-  case "$r" in *$'\n'*) SEND_STASH_ROWS="${r#*$'\n'}" ;; esac
+  case "$r" in *$'\n'*) rows="${r#*$'\n'}" ;; esac
+  [ "$more" = 0 ] && ! __rows_have_placeholder "$rows" || return 0
+  SEND_STASH_ROWS="$rows"
 }
 
-# __send_pending_or_hidden <backend words...>: after step 6 for a plain text ended on text with no hint, once an empty box
-# with no hint or text under the hint was seen (SEND_SAW_HIDDEN): the box is looked at again every
-# SMART_COMPACT_RESTORE_POLL_SEC, up to SMART_COMPACT_RESTORE_HINT_SEC. 1 when it is empty or under the hint again
-# (the caller waits for the settle once more). Still text with no hint, it counts as the stash back (Ctrl+S) only when
-# its rows are exactly the stash step 4 read whole (SEND_STASH_ROWS); else SEND_STASH_RESULT=unknown (no Ctrl+S: it
-# could put someone's typing over the stash).
+# __send_pending_or_hidden <backend words...>: after step 6 for a plain text ended on text with no hint. Once an empty box
+# with no hint, text under the hint, a dialog or a box that could not be read was seen (SEND_SAW_HIDDEN), the box is
+# looked at again every SMART_COMPACT_RESTORE_POLL_SEC, up to SMART_COMPACT_RESTORE_HINT_SEC, for the hint. 1 when it
+# is empty or under the hint again (the caller waits for the settle once more). Then, whenever the stash was read whole
+# at step 4 (SEND_STASH_ROWS), the text counts as the stash back (Ctrl+S) only when its rows are exactly those, with no
+# hint; else, after such a look, SEND_STASH_RESULT=unknown (no Ctrl+S: it could put someone's typing over the stash).
+# With neither (busy, nothing unsure seen) the text is the stash back, as an empty box under the hint that turns into
+# text with no hint at one look is the stash coming back.
 __send_pending_or_hidden() {
-  local end r more
-  [ "${SEND_SAW_HIDDEN:-0}" = 1 ] && ! __send_stash_pending || return 0
-  end=$(( ${EPOCHREALTIME/./} + $(__sec_us "${SMART_COMPACT_RESTORE_HINT_SEC:-2}") ))
-  while [ "${EPOCHREALTIME/./}" -lt "$end" ] && __send_live; do
-    sleep "${SMART_COMPACT_RESTORE_POLL_SEC:-0.5}"
-    __send_look "$@"
-    { [ "$SEND_STATE" = draft ] || [ "$SEND_STATE" = empty ]; } && __send_stash_pending && return 1
-  done
+  local end r more hint
+  ! __send_stash_pending || return 0
+  if [ "${SEND_SAW_HIDDEN:-0}" = 1 ]; then
+    end=$(( ${EPOCHREALTIME/./} + $(__sec_us "${SMART_COMPACT_RESTORE_HINT_SEC:-2}") ))
+    while [ "${EPOCHREALTIME/./}" -lt "$end" ] && __send_live; do
+      sleep "${SMART_COMPACT_RESTORE_POLL_SEC:-0.5}"
+      __send_look "$@"
+      { [ "$SEND_STATE" = draft ] || [ "$SEND_STATE" = empty ]; } && __send_stash_pending && return 1
+    done
+  elif [ -z "$SEND_STASH_ROWS" ]; then
+    return 0
+  fi
   if [ -n "$SEND_STASH_ROWS" ] && r="$(__mux_box_read "$2" "$3")"; then
-    read -r _ more _ <<< "${r%%$'\n'*}"
+    read -r hint more _ <<< "${r%%$'\n'*}"
+    [ "$hint" != 1 ] || return 1
     case "$r" in *$'\n'*) r="${r#*$'\n'}" ;; *) r='' ;; esac
     [ "$more" = 0 ] && [ "$r" = "$SEND_STASH_ROWS" ] && return 0
   fi
@@ -1226,6 +1240,8 @@ __send_until() {
       prev="$cur"
     else
       prev=''
+      # (a dialog or a box that cannot be read while step 6 waits: the hint may be hidden by the time it reads again)
+      [ "${SEND_SETTLING:-0}" != 1 ] || { [ "$SEND_STATE" != dialog ] && [ "$SEND_STATE" != unsure ]; } || SEND_SAW_HIDDEN=1
       # (with SEND_SETTLING, <text> gone from a box that waits for SEND_STASH_SETTLED is no step running late, and
       # lifts a pause from before)
       if [ "$SEND_STATE" != dialog ] && [ "$SEND_STATE" != unsure ] && __send_settling; then __send_pause 0

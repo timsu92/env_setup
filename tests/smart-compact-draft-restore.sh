@@ -369,6 +369,21 @@ send UserPromptSubmit --arg prompt $'\n\n<pasted_content id="k">\na\nb\nc\nd\n</
 mv "$CC/rows" "$CC/stash"; echo '[Pasted text #7 +40 lines]' > "$CC/rows"; rm -f "$CC/hint"; cc_draw
 board_clear; hook_end 30 >/dev/null; fol_done
 ck nudged-paste-hint-hidden "keys= kept=yes" "keys=$(keys) kept=$(log_has 'it is kept in')"
+# (#146 round 4) the blocked prompt put back with rows hidden below it (`↓ N more`): what is hidden is not compared, so
+# after a stash it is tall, no Enter
+cc_reset 'my draft'; nudged stash board 'my draft'; wait_nudged_hold
+send UserPromptSubmit --arg prompt "$TP20"
+mv "$CC/rows" "$CC/stash"; printf '%s\n' "$TP20" > "$CC/rows"; echo 10 > "$CC/view"; echo 0 > "$CC/cursor-row"; echo 0 > "$CC/cursor-col"; rm -f "$CC/hint"; cc_draw
+board_clear; hook_end 30 >/dev/null; fol_done
+ck nudged-rows-hidden-below "keys= note=yes" "keys=$(keys) note=$(log_has 'input box: tall')"
+# (#146 round 4) a team setup guide placeholder under the hint (the comparison takes it for any stretch): no Enter
+cc_reset 'my draft'; nudged stash board 'my draft'; wait_nudged_hold
+send UserPromptSubmit --arg prompt 'fix the bug'
+mv "$CC/rows" "$CC/stash"; echo '[✦ Team setup guide #2]' > "$CC/rows"; echo "$HINT" > "$CC/hint"; cc_draw
+board_clear; hook_end 30 >/dev/null; fol_done
+ck nudged-team-guide-under-hint "keys= kept=yes" "keys=$(keys) kept=$(log_has 'it is kept in')"
+# (#146 round 4) a box that cannot be read counts as one holding a placeholder (no Enter on what was not seen)
+ck box-unreadable-has-placeholder "has" "$(bash -c '. "$1"; __box_has_placeholder "$2" %99 && echo has || echo none' _ "$T/smart-compact-common.sh" "$T/sock")"
 stash_box 'something else'; nudged stash - 'something else'; sed -i 3d "$SDIR/smart-compact-draft"; hook_end 30 >/dev/null
 ck nudged-unstamped-kept "keys= follower=0 mode=stash" "keys=$(keys) follower=$(cat "$LOG" 2>/dev/null | grep -c 'follower started') mode=$(head -n1 "$SDIR/smart-compact-draft" 2>/dev/null | sed 's/^mode=//')" "a draft file with no stamp is the forced flow's own: a foreign compact leaves it alone"
 # the hold exits early (the phase is not standby: the planned flow is armed): the draft is still compared

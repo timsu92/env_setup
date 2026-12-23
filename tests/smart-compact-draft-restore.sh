@@ -261,4 +261,33 @@ ck nudged-early-exit-compared "keys= back=yes" "keys=$(keys) back=$(log_has 'the
 rm -f "$BOARD"
 unset SMART_COMPACT_ROUND_POLL_SEC
 
+
+# ---- tmux's copy mode after the compact (#147): the follower waits for the user to go idle, then goes on ----
+# (the user went into copy mode while the compact ran; the copy-mode knob holds its values; idle 1 s)
+COPYV='copy-mode|0|2|27|0||||'
+# the stash comes back while the pane is in copy mode: once idle, copy mode is left, the draft compared, 繼續 past it
+stash_box 'something else'; cc_hook "$T/hooks/smart-compact.sh" "$TP"; echo "$COPYV" > "$CC/copy-mode"; cc_draw; on_back "$POP"
+SMART_COMPACT_TMUX_COPY_MODE_IDLE_SEC=1 fol - 'something else' interrupted=1; fol_done; cc_settle
+ck fol-copy-continue "keys=-X cancel${NL}C-s${NL}繼續${NL}<CR> back=yes sent=繼續" "keys=$(keys) back=$(log_has 'the draft is back') sent=$(cc_sent)"
+# the blocked prompt back with the stash, in copy mode: the user leaves copy mode by hand, so no cancel, then the CR
+# (looks in copy mode read no screen, so the user's leaving is played on a timer once the follower runs)
+stash_box 'fix the bug'; echo "$COPYV" > "$CC/copy-mode"; cc_draw
+( for ((i = 0; i < 100; i++)); do grep -q 'restore follower started' "$LOG" 2>/dev/null && break; sleep 0.1; done
+  sleep 1.5; rm -f "$CC/copy-mode"; mv "$CC/stash" "$CC/rows"; bash "$T/cc.sh" draw ) & LEAVER=$!
+SMART_COMPACT_TMUX_COPY_MODE_IDLE_SEC=30 fol 'fix the bug' 'fix the bug'; fol_done; wait "$LEAVER"
+ck fol-copy-prompt-user-left "keys=<CR>" "keys=$(keys)"
+# no stash, the blocked prompt already back in the box, the pane in copy mode at PostCompact: the hook leaves it to a
+# follower (it never waits in the hook), which sends the CR once the user is idle
+cc_reset 'fix the bug'; echo "$COPYV" > "$CC/copy-mode"; cc_draw
+SMART_COMPACT_TMUX_COPY_MODE_IDLE_SEC=1 fol 'fix the bug' -
+ck fol-copy-prompt-now-hook "keys= follower=yes" "keys=$(keys) follower=$(grep -q 'restore follower started' "$LOG" 2>/dev/null && echo yes || echo no)"
+fol_done
+ck fol-copy-prompt-now "keys=-X cancel${NL}<CR>" "keys=$(keys)"
+# copy mode entered right after 繼續's Enter on the Ctrl+S path: the settle waits for copy mode to be left before it
+# judges, so the draft that came back is seen as back (no wrong "it is in the stash" note)
+stash_box 'something else'; cc_hook "$T/hooks/smart-compact.sh" "$TP"; on_back "$POP"
+printf '%s\n' "grep -q '繼續' '$CC/submitted' 2>/dev/null && [ ! -e '$CC/copied' ] && { : > '$CC/copied'; echo '$COPYV' > '$CC/copy-mode'; bash '$T/cc.sh' draw; }" "$(cat "$CC/on-capture")" > "$CC/on-capture"
+SMART_COMPACT_TMUX_COPY_MODE_IDLE_SEC=1 fol - 'something else' interrupted=1; fol_done; cc_settle
+ck fol-copy-after-continue "keys=C-s${NL}繼續${NL}<CR>${NL}-X cancel stash-note=no" "keys=$(keys) stash-note=$(grep -q 'in the stash' "$LOG" && echo yes || echo no)"
+
 exit $fail

@@ -161,7 +161,8 @@ __forced_draft_write() {
 
 # __forced_act <backend words...>: as BOX_PLAN says, types /compact into the empty box, after a Ctrl+S
 # (stash), or sends the draft first (send, __send_draft). Non-zero when /compact did not go in, with the
-# draft left where the user finds it: 3 when /compact may be in the box without its CR. A send whose
+# draft left where the user finds it: 3 when /compact may be in the box without its CR, 5 when the send gave up
+# while the user still worked in tmux's copy mode (the caller waits for the box, as on an unreadable one). A send whose
 # box is no draft any more looks again: the user may have changed it since the plan. The last look
 # right before /compact (before the draft's Enter with a send, whose draft then shows as queued itself)
 # notes a message queued since __forced_start looked.
@@ -185,6 +186,8 @@ __forced_act() {
         0) return 0 ;;
         4) echo "smart-compact: your stashed draft came back into the input box and could not be stashed again; the draft that was sent is back below it" >&2; return 0 ;;
         3) return 3 ;;
+        # (given up while the user still worked in copy mode: the draft comes back, the box is waited for)
+        2) [ "${SEND_COPY_GAVE_UP:-0}" != 1 ] || return 5; return 1 ;;
         *) return 1 ;;
       esac ;;
     *) return 1 ;;
@@ -302,17 +305,17 @@ __forced_start() {
   __unlock
 
   if [ "$unsure" = 1 ]; then
-    fpid="$(__forced_spawn_box_wait "${bw[@]}")"
-    if [ -z "$fpid" ] || ! __forced_box_wait_handover "$fpid"; then
-      [ -z "$fpid" ] || kill "$fpid" 2>/dev/null
-      __forced_undo $$
-      rm -f "$PROMPT_FILE" "$PROMPT_IMAGES_FILE" 2>/dev/null
-      return 1
-    fi
+    __forced_follow_box "${bw[@]}" || return 1
   else
     __forced_act "${bw[@]}"; rc=$?
-    __forced_sent "$rc" || return 1
-    [ "$queued" = 1 ] || [ "$FORCED_LATE_QUEUED" != 1 ] || __forced_late_ahead
+    if [ "$rc" = 5 ]; then
+      # (the send gave up in copy mode: this flow's pid holds the place, then the follower waits for the box)
+      __forced_box_wait_claim || return 1
+      __forced_follow_box "${bw[@]}" || return 1
+    else
+      __forced_sent "$rc" || return 1
+      [ "$queued" = 1 ] || [ "$FORCED_LATE_QUEUED" != 1 ] || __forced_late_ahead
+    fi
   fi
   case "$kind" in
     main) __emit_context PreToolUse "$SMART_COMPACT_STOP_TEXT" ;;
@@ -373,6 +376,33 @@ __forced_undo() {
 
 # ---- an input box that cannot be read at the start ----
 
+# __forced_follow_box <backend words...>: __forced_start's follower, in place of this flow's pid in box_wait_pid.
+# 1 when it could not start: the start is rolled back for a direct switch.
+__forced_follow_box() {
+  local fpid
+  fpid="$(__forced_spawn_box_wait "$@")"
+  if [ -z "$fpid" ] || ! __forced_box_wait_handover "$fpid"; then
+    [ -z "$fpid" ] || kill "$fpid" 2>/dev/null
+    __forced_undo $$
+    rm -f "$PROMPT_FILE" "$PROMPT_IMAGES_FILE" 2>/dev/null
+    return 1
+  fi
+}
+
+# __forced_box_wait_claim: this flow's pid into box_wait_pid of the flow __forced_start wrote (still queued or
+# stopping, no follower), so __forced_follow_box can hand it over. 1 when the state moved on or cannot be written.
+__forced_box_wait_claim() {
+  __lock "$LOCK" || return 1
+  __state_read "$SDIR"
+  if [ "$SC_kind" = forced ] && [ "${SC_box_wait_pid:-0}" = 0 ] && { [ "$SC_phase" = queued ] || [ "$SC_phase" = stopping ]; }; then
+    SC_box_wait_pid=$$ SC_box_wait_start="$(__proc_start $$)"
+    __state_write "$SDIR" || { __unlock; return 1; }
+    __unlock; return 0
+  fi
+  __unlock
+  return 1
+}
+
 # __forced_box_wait_mine <pid>: on a fresh read of the state (SC_*), true while the flow still waits for the
 # box with <pid> as its follower: kind=forced, queued or stopping, box_wait_pid <pid>.
 __forced_box_wait_mine() {
@@ -421,20 +451,25 @@ __forced_box_wait() {
   end=$(( $(date +%s) + SMART_COMPACT_RESTORE_GIVEUP_SEC ))
   while { kill -0 "$FORCED_HOOK_PID" || kill -0 "$FORCED_FLOW_PID"; } 2>/dev/null && [ "$(date +%s)" -lt "$end" ]; do sleep 0.1; done
   while :; do
-    # (a send left here looks at once: the box was readable)
-    if [ "${FORCED_FOLLOW_NOW:-0}" = 1 ]; then FORCED_FOLLOW_NOW=0; else sleep "$SMART_COMPACT_BOX_POLL_SEC"; fi
-    __forced_box_wait_mine "$me" || { echo "smart-compact: the flow moved on, no /compact typed" >&2; return 0; }
-    __proc_claude_alive || { echo "smart-compact: claude is gone, no /compact typed" >&2; return 0; }
-    __box_look "$@" && break
+    while :; do
+      # (a send left here looks at once: the box was readable)
+      if [ "${FORCED_FOLLOW_NOW:-0}" = 1 ]; then FORCED_FOLLOW_NOW=0; else sleep "$SMART_COMPACT_BOX_POLL_SEC"; fi
+      __forced_box_wait_mine "$me" || { echo "smart-compact: the flow moved on, no /compact typed" >&2; return 0; }
+      __proc_claude_alive || { echo "smart-compact: claude is gone, no /compact typed" >&2; return 0; }
+      __box_look "$@" && break
+    done
+    q=0
+    [ "$(BOX_QUEUED_OK=0 __mux_inputbox_state "$@")" != queued ] || q=1
+    __lock "$LOCK" || return 0
+    if ! __forced_box_wait_mine "$me"; then
+      __unlock; echo "smart-compact: the flow moved on, no /compact typed" >&2; return 0
+    fi
+    __forced_draft_write
+    __unlock
+    __forced_act "$@"; rc=$?
+    [ "$rc" = 5 ] || break
+    echo "smart-compact: the draft's send gave up while the input box was in copy mode; waiting for the box again" >&2
   done
-  [ "$(BOX_QUEUED_OK=0 __mux_inputbox_state "$@")" != queued ] || q=1
-  __lock "$LOCK" || return 0
-  if ! __forced_box_wait_mine "$me"; then
-    __unlock; echo "smart-compact: the flow moved on, no /compact typed" >&2; return 0
-  fi
-  __forced_draft_write
-  __unlock
-  __forced_act "$@"; rc=$?
   if ! __forced_sent "$rc" "$me"; then
     if [ "$FORCED_UNDONE" != 1 ]; then echo "smart-compact: the flow moved on, no /compact typed" >&2; return 0; fi
     echo "smart-compact: /compact could not be typed (rc $rc); switching without a compact" >&2
@@ -642,6 +677,26 @@ __forced_wait_ok() {
 # stderr; in the follower, stderr is $SDIR/smart-compact-restore.log.
 __forced_note() { echo "smart-compact: account switched after compact; $1" >&2; }
 
+# __forced_copy_wait <backend words...>: in a follower, when the box reads unsure because the user works in tmux's
+# copy mode (__box_copy_waiting): looked at every SMART_COMPACT_BOX_POLL_SEC (box_wait_pid this process meanwhile,
+# `smart-compact status`) until copy mode is left, by the user or once idle (0: the caller looks again). 1 at once
+# when that is not why, and when a mode that cannot be left stays, claude is gone, a new flow started or
+# SMART_COMPACT_RESTORE_GIVEUP_SEC is over.
+__forced_copy_wait() {
+  local end rc
+  [ "${FORCED_IN_FOLLOWER:-0}" = 1 ] && __box_copy_waiting "$@" || return 1
+  end=$(( $(date +%s) + SMART_COMPACT_RESTORE_GIVEUP_SEC ))
+  __forced_cont_pause 1
+  while :; do
+    sleep "$SMART_COMPACT_BOX_POLL_SEC"
+    if ! __proc_claude_alive || ! __forced_cont_standby || [ "$(date +%s)" -ge "$end" ]; then rc=1; break; fi
+    __box_copy_mode "$2" "$3" "$BOX_COPY_MODE_DIR" >/dev/null; rc=$?
+    [ "$rc" = 1 ] || break
+  done
+  __forced_cont_pause 0
+  [ "$rc" = 0 ]
+}
+
 # __forced_box_compare <backend words...> <rows>: compares the box with <rows> once two reads 0.2 s apart are
 # the same, so a box still changing is not compared halfway. FORCED_CMP: same, differs, empty, unreadable,
 # dialog, queued or unsure.
@@ -697,11 +752,13 @@ __forced_still() {
 #           PostCompact hook are over, so this waits for both, and a draft that cannot be read whole
 #           yet is checked until it can.
 #   continue in the follower: 繼續 past the draft in the box (__forced_continue_draft).
+#   prompt  in the follower: a blocked prompt that `now` found in tmux's copy mode, once it is left.
 # A blocked prompt is compared at once (__forced_after_prompt).
 __forced_after() {
   local how="$1" want end restored=0
   shift
   if [ "$how" = continue ]; then __forced_continue_draft "$@"; return 0; fi
+  if [ "$how" = prompt ]; then __forced_after_prompt now 0 "$@"; return 0; fi
   if [ "$how" = restore ]; then
     end=$(( $(date +%s) + SMART_COMPACT_RESTORE_GIVEUP_SEC ))
     while { kill -0 "$FORCED_HOOK_PID" 2>/dev/null || kill -0 "$FORCED_FLOW_PID" 2>/dev/null; } && [ "$(date +%s)" -lt "$end" ]; do sleep 0.1; done
@@ -712,6 +769,7 @@ __forced_after() {
         empty|placeholder|dialog) ;;
         queued) __forced_queued_note 1; return 0 ;;
         *)
+          if __forced_copy_wait "$@"; then end=$(( $(date +%s) + SMART_COMPACT_RESTORE_WAIT_SEC )); continue; fi
           if [ "$FORCED_had_prompt" = 1 ]; then __forced_prompt_note "input box: unsure" 1
           else __forced_note "the input box could not be read after the compact (draft not checked)"
           fi
@@ -731,6 +789,7 @@ __forced_after() {
   # A stash whose rows were not the whole text: nothing to compare, say what is there.
   if [ "$FORCED_had_prompt" != 1 ] && [ -n "$FORCED_draft_mode" ] && [ "$FORCED_draft_readable" != 1 ]; then
     FORCED_CMP="$(__mux_inputbox_state "$@")"
+    while [ "$FORCED_CMP" = unsure ] && __forced_copy_wait "$@"; do FORCED_CMP="$(__mux_inputbox_state "$@")"; done
     case "$FORCED_CMP" in
       draft) FORCED_CMP=same ;;
       empty|placeholder) FORCED_CMP=empty ;;
@@ -743,11 +802,13 @@ __forced_after() {
   if [ "$FORCED_had_prompt" = 1 ]; then __forced_after_prompt "$how" "$restored" "$@"; return 0; fi
   want="$FORCED_draft_rows"
   __forced_box_compare "$@" "$want"
+  while [ "$FORCED_CMP" = unsure ] && __forced_copy_wait "$@"; do __forced_box_compare "$@" "$want"; done
   if [ "$FORCED_CMP" = unreadable ]; then
     end=$(( $(date +%s) + SMART_COMPACT_RESTORE_GIVEUP_SEC ))
     while [ "$FORCED_CMP" = unreadable ] && [ "$(date +%s)" -lt "$end" ] && __proc_claude_alive; do
       sleep "$SMART_COMPACT_BOX_POLL_SEC"
       __forced_box_compare "$@" "$want"
+      while [ "$FORCED_CMP" = unsure ] && __forced_copy_wait "$@"; do __forced_box_compare "$@" "$want"; done
     done
     __proc_claude_alive || { __forced_note "claude is gone, nothing typed"; return 0; }
   fi
@@ -819,6 +880,11 @@ __forced_after_prompt() {
   lost="$(__forced_prompt_not_back "$1" "$2")"
   shift 2
   __forced_prompt_compare "$@"
+  # (copy mode is never waited out in the hook, which would hold Claude Code: a follower does it)
+  if [ "$FORCED_CMP" = unsure ] && [ "${FORCED_IN_FOLLOWER:-0}" != 1 ] && __box_copy_waiting "$@"; then
+    __forced_spawn_after prompt "$@"; return 0
+  fi
+  while [ "$FORCED_CMP" = unsure ] && __forced_copy_wait "$@"; do __forced_prompt_compare "$@"; done
   if [ "$FORCED_CMP" = empty ] && [ "$lost" = 1 ]; then
     if ! __forced_still empty "$@"; then
       __forced_prompt_note "input box: $FORCED_STILL" 1; return 0
@@ -830,6 +896,7 @@ __forced_after_prompt() {
       *) __forced_prompt_note "the keys or the paste that put it back failed" 1; return 0 ;;
     esac
     __forced_prompt_compare "$@"
+    while [ "$FORCED_CMP" = unsure ] && __forced_copy_wait "$@"; do __forced_prompt_compare "$@"; done
   fi
   if [ "$FORCED_CMP" = same ]; then
     if __forced_still draft "$@"; then __mux_cr "$@" || true
@@ -925,7 +992,12 @@ __forced_continue_draft() {
       case "$rc" in
         0) __forced_note "繼續 sent past the draft, which the hook blocked back into the input box" ;;
         1) __forced_note "繼續 not sent (input box: draft)" ;;
-        2) __forced_note "繼續 not sent; the draft was blocked back into the input box" ;;
+        2)
+          if [ "${SEND_COPY_GAVE_UP:-0}" = 1 ]; then
+            __forced_note "the send of 繼續 gave up while the input box was in copy mode; looking at it again"
+            __forced_continue_draft "$@"; return 0
+          fi
+          __forced_note "繼續 not sent; the draft was blocked back into the input box" ;;
         3) __forced_note "繼續 did not go out; the draft was blocked back into the input box" ;;
         *) __forced_note "繼續 sent; the stashed draft it brought back is still in the input box, the draft below it" ;;
       esac ;;
@@ -951,7 +1023,8 @@ SMART_COMPACT_CONT_SETTLE_SEC="${SMART_COMPACT_CONT_SETTLE_SEC:-2.5}"
 
 # __forced_cont_look <backend words...>: FORCED_CL from one look after 繼續's Enter on the Ctrl+S path: back (a draft
 # that is not 繼續, no stash hint: the stash came back), cont (exactly 繼續 under the hint), empty (an empty box
-# under the hint: accepted, the stash not back), other (anything else, e.g. text typed over the hint).
+# under the hint: accepted, the stash not back), unsure (the box cannot be read, e.g. tmux's copy mode), other
+# (anything else, e.g. text typed over the hint).
 __forced_cont_look() {
   local st r hint want
   want="$(printf '%s' "$SMART_COMPACT_CONTINUE_TEXT" | LC_ALL=C tr -d ' \t\r\n')"
@@ -962,6 +1035,7 @@ __forced_cont_look() {
   case "$r" in *$'\n'*) r="${r#*$'\n'}" ;; *) r='' ;; esac
   r="${r//[$' \n']/}"
   case "$st" in
+    unsure) FORCED_CL=unsure ;;
     draft)
       if [ "$r" = "$want" ]; then [ "$hint" != 1 ] || FORCED_CL=cont
       elif [ "$hint" != 1 ]; then FORCED_CL=back
@@ -1116,6 +1190,11 @@ __forced_continue_stash() {
     sleep 0.05
     __forced_cont_look "$@"
     [ "$FORCED_CL" = back ] && return 0
+    # (the user went into copy mode: the box is judged afresh once it is left)
+    if [ "$FORCED_CL" = unsure ] && __forced_copy_wait "$@"; then
+      t0="${EPOCHREALTIME/./}" last='' since=0 end=$(( $(date +%s) + SMART_COMPACT_SEND_WAIT_SEC ))
+      continue
+    fi
     now="${EPOCHREALTIME/./}"
     [ "$FORCED_CL" = "$last" ] || { last="$FORCED_CL" since=$now; }
     # (the box counts only once it held still for a second with no such hook left: Claude Code acts on a hook's

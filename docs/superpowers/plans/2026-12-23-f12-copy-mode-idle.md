@@ -15,6 +15,7 @@
 ## Acceptance criteria (ticket 原文)
 
 - [x] 真 tmux 的 e2e：進 copy mode 後持續捲動、移動游標、框選時不退出；停止操作滿閒置時間後退出並繼續送；使用者自己退出時馬上繼續
+  - 捲動在 e2e 裡沒有操作，因為 Claude Code 在 alternate screen 裡沒有歷史可以捲 (spike)，捲動不改變任何值；捲動位置改變會重新計時由測試列 `copy-idle-change-restarts` 證明
 - [x] 測試列：閒置計時遇到變化重來、滿時間才 cancel、自己退出、退不出的 mode
 - [x] 測試裡閒置時間可以調短，不讓測試多等 120 秒
 - [x] 文件〈hook 靠打字進輸入框來 compact 與送「繼續」〉的 copy mode 段落改寫，Docker hook 全套與 e2e 通過
@@ -43,7 +44,10 @@
 - Ruling: 不分是哪一種 mode，同一組值滿閒置時間沒變就送 cancel — copy mode 以外的 mode (clock-mode、`choose-tree`) 以前也是送一次 cancel，退不出就是 `unsure`，現在只是延後到閒置之後；`choose-tree` 裡移動選項不改變這組值，使用者在選單裡停留超過閒置時間會被退出一層 — 錯了的代價：在 Claude Code 的 pane 上開 `choose-tree` 超過 120 秒的人會被退出選單，回到底下的 copy mode (再等一次閒置時間)
 - Ruling: 還在等時 `__mux_inputbox_state` 照舊回 `unsure`，不新增一種狀態 — 強制流程每個看框的地方已經把 `unsure` 當成「等」(啟動時交給背景程序並在狀態檔記著在等框、送出輸入框草稿的步驟暫停、compact 後交給背景程序)，ticket 要求照現有的「等框」顯示；新狀態要改每個呼叫點，漏一個就可能把 copy mode 當成框裡沒字而按鍵 — 錯了的代價：F14 要區分「在 copy mode 裡等」與「看不懂」時不能只看回傳值，要先呼叫 `__box_copy_mode` (見〈給下游〉)
 - Ruling: `BOX_LEAVE_COPY_MODE=idle` 而沒給 `BOX_COPY_MODE_DIR` 時不退出，當成 `unsure` — 沒地方記計時就無法判斷閒置，寧可等也不把使用者踢出去；呼叫者忘了給目錄時 e2e/測試列會看到流程一直等 — 錯了的代價：設定錯時流程卡在等框，直到使用者自己退出 copy mode
-- Ruling: 送出輸入框草稿的途中 (hook 正擋著輸入框草稿、最多等 `SMART_COMPACT_SEND_WAIT_SEC` 120 秒) 使用者才進 copy mode 時，照現有的暫停等法，hook 的時間到了就放棄這次送出 (輸入框草稿照舊回到框裡，流程照「送不出去」的規則走) — hook 的等待上限是 Claude Code 那一端的限制，不能為了等閒置拉長；縮短途中的閒置時間又會違反「使用者在操作就不退出」。要在送出的那一兩秒內剛好進入 copy mode 並持續操作才會碰到 — 錯了的代價：這種情況下 session 沒有 compact 就直接切帳號，新帳號全價重讀 context
+- Ruling (修正第 1 輪，controller 裁決，推翻原本「放棄送出」的那條): 送出輸入框草稿的途中進 copy mode 時，控制端每次看到框在等 copy mode 就把自己與 hook 的期限推到「現在加 `SMART_COMPACT_SEND_WAIT_SEC`」(hook 從 `smart-compact-send-extend` 讀)，copy mode 退出時再推一次；上限是送出開始後 `SMART_COMPACT_SEND_COPY_MODE_MAX_SEC` (600 秒)，到了仍在 copy mode 就放棄這次送出 (`SEND_COPY_GAVE_UP=1`)，但流程不直接切帳號，交給背景程序等框 (#116 的規則)，退出後重新判斷 — hook 不延長時，hook 的倒數比閒置計時早開始而兩者一樣長，送出一定逾時並直接切帳號 (新帳號全價重讀)；Claude Code 給 `UserPromptSubmit` 的 timeout 是 691200 秒，hook 多等只讓框停在送出中。上限取 600 秒是五個閒置時間：使用者在 copy mode 裡連續操作十分鐘時顯然還在看畫面，交給背景程序跟繼續擋著一樣安全，而背景程序不佔著 hook — 錯了的代價：600 秒內 hook 一直擋著輸入框草稿，框停在送出中的樣子
+- Ruling (修正第 1 輪): 判斷「太久沒人看」的門檻是 max(閒置時間, `SMART_COMPACT_TMUX_COPY_MODE_STALE_SEC` 30 秒) — 只用閒置時間時，閒置時間短於兩次看框的間隔就永遠不退出；30 秒大於背景程序 (2 秒) 與 nudge (15 秒) 的間隔 — 錯了的代價：使用者在 30 秒內退出又在同一個位置重新進入、而中間沒有任何一次看框時，會沿用舊的開始時間 (使用者自己退出時看框會刪紀錄，所以只有完全沒被看到的那段才會)
+- Ruling (修正第 1 輪): session 目錄寫不進去時，計時改放在暫存目錄下這個 pane 專用的檔案並在 stderr 留一行；連那裡都寫不進去就留一行並立刻退出 (#128 的舊行為) — 沒有地方記時間就永遠等不到閒置，流程會一直卡住，而暫存目錄壞了時 smart compact 的其他部分 (鎖、登記板) 也不能動，不值得為它多做 — 錯了的代價：極少數環境下使用者在 copy mode 裡被立刻踢出
+- Ruling (修正第 1 輪): compact 之後的收尾 (暫存草稿回來後的比對與送「繼續」、被擋下的 prompt 重送、讀不全的草稿) 遇到 copy mode 的 `unsure` 時，在背景程序裡每 `SMART_COMPACT_BOX_POLL_SEC` 秒重看，最多 `SMART_COMPACT_RESTORE_GIVEUP_SEC`；`PostCompact` hook 裡的 prompt 比對改交給背景程序，不在 hook 裡等。Ctrl+S 後等框變空的 1 秒、送「繼續」後的 2.5 秒檢查在 copy mode 的時間不算 — ticket 寫明 compact 後也要等；在 hook 裡等會讓 Claude Code 停住 — 錯了的代價：無
 - Ruling: 時間用 `EPOCHREALTIME` 的微秒計，常數可以寫小數 (`0.5`) — 測試把閒置時間調到 1 秒左右，整數秒的誤差會讓測試列不穩 — 錯了的代價：無
 
 ## 給下游 (F13 nudge、F14 計畫流程)

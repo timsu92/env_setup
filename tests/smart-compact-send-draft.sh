@@ -351,6 +351,15 @@ ck cont-send-busy-late-pop "keys=<CR> 繼續 <CR> C-s box=fix the bug stash=my o
 # step 6 waits for it instead of taking the empty box under the hint for a stash that stays; Ctrl+S once the stash is back
 BUSY=1 CPC_PRE="printf '4\n繼續\n' > '$CC/hook-late'" cpc hint 'fix the bug'
 ck cont-send-busy-slow-own-hook "keys=<CR> 繼續 <CR> C-s box=fix the bug stash=my own stash sent=繼續" "keys=$(k1) box=$(cc_rows) stash=$(cc_stash) sent=$(cc_sent)"
+# (#146 round 7) the stash comes back between the two captures of one look (the box's state, then its rows): the
+# rows show it with its hint already gone, which is not an empty box with no hint, so it is the stash back: Ctrl+S
+# (the capture after the state's lets go of the model's lock and waits there for 繼續's hook to let it through)
+printf '%s\n' "grep -q '^繼續\$' '$CC/submitted' 2>/dev/null && [ -e '$CC/stash' ] && [ ! -s '$CC/rows' ] && [ ! -e '$CC/torn' ] || exit 0
+tail -n 2 '$FAKE_LOG' | head -n 1 | grep -q display-message || exit 0
+: > '$CC/torn'; flock -u 9
+for ((i = 0; i < 200; i++)); do [ -s '$CC/rows' ] && break; sleep 0.05; done" > "$T/oc-torn"
+BUSY=1 CPC_PRE="printf '1\n繼續\n' > '$CC/hook-late'; cp '$T/oc-torn' '$CC/on-capture'" cpc hint 'fix the bug'
+ck cont-send-busy-pop-between-captures "keys=<CR> 繼續 <CR> C-s box=fix the bug stash=my own stash sent=繼續" "keys=$(k1) box=$(cc_rows) stash=$(cc_stash) sent=$(cc_sent)"
 # the draft's hook starts 0.5 s after 繼續 could have been typed (two hooks run at once while a turn runs): 繼續 waits
 # for the mark to be taken, so the draft, not 繼續, is the one blocked
 BUSY=1 CPC_PRE="echo 0.5 > '$CC/hook-delay'" cpc hint 'fix the bug'

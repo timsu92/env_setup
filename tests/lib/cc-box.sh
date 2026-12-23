@@ -178,16 +178,25 @@ pending() { compgen -G "$CC/pending.*" >/dev/null; }
 # the prompt back after what the box holds then (a newline between), a pass logs it to $CC/sent (it reached
 # the model). Knobs: hook-delay (the next submitted prompt's hook gets its input this many seconds late, so it acts that
 # much later), hook-late (line 1 seconds, line 2 a text: the same for the hook of a prompt that is exactly that text, and late-started is
-# made when it is submitted), hook-block (a
+# made when its hook starts, after the tmux call that pressed Enter), hook-block (a
 # prompt that is exactly this file's text is blocked by some other hook at once: it stays in the box as it
 # was, no stash comes back, and the entry hook does not run).
 pop_stash() { mv "$CC/stash" "$CC/rows"; [ -e "$CC/hint" ] && mv "$CC/hint" "$CC/hint-off"; return 0; }
+# send_callers: this model script and the fake tmux call above it that ran it (the pids, nearest first)
+send_callers() {
+  local p=$$ i a
+  for ((i = 0; i < 4; i++)); do
+    a="$(tr '\0' ' ' < "/proc/$p/cmdline" 2>/dev/null)"
+    case "$a" in *cc.sh*|*/fakes/tmux*) printf '%s ' "$p" ;; *) break ;; esac
+    p="$(awk '{print $4}' "/proc/$p/stat" 2>/dev/null)"; [ -n "$p" ] || break
+  done
+}
 submit_prompt() {
-  local text n hook tp sid delay='' busy=0
+  local text n hook tp sid delay='' busy=0 w late=0
   text="$(cat "$CC/rows")"
   [ -e "$CC/hook-block" ] && [ "$text" = "$(cat "$CC/hook-block")" ] && { draw; return 0; }
   [ -e "$CC/hook-delay" ] && { delay="$(cat "$CC/hook-delay")"; rm -f "$CC/hook-delay"; }
-  [ -e "$CC/hook-late" ] && [ "$text" = "$(sed -n 2p "$CC/hook-late")" ] && { delay="$(sed -n 1p "$CC/hook-late")"; : > "$CC/late-started"; }
+  [ -e "$CC/hook-late" ] && [ "$text" = "$(sed -n 2p "$CC/hook-late")" ] && { delay="$(sed -n 1p "$CC/hook-late")"; late=1; }
   if [ -e "$CC/busy" ]; then
     busy=1; printf '%s\n' "$text" > "$CC/queued"; : > "$CC/rows"
   elif pending; then
@@ -203,8 +212,13 @@ submit_prompt() {
   : > "$CC/pending.$n"
   "${CC_JQ:-jq}" -n --arg p "$text" --arg tp "$tp" --arg sid "${sid:-sess1}" '{session_id: $sid, transcript_path: $tp, cwd: "/tmp", hook_event_name: "UserPromptSubmit", prompt: $p}' > "$CC/hook-in.$n"
   # (run by the stand-in claude as its own `/bin/sh -c <hook>` child, as Claude Code does, so a follower can see it run)
+  # (requested once the tmux call that pressed Enter has returned: Claude Code starts the hook only after the key
+  # arrives, so a follower timing the hook from its Enter must not see it start before that)
+  w="$(send_callers)"
   ( export -p > "$CC/hook-env.$n"
     [ -z "$delay" ] || printf '%s\n' "$delay" > "$CC/hook-delay-run.$n"
+    for p in $w; do while kill -0 "$p" 2>/dev/null; do sleep 0.01; done; done
+    [ "$late" = 0 ] || : > "$CC/late-started"
     printf '%s\n' "$n" > "$CC_HOST_FIFO"
     for ((i = 0; i < 500; i++)); do [ -s "$CC/hook-pid.$n" ] && break; sleep 0.01; done
     p="$(cat "$CC/hook-pid.$n" 2>/dev/null)"
@@ -360,11 +374,16 @@ mkdir -p "$T/cchost"; mkfifo "$T/cchost/req"
 cat > "$T/cchost/host.sh" <<'HOSTEOF'
 #!/usr/bin/env bash
 exec 3<> "$1"
+host_vars="$(compgen -e)"
 while :; do
   if ! read -r -t 5 n <&3; then kill -0 "$2" 2>/dev/null || exit 0; continue; fi
   cmd="$(sed -n 1p "$CC/hook")"; delay="$(cat "$CC/hook-delay-run.$n" 2>/dev/null)"
-  ( exec env -i bash -c '. "$2" 2>/dev/null; exec /bin/sh -c "$1"' _ "$cmd" "$CC/hook-env.$n" \
-      < <([ -z "$delay" ] || sleep "$delay"; cat "$CC/hook-in.$n") > "$CC/hook-out.$n" 2> "$CC/hook-err.$n" ) &
+  # (the child becomes `/bin/sh -c` at once, with builtins only before the exec: a follower looking at it in between
+  # would not take it for a hook)
+  envf="$CC/hook-env.$n"
+  # shellcheck disable=SC2086  # (the stand-in's own exported names, split)
+  ( unset $host_vars; . "$envf" 2>/dev/null; exec /bin/sh -c "$cmd" ) \
+      < <([ -z "$delay" ] || sleep "$delay"; cat "$CC/hook-in.$n") > "$CC/hook-out.$n" 2> "$CC/hook-err.$n" &
   echo "$!" > "$CC/hook-pid.$n.tmp"; mv -f "$CC/hook-pid.$n.tmp" "$CC/hook-pid.$n"
 done
 HOSTEOF

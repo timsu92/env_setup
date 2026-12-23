@@ -1106,21 +1106,35 @@ __send_steps() {
 # SEND_TEXT (the box's text without spaces, '' when empty), SEND_HINT (1 with the stash hint) and SEND_SAME_SINCE
 # (EPOCHREALTIME without the dot when the box first looked like this).
 __send_look() {
-  local r
-  SEND_STATE="$(BOX_QUEUED_OK=1 __mux_inputbox_state "$@")" SEND_TEXT='' SEND_HINT=0
-  case "$SEND_STATE" in
-    empty|placeholder)
-      SEND_STATE=empty
-      r="$(__mux_box_read "$2" "$3")" && read -r SEND_HINT _ <<< "${r%%$'\n'*}" ;;
-    draft)
-      if r="$(__mux_box_read "$2" "$3")"; then
-        read -r SEND_HINT _ <<< "${r%%$'\n'*}"
+  local r i raw
+  for ((i = 0; i < 3; i++)); do
+    raw="$(BOX_QUEUED_OK=1 __mux_inputbox_state "$@")" SEND_STATE='' SEND_TEXT='' SEND_HINT=0 r=''
+    case "$raw" in
+      empty|placeholder)
+        SEND_STATE=empty
+        r="$(__mux_box_read "$2" "$3")" && read -r SEND_HINT _ <<< "${r%%$'\n'*}"
+        # (the state and the rows are two captures: text in the rows of a box the state saw empty, other than the
+        # line an empty box shows while prompts are queued, came in between, such as the stash coming back with its
+        # hint already gone; a box no longer empty at a third capture is looked at again, not taken as empty with no
+        # hint; unsure if it keeps changing)
         case "$r" in *$'\n'*) r="${r#*$'\n'}" ;; *) r='' ;; esac
-        SEND_TEXT="${r//[$' \n']/}"
-      else
-        SEND_STATE=unsure
-      fi ;;
-  esac
+        if [ "$raw" = empty ] && [ -n "${r//[$' \n']/}" ] && ! [[ "$r" =~ $SMART_COMPACT_QUEUED_BOX_RE ]] \
+          && [ "$(BOX_QUEUED_OK=1 __mux_inputbox_state "$@")" != empty ]; then
+          [ "$i" -lt 2 ] && continue; SEND_STATE=unsure
+        fi ;;
+      draft)
+        if r="$(__mux_box_read "$2" "$3")"; then
+          read -r SEND_HINT _ <<< "${r%%$'\n'*}"
+          case "$r" in *$'\n'*) r="${r#*$'\n'}" ;; *) r='' ;; esac
+          SEND_TEXT="${r//[$' \n']/}"
+        else
+          SEND_STATE=unsure
+        fi ;;
+    esac
+    break
+  done
+  [ -n "$SEND_STATE" ] || SEND_STATE="$raw"
+  case "$SEND_STATE" in placeholder) SEND_STATE=empty ;; esac
   r="$SEND_STATE|$SEND_TEXT|$SEND_HINT"
   [ "$r" = "${SEND_LOOK_KEY:-}" ] || { SEND_LOOK_KEY="$r"; SEND_SAME_SINCE="${EPOCHREALTIME/./}"; }
 }

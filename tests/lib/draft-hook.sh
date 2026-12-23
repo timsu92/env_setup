@@ -65,11 +65,15 @@ send() {
     | "$T/hooks/smart-compact.sh" >"$T/out" 2>"$T/err"
   RC=$?
 }
-# (a row whose box model never started a prompt's hook fails whatever it compares: that prompt was never decided)
+# (a row whose box model never started a prompt's hook fails whatever it compares: that prompt was never decided. Only
+# a violations file written since the last ck counts, so a row that does not drive the model never sees another row's)
 ck() {
-  if [ -n "${CC:-}" ] && grep -qs 'the stand-in claude did not start' "$CC/violations"; then
-    bad "$1" "$(printf '%q' "$2")" "$(grep 'the stand-in claude did not start' "$CC/violations" | head -n 1)"; return
+  local v=''
+  if [ -n "${CC:-}" ] && [ "$CC/violations" -nt "$T/ck-stamp" ]; then
+    v="$(grep -s 'the stand-in claude did not start' "$CC/violations" | head -n 1)"
   fi
+  : > "$T/ck-stamp"
+  if [ -n "$v" ]; then bad "$1" "$(printf '%q' "$2")" "$v"; return; fi
   if [ "$2" = "$3" ]; then pass "$1" "$(printf '%q' "$2")"; else bad "$1" "$(printf '%q' "$2")" "got $(printf '%q' "$3")"; fi
 }
 out() { cat "$T/out"; }

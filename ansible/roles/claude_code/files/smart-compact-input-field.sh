@@ -803,7 +803,7 @@ __send_busy() {
 # SMART_COMPACT_SEND_WAIT_SEC is over, whichever is first. A TERM or HUP the entry noted in SIG_PENDING ends it too,
 # and puts the mark back. 1: not the draft, the flows go on.
 __send_draft_hook() {
-  local tok at end b rel t gone=''
+  local tok at end b rel t gone='' nap
   [ -n "${1:-}" ] || return 1
   __send_draft_files "$1"
   [ -e "$SEND_MARK" ] || return 1
@@ -855,7 +855,10 @@ __send_draft_hook() {
       echo "smart-compact: the control process did not release the draft within ${SMART_COMPACT_SEND_WAIT_SEC} s; blocked" >&2
       break
     fi
-    sleep "$SMART_COMPACT_SEND_POLL_SEC"
+    # (in the background and waited for: a TERM then runs its trap at once, not after the sleep, so the mark is back
+    # before Claude Code submits the prompt again)
+    sleep "$SMART_COMPACT_SEND_POLL_SEC" & nap=$!
+    wait "$nap" 2>/dev/null || { kill "$nap" 2>/dev/null; wait "$nap" 2>/dev/null; }
   done
   [ "$(cat "$SEND_RELEASE" 2>/dev/null)" != "$tok" ] || rm -f "$SEND_RELEASE"
   [ "$(cat "$SEND_TAKEN" 2>/dev/null)" != "$tok" ] || rm -f "$SEND_TAKEN"

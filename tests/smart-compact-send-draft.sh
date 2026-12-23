@@ -116,6 +116,13 @@ reset; hw_state phase=queued; mark "$ctl"
 send_bg UserPromptSubmit --arg prompt 'draft text'
 sleep 0.4; kill "$ctl"; wait "$ctl" 2>/dev/null; hook_done 5
 ck hook-control-gone-alone "$BLOCK|no mark|none" "$(out)|$([ -e "$MARK" ] && echo mark || echo no mark)|$([ -e "$TAKEN" ] && echo taken || echo none)"
+# (#146 round 10) TERM while the hook sleeps between two looks: the mark is back at once, not when the sleep ends (a long
+# poll here makes the difference plain)
+reset; hw_state phase=queued; mark
+SMART_COMPACT_SEND_POLL_SEC=3 send_bg UserPromptSubmit --arg prompt 'draft text'
+sleep 0.5; kill -TERM "$HOOK_PID"; sleep 0.3
+ck hook-term-in-sleep-rearms-at-once "mark" "$([ -e "$MARK" ] && echo mark || echo no mark)"
+hook_done 5
 
 # a release of another mark is not this one's
 reset; hw_state phase=queued; mark "$CLEAN_PID" -5; echo "1 2 3" > "$RELEASE"

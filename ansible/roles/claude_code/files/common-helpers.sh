@@ -275,6 +275,22 @@ __round_read() {
   return 0
 }
 
+# __account_names <list> <emails> <prefix>: how the accounts of the comma separated <list> are shown,
+# as "a, b": the email `hwap-helper.sh emails` printed for the number, else <prefix><number>. No
+# control character of an email is printed: the result goes to a terminal.
+__account_names() {
+  local num n email name out=""
+  for num in ${1//,/ }; do
+    name="$3$num"
+    while read -r n email; do
+      email="${email//[[:cntrl:]]/}"
+      if [ "$n" = "$num" ] && [ -n "$email" ]; then name="$email"; break; fi
+    done <<< "$2"
+    out+="${out:+, }$name"
+  done
+  printf '%s' "$out"
+}
+
 # __round_list_file <sessionId>: the path of that session's list file (written without the board's
 # lock: each is its session's own). A session id that cannot end a file name (empty, `/` or white
 # space in it) has none: nothing printed, rc 1. The writer, the dropper and the statusline all go by

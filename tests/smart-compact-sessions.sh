@@ -12,6 +12,7 @@ T="$(mktemp -d)"
 KILLS=()
 trap 'kill "${KILLS[@]}" 2>/dev/null; rm -rf "$T" "$ISO"' EXIT
 cp "$SRC/common-helpers.sh" "$SRC"/smart-compact-*.sh "$T/"
+cp "$SRC/hwap-helper.sh" "$T/" && chmod +x "$T/hwap-helper.sh"
 ic() { bash -c 'set -u; SMART_COMPACT_HELPERS="$1" . "$2"; shift 2; "$@"' _ "$T/smart-compact-common.sh" "$SRC/smart-compact" "$@"; }
 
 export SMART_COMPACT_SESSIONS_DIR="$T/sessions" SMART_COMPACT_PROJECTS_DIR="$T/projects"
@@ -780,8 +781,8 @@ ck unhold-reused-pid "1||alpha: not held|yes" "$SC_RC|$SC_OUT|$(cat "$T/err")|$(
 RSTART=1700000000
 RTIME="$(date -d "@$RSTART" "+%m-%d %H:%M")"   # (RSTART is not today: month-day and time)
 RNOW="$(date +%s)"
-# rline <time> <n> [failed]: the line before the header
-rline() { printf '等其他 session compact 完再一起切帳號：%s 開始，還在等 %s 個' "$1" "$2"; [ -z "${3:-}" ] || printf '，帳號 %s 切換失敗' "$3"; }
+# rline <time> <n> [failed]: the line before the header, <failed> being its whole last part
+rline() { printf '等其他 session compact 完再一起切帳號：%s 開始，還在等 %s 個' "$1" "$2"; [ -z "${3:-}" ] || printf '，%s' "$3"; }
 # rsess <sessionId> <cwd> [name] [nameSource] [context]: a live session that needs a compact (busy, a hot
 # cache, a mux, 300000 tokens unless said otherwise), its pid in LP
 rsess() {
@@ -801,9 +802,18 @@ round_board "started $RSTART" "session sidC exempt $RNOW"
 sc status
 ck status-round-summary "$(rline "$RTIME" 1)
 $HEADER|0|" "$(printf '%s\n' "$SC_OUT" | head -n2)|$SC_RC|$(cat "$T/err")" "a board, sidB to wait for and sidC exempt: the line says since when and how many are still waited for, then the same header"
-round_board "started $RSTART" "failed 2,3" "session sidC exempt $RNOW"
-sc status
-ck status-round-failed "$(rline "$RTIME" 1 2,3)" "$(printf '%s\n' "$SC_OUT" | head -n1)" "the board has failed accounts: the line names them after the count"
+# the failed accounts are named by the emails of cswap's list (the fake one), by number without one
+printf '{"accounts":[{"number":1,"email":"sc-a@example.com","active":true},{"number":2,"email":"sc-b@example.com"},{"number":3,"email":"sc-c@example.com"}]}' > "$T/cswap-emails.json"
+rfailed() { # <row> <failed> <want> <what>
+  round_board "started $RSTART" "failed $2" "session sidC exempt $RNOW"
+  STUB_JSON="$T/cswap-emails.json" sc status
+  ck "$1" "$(rline "$RTIME" 1 "$3")" "$(printf '%s\n' "$SC_OUT" | head -n1)" "$4"
+}
+rfailed status-round-failed 2 '切換到 sc-b@example.com 失敗' "the board has a failed account: the line names its email after the count"
+rfailed status-round-failed-many 2,3 '切換到 sc-b@example.com, sc-c@example.com 失敗' "several failed accounts: all of them"
+rfailed status-round-failed-unmapped 4 '切換到帳號 4 失敗' "an account cswap's list does not have: its number"
+rfailed status-round-failed-partly 4,2 '切換到帳號 4, sc-b@example.com 失敗' "each account on its own"
+STUB_FAIL=1 rfailed status-round-failed-cswap-fails 2 '切換到帳號 2 失敗' "cswap's list fails: the number"
 
 rstart; rsess sidB /x/beta two user; PB=$LP; rsess sidC /x/gamma; PC=$LP
 rsess sidD /x/delta; PD=$LP; rsess sidE /x/eps - derived 100000; PE=$LP

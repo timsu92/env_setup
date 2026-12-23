@@ -15,8 +15,9 @@ LIB="$(dirname "${BASH_SOURCE[0]}")/../smart-compact-common.sh"
 
 # ---- constants and texts only this flow uses (the shared ones are in smart-compact-common.sh) ----
 SMART_COMPACT_BOX_POLL_SEC="${SMART_COMPACT_BOX_POLL_SEC:-2}"
-# Every look at this session's own box leaves tmux's copy mode first (__mux_inputbox_state).
-BOX_LEAVE_COPY_MODE=1
+# A look at this session's own box leaves tmux's copy mode once the user is idle in it, and reads unsure until
+# then (__mux_inputbox_state); the timer is in this session's directory (BOX_COPY_MODE_DIR, set with SDIR).
+BOX_LEAVE_COPY_MODE=idle
 
 # How long a stashed draft gets to come back after the PostCompact hook ended.
 SMART_COMPACT_RESTORE_WAIT_SEC="${SMART_COMPACT_RESTORE_WAIT_SEC:-10}"
@@ -1413,6 +1414,7 @@ INPUT="$(cat)"
 EVENT="$(__hook_field hook_event_name)"
 SMART_COMPACT_SELF="$(__hook_field session_id)"
 SDIR="$(__session_dir "$(__hook_field transcript_path)" "$(__hook_field session_id)")"
+BOX_COPY_MODE_DIR="$SDIR"
 STATE_FILE="$SDIR/smart-compact-state"
 LOCK="$SDIR/smart-compact-state.lock"
 PROMPT_FILE="$SDIR/smart-compact-prompt"

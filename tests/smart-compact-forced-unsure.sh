@@ -3,7 +3,8 @@
 # same (queued, the stop request goes out) but types no /compact; a follower looks at the box every
 # SMART_COMPACT_BOX_POLL_SEC and types /compact once it can be read, the way __forced_start would have.
 # The box is tests/lib/cc-box.sh's model; a mode that `send-keys -X cancel` cannot leave (its mode-stuck knob, like
-# tmux's clock-mode) is what makes it unsure. tmux's copy mode is left instead (#128): the last section.
+# tmux's clock-mode) is what makes it unsure. tmux's copy mode is waited for the same way until the user is idle in it
+# (#147): the copy mode section.
 # Usage: smart-compact-forced-unsure.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib/draft-hook.sh"
 LOG="$SDIR/smart-compact-restore.log"
@@ -248,17 +249,39 @@ ck unsure-fail-keys "C-s" "$(keys)"
 ck unsure-fail-switched "cswap switch 2" "$(switched)"
 ck unsure-fail-state "standby kind= box_wait_pid=0 draft=<none>" "$(hw phase) kind=$(hw kind) box_wait_pid=$(hw box_wait_pid) draft=$(draft_file)"
 
-# ---- tmux's copy mode (#128): left with one `-X cancel`, then the start goes on as with a readable box ----
+# ---- tmux's copy mode (#147): the start waits as on an unreadable box until the user is idle in it ----
+# (the copy mode values are the copy-mode knob's text; SMART_COMPACT_TMUX_COPY_MODE_IDLE_SEC is 1 s here)
 copy_start() {
-  reset; cc_reset "$@"; : > "$CC/copy-mode"; cc_draw; seq_set "switch 2"
-  send PreToolUse --arg tool_name Bash
+  [ "${#BW_PIDS[@]}" = 0 ] || kill "${BW_PIDS[@]}" 2>/dev/null
+  reset; cc_reset "$@"; echo 'copy-mode|0|2|27|0||||' > "$CC/copy-mode"; cc_draw; seq_set "switch 2"
+  SMART_COMPACT_TMUX_COPY_MODE_IDLE_SEC=1 send PreToolUse --arg tool_name Bash
+  BW="$(hw box_wait_pid)"
+  case "$BW" in ''|0) ;; *) BW_PIDS+=("$BW") ;; esac
 }
+mode_is() { [ -e "$CC/copy-mode" ] && echo still || echo gone; }
 copy_start
-ck copy-mode-empty "cancels=1 first=-X cancel keys=/compact${NL}<CR> phase=queued box_wait_pid=0 mode=gone" \
-  "cancels=$(cancels) first=$(all_keys | head -n1) keys=$(keys) phase=$(hw phase) box_wait_pid=$(hw box_wait_pid) mode=$([ -e "$CC/copy-mode" ] && echo still || echo gone)"
-ck copy-mode-empty-out "$(ctx PreToolUse)" "$(out)"
+ck copy-mode-waits "cancels=0 keys= phase=queued follower=alive mode=still" \
+  "cancels=$(cancels) keys=$(keys) phase=$(hw phase) follower=$(alive "$BW") mode=$(mode_is)"
+ck copy-mode-waits-out "$(ctx PreToolUse)" "$(out)"
+# the user keeps moving the cursor and selecting, a change every 0.5 s for 2.5 s: no cancel, nothing typed
+for v in 'copy-mode|0|3|27|0||||' 'copy-mode|0|3|26|0||||' 'copy-mode|0|3|26|1|3|26|3|26' 'copy-mode|0|8|25|1|3|26|8|25' 'copy-mode|0|8|25|0||||'; do
+  sleep 0.5; echo "$v" > "$CC/copy-mode"; cc_draw
+done
+sleep 0.5
+ck copy-mode-active-no-cancel "cancels=0 keys= follower=alive mode=still" "cancels=$(cancels) keys=$(keys) follower=$(alive "$BW") mode=$(mode_is)"
+# then nothing changes: the idle time after the last change, one cancel and the /compact
+bw_done
+ck copy-mode-idle-left "cancels=1 keys=/compact${NL}<CR> phase=queued box_wait_pid=0 mode=gone" \
+  "cancels=$(cancels) keys=$(keys) phase=$(hw phase) box_wait_pid=$(hw box_wait_pid) mode=$(mode_is)"
+ck copy-mode-timer-dropped "gone" "$([ -e "$SDIR/smart-compact-copy-mode" ] && echo kept || echo gone)"
+# a draft: Ctrl+S once copy mode is left
 copy_start 'my draft'
+bw_done
 ck copy-mode-draft "cancels=1 keys=C-s${NL}/compact${NL}<CR> stash=my draft box_wait_pid=0" "cancels=$(cancels) keys=$(keys) stash=$(cc_stash) box_wait_pid=$(hw box_wait_pid)"
+# the user leaves copy mode: the next look goes on, no cancel
+copy_start
+sleep 0.3; rm -f "$CC/copy-mode"; cc_draw; bw_done
+ck copy-mode-user-left "cancels=0 keys=/compact${NL}<CR> box_wait_pid=0" "cancels=$(cancels) keys=$(keys) box_wait_pid=$(hw box_wait_pid)"
 
 # ---- no tmux: the direct switch, as before ----
 reset; cc_reset; unsure_on; seq_set "switch 2" "switch 2" "switch 2"

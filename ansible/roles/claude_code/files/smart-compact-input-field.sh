@@ -198,7 +198,7 @@ __box_copy_mode() {
     ''|*[!0-9]*) printf stuck; return 2 ;;
   esac
   now="${EPOCHREALTIME/./}" idle="$(__sec_us "$SMART_COMPACT_TMUX_COPY_MODE_IDLE_SEC")"
-  { IFS= read -r k; read -r t1 t2; IFS= read -r osig; } < "$f" 2>/dev/null
+  { IFS= read -r k; read -r t1 t2; IFS= read -r osig; } 2>/dev/null < "$f"
   case "$t1$t2" in ''|*[!0-9]*) t1='' ;; esac
   since="$t1"
   if [ "$k" != "$1 $2" ] || [ "$osig" != "$sig" ] || [ -z "$t1" ] || [ $((now - t2)) -ge "$idle" ]; then since="$now"; fi

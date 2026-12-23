@@ -14,10 +14,10 @@
 
 ## Acceptance criteria (ticket 原文)
 
-- [ ] 真 tmux 的 e2e：進 copy mode 後持續捲動、移動游標、框選時不退出；停止操作滿閒置時間後退出並繼續送；使用者自己退出時馬上繼續
-- [ ] 測試列：閒置計時遇到變化重來、滿時間才 cancel、自己退出、退不出的 mode
-- [ ] 測試裡閒置時間可以調短，不讓測試多等 120 秒
-- [ ] 文件〈hook 靠打字進輸入框來 compact 與送「繼續」〉的 copy mode 段落改寫，Docker hook 全套與 e2e 通過
+- [x] 真 tmux 的 e2e：進 copy mode 後持續捲動、移動游標、框選時不退出；停止操作滿閒置時間後退出並繼續送；使用者自己退出時馬上繼續
+- [x] 測試列：閒置計時遇到變化重來、滿時間才 cancel、自己退出、退不出的 mode
+- [x] 測試裡閒置時間可以調短，不讓測試多等 120 秒
+- [x] 文件〈hook 靠打字進輸入框來 compact 與送「繼續」〉的 copy mode 段落改寫，Docker hook 全套與 e2e 通過
 
 ## Spike 結果 (docs/superpowers/spikes/2026-12-23-copy-mode-idle-signals.md)
 
@@ -53,12 +53,12 @@
 
 ## Tasks
 
-- [ ] Task 1：fake tmux 回答 copy mode 的那組值 (`display-message` 的 format 含 `copy_cursor` 時印 `<pane_in_mode>|<那個 pane 的 .copy 檔，沒有就是固定的預設值>`)，cc-box 的 `copy-mode` knob 的內容就是那組值，`cc_draw` 寫進 `.copy`。檔頭說明更新
-- [ ] Task 2 (TDD)：函式庫的 `SMART_COMPACT_TMUX_COPY_MODE_IDLE_SEC` 與 `__box_copy_mode`，`__mux_inputbox_state` 的 `idle`。測試列放在 `tests/common-helpers.sh` 既有的 copy mode 列旁邊：第一次看到開始計時不 cancel、值變了重新計時、滿時間才 cancel 並回 `off`、使用者自己退出時刪掉紀錄、cancel 退不出 (clock-mode) 與底下還有 mode 時 `stuck`、紀錄是別的 pane 或太久沒人看時重新計時、沒給目錄時不 cancel、`=1` 的立刻退出照舊。commit `feat(claude): copy mode idle detection in the box library (#147)`
-- [ ] Task 3 (TDD)：強制流程改用 `idle`。`tests/smart-compact-forced-unsure.sh` 的 copy mode 段改寫：啟動時在 copy mode 就由背景程序等框 (`box_wait_pid`、不 cancel)、持續有變化時不 cancel、停止變化滿時間後 cancel 並打 `/compact`、使用者自己退出時下一次看框就打。commit `feat(claude): the forced flow waits for copy mode to go idle (#147)`
-- [ ] Task 4：e2e 的 `forced-copy-mode` 改寫成真 tmux 的三種情況 (閒置時間調短，例如 6 秒)：持續移動游標與框選時不退出、停止後滿時間退出並繼續送；使用者自己退出時馬上繼續。commit `test(claude): e2e of copy mode idle waits (#147)`
-- [ ] Task 5：`docs/smart-compact.md`〈hook 靠打字進輸入框來 compact 與送「繼續」〉的 copy mode 段落改寫，其他提到強制流程退出 copy mode 的地方 (`unsure` 的定義、〈輸入框看不懂時…〉、計畫流程與 nudge 的對照) 跟著改。commit `docs(claude): forced flow waits for copy mode to go idle (#147)`
-- [ ] Task 6：merge `feat/130-send-draft-tmux` 的最新頭，Docker 全套 hook 測試與 e2e
+- [x] Task 1：fake tmux 回答 copy mode 的那組值 (`display-message` 的 format 含 `copy_cursor` 時印 `<pane_in_mode>|<那個 pane 的 .copy 檔，沒有就是固定的預設值>`)，cc-box 的 `copy-mode` knob 的內容就是那組值，`cc_draw` 寫進 `.copy`。檔頭說明更新
+- [x] Task 2 (TDD)：函式庫的 `SMART_COMPACT_TMUX_COPY_MODE_IDLE_SEC` 與 `__box_copy_mode`，`__mux_inputbox_state` 的 `idle`。測試列放在 `tests/common-helpers.sh` 既有的 copy mode 列旁邊：第一次看到開始計時不 cancel、值變了重新計時、滿時間才 cancel 並回 `off`、使用者自己退出時刪掉紀錄、cancel 退不出 (clock-mode) 與底下還有 mode 時 `stuck`、紀錄是別的 pane 或太久沒人看時重新計時、沒給目錄時不 cancel、`=1` 的立刻退出照舊。commit `feat(claude): copy mode idle detection in the box library (#147)`
+- [x] Task 3 (TDD)：強制流程改用 `idle`。`tests/smart-compact-forced-unsure.sh` 的 copy mode 段改寫：啟動時在 copy mode 就由背景程序等框 (`box_wait_pid`、不 cancel)、持續有變化時不 cancel、停止變化滿時間後 cancel 並打 `/compact`、使用者自己退出時下一次看框就打。commit `feat(claude): the forced flow waits for copy mode to go idle (#147)`
+- [x] Task 4：e2e 的 `forced-copy-mode` 改寫成真 tmux 的三種情況 (閒置時間調短，例如 6 秒)：持續移動游標與框選時不退出、停止後滿時間退出並繼續送；使用者自己退出時馬上繼續。commit `test(claude): e2e of copy mode idle waits (#147)`
+- [x] Task 5：`docs/smart-compact.md`〈hook 靠打字進輸入框來 compact 與送「繼續」〉的 copy mode 段落改寫，其他提到強制流程退出 copy mode 的地方 (`unsure` 的定義、〈輸入框看不懂時…〉、計畫流程與 nudge 的對照) 跟著改。commit `docs(claude): forced flow waits for copy mode to go idle (#147)`
+- [x] Task 6：merge `feat/130-send-draft-tmux` 的最新頭，Docker 全套 hook 測試與 e2e
 
 ## Review Focus
 

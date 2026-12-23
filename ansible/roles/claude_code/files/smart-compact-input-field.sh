@@ -1172,10 +1172,8 @@ __send_steps() {
   else
     __send_until __send_left_text_back "$@" || { __send_clear_text "$@"; return 3; }
   fi
-  # (<text> is out of the box: the copy mode limit holds again, also over ends moved past it while <text> was typed:
-  # past it, nothing more is pressed and this ends as 4)
+  # (<text> is out of the box: the copy mode limit holds again, __send_until)
   SEND_TYPED=2
-  if [ "$SEND_HARD_END" -gt "${SEND_COPY_CAP:-0}" ]; then SEND_HARD_END="$SEND_COPY_CAP" SEND_END=$(( SEND_COPY_CAP - 2 )); fi
   if [ "$SEND_STATE" != empty ]; then
     __send_key "$@" C-s && __send_until __send_empty "$@" || return 4
   fi
@@ -1262,6 +1260,9 @@ __send_until() {
     __send_look "$@"
     # (the step after copy mode was left gets a whole wait too)
     cw=1; [ "$SEND_STATE" != unsure ] || { __box_copy_waiting "$@"; cw=$?; }
+    # (a step that would wait in copy mode past the copy mode limit, outside the typed stretch, ends here: also over
+    # ends moved past the limit while <text> was typed; a step that needs no waiting goes on as always)
+    if [ "$cw" = 0 ] && [ "${SEND_TYPED:-0}" != 1 ] && [ "$(date +%s)" -ge "${SEND_COPY_CAP:-0}" ]; then copyw=1; break; fi
     if [ "$cw" = 0 ]; then copyw=1; __send_extend
     elif [ "$copyw" = 1 ]; then copyw=0; __send_extend
     fi

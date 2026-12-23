@@ -217,10 +217,8 @@ stop_follower
 sd 'fix the bug'; seq_set "switch 2" "switch 2" "switch 2"
 printf '%s\n' "grep -q 'send-keys -l -t %3 /compact' '$FAKE_LOG' 2>/dev/null && [ ! -e '$CC/copied' ] && { : > '$CC/copied'; echo '$COPYV' > '$CC/copy-mode'; bash '$T/cc.sh' draw; }; exit 0" > "$CC/on-capture"
 SMART_COMPACT_SEND_WAIT_SEC=5 SMART_COMPACT_SEND_COPY_MODE_MAX_SEC=3 SMART_COMPACT_TMUX_COPY_MODE_IDLE_SEC=4 send PreToolUse --arg tool_name Bash; cc_settle
-# (round 4: by then the copy mode limit is over, so the stash /compact brought back is not pressed back in: rc 4, the
-# stash above the draft, both in the box)
-ck send-copy-mode-typed-waits "keys=<CR> /compact -X cancel <CR> box=my own stash|fix the bug switched= phase=queued" \
-  "keys=$(k1) box=$(cc_rows | paste -sd'|') switched=$(switched) phase=$(hw phase)"
+ck send-copy-mode-typed-waits "keys=<CR> /compact -X cancel <CR> C-s box=fix the bug switched= phase=queued" \
+  "keys=$(k1) box=$(cc_rows) switched=$(switched) phase=$(hw phase)"
 
 # (round 3, Codex P2-2) copy mode once /compact is in (the box left it) and the stash is being put back: the limit
 # applies again, so the send ends at it (rc 4: the compact went in, nothing typed again), no endless wait, no switch
@@ -230,15 +228,22 @@ SMART_COMPACT_SEND_WAIT_SEC=5 SMART_COMPACT_SEND_COPY_MODE_MAX_SEC=4 SMART_COMPA
 ended="$(hook_done 20 && echo ended || echo running)"
 ck send-copy-mode-queued-capped "ended compact=1 switched= phase=queued" "$ended compact=$(grep -c "send-keys -l -t %3 /compact" "$FAKE_LOG") switched=$(switched) phase=$(hw phase)"
 rm -f "$CC/on-capture" "$CC/copy-mode"; bash "$T/cc.sh" draw; [ "$ended" = ended ] || { kill "$HOOK_PID" 2>/dev/null; wait "$HOOK_PID" 2>/dev/null; }
-# (round 4, Codex P2-1) copy mode after /compact is typed lasts past the copy mode limit (3 s); once the user leaves it,
-# the Enter goes out, and the stash brought back is not pressed back in: the limit is over, so the send ends at once (rc 4,
-# the compact is in), no Ctrl+S, nothing typed again
+# (round 5) copy mode after /compact is typed lasts past the copy mode limit (3 s); once the user leaves it, the rest
+# needs no waiting and goes on as always: the Enter, the stash pressed back in, the draft alone in the box
 sd 'fix the bug'; seq_set "switch 2" "switch 2" "switch 2"
 printf '%s\n' "grep -q 'send-keys -l -t %3 /compact' '$FAKE_LOG' 2>/dev/null && [ ! -e '$CC/copied' ] && { : > '$CC/copied'; echo '$COPYV' > '$CC/copy-mode'; bash '$T/cc.sh' draw; }; exit 0" > "$CC/on-capture"
 ( for ((i = 0; i < 100; i++)); do [ -e "$CC/copied" ] && break; sleep 0.1; done; sleep 4; rm -f "$CC/copy-mode"; bash "$T/cc.sh" draw ) & LEAVER=$!
 SMART_COMPACT_SEND_WAIT_SEC=5 SMART_COMPACT_SEND_COPY_MODE_MAX_SEC=3 SMART_COMPACT_TMUX_COPY_MODE_IDLE_SEC=60 send PreToolUse --arg tool_name Bash; wait "$LEAVER"; cc_settle
-ck send-copy-mode-past-limit-ends "keys=<CR> /compact <CR> switched= phase=queued" "keys=$(k1) switched=$(switched) phase=$(hw phase)"
+ck send-copy-mode-past-limit-goes-on "keys=<CR> /compact <CR> C-s box=fix the bug switched= phase=queued" "keys=$(k1) box=$(cc_rows) switched=$(switched) phase=$(hw phase)"
 rm -f "$CC/on-capture"
+# (round 4/5, Codex P2-1) the same, and copy mode again right after that Ctrl+S: that step would wait in copy mode past
+# the limit, so it ends at once (rc 4: the compact is in), not at the ends moved on while /compact was typed (10 s)
+sd 'fix the bug'; seq_set "switch 2" "switch 2" "switch 2"
+printf '%s\n' "grep -q 'send-keys -l -t %3 /compact' '$FAKE_LOG' 2>/dev/null && [ ! -e '$CC/copied' ] && { : > '$CC/copied'; echo '$COPYV' > '$CC/copy-mode'; bash '$T/cc.sh' draw; }; grep -q 'send-keys -t %3 C-s' '$FAKE_LOG' 2>/dev/null && [ ! -e '$CC/copied2' ] && { : > '$CC/copied2'; date +%s > '$CC/copied2-at'; echo '$COPYV' > '$CC/copy-mode'; bash '$T/cc.sh' draw; }; exit 0" > "$CC/on-capture"
+( for ((i = 0; i < 100; i++)); do [ -e "$CC/copied" ] && break; sleep 0.1; done; sleep 4; rm -f "$CC/copy-mode"; bash "$T/cc.sh" draw ) & LEAVER=$!
+SMART_COMPACT_SEND_WAIT_SEC=10 SMART_COMPACT_SEND_COPY_MODE_MAX_SEC=3 SMART_COMPACT_TMUX_COPY_MODE_IDLE_SEC=60 send PreToolUse --arg tool_name Bash; done_at=$(date +%s); wait "$LEAVER"
+ck send-copy-mode-past-limit-ends "compact=1 switched= soon=yes" "compact=$(grep -c "send-keys -l -t %3 /compact" "$FAKE_LOG") switched=$(switched) soon=$([ -s "$CC/copied2-at" ] && [ $(( done_at - $(cat "$CC/copied2-at") )) -le 4 ] && echo yes || echo no)"
+rm -f "$CC/on-capture" "$CC/copy-mode"; bash "$T/cc.sh" draw
 # (round 3, N1) the hook's end cannot be moved on (its file cannot be written): a send in copy mode after /compact is
 # typed gives up at the hook's own end, and the note says /compact may still be at the top of the box
 sd 'fix the bug'; seq_set "switch 2" "switch 2" "switch 2"

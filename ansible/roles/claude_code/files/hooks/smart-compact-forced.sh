@@ -732,7 +732,7 @@ __forced_restore_wait() {
 #   continue in the follower: 繼續 past the draft in the box (__forced_continue_draft).
 # A blocked prompt is compared at once (__forced_after_prompt).
 __forced_after() {
-  local how="$1" want end restored=0
+  local how="$1" want end restored=0 popped
   shift
   if [ "$how" = continue ]; then __forced_continue_draft "$@"; return 0; fi
   if [ "$how" = restore ]; then
@@ -740,36 +740,44 @@ __forced_after() {
     while { kill -0 "$FORCED_HOOK_PID" 2>/dev/null || kill -0 "$FORCED_FLOW_PID" 2>/dev/null; } && [ "$(date +%s)" -lt "$end" ]; do sleep 0.1; done
     [ "${FORCED_draft_stale:-0}" != 1 ] || __forced_note "the draft file is a nudge's from an earlier round or 900 s old; the input box is checked all the same"
     __forced_restore_wait "$@"
-    # claude is gone: nothing is typed into a box no one will read
-    if [ "$FORCED_RB" = gone ]; then
-      if [ "$FORCED_had_prompt" = 1 ]; then __forced_prompt_note "claude is gone, nothing typed" "$(__forced_prompt_not_back restore 0)"
-      else __forced_note "claude is gone, nothing typed"
-      fi
-      return 0
-    fi
-    case "$FORCED_RB" in
-      back) restored=1 ;;
-      queued) __forced_queued_note 1; return 0 ;;
-      typed)
-        if [ "$FORCED_had_prompt" = 1 ]; then __forced_prompt_note "text was typed into the input box meanwhile, so the prompt stayed in the stash: empty the input box, then Ctrl+S" 1; return 0; fi
-        FORCED_CMP=typed; __forced_after_draft "$@"; return 0 ;;
-      empty)
-        # (an empty box: Ctrl+S pops the stash, and does nothing when the stash slot is empty)
-        if __forced_still empty "$@" && __mux_key "$@" C-s; then
-          FORCED_RB_QUICK=1 __forced_restore_wait "$@"
-          if [ "$FORCED_RB" = back ]; then
-            restored=1
-            __forced_note "the draft did not come back by itself; Ctrl+S popped it back out of the stash"
-          else
-            FORCED_popped_nothing=1
+    # (the look after a Ctrl+S on the empty box goes through the same cases; only a box still empty then is a stash
+    # slot that was empty too)
+    popped=0
+    while :; do
+      case "$FORCED_RB" in
+        gone)
+          # claude is gone: nothing is typed into a box no one will read
+          if [ "$FORCED_had_prompt" = 1 ]; then __forced_prompt_note "claude is gone, nothing typed" "$(__forced_prompt_not_back restore 0)"
+          else __forced_note "claude is gone, nothing typed"
           fi
-        fi ;;
-      unsure)
-        if [ "$FORCED_had_prompt" = 1 ]; then __forced_prompt_note "input box: unsure; the prompt may still be in the stash" 1
-        else __forced_note "the input box could not be read after the compact (draft not checked; it may still be in the stash: empty the input box, then Ctrl+S)"
-        fi
-        return 0 ;;
-    esac
+          return 0 ;;
+        back)
+          restored=1
+          [ "$popped" = 0 ] || __forced_note "the draft did not come back by itself; Ctrl+S popped it back out of the stash"
+          break ;;
+        queued) __forced_queued_note 1; return 0 ;;
+        typed)
+          # (a blocked prompt put back over the stash looks the same as typing: it is compared first)
+          if [ "$FORCED_had_prompt" = 1 ]; then
+            __forced_prompt_compare "$@"
+            if [ "$FORCED_CMP" = same ]; then restored=1; break; fi
+            __forced_prompt_note "$SMART_COMPACT_PROMPT_UNDER_HINT" 1; return 0
+          fi
+          FORCED_CMP=typed; __forced_after_draft "$@"; return 0 ;;
+        empty)
+          [ "$popped" = 0 ] || { FORCED_popped_nothing=1; break; }
+          # (an empty box: Ctrl+S pops the stash, and does nothing when the stash slot is empty)
+          __forced_still empty "$@" && __mux_key "$@" C-s || break
+          popped=1
+          FORCED_RB_QUICK=1 __forced_restore_wait "$@" ;;
+        unsure)
+          if [ "$FORCED_had_prompt" = 1 ]; then __forced_prompt_note "input box: unsure; the prompt may still be in the stash" 1
+          else __forced_note "the input box could not be read after the compact (draft not checked; it may still be in the stash: empty the input box, then Ctrl+S)"
+          fi
+          return 0 ;;
+        *) break ;;
+      esac
+    done
   fi
   # A stash whose rows were not the whole text: nothing to compare, say what is there.
   if [ "$FORCED_had_prompt" != 1 ] && [ -n "$FORCED_draft_mode" ] && [ "$FORCED_draft_readable" != 1 ]; then
@@ -780,6 +788,8 @@ __forced_after() {
       dialog|queued) ;;
       *) FORCED_CMP=unsure ;;
     esac
+    # (nothing to compare with: a draft is looked at again for a stash hint hidden for a moment)
+    [ "$how" != restore ] || [ "$FORCED_CMP" != same ] || __forced_hint_recheck "$@"
     __forced_after_draft "$@"
     return 0
   fi
@@ -870,14 +880,22 @@ __forced_prompt_note() {
   __forced_note "the blocked prompt was not resubmitted ($1); it is kept in ${f:-<nowhere: the copy could not be written>}"
 }
 
+# The note's reason when the box holds other text than the blocked prompt under the stash hint: the stash (the prompt, or a
+# draft stashed before it) stayed in its slot.
+SMART_COMPACT_PROMPT_UNDER_HINT='other text is in the input box under the stash hint, so the stash stayed in its slot: move that text out of the box (cut or send it), then Ctrl+S on the empty box'
+
 # __forced_after_prompt <how> <restored 0|1> <backend words...>: a CR only when the box shows the blocked prompt.
 # When Claude Code does not put it back, it goes into the empty box first, and a copy is kept whenever it is
 # not resubmitted.
 __forced_after_prompt() {
-  local lost
+  local lost how="$1"
   lost="$(__forced_prompt_not_back "$1" "$2")"
   shift 2
   __forced_prompt_compare "$@"
+  if [ "$how" = restore ] && [ "$FORCED_CMP" = differs ]; then
+    __forced_hint_recheck "$@"
+    if [ "$FORCED_CMP" = typed ]; then __forced_prompt_note "$SMART_COMPACT_PROMPT_UNDER_HINT" 1; return 0; fi
+  fi
   if [ "$FORCED_CMP" = empty ] && [ "$lost" = 1 ]; then
     if ! __forced_still empty "$@"; then
       __forced_prompt_note "input box: $FORCED_STILL" 1; return 0

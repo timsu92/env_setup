@@ -719,19 +719,22 @@ __forced_note() { echo "smart-compact: account switched after compact; $1" >&2; 
 # __forced_copy_wait <backend words...>: in a follower, when the box reads unsure because the user works in tmux's
 # copy mode (__box_copy_waiting): looked at every SMART_COMPACT_BOX_POLL_SEC (box_wait_pid this process meanwhile,
 # `smart-compact status`) until copy mode is left, by the user or once idle (0: the caller looks again). 1 at once
-# when that is not why, and when a mode that cannot be left stays, claude is gone, a new flow started or
-# SMART_COMPACT_RESTORE_GIVEUP_SEC is over.
+# when that is not why, and when a mode that cannot be left stays, claude is gone, a new flow started (the phase is
+# no longer the one this wait started in: a nudge's stash is restored in armed too) or SMART_COMPACT_RESTORE_GIVEUP_SEC
+# is over.
 __forced_copy_wait() {
-  local end rc
+  local end rc ph
   [ "${FORCED_IN_FOLLOWER:-0}" = 1 ] || return 1
   __box_copy_waiting "$@"; rc=$?
   [ "$rc" != 2 ] || return 0
   [ "$rc" = 0 ] || return 1
   end=$(( $(date +%s) + SMART_COMPACT_RESTORE_GIVEUP_SEC ))
+  __state_read "$SDIR"; ph="$SC_phase"
   __forced_cont_pause 1
   while :; do
     sleep "$SMART_COMPACT_BOX_POLL_SEC"
-    if ! __proc_claude_alive || ! __forced_cont_standby || [ "$(date +%s)" -ge "$end" ]; then rc=1; break; fi
+    __state_read "$SDIR"
+    if ! __proc_claude_alive || [ "$SC_phase" != "$ph" ] || [ "$(date +%s)" -ge "$end" ]; then rc=1; break; fi
     __box_copy_mode "$2" "$3" "$BOX_COPY_MODE_DIR" >/dev/null; rc=$?
     [ "$rc" = 1 ] || break
   done

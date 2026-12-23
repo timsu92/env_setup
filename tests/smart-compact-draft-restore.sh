@@ -442,4 +442,12 @@ printf '%s\n' "grep -q 'send-keys -t %3 C-s' '$FAKE_LOG' 2>/dev/null && [ ! -e '
 SMART_COMPACT_SEND_COPY_MODE_MAX_SEC=1 SMART_COMPACT_TMUX_COPY_MODE_IDLE_SEC=60 fol - 'something else' interrupted=1; fol_done; wait "$LEAVER"; cc_settle
 ck fol-copy-continue-stash-cap "again=yes cont=yes" "again=$(log_has "Ctrl+S's wait gave up") cont=$(keys | grep -q '^繼續$' && echo yes || echo no)"
 
+# (#147 round 6) a nudge's stash restored while the planned flow is armed (not standby), the pane in copy mode: the
+# follower still waits for the user to go idle past its own look of 1 s (the phase was armed when it started and still
+# is), then compares
+stash_box 'something else'; echo "$COPYV" > "$CC/copy-mode"; cc_draw; on_back "$POP"
+STATE=$'phase=armed\nkind=planned' SMART_COMPACT_RESTORE_WAIT_SEC=1 SMART_COMPACT_TMUX_COPY_MODE_IDLE_SEC=3 nudged stash board 'something else'; hook_end 30 >/dev/null; fol_done
+ck fol-copy-armed-restore "keys=-X cancel back=yes" "keys=$(keys) back=$(log_has 'the draft is back')"
+rm -f "$BOARD" "$CC/copy-mode"
+
 exit $fail

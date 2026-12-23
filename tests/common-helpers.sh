@@ -1400,6 +1400,16 @@ out="$(cmx)"; sleep 0.4; cmx >/dev/null; sleep 0.3; out="$out $(cmx)"
 [ "$out|$(xkeys)|$(grep -c 'copy mode' "$T/cmx.err")" = "wait rc=1 off rc=0|1|0" ] && pass copy-idle-dir-fallback "session dir missing -> timed in the temp dir: wait, then off after the idle time" || bad copy-idle-dir-fallback "got" "$out|$(cat "$FAKE_LOG")|$(cat "$T/cmx.err")"
 cm_reset '2 4 1'; cmx >/dev/null
 grep -q 'copy mode' "$T/cmx.err" && pass copy-idle-dir-fallback-note "the timer started outside the session dir -> a note on stderr" || bad copy-idle-dir-fallback-note "stderr" "$(cat "$T/cmx.err")"
+# (round 6) the session dir can be written, but writing the timer there fails (a full disk, a quota): the timer goes to
+# the pane's file under the temp dir all the same (with the note), copy mode is not left at once, and later looks read
+# that file; once copy mode is left, neither file is kept
+cmf() { FAKE_SCREEN_DIR="$MD" FAKE_ON_SEND="printf '2 4 0\n' > '$MD/%3.cursor'" SMART_COMPACT_TMUX_COPY_MODE_IDLE_SEC=0.6 \
+  sc "mktemp() { case \"\$1\" in '$CMD'/*) return 1 ;; esac; command mktemp \"\$@\"; }; __box_copy_mode /tmp/s %3 '$CMD'; echo \" rc=\$?\"" 2>"$T/cmf.err" | tr -d '\n'; }
+CMB="$(sc "__box_key /tmp/s %3")".copy-mode
+cm_reset '2 4 1'; rm -f "$CMB"; out="$(cmf)"; note="$(grep -c 'is kept in' "$T/cmf.err")"; sleep 0.4; cmf >/dev/null; sleep 0.3; out="$out $(cmf)"
+[ "$out|$(xkeys)|$note|$(ls "$CMD"/smart-compact-copy-mode* "$CMB" 2>/dev/null | wc -l)" = "wait rc=1 off rc=0|1|1|0" ] \
+  && pass copy-idle-write-fallback "writing in the session dir fails -> timed in the temp dir: wait, then off after the idle time, no file kept" \
+  || bad copy-idle-write-fallback "got" "$out|$(cat "$FAKE_LOG")|$note|$(cat "$T/cmf.err")"
 # __box_cleared (1 s after a Ctrl+S) does not count looks while the user works in copy mode
 cm_reset '2 4 1'
 ( sleep 1.6; printf '2 4 0\n' > "$MD/%3.cursor" ) & FLIP=$!

@@ -576,6 +576,12 @@ ck cont-send-tall-stash-back "keys=<CR> C-s 繼續 <CR> C-s box=fix the bug stas
 # text: the unreadable looks count as unsure, so no Ctrl+S
 SMART_COMPACT_SEND_WAIT_SEC=60 BUSY=1 CPC_PRE="$(oc_use unreadable-then-typed)" cpc hint 'fix the bug'
 ck cont-send-busy-unreadable-then-typed "keys=<CR> 繼續 <CR> stash=my own stash" "keys=$(k1) stash=$(cc_stash)"
+# (#147 round 6) busy (step 4 does not see the stash), the user goes into tmux's copy mode while step 6 waits, the stash
+# comes back meanwhile, and copy mode is left: the looks in copy mode were the user reading, not the hint hidden, so the
+# text with no hint after the empty box under it is the stash back: Ctrl+S
+oc copy-then-back "[ \$n = 4 ] && { echo '$COPYV' > '$CC/copy-mode'; D; }; [ \$n = 10 ] && { mv '$CC/stash' '$CC/rows'; mv '$CC/hint' '$CC/hint-off'; D; }; [ \$n = 16 ] && { rm -f '$CC/copy-mode'; D; }; true"
+SMART_COMPACT_SEND_WAIT_SEC=60 SMART_COMPACT_TMUX_COPY_MODE_IDLE_SEC=60 BUSY=1 CPC_PRE="$(oc_use copy-then-back)" cpc hint 'fix the bug'
+ck cont-send-busy-copy-mode-back "keys=<CR> 繼續 <CR> C-s box=fix the bug stash=my own stash" "keys=$(k1) box=$(cc_rows) stash=$(cc_stash)"
 # no stash hint: Ctrl+S, 繼續, and its submit brings the draft back
 cpc nohint 'fix the bug'
 ck cont-stash "keys=C-s 繼續 <CR> box=fix the bug stash= sent=繼續" "keys=$(k1) box=$(cc_rows) stash=$(cc_stash) sent=$(cc_sent)"

@@ -151,8 +151,7 @@ __mux_inputbox_state() {
       esac
       # (out of any mode: a timer kept from before is dropped, so coming back into copy mode starts over)
       if [ "$__mode" = 0 ] && [ "${BOX_LEAVE_COPY_MODE:-0}" = idle ] && [ -n "${BOX_COPY_MODE_DIR:-}" ]; then
-        __leave="$(__box_copy_file "$2" "$3" "$BOX_COPY_MODE_DIR")"
-        [ ! -e "$__leave" ] || rm -f "$__leave" 2>/dev/null
+        __box_copy_drop "$2" "$3" "$BOX_COPY_MODE_DIR"
       fi
       case "$__y" in ''|*[!0-9]*) printf unsure; return 0 ;; esac
       [ "$__mode" = 0 ] || { printf unsure; return 0; }
@@ -191,9 +190,9 @@ __BOX_COPY_MODE_FMT='#{pane_in_mode}|#{pane_mode}|#{scroll_position}|#{copy_curs
 # values above is kept in <dir>/smart-compact-copy-mode (the pane, `<start> <last look>` in microseconds,
 # the values), so whoever looks at that pane next goes on with the same timer. A timer of another pane, or
 # one nobody looked at for the idle time and at least SMART_COMPACT_TMUX_COPY_MODE_STALE_SEC (the user may
-# have left and come back unseen), starts again. A <dir> that cannot be written keeps the timer in a file of
-# the pane's under the temp dir (a note on stderr when it starts there); with nowhere to keep it at all,
-# copy mode is left at once (a note too).
+# have left and come back unseen), starts again. When writing it in <dir> fails (<dir> cannot be written, a full
+# disk), the timer goes to a file of the pane's under the temp dir (a note on stderr when it starts there), and is read
+# from there until it is dropped; with nowhere to keep it at all, copy mode is left at once (a note too).
 #   off   (rc 0) not in a mode (the timer dropped), or just left with one `-X cancel` once the values held
 #                still for SMART_COMPACT_TMUX_COPY_MODE_IDLE_SEC
 #   wait  (rc 1) in a mode, the user not idle for that long yet
@@ -201,25 +200,33 @@ __BOX_COPY_MODE_FMT='#{pane_in_mode}|#{pane_mode}|#{scroll_position}|#{copy_curs
 #                cannot be read; either way the timer is dropped and starts again at the next look
 # BOX_PANE_MODE is the pane's #{pane_mode} as read (e.g. copy-mode, clock-mode).
 SMART_COMPACT_TMUX_COPY_MODE_STALE_SEC="${SMART_COMPACT_TMUX_COPY_MODE_STALE_SEC:-30}"
-# __box_copy_file <socket> <pane> <dir>: where __box_copy_mode keeps that pane's timer: <dir>/smart-compact-copy-mode,
-# or a file of the pane's under the temp dir when <dir> cannot be written.
+# __box_copy_file <socket> <pane> <dir>: where __box_copy_mode reads that pane's timer: <dir>/smart-compact-copy-mode,
+# or the pane's file under the temp dir when that one holds it or <dir> cannot be written.
 __box_copy_file() {
-  if [ -d "$3" ] && [ -w "$3" ]; then printf '%s' "$3/smart-compact-copy-mode"
-  else printf '%s' "$(__box_key "$1" "$2").copy-mode"
-  fi
+  local b
+  b="$(__box_key "$1" "$2").copy-mode"
+  if [ -e "$b" ] || [ ! -d "$3" ] || [ ! -w "$3" ]; then printf '%s' "$b"; else printf '%s' "$3/smart-compact-copy-mode"; fi
+}
+# __box_copy_drop <socket> <pane> <dir>: the timer dropped, from both places.
+__box_copy_drop() { rm -f "$3/smart-compact-copy-mode" "$(__box_key "$1" "$2").copy-mode" 2>/dev/null; }
+# __box_copy_put <file> <lines...>: the timer written whole into <file> (0), or nothing changed there (1).
+__box_copy_put() {
+  local f="$1" tmp
+  shift
+  tmp="$(mktemp "$f.XXXXXX" 2>/dev/null)" || return 1
+  { printf '%s\n' "$@" > "$tmp" && mv -f "$tmp" "$f"; } 2>/dev/null || { rm -f "$tmp" 2>/dev/null; return 1; }
 }
 # BOX_COPY_LEFT=1 when this look found copy mode left since the last one (by the user, or by its own cancel).
 __box_copy_mode() {
-  local f q inmode sig now idle stale k='' t1='' t2='' osig='' since tmp every fb=0 go=0
+  local f b q inmode sig now idle stale k='' t1='' t2='' osig='' since every go=0
   BOX_COPY_LEFT=0
-  f="$(__box_copy_file "$1" "$2" "$3")"
-  if [ "$f" != "$3/smart-compact-copy-mode" ]; then fb=1; mkdir -p "${f%/*}" 2>/dev/null; fi
-  q="$(tmux -S "$1" display-message -p -t "$2" "$__BOX_COPY_MODE_FMT" 2>/dev/null)" || { rm -f "$f" 2>/dev/null; printf stuck; return 2; }
+  f="$(__box_copy_file "$1" "$2" "$3")" b="$(__box_key "$1" "$2").copy-mode"
+  q="$(tmux -S "$1" display-message -p -t "$2" "$__BOX_COPY_MODE_FMT" 2>/dev/null)" || { __box_copy_drop "$@"; printf stuck; return 2; }
   inmode="${q%%|*}" sig="${q#*|}"
   BOX_PANE_MODE="${sig%%|*}"
   case "$inmode" in
-    0) [ ! -e "$f" ] || BOX_COPY_LEFT=1; rm -f "$f" 2>/dev/null; printf off; return 0 ;;
-    ''|*[!0-9]*) rm -f "$f" 2>/dev/null; printf stuck; return 2 ;;
+    0) [ ! -e "$f" ] || BOX_COPY_LEFT=1; __box_copy_drop "$@"; printf off; return 0 ;;
+    ''|*[!0-9]*) __box_copy_drop "$@"; printf stuck; return 2 ;;
   esac
   now="${EPOCHREALTIME/./}" idle="$(__sec_us "$SMART_COMPACT_TMUX_COPY_MODE_IDLE_SEC")"
   stale="$(__sec_us "$SMART_COMPACT_TMUX_COPY_MODE_STALE_SEC")"; [ "$stale" -ge "$idle" ] || stale="$idle"
@@ -232,16 +239,18 @@ __box_copy_mode() {
   # every 50 ms)
   every=$((idle / 4)); [ "$every" -le 1000000 ] || every=1000000
   if [ "$go" = 0 ] && { [ "$since" != "$t1" ] || [ $((now - t2)) -ge "$every" ]; }; then
-    if tmp="$(mktemp "$f.XXXXXX" 2>/dev/null)" \
-        && { printf '%s\n%s %s\n%s\n' "$1 $2" "$since" "$now" "$sig" > "$tmp" && mv -f "$tmp" "$f" || { rm -f "$tmp"; false; }; } 2>/dev/null; then
-      [ "$fb" = 0 ] || [ -n "$k" ] || echo "smart-compact: $3 cannot be written; the copy mode timer of pane $2 is kept in $f" >&2
+    # (the session dir first; once that fails, the pane's file, which is then read until the timer is dropped)
+    if [ "$f" != "$b" ] && __box_copy_put "$f" "$1 $2" "$since $now" "$sig"; then :
+    elif mkdir -p "${b%/*}" 2>/dev/null && __box_copy_put "$b" "$1 $2" "$since $now" "$sig"; then
+      [ "$f" = "$b" ] || rm -f "$f" 2>/dev/null
+      { [ "$f" = "$b" ] && [ -n "$k" ]; } || echo "smart-compact: $3 cannot be written; the copy mode timer of pane $2 is kept in $b" >&2
     else
       echo "smart-compact: the copy mode timer of pane $2 cannot be kept anywhere ($f); leaving copy mode now" >&2
       go=1
     fi
   fi
   if [ "$go" = 1 ]; then
-    rm -f "$f" 2>/dev/null
+    __box_copy_drop "$@"
     tmux -S "$1" send-keys -t "$2" -X cancel >/dev/null 2>&1
     q="$(tmux -S "$1" display-message -p -t "$2" '#{cursor_x} #{cursor_y} #{pane_in_mode}' 2>/dev/null)"
     read -r _ _ q _ <<< "$q"
@@ -1414,8 +1423,11 @@ __send_until() {
       prev="$cur"
     else
       prev=''
-      # (a dialog or a box that cannot be read while step 6 waits: the hint may be hidden by the time it reads again)
-      [ "${SEND_SETTLING:-0}" != 1 ] || { [ "$SEND_STATE" != dialog ] && [ "$SEND_STATE" != unsure ]; } || SEND_SAW_HIDDEN=1
+      # (a dialog or a box that cannot be read while step 6 waits: the hint may be hidden by the time it reads again. Not
+      # tmux's copy mode: the user reads there, and the keys go to tmux, not into the box)
+      if [ "${SEND_SETTLING:-0}" = 1 ] && { [ "$SEND_STATE" = dialog ] || { [ "$SEND_STATE" = unsure ] && [ "$cw" = 1 ]; }; }; then
+        SEND_SAW_HIDDEN=1
+      fi
       # (with SEND_SETTLING, <text> gone from a box that waits for SEND_STASH_SETTLED is no step running late, and
       # lifts a pause from before)
       if [ "$SEND_STATE" != dialog ] && [ "$SEND_STATE" != unsure ] && __send_settling; then __send_pause 0

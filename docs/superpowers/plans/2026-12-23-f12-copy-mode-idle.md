@@ -64,6 +64,10 @@
 - Ruling (修正第 3 輪): 交接失敗時用 `__forced_undo -` 還原 (`queued` 或 `stopping`，`box_wait_pid` 是 0 或自己)，還原成功才刪被擋下的 prompt 並直接切帳號；還原不了時不切帳號、留一行說明；觸發流程的是 prompt 時，那則 prompt 這時沒有被擋下 (已經照常送出)，所以刪掉它的紀錄，免得之後的 PostCompact 再送一次 (第 4 輪)。背景程序本身啟動不了或接不了 `box_wait_pid` 時 (`__forced_follow_box`) 也照同一條規則 (第 4 輪) — 還原不了代表狀態檔寫不進去或流程已經被別的 compact 接手，這時切帳號會讓新帳號全價重讀，或跟接手的 compact 衝突 — 錯了的代價：狀態檔一直寫不進去時，流程停在 `queued`，而 `box_wait_pid` 是 0 的 `queued` 沒有逾時，要等下一次 `Stop` 把它轉成 `stopping` 後才有 120 秒的逾時
 - Ruling (修正第 3 輪): 延長紀錄寫不進去的說明每次送出只印一次 — 跟計時紀錄的說明同一個做法 — 錯了的代價：無
 
+- Ruling (修正第 6 輪，merge F11 後): 送「繼續」第 6 步等暫存草稿回來時，框因為使用者在 copy mode 而讀不出來，不算「提示可能被遮住」(F11 的 `SEND_SAW_HIDDEN`)，對話框與其他讀不出來的情況照舊算 — copy mode 裡按鍵被 tmux 接走，使用者打不進框，算進去的話第 4 步沒讀全暫存草稿時 (忙碌中或太高)，暫存草稿在 copy mode 中回來、離開後框裡是沒有提示的字，會被判成不確定而不按 Ctrl+S，暫存草稿就留在框裡、輸入框草稿接在下面 — 錯了的代價：使用者在 copy mode 期間用滑鼠貼上文字進框 (tmux 把滑鼠交給 Claude Code 時) 而提示又剛好被蓋住時，這段字會被當成暫存草稿按回暫存位。強制流程的收尾沒有對應的標記：copy mode 期間的讀不出來在還原迴圈裡會先等 copy mode 結束再重新分類，再看提示的檢查讀不出來時也不會把結果改成「有人在打字」
+- Ruling (修正第 6 輪): 背景程序在 copy mode 裡等的時候，「新流程已經開始」改成「phase 跟開始等的時候不同」，不再是「不在 `standby`」 — nudge 暫存的草稿在計畫流程 `armed` 時也由背景程序還原，原本的判斷讓它一進 copy mode 就放棄比對 — 錯了的代價：等待期間 phase 繞一圈又回到同一個值時看不出來，跟原本 `standby` 的判斷一樣
+- Ruling (修正第 6 輪): 計時紀錄先寫 session 目錄，實際寫入失敗 (目錄寫不進去、磁碟或配額滿) 才改寫暫存目錄下 pane 專用的檔案，之後讀的也是那個檔案，直到紀錄被清掉；清掉時兩個位置都清 — plan 原本的兩層退回只看目錄權限，寫入失敗會直接退出 copy mode — 錯了的代價：無
+
 ## 給下游 (F13 nudge、F14 計畫流程)
 
 - **nudge**：`__round_nudge` 把 `local BOX_LEAVE_COPY_MODE=1` 改成 `idle`，再加 `local BOX_COPY_MODE_DIR=<對方的 session 目錄>`。還在等時框是 `unsure`，nudge 本來就跳過這一圈。計時在對方的目錄，所以換別的 gate 來看時接著算

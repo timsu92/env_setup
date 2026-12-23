@@ -375,6 +375,24 @@ KEEPHIDDEN="printf '%s\n' \"grep -q '^繼續\$' '$CC/submitted' 2>/dev/null && [
 SMART_COMPACT_SEND_WAIT_SEC=60 CPC_PRE="$KEEPHIDDEN" cpc hint 'fix the bug'
 held="$(awk -v a="$(date -r "$CC/hook-in.2" +%s.%N 2>/dev/null)" -v b="$(date -r "$CC/hook-out.1" +%s.%N 2>/dev/null)" 'BEGIN { print (b - a >= 2.5) ? "yes" : "no (" b - a "s)" }')"
 ck cont-send-hint-hidden "keys=<CR> C-s 繼續 <CR> box=fix the bug stash=my own stash waited=yes" "keys=$(k1) box=$(cc_rows) stash=$(cc_stash) waited=$held"
+# (#146 re-review) the same, and the user types while the hint stays hidden: the text could be the stash back, but the
+# step saw an empty box with no hint before, and the text is not the stash it read at step 4, so no Ctrl+S (it would put
+# the typing over the stash); the draft comes back below the text, the note says the stash may still be in its slot
+KEEPHIDTYPE="printf '%s\n' \"if grep -q '^繼續\$' '$CC/submitted' 2>/dev/null && [ -e '$CC/hint-off' ] && [ ! -e '$CC/kept' ]; then : > '$CC/kept'; mv '$CC/rows' '$CC/stash'; : > '$CC/rows'; bash '$T/cc.sh' draw; elif [ -e '$CC/kept' ] && [ ! -e '$CC/typed' ]; then n=\\\$(( \\\$(cat '$CC/kn' 2>/dev/null || echo 0) + 1 )); echo \\\$n > '$CC/kn'; [ \\\$n -lt 20 ] || { : > '$CC/typed'; echo TYPED > '$CC/rows'; bash '$T/cc.sh' draw; }; fi; true\" > '$CC/on-capture'"
+SMART_COMPACT_SEND_WAIT_SEC=60 CPC_PRE="$KEEPHIDTYPE" cpc hint 'fix the bug'
+ck cont-send-hidden-typed "keys=<CR> C-s 繼續 <CR> box=TYPED${NL}fix the bug stash=my own stash note=yes" "keys=$(k1) box=$(cc_rows) stash=$(cc_stash) note=$(grep -q 'may still be in the stash' "$RLOG" && echo yes || cat "$RLOG")"
+# (#146 re-review) 繼續 accepted and the stash stays, then the box cannot be read for a moment (the step pauses), then it
+# reads again: once the box waits for the settle the pause is lifted. box_wait_pid is logged from the capture that draws
+# the box again on: at most the first look after it can still find the pause
+UNREAD="printf '%s\n' \"if [ -e '$CC/kept' ] && [ ! -e '$CC/redrawn' ]; then n=\\\$(( \\\$(cat '$CC/un' 2>/dev/null || echo 0) + 1 )); echo \\\$n > '$CC/un'; if [ \\\$n -lt 12 ]; then printf 'unreadable\\\\n' > '$FAKE_SCREEN_DIR/%3'; else : > '$CC/redrawn'; bash '$T/cc.sh' draw; fi; elif [ -e '$CC/redrawn' ]; then sed -n 's/^box_wait_pid=//p' '$SDIR/smart-compact-state' >> '$CC/waitkept'; fi; true\" >> '$CC/on-capture'"
+SMART_COMPACT_SEND_WAIT_SEC=60 CPC_PRE="$KEEPSTASH; $WAITLOG; $UNREAD" cpc hint 'fix the bug'
+ck cont-send-pause-lifted "paused=yes lifted=yes" "paused=$(grep -qv '^0$' "$CC/waitlog" && echo yes || echo no) lifted=$(n="$(grep -cv '^0$' "$CC/waitkept" 2>/dev/null)"; z="$(grep -c '^0$' "$CC/waitkept" 2>/dev/null)"; [ "${n:-0}" -le 1 ] && [ "${z:-0}" -ge 5 ] && echo yes || echo "no (${n:-?} paused, ${z:-?} not after the box read again)")"
+# (#146 re-review) the draft's backup could not be written this time, and an older one is in the session directory: the
+# typed note does not name the older one
+mkdir -p "$T/failbin"; printf '#!/bin/bash\ncase "$*" in *draft-sent*) exit 1 ;; esac\nexec /usr/bin/mktemp "$@"\n' > "$T/failbin/mktemp"; chmod +x "$T/failbin/mktemp"
+OLDB="printf '{}' > '$SDIR/smart-compact-draft-sent.20200101-000000.oldold.json'"
+PATH="$T/failbin:$PATH" SMART_COMPACT_SEND_WAIT_SEC=60 CPC_PRE="$KEEPTYPED; $OLDB" cpc hint 'fix the bug'
+ck cont-send-typed-no-backup "old=no none=yes" "old=$(grep -q 'oldold' "$RLOG" && echo yes || echo no) none=$(grep -q 'no copy of this draft was written' "$RLOG" && echo yes || cat "$RLOG")"
 # no stash hint: Ctrl+S, 繼續, and its submit brings the draft back
 cpc nohint 'fix the bug'
 ck cont-stash "keys=C-s 繼續 <CR> box=fix the bug stash= sent=繼續" "keys=$(k1) box=$(cc_rows) stash=$(cc_stash) sent=$(cc_sent)"

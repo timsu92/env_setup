@@ -780,7 +780,7 @@ __send_busy() {
 # comes, the control process is gone or SMART_COMPACT_SEND_WAIT_SEC is over, whichever is first. A TERM or
 # HUP the entry noted in SIG_PENDING ends it too, and puts the mark back. 1: not the draft, the flows go on.
 __send_draft_hook() {
-  local tok at end b rel
+  local tok at end b rel t
   [ -n "${1:-}" ] || return 1
   __send_draft_files "$1"
   [ -e "$SEND_MARK" ] || return 1
@@ -807,6 +807,11 @@ __send_draft_hook() {
   mv -f "$SEND_MARK" "$SEND_TAKEN" 2>/dev/null || return 1
   b="$(umask 077; mktemp --suffix=.json "$1/smart-compact-draft-sent.$(date +%Y%m%d-%H%M%S).XXXXXX" 2>/dev/null)" \
     && { printf '%s\n' "$INPUT" > "$b" || rm -f "$b"; }
+  # (the control reads which backup is this send's: the token, then the path)
+  if [ -s "${b:-}" ]; then
+    t="$(mktemp "$1/smart-compact-send-backup.XXXXXX" 2>/dev/null)" \
+      && { printf '%s\n%s\n' "$tok" "$b" > "$t" && mv -f "$t" "$1/smart-compact-send-backup" || rm -f "$t"; }
+  fi
   end=$(( $(date +%s) + SMART_COMPACT_SEND_WAIT_SEC ))
   while :; do
     # (checked first: Esc ends the control process at the same moment. It cancels this hook, and Claude Code
@@ -957,7 +962,8 @@ __box_slash_first_locked() {
 # SEND_STASH_SETTLED, when set, is a function that says (0) whether a plain <text>'s step 6, with an empty box or text
 # still under the stash hint after <text>'s Enter (SEND_TEXT_CR_AT) and with the box as it is since SEND_SAME_SINCE, may take the stash for
 # staying in its slot; without it that step waits. SEND_STASH_RESULT is then stayed (an empty box) or typed (text in
-# the box, the draft comes back after it), with no Ctrl+S; else empty.
+# the box, the draft comes back after it) or unknown (text with no hint after an empty box with none, not the stash read
+# at step 4), with no Ctrl+S; else empty. SEND_BACKUP is the path of the hook's backup of this draft ('' when none).
 #   0  <text> went in and the hook was released
 #   1  nothing pressed (the box is no draft, the draft starts with / or cannot be told not to, another
 #      send into the session is under way, or the mark could not be written)
@@ -969,9 +975,9 @@ __box_slash_first_locked() {
 # sent. Once the hook has the mark, this returns only after it has ended (up to 1 s), so the caller then
 # sees the box as it stays; a caller looks at the box again rather than retrying.
 __send_draft() {
-  local text="$1" want pre tok tmp me rc f t SEND_TOK SEND_PAUSED=0 SEND_END SEND_HARD_END SEND_LOOK_KEY='' SEND_SAME_SINCE=0 SEND_TEXT_CR_AT=0
+  local text="$1" want pre tok tmp me rc f t SEND_TOK SEND_PAUSED=0 SEND_END SEND_HARD_END SEND_LOOK_KEY='' SEND_SAME_SINCE=0 SEND_TEXT_CR_AT=0 SEND_STASH_TEXT='' SEND_SAW_HIDDEN=0
   shift
-  SEND_STASH_RESULT=''
+  SEND_STASH_RESULT='' SEND_BACKUP=''
   [ -n "${SEND_DIR:-}" ] && [ "$1" = tmux ] || return 1
   __send_draft_files "$SEND_DIR"
   [ "$(BOX_QUEUED_OK=1 __mux_inputbox_state "$@")" = draft ] || return 1
@@ -994,6 +1000,10 @@ __send_draft() {
   __mux_cr "$@" || { rm -f "$SEND_MARK"; return 1; }
   SEND_PRE="$pre" SEND_WANT="$want" SEND_TEXT_RAW="$text" __send_steps "$@"; rc=$?
   __send_release
+  # (SEND_BACKUP: the hook's backup of this draft, when it wrote one)
+  t='' f=''
+  { read -r t && read -r f; } < "$SEND_DIR/smart-compact-send-backup" 2>/dev/null && [ "$t" = "$SEND_TOK" ] && SEND_BACKUP="$f"
+  [ "$t" != "$SEND_TOK" ] || rm -f "$SEND_DIR/smart-compact-send-backup"
   if __send_target_gone; then
     for f in "$SEND_MARK" "$SEND_TAKEN" "$SEND_RELEASE"; do
       [ "$(cat "$f" 2>/dev/null)" != "$SEND_TOK" ] || rm -f "$f"
@@ -1028,6 +1038,7 @@ __send_steps() {
   __send_until __send_left_draft "$@" || return 2
   # 4. the stash came back (idle): back into the slot
   if [ "$SEND_STATE" != empty ]; then
+    SEND_STASH_TEXT="$SEND_TEXT"
     __send_key "$@" C-s && __send_until __send_empty "$@" || return 2
   fi
   # 5. the hook has the mark and the box is empty: <text>, exactly, then Enter
@@ -1043,11 +1054,14 @@ __send_steps() {
     __send_until __send_left_text "$@" || { __send_clear_text "$@"; return 3; }
   else
     SEND_SETTLING=1 __send_until __send_left_text_back "$@" || { __send_clear_text "$@"; return 3; }
+    # (text with no hint after an empty box with none: the hint may be hidden over someone's typing)
+    __send_pending_or_hidden "$@"
     # (empty or still under the hint once SEND_STASH_SETTLED let it end: the stash stayed in its slot, no Ctrl+S)
     if __send_stash_pending; then
       if [ "$SEND_STATE" = empty ]; then SEND_STASH_RESULT=stayed; else SEND_STASH_RESULT=typed; fi
       return 0
     fi
+    [ -z "$SEND_STASH_RESULT" ] || return 0
   fi
   if [ "$SEND_STATE" != empty ]; then
     __send_key "$@" C-s && __send_until __send_empty "$@" || return 4
@@ -1089,10 +1103,28 @@ __send_left_text() { [ "$SEND_TEXT" != "$SEND_WANT" ] && __send_no_typed; }
 # can be hidden for a moment)
 __send_left_text_back() {
   [ "$SEND_TEXT" != "$SEND_WANT" ] || return 1
+  [ "$SEND_STATE" != empty ] || [ "$SEND_HINT" = 1 ] || SEND_SAW_HIDDEN=1
   __send_stash_pending || return 0
   [ -n "${SEND_STASH_SETTLED:-}" ] && "$SEND_STASH_SETTLED"
 }
 __send_stash_pending() { [ "$SEND_STATE" = empty ] || [ "$SEND_HINT" = 1 ]; }
+
+# __send_pending_or_hidden <backend words...>: after step 6 for a plain text ended on text with no hint, once an empty box
+# with no hint was seen (SEND_SAW_HIDDEN): the box is looked at again every SMART_COMPACT_RESTORE_POLL_SEC, up to
+# SMART_COMPACT_RESTORE_HINT_SEC, for the hint. Still none, the text counts as the stash back only when it is the stash
+# read at step 4 (SEND_STASH_TEXT); else SEND_STASH_RESULT=unknown (no Ctrl+S: it could put someone's typing over the
+# stash).
+__send_pending_or_hidden() {
+  local end
+  [ "${SEND_SAW_HIDDEN:-0}" = 1 ] && ! __send_stash_pending || return 0
+  end=$(( ${EPOCHREALTIME/./} + $(__sec_us "${SMART_COMPACT_RESTORE_HINT_SEC:-2}") ))
+  while [ "${EPOCHREALTIME/./}" -lt "$end" ] && __send_live; do
+    sleep "${SMART_COMPACT_RESTORE_POLL_SEC:-0.5}"
+    __send_look "$@"
+    { [ "$SEND_STATE" = draft ] || [ "$SEND_STATE" = empty ]; } && __send_stash_pending && return 0
+  done
+  [ -n "${SEND_STASH_TEXT:-}" ] && [ "$SEND_TEXT" = "$SEND_STASH_TEXT" ] || SEND_STASH_RESULT=unknown
+}
 
 # __send_live [<end>]: the hook still waits for this run (the mark is not taken yet, or taken and not
 # given up), <end> (SEND_END) is not reached and the target claude (SEND_TARGET) still runs.
@@ -1150,9 +1182,11 @@ __send_until() {
       prev="$cur"
     else
       prev=''
-      # (with SEND_SETTLING, <text> gone from a box that waits for SEND_STASH_SETTLED is no step running late)
-      { [ "$SEND_STATE" = dialog ] || [ "$SEND_STATE" = unsure ] \
-        || { [ $(( ${EPOCHREALTIME/./} - t0 )) -ge "$grace" ] && ! __send_settling; }; } && __send_pause 1
+      # (with SEND_SETTLING, <text> gone from a box that waits for SEND_STASH_SETTLED is no step running late, and
+      # lifts a pause from before)
+      if [ "$SEND_STATE" != dialog ] && [ "$SEND_STATE" != unsure ] && __send_settling; then __send_pause 0
+      elif [ "$SEND_STATE" = dialog ] || [ "$SEND_STATE" = unsure ] || [ $(( ${EPOCHREALTIME/./} - t0 )) -ge "$grace" ]; then __send_pause 1
+      fi
     fi
     if [ "$SEND_PAUSED" = 1 ]; then sleep "$SMART_COMPACT_SEND_PAUSE_POLL_SEC"; else sleep "$SMART_COMPACT_SEND_POLL_SEC"; fi
   done

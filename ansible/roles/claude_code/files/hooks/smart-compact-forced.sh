@@ -760,8 +760,14 @@ __forced_after() {
           # (a blocked prompt put back over the stash looks the same as typing: it is compared first)
           if [ "$FORCED_had_prompt" = 1 ]; then
             __forced_prompt_compare "$@"
+            # (a paste or image placeholder matches any paste or image of the prompt: under the hint it can be one pasted
+            # during the compact, so it is no match)
+            [ "$FORCED_CMP" != same ] || ! __forced_box_has_placeholder "$@" || FORCED_CMP=differs
             if [ "$FORCED_CMP" = same ]; then restored=1; break; fi
-            __forced_prompt_note "$SMART_COMPACT_PROMPT_UNDER_HINT" 1; return 0
+            if [ "$FORCED_CMP" = differs ]; then __forced_prompt_note "$SMART_COMPACT_PROMPT_UNDER_HINT" 1
+            else __forced_prompt_note "input box: $FORCED_CMP, under the stash hint; the stash may still be in its slot" 1
+            fi
+            return 0
           fi
           FORCED_CMP=typed; __forced_after_draft "$@"; return 0 ;;
         empty)
@@ -774,6 +780,7 @@ __forced_after() {
           if [ "$FORCED_had_prompt" = 1 ]; then __forced_prompt_note "input box: unsure; the prompt may still be in the stash" 1
           else __forced_note "the input box could not be read after the compact (draft not checked; it may still be in the stash: empty the input box, then Ctrl+S)"
           fi
+          [ "$FORCED_was_interrupted" != 1 ] || __forced_note "繼續 not sent (input box: unsure)"
           return 0 ;;
         *) break ;;
       esac
@@ -811,6 +818,14 @@ __forced_after() {
 # How long a draft that is back but not as it was is looked at again for the stash hint: one hidden for a moment (a
 # notification over it) makes text typed over the stash look like the draft back.
 SMART_COMPACT_RESTORE_HINT_SEC="${SMART_COMPACT_RESTORE_HINT_SEC:-2}"
+
+# __forced_box_has_placeholder <backend words...>: the box shows a paste or image placeholder.
+__forced_box_has_placeholder() {
+  local r
+  r="$(__mux_box_read "$2" "$3")" || return 1
+  r="${r#*$'\n'}"; r="${r//$'\n'/ }"
+  [[ "$r" =~ $SMART_COMPACT_PASTED_RE ]] || [[ "$r" =~ \[Image\ \#[0-9]+\] ]]
+}
 
 # __forced_hint_recheck <backend words...>: FORCED_CMP=typed once a look every SMART_COMPACT_RESTORE_POLL_SEC, up to
 # SMART_COMPACT_RESTORE_HINT_SEC, finds the draft under the stash hint.
@@ -1020,8 +1035,11 @@ __forced_continue_draft() {
           case "$SEND_STASH_RESULT" in
             stayed) __forced_note "繼續 sent past the draft, which the hook blocked back into the input box; your stashed draft did not come back and is still in the stash (your next submit brings it back)" ;;
             typed)
-              f="$(ls -t "$SDIR"/smart-compact-draft-sent.*.json 2>/dev/null | head -n1)"
-              __forced_note "繼續 sent past the draft; text was typed into the input box meanwhile, the draft is back below it (a copy is in ${f:-<no copy found>}), and your stashed draft is still in the stash: send or move out everything in the box, then Ctrl+S on the empty box" ;;
+              f="${SEND_BACKUP:+a copy is in $SEND_BACKUP}"
+              __forced_note "繼續 sent past the draft; text was typed into the input box meanwhile, the draft is back below it (${f:-no copy of this draft was written}), and your stashed draft is still in the stash: send or move out everything in the box, then Ctrl+S on the empty box" ;;
+            unknown)
+              f="${SEND_BACKUP:+a copy is in $SEND_BACKUP}"
+              __forced_note "繼續 sent past the draft; text that may not be your stashed draft is in the input box with the draft back below it (${f:-no copy of this draft was written}), so no Ctrl+S: your stashed draft may still be in the stash: send or move out everything in the box, then Ctrl+S on the empty box" ;;
             *) __forced_note "繼續 sent past the draft, which the hook blocked back into the input box" ;;
           esac ;;
         1) __forced_note "繼續 not sent (input box: draft)" ;;

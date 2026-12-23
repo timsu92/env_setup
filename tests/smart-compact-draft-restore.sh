@@ -145,6 +145,15 @@ ck fol-dialog "keys= note=yes" "keys=$(keys) note=$(log_has 'not resubmitted (in
 stash_box 'fix the bug'; on_back "printf 'something else entirely\\n' > '$FAKE_SCREEN_DIR/%3'"
 SMART_COMPACT_RESTORE_WAIT_SEC=$EXPIRE fol 'fix the bug' 'fix the bug'; fol_done
 ck fol-unsure "keys= note=yes" "keys=$(keys) note=$(log_has 'not resubmitted (input box: unsure; the prompt may still be in the stash); it is kept in')"
+# (#146 re-review) the box cannot be read at the first look, or at the look after the Ctrl+S, while the agent was
+# interrupted: the note says 繼續 was not sent
+stash_box 'something else'; on_back "printf 'something else entirely\\n' > '$FAKE_SCREEN_DIR/%3'" 1
+SMART_COMPACT_RESTORE_WAIT_SEC=$EXPIRE fol - 'something else' interrupted=1; fol_done
+ck fol-unsure-interrupted "keys= note=yes" "keys=$(keys) note=$(log_has '繼續 not sent (input box: unsure)')"
+stash_box 'something else'; echo "$HINT" > "$CC/hint"
+printf '%s\n' "grep -q ' send-keys -t %3 C-s' '$FAKE_LOG' && printf 'something else entirely\\n' > '$FAKE_SCREEN_DIR/%3'; true" > "$CC/on-capture"
+SMART_COMPACT_RESTORE_WAIT_SEC=$EXPIRE fol - 'something else' interrupted=1; fol_done
+ck fol-popped-unsure-interrupted "keys=C-s note=yes" "keys=$(keys) note=$(log_has '繼續 not sent (input box: unsure)')"
 
 # a queued message (#101): the user sent something meanwhile, so nothing goes in after it
 # with the draft back: no CR
@@ -319,6 +328,26 @@ send UserPromptSubmit --arg prompt 'fix the bug'
 mv "$CC/rows" "$CC/stash"; echo 'TYPED' > "$CC/rows"; echo "$HINT" > "$CC/hint"; cc_draw
 board_clear; hook_end 30 >/dev/null; fol_done
 ck nudged-other-text-under-hint "keys= note=yes kept=yes" "keys=$(keys) note=$(log_has 'stayed in its slot') kept=$(log_has 'it is kept in')"
+# (#146 re-review) a prompt that is all one paste, and another paste's placeholder under the hint (pasted during the
+# compact): placeholders match any paste, so this is not taken for the prompt; no Enter, the copy is kept
+cc_reset 'my draft'; nudged stash board 'my draft'; wait_nudged_hold
+send UserPromptSubmit --arg prompt $'\n\n<pasted_content id="k">\na\nb\nc\nd\n</pasted_content id="k">\n'
+mv "$CC/rows" "$CC/stash"; echo '[Pasted text #7 +40 lines]' > "$CC/rows"; echo "$HINT" > "$CC/hint"; cc_draw
+board_clear; hook_end 30 >/dev/null; fol_done
+ck nudged-paste-under-hint "keys= kept=yes" "keys=$(keys) kept=$(log_has 'it is kept in')"
+# (#146 re-review) the same with an image: a prompt that is one image, another image's placeholder under the hint
+cc_reset 'my draft'; nudged stash board 'my draft'; wait_nudged_hold
+send UserPromptSubmit --arg prompt '[Image #1]' --argjson attachments '[{"type":"image","media_type":"image/png","file_path":"/x/image-1.png"}]'
+mv "$CC/rows" "$CC/stash"; echo '[Image #9]' > "$CC/rows"; echo "$HINT" > "$CC/hint"; cc_draw
+board_clear; hook_end 30 >/dev/null; fol_done
+ck nudged-image-under-hint "keys= kept=yes" "keys=$(keys) kept=$(log_has 'it is kept in')"
+# (#146 re-review) the blocked prompt taller than the box under the hint: the note says what the comparison found (tall),
+# not that other text is in the box
+cc_reset 'my draft'; nudged stash board 'my draft'; wait_nudged_hold
+send UserPromptSubmit --arg prompt "$TP20"
+mv "$CC/rows" "$CC/stash"; printf '%s\n' "$TP20" > "$CC/rows"; echo 10 > "$CC/view"; echo "$HINT" > "$CC/hint"; cc_draw
+board_clear; hook_end 30 >/dev/null; fol_done
+ck nudged-tall-under-hint "keys= note=yes other=no" "keys=$(keys) note=$(log_has 'input box: tall') other=$(grep -q 'other text is in the input box' "$LOG" && echo yes || echo no)"
 stash_box 'something else'; nudged stash - 'something else'; sed -i 3d "$SDIR/smart-compact-draft"; hook_end 30 >/dev/null
 ck nudged-unstamped-kept "keys= follower=0 mode=stash" "keys=$(keys) follower=$(cat "$LOG" 2>/dev/null | grep -c 'follower started') mode=$(head -n1 "$SDIR/smart-compact-draft" 2>/dev/null | sed 's/^mode=//')" "a draft file with no stamp is the forced flow's own: a foreign compact leaves it alone"
 # the hold exits early (the phase is not standby: the planned flow is armed): the draft is still compared

@@ -120,7 +120,9 @@ ck hook-control-gone-alone "$BLOCK|no mark|none" "$(out)|$([ -e "$MARK" ] && ech
 # poll here makes the difference plain)
 reset; hw_state phase=queued; mark
 SMART_COMPACT_SEND_POLL_SEC=3 send_bg UserPromptSubmit --arg prompt 'draft text'
-sleep 0.5; kill -TERM "$HOOK_PID"; sleep 0.3
+sleep 0.5
+ck hook-term-in-sleep-took-mark "no mark|taken" "$([ -e "$MARK" ] && echo mark || echo no mark)|$([ -e "$TAKEN" ] && echo taken || echo none)"
+kill -TERM "$HOOK_PID"; sleep 0.3
 ck hook-term-in-sleep-rearms-at-once "mark" "$([ -e "$MARK" ] && echo mark || echo no mark)"
 hook_done 5
 

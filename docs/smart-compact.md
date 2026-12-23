@@ -53,7 +53,7 @@ spec B 寫的是「兩支 hook 合併成一支、一個狀態機」，程式碼�
 
 ### 狀態檔用 phase 加上 kind 記錄流程
 
-每個 session 一個狀態檔 `/tmp/claude-<uid>/<翻譯後的 path>/<session id>/smart-compact-state`，旁邊是鎖檔 `smart-compact-state.lock`。被擋下的 prompt 另外存在同目錄的 `smart-compact-prompt` (圖片的路徑在 `smart-compact-prompt-images`)。替使用者送出輸入框草稿時，hook 把收到的完整 prompt (含圖檔路徑) 存成同目錄的 `smart-compact-draft-sent.<時間>.<亂數>.json`，輸入框草稿沒有回到框裡時從這裡找回。
+每個 session 一個狀態檔 `/tmp/claude-<uid>/<翻譯後的 path>/<session id>/smart-compact-state`，旁邊是鎖檔 `smart-compact-state.lock`。被擋下的 prompt 另外存在同目錄的 `smart-compact-prompt` (圖片的路徑在 `smart-compact-prompt-images`)。替使用者送出輸入框草稿時，hook 把收到的完整 prompt (含圖檔路徑) 存成同目錄的 `smart-compact-draft-sent.<時間>.<亂數>.json`，輸入框草稿沒有回到框裡時從這裡找回。pane 停在 tmux 的 copy mode 時，等使用者閒置的計時記在同目錄的 `smart-compact-copy-mode` (〈hook 靠打字進輸入框來 compact 與送「繼續」〉)。
 
 - **phase**：流程目前在哪一步，可能的值如下
   - `standby`：待命，沒有流程
@@ -97,11 +97,17 @@ hook 不能執行 slash command，所以 smart compact 用 tmux 的 `send-keys` 
 - `draft`：使用者打了字還沒送出
 - `dialog`：對話框 (權限確認、AskUserQuestion) 開著，見下面
 - `queued`：使用者送出的訊息還排在 Claude Code 的佇列裡，見下面
-- `unsure`：找不到輸入框、讀不到游標，或 pane 在 tmux 的某個 mode 裡 (copy mode 只在下面說的情況才是)
+- `unsure`：找不到輸入框、讀不到游標，或 pane 在 tmux 的某個 mode 裡 (copy mode 也是，直到下面說的情況退出為止)
 
 只有 `empty` 與 `placeholder` 會送鍵。強制流程遇到 `draft` 時，暫存位空著就用 Ctrl+S 暫存輸入框草稿，被占用就替使用者送出輸入框草稿讓 hook 擋下 (故事 2 的〈框裡有輸入框草稿時，暫存位空著就用 Ctrl+S，被占用就送出輸入框草稿讓 hook 擋下〉)，compact 完送「繼續」(同一個故事的〈compact 之後，框裡有輸入框草稿時照樣送「繼續」〉) 與替別人送 `/compact` 的 nudge (故事 11) 用同一套做法。暫存位被占用而輸入框草稿以 `/` 開頭時都不送，因為送出時按的 Enter 會把它當成指令執行。計畫流程遇到 `draft` 一律不送鍵，改成暫停或讓使用者接手 (故事 4)。
 
-**tmux 的 copy mode 先退出再看**：使用者用滑鼠滾一下畫面，pane 就停在 copy mode，這時打的字都被 copy mode 吃掉。強制流程看自己的輸入框 (包括送出輸入框草稿的每一步、compact 之後比對輸入框草稿與送「繼續」)、nudge 看別的 session 的輸入框時，`#{pane_in_mode}` 不是 0 就先送一次 `tmux send-keys -t <pane> -X cancel` 退出 copy mode，再重新截畫面、讀游標 (使用者 2026-12-16 決定，#128)。nudge 不分計畫切換還是強制切換的一輪，因為登記板沒有記，為了簡單一律退出。退出 copy mode 不會弄丟任何東西，只是畫面跳回最底下。實測 (tmux 3.4)：pane 不在任何 mode 時這個指令回 1 (`not in a mode`)，沒有任何鍵進到 Claude Code，所以只在 `pane_in_mode` 不是 0 時才送，而在 copy mode (包括捲動過的) 時回 0。clock-mode 這種 `-X cancel` 退不出的 mode，或 copy mode 底下還疊著別的 mode (例如 `choose-tree`) 時，送一次之後仍在 mode 裡，就照舊是 `unsure`，不再送第二次。計畫流程打進自己的 session 時不退出，照舊當成 `unsure` 接手，`smart-compact status` 也只看不退出。
+**tmux 的 copy mode 等使用者閒置才退出**：pane 停在 copy mode 時打的字都被 copy mode 吃掉，所以要先退出才能送鍵，但使用者可能正在捲動、框選，退出會把畫面跳回最底下、框選消失。所以強制流程看自己的輸入框時 (包括送出輸入框草稿的每一步、compact 之後比對輸入框草稿與送「繼續」)，`#{pane_in_mode}` 不是 0 就先等：每看一次框，讀一次 pane 的捲動位置、copy mode 的游標與框選範圍 (`pane_mode`、`scroll_position`、`copy_cursor_x`/`copy_cursor_y`、`selection_present` 與框選的起點、終點)，跟上一次看到的不同就算使用者還在操作，從這一刻重新計時。從最後一次變化起連續 `SMART_COMPACT_TMUX_COPY_MODE_IDLE_SEC` (120 秒) 都一樣，才送一次 `tmux send-keys -t <pane> -X cancel` 退出，再重新截畫面、讀游標，往下一步走。使用者自己退出時，下一次看框就照常繼續 (使用者 2026-12-23 決定，推翻 #128 的立刻退出)。滑鼠沒按鍵的移動 tmux 收不到，不算操作。
+
+等的期間框算 `unsure`，所以走的是框看不懂時的等法：啟動時由背景程序每 `SMART_COMPACT_BOX_POLL_SEC` 秒重看、狀態檔記著在等框 (`smart-compact status` 與 statusline 照〈輸入框看不懂時照常要求停下，等框看得懂才打 `/compact`〉的「等框」顯示)，送出輸入框草稿的步驟暫停，compact 之後交給背景程序。計時記在被看的那個 session 目錄的 `smart-compact-copy-mode`，內容是 pane、開始計時的時間、上一次看的時間與那組值，所以換一個程序來看同一個 pane 時接著同一個計時。紀錄是別的 pane 的、或上一次看已經是閒置時間以前時重新計時，因為這段期間沒人看，使用者可能退出又重新進入 copy mode 而游標剛好停在同一個位置，沿用舊的開始時間會一看就把使用者踢出去。pane 不在 mode 裡或退出之後就刪掉紀錄。
+
+這組值是實測挑出來的 (tmux 3.4、Claude Code 2.1.353，`docs/superpowers/spikes/2026-12-23-copy-mode-idle-signals.md`)：移動游標改變 copy mode 游標，框選改變框選範圍，pane 有捲回去的歷史時捲動改變捲動位置。pane 裡的程式持續輸出時只有歷史的行數 (`history_size`) 會變，因為 copy mode 看的是進入時的畫面，所以不拿歷史行數比，否則 Claude Code 跑工具時使用者沒動也一直算還在。Claude Code 在 alternate screen 裡沒有歷史，在 copy mode 裡捲動什麼都不改變，但這時本來就沒有東西可以捲。Claude Code 2.1.353 自己開了滑鼠回報，tmux 把滾輪與拖曳交給它，不會因為滑鼠進入 copy mode，所以在 Claude Code 的 pane 裡 copy mode 只會由鍵盤進入。
+
+pane 不在任何 mode 時 `-X cancel` 回 1 (`not in a mode`)，沒有任何鍵進到 Claude Code，所以只在 mode 裡才送。clock-mode 這種 `-X cancel` 退不出的 mode，或 copy mode 底下還疊著別的 mode (例如 `choose-tree`，這時讀不到 copy mode 的游標) 時，閒置判斷一樣適用，滿閒置時間送一次 cancel，之後仍在 mode 裡就照舊是 `unsure`，從頭計時，滿了再試一次。送出輸入框草稿的途中 (hook 擋著輸入框草稿，最多等 `SMART_COMPACT_SEND_WAIT_SEC`，120 秒) 使用者才進入 copy mode 並一直操作時，hook 的等待先到期，這次送出照暫停逾時的規則放棄，輸入框草稿回到框裡。nudge 看別的 session 的輸入框時照舊立刻退出，計畫流程打進自己的 session 時不退出、照舊當成 `unsure` 接手，`smart-compact status` 也只看不退出。
 
 **對話框開著時不碰輸入框**：Claude Code 2.1.346 實測，框裡有字時對話框顯示在框的上方，框仍然看得到，對話框底下多一行 `Send or clear your message to answer · ctrl+s to stash`。這時 Enter 把框裡的字排進佇列而對話框不關，Ctrl+S 把輸入框草稿暫存起來並讓對話框拿回焦點，之後打的字會被丟掉。框是空的時對話框直接佔走整個輸入區，`❯` 那一行不見，單一個數字會直接選中選項。所以下面兩種情況判斷成 `dialog`：
 
@@ -328,7 +334,7 @@ compact 完、帳號可用之後，`PostCompact` 依做法收尾：
 
 ### 輸入框看不懂時照常要求停下，等框看得懂才打 `/compact`
 
-啟動時輸入框看不懂 (畫面上找不到框、讀不到游標、pane 在退不出的 tmux mode 裡，copy mode 則先退出再看)，或者暫存位被占用而輸入框草稿以 `/` 開頭、超出框高度的輸入框草稿讀不到第一列時，強制流程跟對話框開著時一樣等它，而不是直接切帳號，因為直接切帳號會讓這個 session 在新帳號全價重讀整段 context (使用者 2026-12-16 決定，#116)。由 prompt 或 handback 觸發而要送出輸入框草稿時也走這裡 (見〈送出輸入框草稿分七步，每一步先看框再按下一個鍵〉的〈由 prompt 或 handback 觸發時交給背景程序〉)：
+啟動時輸入框看不懂 (畫面上找不到框、讀不到游標、pane 在退不出的 tmux mode 裡，或停在 copy mode 而使用者還沒閒置)，或者暫存位被占用而輸入框草稿以 `/` 開頭、超出框高度的輸入框草稿讀不到第一列時，強制流程跟對話框開著時一樣等它，而不是直接切帳號，因為直接切帳號會讓這個 session 在新帳號全價重讀整段 context (使用者 2026-12-16 決定，#116)。由 prompt 或 handback 觸發而要送出輸入框草稿時也走這裡 (見〈送出輸入框草稿分七步，每一步先看框再按下一個鍵〉的〈由 prompt 或 handback 觸發時交給背景程序〉)：
 
 1. **照常啟動**：持鎖寫入 `queued`，跟框看得懂時一樣升級計畫流程的 phase、記下 `interrupted` 或 `stop_pending`，也照觸發的種類送出停下指示 (`additionalContext` 或擋下 prompt)，因為停下指示不經過輸入框。差別是不打 `/compact`。由 prompt 觸發時看不出有沒有回合在跑，所以一律設 `stop_pending=1`，沒有回合時它在 `PreCompact` 被清掉
 2. **背景程序接手**：hook 開一個背景程序，寫法跟〈框裡有輸入框草稿時，暫存位空著就用 Ctrl+S，被占用就送出輸入框草稿讓 hook 擋下〉收尾用的那個一樣 (不持有 hook 的任何輸出、有自己的 process group、忽略 SIGHUP)，訊息也寫進 `smart-compact-restore.log`，最後一行是 `box follower done`。狀態檔記下它正在等框，在它開起來之前先記 hook 自己佔位，所以 hook 在這之間被殺掉時，phase 一樣會逾時。hook 不等它，照常結束
@@ -567,7 +573,7 @@ compact 後的 context 本來就還有約 83k 到 133k，context 不到 200000 �
 - **計畫流程**：在 `idle_prompt` 或 compact 後送鍵前看到 `unsure` 或對話框時接手 (回到 `standby` 並設 suppress)，同時設 `inputbox_fail=1`，第三行顯示 ` · input box check failed`，下一次讀框成功時清掉。compact 後遇到輸入框草稿或排隊的訊息 (`draft`、`queued`) 也接手，但不設這個旗標，`idle_prompt` 遇到這兩種則進入 `paused`。打進框的 `/compact` 或「繼續」一直沒顯示時不按 Enter (〈打完字，等框顯示出那段文字才按 Enter〉)
 - **強制流程**：啟動時框看不懂 (`unsure`，包括暫存位被占用而輸入框草稿以 `/` 開頭，或讀不到它的第一列) 時照常啟動並要求 agent 停下，由背景程序等框看得懂才打 `/compact` (故事 2 的〈輸入框看不懂時照常要求停下，等框看得懂才打 `/compact`〉)，遇到對話框則停在 hook 裡等它關掉。遇到輸入框草稿時，暫存位空著就用 Ctrl+S，被占用就送出輸入框草稿讓 hook 擋下 (故事 2)，任何一步看到的框不是預期的樣子就暫停重看，不按下一個鍵。Ctrl+S 之後框沒有變空、送出輸入框草稿之後 `/compact` 沒送出，或 `/compact` 一直沒顯示在框裡而沒按 Enter 時，把流程放回去直接切帳號。compact 後框裡有輸入框草稿時照〈compact 之後，框裡有輸入框草稿時照樣送「繼續」〉送，被擋下的 prompt 照寬鬆比對，確定的文字一樣才按 Enter。有排隊的訊息時什麼都不送，送鍵前也再看一次框，沒送的都留一行說明
 - **背景程序**：compact 後等被暫存的輸入框草稿回來、替輸入框草稿送「繼續」的背景程序把說明寫到 session 目錄的 `smart-compact-restore.log`，最後一行是 `restore follower done`，claude 結束或等超過 `SMART_COMPACT_RESTORE_GIVEUP_SEC` 秒就放棄。啟動時等框看得懂的背景程序也寫在這裡，最後一行是 `box follower done`，它重看框沒有時間上限，claude 結束或流程不再等它時才結束
-- **tmux 的 copy mode**：強制流程與 nudge 先退出再看 (〈hook 靠打字進輸入框來 compact 與送「繼續」〉)，計畫流程照 `unsure` 接手
+- **tmux 的 copy mode**：強制流程等使用者在 copy mode 裡閒置 `SMART_COMPACT_TMUX_COPY_MODE_IDLE_SEC` 秒才退出，nudge 先退出再看 (〈hook 靠打字進輸入框來 compact 與送「繼續」〉)，計畫流程照 `unsure` 接手
 
 ### 切帳號失敗時換下一個候選，不會無限重試
 

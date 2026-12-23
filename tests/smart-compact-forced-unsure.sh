@@ -307,7 +307,7 @@ ck copy-mode-claim-own-pid "claimed" "$got"
 hof() {  # <phase> [readonly]: __forced_copy_handover_failed on a fresh forced start in <phase>
   reset; hw_state "phase=$1" interrupted=1 box_wait_pid=0; printf 'p' > "$SDIR/smart-compact-prompt"
   bash -c '. "$1"; SDIR="$2" STATE_FILE="$2/smart-compact-state" LOCK="$2/smart-compact-state.lock" PROMPT_FILE="$2/smart-compact-prompt" PROMPT_IMAGES_FILE="$2/x"
-    o_phase=standby o_kind= o_at=0 o_pend= o_pause=0 o_sup=0 o_skey= o_swin= o_sres=0 o_sp=0 o_int=0 o_pc=0 n_flags="0|0|||0"
+    o_phase=standby o_kind= o_at=0 o_pend= o_pause=0 o_sup=0 o_skey= o_swin= o_sres=0 o_sp=0 o_int=0 o_pc=0 n_flags="0|0|||0" kind="${KIND:-main}"
     sed -i "s/^box_wait_pid=.*/box_wait_pid=$$/" "$STATE_FILE"
     [ "${3:-}" != readonly ] || { chmod 555 "$SDIR"; chmod 444 "$STATE_FILE"; }
     __forced_copy_handover_failed; echo "rc=$?"' _ "$T/hooks/smart-compact-forced.sh" "$SDIR" "${2:-}" 2>"$T/hof.err"
@@ -319,6 +319,31 @@ got="$(hof stopping)"
 ck copy-handover-failed-stopping "rc=1 standby prompt=gone" "$got $(hw phase) prompt=$([ -e "$SDIR/smart-compact-prompt" ] && echo kept || echo gone)"
 got="$(hof queued readonly)"
 ck copy-handover-failed-unwritable "rc=0 queued prompt=kept note=yes" "$got $(hw phase) prompt=$([ -e "$SDIR/smart-compact-prompt" ] && echo kept || echo gone) note=$(grep -q 'not switching' "$T/hof.err" && echo yes || echo no)"
+# (round 4, m1) started by the prompt itself: that prompt was not blocked, so its copy goes (no resubmit after a compact);
+# here the start cannot be put back because another compact took the flow over (compacting)
+got="$(KIND=prompt hof compacting)"
+ck copy-handover-failed-unwritable-prompt "rc=0 prompt=gone" "$got prompt=$([ -e "$SDIR/smart-compact-prompt" ] && echo kept || echo gone)"
+# (round 4, Codex P2-2) the follower itself cannot start (or take over box_wait_pid): the same rule in __forced_follow_box,
+# the real caller (the spawn made to fail): put back -> 1 (switch), prompt gone; cannot be put back -> 2 (no switch)
+hfb() {  # [readonly]: __forced_follow_box with a spawn that prints no pid, on a queued start holding box_wait_pid
+  reset; hw_state phase=queued interrupted=1 box_wait_pid=0; printf 'p' > "$SDIR/smart-compact-prompt"
+  bash -c '. "$1"; SDIR="$2" STATE_FILE="$2/smart-compact-state" LOCK="$2/smart-compact-state.lock" PROMPT_FILE="$2/smart-compact-prompt" PROMPT_IMAGES_FILE="$2/x"
+    o_phase=standby o_kind= o_at=0 o_pend= o_pause=0 o_sup=0 o_skey= o_swin= o_sres=0 o_sp=0 o_int=0 o_pc=0 n_flags="0|0|||0" kind=main
+    sed -i "s/^box_wait_pid=.*/box_wait_pid=$$/" "$STATE_FILE"
+    __forced_spawn_box_wait() { :; }
+    [ "${3:-}" != readonly ] || { chmod 555 "$SDIR"; chmod 444 "$STATE_FILE"; }
+    __forced_follow_box tmux s %3; echo "rc=$?"' _ "$T/hooks/smart-compact-forced.sh" "$SDIR" "${1:-}" 2>"$T/hfb.err"
+  chmod 755 "$SDIR" 2>/dev/null; chmod 644 "$SDIR/smart-compact-state" 2>/dev/null
+}
+got="$(hfb)"
+ck follow-box-failed-undone "rc=1 standby prompt=gone" "$got $(hw phase) prompt=$([ -e "$SDIR/smart-compact-prompt" ] && echo kept || echo gone)"
+got="$(hfb readonly)"
+ck follow-box-failed-not-undone "rc=2 queued prompt=kept note=yes" "$got $(hw phase) prompt=$([ -e "$SDIR/smart-compact-prompt" ] && echo kept || echo gone) note=$(grep -q 'not switching' "$T/hfb.err" && echo yes || echo no)"
+# (round 4, m2) a follower whose /compact could not go in keeps the stash's copy it kept for an empty box
+reset; hw_state phase=queued; printf 'mode=stash\nreadable=1\nmy draft\n' > "$SDIR/smart-compact-draft"
+bash -c '. "$1"; SDIR="$2" STATE_FILE="$2/smart-compact-state" LOCK="$2/smart-compact-state.lock" PROMPT_FILE="$2/p" PROMPT_IMAGES_FILE="$2/x" DRAFT_FILE="$2/smart-compact-draft"
+  BOX_PLAN=none; __forced_sent 2 999999' _ "$T/hooks/smart-compact-forced.sh" "$SDIR" 2>/dev/null
+ck sent-failed-keeps-stash-copy "mode=stash" "$(head -n1 "$SDIR/smart-compact-draft" 2>/dev/null)"
 
 # ---- no tmux: the direct switch, as before ----
 reset; cc_reset; unsure_on; seq_set "switch 2" "switch 2" "switch 2"

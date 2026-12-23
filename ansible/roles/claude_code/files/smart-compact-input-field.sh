@@ -1172,8 +1172,10 @@ __send_steps() {
   else
     __send_until __send_left_text_back "$@" || { __send_clear_text "$@"; return 3; }
   fi
-  # (<text> is out of the box: the copy mode limit holds again)
+  # (<text> is out of the box: the copy mode limit holds again, also over ends moved past it while <text> was typed:
+  # past it, nothing more is pressed and this ends as 4)
   SEND_TYPED=2
+  if [ "$SEND_HARD_END" -gt "${SEND_COPY_CAP:-0}" ]; then SEND_HARD_END="$SEND_COPY_CAP" SEND_END=$(( SEND_COPY_CAP - 2 )); fi
   if [ "$SEND_STATE" != empty ]; then
     __send_key "$@" C-s && __send_until __send_empty "$@" || return 4
   fi

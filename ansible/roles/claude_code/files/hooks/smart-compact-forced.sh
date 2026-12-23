@@ -309,13 +309,17 @@ __forced_start() {
   __unlock
 
   if [ "$unsure" = 1 ]; then
-    __forced_follow_box "${bw[@]}" || return 1
+    __forced_follow_box "${bw[@]}"; rc=$?
+    [ "$rc" != 1 ] || return 1
+    [ "$rc" = 0 ] || return 0
   else
     __forced_act "${bw[@]}"; rc=$?
     if [ "$rc" = 5 ]; then
       # (the send gave up in copy mode: this flow's pid holds the place, then the follower waits for the box)
       if ! __forced_box_wait_claim; then __forced_copy_handover_failed; return; fi
-      __forced_follow_box "${bw[@]}" || return 1
+      __forced_follow_box "${bw[@]}"; rc=$?
+      [ "$rc" != 1 ] || return 1
+      [ "$rc" = 0 ] || return 0
     else
       __forced_sent "$rc" || return 1
       [ "$queued" = 1 ] || [ "$FORCED_LATE_QUEUED" != 1 ] || __forced_late_ahead
@@ -349,7 +353,8 @@ __forced_sent() {
     echo "smart-compact: /compact was typed but the input box never showed it, so Enter was not pressed; it may still be in the input box" >&2
   elif [ "$rc" = 3 ]; then
     echo "smart-compact: /compact was typed but its Enter did not go through; the draft is in Claude Code's stash (Ctrl+S on an empty box brings it back), its rows are kept in $DRAFT_FILE" >&2
-  else
+  # (a stash's copy that a follower kept for an empty box stays: the draft is likely in the stash still)
+  elif [ "$BOX_PLAN" != none ] || ! __box_draft_read "$DRAFT_FILE" || [ "$DF_mode" != stash ]; then
     rm -f "$DRAFT_FILE" 2>/dev/null
   fi
   return 1
@@ -384,28 +389,40 @@ __forced_undo() {
 # ---- an input box that cannot be read at the start ----
 
 # __forced_follow_box <backend words...>: __forced_start's follower, in place of this flow's pid in box_wait_pid.
-# 1 when it could not start: the start is rolled back for a direct switch.
+# When it could not start, the start is put back: 1, for a direct switch, the blocked prompt dropped; a start that
+# cannot be put back switches nothing: 2 (__forced_not_put_back).
 __forced_follow_box() {
   local fpid
   fpid="$(__forced_spawn_box_wait "$@")"
   if [ -z "$fpid" ] || ! __forced_box_wait_handover "$fpid"; then
     [ -z "$fpid" ] || kill "$fpid" 2>/dev/null
-    __forced_undo $$
-    rm -f "$PROMPT_FILE" "$PROMPT_IMAGES_FILE" 2>/dev/null
-    return 1
+    if __forced_undo $$; then
+      rm -f "$PROMPT_FILE" "$PROMPT_IMAGES_FILE" 2>/dev/null
+      return 1
+    fi
+    __forced_not_put_back "the box follower could not start"
+    return 2
   fi
+}
+
+# __forced_not_put_back <why>: a start that cannot be put back (the state file cannot be written, or another compact
+# took the flow over) switches nothing, with a note. A prompt that started it is not blocked then (the caller returns
+# before the block), so its copy goes: no later PostCompact resubmits it.
+__forced_not_put_back() {
+  echo "smart-compact: $1, and the state could not be put back; not switching" >&2
+  [ "${kind:-}" != prompt ] || rm -f "$PROMPT_FILE" "$PROMPT_IMAGES_FILE" 2>/dev/null
 }
 
 # __forced_copy_handover_failed: a send given up in copy mode, and box_wait_pid could not take this flow's pid for a
 # follower. The start goes back (queued or stopping, box_wait_pid 0 or this flow's own) and the blocked prompt is
-# dropped: 1, the caller switches directly. A start that cannot be put back switches nothing (its prompt kept): 0.
+# dropped: 1, the caller switches directly. A start that cannot be put back switches nothing: 0 (__forced_not_put_back).
 __forced_copy_handover_failed() {
   if __forced_undo -; then
     echo "smart-compact: the input box was to wait for copy mode, but the state could not take the follower; switching without a compact" >&2
     rm -f "$PROMPT_FILE" "$PROMPT_IMAGES_FILE" 2>/dev/null
     return 1
   fi
-  echo "smart-compact: the input box was to wait for copy mode, but the state could neither take the follower nor be put back; not switching" >&2
+  __forced_not_put_back "the input box was to wait for copy mode, but the state could not take the follower"
   return 0
 }
 

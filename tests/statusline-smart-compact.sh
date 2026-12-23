@@ -306,27 +306,33 @@ rreset() { rm -f "$SC_TMP_BASE"/smart-compact-round "$SC_TMP_BASE"/smart-compact
 wstate() { state phase=waiting kind=planned "phase_at=$((NOW-5))" "pc_pid=$$" "ledger=$LEDGER"; hist 3.3; }
 fstate() { state phase=waiting kind=forced "phase_at=$((NOW-5))" "pc_pid=$$" held=1; }
 line2_of() { printf '%s' "$TXT" | sed -n 2p; }
-WL='[waiting for 2 sessions to compact: alpha, beta (work): permission prompt]'
+PL='⏸  Paused: waiting for 2 sessions to compact: alpha, beta (work): permission prompt'
+# line2_has <name> <text>
+line2_has() { has "$(line2_of)" "$2" && ok "$1" || bad "$1" "line2 '$(line2_of)'"; }
 
 rreset
 new_session; wstate; rboard; rlist 5 g1 "$D_ALPHA" "$D_BETA"; render
-line3_is "round-waiting-label" "📋 2 left · budget 9 $WL"
+line2_has "round-waiting-label" "$PL"
+line3_is "round-waiting-label: no list on line 3" '📋 2 left · budget 9'
 new_session; wstate; rboard; rlist 5 g1 "$D_ALPHA"; render
-line3_is "round-waiting-one" '📋 2 left · budget 9 [waiting for 1 session to compact: alpha]'
+line2_has "round-waiting-one" '⏸  Paused: waiting for 1 session to compact: alpha'
+line3_is "round-waiting-one: no list on line 3" '📋 2 left · budget 9'
 new_session; fstate; rboard; rlist 5 g1 "$D_ALPHA"; render
-line3_is "round-waiting-no-ledger" '[waiting for 1 session to compact: alpha]'
+line2_has "round-waiting-no-ledger" '⏸  Paused: waiting for 1 session to compact: alpha'
+[ "$(printf '%s\n' "$TXT" | wc -l)" = 2 ] && ok "round-waiting-no-ledger: no third line" || bad "round-waiting-no-ledger: no third line" "$TXT"
 new_session; state phase=waiting kind=forced "phase_at=$((NOW-5))" "pc_pid=$$" held=1 suppress=1; rboard; rlist 5 g1 "$D_ALPHA"; render
-line3_is "round-waiting-no-ledger-flags" '[waiting for 1 session to compact: alpha] suppressed'
+line2_has "round-waiting-no-ledger-flags" '⏸  Paused: waiting for 1 session to compact: alpha'
+line3_is "round-waiting-no-ledger-flags: only the flags on line 3" 'suppressed'
 new_session; fstate; rboard; rlist 5 g1 "$D_ALPHA" "$D_BETA" \
   "s-c${TB}gamma${TB}-${TB}compacting${TB}-" "s-d${TB}delta${TB}-${TB}busy${TB}-" "s-e${TB}eps${TB}-${TB}busy${TB}-"; render
-line3_is "round-waiting-many" '[waiting for 5 sessions to compact: alpha, beta (work): permission prompt, gamma, +2 more]'
+line2_has "round-waiting-many" '⏸  Paused: waiting for 5 sessions to compact: alpha, beta (work): permission prompt, gamma, +2 more'
 new_session; fstate; rboard; rlist 5 g1 "$D_ALPHA" "$D_BETA" "s-c${TB}gamma${TB}-${TB}compacting${TB}-"; render
-line3_is "round-waiting-three" '[waiting for 3 sessions to compact: alpha, beta (work): permission prompt, gamma]'
+line2_has "round-waiting-three" '⏸  Paused: waiting for 3 sessions to compact: alpha, beta (work): permission prompt, gamma'
 new_session; fstate; rboard; rlist 5 g1 "abcdefghijkl${TB}-${TB}-${TB}compacting${TB}-"; render
-line3_is "round-waiting-dead" '[waiting for 1 session to compact: abcdefgh]'
+line2_has "round-waiting-dead" '⏸  Paused: waiting for 1 session to compact: abcdefgh'
 # a waiting status without a reason has no ": " after it
 new_session; fstate; rboard; rlist 5 g1 "s-b${TB}beta${TB}-${TB}waiting${TB}-"; render
-line3_is "round-waiting-no-reason" '[waiting for 1 session to compact: beta]'
+line2_has "round-waiting-no-reason" '⏸  Paused: waiting for 1 session to compact: beta'
 # only a waiting phase takes the round's label: another phase keeps its own, and its failed accounts stay off the line
 new_session; state phase=armed "ledger=$LEDGER"; hist 3.3; rboard 2; rlist 5 g1 "$D_ALPHA" "$D_BETA"; render
 line3_is "round-label-only-when-waiting" '📋 2 left · budget 9 [armed]'
@@ -334,12 +340,12 @@ new_session; state phase=standby "ledger=$LEDGER"; hist 3.3; rboard 2; rlist 5 g
 line3_is "round-label-standby-ledger" '📋 2 left · budget 9'
 # only a waiting status has a reason after it
 new_session; fstate; rboard; rlist 5 g1 "s-b${TB}beta${TB}-${TB}busy${TB}leftover"; render
-line3_is "round-waiting-reason-only-when-waiting" '[waiting for 1 session to compact: beta]'
+line2_has "round-waiting-reason-only-when-waiting" '⏸  Paused: waiting for 1 session to compact: beta'
 
 new_session; fstate; rboard; rlist 40 g1 "$D_ALPHA"; render
 line3_is "round-list-stale" ''
 new_session; fstate; rboard; rlist 33 g1 "$D_ALPHA"; render
-line3_is "round-list-fresh-edge" '[waiting for 1 session to compact: alpha]'
+line2_has "round-list-fresh-edge" '⏸  Paused: waiting for 1 session to compact: alpha'
 new_session; fstate; rboard; rlist 5 g0 "$D_ALPHA"; render
 line3_is "round-list-other-round" ''
 new_session; fstate; rboard; render
@@ -347,15 +353,14 @@ line3_is "round-no-list" ''
 # the poll interval sets the window: 2 x poll + 5
 new_session; fstate; rboard; rlist 40 g1 "$D_ALPHA"
 SMART_COMPACT_ROUND_POLL_SEC=30 render
-line3_is "round-list-window-follows-poll" '[waiting for 1 session to compact: alpha]'
+line2_has "round-list-window-follows-poll" '⏸  Paused: waiting for 1 session to compact: alpha'
 
 # a planned waiting whose PostCompact is gone (SIGKILL runs no trap) shows as standby: no waiting label, even with
 # the dead gate's list file still fresh. The statusline writes neither the state nor the board.
 pstart() { local s; s="$(cat "/proc/$1/stat" 2>/dev/null)" || return 0; s="${s##*) }"; set -- $s; echo "${20}"; }
 pcstate() { state phase=waiting kind=planned "phase_at=$((NOW-5))" "$@" "ledger=$LEDGER"; hist 3.3; }
-WL1='📋 2 left · budget 9 [waiting for 1 session to compact: alpha]'
 new_session; pcstate "pc_pid=$BARE_PID" "pc_start=$(pstart "$BARE_PID")"; rboard; rlist 5 g1 "$D_ALPHA"; render
-line3_is "ttl-waiting-alive" "$WL1"
+has "$(line2_of)" 'Paused: waiting for 1 session to compact: alpha' && ok "ttl-waiting-alive" || bad "ttl-waiting-alive" "line2 '$(line2_of)'"
 sleep 0 & PC_DEAD=$!; wait "$PC_DEAD"
 new_session; pcstate "pc_pid=$PC_DEAD" "pc_start=1"; rboard; printf 'session %s compacted 1000\n' "$SID" >> "$RBOARD"; rlist 5 g1 "$D_ALPHA"
 BEFORE="$(cat "$SDIR/smart-compact-state")|$(cat "$RBOARD")"
@@ -396,10 +401,13 @@ has "$LINE2" '⏸  Paused: waiting for 1 session to compact: alpha' && ok "round
 new_session; state phase=standby; rboard; rlist 5 g1 "$D_ALPHA"; echo $((NOW+640)) > "$SC_TMP_BASE/hwap-hold-until"; render
 LINE2="$(line2_of)"; rm -f "$SC_TMP_BASE/hwap-hold-until"
 has "$LINE2" 'Paused: waiting for 1 session' && ! has "$LINE2" 'resuming in' && ok "round-paused-replaces-resuming" || bad "round-paused-replaces-resuming" "line2 '$LINE2'"
-# a session that waits itself keeps the resuming line (the account wait)
+# the same for a session that waits itself; once the list is empty the hold file's time is back
 new_session; fstate; rboard; rlist 5 g1 "$D_ALPHA"; echo $((NOW+640)) > "$SC_TMP_BASE/hwap-hold-until"; render
+LINE2="$(line2_of)"
+has "$LINE2" 'Paused: waiting for 1 session' && ! has "$LINE2" 'resuming in' && ok "round-waiting-list-over-resuming" || bad "round-waiting-list-over-resuming" "line2 '$LINE2'"
+rlist 5 g1; render
 LINE2="$(line2_of)"; rm -f "$SC_TMP_BASE/hwap-hold-until"
-has "$LINE2" 'Paused, resuming in' && ! has "$LINE2" 'Paused: waiting' && ok "round-waiting-keeps-resuming" || bad "round-waiting-keeps-resuming" "line2 '$LINE2'"
+has "$LINE2" 'Paused, resuming in' && ! has "$LINE2" 'Paused: waiting' && ok "round-waiting-empty-list-resuming" || bad "round-waiting-empty-list-resuming" "line2 '$LINE2'"
 # stale list or another round, standby: no Paused text
 new_session; state phase=standby; rboard; rlist 40 g1 "$D_ALPHA"; render
 has "$TXT" 'Paused' && bad "round-paused-stale" "$TXT" || ok "round-paused-stale"
@@ -412,7 +420,8 @@ has "$LINE2" 'Paused: waiting' && ok "round-paused-armed-too" || bad "round-paus
 
 # the failed accounts
 new_session; wstate; rboard 2,3; rlist 5 g1 "$D_ALPHA" "$D_BETA"; render
-line3_is "round-failed-waiting" "📋 2 left · budget 9 $WL · switch failed: 2,3"
+line2_has "round-failed-waiting" "$PL · switch failed: 2,3"
+line3_is "round-failed-waiting: not again on line 3" '📋 2 left · budget 9'
 new_session; state phase=standby; rboard 2; rlist 5 g1 "$D_ALPHA" "$D_BETA"; render
 LINE2="$(line2_of)"
 has "$LINE2" '⏸  Paused: waiting for 2 sessions to compact: alpha, beta (work): permission prompt · switch failed: 2' \
@@ -447,11 +456,11 @@ has "$TXT" 'Paused' && bad "round-sid-slash" "$TXT" || ok "round-sid-slash"
 # names and reasons: long, with control characters
 LONG="$(printf 'n%.0s' $(seq 1 200))"
 new_session; fstate; rboard; rlist 5 g1 "s-a${TB}alpha${TB}${LONG}${TB}waiting${TB}permission prompt"; render
-[ "$(printf '%s\n' "$TXT" | wc -l)" = 3 ] && has "$LINE3" "alpha ($LONG): permission prompt]" \
-  && ok "round-long-name" || bad "round-long-name" "lines=$(printf '%s\n' "$TXT" | wc -l) line3 length ${#LINE3}"
+[ "$(printf '%s\n' "$TXT" | wc -l)" = 2 ] && has "$(line2_of)" "alpha ($LONG): permission prompt " \
+  && ok "round-long-name" || bad "round-long-name" "lines=$(printf '%s\n' "$TXT" | wc -l) line2 length $(line2_of | wc -c)"
 new_session; fstate; rboard; rlist 5 g1 "$(printf 's-a\talpha\tbo\033[31mb\r\twaiting\tper\033]0;x\amission\r')"; render
-[ "$(printf '%s\n' "$RAW" | wc -l)" = 3 ] && ! has "$RAW" $'\r' && ! has "$RAW" $'\033]' && ! has "$RAW" $'\a' \
-  && [ "$LINE3" = '[waiting for 1 session to compact: alpha (bo[31mb): per]0;xmission]' ] \
+[ "$(printf '%s\n' "$RAW" | wc -l)" = 2 ] && ! has "$RAW" $'\r' && ! has "$RAW" $'\033]' && ! has "$RAW" $'\a' \
+  && has "$(line2_of)" '⏸  Paused: waiting for 1 session to compact: alpha (bo[31mb): per]0;xmission ' \
   && ok "round-control-chars" || bad "round-control-chars" "$(printf '%s' "$RAW" | od -c | tail -5)"
 
 exit $fail

@@ -124,10 +124,12 @@ ck fol-prompt-not-restored-kept "keys=C-s${NL}fix the bug copy=fix the bug" "key
 # (#136) never put back, with a paste: the paste goes back as a paste, its placeholder is compared as the paste, CR
 stash_box 'x'; rm -f "$CC/stash"; SMART_COMPACT_RESTORE_WAIT_SEC=$EXPIRE fol $'see \n\n<pasted_content id="k">\na\nb\nc\nd\n</pasted_content id="k">\n\n after' 'x'; fol_done
 ck fol-prompt-pasted-not-restored "keys=C-s${NL}see ${NL} after${NL}<CR> pastes=1 sent=see [Pasted text #1 +4 lines] after${NL}<CR>" "keys=$(keys) pastes=$(pastes) sent=$(cat "$CC/submitted" 2>/dev/null)"
-# put back as its placeholder (a big paste in the prompt): compared as that paste, nothing pasted, CR
+# put back as its placeholder (a big paste in the prompt) after a stash: a placeholder matches any paste, so after a
+# stash, when the user may have pasted during the compact, it is no proof the box is the prompt (#146): no Enter, the
+# copy is kept and named
 stash_box 'see [Pasted text #2 +3 lines]'; cc_pasted 2 $'a\nb\nc\nd'; on_back "$POP"
 fol $'see \n\n<pasted_content id="k">\na\nb\nc\nd\n</pasted_content id="k">\n' 'see [Pasted text #2 +3 lines]'; fol_done
-ck fol-prompt-pasted-restored "keys=<CR> pastes=0 sent=see [Pasted text #2 +3 lines]${NL}<CR>" "keys=$(keys) pastes=$(pastes) sent=$(cat "$CC/submitted" 2>/dev/null)"
+ck fol-prompt-pasted-restored "keys= pastes=0 kept=yes" "keys=$(keys) pastes=$(pastes) kept=$(log_has 'placeholder')"
 
 # 繼續: only into an empty box (the stash slot empty too: the Ctrl+S brings nothing back)
 stash_box 'something else'; rm -f "$CC/stash"; SMART_COMPACT_RESTORE_WAIT_SEC=$EXPIRE fol - 'something else' interrupted=1; fol_done
@@ -348,6 +350,25 @@ send UserPromptSubmit --arg prompt "$TP20"
 mv "$CC/rows" "$CC/stash"; printf '%s\n' "$TP20" > "$CC/rows"; echo 10 > "$CC/view"; echo "$HINT" > "$CC/hint"; cc_draw
 board_clear; hook_end 30 >/dev/null; fol_done
 ck nudged-tall-under-hint "keys= note=yes other=no" "keys=$(keys) note=$(log_has 'input box: tall') other=$(grep -q 'other text is in the input box' "$LOG" && echo yes || echo no)"
+# (#146 round 3) a placeholder cut over two rows (a narrow pane) is found as the comparison finds it, spaces and row
+# breaks taken out: no Enter
+cc_reset 'my draft'; nudged stash board 'my draft'; wait_nudged_hold
+send UserPromptSubmit --arg prompt $'\n\n<pasted_content id="k">\na\nb\nc\nd\n</pasted_content id="k">\n'
+mv "$CC/rows" "$CC/stash"; printf '%s\n' '[Pasted text #7 +4' '0 lines]' > "$CC/rows"; echo "$HINT" > "$CC/hint"; cc_draw
+board_clear; hook_end 30 >/dev/null; fol_done
+ck nudged-split-placeholder-under-hint "keys= kept=yes" "keys=$(keys) kept=$(log_has 'it is kept in')"
+# (#146 round 3) a truncated-text placeholder (the comparison takes it for any stretch): no Enter
+cc_reset 'my draft'; nudged stash board 'my draft'; wait_nudged_hold
+send UserPromptSubmit --arg prompt 'fix the bug'
+mv "$CC/rows" "$CC/stash"; echo '[...Truncated text #3 +12 lines...]' > "$CC/rows"; echo "$HINT" > "$CC/hint"; cc_draw
+board_clear; hook_end 30 >/dev/null; fol_done
+ck nudged-truncated-under-hint "keys= kept=yes" "keys=$(keys) kept=$(log_has 'it is kept in')"
+# (#146 round 3) the hint hidden (the box reads as the draft back) and another paste's placeholder in the box: no Enter
+cc_reset 'my draft'; nudged stash board 'my draft'; wait_nudged_hold
+send UserPromptSubmit --arg prompt $'\n\n<pasted_content id="k">\na\nb\nc\nd\n</pasted_content id="k">\n'
+mv "$CC/rows" "$CC/stash"; echo '[Pasted text #7 +40 lines]' > "$CC/rows"; rm -f "$CC/hint"; cc_draw
+board_clear; hook_end 30 >/dev/null; fol_done
+ck nudged-paste-hint-hidden "keys= kept=yes" "keys=$(keys) kept=$(log_has 'it is kept in')"
 stash_box 'something else'; nudged stash - 'something else'; sed -i 3d "$SDIR/smart-compact-draft"; hook_end 30 >/dev/null
 ck nudged-unstamped-kept "keys= follower=0 mode=stash" "keys=$(keys) follower=$(cat "$LOG" 2>/dev/null | grep -c 'follower started') mode=$(head -n1 "$SDIR/smart-compact-draft" 2>/dev/null | sed 's/^mode=//')" "a draft file with no stamp is the forced flow's own: a foreign compact leaves it alone"
 # the hold exits early (the phase is not standby: the planned flow is armed): the draft is still compared

@@ -509,12 +509,25 @@ __prompt_box_read() {
   case "$__t" in *$'\n'*) printf '%s\n' "${__t#*$'\n'}" ;; esac
 }
 
+# The placeholders Claude Code shows in the box (a paste, an image, a truncated text, a team setup guide), as an ERE on
+# the box's text with every space and row break taken out, so one cut anywhere is found as well.
+SMART_COMPACT_PLACEHOLDER_RE='\[(Pastedtext#[0-9]+(\+[0-9]+lines)?|Image#[0-9]+|\.\.\.Truncatedtext#[0-9]+\+[0-9]+lines\.\.\.|'$'\xe2\x9c\xa6''Teamsetupguide#[0-9]+)\]'
+
+# __box_has_placeholder <socket> <pane>: 0 when the box shows a placeholder (SMART_COMPACT_PLACEHOLDER_RE), or cannot be read.
+__box_has_placeholder() {
+  local r LC_ALL=C
+  r="$(__mux_box_read "$1" "$2")" || return 0
+  case "$r" in *$'\n'*) r="${r#*$'\n'}" ;; *) r='' ;; esac
+  r="${r//[$' \n']/}"
+  [[ "$r" =~ $SMART_COMPACT_PLACEHOLDER_RE ]]
+}
+
 # __prompt_same <prompt> <up> <down> < rows: rc 0 when the box's rows show the prompt the hook got, else 1.
 # <up>/<down> are the rows hidden above/below (↑/↓ N more): the rows shown have to be found in the prompt in
 # order, from its start when none is hidden above and up to its end when none is hidden below.
 # Byte-based (LC_ALL=C).
 __prompt_same() {
-  SC_PROMPT="$1" SC_UP="$2" SC_DOWN="$3" SC_TXT="$(cat; printf x)" LC_ALL=C awk '
+  SC_PH_RE="$SMART_COMPACT_PLACEHOLDER_RE" SC_PROMPT="$1" SC_UP="$2" SC_DOWN="$3" SC_TXT="$(cat; printf x)" LC_ALL=C awk '
     # mseg(a, b, j): elements K[a..b] matched from byte j of O; the byte after them, or -1
     function mseg(a, b, j,    x, e, c) {
       for (x = a; x <= b; x++) {
@@ -534,7 +547,7 @@ __prompt_same() {
       # one cut anywhere are both found.
       s = ""; m = 0
       for (i = 1; i <= n; i++) { c = substr(t, i, 1); if (c != " " && c != "\001") { s = s c; MAP[++m] = i } }
-      re = "\\[(Pastedtext#[0-9]+(\\+[0-9]+lines)?|Image#[0-9]+|\\.\\.\\.Truncatedtext#[0-9]+\\+[0-9]+lines\\.\\.\\.|\342\234\246Teamsetupguide#[0-9]+)\\]"
+      re = ENVIRON["SC_PH_RE"]
       off = 0; rest = s
       while (match(rest, re)) {
         a = off + RSTART; b = off + RSTART + RLENGTH - 1; ph = substr(rest, RSTART, RLENGTH)
@@ -977,7 +990,7 @@ __box_slash_first_locked() {
 # sent. Once the hook has the mark, this returns only after it has ended (up to 1 s), so the caller then
 # sees the box as it stays; a caller looks at the box again rather than retrying.
 __send_draft() {
-  local text="$1" want pre tok tmp me rc f t SEND_TOK SEND_PAUSED=0 SEND_END SEND_HARD_END SEND_LOOK_KEY='' SEND_SAME_SINCE=0 SEND_TEXT_CR_AT=0 SEND_STASH_TEXT='' SEND_SAW_HIDDEN=0
+  local text="$1" want pre tok tmp me rc f t SEND_TOK SEND_PAUSED=0 SEND_END SEND_HARD_END SEND_LOOK_KEY='' SEND_SAME_SINCE=0 SEND_TEXT_CR_AT=0 SEND_STASH_ROWS='' SEND_SAW_HIDDEN=0
   shift
   SEND_STASH_RESULT='' SEND_BACKUP=''
   [ -n "${SEND_DIR:-}" ] && [ "$1" = tmux ] || return 1
@@ -1048,7 +1061,7 @@ __send_steps() {
   __send_until __send_left_draft "$@" || return 2
   # 4. the stash came back (idle): back into the slot
   if [ "$SEND_STATE" != empty ]; then
-    SEND_STASH_TEXT="$SEND_TEXT"
+    __send_stash_read "$2" "$3"
     __send_key "$@" C-s && __send_until __send_empty "$@" || return 2
   fi
   # 5. the hook has the mark and the box is empty: <text>, exactly, then Enter
@@ -1063,9 +1076,13 @@ __send_steps() {
   if [ "${SEND_TEXT_RAW:0:1}" = / ]; then
     __send_until __send_left_text "$@" || { __send_clear_text "$@"; return 3; }
   else
-    SEND_SETTLING=1 __send_until __send_left_text_back "$@" || { __send_clear_text "$@"; return 3; }
-    # (text with no hint after an empty box with none: the hint may be hidden over someone's typing)
-    __send_pending_or_hidden "$@"
+    # (text with no hint after an empty box with none, or after text under the hint: the hint may be hidden over someone's
+    # typing; an empty box or the hint seen while looked at again waits for the settle once more)
+    while :; do
+      SEND_SETTLING=1 __send_until __send_left_text_back "$@" || { __send_clear_text "$@"; return 3; }
+      __send_pending_or_hidden "$@" || continue
+      break
+    done
     # (empty or still under the hint once SEND_STASH_SETTLED let it end: the stash stayed in its slot, no Ctrl+S)
     if __send_stash_pending; then
       if [ "$SEND_STATE" = empty ]; then SEND_STASH_RESULT=stayed; else SEND_STASH_RESULT=typed; fi
@@ -1113,27 +1130,44 @@ __send_left_text() { [ "$SEND_TEXT" != "$SEND_WANT" ] && __send_no_typed; }
 # can be hidden for a moment)
 __send_left_text_back() {
   [ "$SEND_TEXT" != "$SEND_WANT" ] || return 1
-  [ "$SEND_STATE" != empty ] || [ "$SEND_HINT" = 1 ] || SEND_SAW_HIDDEN=1
+  { [ "$SEND_STATE" = empty ] && [ "$SEND_HINT" != 1 ]; } || { [ "$SEND_STATE" = draft ] && [ "$SEND_HINT" = 1 ]; } && SEND_SAW_HIDDEN=1
   __send_stash_pending || return 0
   [ -n "${SEND_STASH_SETTLED:-}" ] && "$SEND_STASH_SETTLED"
 }
 __send_stash_pending() { [ "$SEND_STATE" = empty ] || [ "$SEND_HINT" = 1 ]; }
 
+# __send_stash_read <socket> <pane>: SEND_STASH_ROWS, the stash as step 4 sees it back in the box, only when the box
+# shows it whole (no `↑`/`↓ N more`, no placeholder); else ''.
+__send_stash_read() {
+  local r more
+  SEND_STASH_ROWS=''
+  r="$(__mux_box_read "$1" "$2")" || return 0
+  read -r _ more _ <<< "${r%%$'\n'*}"
+  [ "$more" = 0 ] && ! __box_has_placeholder "$1" "$2" || return 0
+  case "$r" in *$'\n'*) SEND_STASH_ROWS="${r#*$'\n'}" ;; esac
+}
+
 # __send_pending_or_hidden <backend words...>: after step 6 for a plain text ended on text with no hint, once an empty box
-# with no hint was seen (SEND_SAW_HIDDEN): the box is looked at again every SMART_COMPACT_RESTORE_POLL_SEC, up to
-# SMART_COMPACT_RESTORE_HINT_SEC, for the hint. Still none, the text counts as the stash back only when it is the stash
-# read at step 4 (SEND_STASH_TEXT); else SEND_STASH_RESULT=unknown (no Ctrl+S: it could put someone's typing over the
-# stash).
+# with no hint or text under the hint was seen (SEND_SAW_HIDDEN): the box is looked at again every
+# SMART_COMPACT_RESTORE_POLL_SEC, up to SMART_COMPACT_RESTORE_HINT_SEC. 1 when it is empty or under the hint again
+# (the caller waits for the settle once more). Still text with no hint, it counts as the stash back (Ctrl+S) only when
+# its rows are exactly the stash step 4 read whole (SEND_STASH_ROWS); else SEND_STASH_RESULT=unknown (no Ctrl+S: it
+# could put someone's typing over the stash).
 __send_pending_or_hidden() {
-  local end
+  local end r more
   [ "${SEND_SAW_HIDDEN:-0}" = 1 ] && ! __send_stash_pending || return 0
   end=$(( ${EPOCHREALTIME/./} + $(__sec_us "${SMART_COMPACT_RESTORE_HINT_SEC:-2}") ))
   while [ "${EPOCHREALTIME/./}" -lt "$end" ] && __send_live; do
     sleep "${SMART_COMPACT_RESTORE_POLL_SEC:-0.5}"
     __send_look "$@"
-    { [ "$SEND_STATE" = draft ] || [ "$SEND_STATE" = empty ]; } && __send_stash_pending && return 0
+    { [ "$SEND_STATE" = draft ] || [ "$SEND_STATE" = empty ]; } && __send_stash_pending && return 1
   done
-  [ -n "${SEND_STASH_TEXT:-}" ] && [ "$SEND_TEXT" = "$SEND_STASH_TEXT" ] || SEND_STASH_RESULT=unknown
+  if [ -n "$SEND_STASH_ROWS" ] && r="$(__mux_box_read "$2" "$3")"; then
+    read -r _ more _ <<< "${r%%$'\n'*}"
+    case "$r" in *$'\n'*) r="${r#*$'\n'}" ;; *) r='' ;; esac
+    [ "$more" = 0 ] && [ "$r" = "$SEND_STASH_ROWS" ] && return 0
+  fi
+  SEND_STASH_RESULT=unknown
 }
 
 # __send_live [<end>]: the hook still waits for this run (the mark is not taken yet, or taken and not

@@ -816,9 +816,9 @@ if [ -z "$__resume_epoch" ] && [ -r "$__hold_file" ]; then
     *) [ "$__hold_until" -gt "$(date +%s)" ] && __resume_epoch="$__hold_until" ;;
   esac
 fi
-if [ "$__rd_n" -gt 0 ] && [ "$__sc_phase" != waiting ]; then
-  # Not waiting itself, but its gate holds while the round waits for other sessions. This
-  # replaces "resuming in" (nothing resumes by the clock, and the gate writes no hold file).
+if [ "$__rd_n" -gt 0 ]; then
+  # Its gate holds while the round waits for other sessions. This goes before "resuming in":
+  # nothing resumes by the clock then, and a hold file is another gate's.
   __repeat_char ' ' 1
   __emit '1;3;38;2;125;207;255' "⏸  Paused: $__rd_text$__rd_failed_text"
 elif [ -n "$__resume_epoch" ]; then
@@ -857,9 +857,8 @@ __emit '2;38;2;211;134;155' "$__uf/$__tf ($__p%)"
 # is expected to last, and the flow's phase (planned or forced). Without one
 # (no ledger, or an unreadable one): only the phase part (the phase and the flags
 # after it), and nothing at all while the phase is standby. waiting has a label
-# only when the round board says what it waits for (`[waiting for N sessions to
-# compact: ...]`, with the failed accounts after it) or that a switch failed;
-# otherwise it means waiting for a usable account and the Paused line says so.
+# only when a switch failed and no list of sessions carries it: what it waits for
+# is the Paused text's to say.
 # Reads the state and the board without a lock and never writes them.
 # The helper's current/accounts modes are asked for only with a ledger, so a
 # session without one costs no extra cswap call.
@@ -867,11 +866,9 @@ if [ -n "$__sc_sdir" ] && declare -F __state_read >/dev/null && declare -F __bud
   # The state and __sc_phase were read above, with the Paused text.
   __sc_label=""
   case "$__sc_phase" in ''|standby|waiting) ;; *) __sc_label="[$__sc_phase]" ;; esac
-  # waiting: for the other sessions of the round, or (without a list) for a usable account,
-  # which the Paused line says. The failed accounts are shown in both cases.
-  if [ "$__sc_phase" = waiting ]; then
-    if [ "$__rd_n" -gt 0 ]; then __sc_label="[$__rd_text]$__rd_failed_text"
-    elif [ -n "$__rd_failed" ]; then __sc_label="[switch failed: $__rd_failed]"; fi
+  # With a list, the Paused text already ends with the failed accounts.
+  if [ "$__sc_phase" = waiting ] && [ "$__rd_n" = 0 ] && [ -n "$__rd_failed" ]; then
+    __sc_label="[switch failed: $__rd_failed]"
   fi
   # The flags after the phase, the same with or without a ledger: pause (a
   # /smart-compact-pause not used yet: paused itself is the label), skip (this

@@ -366,6 +366,15 @@ case "${ln1%% *}" in ''|*[!0-9]*) bad list-written-epoch "an epoch first" "'$ln1
 icx '__round_mark sidB compacted 1'
 ck list-removed-when-empty "0|1|absent|0" "$(wait_rc wl 8)|$(switched)|$(has_board)|$(lists)" "sidB compacted: the gate switches, the board is deleted, and the list file is gone"
 
+# the answer turns from switch to a wait for an account: the gate no longer waits for the round, so its list goes
+gfresh; echo sw2 > "$HMODE_FILE"; sim sidB 300000
+SMART_COMPACT_ROUND_ASK_SEC=1 gate_bg wa sidA
+until_ok 30 '[ -e "$LISTA" ]'
+echo waitl > "$HMODE_FILE"
+until_ok 15 '[ ! -e "$LISTA" ]'
+ck list-removed-on-account-wait "absent|running|0" "$([ -e "$LISTA" ] && echo present || echo absent)|$(wait_rc wa 0)|$(switched)" "the helper now answers a wait: the gate sleeps for the account, and the list file is gone so the statusline shows the wait, not the round"
+gate_kill
+
 # an empty list while another session holds the right to switch: the gate deletes its own file
 gfresh; echo sw2 > "$HMODE_FILE"; NOW=$(date +%s)
 board "started $NOW" "gen g9" "switching sidZ:1 $NOW"

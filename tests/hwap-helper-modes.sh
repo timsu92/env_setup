@@ -259,7 +259,7 @@ for mode in jq python; do
   if [ "$out" = $'1 modes-a@example.com\n2 modes-b@example.com\nx' ]; then pass $mode "emails: one line per account with an email, by number"
   else bad $mode "emails" "out='$out'"; fi
   out="$(HWAP_HINT_DIR="$T/no-hints" STUB_JSON="$T/in.json" PATH="$(paths $mode)" "$BASH_BIN" "$HELPER" --with-usage --emails; echo x)"
-  if [ "$out" = $'ok\nusage none\n1 modes-a@example.com\n2 modes-b@example.com\nx' ] || [ "$out" = $'ok\nusage none\n1 modes-a@example.com\n2 modes-b@example.comx' ]; then pass $mode "--with-usage --emails: the email lines after the usage line"
+  if [ "$out" = $'ok\nusage none\n1 modes-a@example.com\n2 modes-b@example.comx' ]; then pass $mode "--with-usage --emails: the email lines after the usage line"
   else bad $mode "--with-usage --emails" "out='$out'"; fi
   out="$(STUB_JSON="$T/in.json" STUB_FAIL=1 PATH="$(paths $mode)" "$BASH_BIN" "$HELPER" emails; echo x)"
   if [ "$out" = $'error:cswap_list_failed\nx' ]; then pass $mode "emails: cswap fails -> one error: line"

@@ -102,6 +102,20 @@ ck hook-term-rearms-mark "$BLOCK|mark|none" "$(out)|$([ -e "$MARK" ] && echo mar
 cp "$MARK" "$RELEASE"
 send UserPromptSubmit --arg prompt 'draft text'
 ck hook-term-resubmit-blocked "$BLOCK|0" "$(out)|$(a=$(hw ahead); echo "${a:-0}")"
+# (#146 round 9) Esc ends the control process a moment before this hook (Claude Code cancels the PreToolUse hook first,
+# 7 ms apart in the e2e debug log): the hook sees the control gone before its own TERM, and that TERM still puts the
+# mark back, so the same prompt submitted again is the draft too
+sleep 30 & ctl=$!
+reset; hw_state phase=queued; mark "$ctl"
+send_bg UserPromptSubmit --arg prompt 'draft text'
+sleep 0.4; kill "$ctl"; wait "$ctl" 2>/dev/null; sleep 0.15; kill -TERM "$HOOK_PID"; hook_done 3
+ck hook-control-gone-then-term-rearms "$BLOCK|mark|none" "$(out)|$([ -e "$MARK" ] && echo mark || echo no mark)|$([ -e "$TAKEN" ] && echo taken || echo none)"
+# the control gone with no TERM after it (it was killed alone): blocked once the grace is over, and no mark is left
+sleep 30 & ctl=$!
+reset; hw_state phase=queued; mark "$ctl"
+send_bg UserPromptSubmit --arg prompt 'draft text'
+sleep 0.4; kill "$ctl"; wait "$ctl" 2>/dev/null; hook_done 5
+ck hook-control-gone-alone "$BLOCK|no mark|none" "$(out)|$([ -e "$MARK" ] && echo mark || echo no mark)|$([ -e "$TAKEN" ] && echo taken || echo none)"
 
 # a release of another mark is not this one's
 reset; hw_state phase=queued; mark "$CLEAN_PID" -5; echo "1 2 3" > "$RELEASE"
@@ -370,7 +384,7 @@ ck cont-send-busy-pop-between-captures-placeholder "keys=<CR> 繼續 <CR> C-s bo
 # (#146 round 8) Claude Code starts 繼續's hook before the tmux call that sent its Enter is back (that call comes back
 # 0.3 s later), and the hook runs 4 s: still 繼續's own, so step 6 waits for it
 BUSY=1 CPC_PRE="printf '0.3\n繼續\n' > '$CC/hook-early'; printf '4\n繼續\n' > '$CC/hook-late'" cpc hint 'fix the bug'
-ck cont-send-busy-hook-before-cr-back "keys=<CR> 繼續 <CR> C-s box=fix the bug stash=my own stash sent=繼續" "keys=$(k1) box=$(cc_rows) stash=$(cc_stash) sent=$(cc_sent)"
+ck cont-send-busy-hook-before-cr-back "keys=<CR> 繼續 <CR> C-s box=fix the bug stash=my own stash sent=繼續 violations=" "keys=$(k1) box=$(cc_rows) stash=$(cc_stash) sent=$(cc_sent) violations=$(cat "$CC/violations" 2>/dev/null)"
 # the draft's hook starts 0.5 s after 繼續 could have been typed (two hooks run at once while a turn runs): 繼續 waits
 # for the mark to be taken, so the draft, not 繼續, is the one blocked
 BUSY=1 CPC_PRE="echo 0.5 > '$CC/hook-delay'" cpc hint 'fix the bug'
@@ -391,9 +405,11 @@ ck cont-send-stash-stays-no-pause "paused=no" "paused=$(grep -qv '^0$' "$CC/wait
 ck cont-send-stash-stays "keys=<CR> C-s 繼續 <CR> box=fix the bug stash=my own stash sent=繼續 fast=yes note=yes" "keys=$(k1) box=$(cc_rows) stash=$(cc_stash) sent=$(cc_sent) fast=$([ "$dt" -le 15 ] && echo yes || echo "no (${dt}s)") note=$(grep -q 'is still in the stash' "$RLOG" && ! grep -q 'did not go out' "$RLOG" && echo yes || cat "$RLOG")"
 # (#146 round 8) a hook claude started before 繼續's Enter (no prompt of this flow) runs on for 30 s: not 繼續's, so step
 # 6 does not wait for it, and the stash that stays ends the step in a few seconds
-t0=$(date +%s); SMART_COMPACT_SEND_WAIT_SEC=60 CPC_PRE="cc_host_spawn 'sleep 30 # earlier hook'; $KEEPSTASH" cpc hint 'fix the bug'; dt=$(( $(date +%s) - t0 ))
+# (early: that hook still ran right before the flow started)
+EARLY="cc_host_spawn 'sleep 30 # earlier hook'; for f in '$CC'/hook-pid.x*; do kill -0 \"\$(cat \"\$f\")\" 2>/dev/null && : > '$CC/early-alive'; done"
+t0=$(date +%s); SMART_COMPACT_SEND_WAIT_SEC=60 CPC_PRE="$EARLY; $KEEPSTASH" cpc hint 'fix the bug'; dt=$(( $(date +%s) - t0 ))
 for f in "$CC"/hook-pid.x*; do [ -e "$f" ] && { pkill -P "$(cat "$f")"; kill "$(cat "$f")"; } 2>/dev/null; done
-ck cont-send-earlier-hook-not-waited "keys=<CR> C-s 繼續 <CR> stash=my own stash fast=yes" "keys=$(k1) stash=$(cc_stash) fast=$([ "$dt" -le 15 ] && echo yes || echo "no (${dt}s)")"
+ck cont-send-earlier-hook-not-waited "early=yes keys=<CR> C-s 繼續 <CR> stash=my own stash fast=yes violations=" "early=$([ -e "$CC/early-alive" ] && echo yes || echo no) keys=$(k1) stash=$(cc_stash) fast=$([ "$dt" -le 15 ] && echo yes || echo "no (${dt}s)") violations=$(cat "$CC/violations" 2>/dev/null)"
 # (#146) the same, and the user types into the empty box under the hint: no Ctrl+S (it would stash the typing over the
 # stash), the draft comes back below the typed text, the note says where the stash is, names the draft's backup and
 # does not say to empty the box (that would delete the draft)

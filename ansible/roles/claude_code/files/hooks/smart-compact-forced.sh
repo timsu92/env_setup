@@ -1055,14 +1055,15 @@ __forced_continue_draft() {
 # FORCED_SET_TICKS='' and FORCED_SET_HOOK_AT=0 before the send.
 __forced_cont_settled() {
   local now hz t
-  now="${EPOCHREALTIME/./}"
   if [ -z "$FORCED_SET_TICKS" ]; then
     hz="$(getconf CLK_TCK 2>/dev/null)"; case "$hz" in ''|*[!0-9]*) hz=100 ;; esac
-    t="$(__forced_ticks_now)"
+    # (now read with the uptime: the forks around it must not shift the window)
+    read -r t now <<< "$(__forced_ticks_now with-now)"
     FORCED_SET_FROM=$(( t - (now - SEND_TEXT_CR_SENT) * hz / 1000000 - hz / 50 ))
     FORCED_SET_TICKS=$(( t - (now - SEND_TEXT_CR_AT) * hz / 1000000 + hz / 2 ))
     __forced_ups_hooks
   fi
+  now="${EPOCHREALTIME/./}"
   if __forced_hook_running "$FORCED_SET_TICKS" "$FORCED_SET_FROM"; then FORCED_SET_HOOK_AT=$now; return 1; fi
   [ $(( now - SEND_TEXT_CR_AT )) -ge "$(__sec_us "$SMART_COMPACT_CONT_SETTLE_SEC")" ] || return 1
   [ $(( now - SEND_SAME_SINCE )) -ge 1000000 ] && [ $(( now - FORCED_SET_HOOK_AT )) -ge 1000000 ]
@@ -1113,15 +1114,16 @@ __forced_cont_unstash() {
   [ "$FORCED_CL" = cont ] && __mux_key "$@" C-e C-u && __box_cleared "$@" && __mux_key "$@" C-s
 }
 
-# __forced_ticks_now: clock ticks since boot, the unit of a process's start time in /proc/<pid>/stat.
+# __forced_ticks_now [with-now]: clock ticks since boot, the unit of a process's start time in /proc/<pid>/stat; with-now,
+# then the EPOCHREALTIME (no dot) read right with it.
 __forced_ticks_now() {
-  local up hz int frac
-  { read -r up _ < /proc/uptime; } 2>/dev/null || { echo 0; return; }
+  local up hz int frac at="${EPOCHREALTIME/./}"
+  { read -r up _ < /proc/uptime; at="${EPOCHREALTIME/./}"; } 2>/dev/null || { echo "0${1:+ $at}"; return; }
   hz="$(getconf CLK_TCK 2>/dev/null)"; case "$hz" in ''|*[!0-9]*) hz=100 ;; esac
   int="${up%%.*}" frac=0
   [[ "$up" != *.* ]] || frac="${up#*.}"
   frac="${frac}00"
-  echo $(( (10#$int * 100 + 10#${frac:0:2}) * hz / 100 ))
+  echo "$(( (10#$int * 100 + 10#${frac:0:2}) * hz / 100 ))${1:+ $at}"
 }
 
 # Where the managed settings live (managed-settings.json and the managed-settings.d drop-ins).

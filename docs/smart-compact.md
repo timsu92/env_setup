@@ -290,7 +290,7 @@ Ctrl+S 之後框沒有變空 (例如 2.1.336 在權限對話框開著時 Ctrl+S 
 - **handback 一律放行，不拿走記號**：`<task-notification>` 與 `<agent-message` 開頭的 prompt 被擋下會被 Claude Code 直接丟掉
 - **等放行檔**：放行檔的內容跟記號一樣才算。控制端程序不在了、entry 收到 TERM 或 HUP，或者等滿 `SMART_COMPACT_SEND_WAIT_SEC` (120 秒，Claude Code 給 `UserPromptSubmit` 的 timeout 長得多，所以逾時由這裡決定) 時也一樣 block，輸入框草稿絕不送出。block 時給使用者看的理由是「smart compact 正在自動送出 /compact 或「繼續」，這段輸入框草稿沒有送給 model，已經原樣放回輸入框。」 (送 `/compact` 與送「繼續」共用這一句)。逾時時輸入框草稿可能跟還在框裡的暫存草稿接在一起，中間隔一個換行
 - **過期的記號**：沒有放行檔、控制端程序也不在，而且寫下超過 `SMART_COMPACT_SEND_WAIT_SEC` 的記號才算過期，直接刪掉，那則 prompt 照兩個流程的規則處理。Enter 沒有變成 prompt 時留下的記號因此不會擋到很久以後真正要送的 prompt。有放行檔就表示控制端已經按過 Enter (放棄時也會寫)，所以在放行之後 `SMART_COMPACT_SEND_RELEASE_TTL_SEC` (10 分鐘) 內都擋下，因為輸入框草稿的 hook 可能被別的 `UserPromptSubmit` hook 往後推到控制端放棄之後。代價是 Enter 沒有變成 prompt 時 (或 Esc 之後 Claude Code 沒有再送)，這段時間內的下一則 prompt 會被擋一次 (放回框裡、有備份)，超過之後記號與放行檔一起清掉
-- **Esc**：hook 等待中使用者按 Esc，Claude Code 取消這個 hook (送 TERM，控制端的 hook 也一起被取消)，之後把同一則 prompt 再送一次 (e2e `send-draft-pause-esc`，2.1.346 實測，2.1.353 通過同一個情境)。所以收到 TERM 或 HUP 時 hook 把拿走的記號放回去再 block，再送的那一次一樣被當成輸入框草稿擋下，不會落到強制流程變成要重送的 prompt。這時 phase 停在 `queued`。控制端已經暫停過的話，下一個事件看到它不在就回到 `standby`，沒暫停過的要等下一個 `Stop` 進入 `stopping`、再過 120 秒才回到 `standby`
+- **Esc**：hook 等待中使用者按 Esc，Claude Code 取消這個 hook (送 TERM，控制端的 hook 也一起被取消)，之後把同一則 prompt 再送一次 (e2e `send-draft-pause-esc`，2.1.346 實測，2.1.353 通過同一個情境)。所以收到 TERM 或 HUP 時 hook 把拿走的記號放回去再 block，再送的那一次一樣被當成輸入框草稿擋下，不會落到強制流程變成要重送的 prompt。Claude Code 會先取消控制端的 hook，幾毫秒後才取消草稿的 hook (2.1.353 的 debug log 相差 7 毫秒)，所以 hook 發現控制端不在之後，還會再等 `SMART_COMPACT_SEND_TERM_GRACE_SEC` (1 秒) 看自己會不會收到 TERM：收到就是 Esc，照上面把記號放回去；沒收到才當成控制端單獨死掉，直接 block、不留記號。沒有這段等待時，hook 一看到控制端不在就把記號丟掉，之後才到的 TERM 已經沒有記號可放回去，再送的那一次就會被強制流程存成要重送的 prompt，compact 之後送給 model。這時 phase 停在 `queued`。控制端已經暫停過的話，下一個事件看到它不在就回到 `standby`，沒暫停過的要等下一個 `Stop` 進入 `stopping`、再過 120 秒才回到 `standby`
 - **使用者在流程中自己送出的 prompt**：排在輸入框草稿之後，記號已經被拿走，照兩個流程現有的規則處理 (`queued` 時放行並記 `ahead=1`)
 
 **控制端放棄時**：hook 已經不在等，或某個鍵送不出去，就不再按任何鍵。離 hook 的等待結束不到 2 秒時也不再按鍵，免得鍵落在 hook 放回輸入框草稿之後。框裡還留著打到一半或沒送出的 `/compact …` 時，只要剩下的是它的開頭就用 Ctrl+E、Ctrl+U 清掉，因為輸入框草稿接在它後面放回的話，使用者一按 Enter 它就變成 compact 的指示。之後寫下放行檔，輸入框草稿的 hook 不論什麼時候開始都會立刻 block。`/compact` 沒送出時照不能啟動的規則把流程放回去並直接切帳號，輸入框草稿由 Claude Code 放回框裡。`/compact` 打進框裡卻沒送出時，stderr 說明框裡的 `/compact` 能清的已經清掉、備份在哪裡，連 `/compact` 都沒打進去時不留說明，備份一樣在 session 目錄。`/compact` 送出了而它叫回的暫存草稿存不回暫存位時，流程照常進行，stderr 說明暫存草稿在框裡、輸入框草稿接在它下面。
@@ -1088,6 +1088,7 @@ pid   專案      Claude                     context  cache     smart compact   
 | `SMART_COMPACT_RESTORE_HINT_SEC` | 2 | 回來的輸入框草稿跟存下的行不同時，再看暫存提示有沒有出現多久 | `hooks/smart-compact-forced.sh` |
 | `SMART_COMPACT_RESTORE_GIVEUP_SEC` | 900 | 背景程序等這次 hook 結束的上限，也是 Ctrl+S 暫存的輸入框草稿回來後等它讀得完整，以及 compact 完替輸入框草稿送「繼續」時框開著對話框或看不懂而重看的上限 | `hooks/smart-compact-forced.sh` |
 | `SMART_COMPACT_SEND_POLL_SEC` | 0.05 | 送出輸入框草稿時每次輪詢與穩定判斷的間隔 | `smart-compact-input-field.sh` |
+| `SMART_COMPACT_SEND_TERM_GRACE_SEC` | 1 | 送出輸入框草稿時，草稿的 hook 發現控制端不在之後，再等自己的 TERM (Esc) 多久 | `smart-compact-input-field.sh` |
 | `SMART_COMPACT_SEND_GRACE_SEC` | 1 | 送出輸入框草稿的一步超過這麼久還沒等到預期的框就暫停 | `smart-compact-input-field.sh` |
 | `SMART_COMPACT_SEND_PAUSE_POLL_SEC` | 0.5 | 暫停時多久重看一次框 | `smart-compact-input-field.sh` |
 | `SMART_COMPACT_TYPED_WAIT_SEC` | 120 | 打完字 (`/compact …`、「繼續」) 之後等框顯示出那段文字才按 Enter 的上限，等不到就不按 Enter。超過 `SMART_COMPACT_SEND_GRACE_SEC` 還沒顯示時算成在等看不懂的框 | `smart-compact-input-field.sh` |

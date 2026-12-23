@@ -762,6 +762,9 @@ __prompt_put() {
 # prompt until the control side writes the release, then blocks it, so Claude Code puts it back. The
 # three files hold the same token, `<control pid> <its start time> <epoch the mark was written>`.
 SMART_COMPACT_SEND_POLL_SEC="${SMART_COMPACT_SEND_POLL_SEC:-0.05}"
+# How long the draft's hook still waits for its own TERM once the control process is gone (Esc ends both, the control
+# first), so that TERM puts the mark back for the prompt Claude Code submits again.
+SMART_COMPACT_SEND_TERM_GRACE_SEC="${SMART_COMPACT_SEND_TERM_GRACE_SEC:-1}"
 # The hook's whole wait, and the age past which a mark is stale. Claude Code's own UserPromptSubmit
 # timeout is far longer, so this one is what ends the wait.
 SMART_COMPACT_SEND_WAIT_SEC="${SMART_COMPACT_SEND_WAIT_SEC:-120}"
@@ -795,11 +798,12 @@ __send_busy() {
 }
 
 # __send_draft_hook <session dir>: on UserPromptSubmit (INPUT is the payload). 0 when this prompt is the
-# draft (the first one after a mark that is not stale): the mark is taken, the payload kept as a 0600 backup, and the block printed once the release
-# comes, the control process is gone or SMART_COMPACT_SEND_WAIT_SEC is over, whichever is first. A TERM or
-# HUP the entry noted in SIG_PENDING ends it too, and puts the mark back. 1: not the draft, the flows go on.
+# draft (the first one after a mark that is not stale): the mark is taken, the payload kept as a 0600 backup, and the
+# block printed once the release comes, the control process has been gone for SMART_COMPACT_SEND_TERM_GRACE_SEC or
+# SMART_COMPACT_SEND_WAIT_SEC is over, whichever is first. A TERM or HUP the entry noted in SIG_PENDING ends it too,
+# and puts the mark back. 1: not the draft, the flows go on.
 __send_draft_hook() {
-  local tok at end b rel t
+  local tok at end b rel t gone=''
   [ -n "${1:-}" ] || return 1
   __send_draft_files "$1"
   [ -e "$SEND_MARK" ] || return 1
@@ -841,7 +845,12 @@ __send_draft_hook() {
     fi
     rel=''; { read -r rel < "$SEND_RELEASE"; } 2>/dev/null
     [ "$rel" != "$tok" ] || break
-    __send_token_live "$tok" || break
+    # (Esc ends the control process a moment before this hook: a TERM within SMART_COMPACT_SEND_TERM_GRACE_SEC of the
+    # control going away is still the Esc, and puts the mark back above)
+    if ! __send_token_live "$tok"; then
+      [ -n "$gone" ] || gone=$(( ${EPOCHREALTIME/./} + $(__sec_us "$SMART_COMPACT_SEND_TERM_GRACE_SEC") ))
+      [ "${EPOCHREALTIME/./}" -lt "$gone" ] || break
+    fi
     if [ "$(date +%s)" -ge "$end" ]; then
       echo "smart-compact: the control process did not release the draft within ${SMART_COMPACT_SEND_WAIT_SEC} s; blocked" >&2
       break

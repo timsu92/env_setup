@@ -65,7 +65,13 @@ send() {
     | "$T/hooks/smart-compact.sh" >"$T/out" 2>"$T/err"
   RC=$?
 }
-ck() { if [ "$2" = "$3" ]; then pass "$1" "$(printf '%q' "$2")"; else bad "$1" "$(printf '%q' "$2")" "got $(printf '%q' "$3")"; fi; }
+# (a row whose box model never started a prompt's hook fails whatever it compares: that prompt was never decided)
+ck() {
+  if [ -n "${CC:-}" ] && grep -qs 'the stand-in claude did not start' "$CC/violations"; then
+    bad "$1" "$(printf '%q' "$2")" "$(grep 'the stand-in claude did not start' "$CC/violations" | head -n 1)"; return
+  fi
+  if [ "$2" = "$3" ]; then pass "$1" "$(printf '%q' "$2")"; else bad "$1" "$(printf '%q' "$2")" "got $(printf '%q' "$3")"; fi
+}
 out() { cat "$T/out"; }
 # keys: what the hook sent, one line each: C-s, C-u…, a typed text or <CR>
 keys() {

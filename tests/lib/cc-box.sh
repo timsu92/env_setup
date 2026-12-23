@@ -285,7 +285,13 @@ if [ "$lit" = 1 ]; then
   if [ "$t" = $'\r' ]; then
     cat "$CC/rows" >> "$CC/submitted" 2>/dev/null; echo '<CR>' >> "$CC/submitted"; rm -f "$CC/cursor-row" "$CC/cursor-col"
     if [ -e "$CC/hook" ] && [ -s "$CC/rows" ] && ! head -n1 "$CC/rows" | grep -q '^/compact'; then
-      submit_prompt; [ -z "${SEND_RETURN_LATE:-}" ] || sleep "$SEND_RETURN_LATE"
+      submit_prompt
+      if [ -n "${SEND_RETURN_LATE:-}" ]; then
+        # (hook-early: back only once the hook runs, and that much later)
+        for ((i = 0; i < 500; i++)); do [ -s "$CC/hook-pid.$(cat "$CC/hook-n")" ] && break; sleep 0.01; done
+        [ -s "$CC/hook-pid.$(cat "$CC/hook-n")" ] || echo "hook-early: the hook did not start before the Enter's tmux call came back" >> "$CC/violations"
+        sleep "$SEND_RETURN_LATE"
+      fi
     elif head -n1 "$CC/rows" 2>/dev/null | grep -q '^/compact' && { [ -e "$CC/busy" ] || pending; }; then
       # (queued behind the turn and drawn as a queued message; a stash comes back at once and the
       # stash hint goes with it until the next Ctrl+S, #102)
@@ -409,8 +415,6 @@ cc_hook() {
   printf '%s\n%s\n%s\n' "$1" "$2" "${3:-sess1}" > "$CC/hook"
   cc_settings_hook "$1"
 }
-# cc_settings_hook <command>: <command> listed as a UserPromptSubmit hook in $CLAUDE_CONFIG_DIR/settings.json (as the role
-# installs the entry hook), so a follower counts it among the hooks it waits for; the rest of the file is kept
 # cc_host_spawn <command>: the stand-in claude runs <command> now as a `/bin/sh -c` child with no input, a hook
 # that no Enter of the test started (listed in settings.json like the entry hook)
 cc_host_spawn() {
@@ -421,6 +425,8 @@ cc_host_spawn() {
   for ((i = 0; i < 500; i++)); do [ -s "$CC/hook-pid.$n" ] && return 0; sleep 0.01; done
   echo "the stand-in claude did not start: $1" >> "$CC/violations"
 }
+# cc_settings_hook <command>: <command> listed as a UserPromptSubmit hook in $CLAUDE_CONFIG_DIR/settings.json (as the role
+# installs the entry hook), so a follower counts it among the hooks it waits for; the rest of the file is kept
 cc_settings_hook() {
   local f="$CLAUDE_CONFIG_DIR/settings.json" t
   t="$(mktemp)"

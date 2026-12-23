@@ -168,7 +168,7 @@ append() {  # text: appended to the last row
   printf '%s\n' "${rows[@]}" > "$CC/rows"; rm -f "$CC/cursor-row" "$CC/cursor-col"
 }
 pending() { compgen -G "$CC/pending.*" >/dev/null; }
-# submit_prompt: with $CC/hook (line 1 the entry hook, line 2 the transcript path, line 3 the session id, sess1
+# submit_prompt: with $CC/hook (line 1 the entry hook, run as `/bin/sh -c <line 1>` by the stand-in claude $CC_HOST_PID, line 2 the transcript path, line 3 the session id, sess1
 # when absent), a submitted prompt runs the hook in the background as Claude Code does (spec F spikes): while
 # a turn runs ($CC/busy) or another
 # prompt's hook is still running, the prompt is queued and the box empties. The stash comes back into the
@@ -176,8 +176,8 @@ pending() { compgen -G "$CC/pending.*" >/dev/null; }
 # another prompt's hook), and once its own hook lets it through while a turn runs (2.1.353, about 0.1 s after
 # the Enter: spike 2026-12-21); a prompt its hook blocks while a turn runs brings nothing back. A block puts
 # the prompt back after what the box holds then (a newline between), a pass logs it to $CC/sent (it reached
-# the model). Knobs: hook-delay (the next submitted prompt's hook starts this many seconds late), hook-late (line 1
-# seconds, line 2 a text: the hook of a prompt that is exactly that text starts that late, and late-started is
+# the model). Knobs: hook-delay (the next submitted prompt's hook gets its input this many seconds late, so it acts that
+# much later), hook-late (line 1 seconds, line 2 a text: the same for the hook of a prompt that is exactly that text, and late-started is
 # made when it is submitted), hook-block (a
 # prompt that is exactly this file's text is blocked by some other hook at once: it stays in the box as it
 # was, no stash comes back, and the entry hook does not run).
@@ -202,8 +202,14 @@ submit_prompt() {
   hook="$(sed -n 1p "$CC/hook")" tp="$(sed -n 2p "$CC/hook")" sid="$(sed -n 3p "$CC/hook")"
   : > "$CC/pending.$n"
   "${CC_JQ:-jq}" -n --arg p "$text" --arg tp "$tp" --arg sid "${sid:-sess1}" '{session_id: $sid, transcript_path: $tp, cwd: "/tmp", hook_event_name: "UserPromptSubmit", prompt: $p}' > "$CC/hook-in.$n"
-  ( [ -z "$delay" ] || sleep "$delay"
-    "$hook" < "$CC/hook-in.$n" > "$CC/hook-out.$n" 2> "$CC/hook-err.$n"
+  # (run by the stand-in claude as its own `/bin/sh -c <hook>` child, as Claude Code does, so a follower can see it run)
+  ( export -p > "$CC/hook-env.$n"
+    [ -z "$delay" ] || printf '%s\n' "$delay" > "$CC/hook-delay-run.$n"
+    printf '%s\n' "$n" > "$CC_HOST_FIFO"
+    for ((i = 0; i < 500; i++)); do [ -s "$CC/hook-pid.$n" ] && break; sleep 0.01; done
+    p="$(cat "$CC/hook-pid.$n" 2>/dev/null)"
+    # (done once gone or a zombie: the stand-in reaps its children only now and then)
+    while [ -n "$p" ] && { read -r st < "/proc/$p/stat"; } 2>/dev/null && st="${st##*) }" && [ "${st%% *}" != Z ]; do sleep 0.02; done
     exec 9>>"$CC/lock"; flock 9
     if grep -q '"decision":"block"' "$CC/hook-out.$n"; then
       [ "$(cat "$CC/queued" 2>/dev/null)" != "$text" ] || rm -f "$CC/queued"
@@ -345,6 +351,25 @@ esac
 draw
 CCEOF
 export FAKE_ON_SEND="bash '$T/cc.sh' send \"\$@\"" FAKE_ON_CAPTURE="bash '$T/cc.sh' capture"
+# The stand-in claude ($CC_HOST_PID): runs each submitted prompt's hook (request <n> on its FIFO) as its own direct
+# `/bin/sh -c <hook command>` child, with the submitter's environment ($CC/hook-env.<n>); the knob's delay
+# ($CC/hook-delay-run.<n>) holds back the hook's input, so the hook runs (and shows as running) that much longer; <n>'s pid goes to
+# $CC/hook-pid.<n>. A follower given SC_CLAUDE_PID=$CC_HOST_PID sees the hook run as it would under Claude Code. It ends
+# once the test shell is gone.
+mkdir -p "$T/cchost"; mkfifo "$T/cchost/req"
+cat > "$T/cchost/host.sh" <<'HOSTEOF'
+#!/usr/bin/env bash
+exec 3<> "$1"
+while :; do
+  if ! read -r -t 5 n <&3; then kill -0 "$2" 2>/dev/null || exit 0; continue; fi
+  cmd="$(sed -n 1p "$CC/hook")"; delay="$(cat "$CC/hook-delay-run.$n" 2>/dev/null)"
+  ( exec env -i bash -c '. "$2" 2>/dev/null; exec /bin/sh -c "$1"' _ "$cmd" "$CC/hook-env.$n" \
+      < <([ -z "$delay" ] || sleep "$delay"; cat "$CC/hook-in.$n") > "$CC/hook-out.$n" 2> "$CC/hook-err.$n" ) &
+  echo "$!" > "$CC/hook-pid.$n.tmp"; mv -f "$CC/hook-pid.$n.tmp" "$CC/hook-pid.$n"
+done
+HOSTEOF
+CC="$CC" bash "$T/cchost/host.sh" "$T/cchost/req" "$$" </dev/null >/dev/null 2>&1 &
+export CC_HOST_PID=$! CC_HOST_FIFO="$T/cchost/req"
 export FAKE_BUFFER_DIR="${FAKE_BUFFER_DIR:-$T/buffers}"; mkdir -p "$FAKE_BUFFER_DIR"
 # cc_reset [row...]: a fresh model with these rows in the box, no knobs
 cc_reset() {
@@ -356,7 +381,19 @@ cc_draw() { bash "$T/cc.sh" draw; }
 cc_rows() { cat "$CC/rows" 2>/dev/null; }
 # cc_hook <hook> <transcript path> [<session id>, default sess1]: submitted prompts run the hook (see submit_prompt); cc_settle waits up to
 # <s> seconds (default 10) for every hook it started to end
-cc_hook() { printf '%s\n%s\n%s\n' "$1" "$2" "${3:-sess1}" > "$CC/hook"; }
+cc_hook() {
+  printf '%s\n%s\n%s\n' "$1" "$2" "${3:-sess1}" > "$CC/hook"
+  cc_settings_hook "$1"
+}
+# cc_settings_hook <command>: <command> listed as a UserPromptSubmit hook in $CLAUDE_CONFIG_DIR/settings.json (as the role
+# installs the entry hook), so a follower counts it among the hooks it waits for; the rest of the file is kept
+cc_settings_hook() {
+  local f="$CLAUDE_CONFIG_DIR/settings.json" t
+  t="$(mktemp)"
+  { [ -s "$f" ] && cat "$f" || echo '{}'; } | "${CC_JQ:-jq}" --arg c "$1" \
+    'if ([.hooks.UserPromptSubmit[]?.hooks[]?.command] | index($c)) then . else .hooks.UserPromptSubmit += [{hooks: [{type: "command", command: $c}]}] end' \
+    > "$t" 2>/dev/null && mv -f "$t" "$f" || rm -f "$t"
+}
 cc_settle() { local i; for ((i = 0; i < ${1:-10} * 20; i++)); do compgen -G "$CC/pending.*" >/dev/null || return 0; sleep 0.05; done; return 1; }
 cc_sent() { cat "$CC/sent" 2>/dev/null; }
 cc_stash() { cat "$CC/stash" 2>/dev/null; }

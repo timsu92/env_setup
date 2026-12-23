@@ -325,7 +325,9 @@ cpc() {
   cc_hook "$T/hooks/smart-compact.sh" "$TP"; eval "${CPC_PRE:-}"; cc_draw
   # shellcheck disable=SC2086  # (CPC_STATE: key=value words)
   hw_state phase=compacting ${CPC_STATE:-interrupted=1}
-  local pid=$SC_CLAUDE_PID
+  # (claude is the model's stand-in, whose children are the submitted prompts' hooks; a row with its own stand-in
+  # (SPAWNER) uses that one)
+  local pid=$CC_HOST_PID
   if [ -n "${SC_CLAUDE_PID_CPC:-}" ] && [ -n "${SPAWNER:-}" ]; then pid=$SPAWNER; fi
   if [ -n "${CPC_PATH:-}" ]; then
     # (the hook, and the follower it leaves, under this PATH)
@@ -341,11 +343,14 @@ ck cont-send-idle "keys=<CR> C-s 繼續 <CR> C-s box=fix the bug stash=my own st
 BUSY=1 cpc hint 'fix the bug'
 ck cont-send-busy "keys=<CR> 繼續 <CR> C-s box=fix the bug stash=my own stash sent=繼續" "keys=$(k1) box=$(cc_rows) stash=$(cc_stash) sent=$(cc_sent)"
 # 繼續's own hook takes 0.5 s while a turn runs: the stash comes back only then, so the box empty under the hint
-# right after the Enter is not the end of step 6; Ctrl+S once it is back, and the draft comes back alone. (The model runs
-# that hook with no `/bin/sh -c` under claude, so the follower cannot see it run: a longer settle keeps a loaded machine,
-# where the entry hook takes seconds, from ending step 6 before the hook passes)
-export SMART_COMPACT_CONT_SETTLE_SEC=8; BUSY=1 CPC_PRE="printf '0.5\n繼續\n' > '$CC/hook-late'" cpc hint 'fix the bug'; unset SMART_COMPACT_CONT_SETTLE_SEC
+# right after the Enter is not the end of step 6 (the follower sees that hook run under claude, however long a loaded
+# machine makes it take); Ctrl+S once it is back, and the draft comes back alone
+BUSY=1 CPC_PRE="printf '0.5\n繼續\n' > '$CC/hook-late'" cpc hint 'fix the bug'
 ck cont-send-busy-late-pop "keys=<CR> 繼續 <CR> C-s box=fix the bug stash=my own stash sent=繼續" "keys=$(k1) box=$(cc_rows) stash=$(cc_stash) sent=$(cc_sent)"
+# (#146 round 7) 繼續's own hook runs longer than the settle while a turn runs (4 s): the follower sees it run under claude, so
+# step 6 waits for it instead of taking the empty box under the hint for a stash that stays; Ctrl+S once the stash is back
+BUSY=1 CPC_PRE="printf '4\n繼續\n' > '$CC/hook-late'" cpc hint 'fix the bug'
+ck cont-send-busy-slow-own-hook "keys=<CR> 繼續 <CR> C-s box=fix the bug stash=my own stash sent=繼續" "keys=$(k1) box=$(cc_rows) stash=$(cc_stash) sent=$(cc_sent)"
 # the draft's hook starts 0.5 s after 繼續 could have been typed (two hooks run at once while a turn runs): 繼續 waits
 # for the mark to be taken, so the draft, not 繼續, is the one blocked
 BUSY=1 CPC_PRE="echo 0.5 > '$CC/hook-delay'" cpc hint 'fix the bug'

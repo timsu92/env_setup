@@ -22,6 +22,10 @@ claude_code_marketplaces:
     url: https://github.com/timsu92/agent-skills.git
     private: true
     auto_update: true
+  - name: winlab
+    url: https://github.com/NYCU-WinLab/marketplace.git
+    private: true
+    auto_update: true
 
 # "<plugin>@<marketplace>" strings, passed as-is to `claude plugin install`.
 claude_code_plugins:
@@ -47,6 +51,11 @@ claude_code_plugins:
   - doc-formats@timsu92
   - tools@timsu92
   - anatomy@timsu92
+  - infrastructure@winlab
+  - academic@winlab
+  - life@winlab
+  - media@winlab
+  - docs@winlab
 
 claude_code_dir: "{{ setup_user_home }}/.claude"
 claude_code_hook_dir: "{{ claude_code_dir }}/hooks"

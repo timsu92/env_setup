@@ -1380,6 +1380,34 @@ sleep 0.4; ibi "$CMD" >/dev/null; sleep 0.3; out="$(ibi "$CMD")"
 cm_reset '2 4 1'; out="$(ibi '')"; sleep 0.4; ibi '' >/dev/null; sleep 0.3; out="$out $(ibi '')"
 [ "$out|$(xkeys)" = "unsure unsure|0" ] && pass box-idle-no-dir "BOX_LEAVE_COPY_MODE=idle with no BOX_COPY_MODE_DIR -> never cancels: unsure" || bad box-idle-no-dir "got" "$out|$(cat "$FAKE_LOG")"
 
+# leaving copy mode by hand drops the timer at the look that sees it, so coming back at the same spot starts over
+cm_reset '2 4 1'; ibi "$CMD" >/dev/null; sleep 0.4
+printf '2 4 0\n' > "$MD/%3.cursor"; ibi "$CMD" >/dev/null; sleep 0.3
+printf '2 4 1\n' > "$MD/%3.cursor"; out="$(ibi "$CMD")"
+[ "$out|$(xkeys)" = "unsure|0" ] && pass box-idle-reentry "left by hand, back at the same spot 0.7 s after the first look (idle 0.6 s) -> the time starts again: unsure, no cancel" || bad box-idle-reentry "got" "$out|$(cat "$FAKE_LOG")"
+# a pane that cannot be read: stuck, and the timer starts again (never an earlier cancel)
+cm_reset '2 4 1'; cm >/dev/null
+out="$(FAKE_FAIL_CURSOR=1 cm)"
+[ "$out|$([ -e "$CMD/smart-compact-copy-mode" ] && echo kept || echo gone)" = "stuck rc=2|gone" ] && pass copy-idle-unreadable "the copy mode query fails -> stuck, the timer dropped" || bad copy-idle-unreadable "got" "$out"
+# looks further apart than the idle time (idle shorter than the poll): still left, not started over each time
+cm_reset '2 4 1'; IDLE=0.3 cm >/dev/null; sleep 0.5; out="$(IDLE=0.3 cm)"
+[ "$out|$(xkeys)" = "off rc=0|1" ] && pass copy-idle-poll-longer "idle 0.3 s, looks 0.5 s apart -> the second look cancels" || bad copy-idle-poll-longer "got" "$out|$(cat "$FAKE_LOG")"
+# a session dir that cannot be written: the timer goes to a file of the pane's under the temp dir, with a note
+cm_reset '2 4 1'
+cmx() { FAKE_SCREEN_DIR="$MD" FAKE_ON_SEND="printf '2 4 0\n' > '$MD/%3.cursor'" SMART_COMPACT_TMUX_COPY_MODE_IDLE_SEC=0.6 \
+  sc "__box_copy_mode /tmp/s %3 '$T/no-such-dir'; echo \" rc=\$?\"" 2>"$T/cmx.err" | tr -d '\n'; }
+out="$(cmx)"; sleep 0.4; cmx >/dev/null; sleep 0.3; out="$out $(cmx)"
+[ "$out|$(xkeys)|$(grep -c 'copy mode' "$T/cmx.err")" = "wait rc=1 off rc=0|1|0" ] && pass copy-idle-dir-fallback "session dir missing -> timed in the temp dir: wait, then off after the idle time" || bad copy-idle-dir-fallback "got" "$out|$(cat "$FAKE_LOG")|$(cat "$T/cmx.err")"
+cm_reset '2 4 1'; cmx >/dev/null
+grep -q 'copy mode' "$T/cmx.err" && pass copy-idle-dir-fallback-note "the timer started outside the session dir -> a note on stderr" || bad copy-idle-dir-fallback-note "stderr" "$(cat "$T/cmx.err")"
+# __box_cleared (1 s after a Ctrl+S) does not count looks while the user works in copy mode
+cm_reset '2 4 1'
+( sleep 1.6; printf '2 4 0\n' > "$MD/%3.cursor" ) & FLIP=$!
+out="$(FAKE_SCREEN_DIR="$MD" SMART_COMPACT_TMUX_COPY_MODE_IDLE_SEC=30 BOX_LEAVE_COPY_MODE=idle BOX_COPY_MODE_DIR="$CMD" \
+  sc "__box_cleared tmux /tmp/s %3 && echo cleared || echo not")"
+wait "$FLIP"
+[ "$out|$(xkeys)" = "cleared|0" ] && pass box-cleared-copy-wait "copy mode for 1.6 s, then an empty box -> cleared (the 1 s wait does not run out in copy mode), no cancel" || bad box-cleared-copy-wait "got" "$out|$(cat "$FAKE_LOG")"
+
 # a screen backend (a state written before smart compact dropped screen) is no backend: nothing runs screen
 : > "$SCR_LOG"
 out="$(FAKE_CURSOR='2 4' scs "__mux_inputbox_state screen 123.x 2")"

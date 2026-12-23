@@ -1321,6 +1321,65 @@ out="$(ibm '2 4 1' fail 1)"
 out="$(ibm '2 4 2' '2 4 1' 1)"
 [ "$out|$(xkeys)" = "unsure|1" ] && pass box-tmux-mode-still "the cancel works but another mode is under it -> unsure, no second cancel" || bad box-tmux-mode-still "got" "$out|$(cat "$FAKE_LOG")"
 
+# copy mode left once the user is idle (BOX_LEAVE_COPY_MODE=idle, #147): __box_copy_mode keeps the time of the last
+# change of the copy mode values (scroll position, cursor, selection) in <dir>/smart-compact-copy-mode and cancels once
+# they held still for SMART_COMPACT_TMUX_COPY_MODE_IDLE_SEC. The pane's copy mode values live in $MD/%3.copy. Looks are
+# less than the idle time apart, as the forced flow's every 2 s are: a gap of the idle time starts the time again.
+CMD="$T/cmdir"; mkdir -p "$CMD"
+cm_reset() { rm -f "$CMD/smart-compact-copy-mode"; printf '%s\n' "$1" > "$MD/%3.cursor"; printf '%s\n' "${2:-copy-mode|0|2|27|0||||}" > "$MD/%3.copy"; : > "$FAKE_LOG"; }
+cm() {  # [<cursor after a cancel that works, or "fail">]: one __box_copy_mode, "<output> rc=<rc>"
+  local on="printf '%s\n' '${1:-2 4 0}' > '$MD/%3.cursor'"; [ "${1:-}" = fail ] && on='exit 1'
+  FAKE_SCREEN_DIR="$MD" FAKE_ON_SEND="$on" SMART_COMPACT_TMUX_COPY_MODE_IDLE_SEC="${IDLE:-0.6}" \
+    sc "__box_copy_mode /tmp/s %3 '$CMD'; echo \" rc=\$?\"" | tr -d '\n'
+}
+cm_reset '2 4 1'
+out="$(cm)"
+[ "$out|$(xkeys)|$([ -s "$CMD/smart-compact-copy-mode" ] && echo kept)" = "wait rc=1|0|kept" ] && pass copy-idle-first-look "copy mode seen for the first time -> wait (rc 1), no cancel, the timer kept in the session dir" || bad copy-idle-first-look "got" "$out|$(cat "$FAKE_LOG")"
+sleep 0.3; out="$(cm)"
+[ "$out|$(xkeys)" = "wait rc=1|0" ] && pass copy-idle-not-yet "values unchanged for less than the idle time -> still wait" || bad copy-idle-not-yet "got" "$out|$(cat "$FAKE_LOG")"
+sleep 0.4; out="$(cm)"
+[ "$out|$(xkeys)|$(grep -c '^tmux -S /tmp/s send-keys -t %3 -X cancel$' "$FAKE_LOG")|$([ -e "$CMD/smart-compact-copy-mode" ] && echo kept || echo gone)" = "off rc=0|1|1|gone" ] && pass copy-idle-cancel "values unchanged for the idle time -> one -X cancel, out of the mode: off (rc 0), the timer dropped" || bad copy-idle-cancel "got" "$out|$(cat "$FAKE_LOG")"
+# every change starts the time again: scroll, cursor, selection
+cm_reset '2 4 1'; cm >/dev/null
+for v in 'copy-mode|3|2|27|0||||' 'copy-mode|3|5|20|0||||' 'copy-mode|3|5|20|1|5|20|5|20' 'copy-mode|3|5|19|1|5|20|5|19'; do
+  sleep 0.4; printf '%s\n' "$v" > "$MD/%3.copy"; out="$(cm)"
+  [ "$out" = "wait rc=1" ] || break
+done
+[ "$out|$(xkeys)" = "wait rc=1|0" ] && pass copy-idle-change-restarts "scroll, cursor and selection changes 0.4 s apart (idle 0.6 s) -> waits throughout, no cancel" || bad copy-idle-change-restarts "got" "$out|$(cat "$FAKE_LOG")"
+sleep 0.4; out="$(cm)"
+[ "$out|$(xkeys)" = "wait rc=1|0" ] && pass copy-idle-counted-from-change "0.4 s after the last change (0.8 s after the one before) -> still wait" || bad copy-idle-counted-from-change "got" "$out"
+sleep 0.3; out="$(cm)"
+[ "$out|$(xkeys)" = "off rc=0|1" ] && pass copy-idle-after-last-change "idle time after the last change -> cancel, off" || bad copy-idle-after-last-change "got" "$out|$(cat "$FAKE_LOG")"
+# the user left copy mode: off at once, the timer dropped, no key
+cm_reset '2 4 1'; cm >/dev/null; printf '2 4 0\n' > "$MD/%3.cursor"; out="$(cm)"
+[ "$out|$(xkeys)|$([ -e "$CMD/smart-compact-copy-mode" ] && echo kept || echo gone)" = "off rc=0|0|gone" ] && pass copy-idle-user-left "the user left copy mode -> off (rc 0) at once, no key, the timer dropped" || bad copy-idle-user-left "got" "$out|$(cat "$FAKE_LOG")"
+# a mode -X cancel cannot leave (clock-mode), or another mode under the copy mode: stuck, one cancel per idle time
+cm_reset '2 4 1' 'clock-mode||||||||'; cm >/dev/null; sleep 0.4; cm >/dev/null; sleep 0.3; out="$(cm fail)"
+[ "$out|$(xkeys)" = "stuck rc=2|1" ] && pass copy-idle-stuck "clock-mode idle for the idle time -> one -X cancel that fails: stuck (rc 2)" || bad copy-idle-stuck "got" "$out|$(cat "$FAKE_LOG")"
+: > "$FAKE_LOG"; out="$(cm fail)"
+[ "$out|$(xkeys)" = "wait rc=1|0" ] && pass copy-idle-stuck-restarts "the look after a failed cancel -> the time starts again, no second cancel at once" || bad copy-idle-stuck-restarts "got" "$out|$(cat "$FAKE_LOG")"
+cm_reset '2 4 3' 'tree-mode||||||||'; cm >/dev/null; sleep 0.4; cm >/dev/null; sleep 0.3; out="$(cm '2 4 1')"
+[ "$out|$(xkeys)" = "stuck rc=2|1" ] && pass copy-idle-mode-under "choose-tree over copy mode: the cancel leaves one mode, still in a mode -> stuck" || bad copy-idle-mode-under "got" "$out|$(cat "$FAKE_LOG")"
+# a timer of another pane, or one nobody looked at for the idle time, starts again
+cm_reset '2 4 1'; printf '/tmp/s %%9\n1 1\ncopy-mode|0|2|27|0||||\n' > "$CMD/smart-compact-copy-mode"; out="$(cm)"
+[ "$out|$(xkeys)" = "wait rc=1|0" ] && pass copy-idle-other-pane "a timer kept for another pane (same values, long ago) -> starts again: wait" || bad copy-idle-other-pane "got" "$out|$(cat "$FAKE_LOG")"
+cm_reset '2 4 1'; cm >/dev/null
+read -r k1 k2 < "$CMD/smart-compact-copy-mode"
+{ printf '%s %s\n' "$k1" "$k2"; printf '%s %s\n' 1000000 1000000; sed -n 3p "$CMD/smart-compact-copy-mode"; } > "$CMD/t" && mv "$CMD/t" "$CMD/smart-compact-copy-mode"
+out="$(cm)"
+[ "$out|$(xkeys)" = "wait rc=1|0" ] && pass copy-idle-stale "a timer of this pane nobody looked at for the idle time (the user may have left and come back) -> starts again: wait" || bad copy-idle-stale "got" "$out|$(cat "$FAKE_LOG")"
+# through __mux_inputbox_state
+ibi() {  # <dir or ''>: __mux_inputbox_state with BOX_LEAVE_COPY_MODE=idle
+  FAKE_SCREEN_DIR="$MD" FAKE_ON_SEND="printf '2 4 0\n' > '$MD/%3.cursor'" SMART_COMPACT_TMUX_COPY_MODE_IDLE_SEC=0.6 \
+    BOX_LEAVE_COPY_MODE=idle BOX_COPY_MODE_DIR="$1" sc "__mux_inputbox_state tmux /tmp/s %3"
+}
+cm_reset '2 4 1'; out="$(ibi "$CMD")"
+[ "$out|$(xkeys)" = "unsure|0" ] && pass box-idle-wait "BOX_LEAVE_COPY_MODE=idle, the user not idle yet -> unsure, no key" || bad box-idle-wait "got" "$out|$(cat "$FAKE_LOG")"
+sleep 0.4; ibi "$CMD" >/dev/null; sleep 0.3; out="$(ibi "$CMD")"
+[ "$out|$(xkeys)" = "empty|1" ] && pass box-idle-left "BOX_LEAVE_COPY_MODE=idle, idle for the idle time -> one -X cancel, looked at again: empty" || bad box-idle-left "got" "$out|$(cat "$FAKE_LOG")"
+cm_reset '2 4 1'; out="$(ibi '')"; sleep 0.4; ibi '' >/dev/null; sleep 0.3; out="$out $(ibi '')"
+[ "$out|$(xkeys)" = "unsure unsure|0" ] && pass box-idle-no-dir "BOX_LEAVE_COPY_MODE=idle with no BOX_COPY_MODE_DIR -> never cancels: unsure" || bad box-idle-no-dir "got" "$out|$(cat "$FAKE_LOG")"
+
 # a screen backend (a state written before smart compact dropped screen) is no backend: nothing runs screen
 : > "$SCR_LOG"
 out="$(FAKE_CURSOR='2 4' scs "__mux_inputbox_state screen 123.x 2")"

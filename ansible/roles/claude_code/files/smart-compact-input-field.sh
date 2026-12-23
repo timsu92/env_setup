@@ -124,7 +124,7 @@ __mux_dialog_scan() {
 # the forced flow's start, whose /compact is meant to queue behind the message) a queued message does
 # not count.
 __mux_inputbox_state() {
-  local __scr __cur __box __n __row __has __x __y='' __mode='' __at_prompt=0 __dlg=0 __que=0 __qbox=0
+  local __scr __cur __box __n __row __has __x __y='' __mode='' __at_prompt=0 __dlg=0 __que=0 __qbox=0 __leave
   case "${1:-}" in
     tmux)
       [ -n "${2:-}" ] && [ -n "${3:-}" ] || { printf unsure; return 0; }
@@ -134,8 +134,15 @@ __mux_inputbox_state() {
       # In copy mode the pane eats typed keys. With BOX_LEAVE_COPY_MODE=1 copy mode's cancel goes out once:
       # in no mode it fails and no key reaches Claude Code; a mode it cannot leave (clock-mode), or another
       # one under it, stays unsure.
+      # With BOX_LEAVE_COPY_MODE=idle it goes out only once __box_copy_mode saw the user idle (timer in
+      # BOX_COPY_MODE_DIR, the looked-at session's directory; none: never), and the box is unsure until then.
       case "$__mode" in ''|0|*[!0-9]*) ;; *)
-        if [ "${BOX_LEAVE_COPY_MODE:-0}" = 1 ] && tmux -S "$2" send-keys -t "$3" -X cancel >/dev/null 2>&1; then
+        __leave=0
+        case "${BOX_LEAVE_COPY_MODE:-0}" in
+          1) tmux -S "$2" send-keys -t "$3" -X cancel >/dev/null 2>&1 && __leave=1 ;;
+          idle) [ -n "${BOX_COPY_MODE_DIR:-}" ] && __box_copy_mode "$2" "$3" "$BOX_COPY_MODE_DIR" >/dev/null && __leave=1 ;;
+        esac
+        if [ "$__leave" = 1 ]; then
           __scr="$(tmux -S "$2" capture-pane -p -t "$3" 2>/dev/null)" || { printf unsure; return 0; }
           __cur="$(tmux -S "$2" display-message -p -t "$3" '#{cursor_x} #{cursor_y} #{pane_in_mode}' 2>/dev/null)" || { printf unsure; return 0; }
           read -r __x __y __mode _ <<< "$__cur"
@@ -164,6 +171,53 @@ __mux_inputbox_state() {
   else
     printf draft
   fi
+}
+
+# ---- tmux's copy mode: left once the user is idle ----
+# The user counts as still there while any of these changes (measured in
+# docs/superpowers/spikes/2026-12-23-copy-mode-idle-signals.md). history_size is not one of them: it grows
+# with the pane's output while the user does nothing.
+SMART_COMPACT_TMUX_COPY_MODE_IDLE_SEC="${SMART_COMPACT_TMUX_COPY_MODE_IDLE_SEC:-120}"
+__BOX_COPY_MODE_FMT='#{pane_in_mode}|#{pane_mode}|#{scroll_position}|#{copy_cursor_x}|#{copy_cursor_y}|#{selection_present}|#{selection_start_x}|#{selection_start_y}|#{selection_end_x}|#{selection_end_y}'
+
+# __box_copy_mode <socket> <pane> <dir>: one look at the pane's mode. The time of the last change of the
+# values above is kept in <dir>/smart-compact-copy-mode (the pane, `<start> <last look>` in microseconds,
+# the values), so whoever looks at that pane next goes on with the same timer. A timer of another pane, or
+# one nobody looked at for the idle time (the user may have left and come back), starts again.
+#   off   (rc 0) not in a mode, or just left with one `-X cancel` once the values held still for
+#                SMART_COMPACT_TMUX_COPY_MODE_IDLE_SEC
+#   wait  (rc 1) in a mode, the user not idle for that long yet
+#   stuck (rc 2) still in a mode after that cancel (clock-mode, or another mode under it), or the pane
+#                cannot be read; the timer starts again at the next look
+__box_copy_mode() {
+  local f="$3/smart-compact-copy-mode" q inmode sig now idle k='' t1='' t2='' osig='' since tmp every
+  q="$(tmux -S "$1" display-message -p -t "$2" "$__BOX_COPY_MODE_FMT" 2>/dev/null)" || { printf stuck; return 2; }
+  inmode="${q%%|*}" sig="${q#*|}"
+  case "$inmode" in
+    0) rm -f "$f" 2>/dev/null; printf off; return 0 ;;
+    ''|*[!0-9]*) printf stuck; return 2 ;;
+  esac
+  now="${EPOCHREALTIME/./}" idle="$(__sec_us "$SMART_COMPACT_TMUX_COPY_MODE_IDLE_SEC")"
+  { IFS= read -r k; read -r t1 t2; IFS= read -r osig; } < "$f" 2>/dev/null
+  case "$t1$t2" in ''|*[!0-9]*) t1='' ;; esac
+  since="$t1"
+  if [ "$k" != "$1 $2" ] || [ "$osig" != "$sig" ] || [ -z "$t1" ] || [ $((now - t2)) -ge "$idle" ]; then since="$now"; fi
+  if [ $((now - since)) -ge "$idle" ]; then
+    rm -f "$f" 2>/dev/null
+    tmux -S "$1" send-keys -t "$2" -X cancel >/dev/null 2>&1
+    q="$(tmux -S "$1" display-message -p -t "$2" '#{cursor_x} #{cursor_y} #{pane_in_mode}' 2>/dev/null)"
+    read -r _ _ q _ <<< "$q"
+    [ "$q" = 0 ] || { printf stuck; return 2; }
+    printf off; return 0
+  fi
+  # (rewritten on a change, else at most once a second or a quarter of the idle time, so the last look it
+  # keeps is never mistaken for nobody looking: the send steps look every 50 ms)
+  every=$((idle / 4)); [ "$every" -le 1000000 ] || every=1000000
+  if [ "$since" != "$t1" ] || [ $((now - t2)) -ge "$every" ]; then
+    tmp="$(mktemp "$f.XXXXXX" 2>/dev/null)" \
+      && { printf '%s\n%s %s\n%s\n' "$1 $2" "$since" "$now" "$sig" > "$tmp" && mv -f "$tmp" "$f" || rm -f "$tmp"; } 2>/dev/null
+  fi
+  printf wait; return 1
 }
 
 # A CR that Claude Code reads together with the text typed before it becomes a newline in the box, not a

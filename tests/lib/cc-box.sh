@@ -26,7 +26,9 @@
 # line, and an empty box shows `Press up to edit queued messages`, cursor at
 # column 2; #101), copy-mode (the pane is in tmux's copy mode: the cursor
 # query says pane_in_mode 1; `send-keys -X cancel` leaves it, and any other key or
-# typed text goes to copy mode, logged to $CC/eaten, as tmux does), mode-stuck (a mode
+# typed text goes to copy mode, logged to $CC/eaten, as tmux does; the file's text, when there is some,
+# is the pane's answer to the copy mode query after pane_in_mode, e.g. `copy-mode|0|4|26|0||||`, so a test
+# moves the copy mode cursor by writing it and drawing), mode-stuck (a mode
 # such as clock-mode that `-X cancel` cannot leave), view (the most rows the box
 # shows, 10 in Claude Code 2.1.346 at 30 lines: a taller box shows rows top..top+view-1
 # with top = clamp(cursor row - view/2, 0, rows - view), as measured, `─── ↑ N more`
@@ -109,6 +111,16 @@ draw() {
   if [[ "${rows[*]}" == *'[Pasted text #'* ]]; then lines+=('  paste again to expand'); else lines+=('  ? for shortcuts'); fi
   put "${lines[@]}"
   putc "$x" "$y" "$([ -e "$CC/copy-mode" ] || [ -e "$CC/mode-stuck" ] && echo 1 || echo 0)"
+  putcopy
+}
+# putcopy: the pane's answer to the copy mode query (the fake tmux's .copy file): the copy-mode knob's text,
+# clock-mode's for mode-stuck, the fake's default otherwise
+putcopy() {
+  local f="$FAKE_SCREEN_DIR/${CC_PANE:-%3}.copy"
+  if [ -s "$CC/copy-mode" ]; then cat "$CC/copy-mode" > "$f.$$"
+  elif [ -e "$CC/mode-stuck" ]; then printf 'clock-mode||||||||\n' > "$f.$$"
+  else rm -f "$f"; return 0; fi
+  mv -f "$f.$$" "$f"
 }
 # paste <file> <bracketed 0|1>: the file's text pasted at the end of the box (see the header)
 paste() {

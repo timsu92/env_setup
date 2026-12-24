@@ -698,10 +698,44 @@ t0=$(date +%s)
 mnudge "$NOW"; nsend_done; t1=$(date +%s); cc_settle
 ck nudge-send-target-gone "0|fast|backups=1" "$(grep -cxF "tmux -S /s send-keys -l -t %5 /compact $NTXT" "$FAKE_LOG")|$([ $((t1 - t0)) -lt 6 ] && echo fast || echo "$((t1 - t0)) s")|$(sfiles | grep -v '^mode=' | paste -sd'|')" \
   "sidB's claude is gone after the draft's Enter: no /compact, the sender ends within a few seconds (its wait is 10), and no mark, taken mark, release or sender file is left in sidB's directory"
-# tmux's copy mode in sidB's pane: left with one -X cancel, then the nudge goes in as into any empty box
-mdraft; : > "$CC/copy-mode"; cc_draw
-mnudge "$NOW"
-ck nudge-copy-mode "-X cancel|/compact|<CR>|session sidB sent $NOW" "$(k5 | tr '\n' '|')$(bsb)" "sidB's pane is in copy mode: one -X cancel, then /compact and its CR; sent"
+# tmux's copy mode in sidB's pane (#149): the lap that finds it skips sidB, with no key and nothing on the board, and the
+# idle timer goes into sidB's own directory
+export SMART_COMPACT_TMUX_COPY_MODE_IDLE_SEC=3
+BCOPY="$BDIR/smart-compact-copy-mode"
+# gnudge <gate> <now>: mnudge from that gate's session; until <EPOCHREALTIME>: sleeps until then
+gnudge() { FAKE_ON_SEND="$CC_ON_SEND" FAKE_ON_CAPTURE="$CC_ON_CAPTURE" SMART_COMPACT_SELF="$1" icx "__round_nudge $2" 2>"$T/err"; }
+until_t() { sleep "$(awk -v a="$1" -v b="$EPOCHREALTIME" 'BEGIN { d = a - b; if (d < 0) d = 0; printf "%.2f", d }')"; }
+at() { awk -v a="$1" -v s="$2" 'BEGIN { printf "%.6f", a + s }'; }
+mdraft; echo 'copy-mode|0|4|26|0||||' > "$CC/copy-mode"; cc_draw
+t0=$EPOCHREALTIME; gnudge sidA "$NOW"
+ck nudge-copy-mode-skips "|started $NOW|yes|in copy mode|timer" "$(k5 | tr '\n' '|')|$(bd)|$(in_waiting "$NOW")|$([ -e "$CC/copy-mode" ] && echo in copy mode)|$([ -e "$BCOPY" ] && echo timer)" \
+  "sidB's pane is in copy mode: no key at all (no cancel, no /compact), nothing on the board, sidB still waited for, still in copy mode, the timer in sidB's directory"
+# another gate (sidC) looks next and goes on with the same timer: within the idle time (3 s) from sidA's look it skips too,
+# and once 3 s have passed since sidA's look, its own look leaves copy mode (a timer of its own would have started at
+# its first look, under 3 s before). (sidC is not a session of its own, so this nudge also picks sidA, whose pane has no
+# box: only sidB's keys and line are compared)
+gnudge sidC "$NOW"; t1=$EPOCHREALTIME
+w="$(k5 | tr '\n' '|')|$(bsb)|$([ -e "$CC/copy-mode" ] && echo in copy mode)"
+ck nudge-copy-mode-other-gate "||in copy mode|early" "$w|$(awk -v a="$t0" -v b="$t1" 'BEGIN { print (b - a < 2) ? "early" : "late " b - a }')" \
+  "sidC looks within the idle time after sidA's look: no key to sidB, no line for sidB on the board, still in copy mode"
+until_t "$(at "$t0" 3.4)"; gnudge sidC "$NOW"
+ck nudge-copy-mode-idle-sends "-X cancel|/compact|<CR>|session sidB sent $NOW|out|no timer" "$(k5 | tr '\n' '|')$(bsb)|$([ -e "$CC/copy-mode" ] && echo in || echo out)|$([ -e "$BCOPY" ] && echo timer || echo no timer)" \
+  "3.4 s after sidA's first look, sidC's look finds the user idle for the idle time: one -X cancel, then /compact and its CR, sent; the timer is gone"
+# the user moves the copy mode cursor between two laps: the idle time counts again from that change
+mdraft; echo 'copy-mode|0|4|26|0||||' > "$CC/copy-mode"; cc_draw
+t0=$EPOCHREALTIME; gnudge sidA "$NOW"
+until_t "$(at "$t0" 2)"; echo 'copy-mode|0|4|25|0||||' > "$CC/copy-mode"; cc_draw; gnudge sidA "$NOW"
+until_t "$(at "$t0" 4)"; gnudge sidA "$NOW"
+w="$(k5 | tr '\n' '|')|$(bd)|$([ -e "$CC/copy-mode" ] && echo in copy mode)"
+until_t "$(at "$t0" 5.6)"; gnudge sidA "$NOW"
+ck nudge-copy-mode-restarts "|started $NOW|in copy mode -X cancel|/compact|<CR>|session sidB sent $NOW" "$w $(k5 | tr '\n' '|')$(bsb)" \
+  "the cursor moves 2 s after the first look: 4 s after it (2 s after the move) still no key and nothing on the board; 5.6 s after it (3.6 s after the move) one -X cancel, /compact, sent"
+# the user leaves copy mode themselves: the next lap sends at once, with no cancel, and the timer is gone
+mdraft; echo 'copy-mode|0|4|26|0||||' > "$CC/copy-mode"; cc_draw
+gnudge sidA "$NOW"; rm -f "$CC/copy-mode"; cc_draw; gnudge sidA "$NOW"
+ck nudge-copy-mode-user-left "/compact|<CR>|session sidB sent $NOW|no timer" "$(k5 | tr '\n' '|')$(bsb)|$([ -e "$BCOPY" ] && echo timer || echo no timer)" \
+  "the user left copy mode after a skipped lap: the next lap types /compact and its CR with no -X cancel, sent; the timer is gone"
+unset SMART_COMPACT_TMUX_COPY_MODE_IDLE_SEC
 
 # /compact goes in but its CR does not (#100 review): no second Ctrl+S (it would stash /compact over the draft), the claim
 # and the draft file stay, so a later lap sends only the CR to the half-sent nudge and the draft can still be compared

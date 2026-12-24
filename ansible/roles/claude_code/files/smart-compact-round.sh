@@ -761,8 +761,9 @@ __round_nudge() {
   local self scan pid sid status waiting_for name name_source cwd roll transcript ctx hot mux need ph dir box i want got act ok claimed prev rc claim_id at
   local detail="${2:-}" have_detail=0 held='' want_id="${3:-}"
   local BOX_PLAN BOX_DRAFT_ROWS BOX_DRAFT_READABLE
-  # (another session's box: tmux's copy mode is left before each look)
-  local BOX_LEAVE_COPY_MODE=1
+  # (another session's box: tmux's copy mode is left only once its user is idle, timed in that session's
+  # directory, set for each candidate, so whichever gate looks next goes on with the same timer)
+  local BOX_LEAVE_COPY_MODE=idle BOX_COPY_MODE_DIR=''
   local -a pick_sid=() pick_mux=() pick_dir=() pick_pid=() mw=()
   [ "$#" -lt 2 ] || have_detail=1
   want="$(printf '%s' "/compact $SMART_COMPACT_NUDGE_COMPACT_TEXT" | LC_ALL=C tr -d ' \t\r\n')"
@@ -801,7 +802,7 @@ __round_nudge() {
     pick_sid+=("$sid") pick_mux+=("$mux") pick_dir+=("$dir") pick_pid+=("$pid")
   done 3<<< "$scan"
   for i in "${!pick_sid[@]}"; do
-    sid="${pick_sid[i]}"
+    sid="${pick_sid[i]}" BOX_COPY_MODE_DIR="${pick_dir[i]}"
     read -ra mw <<< "${pick_mux[i]}"
     box="$(__mux_inputbox_state "${mw[@]}" </dev/null 2>/dev/null)"
     act=type

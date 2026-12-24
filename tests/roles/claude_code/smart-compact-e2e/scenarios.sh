@@ -887,6 +887,56 @@ s_forced_copy_mode_after_compact() {
   ok "the draft was never submitted" turns_lack "my draft text"
 }
 
+# ---- tmux's copy mode in the planned flow (#150): stopped waits for the user instead of taking over ----
+# The planned flow is put in stopped as the agent stops; idle_prompt comes 5 s after the turn (stopped's timeout is
+# 5 + 20 s), the pane in copy mode. The user moves the cursor every 2 s for 30 s, past that timeout: copy mode stays,
+# nothing is compacted, `smart-compact status` says it waits for the user. Once they stop, copy mode is left no
+# sooner than the idle time (6 s) and the flow types its /compact. (Scrolling changes nothing Claude Code's
+# alternate screen shows, so the user's moves are cursor moves and a selection.)
+_no_suppress() { ! _state_has '^suppress=1$'; }
+s_planned_copy_mode() {
+  e2e_setup
+  jq '.messageIdleNotifThresholdMs = 5000' "$HOME/.claude.json" > "$E/c.json" && mv "$E/c.json" "$HOME/.claude.json"
+  echo "export SMART_COMPACT_TMUX_COPY_MODE_IDLE_SEC=6" >> "$E/env.sh"
+  e2e_launch
+  turn "warm up"
+  e2e_wait 20 _at_least_idles 1 || bad "$SCEN" "warm up" "no idle_prompt after the warm-up turn"
+  local f n i last k t0
+  f="$(ls /tmp/claude-"$(id -u)"/*/*/smart-compact-state)"
+  n="$(_idles)"
+  turn "second"
+  sleep 1   # (the Stop hook of that turn is over before the state is written)
+  # (on top of the state as it is, so the session's mux stays known: a later line wins)
+  { cat "$f"; printf '%s\n' phase=stopped kind=planned "phase_at=$(date +%s)"; } > "$f.tmp" && mv "$f.tmp" "$f"
+  t0=$EPOCHREALTIME
+  tmux copy-mode -t "$PANE"
+  e2e_wait 20 _at_least_idles $((n + 1)) || bad "$SCEN" "idle_prompt" "none after the second turn"
+  e2e_wait 10 _state_has '^box_wait_pid=[1-9]' || bad "$SCEN" "follower" "the flow did not wait for the user"
+  local -a acts=(cursor-up cursor-up begin-selection cursor-left cursor-up cursor-right clear-selection cursor-up cursor-up cursor-down cursor-up cursor-up cursor-up cursor-down cursor-up)
+  for k in "${acts[@]}"; do
+    sleep 2; tmux send-keys -t "$PANE" -X "$k"; last=$EPOCHREALTIME
+    _in_copy || break
+  done
+  snap active
+  note "the user worked in copy mode for $(awk -v a="$t0" -v b="$last" 'BEGIN { printf "%.1f", b - a }') s after stopped began (its timeout 25 s)"
+  ok "while the user works in copy mode: still in copy mode" _in_copy
+  ok "while the user works in copy mode: no /compact" test "$(compacts)" = 0
+  ok "while the user works in copy mode: still stopped" _state_has '^phase=stopped$'
+  ok "while the user works in copy mode: no suppress" _no_suppress
+  ok "while the user works in copy mode: the follower still waits" _state_has '^box_wait_pid=[1-9]'
+  smart-compact status > "$E/status.txt" 2>&1
+  ok "smart-compact status says it waits for the user in copy mode" grep -q 'copy mode，等使用者離開才接著做' "$E/status.txt"
+  grep -q 'copy mode，等使用者離開才接著做' "$E/status.txt" || note "smart-compact status: $(tr '\n' '|' < "$E/status.txt")"
+  e2e_wait 20 _out_of_copy || bad "$SCEN" "idle" "copy mode not left 20 s after the last change"
+  i="$(awk -v a="$last" -v b="$EPOCHREALTIME" 'BEGIN { printf "%.1f", b - a }')"
+  note "copy mode left ${i} s after the last change (idle time 6 s)"
+  ok "copy mode left no sooner than the idle time after the last change" awk -v d="$i" 'BEGIN { exit !(d >= 5.9) }'
+  wait_event 40 PostCompact 1 || bad "$SCEN" "PostCompact" "none in 40 s"
+  snap after
+  ok "the planned flow compacted once" test "$(compacts)" = 1
+  ok "the copy mode follower ran and is done (restore log)" bash -c 'grep -q "copy mode follower done" <(cat /tmp/claude-$(id -u)/*/*/smart-compact-restore.log)'
+}
+
 # ---- an open dialog: no Ctrl+S, no /compact until it is gone (spec, dialog section) ----
 s_dialog_draft() {
   e2e_setup

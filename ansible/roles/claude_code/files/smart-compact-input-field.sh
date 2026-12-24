@@ -950,14 +950,19 @@ __send_token_live() {
 }
 
 # __send_busy <session dir>: 0 while a live control process holds that session's mark or its taken mark,
-# that is, a send into it is under way.
+# that is, a send into it is under way; and while a mark no hook has taken yet has its Enter note
+# (smart-compact-send-entered) younger than SMART_COMPACT_SEND_RELEASE_TTL_SEC, whose control was killed after the
+# Enter: that draft's hook may still come and take a new send's mark.
 __send_busy() {
-  local f t
+  local f t e=''
   for f in "$1/smart-compact-send-mark" "$1/smart-compact-send-taken"; do
     t=''; { read -r t < "$f"; } 2>/dev/null
     [ -n "$t" ] && __send_token_live "$t" && return 0
   done
-  return 1
+  t=''; { read -r t < "$1/smart-compact-send-mark"; } 2>/dev/null
+  { read -r e < "$1/smart-compact-send-entered"; } 2>/dev/null
+  [ -n "$t" ] && [ "$t" = "$e" ] \
+    && [ $(( $(date +%s) - $(stat -c %Y "$1/smart-compact-send-entered" 2>/dev/null || echo 0) )) -lt "$SMART_COMPACT_SEND_RELEASE_TTL_SEC" ]
 }
 
 # __send_draft_hook <session dir>: on UserPromptSubmit (INPUT is the payload). 0 when this prompt is the
@@ -1215,9 +1220,8 @@ __send_draft() {
   __mux_cr "$@" || { rm -f "$SEND_MARK" "$SEND_ENTERED"; return 1; }
   SEND_PRE="$pre" SEND_WANT="$want" SEND_TEXT_RAW="$text" __send_steps "$@"; rc=$?
   __send_backup_take
-  __send_release
+  __send_release || echo "smart-compact: the release of the draft could not be written; its Enter note stays for the hook" >&2
   t=''; { read -r t < "$SEND_EXTEND"; } 2>/dev/null; [ "${t% *}" != "$SEND_TOK" ] || rm -f "$SEND_EXTEND"
-  [ "$(cat "$SEND_ENTERED" 2>/dev/null)" != "$SEND_TOK" ] || rm -f "$SEND_ENTERED"
   if __send_target_gone; then
     for f in "$SEND_MARK" "$SEND_TAKEN" "$SEND_RELEASE"; do
       [ "$(cat "$f" 2>/dev/null)" != "$SEND_TOK" ] || rm -f "$f"
@@ -1523,8 +1527,12 @@ __send_pause() {
   [ -z "${SEND_ON_PAUSE:-}" ] || "$SEND_ON_PAUSE" "$1" || true
 }
 
-# __send_release: the hook may block now (given up, it blocks whenever it runs).
+# __send_release: the hook may block now (given up, it blocks whenever it runs). Once the release is written, this
+# send's Enter note goes: the release covers a late hook from then on. 1 when it could not be written (the note stays).
 __send_release() {
   local tmp
-  tmp="$(mktemp "$SEND_RELEASE.XXXXXX" 2>/dev/null)" && { printf '%s\n' "$SEND_TOK" > "$tmp" && mv -f "$tmp" "$SEND_RELEASE" || rm -f "$tmp"; } 2>/dev/null
+  tmp="$(mktemp "$SEND_RELEASE.XXXXXX" 2>/dev/null)" \
+    && { printf '%s\n' "$SEND_TOK" > "$tmp" && mv -f "$tmp" "$SEND_RELEASE" || { rm -f "$tmp"; false; }; } 2>/dev/null || return 1
+  [ "$(cat "$SEND_ENTERED" 2>/dev/null)" != "$SEND_TOK" ] || rm -f "$SEND_ENTERED"
+  return 0
 }

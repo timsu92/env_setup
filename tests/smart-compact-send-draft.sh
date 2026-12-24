@@ -143,6 +143,18 @@ sleep 0.5
 ck hook-foreign-release-ignored "alive" "$(alive)"
 hook_done 3
 
+# (fix1 round 2) the release: the Enter note goes only once the release is out; a release that cannot be written
+# returns 1 and leaves the note for a late hook of the draft
+mkdir -p "$T/badmv"; printf '#!/bin/bash\ncase "${*: -1}" in *smart-compact-send-release) exit 1 ;; esac\nexec /bin/mv "$@"\n' > "$T/badmv/mv"; chmod +x "$T/badmv/mv"
+# rel_try: __send_release of a send whose Enter note is there, its rc, then the release and the note left
+rel_try() { reset; bash -c '. "$1"; SEND_DIR="$2" SEND_TOK="7 8 9"; __send_draft_files "$SEND_DIR"; echo "$SEND_TOK" > "$SEND_ENTERED"
+  __send_release; printf "rc=%s" "$?"' _ "$T/smart-compact-common.sh" "$SDIR" > "$T/rel.out"
+  printf ' release=%s entered=%s' "$(cat "$RELEASE" 2>/dev/null)" "$(cat "$SDIR/smart-compact-send-entered" 2>/dev/null)" >> "$T/rel.out"; }
+rel_try
+ck send-release-drops-enter-note "rc=0 release=7 8 9 entered=" "$(cat "$T/rel.out")"
+OLDPATH="$PATH"; PATH="$T/badmv:$PATH"; rel_try; PATH="$OLDPATH"
+ck send-release-fails-keeps-enter-note "rc=1 release= entered=7 8 9" "$(cat "$T/rel.out")"
+
 # ---- the control side: the forced flow under a stash hint (spec F's seven steps) ----
 HINT='  draft stashed · ctrl+s to restore'
 # sd <draft rows...>: the draft in the box, the user's own stash in the slot (hint shown), the entry hook behind
@@ -193,6 +205,20 @@ IDLE=1 sd 'my own stash'; seq_set "switch 2" "switch 2" "switch 2"
 SMART_COMPACT_SEND_WAIT_SEC=2 send PreToolUse --arg tool_name Bash; cc_settle
 ck send-stash-equals-draft "keys=<CR> sent= switched=cswap switch 2 phase=standby" "keys=$(k1) sent=$(cc_sent) switched=$(switched) phase=$(hw phase)"
 ck send-stash-equals-draft-box "my own stash|my own stash" "$(cc_rows | paste -sd'|')"
+
+# (fix1 round 2) an earlier send's control pressed Enter on its draft and was killed, and that draft's hook has not taken
+# the mark yet: no new send starts in this pane (nothing pressed, the mark and its Enter note left as they are), so the
+# late hook cannot take a new send's mark and leave the new draft without one
+# (a process that ended by itself: one killed before its exec would run this script's EXIT trap)
+sh -c : & dead=$!; wait "$dead"
+sd 'fix the bug'; printf '%s 1 %s\n' "$dead" "$(( $(date +%s) - 5 ))" > "$MARK"; cp "$MARK" "$SDIR/smart-compact-send-entered"; old="$(cat "$MARK")"
+send PreToolUse --arg tool_name Bash; sleep 0.5
+ck send-earlier-enter-pending-not-sent "keys= mark=$old entered=$old box=fix the bug" "keys=$(k1) mark=$(cat "$MARK" 2>/dev/null) entered=$(cat "$SDIR/smart-compact-send-entered" 2>/dev/null) box=$(cc_rows)"
+stop_follower
+# ... once that note is older than SMART_COMPACT_SEND_RELEASE_TTL_SEC it holds nothing back: the send goes as usual
+sd 'fix the bug'; printf '%s 1 %s\n' "$dead" "$(( $(date +%s) - 2000 ))" > "$MARK"; cp "$MARK" "$SDIR/smart-compact-send-entered"; touch -d '-11 minutes' "$SDIR/smart-compact-send-entered"
+send PreToolUse --arg tool_name Bash; cc_settle
+ck send-old-enter-note-sends "<CR> /compact <CR> C-s|fix the bug|none" "$(k1)|$(cc_rows)|$([ -e "$SDIR/smart-compact-send-entered" ] && echo entered || echo none)"
 
 # a draft that starts with / would run as a command: not sent, the box is left to the follower that waits for it
 sd '/clear now'

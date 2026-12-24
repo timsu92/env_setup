@@ -642,13 +642,6 @@ __prompt_box_read() {
 # the box's text with every space and row break taken out, so one cut anywhere is found as well.
 SMART_COMPACT_PLACEHOLDER_RE='\[(Pastedtext#[0-9]+(\+[0-9]+lines)?|Image#[0-9]+|\.\.\.Truncatedtext#[0-9]+\+[0-9]+lines\.\.\.|'$'\xe2\x9c\xa6''Teamsetupguide#[0-9]+)\]'
 
-# __box_has_placeholder <socket> <pane>: 0 when the box shows a placeholder (SMART_COMPACT_PLACEHOLDER_RE), or cannot be read.
-__box_has_placeholder() {
-  local r
-  r="$(__mux_box_read "$1" "$2")" || return 0
-  case "$r" in *$'\n'*) r="${r#*$'\n'}" ;; *) r='' ;; esac
-  __rows_have_placeholder "$r"
-}
 # __rows_have_placeholder <rows>: 0 when rows already read (as __mux_box_read gives them, without its first line) hold a
 # placeholder.
 __rows_have_placeholder() {

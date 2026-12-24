@@ -152,8 +152,7 @@ __forced_draft_plan() {
 }
 
 # __forced_draft_write: DRAFT_FILE from BOX_PLAN and the BOX_DRAFT_* (none: no file). A send's draft
-# comes back by itself and is not compared; its `mode=send` file only says that the user's stash can come
-# back above a prompt blocked later (FORCED_draft_maybe).
+# comes back by itself and is not compared; its `mode=send` file only says that the draft was sent.
 __forced_draft_write() {
   if [ "$BOX_PLAN" = send ]; then BOX_DRAFT_ROWS='' BOX_DRAFT_READABLE=0 __box_draft_write "$DRAFT_FILE"; return 0; fi
   __box_draft_write "$DRAFT_FILE"
@@ -1019,11 +1018,6 @@ __forced_after_prompt() {
     __forced_hint_recheck "$@"
     if [ "$FORCED_CMP" = typed ]; then __forced_prompt_note "$SMART_COMPACT_PROMPT_UNDER_HINT" 1; return 0; fi
   fi
-  # (after a stash, a placeholder in the box is no proof it is the prompt: it matches any paste or image of the prompt,
-  # and the user may have pasted during the compact; a box that cannot be read for it counts as one)
-  if [ "$how" = restore ] && [ "$FORCED_CMP" = same ] && __box_has_placeholder "$2" "$3"; then
-    __forced_prompt_note "input box: a placeholder (a paste, an image or a truncated text) that may not be the prompt's" 1; return 0
-  fi
   if [ "$FORCED_CMP" = empty ] && [ "$lost" = 1 ]; then
     if ! __forced_still empty "$@"; then
       __forced_prompt_note "input box: $FORCED_STILL" 1; return 0
@@ -1560,8 +1554,9 @@ __forced_foreign_after() {
   backend="$(__mux_backend)"
   read -r -a bw <<< "$backend"
   if [ -n "$DF_rid" ]; then
-    # (a nudge stashed a draft, even when it is not compared below: it can come back above a blocked prompt)
-    FORCED_draft_maybe=1
+    # (a nudge stashed a draft, even when it is not compared below: it can come back above a blocked prompt; a sent one is
+    # back already)
+    [ "$DF_mode" = send ] || FORCED_draft_maybe=1
     __round_read
     if [ "$DF_mode" = retype ] || [ "$DF_mode" = retype-pending ]; then
       __forced_legacy_draft_note
@@ -1668,8 +1663,8 @@ __on_post_compact() {
     FORCED_draft_readable="$(sed -n '2s/^readable=//p' "$DRAFT_FILE" 2>/dev/null)"
     # (a stamp line, which only a nudge's file has, is not a row)
     FORCED_draft_rows="$(sed '1,2d; 3{/^round=[^ ]* at=[0-9]*$/d}' "$DRAFT_FILE" 2>/dev/null)"
-    # (a sent draft is back already: nothing to compare, but the stash may come back above a blocked prompt)
-    if [ "$FORCED_draft_mode" = send ]; then FORCED_draft_mode='' FORCED_draft_rows='' FORCED_draft_maybe=1; fi
+    # (a sent draft is back already: nothing to compare)
+    if [ "$FORCED_draft_mode" = send ]; then FORCED_draft_mode='' FORCED_draft_rows=''; fi
   fi
   # Idle first: the text sent below must find no flow running. Going idle
   # clears interrupted, so __forced_resume reads the copy.

@@ -1143,6 +1143,8 @@ __planned_box_exact() {
   PLANNED_BOX_STATE=copy
   ! __box_in_copy_mode "$2" "$3" || return 1
   PLANNED_BOX_STATE="$(__mux_inputbox_state "$@")"
+  # (copy mode entered again between the two queries reads as unsure: it is waited for, not taken as unreadable)
+  if [ "$PLANNED_BOX_STATE" = unsure ] && __box_in_copy_mode "$2" "$3"; then PLANNED_BOX_STATE=copy; return 1; fi
   # (the text alone reads as a draft; a box drawn without the cursor after it can read as a placeholder)
   case "$PLANNED_BOX_STATE" in draft|placeholder) ;; *) return 1 ;; esac
   r="$(__mux_box_read "$2" "$3")" || { PLANNED_BOX_STATE=unsure; return 1; }
@@ -1202,7 +1204,8 @@ __planned_cr_cleanup() {
     while __box_in_copy_mode "$2" "$3"; do
       __proc_claude_alive || return 0
       if [ "$(date +%s)" -ge "$end" ]; then
-        echo "smart-compact: copy mode lasted past ${SMART_COMPACT_SEND_COPY_MODE_MAX_SEC} s; the typed text may still be in the box" >&2
+        echo "smart-compact: copy mode lasted past ${SMART_COMPACT_SEND_COPY_MODE_MAX_SEC} s, so the box was not cleared; it may still hold: $PLANNED_CR_TEXT" >&2
+        echo "smart-compact: Enter would send it (/compact compacts the conversation, 繼續 makes the agent go on); clear it if that is not wanted" >&2
         return 0
       fi
       sleep "$SMART_COMPACT_SEND_POLL_SEC"
@@ -1216,23 +1219,32 @@ __planned_cr_cleanup() {
     if [ -n "$why" ]; then __unlock; echo "smart-compact: $why; the typed text may still be in the box" >&2; return 0; fi
     # (copy mode again since the look above: wait for it once more)
     if __box_in_copy_mode "$2" "$3"; then __unlock; continue; fi
-    st="$(__mux_inputbox_state "$@")"
+    # (as __send_look: a message queued above the box does not make the box unreadable)
+    st="$(BOX_QUEUED_OK=1 __mux_inputbox_state "$@")"
     case "$st" in
       empty|placeholder|draft) ;;
-      *) __unlock; echo "smart-compact: the box cannot be read ($st); the typed text may still be in it" >&2; return 0 ;;
+      *) __unlock; echo "smart-compact: the box cannot be read ($st); it may still hold: $PLANNED_CR_TEXT" >&2; return 0 ;;
     esac
-    r="$(__mux_box_read "$2" "$3")" || { __unlock; [ "$st" = draft ] && echo "smart-compact: the box cannot be read; the typed text may still be in it" >&2; return 0; }
+    r="$(__mux_box_read "$2" "$3")" || { __unlock; [ "$st" = empty ] || echo "smart-compact: the box cannot be read; it may still hold: $PLANNED_CR_TEXT" >&2; return 0; }
     read -r _ more pasted _ <<< "${r%%$'\n'*}"
     case "$r" in *$'\n'*) rows="${r#*$'\n'}" ;; *) rows='' ;; esac
     text="$(printf '%s' "$rows" | LC_ALL=C tr -d ' \t\r\n')"
-    if [ "$st" != draft ] || [ -z "$text" ]; then
+    # (a placeholder is no empty box: the text alone with the cursor at its start reads as one, so its rows are
+    # compared as a draft's; a suggestion of Claude Code's is not the start of the text and ends it below)
+    if [ "$st" = empty ] || [ -z "$text" ] || { [ "$st" = placeholder ] && [ "${want#"$text"}" = "$want" ]; }; then
       __unlock; [ "$i" = 0 ] || echo "smart-compact: the typed text left in the box was cleared" >&2; return 0
     fi
     if [ "$more" != 0 ] || [ "$pasted" != 0 ]; then
-      __unlock; echo "smart-compact: the box is not shown whole; the typed text may still be in it" >&2; return 0
+      __unlock; echo "smart-compact: the box is not shown whole; it may still hold: $PLANNED_CR_TEXT" >&2; return 0
     fi
     # (the first key only on the text itself; then only while what is left is its start)
-    if { [ "$i" = 0 ] && [ "$text" != "$want" ]; } || [ "${want#"$text"}" = "$want" ]; then __unlock; return 0; fi
+    if { [ "$i" = 0 ] && [ "$text" != "$want" ]; } || [ "${want#"$text"}" = "$want" ]; then
+      __unlock
+      if [ "$i" = 0 ]; then echo "smart-compact: the box holds other text than the typed one; nothing cleared" >&2
+      else echo "smart-compact: stopped clearing: what is left is not the start of the typed text; the box may still hold: $(printf '%s' "$rows" | tr '\n' ' ')" >&2
+      fi
+      return 0
+    fi
     __mux_key "$@" C-e C-u || { __unlock; return 0; }
     __unlock
     i=$((i + 1))

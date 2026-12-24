@@ -2221,18 +2221,21 @@ import os, sys
 d = os.environ["FAKE_SCREEN_DIR"]; scr = d + "/%3"; cur = d + "/%3.cursor"
 a = sys.argv[1:]
 R = "─" * 10; P = "❯\u00a0"
-def rows():
-    L = open(scr, encoding="utf-8").read().split("\n")
-    out = []
-    for l in L[1:]:
+# the lines above the box (a queued message, say) are kept as they are
+def split():
+    L = open(scr, encoding="utf-8").read().rstrip("\n").split("\n")
+    t = next(i for i, l in enumerate(L) if l.startswith(P))
+    out = [L[t][2:]]
+    for l in L[t + 1:]:
         if l.startswith("──"): break
         out.append(l[2:])
-    return out
-def draw(rs, mode):
+    return L[:t - 1], out
+def draw(rs, mode, head=None):
+    if head is None: head = split()[0] if os.path.exists(scr) and P in open(scr, encoding="utf-8").read() else []
     rs = rs or [""]
-    open(scr, "w", encoding="utf-8").write("\n".join([R, P + rs[0]] + ["  " + r for r in rs[1:]] + [R]) + "\n")
+    open(scr, "w", encoding="utf-8").write("\n".join(head + [R, P + rs[0]] + ["  " + r for r in rs[1:]] + [R]) + "\n")
     x = 2 if rs == [""] else 2 + len(rs[-1])
-    open(cur, "w").write("%d %d %d\n" % (x, len(rs), mode))
+    open(cur, "w").write("%d %d %d\n" % (x, len(head) + len(rs), mode))
 def mode():
     return open(cur).read().split()[2]
 if "-X" in a and "cancel" in a:
@@ -2243,7 +2246,10 @@ elif "-l" in a and a[-1] != "\r":
     if os.environ.get("WRAP_TAKEOVER"):
         open(os.environ["WRAP_TAKEOVER"], "a").write("phase=standby\n")
 elif "C-e" in a and "C-u" in a:
-    rs = rows(); draw(rs[:-1], int(mode()))
+    head, rs = split(); rs = rs[:-1]
+    # (WRAP_ALTER: the first row is changed as the first row is cleared, as if the user had typed into it)
+    if os.environ.get("WRAP_ALTER") and rs: rs[0] = "user words"
+    draw(rs, int(mode()), head)
 WRAP
 cm_box_empty() { [ "$(sed -n 2p "$CMD_DIR/%3")" = "❯$NB" ] && [ "$(wc -l < "$CMD_DIR/%3")" = 3 ]; }
 cm_clears() { grep -c ' send-keys -t %3 C-e C-u$' "$FAKE_LOG"; }
@@ -2293,6 +2299,82 @@ SEND_CWD="$R" send UserPromptSubmit --arg prompt "one more thing"
 read -r cx cy _ < "$CMD_DIR/%3.cursor"; echo "$cx $cy 0" > "$CMD_DIR/%3.cursor"
 cm_until 5 cm_gone "$cmp" || true
 ck "pc-copy-mode-cr-taken-over" "1|empty" "$(cm_clears)|$(cm_box_empty && echo empty)"
+# (round 4) copy mode entered again between the last look's mode query and its box read (the box then reads unsure):
+# waited for, not taken over; the CR once it is over
+printf '%s\n' "7 1 1" > "$T/cm-reenter-cursor"
+export FAKE_ON_CAPTURE="[ -e '$T/cm-reenter' ] && rm -f '$T/cm-reenter' && cp '$T/cm-reenter-cursor' '$CMD_DIR/%3.cursor'; true"
+export FAKE_ON_SEND='case " $* " in *" -X cancel "*) echo "2 1 0" > "$FAKE_SCREEN_DIR/%3.cursor" ;; *" -l -t %3 繼續 "*) echo "2 1 1" > "$FAKE_SCREEN_DIR/%3.cursor" ;; esac'
+cp "$T/screen-empty" "$CMD_DIR/%3"; echo "2 1 0" > "$CMD_DIR/%3.cursor"
+pchist 9
+SMART_COMPACT_TMUX_COPY_MODE_IDLE_SEC=60 pc_bg; pc_wait 10
+cm_until 3 cm_alive || true
+cmp="$(st box_wait_pid)"
+flock "$SDIR/smart-compact-state.lock" sleep 2 & LKP=$!
+sleep 0.3
+echo "7 1 0" > "$CMD_DIR/%3.cursor"
+sleep 1
+touch "$T/cm-reenter"
+wait "$LKP"
+sleep 1
+ck "pc-copy-mode-cr-reenter-no-cr" "1" "$(cm_keys | wc -l | tr -d ' ')"
+st_all "pc-copy-mode-cr-reenter-waits" "phase=continuing suppress=0 inputbox_fail=0"
+kill -0 "$cmp" 2>/dev/null && pass "pc-copy-mode-cr-reenter-follower" "still waits" || bad "pc-copy-mode-cr-reenter-follower" "still waits" "ended"
+echo "7 1 0" > "$CMD_DIR/%3.cursor"
+cm_until 5 cm_sent || true
+ck "pc-copy-mode-cr-reenter-continue" "$EXP_CONT" "$(cm_keys)"
+unset FAKE_ON_CAPTURE
+export FAKE_ON_SEND='python3 "$T/wrapsim" "$@"'
+# cm_left [<x>]: the user leaves copy mode, the cursor where it was (or in column <x>)
+cm_left() { local cx cy; read -r cx cy _ < "$CMD_DIR/%3.cursor"; echo "${1:-$cx} $cy 0" > "$CMD_DIR/%3.cursor"; }
+# cm_taken_cont: PostCompact's 繼續 typed and held by copy mode, then the user takes over (standby); the follower in CMP
+cm_taken_cont() {
+  cp "$T/screen-empty" "$CMD_DIR/%3"; echo "2 1 0" > "$CMD_DIR/%3.cursor"
+  pchist 9
+  FAKE_ECHO_TYPED='' WRAP_COPY=1 SMART_COMPACT_TMUX_COPY_MODE_IDLE_SEC=60 pc_bg; pc_wait 10
+  cm_until 3 cm_alive || true
+  cmp="$(st box_wait_pid)"
+  SEND_CWD="$R" send UserPromptSubmit --arg prompt "one more thing"
+}
+# (round 4) a message queued above the box since: the box is still read (as an empty one is with one queued), 繼續 cleared
+cm_taken_cont
+python3 - "$CMD_DIR/%3" <<'PYQ'
+import sys
+p = sys.argv[1]; L = open(p, encoding="utf-8").read().split("\n")
+open(p, "w", encoding="utf-8").write("\n".join(["❯ during-hook", "  ⎿  Queued · ctrl+x ctrl+s to send now"] + L))
+PYQ
+read -r cx cy _ < "$CMD_DIR/%3.cursor"; echo "$cx $((cy + 2)) 0" > "$CMD_DIR/%3.cursor"
+cm_until 5 cm_gone "$cmp" || true
+ck "pc-copy-mode-cr-queued-cleared" "1|queued kept" "$(cm_clears)|$(grep -q 'Queued' "$CMD_DIR/%3" && echo 'queued kept')"
+grep -q 'the typed text left in the box was cleared' "$SDIR/smart-compact-restore.log" && pass "pc-copy-mode-cr-queued-log" "cleared" || bad "pc-copy-mode-cr-queued-log" "cleared" "$(tail -3 "$SDIR/smart-compact-restore.log")"
+# (round 4) the cursor at the start of the single row 繼續 (it reads as a placeholder): cleared all the same
+cm_taken_cont
+cm_left 2
+cm_until 5 cm_gone "$cmp" || true
+ck "pc-copy-mode-cr-placeholder-cleared" "1|empty" "$(cm_clears)|$(cm_box_empty && echo empty)"
+grep -q 'the typed text left in the box was cleared' "$SDIR/smart-compact-restore.log" && pass "pc-copy-mode-cr-placeholder-log" "cleared" || bad "pc-copy-mode-cr-placeholder-log" "cleared" "$(tail -3 "$SDIR/smart-compact-restore.log")"
+# (round 4) what is left is no longer the start of the typed text halfway through: it stops, and says what may be left
+cp "$T/screen-empty" "$CMD_DIR/%3"; echo "2 1 0" > "$CMD_DIR/%3.cursor"
+seed 20; set_state phase=stopped; : > "$FAKE_LOG"
+FAKE_ECHO_TYPED='' WRAP_COPY=1 WRAP_ALTER=1 SMART_COMPACT_TMUX_COPY_MODE_IDLE_SEC=60 SEND_CWD="$R" send Notification --arg notification_type idle_prompt
+cm_until 3 cm_alive || true
+cmp="$(st box_wait_pid)"
+SEND_CWD="$R" send UserPromptSubmit --arg prompt "one more thing"
+cm_left
+cm_until 5 cm_gone "$cmp" || true
+ck "idle-copy-mode-cr-stopped-clearing" "1" "$(cm_clears)"
+grep -q 'stopped clearing: .*may still hold: user words' "$SDIR/smart-compact-restore.log" && pass "idle-copy-mode-cr-stopped-clearing-log" "noted" || bad "idle-copy-mode-cr-stopped-clearing-log" "noted with what is left" "$(tail -3 "$SDIR/smart-compact-restore.log")"
+# (round 4) copy mode outlasts SMART_COMPACT_SEND_COPY_MODE_MAX_SEC: nothing cleared, the log names the text and what
+# Enter would do with it
+cp "$T/screen-empty" "$CMD_DIR/%3"; echo "2 1 0" > "$CMD_DIR/%3.cursor"
+pchist 9
+FAKE_ECHO_TYPED='' WRAP_COPY=1 SMART_COMPACT_SEND_COPY_MODE_MAX_SEC=1 SMART_COMPACT_TMUX_COPY_MODE_IDLE_SEC=60 pc_bg; pc_wait 10
+cm_until 3 cm_alive || true
+cmp="$(st box_wait_pid)"
+SEND_CWD="$R" send UserPromptSubmit --arg prompt "one more thing"
+cm_until 5 cm_gone "$cmp" || true
+ck "pc-copy-mode-cr-past-limit-not-cleared" "0" "$(cm_clears)"
+grep -q 'may still hold: 繼續' "$SDIR/smart-compact-restore.log" && grep -q 'Enter would send it' "$SDIR/smart-compact-restore.log" \
+  && pass "pc-copy-mode-cr-past-limit-log" "the text and what Enter does" || bad "pc-copy-mode-cr-past-limit-log" "the text and what Enter does" "$(tail -3 "$SDIR/smart-compact-restore.log")"
 unset FAKE_SCREEN_DIR FAKE_ON_SEND SMART_COMPACT_BOX_POLL_SEC
 FAKE_SCREEN="$T/screen-empty" FAKE_CURSOR="2 1 0"; export FAKE_SCREEN FAKE_CURSOR
 

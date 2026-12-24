@@ -1114,6 +1114,7 @@ __planned_before_cr() {
 
 # __planned_cr_wait_here <backend words...>: a follower that typed the text waits for copy mode to end itself: its pid in
 # box_wait_pid (while the phase is still this flow's PLANNED_CR_PHASE and nobody else waits), then the follower's loop.
+# A flow that moved on already only gets the typed text cleared (__planned_cr_cleanup).
 __planned_cr_wait_here() {
   local got=0
   __lock "$LOCK" || return 0
@@ -1125,26 +1126,45 @@ __planned_cr_wait_here() {
   fi
   PLANNED_FOLLOW_AT="$SC_phase_at"
   __unlock
-  [ "$got" = 1 ] || { echo "smart-compact: the CR could not wait for copy mode; no CR" >&2; return 0; }
+  if [ "$got" != 1 ]; then
+    echo "smart-compact: the CR could not wait for copy mode (the flow moved on, or the state could not take it); no CR" >&2
+    __planned_cr_cleanup "$@"
+    return 0
+  fi
   __planned_follow_loop "$PLANNED_CR_PHASE" cr "$@"
 }
 
-# __planned_cr_go <backend words...>: the CR of PLANNED_CR_TEXT once copy mode is over, only when the flow is still the
-# one that typed it (phase, phase_at, box_wait_pid this follower) and the box holds exactly that text (spaces and
-# newlines aside), the way __box_shows compares. The CR goes out under the lock, with phase_at stamped anew. Otherwise
-# no CR: the text, when it is still alone in a box that can be read and the flow no longer wants it, is cleared
-# (Ctrl+E Ctrl+U); a flow still waiting for it takes over (unreadable box: with inputbox_fail). rc 3: copy mode again.
-__planned_cr_go() {
-  local box t want own=0
-  box="$(__planned_look "$@")"
-  [ "$box" != copy ] || return 3
+# __planned_box_exact <backend words...>: one look (the caller holds the lock and sends the CR right after): 0 when the
+# pane is in no mode and the box holds exactly PLANNED_CR_TEXT (spaces and newlines aside, as __box_shows compares),
+# shown whole (no `↑`/`↓ N more`, no paste placeholder). Else 1, with PLANNED_BOX_STATE: copy (copy mode again),
+# overflow (a box not shown whole), or the box's state (a text other than the typed one reads as draft).
+__planned_box_exact() {
+  local r more pasted rows want
+  PLANNED_BOX_STATE=copy
+  ! __box_in_copy_mode "$2" "$3" || return 1
+  PLANNED_BOX_STATE="$(__mux_inputbox_state "$@")"
+  # (the text alone reads as a draft; a box drawn without the cursor after it can read as a placeholder)
+  case "$PLANNED_BOX_STATE" in draft|placeholder) ;; *) return 1 ;; esac
+  r="$(__mux_box_read "$2" "$3")" || { PLANNED_BOX_STATE=unsure; return 1; }
+  read -r _ more pasted _ <<< "${r%%$'\n'*}"
+  [ "$more" = 0 ] && [ "$pasted" = 0 ] || { PLANNED_BOX_STATE=overflow; return 1; }
+  case "$r" in *$'\n'*) rows="${r#*$'\n'}" ;; *) rows='' ;; esac
   want="$(printf '%s' "$PLANNED_CR_TEXT" | LC_ALL=C tr -d ' \t\r\n')"
-  t="$(__mux_box_text "$2" "$3" | LC_ALL=C tr -d ' \t\r\n')"
+  [ "$(printf '%s' "$rows" | LC_ALL=C tr -d ' \t\r\n')" = "$want" ] || { PLANNED_BOX_STATE=draft; return 1; }
+}
+
+# __planned_cr_go <backend words...>: the CR of PLANNED_CR_TEXT once copy mode is over, only when the flow is still the
+# one that typed it (phase, phase_at, box_wait_pid this follower) and the box holds exactly that text, both checked
+# under the lock right before the CR (__planned_box_exact), with phase_at stamped anew. Otherwise no CR: a flow that
+# moved on gets the text cleared (__planned_cr_cleanup); one still waiting for it takes over (a box that cannot be read,
+# or is not shown whole, with inputbox_fail). rc 3: copy mode again.
+__planned_cr_go() {
+  local own=0
+  [ "$(__planned_look "$@")" != copy ] || return 3
   __lock "$LOCK" || return 0
   __state_read "$SDIR"
   [ "$SC_phase" = "$PLANNED_CR_PHASE" ] && __planned_owns && __planned_follower_owns && own=1
-  # (the text alone reads as a draft; a box drawn without the cursor after it can read as a placeholder)
-  if [ "$own" = 1 ] && { [ "$box" = draft ] || [ "$box" = placeholder ]; } && [ "$t" = "$want" ]; then
+  if [ "$own" = 1 ] && __planned_box_exact "$@"; then
     SC_box_wait_pid=0 SC_box_wait_start=0 SC_phase_at="$(date +%s)"
     __state_write "$SDIR"
     __mux_cr "$@"
@@ -1158,26 +1178,67 @@ __planned_cr_go() {
     __planned_cr_cleanup "$@"
     return 0
   fi
-  echo "smart-compact: copy mode over, but the box is not the typed text alone ($box): no CR" >&2
-  case "$box" in
+  [ "$PLANNED_BOX_STATE" != copy ] || return 3
+  echo "smart-compact: copy mode over, but the box is not the typed text alone ($PLANNED_BOX_STATE): no CR" >&2
+  case "$PLANNED_BOX_STATE" in
     empty|placeholder|draft|queued) __planned_takeover "$PLANNED_CR_PHASE" || true ;;
     *) __planned_takeover "$PLANNED_CR_PHASE" 1 || true ;;
   esac
 }
 
-# __planned_cr_cleanup <backend words...>: a CR follower whose flow moved on: once copy mode is over (looked at every
-# 0.5 s while claude runs), the typed text, when it is still alone in a box that can be read, is cleared (Ctrl+E
-# Ctrl+U), so the user's next Enter does not send it.
+# __planned_cr_cleanup <backend words...>: the typed text (PLANNED_CR_TEXT) of a flow that moved on is cleared, so the
+# user's next Enter does not send it. First copy mode has to be over (looked at every SMART_COMPACT_SEND_POLL_SEC, up to
+# SMART_COMPACT_SEND_COPY_MODE_MAX_SEC, then left with a note). Then, as __send_clear_text does: Ctrl+E Ctrl+U (one
+# screen row each), looked at again, and on only while what is left is the start of the text, 20 times at most. Each
+# key goes out under the state lock, only while no other flow types or waits at the box (to-compact, continuing,
+# queued, stopping, or someone else's live box_wait_pid), the box is shown whole, and at the first one it holds exactly
+# the text.
 __planned_cr_cleanup() {
-  local box t want
-  while __box_in_copy_mode "$2" "$3"; do __proc_claude_alive || return 0; sleep 0.5; done
-  box="$(__mux_inputbox_state "$@")"
+  local end i r more pasted rows st text want why=''
+  end=$(( $(date +%s) + SMART_COMPACT_SEND_COPY_MODE_MAX_SEC ))
   want="$(printf '%s' "$PLANNED_CR_TEXT" | LC_ALL=C tr -d ' \t\r\n')"
-  t="$(__mux_box_text "$2" "$3" | LC_ALL=C tr -d ' \t\r\n')"
-  if { [ "$box" = draft ] || [ "$box" = placeholder ]; } && [ "$t" = "$want" ]; then
-    __mux_key "$@" C-e C-u || true
-    echo "smart-compact: the typed text left alone in the box was cleared" >&2
-  fi
+  i=0
+  while [ "$i" -lt 20 ]; do
+    while __box_in_copy_mode "$2" "$3"; do
+      __proc_claude_alive || return 0
+      if [ "$(date +%s)" -ge "$end" ]; then
+        echo "smart-compact: copy mode lasted past ${SMART_COMPACT_SEND_COPY_MODE_MAX_SEC} s; the typed text may still be in the box" >&2
+        return 0
+      fi
+      sleep "$SMART_COMPACT_SEND_POLL_SEC"
+    done
+    __lock "$LOCK" || return 0
+    __state_read "$SDIR"
+    case "$SC_phase" in to-compact|continuing|queued|stopping) why="another flow is at the box ($SC_phase)" ;; esac
+    if [ "${SC_box_wait_pid:-0}" != 0 ] && [ "$SC_box_wait_pid" != "$BASHPID" ] && __pid_alive "$SC_box_wait_pid" "${SC_box_wait_start:-0}"; then
+      why="another process waits for the box"
+    fi
+    if [ -n "$why" ]; then __unlock; echo "smart-compact: $why; the typed text may still be in the box" >&2; return 0; fi
+    # (copy mode again since the look above: wait for it once more)
+    if __box_in_copy_mode "$2" "$3"; then __unlock; continue; fi
+    st="$(__mux_inputbox_state "$@")"
+    case "$st" in
+      empty|placeholder|draft) ;;
+      *) __unlock; echo "smart-compact: the box cannot be read ($st); the typed text may still be in it" >&2; return 0 ;;
+    esac
+    r="$(__mux_box_read "$2" "$3")" || { __unlock; [ "$st" = draft ] && echo "smart-compact: the box cannot be read; the typed text may still be in it" >&2; return 0; }
+    read -r _ more pasted _ <<< "${r%%$'\n'*}"
+    case "$r" in *$'\n'*) rows="${r#*$'\n'}" ;; *) rows='' ;; esac
+    text="$(printf '%s' "$rows" | LC_ALL=C tr -d ' \t\r\n')"
+    if [ "$st" != draft ] || [ -z "$text" ]; then
+      __unlock; [ "$i" = 0 ] || echo "smart-compact: the typed text left in the box was cleared" >&2; return 0
+    fi
+    if [ "$more" != 0 ] || [ "$pasted" != 0 ]; then
+      __unlock; echo "smart-compact: the box is not shown whole; the typed text may still be in it" >&2; return 0
+    fi
+    # (the first key only on the text itself; then only while what is left is its start)
+    if { [ "$i" = 0 ] && [ "$text" != "$want" ]; } || [ "${want#"$text"}" = "$want" ]; then __unlock; return 0; fi
+    __mux_key "$@" C-e C-u || { __unlock; return 0; }
+    __unlock
+    i=$((i + 1))
+    sleep "$SMART_COMPACT_SEND_POLL_SEC"
+  done
+  echo "smart-compact: the typed text could not be cleared in 20 tries; it may still be in the box" >&2
 }
 
 # __planned_copy_follow <phase> <go|cr> <backend words...>: a follower waits for the user in copy mode, its pid in
@@ -1185,14 +1246,16 @@ __planned_cr_cleanup() {
 # copy mode is over (stopped, continuing), `cr` sends the CR of the text typed for that phase (__planned_cr_go). One
 # that cannot be recorded is a takeover, as an unreadable box is; a live follower already there goes on waiting alone.
 __planned_copy_follow() {
-  local ph="$1" act="$2" fpid got=0 why
+  local ph="$1" act="$2" fpid got=0 why moved=0
   shift 2
   fpid="$(__planned_spawn_copy_wait "$ph" "$act" "$@")"
   if [ -n "$fpid" ] && __lock "$LOCK"; then
     __state_read "$SDIR"
     if __phase_ttl_check "$(date +%s)"; then
-      __state_write "$SDIR"
-    elif [ "$SC_phase" = "$ph" ] && __planned_owns; then
+      __state_write "$SDIR"; moved=1
+    elif [ "$SC_phase" != "$ph" ] || ! __planned_owns; then
+      moved=1
+    else
       # (this process's own pid: its wait for the box to show the text was over)
       if [ "$SC_box_wait_pid" = 0 ] || [ "$SC_box_wait_pid" = "$BASHPID" ] || ! __pid_alive "$SC_box_wait_pid" "${SC_box_wait_start:-0}"; then
         SC_box_wait_pid="$fpid" SC_box_wait_start="$(__proc_start "$fpid")"
@@ -1204,12 +1267,21 @@ __planned_copy_follow() {
     __unlock
   fi
   [ "$got" = 1 ] && return 0
+  # (a CR follower stays when its flow moved on or could not record it: it clears the typed text, __planned_cr_cleanup)
+  if [ "$act" = cr ] && [ -n "$fpid" ]; then
+    if [ "$got" = 2 ]; then why="another follower already waits"
+    elif [ "$moved" = 1 ]; then why="the flow moved on before it was recorded"
+    else why="the state could not take it"; fi
+    echo "smart-compact: copy mode follower $fpid not recorded ($why); it only clears the typed text" >> "$SDIR/smart-compact-restore.log" 2>/dev/null
+    [ "$moved" = 1 ] || [ "$got" = 2 ] || __planned_takeover "$ph" 1 || true
+    return 0
+  fi
   if [ -n "$fpid" ]; then
-    if [ "$got" = 2 ]; then why="another follower already waits"; else why="the state could not take it"; fi
+    if [ "$got" = 2 ]; then why="another follower already waits"; elif [ "$moved" = 1 ]; then why="the flow moved on before it was recorded"; else why="the state could not take it"; fi
     echo "smart-compact: copy mode follower $fpid ended by its hook: $why" >> "$SDIR/smart-compact-restore.log" 2>/dev/null
     kill -USR1 "$fpid" 2>/dev/null
   fi
-  [ "$got" = 2 ] && return 0
+  if [ "$got" = 2 ] || [ "$moved" = 1 ]; then return 0; fi
   echo "smart-compact: the input box is in copy mode, but no follower could wait for it; taking over" >&2
   __planned_takeover "$ph" 1 || true
 }

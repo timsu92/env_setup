@@ -2186,16 +2186,113 @@ cp "$T/screen-dialog-cm" "$CMD_DIR/%3"; echo "2 4 0" > "$CMD_DIR/%3.cursor"
 cm_until 5 cm_gone "$cmp" || true
 ck "pc-copy-mode-cr-dialog-no-cr" "1" "$(cm_keys | wc -l | tr -d ' ')"
 st_all "pc-copy-mode-cr-dialog-takeover" "phase=standby suppress=1 inputbox_fail=1"
-# ... or the user took the session over meanwhile: no CR, and 繼續, still alone in the box, is cleared
+# (round 3) the last look before the CR is under the state lock: the box changes while the follower waits for the
+# lock (the look before it saw the typed text alone): no CR, taken over as a draft is
 cp "$T/screen-empty" "$CMD_DIR/%3"; echo "2 1 0" > "$CMD_DIR/%3.cursor"
 pchist 9
 SMART_COMPACT_TMUX_COPY_MODE_IDLE_SEC=60 pc_bg; pc_wait 10
 cm_until 3 cm_alive || true
 cmp="$(st box_wait_pid)"
-SEND_CWD="$R" send UserPromptSubmit --arg prompt "one more thing"
+flock "$SDIR/smart-compact-state.lock" sleep 2 & LKP=$!
+sleep 0.3
 echo "7 1 0" > "$CMD_DIR/%3.cursor"
+sleep 1
+printf '%s' '繼續 later' > "$FAKE_ECHO_TYPED"
+wait "$LKP"
 cm_until 5 cm_gone "$cmp" || true
-ck "pc-copy-mode-cr-taken-over" "tmux -S $SOCK send-keys -l -t %3 繼續"$'\n'"tmux -S $SOCK send-keys -t %3 C-e C-u" "$(cm_keys)"
+ck "pc-copy-mode-cr-race-no-cr" "1" "$(cm_keys | wc -l | tr -d ' ')"
+st_all "pc-copy-mode-cr-race-takeover" "phase=standby suppress=1 inputbox_fail=0"
+# (round 3) a box not shown whole (`↓ 2 more` on its bottom border) is no match even when the rows shown are the
+# typed text: no CR, taken over as a box that cannot be read
+printf '%s\n❯%s\n%s ↓ 2 more\n' "$RULE" "$NB" '────' > "$T/screen-overflow"
+cp "$T/screen-empty" "$CMD_DIR/%3"; echo "2 1 0" > "$CMD_DIR/%3.cursor"
+pchist 9
+SMART_COMPACT_TMUX_COPY_MODE_IDLE_SEC=60 pc_bg; pc_wait 10
+cm_until 3 cm_alive || true
+cmp="$(st box_wait_pid)"
+cp "$T/screen-overflow" "$CMD_DIR/%3"; echo "7 1 0" > "$CMD_DIR/%3.cursor"
+cm_until 5 cm_gone "$cmp" || true
+ck "pc-copy-mode-cr-overflow-no-cr" "1" "$(cm_keys | wc -l | tr -d ' ')"
+st_all "pc-copy-mode-cr-overflow-takeover" "phase=standby suppress=1 inputbox_fail=1"
+# A box model for clearing (round 3): typed text is drawn wrapped 20 characters a row (copy mode entered right then
+# when WRAP_COPY=1), Ctrl+E Ctrl+U takes away the last screen row as Claude Code's does, copy mode's cancel leaves it.
+cat > "$T/wrapsim" <<'WRAP'
+import os, sys
+d = os.environ["FAKE_SCREEN_DIR"]; scr = d + "/%3"; cur = d + "/%3.cursor"
+a = sys.argv[1:]
+R = "─" * 10; P = "❯\u00a0"
+def rows():
+    L = open(scr, encoding="utf-8").read().split("\n")
+    out = []
+    for l in L[1:]:
+        if l.startswith("──"): break
+        out.append(l[2:])
+    return out
+def draw(rs, mode):
+    rs = rs or [""]
+    open(scr, "w", encoding="utf-8").write("\n".join([R, P + rs[0]] + ["  " + r for r in rs[1:]] + [R]) + "\n")
+    x = 2 if rs == [""] else 2 + len(rs[-1])
+    open(cur, "w").write("%d %d %d\n" % (x, len(rs), mode))
+def mode():
+    return open(cur).read().split()[2]
+if "-X" in a and "cancel" in a:
+    x, y, _ = open(cur).read().split(); open(cur, "w").write("%s %s 0\n" % (x, y))
+elif "-l" in a and a[-1] != "\r":
+    t = a[-1]
+    draw([t[i:i + 20] for i in range(0, len(t), 20)], int(os.environ.get("WRAP_COPY", "0")))
+    if os.environ.get("WRAP_TAKEOVER"):
+        open(os.environ["WRAP_TAKEOVER"], "a").write("phase=standby\n")
+elif "C-e" in a and "C-u" in a:
+    rs = rows(); draw(rs[:-1], int(mode()))
+WRAP
+cm_box_empty() { [ "$(sed -n 2p "$CMD_DIR/%3")" = "❯$NB" ] && [ "$(wc -l < "$CMD_DIR/%3")" = 3 ]; }
+cm_clears() { grep -c ' send-keys -t %3 C-e C-u$' "$FAKE_LOG"; }
+export FAKE_ON_SEND='python3 "$T/wrapsim" "$@"' T
+# (round 3) the user took the session over while copy mode held the CR of a long /compact (eight screen rows): once
+# copy mode is over the rows are cleared one at a time, each while what is left is the start of the /compact
+NROWS="$(python3 -c 'import sys; t=sys.argv[1]; print((len(t) + 19) // 20)' "/compact $COMPACT")"
+cp "$T/screen-empty" "$CMD_DIR/%3"; echo "2 1 0" > "$CMD_DIR/%3.cursor"
+seed 20; set_state phase=stopped; : > "$FAKE_LOG"
+FAKE_ECHO_TYPED='' WRAP_COPY=1 SMART_COMPACT_TMUX_COPY_MODE_IDLE_SEC=60 SEND_CWD="$R" send Notification --arg notification_type idle_prompt
+cm_until 3 cm_alive || true
+cmp="$(st box_wait_pid)"
+SEND_CWD="$R" send UserPromptSubmit --arg prompt "one more thing"
+st_all "idle-copy-mode-cr-long-taken-over" "phase=standby"
+read -r cx cy _ < "$CMD_DIR/%3.cursor"; echo "$cx $cy 0" > "$CMD_DIR/%3.cursor"
+cm_until 5 cm_gone "$cmp" || true
+ck "idle-copy-mode-cr-long-cleared" "$NROWS|empty|no CR" "$(cm_clears)|$(cm_box_empty && echo empty)|$(grep -q $'send-keys -l -t %3 \r' "$FAKE_LOG" && echo CR || echo 'no CR')"
+grep -q 'the typed text left in the box was cleared' "$SDIR/smart-compact-restore.log" && pass "idle-copy-mode-cr-long-cleared-log" "noted" || bad "idle-copy-mode-cr-long-cleared-log" "noted" "$(tail -3 "$SDIR/smart-compact-restore.log")"
+# (round 3) the flow moved on right as copy mode came, before the follower was recorded: it stays only to clear the
+# text, and its hook does not say the state could not take it
+cp "$T/screen-empty" "$CMD_DIR/%3"; echo "2 1 0" > "$CMD_DIR/%3.cursor"
+seed 20; set_state phase=stopped; : > "$FAKE_LOG"
+FAKE_ECHO_TYPED='' WRAP_COPY=1 WRAP_TAKEOVER="$SDIR/smart-compact-state" SMART_COMPACT_TMUX_COPY_MODE_IDLE_SEC=60 SEND_CWD="$R" send Notification --arg notification_type idle_prompt
+cmn="$(sed -n 's/.*copy mode follower started (pid \([0-9]*\)).*/\1/p' "$SDIR/smart-compact-restore.log" 2>/dev/null | tail -n1)"
+[ -n "$cmn" ] && KILLS+=("$cmn")
+read -r cx cy _ < "$CMD_DIR/%3.cursor"; echo "$cx $cy 0" > "$CMD_DIR/%3.cursor"
+[ -n "$cmn" ] && cm_until 5 cm_gone "$cmn"
+ck "idle-copy-mode-cr-moved-before-record" "$NROWS|empty|why right" "$(cm_clears)|$(cm_box_empty && echo empty)|$(grep -q 'not recorded (the flow moved on before it was recorded)' "$SDIR/smart-compact-restore.log" && ! grep -q 'could not take it' "$SDIR/smart-compact-restore.log" && echo 'why right')"
+# (round 3) another flow typed into the box since (a new to-compact): the old follower clears nothing
+cp "$T/screen-empty" "$CMD_DIR/%3"; echo "2 1 0" > "$CMD_DIR/%3.cursor"
+seed 20; set_state phase=stopped; : > "$FAKE_LOG"
+FAKE_ECHO_TYPED='' WRAP_COPY=1 SMART_COMPACT_TMUX_COPY_MODE_IDLE_SEC=60 SEND_CWD="$R" send Notification --arg notification_type idle_prompt
+cm_until 3 cm_alive || true
+cmp="$(st box_wait_pid)"
+printf '%s\n' phase=standby phase=to-compact "phase_at=$(( $(date +%s) + 5 ))" box_wait_pid=0 >> "$SDIR/smart-compact-state"
+read -r cx cy _ < "$CMD_DIR/%3.cursor"; echo "$cx $cy 0" > "$CMD_DIR/%3.cursor"
+cm_until 5 cm_gone "$cmp" || true
+ck "idle-copy-mode-cr-other-flow-not-cleared" "0" "$(cm_clears)"
+grep -q 'another flow is at the box (to-compact)' "$SDIR/smart-compact-restore.log" && pass "idle-copy-mode-cr-other-flow-log" "noted" || bad "idle-copy-mode-cr-other-flow-log" "noted" "$(tail -3 "$SDIR/smart-compact-restore.log")"
+# ... and the continuing path's 繼續 left alone after a takeover is cleared the same way
+cp "$T/screen-empty" "$CMD_DIR/%3"; echo "2 1 0" > "$CMD_DIR/%3.cursor"
+pchist 9
+FAKE_ECHO_TYPED='' WRAP_COPY=1 SMART_COMPACT_TMUX_COPY_MODE_IDLE_SEC=60 pc_bg; pc_wait 10
+cm_until 3 cm_alive || true
+cmp="$(st box_wait_pid)"
+SEND_CWD="$R" send UserPromptSubmit --arg prompt "one more thing"
+read -r cx cy _ < "$CMD_DIR/%3.cursor"; echo "$cx $cy 0" > "$CMD_DIR/%3.cursor"
+cm_until 5 cm_gone "$cmp" || true
+ck "pc-copy-mode-cr-taken-over" "1|empty" "$(cm_clears)|$(cm_box_empty && echo empty)"
 unset FAKE_SCREEN_DIR FAKE_ON_SEND SMART_COMPACT_BOX_POLL_SEC
 FAKE_SCREEN="$T/screen-empty" FAKE_CURSOR="2 1 0"; export FAKE_SCREEN FAKE_CURSOR
 

@@ -12,6 +12,7 @@ T="$(mktemp -d)"
 KILLS=()
 trap 'kill "${KILLS[@]}" 2>/dev/null; rm -rf "$T" "$ISO"' EXIT
 cp "$SRC/common-helpers.sh" "$SRC"/smart-compact-*.sh "$T/"
+cp "$SRC/hwap-helper.sh" "$T/" && chmod +x "$T/hwap-helper.sh"
 ic() { bash -c 'set -u; SMART_COMPACT_HELPERS="$1" . "$2"; shift 2; "$@"' _ "$T/smart-compact-common.sh" "$SRC/smart-compact" "$@"; }
 
 export SMART_COMPACT_SESSIONS_DIR="$T/sessions" SMART_COMPACT_PROJECTS_DIR="$T/projects"
@@ -143,7 +144,7 @@ ck scan-waiting-for "$(want_line "$LP" sidW waiting "approve Bash now" - derived
 # no jq: python3 gives the same
 NOJQ="$T/nojq"; mkdir -p "$NOJQ"
 for b in bash python3 sleep cat dirname date tac tail grep wc head; do ln -sf "$(command -v "$b")" "$NOJQ/$b"; done
-for b in tmux screen cswap; do ln -sf "$TESTS_DIR/fakes/$b" "$NOJQ/$b"; done
+for b in tmux cswap; do ln -sf "$TESTS_DIR/fakes/$b" "$NOJQ/$b"; done
 iso_guard "$NOJQ" "$NOJQ"
 if PATH="$NOJQ" command -v jq >/dev/null 2>&1; then bad scan-nojq-setup "jq still reachable" ""; fi
 ic_nojq() { PATH="$NOJQ" "$NOJQ/bash" -c 'set -u; . "$1"; shift; "$@"' _ "$T/smart-compact-common.sh" "$@"; }
@@ -176,7 +177,7 @@ ck scan-nojq-kind-interactive-only "$(want_line "$K1" sidKi busy - "fix bug" use
 # neither jq nor python: nothing, rc 0
 NOPY="$T/nopy"; mkdir -p "$NOPY"
 for b in bash sleep cat dirname; do ln -sf "$(command -v "$b")" "$NOPY/$b"; done
-for b in tmux screen cswap; do ln -sf "$TESTS_DIR/fakes/$b" "$NOPY/$b"; done
+for b in tmux cswap; do ln -sf "$TESTS_DIR/fakes/$b" "$NOPY/$b"; done
 iso_guard "$NOPY" "$NOPY"
 SCAN_OUT="$(PATH="$NOPY" "$NOPY/bash" -c 'set -u; . "$1"; __sessions_scan' _ "$T/smart-compact-common.sh" 2>"$T/err")"; SCAN_RC=$?
 ck scan-no-parser "|0|" "$SCAN_OUT|$SCAN_RC|$(cat "$T/err")" "neither jq nor python: nothing printed, rc 0, no error"
@@ -217,13 +218,13 @@ ck need-idle-cold "no cache cold" "$(need idle 250000 $((NOW - 1)) 'tmux /s %1' 
 ck need-idle-hot-edge "no cache cold" "$(need idle 250000 $NOW 'tmux /s %1' $NOW)" "hot_until equal to now is cold (not greater than now)"
 ck need-shell-cold "no cache cold" "$(need shell 250000 0 'tmux /s %1' $NOW)" "shell, cache cold -> no cache cold"
 ck need-shell-hot "yes" "$(need shell 250000 $((NOW + 60)) 'tmux /s %1' $NOW)" "shell with a hot cache -> yes"
-ck need-no-mux "no no tmux/screen" "$(need busy 250000 0 '' $NOW)" "no send target -> no no tmux/screen"
+ck need-no-mux "no no tmux" "$(need busy 250000 0 '' $NOW)" "no send target -> no no tmux"
 ck need-small-context "no context 150000 < 200000" "$(need busy 150000 0 'tmux /s %1' $NOW)" "context 150000 -> no context 150000 < 200000"
 ck need-context-edge "yes" "$(need busy 200000 $((NOW + 60)) 'tmux /s %1' $NOW)" "context equal to the threshold counts"
 ck need-context-unknown "yes" "$(need busy '' $((NOW + 60)) 'tmux /s %1' $NOW)" "an empty (unknown) context is not 0, it counts as reached"
 ck need-status-starting "no status starting" "$(need starting 250000 0 'tmux /s %1' $NOW)" "status starting -> no status starting"
 ck need-status-empty "no status " "$(need '' 250000 0 'tmux /s %1' $NOW)" "an empty status -> no status "
-ck need-order-mux-first "no no tmux/screen" "$(need busy 100 0 '' $NOW)" "no mux and a small context -> the mux reason comes first"
+ck need-order-mux-first "no no tmux" "$(need busy 100 0 '' $NOW)" "no mux and a small context -> the mux reason comes first"
 ck need-order-status-first "no status starting" "$(need starting 100 0 '' $NOW)" "a bad status and no mux -> the status reason comes first"
 ck need-order-context-before-cache "no context 100 < 200000" "$(need idle 100 0 'tmux /s %1' $NOW)" "small context and cold cache -> the context reason comes first"
 ck need-now-garbage "yes" "$(ic __session_need idle 250000 100 'tmux /s %1' abc 2>&1)" "a now that is no number counts as 0: no error on stderr, and a hot_until of 100 is after it -> yes"
@@ -241,6 +242,9 @@ HEADER="pid${TAB}專案${TAB}Claude${TAB}context${TAB}cache${TAB}smart compact${
 # the 說明 of each row of the table in docs/smart-compact.md
 D_TIMEOUT='compact 超過 15 分鐘沒結束，可能失敗了'
 D_BOX='看不懂輸入框，無法送指令'
+D_BOX_CONT='看不懂輸入框，「繼續」送不出去'
+D_COPY='在 copy mode，等使用者離開或閒置 120 秒才送指令'
+D_COPY_AFTER='在 copy mode，等使用者離開或閒置 120 秒才接著做'
 D_DRAFT='輸入框的草稿清不掉，無法送 compact'
 D_PAUSED='已暫停計畫切換，別的 session 會等它進行下一步'
 D_DIALOG='有對話框，其他 session 會等它處理完'
@@ -251,7 +255,7 @@ D_SKIP='已 skip，用量重置前不會被等'
 D_NO_TRANSCRIPT='讀不到對話紀錄，不參與 compact'
 D_COLD='cache 已冷，不參與 compact'
 D_CONTEXT='context < 200k，不需要 compact'
-D_NO_MUX='不在 tmux/screen 裡，無法自動 compact'
+D_NO_MUX='不在 tmux 裡，無法自動 compact'
 D_STATUS='Claude Code 的狀態不明，不參與 compact'
 D_EXEMPT='已豁免，這次切帳號前不會等它'
 D_SKIPPED='這次切帳號前不會等它'
@@ -306,11 +310,20 @@ ck status-waiting-for "$(want_row "$LP" 'env_setup (fix-it)' 'waiting:permission
 fresh; live; P1=$LP; live; P2=$LP; live; P3=$LP
 srow "$P1" "$(pstart "$P1")" busy sidR1 /x/a n1 user; transcript sidR1 250000 600
 srow "$P2" "$(pstart "$P2")" busy sidR2 /x/b n2 user; transcript sidR2 150000 600; mux_state sidR2 "tmux /s %2"
-srow "$P3" "$LS" idle sidR3 /x/c n3 user; transcript sidR3 250000 7200; mux_state sidR3 "screen 1.pts-0.h 2"
+srow "$P3" "$LS" idle sidR3 /x/c n3 user; transcript sidR3 250000 7200; mux_state sidR3 "tmux /s %3"
 sc status
-ck status-reason-no-mux "$(want_row "$P1" 'a (n1)' busy 250000 '熱 50 分' standby "$D_NO_MUX")" "$(row_of "$P1")" "no send target -> the no tmux/screen row"
+ck status-reason-no-mux "$(want_row "$P1" 'a (n1)' busy 250000 '熱 50 分' standby "$D_NO_MUX")" "$(row_of "$P1")" "no send target -> the no tmux row"
 ck status-reason-context "$(want_row "$P2" 'b (n2)' busy 150000 '熱 50 分' standby "$D_CONTEXT")" "$(row_of "$P2")" "a small context -> the context row"
 ck status-reason-cache-cold "$(want_row "$P3" 'c (n3)' idle 250000 冷 standby "$D_COLD")" "$(row_of "$P3")" "idle with a cold cache -> the cache row, cache says 冷"
+
+fresh; live
+srow "$LP" "$LS" busy sidR6 /x/a n1 user; transcript sidR6 250000 600; mux_state sidR6 "screen 1.pts-0.h 2"
+sc status
+ck status-reason-stale-screen-mux "$(want_row "$LP" 'a (n1)' busy 250000 '熱 50 分' standby "$D_NO_MUX")" "$(row_of "$LP")" "mux=screen … left in the state -> the no tmux row"
+fresh; live; P1=$LP; live; P2=$LP; live; P3=$LP
+srow "$P1" "$(pstart "$P1")" busy sidR1 /x/a n1 user; transcript sidR1 250000 600
+srow "$P2" "$(pstart "$P2")" busy sidR2 /x/b n2 user; transcript sidR2 150000 600; mux_state sidR2 "tmux /s %2"
+srow "$P3" "$LS" idle sidR3 /x/c n3 user; transcript sidR3 250000 7200; mux_state sidR3 "tmux /s %3"
 
 # /btw leaves no transcript record, only a history line: the same idle session with a /btw of its own 10 minutes ago is hot
 # (another session's newer /btw does not count). The history path comes from SMART_COMPACT_HISTORY_FILE.
@@ -348,6 +361,34 @@ hot_nj() { ic_nojq __cache_hot_until "$T/projects/-x/$1.jsonl" 2>&1; }
 nq1="$(hot_nj sidQ1)"; nq2="$(hot_nj sidQ2)"; nnow="$(date +%s)"
 ck status-hot-output-style-nojq "hot|cold" "$([ "$nq1" -gt "$nnow" ] && echo hot || echo cold)|$([ "$nq2" -gt "$nnow" ] && echo hot || echo cold)" "without jq (python 3 reads them): the outputStyle request is hot, repl_main_thread_x is not"
 
+ESC=$'\e'
+# color_of <說明>: the SGR color of that row of the table (red 31, yellow 33, blue 34, gray 90, green 32)
+color_of() {
+  case "$1" in
+    "$D_TIMEOUT"|"$D_BOX"|"$D_BOX_CONT"|"$D_DRAFT") echo 31 ;;
+    "$D_PAUSED"|"$D_DIALOG"|"$D_COPY"|"$D_COPY_AFTER") echo 33 ;;
+    "$D_STOPPED"|"$D_COMPACTING"|"$D_CONTINUING") echo 34 ;;
+    "$D_SKIP"|"$D_NO_TRANSCRIPT"|"$D_COLD"|"$D_CONTEXT"|"$D_NO_MUX"|"$D_STATUS"|"$D_EXEMPT"|"$D_SKIPPED") echo 90 ;;
+    "$D_WAITING_ROUND"|"$D_WAITING"|"$D_ARMED"|"$D_STANDBY") echo 32 ;;
+    *) echo '?' ;;
+  esac
+}
+# tty_sc [env...]: status on a pty, \r dropped
+tty_sc() {
+  TTY_OUT="$(env "$@" SHELL=/bin/bash SMART_COMPACT_HELPERS="$T/smart-compact-common.sh" script -qec "bash '$SC' status" /dev/null 2>"$T/err" | tr -d '\r')"
+}
+# tty_row <pid>: the line of TTY_OUT that starts with that pid (tab or spaces after it, column may align it)
+tty_row() { printf '%s\n' "$TTY_OUT" | grep -E "^$1[[:space:]]"; }
+# cck <label> <pid> <說明>: the same status on a pty, that row's 說明 wrapped in its color and a reset
+cck() {
+  local r code
+  command -v script >/dev/null 2>&1 || { bad "$1-color" "script (util-linux) to make a pty" "not installed"; return; }
+  code="$(color_of "$3")"
+  tty_sc
+  r="$(tty_row "$2")"
+  case "$r" in *"${ESC}[${code}m${3}${ESC}[0m") pass "$1-color" "on a terminal: the 說明 in color $code" ;;
+    *) bad "$1-color" "the 說明 in color $code" "$r" ;; esac
+}
 # no transcript to be found: the context is ? (not 0) and the cache is cold. Without the
 # transcript's path the session's state directory is not known either, so the phase is standby
 fresh; live
@@ -374,34 +415,6 @@ NOWS="$(date +%s)"
 # one <sessionId> <status> [extra json]: a fresh list with that session alone, its pid in LP
 one() { rm -rf "$T/projects" "$SC_TMP_BASE"; mkdir -p "$SC_TMP_BASE"; fresh; live; srow "$LP" "$LS" "$2" "$1" /x/p - derived "${3:-}"; transcript "$1" "${CTX:-300000}" "${AGO:-600}"; }
 # expl <label> <smart compact> <說明> <what>: checks fields 6 and 7 of LP's row after a status call
-ESC=$'\e'
-# color_of <說明>: the SGR color of that row of the table (red 31, yellow 33, blue 34, gray 90, green 32)
-color_of() {
-  case "$1" in
-    "$D_TIMEOUT"|"$D_BOX"|"$D_DRAFT") echo 31 ;;
-    "$D_PAUSED"|"$D_DIALOG") echo 33 ;;
-    "$D_STOPPED"|"$D_COMPACTING"|"$D_CONTINUING") echo 34 ;;
-    "$D_SKIP"|"$D_NO_TRANSCRIPT"|"$D_COLD"|"$D_CONTEXT"|"$D_NO_MUX"|"$D_STATUS"|"$D_EXEMPT"|"$D_SKIPPED") echo 90 ;;
-    "$D_WAITING_ROUND"|"$D_WAITING"|"$D_ARMED"|"$D_STANDBY") echo 32 ;;
-    *) echo '?' ;;
-  esac
-}
-# tty_sc [env...]: status on a pty, \r dropped
-tty_sc() {
-  TTY_OUT="$(env "$@" SHELL=/bin/bash SMART_COMPACT_HELPERS="$T/smart-compact-common.sh" script -qec "bash '$SC' status" /dev/null 2>"$T/err" | tr -d '\r')"
-}
-# tty_row <pid>: the line of TTY_OUT that starts with that pid (tab or spaces after it, column may align it)
-tty_row() { printf '%s\n' "$TTY_OUT" | grep -E "^$1[[:space:]]"; }
-# cck <label> <pid> <說明>: the same status on a pty, that row's 說明 wrapped in its color and a reset
-cck() {
-  local r code
-  command -v script >/dev/null 2>&1 || { bad "$1-color" "script (util-linux) to make a pty" "not installed"; return; }
-  code="$(color_of "$3")"
-  tty_sc
-  r="$(tty_row "$2")"
-  case "$r" in *"${ESC}[${code}m${3}${ESC}[0m") pass "$1-color" "on a terminal: the 說明 in color $code" ;;
-    *) bad "$1-color" "the 說明 in color $code" "$r" ;; esac
-}
 expl() { sc status; ck "$1" "$2|$3" "$(col_of "$LP" 6)|$(col_of "$LP" 7)" "$4"; cck "$1" "$LP" "$3"; }
 # a sleep standing in for a background process that is still there; DEAD a pid that has ended
 live; BGP=$LP
@@ -416,6 +429,49 @@ one sidT2 idle; sstate sidT2 phase=queued kind=forced "phase_at=$NOWS" "box_wait
 expl status-box-wait queued "$D_BOX" "the forced flow waits for the box (its background process is alive): red box row"
 one sidT2b idle; sstate sidT2b phase=stopping kind=forced "phase_at=$NOWS" "box_wait_pid=$BGP" box_wait_start=0
 expl status-box-wait-stopping stopping "$D_BOX" "stopping with the box wait: red box row too"
+# (#135) after a forced compact, the follower that sends 繼續 past a draft waits for the box: standby with its pid
+one sidT2f idle; sstate sidT2f phase=standby "box_wait_pid=$BGP" box_wait_start=0
+expl status-box-wait-continue standby "$D_BOX_CONT" "standby with a live box_wait_pid (the 繼續 follower waits for the box): red row"
+# (#147 round 2, M7) the box waited for because the pane is in tmux's copy mode: the user is reading, yellow, no 繼續
+FAKE_CURSOR='2 4 1' FAKE_COPY='copy-mode|0|0|0|0||||' one sidT2c idle
+sstate sidT2c phase=queued kind=forced "phase_at=$NOWS" "box_wait_pid=$BGP" box_wait_start=0
+FAKE_CURSOR='2 4 1' FAKE_COPY='copy-mode|0|0|0|0||||' expl status-box-wait-copy queued "$D_COPY" "the forced flow waits for the box, the pane in copy mode: yellow copy mode row"
+one sidT2d idle; sstate sidT2d phase=standby "box_wait_pid=$BGP" box_wait_start=0
+FAKE_CURSOR='2 4 1' FAKE_COPY='copy-mode|0|0|0|0||||' expl status-box-wait-copy-after standby "$D_COPY_AFTER" "after the compact a follower waits, the pane in copy mode: yellow, says nothing of 繼續"
+# (fix1 round 5) a blocked prompt not resubmitted because the user's earlier draft is above it: a line under the table,
+# yellow on a terminal; none once it is cleared
+one sidNR idle; sstate sidNR phase=standby not_resent=1; sc status
+ck status-not-resent "p (pid $LP): Your message wasn't resent: your earlier unsent text is above it in the box|$D_STANDBY" "$(printf '%s\n' "$SC_OUT" | grep "wasn't resent")|$(col_of "$LP" 7)"
+tty_sc; case "$TTY_OUT" in *"${ESC}[33mp (pid $LP): Your message"*) pass status-not-resent-color "yellow on a terminal" ;; *) bad status-not-resent-color "yellow" "$TTY_OUT" ;; esac
+one sidNR0 idle; sstate sidNR0 phase=standby not_resent=0; sc status
+ck status-not-resent-off "" "$(printf '%s\n' "$SC_OUT" | grep "wasn't resent")"
+# (#147 round 7) a nudge's stash restored while the planned flow is armed: its follower waits for copy mode the same way
+one sidT2e idle; sstate sidT2e phase=armed kind=planned "phase_at=$NOWS" "box_wait_pid=$BGP" box_wait_start=0
+FAKE_CURSOR='2 4 1' FAKE_COPY='copy-mode|0|0|0|0||||' expl status-box-wait-copy-armed armed "$D_COPY_AFTER" "armed with a live box_wait_pid, the pane in copy mode: the same yellow row as after a forced compact"
+# (#150) the planned flow's follower waits in stopped for the user in copy mode: the same yellow row
+one sidT2j idle; sstate sidT2j phase=stopped kind=planned "phase_at=$NOWS" "box_wait_pid=$BGP" box_wait_start=0
+FAKE_CURSOR='2 4 1' FAKE_COPY='copy-mode|0|0|0|0||||' expl status-box-wait-copy-stopped stopped "$D_COPY_AFTER" "stopped with a live box_wait_pid, the pane in copy mode: yellow copy mode row"
+# (#150 round 1) after the compact the planned flow waits in continuing for the user in copy mode, or a CR waits in to-compact
+one sidT2k idle; sstate sidT2k phase=continuing kind=planned "phase_at=$NOWS" "box_wait_pid=$BGP" box_wait_start=0
+FAKE_CURSOR='2 4 1' FAKE_COPY='copy-mode|0|0|0|0||||' expl status-box-wait-copy-continuing continuing "$D_COPY_AFTER" "continuing with a live box_wait_pid, the pane in copy mode: yellow copy mode row"
+one sidT2l idle; sstate sidT2l phase=to-compact kind=planned "phase_at=$NOWS" "box_wait_pid=$BGP" box_wait_start=0
+FAKE_CURSOR='2 4 1' FAKE_COPY='copy-mode|0|0|0|0||||' expl status-box-wait-copy-to-compact to-compact "$D_COPY_AFTER" "to-compact with a live box_wait_pid, the pane in copy mode: yellow copy mode row"
+one sidT2g idle; sstate sidT2g phase=standby "box_wait_pid=$DEAD" box_wait_start=0
+expl status-box-wait-continue-dead standby "$D_STANDBY" "standby with a box_wait_pid whose process is gone: no red row"
+# (#143) the planned flow typed /compact or 繼續 and waits for the box to show it before Enter
+one sidT2h idle; sstate sidT2h phase=to-compact kind=planned "phase_at=$NOWS" "box_wait_pid=$BGP" box_wait_start=0
+expl status-box-wait-planned-compact to-compact "$D_BOX" "to-compact with a live box_wait_pid (/compact typed, the box does not show it): red box row"
+one sidT2i idle; sstate sidT2i phase=continuing kind=planned "phase_at=$NOWS" "box_wait_pid=$BGP" box_wait_start=0
+expl status-box-wait-planned-continue continuing "$D_BOX_CONT" "continuing with a live box_wait_pid (繼續 typed, the box does not show it): red row"
+one sidT2j idle; sstate sidT2j phase=continuing kind=planned "phase_at=$NOWS" "box_wait_pid=$DEAD" box_wait_start=0
+expl status-box-wait-planned-dead continuing "$D_CONTINUING" "continuing with a box_wait_pid whose process is gone: the usual continuing row"
+# a long box wait: to-compact/continuing older than their 120 s do not time out while the waiting process runs
+one sidT2k idle; sstate sidT2k phase=to-compact kind=planned "phase_at=$((NOWS - 500))" "box_wait_pid=$BGP" box_wait_start=0
+expl status-box-wait-planned-compact-long to-compact "$D_BOX" "to-compact 500 s old with a live box_wait_pid: not timed out, red box row"
+one sidT2l idle; sstate sidT2l phase=continuing kind=planned "phase_at=$((NOWS - 500))" "box_wait_pid=$BGP" box_wait_start=0
+expl status-box-wait-planned-continue-long continuing "$D_BOX_CONT" "continuing 500 s old with a live box_wait_pid: not timed out, red row"
+one sidT2m idle; sstate sidT2m phase=continuing kind=planned "phase_at=$((NOWS - 500))" "box_wait_pid=$DEAD" box_wait_start=0
+expl status-box-wait-planned-long-dead standby "$D_STANDBY" "continuing 500 s old whose box wait has ended: timed out to standby"
 one sidT2c idle; sstate sidT2c inputbox_fail=1
 expl status-inputbox-fail-not-red standby "$D_STANDBY" "inputbox_fail=1 alone (the planned flow let go of a box it could not read): not red, the statusline alone says so"
 one sidT2e waiting ',"waitingFor":"permission prompt"'; sstate sidT2e inputbox_fail=1
@@ -455,7 +511,7 @@ expl status-skip 'standby +skip' "$D_SKIP" "a skip of this window: +skip, gray s
 CTX=100000 one sidT12 busy; sstate sidT12
 expl status-context standby "$D_CONTEXT" "context 100000: gray context row"
 one sidT13 busy
-expl status-no-mux standby "$D_NO_MUX" "no state file, so no mux: gray no tmux/screen row"
+expl status-no-mux standby "$D_NO_MUX" "no state file, so no mux: gray no tmux row"
 one sidT14 starting; sstate sidT14
 expl status-unknown-status standby "$D_STATUS" "Claude's status is starting: gray status row"
 
@@ -751,8 +807,8 @@ ck unhold-reused-pid "1||alpha: not held|yes" "$SC_RC|$SC_OUT|$(cat "$T/err")|$(
 RSTART=1700000000
 RTIME="$(date -d "@$RSTART" "+%m-%d %H:%M")"   # (RSTART is not today: month-day and time)
 RNOW="$(date +%s)"
-# rline <time> <n> [failed]: the line before the header
-rline() { printf '等其他 session compact 完再一起切帳號：%s 開始，還在等 %s 個' "$1" "$2"; [ -z "${3:-}" ] || printf '，帳號 %s 切換失敗' "$3"; }
+# rline <time> <n> [failed]: the line before the header, <failed> being its whole last part
+rline() { printf '等其他 session compact 完再一起切帳號：%s 開始，還在等 %s 個' "$1" "$2"; [ -z "${3:-}" ] || printf '，%s' "$3"; }
 # rsess <sessionId> <cwd> [name] [nameSource] [context]: a live session that needs a compact (busy, a hot
 # cache, a mux, 300000 tokens unless said otherwise), its pid in LP
 rsess() {
@@ -772,9 +828,22 @@ round_board "started $RSTART" "session sidC exempt $RNOW"
 sc status
 ck status-round-summary "$(rline "$RTIME" 1)
 $HEADER|0|" "$(printf '%s\n' "$SC_OUT" | head -n2)|$SC_RC|$(cat "$T/err")" "a board, sidB to wait for and sidC exempt: the line says since when and how many are still waited for, then the same header"
-round_board "started $RSTART" "failed 2,3" "session sidC exempt $RNOW"
-sc status
-ck status-round-failed "$(rline "$RTIME" 1 2,3)" "$(printf '%s\n' "$SC_OUT" | head -n1)" "the board has failed accounts: the line names them after the count"
+# the failed accounts are named by the emails of cswap's list (the fake one), by number without one
+printf '{"accounts":[{"number":1,"email":"sc-a@example.com","active":true},{"number":2,"email":"sc-b@example.com"},{"number":3,"email":"sc-c@example.com"}]}' > "$T/cswap-emails.json"
+rfailed() { # <row> <failed> <want> <what>
+  round_board "started $RSTART" "failed $2" "session sidC exempt $RNOW"
+  STUB_JSON="$T/cswap-emails.json" sc status
+  ck "$1" "$(rline "$RTIME" 1 "$3")" "$(printf '%s\n' "$SC_OUT" | head -n1)" "$4"
+}
+rfailed status-round-failed 2 '切換到 sc-b@example.com 失敗' "the board has a failed account: the line names its email after the count"
+rfailed status-round-failed-many 2,3 '切換到 sc-b@example.com, sc-c@example.com 失敗' "several failed accounts: all of them"
+rfailed status-round-failed-unmapped 4 '切換到帳號 4 失敗' "an account cswap's list does not have: its number"
+rfailed status-round-failed-partly 4,2 '切換到帳號 4, sc-b@example.com 失敗' "each account on its own"
+printf '{"accounts":[{"number":1,"email":"sc-a@example.com","active":true},{"number":2,"email":"sc-a@example.com"}]}' > "$T/cswap-dup.json"
+round_board "started $RSTART" "failed 2" "session sidC exempt $RNOW"
+STUB_JSON="$T/cswap-dup.json" sc status
+ck status-round-failed-duplicate-email "$(rline "$RTIME" 1 '切換到 sc-a@example.com (account 2) 失敗')" "$(printf '%s\n' "$SC_OUT" | head -n1)" "one email in two accounts: the number tells which"
+STUB_FAIL=1 rfailed status-round-failed-cswap-fails 2 '切換到帳號 2 失敗' "cswap's list fails: the number"
 
 rstart; rsess sidB /x/beta two user; PB=$LP; rsess sidC /x/gamma; PC=$LP
 rsess sidD /x/delta; PD=$LP; rsess sidE /x/eps - derived 100000; PE=$LP
@@ -978,7 +1047,12 @@ ck roll-no-transcript "-	-	0	-	no no transcript" "$got" "no transcript: context 
 transcript sidK2 150000 600
 got="$(roll sidK2 busy "$NOW2")"
 IFS=$'\t' read -r r_tp r_ctx r_hot r_mux r_need <<< "$got"
-ck roll-no-mux "150000|-|no no tmux/screen" "$r_ctx|$r_mux|$r_need" "a transcript but no state: mux -, the need keeps __session_need's reason (no mux comes before the context)"
+ck roll-no-mux "150000|-|no no tmux" "$r_ctx|$r_mux|$r_need" "a transcript but no state: mux -, the need keeps __session_need's reason (no mux comes before the context)"
+# a session whose state still holds the mux written before smart compact dropped screen
+transcript sidK3 300000 600; mux_state sidK3 "screen 1.pts-0.h 2"
+got="$(roll sidK3 busy "$NOW2")"
+IFS=$'\t' read -r r_tp r_ctx r_hot r_mux r_need <<< "$got"
+ck roll-stale-screen-mux "300000|-|no no tmux" "$r_ctx|$r_mux|$r_need" "mux=screen … in the state counts as no tmux: not waited for"
 ck roll-bad-status "no status starting" "$(roll sidK1 starting "$NOW2" | cut -f5)" "the need is __session_need's, with the status given"
 
 # every 說明 printed by the status calls above fits in 25 Chinese characters (50 columns)

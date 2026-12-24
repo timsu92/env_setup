@@ -65,7 +65,19 @@ send() {
     | "$T/hooks/smart-compact.sh" >"$T/out" 2>"$T/err"
   RC=$?
 }
-ck() { if [ "$2" = "$3" ]; then pass "$1" "$(printf '%q' "$2")"; else bad "$1" "$(printf '%q' "$2")" "got $(printf '%q' "$3")"; fi; }
+# (a row whose box model never started a prompt's hook fails whatever it compares: that prompt was never decided. Only
+# a violations file written since the last ck counts, so a row that does not drive the model never sees another row's)
+ck() {
+  local v=''
+  if [ -n "${CC:-}" ] && [ "$CC/violations" -nt "$T/ck-stamp" ]; then
+    v="$(grep -s 'the stand-in claude did not start' "$CC/violations" | head -n 1)"
+  fi
+  : > "$T/ck-stamp"
+  if [ -n "$v" ]; then bad "$1" "$(printf '%q' "$2")" "$v"; return; fi
+  if [ "$2" = "$3" ]; then pass "$1" "$(printf '%q' "$2")"; return; fi
+  # (a failing row that ran a restore follower also shows its last notes, so a failure seen once can be told apart)
+  bad "$1" "$(printf '%q' "$2")" "got $(printf '%q' "$3")$([ -s "${RLOG:-}" ] && printf ' | follower: %s' "$(tail -n 4 "$RLOG" | tr '\n' ' ')")"
+}
 out() { cat "$T/out"; }
 # keys: what the hook sent, one line each: C-s, C-u…, a typed text or <CR>
 keys() {

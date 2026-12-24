@@ -63,33 +63,12 @@ run_gate() {
 }
 secs_between() { awk -v v="${1##*secs=}" -v lo="$2" -v hi="$3" 'BEGIN{exit !(v>=lo && v<=hi)}'; }
 
-# ---- __mux_type on screen: the text arrives verbatim through a register paste, never `stuff` ----
-# (stuff interprets $VAR, ^X and backslashes: ^M would submit the box). A stub screen of this test
-# keeps what readreg reads (the file is gone afterwards).
+# ---- a stub screen that only records its calls: smart compact never runs screen ----
 mkdir -p "$T/scrstub"
-cat > "$T/scrstub/screen" <<'SCR'
-#!/usr/bin/env bash
-printf 'screen %s\n' "$*" >> "$SCR_LOG"
-prev2='' prev=''
-for a in "$@"; do
-  [ "$prev2" = readreg ] && cp "$a" "$SCR_LOG.reg-$prev"
-  prev2="$prev" prev="$a"
-done
-exit 0
-SCR
+printf '#!/usr/bin/env bash\nprintf "screen %%s\\n" "$*" >> "$SCR_LOG"\n' > "$T/scrstub/screen"
 chmod +x "$T/scrstub/screen"
 iso_guard "$T/scrstub:$PATH" "$T/scrstub"
-for txt in 'go to $HOME now' 'a ^M b ^C c' 'back\slash \\ and \n' "quotes ' and \" mixed" '先看 `ls` 再說'; do
-  rm -f "$T/scr.log"*; : > "$T/scr.log"
-  PATH="$T/scrstub:$PATH" SCR_LOG="$T/scr.log" bash -c '. "$1"; __mux_type screen 123.x 2 "$2"' _ "$T/smart-compact-common.sh" "$txt"
-  reg="$(ls "$T/scr.log.reg-"* 2>/dev/null | head -n1)"
-  got="$([ -n "$reg" ] && cat "$reg")"
-  [ "$got" = "$txt" ] && pass "mux-type-screen-verbatim [$txt]" "readreg gets the exact text" || bad "mux-type-screen-verbatim [$txt]" "$txt" "$got"
-  if grep -q -- '-X stuff' "$T/scr.log" || ! grep -q -- "-X paste ${reg##*reg-}\$" "$T/scr.log"; then
-    bad "mux-type-screen-paste [$txt]" "readreg then paste of that register, no stuff" "$(cat "$T/scr.log")"
-  else pass "mux-type-screen-paste [$txt]" "readreg then paste, no stuff (so no CR)"; fi
-done
-[ -z "$(find "$SC_TMP_BASE" -name 'ic-type.*' 2>/dev/null)" ] && pass mux-type-screen-tempfile-gone "the temp file is removed" || bad mux-type-screen-tempfile-gone "removed" "$(find "$SC_TMP_BASE" -name 'ic-type.*')"
+export SCR_LOG="$T/scr.log"; : > "$SCR_LOG"
 
 # ---- sourcing the library ----
 out="$(bash -c 'set -u; . "$1"; declare -F __field >/dev/null && echo has_field; echo "${SMART_COMPACT_WARN_TASKS}/${SMART_COMPACT_ARM_TASKS}/${SMART_COMPACT_MARKER}/${SMART_COMPACT_RATE_SAMPLES}/${SMART_COMPACT_HISTORY_PER_ACCOUNT}/${SMART_COMPACT_SENT_TTL_SEC}/${SMART_COMPACT_COMPACT_TTL_SEC}/${SMART_COMPACT_STOPPED_TTL_SEC}/${SMART_COMPACT_CONTINUE_TEXT}"' _ "$T/hooks/smart-compact-planned.sh" 2>&1)"
@@ -411,6 +390,16 @@ if [ "${r%% *}" = rc=0 ] && secs_between "$r" 1.5 4 && [ "$(helper_calls)" = $'\
 else bad gate-switch-ignore-term "timing/log (without kill-after ~8 s)" "$r | $(cat "$FAKE_LOG")"; fi
 
 # SIGTERM while `cswap switch` runs (the fake sleeps 5 s) or while the helper hangs ends the gate at once
+# Record the actual sleep PIDs before exec so the orphan (if any) can be waited on.
+mkdir -p "$T/orphan-bin"
+export ORPHAN_SLEEP_PIDS="$T/orphan-pids" REAL_SLEEP="$(command -v sleep)"
+cat > "$T/orphan-bin/sleep" <<'STUB'
+#!/usr/bin/env bash
+[ "$1" != 5 ] || echo "$$" >> "$ORPHAN_SLEEP_PIDS"
+exec "$REAL_SLEEP" "$@"
+STUB
+chmod +x "$T/orphan-bin/sleep"
+ORIGINAL_PATH="$PATH"; export PATH="$T/orphan-bin:$PATH"
 for what in switch helper; do
   : > "$FAKE_LOG"; seq_set "switch 3" "switch 3"
   if [ "$what" = switch ]; then export STUB_SWITCH_SLEEP=5; else export STUB_HELPER_SLEEP=5; fi
@@ -424,7 +413,11 @@ for what in switch helper; do
   [ "$what" = helper ] && [ -z "$(find "$SC_TMP_BASE" -name 'hwap-helper-out.*')" ] \
     && pass gate-sigterm-helper-tmp "no temp file left behind after TERM" || { [ "$what" = helper ] && bad gate-sigterm-helper-tmp "left" "$(find "$SC_TMP_BASE" -name 'hwap-helper-out.*')"; }
 done
-sleep 5  # the orphaned 5 s sleeps of the two rows above
+export PATH="$ORIGINAL_PATH"
+mapfile -t orphan_pids < "$ORPHAN_SLEEP_PIDS" || { echo "FAIL cleanup: sleep PIDs missing"; exit 1; }
+[ "${#orphan_pids[@]}" -ge 2 ] || { echo "FAIL cleanup: expected both sleeps"; exit 1; }
+python3 "$TESTS_DIR/lib/wait-processes.py" "${orphan_pids[@]}" || exit 1
+unset ORPHAN_SLEEP_PIDS REAL_SLEEP
 
 # defer: no switch and no `accounts` question
 : > "$FAKE_LOG"
@@ -456,6 +449,28 @@ else bad gate-add-busybox "stderr" "$r | $(cat "$T/err")"; fi
 # no timeout command: a plain cswap that exits 143 is just a failure
 [ "$(PATH="$NOTO_PATH" STUB_SWITCH_RC=143 "$(command -v bash)" -c '. "$1"; __run_cswap 3 "$(command -v cswap)" switch 3; echo "rc=$? timed_out=$__CSWAP_TIMED_OUT"' _ "$T/smart-compact-common.sh")" = "rc=143 timed_out=0" ] \
   && pass run-cswap-143-no-timeout "no timeout on PATH, cswap exits 143 -> not a timeout" || bad run-cswap-143-no-timeout "143 without timeout" ""
+# a background child is forgotten once it is reaped: __SLEEP_PID (what a signal handler kills) is empty after
+# __run_cswap and __helper_run, so a handler that runs later never kills a pid the system may have given to another process
+out="$(bash -c '. "$1"; __run_cswap 3 "$(command -v cswap)" list; printf "[%s]" "$__SLEEP_PID"; __HELPER_PATH=true; __helper_run x; printf "[%s]" "$__SLEEP_PID"' _ "$T/smart-compact-common.sh")"
+[ "$out" = "[][]" ] && pass sleep-pid-forgotten "after cswap and the helper are reaped, __SLEEP_PID is empty" || bad sleep-pid-forgotten "[][]" "$out"
+# a signal held during a switch (__HOLD_SIGNALS) and replayed by __release_signals finds no pid to kill: here the helper
+# itself sends the TERM to the shell that runs it, and the replayed handler prints the __SLEEP_PID it would kill
+printf '#!/usr/bin/env bash\nkill -TERM "$PPID"; sleep 0.3\n' > "$T/term-parent"; chmod +x "$T/term-parent"
+out="$(bash -c '. "$1"; held=0
+  on_sig() { if [ "$__HOLD_SIGNALS" = 1 ]; then held=1; return 0; fi; printf "kill [%s]" "${__SLEEP_PID:-}"; }
+  replay() { [ "$held" = 0 ] || on_sig; }
+  trap on_sig TERM; __ON_SIGNALS_RELEASED=replay __HOLD_SIGNALS=1
+  __HELPER_PATH="$2"; __helper_run x; echo " rc=$? held=$held"; __release_signals' _ "$T/smart-compact-common.sh" "$T/term-parent")"
+[ "$out" = " rc=0 held=1
+kill []" ] && pass sleep-pid-replay-no-stale "the TERM held during the helper is replayed after it with no pid to kill" || bad sleep-pid-replay-no-stale "' rc=0 held=1' then 'kill []'" "$out"
+# the same once the pid has gone to another process right after the child was reaped (kill -0 made to answer yes for
+# every pid): whether the child was reaped is asked of bash, not of the pid, so __SLEEP_PID is still emptied, and a held
+# signal's wait does not spin on a pid that is no longer this shell's child
+printf '#!/usr/bin/env bash\nkill -USR1 "$PPID"; sleep 0.3\n' > "$T/usr1-parent"; chmod +x "$T/usr1-parent"
+out="$(timeout 10 bash -c '. "$1"; kill() { [ "$1" = -0 ] && return 0; builtin kill "$@"; }
+  __HELPER_PATH=true; __helper_run x; printf "[%s]" "$__SLEEP_PID"
+  trap : USR1; __HOLD_SIGNALS=1 __HELPER_PATH="$2"; __helper_run x; printf "[%s] rc=%s" "$__SLEEP_PID" "$?"' _ "$T/smart-compact-common.sh" "$T/usr1-parent"; echo " exit=$?")"
+[ "$out" = "[][] rc=0 exit=0" ] && pass sleep-pid-reused "a reused pid: __SLEEP_PID emptied, the held wait ends with the child's status" || bad sleep-pid-reused "[][] rc=0 exit=0" "$out"
 
 # ---- __gate defer (hwap's compact-before-switch) ----
 : > "$FAKE_LOG"
@@ -480,9 +495,9 @@ txt="$(FAKE_SCREEN="$T/scr" bash -c '. "$1"; __mux_box_text S %1' _ "$T/smart-co
 FAKE_SCREEN="$T/scr" bash -c '. "$1"; __mux_box_text S %1' _ "$T/smart-compact-common.sh" >/dev/null \
   && bad box-text-none "fails" "succeeded" || pass box-text-none "no box -> fails"
 : > "$FAKE_LOG"
-bash -c '. "$1"; __mux_cr tmux S %1; __mux_cr screen 9.x 0; __mux_cr none; echo "rc=$?"' _ "$T/smart-compact-common.sh" > "$T/out"
-[ "$(cat "$FAKE_LOG")" = "tmux -S S send-keys -l -t %1 "$'\r'$'\n'"screen -S 9.x -p 0 -X stuff "$'\r' ] && grep -qx 'rc=1' "$T/out" \
-  && pass mux-cr "only a CR, per backend; no backend -> 1" || bad mux-cr "CR" "$(cat "$FAKE_LOG")"
+bash -c '. "$1"; __mux_cr tmux S %1; __mux_cr none; echo "rc=$?"' _ "$T/smart-compact-common.sh" > "$T/out"
+[ "$(cat "$FAKE_LOG")" = "tmux -S S send-keys -l -t %1 "$'\r' ] && grep -qx 'rc=1' "$T/out" \
+  && pass mux-cr "only a CR; no backend -> 1" || bad mux-cr "CR" "$(cat "$FAKE_LOG")"
 
 # ---- the real gate hook, sourcing the library ----
 PRE='{"hook_event_name":"PreToolUse","session_id":"s1"}'
@@ -549,9 +564,9 @@ seq_set ok
   && pass stamp-no-transcript "no transcript_path -> nothing written" || bad stamp-no-transcript "wrote" "$(find "$SC_TMP_BASE" -name 'turn_*')"
 
 # ---- state file ----
-KEYS="phase kind phase_at skip skip_key skip_win skip_resets pause user_compact suppress suppress_key suppress_win suppress_resets suppress_takeover dirty ledger ledger_done last_record_ledger armed_key armed_win armed_resets cheap_obs inputbox_fail pending_inject stop_pending interrupted pc_pid pc_start held ahead box_wait_pid box_wait_start mux"
+KEYS="phase kind phase_at skip skip_key skip_win skip_resets pause user_compact suppress suppress_key suppress_win suppress_resets suppress_takeover dirty ledger ledger_done last_record_ledger armed_key armed_win armed_resets cheap_obs inputbox_fail pending_inject stop_pending interrupted pc_pid pc_start held ahead box_wait_pid box_wait_start not_resent mux"
 DUMP='for k in '"$KEYS"'; do n=SC_$k; printf "%s=%s\n" "$k" "${!n}"; done'
-DEFAULTS="$(printf '%s\n' phase=standby kind= phase_at=0 skip=0 skip_key= skip_win= skip_resets=0 pause=0 user_compact=0 suppress=0 suppress_key= suppress_win= suppress_resets=0 suppress_takeover=0 dirty=0 ledger= ledger_done=0 last_record_ledger= armed_key= armed_win= armed_resets=0 cheap_obs= inputbox_fail=0 pending_inject= stop_pending=0 interrupted=0 pc_pid=0 pc_start=0 held=0 ahead=0 box_wait_pid=0 box_wait_start=0 mux=)"
+DEFAULTS="$(printf '%s\n' phase=standby kind= phase_at=0 skip=0 skip_key= skip_win= skip_resets=0 pause=0 user_compact=0 suppress=0 suppress_key= suppress_win= suppress_resets=0 suppress_takeover=0 dirty=0 ledger= ledger_done=0 last_record_ledger= armed_key= armed_win= armed_resets=0 cheap_obs= inputbox_fail=0 pending_inject= stop_pending=0 interrupted=0 pc_pid=0 pc_start=0 held=0 ahead=0 box_wait_pid=0 box_wait_start=0 not_resent=0 mux=)"
 # sc '<script>': the script runs in a fresh bash with the library sourced under set -u
 sc() { bash -c 'set -u; . "$1"; shift; eval "$1"' _ "$T/hooks/smart-compact-planned.sh" "$1"; }
 
@@ -561,16 +576,16 @@ out="$(sc "SC_phase=armed SC_dirty=7 SC_cheap_obs=old; __state_read '$T/sess/mis
 out="$(sc "__state_read ''; $DUMP" 2>&1)"
 [ "$out" = "$DEFAULTS" ] && pass state-no-dir "empty session dir -> defaults" || bad state-no-dir "got" "$out"
 
-sc "SC_phase=to-compact SC_phase_at=1700000000 SC_skip=1 SC_skip_key=kk1 SC_skip_win=7d SC_skip_resets=1700000700 SC_pause=1 SC_user_compact=1 SC_suppress=1 SC_suppress_key=sk SC_suppress_win=5h SC_suppress_resets=1700000500 SC_suppress_takeover=1 SC_dirty=3 SC_ledger=/a/b/ledger.md SC_ledger_done=4 SC_last_record_ledger=/a/c/progress.md SC_armed_key=ak SC_armed_win=7d SC_armed_resets=1700009999 SC_cheap_obs='3 4  5=x' SC_inputbox_fail=2 SC_pending_inject='繼續 now' SC_kind=forced SC_stop_pending=1 SC_interrupted=1 SC_pc_pid=4242 SC_pc_start=987654 SC_held=1 SC_ahead=1 SC_box_wait_pid=777 SC_box_wait_start=888 SC_mux='tmux /s/sock %3'; __state_write '$SD'"
+sc "SC_phase=to-compact SC_phase_at=1700000000 SC_skip=1 SC_skip_key=kk1 SC_skip_win=7d SC_skip_resets=1700000700 SC_pause=1 SC_user_compact=1 SC_suppress=1 SC_suppress_key=sk SC_suppress_win=5h SC_suppress_resets=1700000500 SC_suppress_takeover=1 SC_dirty=3 SC_ledger=/a/b/ledger.md SC_ledger_done=4 SC_last_record_ledger=/a/c/progress.md SC_armed_key=ak SC_armed_win=7d SC_armed_resets=1700009999 SC_cheap_obs='3 4  5=x' SC_inputbox_fail=2 SC_pending_inject='繼續 now' SC_kind=forced SC_stop_pending=1 SC_interrupted=1 SC_pc_pid=4242 SC_pc_start=987654 SC_held=1 SC_ahead=1 SC_box_wait_pid=777 SC_box_wait_start=888 SC_not_resent=1 SC_mux='tmux /s/sock %3'; __state_write '$SD'"
 [ -f "$SD/smart-compact-state" ] && [ "$(ls -A "$SD" | wc -l)" = 1 ] && pass state-write "mkdir -p, one file, no temp left behind" || bad state-write "dir" "$(ls -A "$SD" 2>&1)"
-want="$(printf '%s\n' phase=to-compact kind=forced phase_at=1700000000 skip=1 skip_key=kk1 skip_win=7d skip_resets=1700000700 pause=1 user_compact=1 suppress=1 suppress_key=sk suppress_win=5h suppress_resets=1700000500 suppress_takeover=1 dirty=3 ledger=/a/b/ledger.md ledger_done=4 last_record_ledger=/a/c/progress.md armed_key=ak armed_win=7d armed_resets=1700009999 'cheap_obs=3 4  5=x' inputbox_fail=2 'pending_inject=繼續 now' stop_pending=1 interrupted=1 pc_pid=4242 pc_start=987654 held=1 ahead=1 box_wait_pid=777 box_wait_start=888 'mux=tmux /s/sock %3')"
+want="$(printf '%s\n' phase=to-compact kind=forced phase_at=1700000000 skip=1 skip_key=kk1 skip_win=7d skip_resets=1700000700 pause=1 user_compact=1 suppress=1 suppress_key=sk suppress_win=5h suppress_resets=1700000500 suppress_takeover=1 dirty=3 ledger=/a/b/ledger.md ledger_done=4 last_record_ledger=/a/c/progress.md armed_key=ak armed_win=7d armed_resets=1700009999 'cheap_obs=3 4  5=x' inputbox_fail=2 'pending_inject=繼續 now' stop_pending=1 interrupted=1 pc_pid=4242 pc_start=987654 held=1 ahead=1 box_wait_pid=777 box_wait_start=888 not_resent=1 'mux=tmux /s/sock %3')"
 [ "$(sc "__state_read '$SD'; $DUMP")" = "$want" ] && pass state-roundtrip "every key survives write -> read (spaces, '=' and CJK in values)" || bad state-roundtrip "got" "$(sc "__state_read '$SD'; $DUMP")"
 [ "$(cat "$SD/smart-compact-state")" = "$want" ] && pass state-format "plain key=value lines" || bad state-format "file" "$(cat "$SD/smart-compact-state")"
 
 mkdir -p "$T/g"
 printf 'phase=bogus\n\nphase_at\n=x\nskip=1\ndirty=abc\nsuppress_key=kk\nunknown=zz\nsuppress_resets=-5\nlinewithout\nledger_done=x1\narmed_win=7d\ncheap_obs=a=b c\narme' > "$T/g/smart-compact-state"
 out="$(sc "__state_read '$T/g'; $DUMP" 2>&1)"
-want="$(printf '%s\n' phase=standby kind= phase_at=0 skip=1 skip_key= skip_win= skip_resets=0 pause=0 user_compact=0 suppress=0 suppress_key=kk suppress_win= suppress_resets=0 suppress_takeover=0 dirty=0 ledger= ledger_done=0 last_record_ledger= armed_key= armed_win=7d armed_resets=0 'cheap_obs=a=b c' inputbox_fail=0 pending_inject= stop_pending=0 interrupted=0 pc_pid=0 pc_start=0 held=0 ahead=0 box_wait_pid=0 box_wait_start=0 mux=)"
+want="$(printf '%s\n' phase=standby kind= phase_at=0 skip=1 skip_key= skip_win= skip_resets=0 pause=0 user_compact=0 suppress=0 suppress_key=kk suppress_win= suppress_resets=0 suppress_takeover=0 dirty=0 ledger= ledger_done=0 last_record_ledger= armed_key= armed_win=7d armed_resets=0 'cheap_obs=a=b c' inputbox_fail=0 pending_inject= stop_pending=0 interrupted=0 pc_pid=0 pc_start=0 held=0 ahead=0 box_wait_pid=0 box_wait_start=0 not_resent=0 mux=)"
 [ "$out" = "$want" ] && pass state-garbage "bogus phase, '=x', no-'=', non-numbers, unknown key, truncated tail -> defaults, rest kept, no output" || bad state-garbage "got" "$out"
 : > "$T/g/smart-compact-state"
 [ "$(sc "__state_read '$T/g'; $DUMP" 2>&1)" = "$DEFAULTS" ] && pass state-empty "empty file -> defaults" || bad state-empty "got" "$(sc "__state_read '$T/g'; $DUMP" 2>&1)"
@@ -730,6 +745,26 @@ ttl_forced="$T/ttlf"; mkdir -p "$ttl_forced"
 printf 'phase=compacting\nkind=forced\nphase_at=1700000000\n' > "$ttl_forced/smart-compact-state"
 [ "$(sc "__state_read '$ttl_forced'; __phase_ttl_check 1700864000; echo \"\$? \$SC_phase \$SC_kind\"")" = "1 compacting forced" ] && pass ttl-forced-owned "a forced-owned phase is not expired by the planned flow's TTL" || bad ttl-forced-owned "got" "$(sc "__state_read '$ttl_forced'; __phase_ttl_check 1700864000; echo \"\$? \$SC_phase \$SC_kind\"")"
 [ "$(ttl_run to-compact 119)" = "1 to-compact 0 //0 1 2" ] && pass ttl-young "well under the TTL -> unchanged" || bad ttl-young "got" "$(ttl_run to-compact 119)"
+# to-compact and continuing do not time out while box_wait_pid is a process that still runs (the flow typed
+# /compact or 繼續 and waits for the box to show it); once it is gone, or the pid was reused, the TTL applies
+sleep 0 & ttl_dead=$!; wait "$ttl_dead"
+ttl_me_start="$(awk '{ print $22 }' "/proc/$$/stat")"
+for ph in to-compact continuing; do
+  got="$(ttl_run "$ph" 500 "box_wait_pid=$$")|$(ttl_run "$ph" 500 "box_wait_pid=$$
+box_wait_start=$ttl_me_start")"
+  [ "$got" = "1 $ph 0 //0 1 2|1 $ph 0 //0 1 2" ] && pass "ttl-$ph-box-wait-alive" "500 s, box_wait_pid running -> unchanged" || bad "ttl-$ph-box-wait-alive" "got" "$got"
+  got="$(ttl_run "$ph" 500 "box_wait_pid=$ttl_dead")|$(ttl_run "$ph" 500 "box_wait_pid=$$
+box_wait_start=1")"
+  [ "$got" = "0 standby 1 AK/5h/1700004000 1 2|0 standby 1 AK/5h/1700004000 1 2" ] && pass "ttl-$ph-box-wait-gone" "500 s, box_wait_pid ended or reused -> standby" || bad "ttl-$ph-box-wait-gone" "got" "$got"
+  # (a box_wait_pid that ended does not shorten the TTL: a young phase stays)
+  [ "$(ttl_run "$ph" 60 "box_wait_pid=$ttl_dead")" = "1 $ph 0 //0 1 2" ] && pass "ttl-$ph-box-wait-gone-young" "60 s, box_wait_pid ended -> unchanged" || bad "ttl-$ph-box-wait-gone-young" "got" "$(ttl_run "$ph" 60 "box_wait_pid=$ttl_dead")"
+done
+# (compacting keeps its TTL with a live box_wait_pid: nothing of the flow waits for the box then)
+got="$(ttl_run compacting 901 "box_wait_pid=$$")"
+[ "$got" = "0 standby 1 AK/5h/1700004000 1 2" ] && pass ttl-box-wait-other-phases "compacting expires even with a live box_wait_pid" || bad ttl-box-wait-other-phases "got" "$got"
+# (#150) stopped does not run out while its follower waits for the user in tmux's copy mode; once it is gone, it does
+got="$(ttl_run stopped 81 "box_wait_pid=$$")|$(ttl_run stopped 81 "box_wait_pid=$ttl_dead")"
+[ "$got" = "1 stopped 0 //0 1 2|0 standby 1 AK/5h/1700004000 1 2" ] && pass ttl-stopped-box-wait "81 s: a live box_wait_pid keeps stopped, an ended one does not" || bad ttl-stopped-box-wait "got" "$got"
 
 # paused: a phase of the planned flow that is read back as it is (not dropped as unknown)
 d="$T/paused"; mkdir -p "$d"
@@ -785,6 +820,17 @@ printf 'phase=to-compact\nkind=forced\nphase_at=%s\n' "$(( NOW_D - 1000 ))" > "$
 printf 'phase=to-compact\nkind=forced\nphase_at=%s\n' "$NOW_D" > "$d/smart-compact-state"; r2="$(dp)"
 [ "$r1" = standby ] && pass display-orphan-expired "kind=forced + an old to-compact -> standby" || bad display-orphan-expired "got" "$r1"
 [ "$r2" = to-compact ] && pass display-orphan-fresh "kind=forced + a fresh to-compact is shown" || bad display-orphan-fresh "got" "$r2"
+# __phase_display: an old to-compact/continuing of the planned flow is shown while its box wait runs, standby once it is gone
+got=''
+for ph in to-compact continuing; do
+  printf 'phase=%s\nkind=planned\nphase_at=%s\nbox_wait_pid=%s\n' "$ph" "$(( NOW_D - 500 ))" "$$" > "$d/smart-compact-state"; got+="$(dp) "
+  printf 'phase=%s\nkind=planned\nphase_at=%s\nbox_wait_pid=%s\n' "$ph" "$(( NOW_D - 500 ))" "$dead_pid" > "$d/smart-compact-state"; got+="$(dp) "
+done
+[ "$got" = "to-compact standby continuing standby " ] && pass display-planned-box-wait "an old to-compact/continuing shows while box_wait_pid runs, standby once it ended" || bad display-planned-box-wait "got" "$got"
+# __box_wait_mark 1 takes box_wait_pid over from a process that has ended (or a reused pid), never from one that runs
+bwm() { sc "SC_box_wait_pid=$1 SC_box_wait_start=$2; __box_wait_mark 1 4242 '$T/bwm'; echo \$SC_box_wait_pid"; }
+got="$(bwm 0 0) $(bwm "$dead_pid" 0) $(bwm $$ 1) $(bwm $$ 0)"
+[ "$got" = "4242 4242 4242 $$" ] && pass box-wait-mark-takes-dead "0, an ended pid and a reused pid are taken over, a running one is kept" || bad box-wait-mark-takes-dead "4242 4242 4242 $$" "$got"
 printf 'phase=queued\nkind=planned\nphase_at=%s\n' "$(date +%s)" > "$d/smart-compact-state"
 [ "$(sc "__phase_display '$d' \$(date +%s)")" = "queued" ] && pass display-planned "the same phase with kind=planned is shown" || bad display-planned "got" "$(sc "__phase_display '$d' \$(date +%s)")"
 
@@ -1093,7 +1139,7 @@ before="$(cksum < "$BH")"; out="$(bud "usage k1 50 $R5 10 $R7 $TH" "")"
 # directly: through env the comm would be bash): each runs its arguments in
 # the background and waits, so a chain of them is a chain of ancestors.
 PR_D="$T/procs"; mkdir -p "$PR_D"
-for n in claude tmux screen SCREEN 'a) b'; do printf '#!%s\n"$@" &\nwait\n' "$BASH" > "$PR_D/$n"; chmod +x "$PR_D/$n"; done
+for n in claude tmux screen SCREEN screenkey 'a) b'; do printf '#!%s\n"$@" &\nwait\n' "$BASH" > "$PR_D/$n"; chmod +x "$PR_D/$n"; done
 SLEEP_BIN="$(command -v sleep)"
 # chain <wrapper...>: starts wrapper1 -> wrapper2 -> ... -> bash -> sleep and
 # prints the sleep pid (the "claude" pid of a row)
@@ -1119,35 +1165,41 @@ out="$(FAKE_FAIL_PANE_PID=1 TMUX=/tmp/s,1,0 TMUX_PANE=%3 sc __mux_backend)"
 [ -z "$out" ] && pass backend-tmux-query-fails "pane pid query fails -> no backend" || bad backend-tmux-query-fails "got" "$out"
 out="$(FAKE_PANE_PID='' TMUX=/tmp/s,1,0 TMUX_PANE=%3 sc __mux_backend)"
 [ -z "$out" ] && pass backend-tmux-query-blank "pane pid query prints nothing -> no backend" || bad backend-tmux-query-blank "got" "$out"
-out="$(STY=$$.x WINDOW=2 sc __mux_backend)"
-[ "$out" = "screen $$.x 2" ] && pass backend-screen "own STY (<ancestor pid>.x) + WINDOW -> screen <sty> <window>" || bad backend-screen "got" "$out"
-out="$(STY=1.x WINDOW=2 sc __mux_backend)"
-[ -z "$out" ] && pass backend-screen-foreign "STY pid not an ancestor of claude -> no backend" || bad backend-screen-foreign "got" "$out"
-out="$(STY=x WINDOW=2 sc __mux_backend)"
-[ -z "$out" ] && pass backend-screen-no-pid "STY without a pid prefix -> no backend" || bad backend-screen-no-pid "got" "$out"
-out="$(TMUX=/tmp/s,1,0 sc __mux_backend)"
+# scs <code>: sc with the recording screen first on PATH
+scs() { PATH="$T/scrstub:$PATH" sc "$1"; }
+out="$(STY=$$.x WINDOW=2 scs __mux_backend)"
+[ -z "$out" ] && pass backend-screen-is-none "claude in screen (STY + WINDOW, no tmux) -> no backend" || bad backend-screen-is-none "got" "$out"
+out="$(TMUX=/tmp/s,1,0 scs __mux_backend)"
 [ -z "$out" ] && pass backend-no-pane "TMUX without TMUX_PANE -> no backend" || bad backend-no-pane "got" "$out"
-out="$(TMUX_PANE=%3 STY=$$.x sc __mux_backend)"
-[ -z "$out" ] && pass backend-halves "TMUX_PANE alone and STY without WINDOW -> no backend" || bad backend-halves "got" "$out"
-cp1="$(chain tmux screen)"; cp2="$(chain SCREEN tmux)"; cp3="$(chain claude)"
-a1="$(pp "$cp1")"; a3="$(pp "$cp3")"
-out="$(SC_CLAUDE_PID="$cp1" TMUX=/tmp/s,1,0 TMUX_PANE=%3 STY=$a1.x WINDOW=2 sc __mux_backend)"
-[ "$out" = "screen $a1.x 2" ] && pass backend-both-screen "both set, nearest multiplexer ancestor screen (inside tmux) -> screen" || bad backend-both-screen "got" "$out"
-out="$(FAKE_PANE_PID=$cp2 SC_CLAUDE_PID="$cp2" TMUX=/tmp/s,1,0 TMUX_PANE=%3 STY=123.x WINDOW=2 sc __mux_backend)"
-[ "$out" = "tmux /tmp/s %3" ] && pass backend-both-tmux "both set, nearest multiplexer ancestor tmux (inside SCREEN) -> tmux" || bad backend-both-tmux "got" "$out"
-out="$(SC_CLAUDE_PID="$cp3" TMUX=/tmp/s,1,0 TMUX_PANE=%3 STY=$a3.x WINDOW=2 sc __mux_backend)"
-[ "$out" = "screen $a3.x 2" ] && pass backend-both-undecided "both set, no multiplexer ancestor -> screen" || bad backend-both-undecided "got" "$out"
+out="$(TMUX_PANE=%3 scs __mux_backend)"
+[ -z "$out" ] && pass backend-halves "TMUX_PANE alone -> no backend" || bad backend-halves "got" "$out"
+# claude in a screen started inside a tmux pane, screen's first attacher still running: the pane is an
+# ancestor (pane shell -> screen -> SCREEN -> shell -> claude), with screen in between
+# (a chain's first wrapper stands for the pane's shell: the chain is reparented once chain() returns)
+anc() { local p="$1" i; for ((i = 0; i < $2; i++)); do p="$(pp "$p")"; done; printf '%s' "$p"; }
+cp1="$(chain tmux screen)"; cp3="$(chain tmux SCREEN)"; cp4="$(chain tmux)"; cp5="$(chain tmux screenkey)"
+out="$(FAKE_PANE_PID="$(anc "$cp1" 3)" SC_CLAUDE_PID="$cp1" TMUX=/tmp/s,1,0 TMUX_PANE=%3 STY=123.x WINDOW=2 scs __mux_backend)"
+[ -z "$out" ] && pass backend-screen-inside-tmux "TMUX + STY, a screen process between the pane and claude -> no backend" || bad backend-screen-inside-tmux "got" "$out"
+out="$(FAKE_PANE_PID="$(anc "$cp3" 3)" SC_CLAUDE_PID="$cp3" TMUX=/tmp/s,1,0 TMUX_PANE=%3 STY=123.x WINDOW=2 scs __mux_backend)"
+[ -z "$out" ] && pass backend-SCREEN-inside-tmux "the same with the process named SCREEN -> no backend" || bad backend-SCREEN-inside-tmux "got" "$out"
+out="$(FAKE_PANE_PID="$(anc "$cp5" 3)" SC_CLAUDE_PID="$cp5" TMUX=/tmp/s,1,0 TMUX_PANE=%3 STY=123.x WINDOW=2 scs __mux_backend)"
+[ "$out" = "tmux /tmp/s %3" ] && pass backend-screenkey-not-screen "a process named screenkey between the pane and claude is not screen -> tmux" || bad backend-screenkey-not-screen "got" "$out"
+cp2="$(chain SCREEN tmux)"
+out="$(FAKE_PANE_PID=$cp2 SC_CLAUDE_PID="$cp2" TMUX=/tmp/s,1,0 TMUX_PANE=%3 STY=123.x WINDOW=2 scs __mux_backend)"
+[ "$out" = "tmux /tmp/s %3" ] && pass backend-tmux-inside-screen "tmux opened inside screen (the launcher) -> tmux" || bad backend-tmux-inside-screen "got" "$out"
+out="$(FAKE_PANE_PID="$(anc "$cp4" 2)" SC_CLAUDE_PID="$cp4" TMUX=/tmp/s,1,0 TMUX_PANE=%3 STY=123.x WINDOW=2 scs __mux_backend)"
+[ "$out" = "tmux /tmp/s %3" ] && pass backend-tmux-with-sty "TMUX + a stale STY, no screen process between the pane and claude -> tmux" || bad backend-tmux-with-sty "got" "$out"
 env TMUX=/tmp/t,1,0 TMUX_PANE=%9 "$SLEEP_BIN" 30 & ep1=$!
 env -i "$SLEEP_BIN" 30 & ep2=$!
 env STY=$$.y WINDOW=4 TMUX=/tmp/u,1,0 "$SLEEP_BIN" 30 & ep3=$!
 sleep 0.2
-out="$(SC_CLAUDE_PID="$ep1" sc __mux_backend)"
+out="$(SC_CLAUDE_PID="$ep1" scs __mux_backend)"
 [ "$out" = "tmux /tmp/t %9" ] && pass backend-environ "nothing in the hook env -> /proc/<claude>/environ" || bad backend-environ "got" "$out"
-out="$(SC_CLAUDE_PID="$ep3" sc __mux_backend)"
-[ "$out" = "screen $$.y 4" ] && pass backend-environ-screen "environ STY + WINDOW (TMUX without pane ignored) -> screen" || bad backend-environ-screen "got" "$out"
-out="$(SC_CLAUDE_PID="$ep3" TMUX_PANE=%1 sc __mux_backend)"
+out="$(SC_CLAUDE_PID="$ep3" scs __mux_backend)"
+[ -z "$out" ] && pass backend-environ-screen-is-none "environ STY + WINDOW (TMUX without pane) -> no backend" || bad backend-environ-screen-is-none "got" "$out"
+out="$(SC_CLAUDE_PID="$ep1" TMUX_PANE=%1 scs __mux_backend)"
 [ -z "$out" ] && pass backend-one-source "any var in the hook env -> environ not mixed in" || bad backend-one-source "got" "$out"
-out="$(SC_CLAUDE_PID="$ep2" sc __mux_backend)"
+out="$(SC_CLAUDE_PID="$ep2" scs __mux_backend)"
 [ -z "$out" ] && pass backend-none "nothing anywhere -> empty" || bad backend-none "got" "$out"
 # Headless claude (-p / --print) has no input box to type into. The trailing
 # `; :` keeps bash from exec'ing sleep, so the cmdline stays as written.
@@ -1155,22 +1207,21 @@ bash -c 'sleep 30; :' claude -p 'fix it' & hp1=$!
 bash -c 'sleep 30; :' claude --print & hp2=$!
 bash -c 'sleep 30; :' claude 'explain -p' --model x & hp3=$!
 sleep 0.2
-out="$(SC_CLAUDE_PID="$hp1" TMUX=/tmp/s,1,0 TMUX_PANE=%3 sc __mux_backend)"
+out="$(SC_CLAUDE_PID="$hp1" TMUX=/tmp/s,1,0 TMUX_PANE=%3 scs __mux_backend)"
 [ -z "$out" ] && pass backend-headless-p "claude started with -p -> no backend" || bad backend-headless-p "got" "$out"
-out="$(SC_CLAUDE_PID="$hp2" STY=$$.x WINDOW=2 sc __mux_backend)"
+out="$(SC_CLAUDE_PID="$hp2" TMUX=/tmp/s,1,0 TMUX_PANE=%3 scs __mux_backend)"
 [ -z "$out" ] && pass backend-headless-print "claude started with --print -> no backend" || bad backend-headless-print "got" "$out"
-out="$(SC_CLAUDE_PID="$hp3" TMUX=/tmp/s,1,0 TMUX_PANE=%3 sc __mux_backend)"
+out="$(SC_CLAUDE_PID="$hp3" TMUX=/tmp/s,1,0 TMUX_PANE=%3 scs __mux_backend)"
 [ "$out" = "tmux /tmp/s %3" ] && pass backend-interactive-args "-p only inside another argument -> backend kept" || bad backend-interactive-args "got" "$out"
 kill "$hp1" "$hp2" "$hp3" 2>/dev/null
-mkdir -p "$T/onlyscreen"; ln -s "$TESTS_DIR/fakes/screen" "$T/onlyscreen/screen"; ln -s "$(command -v dirname)" "$T/onlyscreen/dirname"
-if [ -z "$(PATH="$T/onlyscreen" command -v tmux)" ]; then
-  out="$(TMUX=/tmp/s,1,0 TMUX_PANE=%3 STY=$$.x WINDOW=2 PATH="$T/onlyscreen" "$BASH" -c '. "$1"; __mux_backend' _ "$T/smart-compact-common.sh")"
-  [ "$out" = "screen $$.x 2" ] && pass backend-no-binary "no tmux binary -> tmux skipped" || bad backend-no-binary "got" "$out"
-  out="$(TMUX=/tmp/s,1,0 TMUX_PANE=%3 PATH="$T/onlyscreen" "$BASH" -c '. "$1"; __mux_backend' _ "$T/smart-compact-common.sh")"
-  [ -z "$out" ] && pass backend-no-binary-empty "only tmux vars, no tmux binary -> empty" || bad backend-no-binary-empty "got" "$out"
+mkdir -p "$T/notmux"; ln -s "$T/scrstub/screen" "$T/notmux/screen"; ln -s "$(command -v dirname)" "$T/notmux/dirname"
+if [ -z "$(PATH="$T/notmux" command -v tmux)" ]; then
+  out="$(TMUX=/tmp/s,1,0 TMUX_PANE=%3 STY=$$.x WINDOW=2 PATH="$T/notmux" "$BASH" -c '. "$1"; __mux_backend' _ "$T/smart-compact-common.sh")"
+  [ -z "$out" ] && pass backend-no-binary "no tmux binary, screen vars too -> empty" || bad backend-no-binary "got" "$out"
 else
   bad backend-no-binary "isolation" "tmux found under the stub PATH"
 fi
+[ ! -s "$SCR_LOG" ] && pass backend-never-runs-screen "detection never runs screen" || bad backend-never-runs-screen "no calls" "$(cat "$SCR_LOG")"
 out="$(grep -v ' display-message -p -t [^ ]* #{pane_pid}$' "$FAKE_LOG")"
 [ -z "$out" ] && pass backend-no-calls "detection only asks tmux for the pane pid, never screen" || bad backend-no-calls "log" "$out"
 unset FAKE_PANE_PID
@@ -1185,7 +1236,7 @@ out="$(SC_CLAUDE_PID=4242 sc __proc_claude_pid)"
 for i in $(seq 50); do [ -e "$T/cpid-none" ] && break; sleep 0.1; done
 out="$(cat "$T/cpid-none" 2>/dev/null || echo missing)"
 [ -z "$out" ] && pass claude-pid-none "no claude ancestor -> empty" || bad claude-pid-none "got" "$out"
-kill "$cp1" "$cp2" "$cp3" "$ep1" "$ep2" "$ep3" "$up" 2>/dev/null
+kill "$cp1" "$cp2" "$cp3" "$cp4" "$cp5" "$ep1" "$ep2" "$ep3" "$up" 2>/dev/null
 wait 2>/dev/null
 
 # ---- input box ----
@@ -1253,8 +1304,8 @@ out="$(ibs '2 4 0' 'tmux /tmp/s %3')"
 [ "$out" = empty ] && pass box-tmux-not-in-mode "empty box, pane_in_mode 0 -> empty" || bad box-tmux-not-in-mode "got" "$out"
 out="$(ibs '2 4' 'tmux /tmp/s %3')"
 [ "$out" = unsure ] && pass box-tmux-no-mode-field "answer without pane_in_mode -> unsure" || bad box-tmux-no-mode-field "got" "$out"
-# copy mode is left only when the caller asks (BOX_LEAVE_COPY_MODE=1): one `send-keys -X cancel`, then a fresh look.
-# The pane's cursor answer lives in a file of its own here, so the cancel can change it.
+# copy mode is not left unless the caller asks (BOX_LEAVE_COPY_MODE=idle, below). The pane's cursor answer lives in a
+# file of its own here, so a cancel can change it.
 MD="$T/modes"; mkdir -p "$MD"; cp "$FAKE_SCREEN" "$MD/%3"
 ibm() {  # <cursor before> <cursor after a cancel that works, or "fail"> [BOX_LEAVE_COPY_MODE]
   printf '%s\n' "$1" > "$MD/%3.cursor"; : > "$FAKE_LOG"
@@ -1264,61 +1315,151 @@ ibm() {  # <cursor before> <cursor after a cancel that works, or "fail"> [BOX_LE
 xkeys() { grep -c ' send-keys ' "$FAKE_LOG"; }
 out="$(ibm '2 4 1' '2 4 0')"
 [ "$out|$(xkeys)" = "unsure|0" ] && pass box-tmux-copy-mode-not-asked "copy mode, the caller did not ask to leave it -> unsure, no key sent" || bad box-tmux-copy-mode-not-asked "got" "$out|$(cat "$FAKE_LOG")"
-out="$(ibm '2 4 1' '2 4 0' 1)"
-[ "$out|$(xkeys)|$(grep -c '^tmux -S /tmp/s send-keys -t %3 -X cancel$' "$FAKE_LOG")" = "empty|1|1" ] && pass box-tmux-copy-mode-left "copy mode with BOX_LEAVE_COPY_MODE=1 -> one -X cancel to that pane, looked at again: empty" || bad box-tmux-copy-mode-left "got" "$out|$(cat "$FAKE_LOG")"
-out="$(ibm '2 4 0' '2 4 0' 1)"
-[ "$out|$(xkeys)" = "empty|0" ] && pass box-tmux-not-in-mode-no-cancel "not in a mode with BOX_LEAVE_COPY_MODE=1 -> no key at all" || bad box-tmux-not-in-mode-no-cancel "got" "$out|$(cat "$FAKE_LOG")"
-out="$(ibm '2 4 1' fail 1)"
-[ "$out|$(xkeys)" = "unsure|1" ] && pass box-tmux-stuck-mode "a mode -X cancel cannot leave (clock-mode) -> unsure after one try" || bad box-tmux-stuck-mode "got" "$out|$(cat "$FAKE_LOG")"
-out="$(ibm '2 4 2' '2 4 1' 1)"
-[ "$out|$(xkeys)" = "unsure|1" ] && pass box-tmux-mode-still "the cancel works but another mode is under it -> unsure, no second cancel" || bad box-tmux-mode-still "got" "$out|$(cat "$FAKE_LOG")"
 
-# screen hardcopy keeps only each character's low byte: ❯ -> o, U+00A0 -> \xa0,
-# ─ -> \x00; 上 (U+4E0A) -> \x0a splits its row, so lines are not screen rows.
-SR='\0\0\0\0\0\0\0\0\0\0\0\0'
-SH='\x25\x0f old output\no an earlier prompt\nab\nc\n'
-sfix() { printf "$1" > "$FAKE_SCREEN"; }
-sfix "$SH$SR\no\xa0\n$SR\n  ? for shortcuts\n"
-: > "$FAKE_LOG"
-out="$(ibs '(3,20)/(80,24)+1024 +flow UTF-8 0(claude)' 'screen 123.x 2')"
-[ "$out" = empty ] && pass box-screen-empty "hardcopy bytes o\\xa0 between NUL rules, cursor col 3 -> empty" || bad box-screen-empty "got" "$out"
-grep -qE '^screen -S 123\.x -p 2 -X hardcopy /' "$FAKE_LOG" && grep -qxF 'screen -S 123.x -p 2 -Q info' "$FAKE_LOG" \
-  && pass box-screen-target "hardcopy (absolute file) and -Q info aimed at -S <sty> -p <window>" || bad box-screen-target "log" "$(cat "$FAKE_LOG")"
-# (#102) screen 4.09 shows the answer of `-Q info` as a message and then stops updating the window
-# (output and typed keys) for msgwait (5 s): measured with the real Claude Code, a Ctrl+S sent right
-# after the hook read the box landed seconds late. So msgwait is 0 around the query, then screen's
-# default 5 again (screen cannot tell the old value), also when the query fails.
-mw="$(grep -oE -e '-X msgwait [0-9]+$' -e '-Q info$' "$FAKE_LOG" | paste -sd' ')"
-[ "$mw" = "-X msgwait 0 -Q info -X msgwait 5" ] && pass box-screen-info-msgwait "msgwait 0, -Q info, msgwait 5" || bad box-screen-info-msgwait "msgwait 0 -Q info msgwait 5" "$mw"
-hc="$(sed -n 's/^screen .* -X hardcopy //p' "$FAKE_LOG")"
-[[ "$hc" == "$SC_TMP_BASE"/* ]] && [ ! -e "$hc" ] && pass box-screen-tmpfile "hardcopy file under SC_TMP_BASE, removed afterwards" || bad box-screen-tmpfile "file" "$hc"
-sfix "$SH$SR\no\xa0Try \"fix lint errors\"\n$SR\n"
-out="$(ibs '(3,20)/(80,24)+1024' 'screen 123.x 2')"
-[ "$out" = placeholder ] && pass box-screen-placeholder "text, cursor col 3 -> placeholder" || bad box-screen-placeholder "got" "$out"
-out="$(ibs '(25,20)/(80,24)+1024' 'screen 123.x 2')"
-[ "$out" = draft ] && pass box-screen-draft1 "text, cursor after it -> draft" || bad box-screen-draft1 "got" "$out"
-sfix "$SH$SR\no\xa0123\n  456\n$SR\n"
-out="$(ibs '(6,21)/(80,24)+1024' 'screen 123.x 2')"
-[ "$out" = draft ] && pass box-screen-draft2 "two-line draft, cursor (6,21) -> draft" || bad box-screen-draft2 "got" "$out"
-out="$(ibs '(3,20)/(80,24)+1024' 'screen 123.x 2')"
-[ "$out" = draft ] && pass box-screen-draft2-home "two box lines, cursor col 3 -> still draft" || bad box-screen-draft2-home "got" "$out"
-# 一 (U+4E00) and 丁 (U+4E01) keep the low bytes 0x00/0x01, the same as a rule.
-sfix "$SH$SR\no\xa0hello\n  \x01\n\n$SR\n"
-out="$(ibs '(3,22)/(80,24)+1024' 'screen 123.x 2')"
-[ "$out" = draft ] && pass box-screen-cjk-01 "continuation line of 0x01 bytes (丁) is not the bottom rule -> draft" || bad box-screen-cjk-01 "got" "$out"
-sfix "$SH$SR\no\xa0hello\n  \0\0\n\n$SR\n"
-out="$(ibs '(3,22)/(80,24)+1024' 'screen 123.x 2')"
-[ "$out" = draft ] && pass box-screen-cjk-00 "continuation line of 0x00 bytes (一一) is not the bottom rule -> draft" || bad box-screen-cjk-00 "got" "$out"
-sfix "${SH}o\xa0\n  ? for shortcuts\n"
-out="$(ibs '(3,20)/(80,24)+1024' 'screen 123.x 2')"
-[ "$out" = unsure ] && pass box-screen-no-rules "no NUL rules -> unsure" || bad box-screen-no-rules "got" "$out"
-sfix "$SH$SR\no\xa0\n$SR\n"
-out="$(FAKE_FAIL_CURSOR=1 ibs '(3,20)' 'screen 123.x 2')"
-[ "$out" = unsure ] && pass box-screen-no-cursor "-Q info fails -> unsure" || bad box-screen-no-cursor "got" "$out"
-last="$(grep -oE -e '-X msgwait [0-9]+$' -e '-Q info$' "$FAKE_LOG" | tail -n1)"
-[ "$last" = "-X msgwait 5" ] && pass box-screen-no-cursor-msgwait "-Q info fails -> msgwait back to 5" || bad box-screen-no-cursor-msgwait "-X msgwait 5" "$last"
-out="$(FAKE_SCREEN="$T/none" ibs '(3,20)' 'screen 123.x 2')"
-[ "$out" = unsure ] && pass box-screen-no-hardcopy "hardcopy never written -> unsure (after polling)" || bad box-screen-no-hardcopy "got" "$out"
+# copy mode left once the user is idle (BOX_LEAVE_COPY_MODE=idle, #147): __box_copy_mode keeps the time of the last
+# change of the copy mode values (scroll position, cursor, selection) in <dir>/smart-compact-copy-mode and cancels once
+# they held still for SMART_COMPACT_TMUX_COPY_MODE_IDLE_SEC. The pane's copy mode values live in $MD/%3.copy. Looks are
+# less than the idle time apart, as the forced flow's every 2 s are: a gap of the idle time starts the time again.
+CMD="$T/cmdir"; mkdir -p "$CMD"
+cm_reset() { rm -f "$CMD/smart-compact-copy-mode"; printf '%s\n' "$1" > "$MD/%3.cursor"; printf '%s\n' "${2:-copy-mode|0|2|27|0||||}" > "$MD/%3.copy"; : > "$FAKE_LOG"; }
+cm() {  # [<cursor after a cancel that works, or "fail">]: one __box_copy_mode, "<output> rc=<rc>"
+  local on="printf '%s\n' '${1:-2 4 0}' > '$MD/%3.cursor'"; [ "${1:-}" = fail ] && on='exit 1'
+  FAKE_SCREEN_DIR="$MD" FAKE_ON_SEND="$on" SMART_COMPACT_TMUX_COPY_MODE_IDLE_SEC="${IDLE:-0.6}" \
+    sc "__box_copy_mode /tmp/s %3 '$CMD'; echo \" rc=\$?\"" | tr -d '\n'
+}
+cm_reset '2 4 1'
+out="$(cm)"
+[ "$out|$(xkeys)|$([ -s "$CMD/smart-compact-copy-mode" ] && echo kept)" = "wait rc=1|0|kept" ] && pass copy-idle-first-look "copy mode seen for the first time -> wait (rc 1), no cancel, the timer kept in the session dir" || bad copy-idle-first-look "got" "$out|$(cat "$FAKE_LOG")"
+sleep 0.3; out="$(cm)"
+[ "$out|$(xkeys)" = "wait rc=1|0" ] && pass copy-idle-not-yet "values unchanged for less than the idle time -> still wait" || bad copy-idle-not-yet "got" "$out|$(cat "$FAKE_LOG")"
+sleep 0.4; out="$(cm)"
+[ "$out|$(xkeys)|$(grep -c '^tmux -S /tmp/s send-keys -t %3 -X cancel$' "$FAKE_LOG")|$([ -e "$CMD/smart-compact-copy-mode" ] && echo kept || echo gone)" = "off rc=0|1|1|gone" ] && pass copy-idle-cancel "values unchanged for the idle time -> one -X cancel, out of the mode: off (rc 0), the timer dropped" || bad copy-idle-cancel "got" "$out|$(cat "$FAKE_LOG")"
+# every change starts the time again: scroll, cursor, selection
+cm_reset '2 4 1'; cm >/dev/null
+for v in 'copy-mode|3|2|27|0||||' 'copy-mode|3|5|20|0||||' 'copy-mode|3|5|20|1|5|20|5|20' 'copy-mode|3|5|19|1|5|20|5|19'; do
+  sleep 0.4; printf '%s\n' "$v" > "$MD/%3.copy"; out="$(cm)"
+  [ "$out" = "wait rc=1" ] || break
+done
+[ "$out|$(xkeys)" = "wait rc=1|0" ] && pass copy-idle-change-restarts "scroll, cursor and selection changes 0.4 s apart (idle 0.6 s) -> waits throughout, no cancel" || bad copy-idle-change-restarts "got" "$out|$(cat "$FAKE_LOG")"
+sleep 0.4; out="$(cm)"
+[ "$out|$(xkeys)" = "wait rc=1|0" ] && pass copy-idle-counted-from-change "0.4 s after the last change (0.8 s after the one before) -> still wait" || bad copy-idle-counted-from-change "got" "$out"
+sleep 0.3; out="$(cm)"
+[ "$out|$(xkeys)" = "off rc=0|1" ] && pass copy-idle-after-last-change "idle time after the last change -> cancel, off" || bad copy-idle-after-last-change "got" "$out|$(cat "$FAKE_LOG")"
+# the user left copy mode: off at once, the timer dropped, no key
+cm_reset '2 4 1'; cm >/dev/null; printf '2 4 0\n' > "$MD/%3.cursor"; out="$(cm)"
+[ "$out|$(xkeys)|$([ -e "$CMD/smart-compact-copy-mode" ] && echo kept || echo gone)" = "off rc=0|0|gone" ] && pass copy-idle-user-left "the user left copy mode -> off (rc 0) at once, no key, the timer dropped" || bad copy-idle-user-left "got" "$out|$(cat "$FAKE_LOG")"
+# a mode -X cancel cannot leave (clock-mode), or another mode under the copy mode: stuck, one cancel per idle time
+cm_reset '2 4 1' 'clock-mode||||||||'; cm >/dev/null; sleep 0.4; cm >/dev/null; sleep 0.3; out="$(cm fail)"
+[ "$out|$(xkeys)" = "stuck rc=2|1" ] && pass copy-idle-stuck "clock-mode idle for the idle time -> one -X cancel that fails: stuck (rc 2)" || bad copy-idle-stuck "got" "$out|$(cat "$FAKE_LOG")"
+: > "$FAKE_LOG"; out="$(cm fail)"
+[ "$out|$(xkeys)" = "wait rc=1|0" ] && pass copy-idle-stuck-restarts "the look after a failed cancel -> the time starts again, no second cancel at once" || bad copy-idle-stuck-restarts "got" "$out|$(cat "$FAKE_LOG")"
+cm_reset '2 4 3' 'tree-mode||||||||'; cm >/dev/null; sleep 0.4; cm >/dev/null; sleep 0.3; out="$(cm '2 4 1')"
+[ "$out|$(xkeys)" = "stuck rc=2|1" ] && pass copy-idle-mode-under "choose-tree over copy mode: the cancel leaves one mode, still in a mode -> stuck" || bad copy-idle-mode-under "got" "$out|$(cat "$FAKE_LOG")"
+# a timer of another pane, or one nobody looked at for the idle time, starts again
+cm_reset '2 4 1'; printf '/tmp/s %%9\n1 1\ncopy-mode|0|2|27|0||||\n' > "$CMD/smart-compact-copy-mode"; out="$(cm)"
+[ "$out|$(xkeys)" = "wait rc=1|0" ] && pass copy-idle-other-pane "a timer kept for another pane (same values, long ago) -> starts again: wait" || bad copy-idle-other-pane "got" "$out|$(cat "$FAKE_LOG")"
+cm_reset '2 4 1'; cm >/dev/null
+read -r k1 k2 < "$CMD/smart-compact-copy-mode"
+{ printf '%s %s\n' "$k1" "$k2"; printf '%s %s\n' 1000000 1000000; sed -n 3p "$CMD/smart-compact-copy-mode"; } > "$CMD/t" && mv "$CMD/t" "$CMD/smart-compact-copy-mode"
+out="$(cm)"
+[ "$out|$(xkeys)" = "wait rc=1|0" ] && pass copy-idle-stale "a timer of this pane nobody looked at for the idle time (the user may have left and come back) -> starts again: wait" || bad copy-idle-stale "got" "$out|$(cat "$FAKE_LOG")"
+# through __mux_inputbox_state
+ibi() {  # <dir or ''>: __mux_inputbox_state with BOX_LEAVE_COPY_MODE=idle
+  FAKE_SCREEN_DIR="$MD" FAKE_ON_SEND="printf '2 4 0\n' > '$MD/%3.cursor'" SMART_COMPACT_TMUX_COPY_MODE_IDLE_SEC=0.6 \
+    BOX_LEAVE_COPY_MODE=idle BOX_COPY_MODE_DIR="$1" sc "__mux_inputbox_state tmux /tmp/s %3"
+}
+cm_reset '2 4 1'; out="$(ibi "$CMD")"
+[ "$out|$(xkeys)" = "unsure|0" ] && pass box-idle-wait "BOX_LEAVE_COPY_MODE=idle, the user not idle yet -> unsure, no key" || bad box-idle-wait "got" "$out|$(cat "$FAKE_LOG")"
+sleep 0.4; ibi "$CMD" >/dev/null; sleep 0.3; out="$(ibi "$CMD")"
+[ "$out|$(xkeys)" = "empty|1" ] && pass box-idle-left "BOX_LEAVE_COPY_MODE=idle, idle for the idle time -> one -X cancel, looked at again: empty" || bad box-idle-left "got" "$out|$(cat "$FAKE_LOG")"
+cm_reset '2 4 1'; out="$(ibi '')"; sleep 0.4; ibi '' >/dev/null; sleep 0.3; out="$out $(ibi '')"
+[ "$out|$(xkeys)" = "unsure unsure|0" ] && pass box-idle-no-dir "BOX_LEAVE_COPY_MODE=idle with no BOX_COPY_MODE_DIR -> never cancels: unsure" || bad box-idle-no-dir "got" "$out|$(cat "$FAKE_LOG")"
+# the pane in no mode: the box is read as usual, no key, no timer
+cm_reset '2 4 0'; out="$(ibi "$CMD")"
+[ "$out|$(xkeys)|$([ -e "$CMD/smart-compact-copy-mode" ] && echo kept || echo gone)" = "empty|0|gone" ] && pass box-idle-not-in-mode "BOX_LEAVE_COPY_MODE=idle, pane_in_mode 0 -> empty, no key, no timer" || bad box-idle-not-in-mode "got" "$out|$(cat "$FAKE_LOG")"
+
+# leaving copy mode by hand drops the timer at the look that sees it, so coming back at the same spot starts over
+cm_reset '2 4 1'; ibi "$CMD" >/dev/null; sleep 0.4
+printf '2 4 0\n' > "$MD/%3.cursor"; ibi "$CMD" >/dev/null; sleep 0.3
+printf '2 4 1\n' > "$MD/%3.cursor"; out="$(ibi "$CMD")"
+[ "$out|$(xkeys)" = "unsure|0" ] && pass box-idle-reentry "left by hand, back at the same spot 0.7 s after the first look (idle 0.6 s) -> the time starts again: unsure, no cancel" || bad box-idle-reentry "got" "$out|$(cat "$FAKE_LOG")"
+# a pane that cannot be read: stuck, and the timer starts again (never an earlier cancel)
+cm_reset '2 4 1'; cm >/dev/null
+out="$(FAKE_FAIL_CURSOR=1 cm)"
+[ "$out|$([ -e "$CMD/smart-compact-copy-mode" ] && echo kept || echo gone)" = "stuck rc=2|gone" ] && pass copy-idle-unreadable "the copy mode query fails -> stuck, the timer dropped" || bad copy-idle-unreadable "got" "$out"
+# looks further apart than the idle time (idle shorter than the poll): still left, not started over each time
+cm_reset '2 4 1'; IDLE=0.3 cm >/dev/null; sleep 0.5; out="$(IDLE=0.3 cm)"
+[ "$out|$(xkeys)" = "off rc=0|1" ] && pass copy-idle-poll-longer "idle 0.3 s, looks 0.5 s apart -> the second look cancels" || bad copy-idle-poll-longer "got" "$out|$(cat "$FAKE_LOG")"
+# a session dir that cannot be written: the timer goes to a file of the pane's under the temp dir, with a note
+cm_reset '2 4 1'
+cmx() { FAKE_SCREEN_DIR="$MD" FAKE_ON_SEND="printf '2 4 0\n' > '$MD/%3.cursor'" SMART_COMPACT_TMUX_COPY_MODE_IDLE_SEC=0.6 \
+  sc "__box_copy_mode /tmp/s %3 '$T/no-such-dir'; echo \" rc=\$?\"" 2>"$T/cmx.err" | tr -d '\n'; }
+out="$(cmx)"; sleep 0.4; cmx >/dev/null; sleep 0.3; out="$out $(cmx)"
+[ "$out|$(xkeys)|$(grep -c 'copy mode' "$T/cmx.err")" = "wait rc=1 off rc=0|1|0" ] && pass copy-idle-dir-fallback "session dir missing -> timed in the temp dir: wait, then off after the idle time" || bad copy-idle-dir-fallback "got" "$out|$(cat "$FAKE_LOG")|$(cat "$T/cmx.err")"
+cm_reset '2 4 1'; cmx >/dev/null
+grep -q 'copy mode' "$T/cmx.err" && pass copy-idle-dir-fallback-note "the timer started outside the session dir -> a note on stderr" || bad copy-idle-dir-fallback-note "stderr" "$(cat "$T/cmx.err")"
+# (round 6) the session dir can be written, but writing the timer there fails (a full disk, a quota): the timer goes to
+# the pane's file under the temp dir all the same (with the note), copy mode is not left at once, and later looks read
+# that file; once copy mode is left, neither file is kept
+cmf() { FAKE_SCREEN_DIR="$MD" FAKE_ON_SEND="printf '2 4 0\n' > '$MD/%3.cursor'" SMART_COMPACT_TMUX_COPY_MODE_IDLE_SEC=0.6 \
+  sc "mktemp() { case \"\$1\" in '$CMD'/*) return 1 ;; esac; command mktemp \"\$@\"; }; __box_copy_mode /tmp/s %3 '$CMD'; echo \" rc=\$?\"" 2>"$T/cmf.err" | tr -d '\n'; }
+CMB="$(sc "__box_key /tmp/s %3")".copy-mode
+cm_reset '2 4 1'; rm -f "$CMB"; out="$(cmf)"; note="$(grep -c 'is kept in' "$T/cmf.err")"; sleep 0.4; cmf >/dev/null; sleep 0.3; out="$out $(cmf)"
+[ "$out|$(xkeys)|$note|$(ls "$CMD"/smart-compact-copy-mode* "$CMB" 2>/dev/null | wc -l)" = "wait rc=1 off rc=0|1|1|0" ] \
+  && pass copy-idle-write-fallback "writing in the session dir fails -> timed in the temp dir: wait, then off after the idle time, no file kept" \
+  || bad copy-idle-write-fallback "got" "$out|$(cat "$FAKE_LOG")|$note|$(cat "$T/cmf.err")"
+# __box_cleared (1 s after a Ctrl+S) does not count looks while the user works in copy mode
+cm_reset '2 4 1'
+( sleep 1.6; printf '2 4 0\n' > "$MD/%3.cursor" ) & FLIP=$!
+out="$(FAKE_SCREEN_DIR="$MD" SMART_COMPACT_TMUX_COPY_MODE_IDLE_SEC=30 BOX_LEAVE_COPY_MODE=idle BOX_COPY_MODE_DIR="$CMD" \
+  sc "__box_cleared tmux /tmp/s %3 && echo cleared || echo not")"
+wait "$FLIP"
+[ "$out|$(xkeys)" = "cleared|0" ] && pass box-cleared-copy-wait "copy mode for 1.6 s, then an empty box -> cleared (the 1 s wait does not run out in copy mode), no cancel" || bad box-cleared-copy-wait "got" "$out|$(cat "$FAKE_LOG")"
+
+# only copy mode counts as someone reading: clock-mode reads as an unreadable box, not as a wait for the user
+cm_reset '2 4 1' 'clock-mode||||||||'
+out="$(FAKE_SCREEN_DIR="$MD" SMART_COMPACT_TMUX_COPY_MODE_IDLE_SEC=30 BOX_LEAVE_COPY_MODE=idle BOX_COPY_MODE_DIR="$CMD" \
+  sc "__box_copy_waiting tmux /tmp/s %3 && echo waiting || echo no")"
+cm_reset '2 4 1'
+out="$out $(FAKE_SCREEN_DIR="$MD" SMART_COMPACT_TMUX_COPY_MODE_IDLE_SEC=30 BOX_LEAVE_COPY_MODE=idle BOX_COPY_MODE_DIR="$CMD" \
+  sc "__box_copy_waiting tmux /tmp/s %3 && echo waiting || echo no")"
+[ "$out" = "no waiting" ] && pass box-copy-waiting-copy-only "clock-mode -> not a wait for the user; copy mode -> waiting" || bad box-copy-waiting-copy-only "got" "$out"
+
+# (round 2, M1) copy mode left between the look that read unsure and the next one: "just left", the caller reads again
+cw() { FAKE_SCREEN_DIR="$MD" FAKE_ON_SEND="printf '2 4 0\n' > '$MD/%3.cursor'" SMART_COMPACT_TMUX_COPY_MODE_IDLE_SEC="${IDLE:-30}" \
+  BOX_LEAVE_COPY_MODE=idle BOX_COPY_MODE_DIR="$CMD" sc "__box_copy_waiting tmux /tmp/s %3; echo \$?"; }
+cm_reset '2 4 1'; cw >/dev/null; printf '2 4 0\n' > "$MD/%3.cursor"; out="$(cw) $(cw)"
+[ "$out" = "2 1" ] && pass box-copy-waiting-user-left "left by hand since the last look -> 2 (read again), then 1 (not a wait)" || bad box-copy-waiting-user-left "got" "$out"
+cm_reset '2 4 1'; IDLE=0.3 cw >/dev/null; sleep 0.4; out="$(IDLE=0.3 cw)"
+[ "$out|$(xkeys)" = "2|1" ] && pass box-copy-waiting-idle-left "the idle time runs out at this look: cancelled -> 2 (read again)" || bad box-copy-waiting-idle-left "got" "$out|$(cat "$FAKE_LOG")"
+# (round 2, M6) the timer kept in the temp dir: dropped too when the user leaves, and its note printed once
+cm_reset '2 4 1'; rm -f "$SC_TMP_BASE"/smart-compact-box-*.copy-mode
+cmx >/dev/null; n1="$(grep -c 'copy mode' "$T/cmx.err")"
+printf 'copy-mode|0|9|9|0||||\n' > "$MD/%3.copy"; cmx >/dev/null; n2="$(grep -c 'copy mode' "$T/cmx.err")"
+had="$(ls "$SC_TMP_BASE"/smart-compact-box-*.copy-mode 2>/dev/null | wc -l)"
+printf '2 4 0\n' > "$MD/%3.cursor"
+FAKE_SCREEN_DIR="$MD" BOX_LEAVE_COPY_MODE=idle BOX_COPY_MODE_DIR="$T/no-such-dir" sc "__mux_inputbox_state tmux /tmp/s %3" >/dev/null
+left="$(ls "$SC_TMP_BASE"/smart-compact-box-*.copy-mode 2>/dev/null | wc -l)"
+[ "$n1|$n2|$had|$left" = "1|0|1|0" ] && pass copy-idle-fallback-once-cleared "temp dir timer: one note (none when the values change), dropped when the user leaves" || bad copy-idle-fallback-once-cleared "n1|n2|had|left" "$n1|$n2|$had|$left"
+# (round 2, M3) Ctrl+S's wait for an empty box in copy mode stops at SMART_COMPACT_SEND_COPY_MODE_MAX_SEC: 1, BOX_COPY_GAVE_UP=1
+cm_reset '2 4 1'; t0=$(date +%s)
+out="$(FAKE_SCREEN_DIR="$MD" SMART_COMPACT_TMUX_COPY_MODE_IDLE_SEC=30 SMART_COMPACT_SEND_COPY_MODE_MAX_SEC=1 BOX_LEAVE_COPY_MODE=idle BOX_COPY_MODE_DIR="$CMD" \
+  sc "__box_cleared tmux /tmp/s %3; echo \"rc=\$? gave_up=\$BOX_COPY_GAVE_UP\"")"
+[ "$out|$([ $(( $(date +%s) - t0 )) -le 4 ] && echo soon)" = "rc=1 gave_up=1|soon" ] && pass box-cleared-copy-cap "copy mode past the send's copy mode limit (1 s) -> 1 with BOX_COPY_GAVE_UP=1" || bad box-cleared-copy-cap "got" "$out"
+# (round 2, M5) the hook's end cannot be written: the control side does not move its own end either (and says so)
+now=$(date +%s)
+out="$(sc "SEND_TOK='1 2 3' SEND_COPY_CAP=$((now + 100)) SEND_HARD_END=$now SEND_END=$((now - 2)) SEND_EXTEND='$T/no-such-dir/x'; __send_extend; echo \"\$SEND_HARD_END \$SEND_END\"" 2>"$T/ext.err")"
+[ "$out|$(grep -c 'cannot' "$T/ext.err")" = "$now $((now - 2))|1" ] && pass send-extend-write-fails "SEND_EXTEND cannot be written -> both ends stay, one note" || bad send-extend-write-fails "got" "$out|$(cat "$T/ext.err")"
+
+# (round 3, N3) the hook's end cannot be written: its note once per send, not at every look
+now=$(date +%s)
+sc "SEND_TOK='1 2 3' SEND_COPY_CAP=$((now + 100)) SEND_HARD_END=$now SEND_END=$((now - 2)) SEND_EXTEND='$T/no-such-dir/x'; __send_extend; sleep 1.1; __send_extend" 2>"$T/ext2.err" >/dev/null
+[ "$(grep -c 'cannot' "$T/ext2.err")" = 1 ] && pass send-extend-note-once "two failed writes a second apart -> one note" || bad send-extend-note-once "stderr" "$(cat "$T/ext2.err")"
+
+# a screen backend (a state written before smart compact dropped screen) is no backend: nothing runs screen
+: > "$SCR_LOG"
+out="$(FAKE_CURSOR='2 4' scs "__mux_inputbox_state screen 123.x 2")"
+[ "$out|$(cat "$SCR_LOG")" = "unsure|" ] && pass inputbox-screen-backend-unsure "screen <sty> <window> -> unsure, screen never run" || bad inputbox-screen-backend-unsure "unsure|" "$out|$(cat "$SCR_LOG")"
 out="$(ibs '2 4' '')"
 [ "$out" = unsure ] && pass box-no-backend "no backend words -> unsure" || bad box-no-backend "got" "$out"
 
@@ -1348,24 +1489,76 @@ out="$(ibs '2 7 0' 'tmux /tmp/s %3')"
 tfix "${HIST[@]}" '❯ during-hook' '  ⎿  Queued · ctrl+x' '' "$RULE" "❯${NB}fix" "$RULE" '  ? for shortcuts'
 out="$(ibs '5 7 0' 'tmux /tmp/s %3')"
 [ "$out" = queued ] && pass box-tmux-queued-narrow "the Queued line cut short (narrow pane) above a draft -> queued" || bad box-tmux-queued-narrow "got" "$out"
-# screen's hardcopy keeps one byte: ⎿ -> \xbf, · -> \xb7
-sfix "$SH  \xbf  Queued \xb7 ctrl+x ctrl+s to send now\n\n$SR\no\xa0Press up to edit queued messages\n$SR\n"
-out="$(ibs '(3,20)/(80,24)+1024' 'screen 123.x 2')"
-[ "$out" = queued ] && pass box-screen-queued "hardcopy Queued line and the queued hint, cursor col 3 -> queued" || bad box-screen-queued "got" "$out"
-sfix "$SH  \xbf  Queued \xb7 ctrl+x ctrl+s to send now\n\n$SR\no\xa0fix\n$SR\n"
-out="$(ibs '(7,20)/(80,24)+1024' 'screen 123.x 2')"
-[ "$out" = queued ] && pass box-screen-queued-draft "hardcopy Queued line above a draft -> queued" || bad box-screen-queued-draft "got" "$out"
 
 # ---- sending ----
-: > "$FAKE_LOG"
-sc '__mux_send tmux /tmp/s %3 "/compact $SMART_COMPACT_PLANNED_COMPACT_TEXT"'; rc=$?
+# lag_box: a model of Claude Code on a busy machine. It draws the typed text into the empty box only
+# LAG_DELAY s after the keys came; "shown" goes to the log at that moment.
+lag_box() {
+  local d="$T/lag"; mkdir -p "$d"
+  tfix "${HIST[@]}" "$RULE" "❯$NB" "$RULE" '  ? for shortcuts'
+  cat > "$d/on-send" <<'LAG'
+[ "$1" = send-keys ] && [ "$2" = -l ] || exit 0
+last="${*: -1}"
+[ "$last" != $'\r' ] || exit 0
+( sleep "$LAG_DELAY"
+  printf '%s\n' '● old output' '❯ an earlier prompt' '' "$LAG_RULE" "❯$LAG_NB$last" "$LAG_RULE" > "$FAKE_SCREEN"
+  echo shown >> "$FAKE_LOG" ) &
+LAG
+  echo "$d/on-send"
+}
+# the log without the reads of the box
+sends_tmux() { grep -v -e ' capture-pane ' -e ' display-message ' "$FAKE_LOG"; }
 ctext="$(bash -c '. "$1"; printf %s "$SMART_COMPACT_PLANNED_COMPACT_TEXT"' _ "$T/hooks/smart-compact-planned.sh")"
-want="$(printf 'tmux -S /tmp/s send-keys -l -t %%3 /compact %s\ntmux -S /tmp/s send-keys -l -t %%3 \r' "$ctext")"
-[ "$rc" = 0 ] && [ "$(cat "$FAKE_LOG")" = "$want" ] && pass send-tmux "text, then CR, as two send-keys -l calls on -S <socket> -t <pane>" || bad send-tmux "rc=$rc log" "$(cat -A "$FAKE_LOG")"
+want="$(printf 'tmux -S /tmp/s send-keys -l -t %%3 /compact %s\nshown\ntmux -S /tmp/s send-keys -l -t %%3 \r' "$ctext")"
 : > "$FAKE_LOG"
-sc '__mux_send screen 123.x 2 "a\\b 繼續"'; rc=$?
-want="$(printf 'screen -S 123.x -p 2 -X stuff a\\\\b 繼續\nscreen -S 123.x -p 2 -X stuff \r')"
-[ "$rc" = 0 ] && [ "$(cat "$FAKE_LOG")" = "$want" ] && pass send-screen "stuff text (backslash doubled), then CR, both with -p <window>" || bad send-screen "rc=$rc log" "$(cat -A "$FAKE_LOG")"
+on="$(lag_box)"
+LAG_DELAY=0.6 LAG_RULE="$RULE" LAG_NB="$NB" FAKE_ON_SEND="bash $on \"\$@\"" \
+  sc '__mux_send tmux /tmp/s %3 "/compact $SMART_COMPACT_PLANNED_COMPACT_TEXT"'; rc=$?
+[ "$rc" = 0 ] && [ "$(sends_tmux)" = "$want" ] && pass send-tmux "text, then CR only once the box shows the text (drawn 0.6 s late), as two send-keys -l calls on -S <socket> -t <pane>" || bad send-tmux "rc=$rc log" "$(cat -A "$FAKE_LOG")"
+# the stash path types into the box it emptied, and its CR waits for the text the same way
+: > "$FAKE_LOG"
+on="$(lag_box)"
+LAG_DELAY=0.6 LAG_RULE="$RULE" LAG_NB="$NB" FAKE_ON_SEND="bash $on \"\$@\"" \
+  sc '__box_submit "/compact $SMART_COMPACT_PLANNED_COMPACT_TEXT" tmux /tmp/s %3'; rc=$?
+[ "$rc" = 0 ] && [ "$(sends_tmux)" = "$want" ] && pass box-submit-waits-text "the stash path: CR only once the box shows the text (drawn 0.6 s late)" || bad box-submit-waits-text "rc=$rc log" "$(cat -A "$FAKE_LOG")"
+# drawn later than SMART_COMPACT_SEND_GRACE_SEC: the wait counts as paused (BOX_ON_PAUSE 1), then goes on (0, with the
+# wait's rc 0: the box showed it) before the CR
+: > "$FAKE_LOG"
+on="$(lag_box)"
+LAG_DELAY=1.6 LAG_RULE="$RULE" LAG_NB="$NB" FAKE_ON_SEND="bash $on \"\$@\"" \
+  sc 'p() { echo "pause $*" >> "$FAKE_LOG"; }; BOX_ON_PAUSE=p __mux_send tmux /tmp/s %3 "/compact $SMART_COMPACT_PLANNED_COMPACT_TEXT"'; rc=$?
+want="$(printf 'tmux -S /tmp/s send-keys -l -t %%3 /compact %s\npause 1\nshown\npause 0 0\ntmux -S /tmp/s send-keys -l -t %%3 \r' "$ctext")"
+[ "$rc" = 0 ] && [ "$(sends_tmux)" = "$want" ] && pass send-tmux-paused "drawn 1.6 s late: paused after the grace, back with rc 0 once the box shows it, then the CR" || bad send-tmux-paused "rc=$rc log" "$(cat -A "$FAKE_LOG")"
+# BOX_AFTER_TYPE runs right after the typing (the planned 繼續 lets its lock go there), BOX_BEFORE_CR once the box
+# shows the text: its failure (continuing is no longer the flow's) means no CR
+: > "$FAKE_LOG"
+on="$(lag_box)"
+LAG_DELAY=0.3 LAG_RULE="$RULE" LAG_NB="$NB" FAKE_ON_SEND="bash $on \"\$@\"" \
+  sc 'a() { echo "after type" >> "$FAKE_LOG"; }; b() { echo "before cr" >> "$FAKE_LOG"; false; }; BOX_AFTER_TYPE=a BOX_BEFORE_CR=b __mux_send tmux /tmp/s %3 "繼續"'; rc=$?
+want="$(printf 'tmux -S /tmp/s send-keys -l -t %%3 繼續\nafter type\nshown\nbefore cr')"
+[ "$rc" = 1 ] && [ "$(sends_tmux)" = "$want" ] && pass send-tmux-before-cr-refused "after the typing, then once shown the check before the CR fails: no CR, rc 1" || bad send-tmux-before-cr-refused "rc=$rc log" "$(cat -A "$FAKE_LOG")"
+# a box that never shows the text (a dialog, nothing readable): no CR at all (spec F, story 6), and the send
+# gives up after the wait with 3 (the text may be in the box)
+: > "$FAKE_LOG"
+tfix "${HIST[@]}" '(no input box on this screen)'
+t0=$SECONDS
+SMART_COMPACT_TYPED_WAIT_SEC=1 sc '__mux_send tmux /tmp/s %3 "/compact x"'; rc=$?
+want="$(printf 'tmux -S /tmp/s send-keys -l -t %%3 /compact x')"
+[ "$rc" = 3 ] && [ "$(sends_tmux)" = "$want" ] && [ $((SECONDS - t0)) -le 3 ] && pass send-tmux-unseen "a box that never shows the text: no CR, rc 3 once the wait is over" || bad send-tmux-unseen "rc=$rc $((SECONDS - t0)) s log" "$(cat -A "$FAKE_LOG")"
+# the same past SMART_COMPACT_SEND_GRACE_SEC: paused (1), then back with the wait's rc 1 (it gave up), no CR
+: > "$FAKE_LOG"
+SMART_COMPACT_TYPED_WAIT_SEC=2 sc 'p() { echo "pause $*" >> "$FAKE_LOG"; }; BOX_ON_PAUSE=p __mux_send tmux /tmp/s %3 "/compact x"'; rc=$?
+want="$(printf 'tmux -S /tmp/s send-keys -l -t %%3 /compact x\npause 1\npause 0 1')"
+[ "$rc" = 3 ] && [ "$(sends_tmux)" = "$want" ] && pass send-tmux-unseen-paused "a box that never shows the text past the grace: paused, back with rc 1, no CR" || bad send-tmux-unseen-paused "rc=$rc log" "$(cat -A "$FAKE_LOG")"
+: > "$FAKE_LOG"
+want="$(printf 'tmux -S /tmp/s send-keys -l -t %%3 /compact x')"
+SMART_COMPACT_TYPED_WAIT_SEC=1 sc '__box_submit "/compact x" tmux /tmp/s %3'; rc=$?
+[ "$rc" = 3 ] && [ "$(sends_tmux)" = "$want" ] && pass box-submit-unseen "the stash path, box never showing the text: no CR, 3 (no Ctrl+S after it)" || bad box-submit-unseen "rc=$rc log" "$(cat -A "$FAKE_LOG")"
+: > "$FAKE_LOG"
+: > "$SCR_LOG"
+out="$(scs 'for f in "__mux_send screen 123.x 2 hi" "__mux_cr screen 123.x 2" "__mux_key screen 123.x 2 C-s" "__mux_type screen 123.x 2 hi" \
+  "__mux_paste screen 123.x 2 x"; do eval "$f"; printf "%s " "$?"; done')"
+[ "$out" = "1 1 1 1 1 " ] && [ ! -s "$FAKE_LOG" ] && [ ! -s "$SCR_LOG" ] && pass mux-send-screen-backend-fails "screen <sty> <window>: send, cr, key, type and paste fail, nothing run" || bad mux-send-screen-backend-fails "1 x5, no calls" "$out $(cat "$FAKE_LOG" "$SCR_LOG")"
 : > "$FAKE_LOG"
 sc '__mux_send "" "" "" x'; rc=$?
 [ "$rc" != 0 ] && [ ! -s "$FAKE_LOG" ] && pass send-no-backend "no backend -> non-zero, nothing sent" || bad send-no-backend "rc=$rc" "$(cat "$FAKE_LOG")"
@@ -1457,7 +1650,7 @@ ctx_check ctx-sidechain-nested-not-flag 0 "$CTX/textside" "a main record with a 
 CTX_NOJQ="$T/ctx-nojq"; CTX_NOPY="$T/ctx-nopy"; mkdir -p "$CTX_NOJQ" "$CTX_NOPY"
 for b in bash tac tail grep wc head python3 dirname cat; do ln -sf "$(command -v "$b")" "$CTX_NOJQ/$b"; done
 for b in bash tac tail grep wc head dirname cat; do ln -sf "$(command -v "$b")" "$CTX_NOPY/$b"; done
-for b in tmux screen cswap; do ln -sf "$TESTS_DIR/fakes/$b" "$CTX_NOJQ/$b"; ln -sf "$TESTS_DIR/fakes/$b" "$CTX_NOPY/$b"; done
+for b in tmux cswap; do ln -sf "$TESTS_DIR/fakes/$b" "$CTX_NOJQ/$b"; ln -sf "$TESTS_DIR/fakes/$b" "$CTX_NOPY/$b"; done
 iso_guard "$CTX_NOJQ" "$CTX_NOJQ"; iso_guard "$CTX_NOPY" "$CTX_NOPY"
 ctx_nojq() { # <dir> <file>: runs the function with only <dir> on PATH
   CR_OUT="$(PATH="$1" "$1/bash" -c 'set -u; . "$1"; __context_ready "$2"' _ "$T/smart-compact-common.sh" "$2" 2>&1)"; CR_RC=$?
@@ -1508,7 +1701,7 @@ CTX_PY2="$T/ctx-py2"; mkdir -p "$CTX_PY2"
 for b in bash tac tail grep wc head dirname cat; do ln -sf "$(command -v "$b")" "$CTX_PY2/$b"; done
 # (it answers the version question with failure; as a parser it would say "none" = below, so using it would show)
 printf '#!/bin/sh\ncase "$*" in *version_info*) exit 1 ;; esac\ncat >/dev/null; echo none\n' > "$CTX_PY2/python"; chmod +x "$CTX_PY2/python"
-for b in tmux screen cswap; do ln -sf "$TESTS_DIR/fakes/$b" "$CTX_PY2/$b"; done
+for b in tmux cswap; do ln -sf "$TESTS_DIR/fakes/$b" "$CTX_PY2/$b"; done
 iso_guard "$CTX_PY2" "$CTX_PY2"
 ctx_nojq "$CTX_PY2" "$CTX/below"
 { [ "$CR_RC" = 0 ] && [ -z "$CR_OUT" ]; } && pass ctx-python2-ready "only a python that is not 3: no parser -> ready" || bad ctx-python2-ready "rc=$CR_RC" "$CR_OUT"
@@ -1528,10 +1721,11 @@ done
 # give 0 ("cannot tell") just as quickly.
 { ctx_a 1 199372 626; } > "$CTX/one-record"
 CTX_FTAC="$T/ctx-ftac"; CTX_FTAC_PY="$T/ctx-ftac-py"; mkdir -p "$CTX_FTAC" "$CTX_FTAC_PY"
-printf '#!/bin/sh\ncat "%s"\nsleep 3\n' "$CTX/one-record" > "$CTX_FTAC/tac"; chmod +x "$CTX_FTAC/tac"
+# The slow child must exist when the first record reaches the parser; otherwise it can fork during the cleanup scan.
+printf '#!/bin/sh\nsleep 3 & child=$!\ncat "%s"\nwait "$child"\n' "$CTX/one-record" > "$CTX_FTAC/tac"; chmod +x "$CTX_FTAC/tac"
 for b in bash tail grep wc head dirname cat sleep python3; do ln -sf "$(command -v "$b")" "$CTX_FTAC_PY/$b"; done
 cp "$CTX_FTAC/tac" "$CTX_FTAC_PY/tac"
-for b in tmux screen cswap; do ln -sf "$TESTS_DIR/fakes/$b" "$CTX_FTAC_PY/$b"; done
+for b in tmux cswap; do ln -sf "$TESTS_DIR/fakes/$b" "$CTX_FTAC_PY/$b"; done
 iso_guard "$CTX_FTAC_PY" "$CTX_FTAC_PY"
 # ctx_timed <PATH> <mode>: CT_RC and CT_EL (seconds); mode plain (both streams to /dev/null), err (stderr read to EOF
 # through a pipe), out (stdout read to EOF through a pipe)
@@ -1588,7 +1782,7 @@ CTX_FYES="$T/ctx-fyes"; CTX_FYES_PY="$T/ctx-fyes-py"; mkdir -p "$CTX_FYES" "$CTX
 printf '#!/bin/sh\ncat "%s"\nexec yes filler\n' "$CTX/one-record" > "$CTX_FYES/tac"; chmod +x "$CTX_FYES/tac"
 for b in bash tail grep wc head dirname cat python3 yes; do ln -sf "$(command -v "$b")" "$CTX_FYES_PY/$b"; done
 cp "$CTX_FYES/tac" "$CTX_FYES_PY/tac"
-for b in tmux screen cswap; do ln -sf "$TESTS_DIR/fakes/$b" "$CTX_FYES_PY/$b"; done
+for b in tmux cswap; do ln -sf "$TESTS_DIR/fakes/$b" "$CTX_FYES_PY/$b"; done
 iso_guard "$CTX_FYES_PY" "$CTX_FYES_PY"
 for pp in jq python3; do
   if [ "$pp" = jq ]; then ctx_path="$CTX_FYES:$PATH"; else ctx_path="$CTX_FYES_PY"; fi
@@ -1863,7 +2057,7 @@ HOT_FYES="$T/hot-fyes"; HOT_FYES_PY="$T/hot-fyes-py"; mkdir -p "$HOT_FYES" "$HOT
 printf '#!/bin/sh\ncat "%s"\nexec yes filler\n' "$HOT/one-api" > "$HOT_FYES/tac"; chmod +x "$HOT_FYES/tac"
 for b in bash tail grep wc head dirname cat python3 yes date; do ln -sf "$(command -v "$b")" "$HOT_FYES_PY/$b"; done
 cp "$HOT_FYES/tac" "$HOT_FYES_PY/tac"
-for b in tmux screen cswap; do ln -sf "$TESTS_DIR/fakes/$b" "$HOT_FYES_PY/$b"; done
+for b in tmux cswap; do ln -sf "$TESTS_DIR/fakes/$b" "$HOT_FYES_PY/$b"; done
 iso_guard "$HOT_FYES_PY" "$HOT_FYES_PY"
 for pp in jq python3; do
   if [ "$pp" = jq ]; then ye_path="$HOT_FYES:$PATH"; else ye_path="$HOT_FYES_PY"; fi

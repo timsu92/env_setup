@@ -18,7 +18,7 @@ trap 'rm -rf "$T" "$ISO"' EXIT
 # instead of a stuck suite.
 mkdir -p "$T/nojq"
 for b in bash date python3 cat timeout sleep true; do ln -s "$(type -P $b)" "$T/nojq/$b"; done
-for b in cswap tmux screen; do ln -s "$TESTS_DIR/fakes/$b" "$T/nojq/$b"; done
+for b in cswap tmux; do ln -s "$TESTS_DIR/fakes/$b" "$T/nojq/$b"; done
 iso_guard "$PATH"; iso_guard "$T/nojq" "$T/nojq"
 paths() { if [ "$1" = jq ]; then printf '%s' "$PATH"; else printf '%s' "$T/nojq"; fi; }
 

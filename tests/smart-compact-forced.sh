@@ -9,6 +9,8 @@ source "$(dirname "${BASH_SOURCE[0]}")/lib/isolation.sh"
 source "$TESTS_DIR/lib/rows.sh"
 SRC="$TESTS_DIR/../ansible/roles/claude_code/files"
 T="$(mktemp -d)"
+# (#143) a key is followed by its CR only once the box shows what was typed: the fake tmux draws it
+export FAKE_ECHO_TYPED="$T/echo-typed"
 # SC_CLAUDE_PID: a process the test owns with an empty environment, so __mux_backend
 # never picks up the multiplexer of the shell that started the test from /proc.
 env -i sleep 3600 & CLEAN_PID=$!
@@ -158,6 +160,22 @@ ck "prompt-block-keys" "$EXP_COMPACT" "$(keys)"
 ck "prompt-block-kept" $'fix the bug\nin main.c' "$(cat "$SDIR/smart-compact-prompt")"
 hw_all "prompt-block-state" "phase=queued interrupted=0"
 [ ! -e "$SDIR/turn_start" ] && pass "prompt-block-no-turn" "no turn_start" || bad "prompt-block-no-turn" "none" "stamped"
+# (#136) its images' paths are kept next to it, and go with it
+reset; box empty "2 1 0"; seq_set "switch 2"
+send UserPromptSubmit --arg prompt 'look [Image #1] and [Image #2]' \
+  --argjson attachments '[{"type":"image","media_type":"image/png","file_path":"/p/a.png"},{"type":"image","media_type":"image/png","file_path":"/p/b.png"}]'
+ck "prompt-block-images-kept" $'/p/a.png\n/p/b.png' "$(cat "$SDIR/smart-compact-prompt-images" 2>/dev/null)"
+send SessionStart --arg source startup
+ck "prompt-block-images-gone" "gone" "$([ -e "$SDIR/smart-compact-prompt-images" ] && echo kept || echo gone)"
+# (#136 review) going idle deletes them with the prompt
+reset; hw_state phase=compacting; printf x > "$SDIR/smart-compact-prompt"; printf '/p/a.png\n' > "$SDIR/smart-compact-prompt-images"
+send PostCompact --arg trigger manual
+ck "prompt-images-gone-at-idle" "standby gone" "$(hw phase) $([ -e "$SDIR/smart-compact-prompt-images" ] && echo kept || echo gone)"
+# a start whose /compact cannot be typed is rolled back, and the images' paths go with the prompt
+reset; box empty "2 1 0"; seq_set "switch 2" "switch 2" "switch 2"
+FAKE_FAIL_SEND_KEYS=1 send UserPromptSubmit --arg prompt 'look [Image #1]' \
+  --argjson attachments '[{"type":"image","media_type":"image/png","file_path":"/p/a.png"}]'
+ck "prompt-images-gone-at-undo" "gone gone" "$([ -e "$SDIR/smart-compact-prompt" ] && echo kept || echo gone) $([ -e "$SDIR/smart-compact-prompt-images" ] && echo kept || echo gone)"
 
 # a hand-back is never blocked: its result would be lost
 reset; box empty "2 1 0"; seq_set "switch 2"
@@ -692,9 +710,12 @@ ck "pc-interrupted-state" "standby rc=0" "$(hw phase) rc=$RC"
 PC_STATE="interrupted=0" pc empty "2 1 0" -
 ck "pc-waiting-agent-nothing" "" "$(keys)"
 ck "pc-waiting-agent-state" "standby" "$(hw phase)"
+# a draft: the hook presses nothing itself and leaves 繼續 to a follower that runs once it is over (#135); this
+# screen never changes, so the follower's Ctrl+S does not empty the box and nothing more goes out
 PC_STATE="interrupted=1" pc draft "16 1 0" -
-ck "pc-draft-no-continue" "" "$(keys)"
-grep -q '繼續 not sent (input box: draft)' "$T/err" && pass "pc-draft-note" "stderr" || bad "pc-draft-note" "stderr" "$(cat "$T/err")"
+ck "pc-draft-hook-no-keys" "" "$(keys)"
+for ((i = 0; i < 100; i++)); do grep -q 'restore follower done' "$SDIR/smart-compact-restore.log" 2>/dev/null && break; sleep 0.1; done
+ck "pc-draft-follower" "C-s|1" "$(keys | sed 's/.* //' | paste -sd'|')|$(grep -c '繼續 not sent' "$SDIR/smart-compact-restore.log" 2>/dev/null)"
 # the blocked prompt, put back in the box by Claude Code: CR only when it is still exactly there
 box restored "11 2 0"; reset; hw_state phase=compacting
 printf '%s' $'fix the bug\nin main.c' > "$SDIR/smart-compact-prompt"

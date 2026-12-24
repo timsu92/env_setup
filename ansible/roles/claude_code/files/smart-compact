@@ -144,15 +144,42 @@ __sc_round_value() {
 
 # __sc_explain: "<SGR color> <說明>" of one row of __sc_status_rows, from its locals. The table, and why some
 # rows look only at sessions the round would wait for, is in docs/smart-compact.md: the first row that
-# applies, red before yellow before blue before gray before green.
+# applies, red before yellow before blue before gray before green, except that the yellow copy mode rows come
+# before the red unreadable box rows they stand in for.
 __sc_explain() {
-  local mst box mw=()
+  local mst box mw=() cw=0
   case "$board_value" in '/compact sent'*) mst=sent ;; *) mst="${board_value%%,*}" ;; esac
   if [ "$raw" = compacting ] && [ "$ph" = standby ]; then
     printf '31 compact 超過 %s 分鐘沒結束，可能失敗了' "$(( SMART_COMPACT_COMPACT_TTL_SEC / 60 ))"; return
   fi
+  # (the box waited for because the user is reading in tmux's copy mode: only a look at the pane, nothing moved)
+  read -ra mw <<< "$mux"
+  if [ "$box_wait" != 0 ] && [ "${mw[0]:-}" = tmux ] && __box_in_copy_mode "${mw[1]:-}" "${mw[2]:-}" </dev/null 2>/dev/null; then
+    if [ "$kind" = forced ] && { [ "$ph" = queued ] || [ "$ph" = stopping ]; }; then
+      printf '33 在 copy mode，等使用者離開或閒置 %s 秒才送指令' "$SMART_COMPACT_TMUX_COPY_MODE_IDLE_SEC"; return
+    fi
+    # (armed: a nudge's stash is put back while the planned flow is armed; stopped, to-compact, continuing: the planned
+    # flow waits for the user before its /compact, its CR or 繼續)
+    case "$ph" in standby|armed) cw=1 ;; esac
+    [ "$kind" = forced ] || ! __planned_box_wait_phase "$ph" || cw=1
+    if [ "$cw" = 1 ] && __pid_alive "$box_wait" "${box_wait_start:-0}"; then
+      printf '33 在 copy mode，等使用者離開或閒置 %s 秒才接著做' "$SMART_COMPACT_TMUX_COPY_MODE_IDLE_SEC"; return
+    fi
+  fi
+  mw=()
   if [ "$kind" = forced ] && [ "$box_wait" != 0 ] && { [ "$ph" = queued ] || [ "$ph" = stopping ]; }; then
     printf '31 看不懂輸入框，無法送指令'; return
+  fi
+  # (after a forced compact: the follower that sends 繼續 past a draft waits for the box; a dead one is ignored)
+  if [ "$ph" = standby ] && [ "$box_wait" != 0 ] && __pid_alive "$box_wait" "${box_wait_start:-0}"; then
+    printf '31 看不懂輸入框，「繼續」送不出去'; return
+  fi
+  # (the planned flow typed /compact or 繼續 and waits for the box to show it before Enter)
+  if [ "$kind" != forced ] && [ "$box_wait" != 0 ] && __pid_alive "$box_wait" "${box_wait_start:-0}"; then
+    case "$ph" in
+      to-compact) printf '31 看不懂輸入框，無法送指令'; return ;;
+      continuing) printf '31 看不懂輸入框，「繼續」送不出去'; return ;;
+    esac
   fi
   if [ "$mst" = skipped ] && [ "$mux" != - ]; then
     read -ra mw <<< "$mux"
@@ -185,7 +212,7 @@ __sc_explain() {
          printf '90 context < %sk，不需要 compact' "$(( SMART_COMPACT_MIN_CONTEXT / 1000 ))"; return
        fi ;;
   esac
-  if [ "$mux" = - ]; then printf '90 不在 tmux/screen 裡，無法自動 compact'; return; fi
+  if [ "$mux" = - ]; then printf '90 不在 tmux 裡，無法自動 compact'; return; fi
   case "$status" in busy|waiting|idle|shell) ;; *) printf '90 Claude Code 的狀態不明，不參與 compact'; return ;; esac
   case "$mst" in
     exempt) printf '90 已豁免，這次切帳號前不會等它'; return ;;
@@ -196,10 +223,11 @@ __sc_explain() {
 }
 
 # __sc_status_rows [color]: the header and one row per session; `color` wraps each 說明 in its SGR color, the
-# last field only, so `column` still aligns the others.
+# last field only, so `column` still aligns the others. On fd 3, when open, a line for each session whose blocked
+# prompt was not resubmitted (not_resent).
 __sc_status_rows() {
   local pid sid status waiting_for name name_source cwd _rest transcript ctx hot mux need now cache project claude
-  local dir raw kind pause box_wait ph shown skip waited board_value explain
+  local dir raw kind pause box_wait box_wait_start not_resent ph shown skip waited board_value explain
   now="$(date +%s)"
   printf 'pid\t專案\tClaude\tcontext\tcache\tsmart compact\t說明\n'
   while IFS=$'\t' read -r pid sid status waiting_for name name_source cwd _rest; do
@@ -217,7 +245,7 @@ __sc_status_rows() {
     fi
     dir=''
     [ "$transcript" = - ] || dir="$(__session_dir "$transcript" "$sid")"
-    read -r raw kind pause box_wait <<< "$(__state_read "$dir"; printf '%s %s %s %s' "$SC_phase" "${SC_kind:--}" "$SC_pause" "$SC_box_wait_pid")"
+    read -r raw kind pause box_wait box_wait_start not_resent <<< "$(__state_read "$dir"; printf '%s %s %s %s %s %s' "$SC_phase" "${SC_kind:--}" "$SC_pause" "$SC_box_wait_pid" "$SC_box_wait_start" "$SC_not_resent")"
     ph=standby
     [ -z "$dir" ] || ph="$(__phase_display "$dir" "$now")"
     skip=0
@@ -244,6 +272,8 @@ __sc_status_rows() {
       explain="${explain#* }"
     fi
     printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$pid" "$project" "$claude" "$ctx" "$cache" "$shown" "$explain"
+    # (a line under the table, on fd 3 when the caller opened it: too long for the 說明 column)
+    [ "$not_resent" != 1 ] || { printf '%s (pid %s): %s\n' "$project" "$pid" "$SMART_COMPACT_NOT_RESENT_TEXT" >&3; } 2>/dev/null
   done < <(__sessions_scan)
 }
 
@@ -252,7 +282,7 @@ __sc_status_rows() {
 __sc_status() {
   # shellcheck disable=SC2086  # the board fields, split on purpose (__RB_VARS)
   local $__RB_VARS
-  local sc_waiting n=0 line align="${1:-}" color="${2:-}"
+  local sc_waiting n=0 line failed align="${1:-}" color="${2:-}" notes
   __sc_round_load "$(date +%s)"
   if [ "$RB_exists" = 1 ]; then
     [ -z "$sc_waiting" ] || n="$(printf '%s\n' "$sc_waiting" | wc -l)"
@@ -262,15 +292,28 @@ __sc_status() {
       line="$(date -d "@$RB_started" '+%m-%d %H:%M')"
     fi
     line="等其他 session compact 完再一起切帳號：$line 開始，還在等 $n 個"
-    [ -z "$RB_failed" ] || line+="，帳號 $RB_failed 切換失敗"
+    if [ -n "$RB_failed" ]; then
+      # by email, as cswap's list has them; by number without one or when the list cannot be had
+      __helper_run emails || true
+      failed="$(__account_names "$RB_failed" "$__HELPER_OUT" '帳號 ')"
+      case "$failed" in 帳號\ *) ;; *) failed=" $failed" ;; esac
+      line+="，切換到$failed 失敗"
+    fi
     printf '%s\n' "$line"
   fi
+  notes="$(mktemp)" || notes=/dev/null
   if [ "$align" = column ]; then
-    __sc_status_rows "$color" | column -t -s $'\t'
+    __sc_status_rows "$color" 3>"$notes" | column -t -s $'\t'
   elif [ "$align" = column-c-utf8 ]; then
-    __sc_status_rows "$color" | LC_ALL=C.UTF-8 column -t -s $'\t'
+    __sc_status_rows "$color" 3>"$notes" | LC_ALL=C.UTF-8 column -t -s $'\t'
   else
-    __sc_status_rows "$color"
+    __sc_status_rows "$color" 3>"$notes"
+  fi
+  if [ "$notes" != /dev/null ]; then
+    if [ -s "$notes" ]; then
+      if [ "$color" = color ]; then sed $'s/.*/\e[33m&\e[0m/' "$notes"; else cat "$notes"; fi
+    fi
+    rm -f "$notes"
   fi
 }
 

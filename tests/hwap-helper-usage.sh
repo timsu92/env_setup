@@ -17,7 +17,7 @@ EOF
 chmod +x "$T/stub/cswap"
 for b in bash date python3 cat; do ln -s "$(command -v $b)" "$T/nojq/$b"; done
 ln -s "$T/stub/cswap" "$T/nojq/cswap"
-for b in tmux screen; do ln -s "$TESTS_DIR/fakes/$b" "$T/nojq/$b"; done
+for b in tmux; do ln -s "$TESTS_DIR/fakes/$b" "$T/nojq/$b"; done
 iso_guard "$T/stub:$PATH" "$T/stub"; iso_guard "$T/nojq" "$T/nojq"
 
 R5="2026-11-06T15:29:59.972282+00:00"

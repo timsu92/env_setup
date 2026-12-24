@@ -39,9 +39,15 @@ e2e_setup() {
   bash "$SRC/install_hooks.bash" "$CL/hooks/smart-compact.sh" $ev >/dev/null || { echo "install_hooks.bash failed" >&2; return 1; }
   # The spy: logs every event's input with a timestamp (registered next to the hook, so it
   # runs in parallel with it and prints nothing).
+  # With $E/on-draft, the first UserPromptSubmit whose prompt holds DRAFT runs that script once, at once.
   cat > "$E/spy.sh" <<'SPY'
 #!/bin/bash
-jq -c --arg ts "$(date +%s.%N)" '. + {_ts: ($ts | tonumber)}' >> "$HOME/e2e/events.log" 2>/dev/null
+in="$(cat)"
+printf '%s\n' "$in" | jq -c --arg ts "$(date +%s.%N)" '. + {_ts: ($ts | tonumber)}' >> "$HOME/e2e/events.log" 2>/dev/null
+if [ -e "$HOME/e2e/on-draft" ] && printf '%s' "$in" | jq -e '.hook_event_name == "UserPromptSubmit" and (.prompt | contains("DRAFT"))' >/dev/null 2>&1 \
+   && mv "$HOME/e2e/on-draft" "$HOME/e2e/on-draft.run" 2>/dev/null; then
+  bash "$HOME/e2e/on-draft.run" >/dev/null 2>&1
+fi
 exit 0
 SPY
   chmod +x "$E/spy.sh"
@@ -63,7 +69,7 @@ CSWAP
   python3 - "$E2E_KEY" <<'PY'
 import json, os, sys
 key = sys.argv[1]
-cfg = {"hasCompletedOnboarding": True, "lastOnboardingVersion": os.environ.get("CC_VERSION", "2.1.346"),
+cfg = {"hasCompletedOnboarding": True, "lastOnboardingVersion": os.environ.get("CC_VERSION", "2.1.353"),
        "theme": "dark", "numStartups": 5, "autoUpdates": False, "hasSeenTasksHint": True,
        "autoCompactEnabled": False,
        "customApiKeyResponses": {"approved": [key[-20:]], "rejected": []},
@@ -92,17 +98,26 @@ e2e_usage() {
        usage: {fiveHour: {pct: 0, resetsAt: $r}, sevenDay: {pct: 0, resetsAt: $r}}}]}' > "$E/cswap.json"
 }
 
-# e2e_launch [tmux|screen] [width] [height]: claude in ~/work. screen runs inside the tmux
-# pane with TMUX unset, so the hooks see screen only and the test still reads the real
-# screen through tmux (screen's own hardcopy keeps one byte per character).
+# e2e_launch [tmux|screen|screen-in-tmux] [width] [height]: claude in ~/work (under the tmux role's tmux.conf
+# unless E2E_TMUX_CONF=0). screen runs inside the
+# tmux pane, with TMUX unset (screen) or passed on as a screen opened in a tmux pane does
+# (screen-in-tmux); claude runs in it directly, and the test reads the screen through tmux.
 e2e_launch() {
-  local mux="${1:-tmux}" w="${2:-100}" h="${3:-30}"
-  if [ "$mux" = screen ]; then
+  local mux="${1:-tmux}" w="${2:-100}" h="${3:-30}" unset_tmux="env -u TMUX -u TMUX_PANE "
+  # The tmux role's ~/.tmux.conf (extended keys, passthrough) is what the server starts with, as on the user's
+  # machines; E2E_TMUX_CONF=0 leaves tmux at its defaults
+  if [ "${E2E_TMUX_CONF:-1}" = 1 ]; then cp "$REPO/ansible/roles/tmux/files/tmux.conf" "$HOME/.tmux.conf"; else rm -f "$HOME/.tmux.conf"; fi
+  if [ "$mux" = screen ] || [ "$mux" = screen-in-tmux ]; then
+    [ "$mux" = screen ] || unset_tmux=''
     printf 'startup_message off\n' > "$E/screenrc"
     tmux new-session -d -s "$PANE" -x "$w" -y "$h" -c "$HOME/work" \
-      "env -u TMUX -u TMUX_PANE screen -c $E/screenrc -S e2e bash -c 'source $E/env.sh; exec claude --debug-file $E/debug.txt'"
+      "${unset_tmux}screen -c $E/screenrc -S e2e bash -c 'source $E/env.sh; exec claude --debug-file $E/debug.txt'"
   else
-    tmux new-session -d -s "$PANE" -x "$w" -y "$h" -c "$HOME/work" "source $E/env.sh; exec claude --debug-file $E/debug.txt"
+    # (E2E_NO_EXEC=1: claude runs under the pane's shell, so a test can stop it with SIGSTOP; tmux would
+    # continue a stopped process it started itself)
+    local run="exec claude --debug-file $E/debug.txt"
+    [ "${E2E_NO_EXEC:-0}" = 0 ] || run="claude --debug-file $E/debug.txt; :"
+    tmux new-session -d -s "$PANE" -x "$w" -y "$h" -c "$HOME/work" "source $E/env.sh; $run"
   fi
   # (2.1.346 sometimes asks at startup whether auto mode should become the default: "No, keep
   # manual mode", the second option; Esc only moves the selection there)
@@ -185,7 +200,8 @@ for l in lines:
         print(json.dumps(t[-1], ensure_ascii=False))
 PY
 }
-compacts() { grep -c '<summary>' "$E/requests.log" 2>/dev/null || true; }
+# (a background task's notice also holds a <summary> tag; only Claude Code's summary prompt says TEXT ONLY)
+compacts() { grep -F '<summary>' "$E/requests.log" 2>/dev/null | grep -c 'TEXT ONLY' || true; }
 switched() { grep -c ' cswap switch 2' "$E/cswap.log" 2>/dev/null || true; }
 # state: the smart compact state file of the one session
 state() { cat /tmp/claude-"$(id -u)"/*/*/smart-compact-state 2>/dev/null; }

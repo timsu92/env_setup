@@ -37,10 +37,10 @@ cat "$STUB_JSON"
 EOF
 chmod +x "$T/stub/cswap"
 for f in /usr/bin/* /bin/*; do
-  b="${f##*/}"; case "$b" in jq|tmux|screen|cswap) continue ;; esac
+  b="${f##*/}"; case "$b" in jq|tmux|cswap) continue ;; esac
   [ -e "$T/nojqbin/$b" ] || ln -s "$f" "$T/nojqbin/$b" 2>/dev/null
 done
-for b in tmux screen; do ln -s "$TESTS_DIR/fakes/$b" "$T/nojqbin/$b"; done
+for b in tmux; do ln -s "$TESTS_DIR/fakes/$b" "$T/nojqbin/$b"; done
 iso_guard "$T/stub:$PATH" "$T/stub"; iso_guard "$T/stub:$T/nojqbin" "$T/stub" "$T/nojqbin"
 
 NOW="$(date +%s)"

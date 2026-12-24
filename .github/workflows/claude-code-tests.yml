@@ -1,0 +1,88 @@
+name: claude_code tests
+
+on:
+  pull_request:
+    paths:
+      - "ansible/roles/claude_code/**"
+      - "tests/**"
+      - ".github/workflows/claude-code-tests.yml"
+  push:
+    branches: [main]
+    paths:
+      - "ansible/roles/claude_code/**"
+      - "tests/**"
+      - ".github/workflows/claude-code-tests.yml"
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  hook-suite:
+    name: Hook suite (tests/run)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v7
+      # As an unprivileged user with umask 022: su loads LANG=C.UTF-8 from
+      # /etc/default/locale, which a root docker shell does not (#105).
+      - name: Run tests/run in ubuntu:24.04
+        run: |
+          docker run --rm --init -v "$PWD":/app:ro ubuntu:24.04 bash -c '
+            set -e
+            apt-get update -qq >/dev/null && apt-get install -y -qq jq python3 procps git zsh >/dev/null
+            useradd -m t && mkdir /w && cp -r /app/. /w/ && chown -R t /w
+            su t -c "cd /w && umask 022 && bash tests/run -j $(nproc)"'
+
+  smart-compact-e2e:
+    name: Smart compact e2e (real Claude Code)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 9
+    steps:
+      - uses: actions/checkout@v7
+      # Latest Claude Code, not a pinned one: an upstream change to the input box should turn CI red.
+      - name: Find the latest Claude Code version
+        id: cc
+        run: |
+          v="$(curl -fsSL https://downloads.claude.ai/claude-code-releases/latest)"
+          [[ "$v" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "unexpected Claude Code version: '$v'" >&2; exit 1; }
+          echo "Claude Code $v"
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+      - name: Run smart-compact-e2e.sh
+        env:
+          CC_VERSION: ${{ steps.cc.outputs.version }}
+        run: bash tests/roles/claude_code/smart-compact-e2e.sh --cc-version "$CC_VERSION" -j "$(nproc)"
+
+  codex-config:
+    name: Codex config edits (codex-config.sh)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 7
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install uv
+        run: |
+          curl -LsSf https://astral.sh/uv/install.sh | sh
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: Run codex-config.sh
+        run: bash tests/roles/claude_code/codex-config.sh
+
+  claude-tmux-launcher:
+    name: claude launcher under real tmux
+    runs-on: ubuntu-24.04
+    timeout-minutes: 7
+    steps:
+      - uses: actions/checkout@v7
+      - name: Find the latest Claude Code version
+        id: cc
+        run: |
+          v="$(curl -fsSL https://downloads.claude.ai/claude-code-releases/latest)"
+          [[ "$v" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "unexpected Claude Code version: '$v'" >&2; exit 1; }
+          echo "Claude Code $v"
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+      - name: Run claude-tmux-launcher.sh
+        env:
+          CC_VERSION: ${{ steps.cc.outputs.version }}
+        run: bash tests/roles/claude_code/claude-tmux-launcher.sh --cc-version "$CC_VERSION" -j "$(nproc)"

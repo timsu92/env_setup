@@ -107,17 +107,27 @@ __run_cswap() {
   return "$rc"
 }
 
+# __job_running <pid>: 0 while <pid> is a child of this shell that bash has not reaped yet. Asked of bash's
+# job table, not of the pid: once the child is reaped, its pid may already belong to another process.
+__job_running() {
+  local j
+  for j in $(jobs -pr); do [ "$j" = "$1" ] && return 0; done
+  return 1
+}
+
 # __wait_child <pid>: like `wait`, except that while __HOLD_SIGNALS is 1 a deferred trap may have cut the
-# wait short, so it waits again for the child's own status.
+# wait short, so it waits again for the child's own status. Once the child is reaped, __SLEEP_PID, which
+# the flows' signal handlers kill, no longer names it.
 __wait_child() {
   local rc r2
   wait "$1"; rc=$?
   if [ "$rc" -gt 128 ] && [ "${__HOLD_SIGNALS:-0}" = 1 ]; then
-    while kill -0 "$1" 2>/dev/null; do wait "$1"; rc=$?; done
+    while __job_running "$1"; do wait "$1"; rc=$?; done
     # (bash keeps an ended child's status: asked again it gives the child's own, 127 when it has none)
     wait "$1"; r2=$?
     [ "$r2" = 127 ] || rc=$r2
   fi
+  if [ "${__SLEEP_PID:-}" = "$1" ] && ! __job_running "$1"; then __SLEEP_PID=; fi
   return "$rc"
 }
 
@@ -242,6 +252,9 @@ __gate() {
     else
       result="error:hwap_helper_not_found ($__HELPER_PATH)"
     fi
+    # The list file describes a wait for the round, which only a `switch` answer leads to: any other answer
+    # leaves that wait, and a stale list would hide the statusline's `resuming in`.
+    case "$result" in switch\ *) ;; *) __round_list_drop ;; esac
     if [ "$pl" = 1 ]; then
       # Planned mode acts on a well-formed `switch <num>` for an account that has not failed, nothing else.
       [[ "$result" =~ $switch_re ]] || return 1
@@ -339,7 +352,7 @@ __gate() {
                 return 4
               fi
               sleep "$SMART_COMPACT_ROUND_POLL_SEC" >/dev/null 2>&1 & __SLEEP_PID=$!
-              wait "$__SLEEP_PID"
+              __wait_child "$__SLEEP_PID"
               continue ;;
           esac
           # (3: the board could not be written: no claim to make, switch directly)
@@ -441,7 +454,7 @@ __gate() {
     if [ "$wait_s" -gt 120 ] && ! { [[ "$result" == wait\ * ]] && [ "$reset_at" -eq 0 ]; }; then wait_s=120; fi
     if [ -n "$abort_fn" ] && ! "$abort_fn"; then __round_list_drop; __clear_hold_until; return 4; fi
     sleep "$wait_s" >/dev/null 2>&1 & __SLEEP_PID=$!
-    wait "$__SLEEP_PID"
+    __wait_child "$__SLEEP_PID"
   done
 }
 
@@ -459,12 +472,10 @@ __round_hold() {
     now=$(date +%s)
     if [ "$now" -lt "$ask_at" ] || [ $(( now - ask_at )) -ge "$SMART_COMPACT_ROUND_ASK_SEC" ]; then
       __gate "$abort_fn" '' "$fv" planned; rc=$?
-      __SLEEP_PID=
       [ "$rc" != 4 ] || return 4
       if __round_exists; then
         # (stderr off: "skipping rate-limit gate" after a helper error is not true of a hold, which goes on)
         __gate "$abort_fn" '' "$fv" 2>/dev/null; rc=$?
-        __SLEEP_PID=
         [ "$rc" != 4 ] || return 4
       fi
       ask_at=$(date +%s)
@@ -472,7 +483,6 @@ __round_hold() {
     fi
     if [ -n "$abort_fn" ] && ! "$abort_fn"; then return 4; fi
     sleep "$SMART_COMPACT_ROUND_POLL_SEC" >/dev/null 2>&1 & __SLEEP_PID=$!
-    wait "$__SLEEP_PID"
-    __SLEEP_PID=
+    __wait_child "$__SLEEP_PID"
   done
 }

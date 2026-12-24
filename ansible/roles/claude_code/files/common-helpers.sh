@@ -20,6 +20,18 @@ SMART_COMPACT_STOPPED_TTL_SEC=80
 # The queued /compact never ran when stopping is older than this.
 SMART_COMPACT_STOPPING_TTL_SEC=120
 
+# The statusline's line and `smart-compact status`'s note while not_resent is set.
+SMART_COMPACT_NOT_RESENT_TEXT="Your message wasn't resent: your earlier unsent text is above it in the box"
+
+# __planned_box_wait_phase <phase>: one of the planned phases in which a live box_wait_pid is the planned flow
+# waiting for the input box (to-compact and continuing: its typed /compact or 繼續 to show, or the user in tmux's
+# copy mode; stopped: the user in copy mode). Such a phase does not time out while that process runs, and the
+# process waits for that phase only.
+__planned_box_wait_phase() {
+  case "$1" in to-compact|continuing|stopped) return 0 ;; esac
+  return 1
+}
+
 # ---- paths ----
 # These only print; callers mkdir.
 
@@ -83,8 +95,8 @@ __json_parser() {
 # <session dir>/smart-compact-state, key=value lines read into SC_<key> (the fields are in
 # docs/smart-compact.md). Readers take no lock: every write is a temp file plus mv.
 
-__SC_STATE_KEYS="phase kind phase_at skip skip_key skip_win skip_resets pause user_compact suppress suppress_key suppress_win suppress_resets suppress_takeover dirty ledger ledger_done last_record_ledger armed_key armed_win armed_resets cheap_obs inputbox_fail pending_inject stop_pending interrupted pc_pid pc_start held ahead box_wait_pid box_wait_start mux"
-__SC_STATE_NUMERIC=" phase_at skip skip_resets pause user_compact suppress suppress_resets suppress_takeover dirty ledger_done armed_resets inputbox_fail stop_pending interrupted pc_pid pc_start held ahead box_wait_pid box_wait_start "
+__SC_STATE_KEYS="phase kind phase_at skip skip_key skip_win skip_resets pause user_compact suppress suppress_key suppress_win suppress_resets suppress_takeover dirty ledger ledger_done last_record_ledger armed_key armed_win armed_resets cheap_obs inputbox_fail pending_inject stop_pending interrupted pc_pid pc_start held ahead box_wait_pid box_wait_start not_resent mux"
+__SC_STATE_NUMERIC=" phase_at skip skip_resets pause user_compact suppress suppress_resets suppress_takeover dirty ledger_done armed_resets inputbox_fail stop_pending interrupted pc_pid pc_start held ahead box_wait_pid box_wait_start not_resent "
 
 # Sets every SC_<key>, with defaults for anything missing or malformed. Parsed line by line,
 # never sourced: values may hold spaces and are not trusted.
@@ -92,7 +104,7 @@ __state_read() {
   local __k __line __v
   SC_phase=standby SC_kind='' SC_phase_at=0 SC_skip=0 SC_skip_key='' SC_skip_win='' SC_skip_resets=0 SC_pause=0 SC_user_compact=0 SC_suppress=0 SC_suppress_key='' SC_suppress_win=''
   SC_suppress_resets=0 SC_suppress_takeover=0 SC_dirty=0 SC_ledger='' SC_ledger_done=0 SC_last_record_ledger='' SC_armed_key='' SC_armed_win='' SC_armed_resets=0
-  SC_cheap_obs='' SC_inputbox_fail=0 SC_pending_inject='' SC_stop_pending=0 SC_interrupted=0 SC_pc_pid=0 SC_pc_start=0 SC_held=0 SC_ahead=0 SC_box_wait_pid=0 SC_box_wait_start=0 SC_mux=''
+  SC_cheap_obs='' SC_inputbox_fail=0 SC_pending_inject='' SC_stop_pending=0 SC_interrupted=0 SC_pc_pid=0 SC_pc_start=0 SC_held=0 SC_ahead=0 SC_box_wait_pid=0 SC_box_wait_start=0 SC_not_resent=0 SC_mux=''
   [ -n "${1:-}" ] && [ -r "$1/smart-compact-state" ] || return 0
   while IFS= read -r __line || [ -n "$__line" ]; do
     case "$__line" in *=*) ;; *) continue ;; esac
@@ -145,6 +157,11 @@ __skip_holds() {
 # the pause flag up.
 __phase_set() {
   [ "${SC_phase:-standby}" != paused ] || [ "$1" = paused ] || SC_pause=0
+  # (a process waiting for the box in a __planned_box_wait_phase waits for that phase only; a process another phase
+  # left there, such as a nudge's stash follower from armed, is not one of stopped's)
+  if [ "$1" != "${SC_phase:-standby}" ] && { __planned_box_wait_phase "${SC_phase:-standby}" || [ "$1" = stopped ]; }; then
+    SC_box_wait_pid=0 SC_box_wait_start=0
+  fi
   SC_phase="$1"
   SC_phase_at="$(date +%s)"
   SC_pending_inject=''
@@ -275,6 +292,28 @@ __round_read() {
   return 0
 }
 
+# __account_names <list> <emails> <prefix>: how the accounts of the comma separated <list> are shown,
+# as "a, b": the email `hwap-helper.sh emails` printed for the number, followed by " (account
+# <number>)" when another number has the same one, else <prefix><number>. No control character of an
+# email is printed: the result goes to a terminal.
+__account_names() {
+  local num n email own name out=""
+  for num in ${1//,/ }; do
+    own="" name="$3$num"
+    while read -r n email; do
+      if [ "$n" = "$num" ] && [ -n "$email" ]; then own="$email"; break; fi
+    done <<< "$2"
+    if [ -n "$own" ]; then
+      name="${own//[[:cntrl:]]/}"
+      while read -r n email; do
+        if [ "$n" != "$num" ] && [ "$email" = "$own" ]; then name+=" (account $num)"; break; fi
+      done <<< "$2"
+    fi
+    out+="${out:+, }$name"
+  done
+  printf '%s' "$out"
+}
+
 # __round_list_file <sessionId>: the path of that session's list file (written without the board's
 # lock: each is its session's own). A session id that cannot end a file name (empty, `/` or white
 # space in it) has none: nothing printed, rc 1. The writer, the dropper and the statusline all go by
@@ -378,7 +417,7 @@ __suppress_from_armed() {
 # because the helper must not run under the lock. 0 when it expired one.
 __phase_ttl_check() {
   __planned_owns || return 1
-  __phase_expired planned "$1" "$SC_phase" "$SC_phase_at" "${SC_pc_pid:-0}" "${SC_pc_start:-0}" || return 1
+  __phase_expired planned "$1" "$SC_phase" "$SC_phase_at" "${SC_pc_pid:-0}" "${SC_pc_start:-0}" "${SC_box_wait_pid:-0}" "${SC_box_wait_start:-0}" || return 1
   __suppress_from_armed
   __phase_set standby
   return 0
@@ -401,12 +440,17 @@ __pid_alive() {
 # [<box_wait_start>]]: the timeout table of both flows, on values passed in (the forced flow has
 # FORCED_*, the planned flow and the statusline SC_*). 0 when the phase outlived its timeout. A waiting
 # whose PostCompact is gone has (SIGKILL runs no trap). The forced queued has no timeout, because a
-# long tool call or a subagent may keep the turn going for any length of time.
+# long tool call or a subagent may keep the turn going for any length of time. The planned to-compact
+# and continuing do not run out while <box_wait_pid> runs (the key typed for them waits for the box to
+# show it, up to SMART_COMPACT_TYPED_WAIT_SEC), nor does stopped (its follower waits for the user in
+# tmux's copy mode); without it their seconds apply.
 __phase_expired() {
   local ttl
   case "$1:$3:${7:-0}" in
     forced:queued:0|forced:stopping:0) ;;
     forced:queued:*|forced:stopping:*) ! __pid_alive "$7" "${8:-0}"; return ;;
+    planned:*)
+      if [ "${7:-0}" != 0 ] && __planned_box_wait_phase "$3"; then ! __pid_alive "$7" "${8:-0}" || return 1; fi ;;
   esac
   if [ "$3" = waiting ]; then
     { [ -n "$5" ] && [ "$5" != 0 ]; } || return 0
@@ -540,8 +584,8 @@ __budget_tasks() {
 }
 
 # ---- processes and the multiplexer ----
-# A backend is `tmux <socket> <pane>` or `screen <sty> <window>`. Every tmux call names the socket
-# (-S) and every screen call the window (-p), so keys and captures only reach this session's pane.
+# A backend is `tmux <socket> <pane>`. Every tmux call names the socket (-S) and the pane (-t), so keys
+# and captures only reach this session's pane.
 # Only builtins read /proc, so a missing binary is noticed before any call.
 
 # __proc_ppid <pid>: field 4 of /proc/<pid>/stat, counted after the last ')' because comm can hold
@@ -608,50 +652,38 @@ __proc_headless() {
   return 1
 }
 
-# __mux_backend: the backend, empty when there is none (also for a headless claude). TMUX, TMUX_PANE,
-# STY and WINDOW come from the hook's environment when any is set there, else all four from
-# /proc/<claude pid>/environ. With both multiplexers, the nearest ancestor named tmux* or
-# screen*/SCREEN* wins. The backend must host claude (its pane pid or STY pid is claude or an
-# ancestor); anything unknown means none.
+# __mux_backend: the backend, empty when there is none (also for a headless claude, and for a claude
+# run in screen). TMUX and TMUX_PANE come from the hook's environment when either is set there, else
+# both from /proc/<claude pid>/environ. The pane must host claude (its pane pid is claude or an
+# ancestor), with no process named screen or SCREEN between them: a claude in a screen started inside
+# a tmux pane inherits TMUX, and while screen's first attacher runs, the pane is still an ancestor
+# (pane shell -> screen attacher -> SCREEN -> shell -> claude), but keys sent to the pane go to
+# whichever screen window is shown. Anything unknown means none.
 __mux_backend() {
-  local __pid __kv __t='' __tp='' __sty='' __w='' __has_t=0 __has_s=0 __p __i __c
+  local __pid __kv __t='' __tp='' __p __q __i
   __pid="$(__proc_claude_pid)"
   [ -n "$__pid" ] || return 0
   __proc_headless "$__pid" && return 0
-  if [ -n "${TMUX:-}${TMUX_PANE:-}${STY:-}${WINDOW:-}" ]; then
-    __t="${TMUX:-}" __tp="${TMUX_PANE:-}" __sty="${STY:-}" __w="${WINDOW:-}"
+  if [ -n "${TMUX:-}${TMUX_PANE:-}" ]; then
+    __t="${TMUX:-}" __tp="${TMUX_PANE:-}"
   elif [ -r "/proc/$__pid/environ" ]; then
     while IFS= read -r -d '' __kv; do
       case "$__kv" in
         TMUX=*) __t="${__kv#TMUX=}" ;;
         TMUX_PANE=*) __tp="${__kv#TMUX_PANE=}" ;;
-        STY=*) __sty="${__kv#STY=}" ;;
-        WINDOW=*) __w="${__kv#WINDOW=}" ;;
       esac
     done < "/proc/$__pid/environ" 2>/dev/null
   fi
   __t="${__t%%,*}"
-  [ -n "$__t" ] && [ -n "$__tp" ] && command -v tmux >/dev/null 2>&1 && __has_t=1
-  [ -n "$__sty" ] && [ -n "$__w" ] && command -v screen >/dev/null 2>&1 && __has_s=1
-  if [ "$__has_t" = 1 ] && [ "$__has_s" = 1 ]; then
-    __has_t=0
-    __p="$__pid"
-    for ((__i = 0; __i < 64; __i++)); do
-      [ -n "$__p" ] || break
-      __p="$(__proc_ppid "$__p")" || break
-      [ "$__p" -gt 1 ] || break
-      __c="$(__proc_comm "$__p")"
-      case "$__c" in
-        tmux*) __has_t=1; __has_s=0; break ;;
-        screen*|SCREEN*) break ;;
-      esac
-    done
-  fi
-  if [ "$__has_t" = 1 ]; then
-    __p="$(tmux -S "$__t" display-message -p -t "$__tp" '#{pane_pid}' 2>/dev/null)" \
-      && __proc_hosts "$__p" "$__pid" && printf 'tmux %s %s' "$__t" "$__tp"
-  elif [ "$__has_s" = 1 ]; then
-    __proc_hosts "${__sty%%.*}" "$__pid" && printf 'screen %s %s' "$__sty" "$__w"
-  fi
+  [ -n "$__t" ] && [ -n "$__tp" ] && command -v tmux >/dev/null 2>&1 || return 0
+  __p="$(tmux -S "$__t" display-message -p -t "$__tp" '#{pane_pid}' 2>/dev/null)" \
+    && __proc_hosts "$__p" "$__pid" || return 0
+  __q="$__pid"
+  for ((__i = 0; __i < 64; __i++)); do
+    [ "$__q" = "$__p" ] && break
+    case "$(__proc_comm "$__q")" in screen|SCREEN) return 0 ;; esac
+    __q="$(__proc_ppid "$__q")" || return 0
+  done
+  printf 'tmux %s %s' "$__t" "$__tp"
   return 0
 }

@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Tests for the input-box model of tests/lib/cc-box.sh (#99): bracketed paste
-# through the fake tmux (`paste-buffer -p`) and the fake screen (markers in the
-# register), a paste without markers, the `[Pasted text …]` placeholder at the
-# 2.1.346 thresholds (3 newlines, a single line over 800 characters) and its
-# expansion in place when the same text is pasted again (spike E4, E11).
+# through the fake tmux (`paste-buffer -p`), a paste without markers, the
+# `[Pasted text …]` placeholder at the 2.1.346 thresholds (3 newlines, a single
+# line over 800 characters) and its expansion in place when the same text is
+# pasted again (spike E4, E11).
 # Usage: cc-box-paste.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib/isolation.sh"
 source "$TESTS_DIR/lib/rows.sh"
@@ -53,18 +53,4 @@ ck paste-dialog "rows= violation=yes" "rows=$(cc_rows) violation=$(grep -q 'past
 cc_reset; tp $'a\nb\nc\nd' -p
 ck paste-screen "yes yes" "$(grep -q "❯$(printf '\xc2\xa0')\[Pasted text #1 +3 lines\]" "$FAKE_SCREEN_DIR/%3" && echo yes || echo no) $(grep -q 'paste again to expand' "$FAKE_SCREEN_DIR/%3" && echo yes || echo no)"
 
-# ---- screen: markers inside the register paste, stuff for keys, a hardcopy and a cursor ----
-cc_screen
-sp() { printf '%s' "$1" > "$T/in"; screen -S 1.x -p 0 -X readreg s "$T/in"; screen -S 1.x -p 0 -X paste s; }
-cc_reset; sp $'\033[200~one\ntwo\033[201~'
-ck screen-paste-markers "one${NL}two|" "$(cc_rows)|$(sub)"
-cc_reset; sp $'one\ntwo'
-ck screen-paste-plain-submits "two|one${NL}<CR>" "$(cc_rows)|$(sub)"
-cc_reset 'draft'; screen -S 1.x -p 0 -X stuff $'\x13'
-ck screen-stuff-cs "rows= stash=draft" "rows=$(cc_rows) stash=$(cc_stash)"
-cc_reset; screen -S 1.x -p 0 -X stuff 'hi'; screen -S 1.x -p 0 -X stuff $'\r'
-ck screen-stuff-text-cr "hi${NL}<CR>" "$(sub)"
-cc_reset 'abc'
-hc="$(tr '\000' '#' < "$FAKE_SCREEN" | grep -a 'abc')"
-ck screen-hardcopy "o$(printf '\xa0')abc $(screen -S 1.x -p 0 -Q info)" "$hc $(cat "$CC/screen-cursor")"
 exit $fail

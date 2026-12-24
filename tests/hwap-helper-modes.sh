@@ -10,7 +10,7 @@ trap 'rm -rf "$T" "$ISO"' EXIT
 # The fake cswap (tests/fakes/cswap) serves $STUB_JSON and fails on $STUB_FAIL.
 mkdir -p "$T/nojq"
 for b in bash date python3 cat; do ln -s "$(command -v $b)" "$T/nojq/$b"; done
-for b in cswap tmux screen; do ln -s "$TESTS_DIR/fakes/$b" "$T/nojq/$b"; done
+for b in cswap tmux; do ln -s "$TESTS_DIR/fakes/$b" "$T/nojq/$b"; done
 iso_guard "$PATH"; iso_guard "$T/nojq" "$T/nojq"
 
 iso() { date -u -d "$1" +%FT%T.500000+00:00; }
@@ -252,12 +252,30 @@ for mode in jq python; do
   if [[ "$out" == error:?*$'\n'x && "${out%x}" != *$'\n'*$'\n' ]]; then pass $mode "accounts: unparsable cswap output -> one error: line"
   else bad $mode "accounts: unparsable cswap output" "out='$out'"; fi
 done
+# ---- emails ----
+for mode in jq python; do
+  printf '{"accounts":[{"number":2,"email":"modes-b@example.com","active":false},{"number":1,"email":"modes-a@example.com","active":true},{"number":3,"email":""},{"number":4}]}' > "$T/in.json"
+  out="$(STUB_JSON="$T/in.json" PATH="$(paths $mode)" "$BASH_BIN" "$HELPER" emails; echo x)"
+  if [ "$out" = $'1 modes-a@example.com\n2 modes-b@example.com\nx' ]; then pass $mode "emails: one line per account with an email, by number"
+  else bad $mode "emails" "out='$out'"; fi
+  out="$(HWAP_HINT_DIR="$T/no-hints" STUB_JSON="$T/in.json" PATH="$(paths $mode)" "$BASH_BIN" "$HELPER" --with-usage --emails; echo x)"
+  if [ "$out" = $'ok\nusage none\n1 modes-a@example.com\n2 modes-b@example.comx' ]; then pass $mode "--with-usage --emails: the email lines after the usage line"
+  else bad $mode "--with-usage --emails" "out='$out'"; fi
+  out="$(STUB_JSON="$T/in.json" STUB_FAIL=1 PATH="$(paths $mode)" "$BASH_BIN" "$HELPER" emails; echo x)"
+  if [ "$out" = $'error:cswap_list_failed\nx' ]; then pass $mode "emails: cswap fails -> one error: line"
+  else bad $mode "emails: cswap fails" "out='$out'"; fi
+  echo 'not json' > "$T/in.json"
+  out="$(STUB_JSON="$T/in.json" PATH="$(paths $mode)" "$BASH_BIN" "$HELPER" emails; echo x)"
+  if [ "$out" = $'error:cswap_output_unparsable\nx' ]; then pass $mode "emails: unparsable cswap output -> one error: line"
+  else bad $mode "emails: unparsable" "out='$out'"; fi
+done
+
 # without jq or python3, a `python` is taken only when it is version 3 (py2's stands in for python 2: its
 # version check fails, and so would anything else run with it)
 mkdir -p "$T/py2" "$T/py3"
 for d in py2 py3; do
   for b in bash date cat; do ln -s "$(command -v $b)" "$T/$d/$b"; done
-  for b in cswap tmux screen; do ln -s "$TESTS_DIR/fakes/$b" "$T/$d/$b"; done
+  for b in cswap tmux; do ln -s "$TESTS_DIR/fakes/$b" "$T/$d/$b"; done
 done
 printf '#!/bin/sh\nexit 1\n' > "$T/py2/python"; chmod +x "$T/py2/python"
 ln -s "$(command -v python3)" "$T/py3/python"

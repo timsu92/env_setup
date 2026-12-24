@@ -5,5 +5,5 @@ dependencies:
   - role: uv  # claude-swap, hung-yi-lee-skill, pyright-lsp
   - role: zsh_config_dirs  # claude-swap and smart-compact completion snippets
   - role: node  # drawio-mcp, openai-codex
-  - role: screen  # claude launcher runs interactive sessions inside screen
+  - role: tmux  # claude launcher runs interactive sessions inside tmux
   - role: go  # gopls-lsp

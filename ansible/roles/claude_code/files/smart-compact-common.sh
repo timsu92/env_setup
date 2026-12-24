@@ -13,7 +13,7 @@ unset __sc_dir __sc_lib
 # The role replaces common-helpers.sh last, so for a moment an older one can sit next to this file. It
 # may read the state into other variable names, and a hook would then write back a state it never read.
 # What is checked is the newest function, the newest state field and the newest board field this library needs.
-declare -F __pid_alive >/dev/null && [[ " ${__SC_STATE_KEYS:-} " == *" suppress_takeover "* ]] \
+declare -F __planned_box_wait_phase >/dev/null && [[ " ${__SC_STATE_KEYS:-} " == *" not_resent "* ]] \
   && [[ " ${__RB_VARS:-} " == *" RB_forced "* ]] \
   || { echo "smart-compact: common-helpers.sh is older than smart-compact-common.sh" >&2; return 1; }
 
@@ -50,9 +50,8 @@ SMART_COMPACT_DIALOG_HINT_RE='do you want to proceed\?|tab to amend|esc to cance
 SMART_COMPACT_DIALOG_FOOTER_LINES=3
 
 # The whole line must be Claude Code's, because a tool result whose first line starts with `Queued`
-# is drawn under the same `  ⎿  `. A narrow pane may cut the hint. \xbf and \xb7 are what screen's
-# hardcopy keeps of ⎿ and ·.
-SMART_COMPACT_QUEUED_RE=$'^ *(⎿|\xbf) +Queued'
+# is drawn under the same `  ⎿  `. A narrow pane may cut the hint.
+SMART_COMPACT_QUEUED_RE='^ *⎿ +Queued'
 SMART_COMPACT_QUEUED_HINT=' · ctrl+x ctrl+s to send now'
 SMART_COMPACT_QUEUED_BOX_RE='^Press up to edit queued messages *$'
 SMART_COMPACT_PASTED_RE='\[Pasted text #[0-9]+( \+[0-9]+ lines)?\]'
@@ -67,6 +66,9 @@ CSWAP_ADD_RETRY_SEC="${CSWAP_ADD_RETRY_SEC:-600}"
 
 # ---- copy texts (single-quoted: they contain backticks and CJK) ----
 SMART_COMPACT_CONTINUE_TEXT='繼續'
+
+# The reason of the block that hands the draft back (__send_draft_hook): Claude Code shows it to the user.
+SMART_COMPACT_DRAFT_BLOCK_REASON='smart compact 正在自動送出 /compact 或「繼續」，這段輸入框草稿沒有送給 model，已經原樣放回輸入框。'
 
 # Not the planned flow's text, which says the user is away and to go on: the user may well be at
 # this idle session, and nothing is typed into it after this compact.
@@ -402,6 +404,29 @@ __hot_convert() {
 }
 
 # ---- state writes and locks ----
+# __box_wait_mark <1|0> <pid> <session dir> [<pid it may replace>]: on the SC_* just read (under the caller's lock),
+# box_wait_pid becomes <pid> (1, only while it is 0, names a process that has ended, or is <pid it may replace>) or 0
+# again (0, only while it is <pid>), and the state is written. A waiter that ended without clearing it must not keep a
+# new wait out. 0: written, or nothing to do for 0. 1: (1) another live process holds it. 2: the state could not be written.
+__box_wait_mark() {
+  if [ "$1" = 1 ]; then
+    [ "$SC_box_wait_pid" = 0 ] || [ "$SC_box_wait_pid" = "${4:-}" ] || ! __pid_alive "$SC_box_wait_pid" "${SC_box_wait_start:-0}" || return 1
+    SC_box_wait_pid="$2" SC_box_wait_start="$(__proc_start "$2")"; __state_write "$3" || return 2
+  elif [ "$1" = 0 ] && [ "$SC_box_wait_pid" = "$2" ]; then
+    SC_box_wait_pid=0 SC_box_wait_start=0; __state_write "$3" || return 2
+  fi
+  return 0
+}
+
+# __not_resent_clear <session dir>: not_resent back to 0, under the state lock, when it is set.
+__not_resent_clear() {
+  [ -n "${1:-}" ] && grep -q '^not_resent=1$' "$1/smart-compact-state" 2>/dev/null || return 0
+  __lock "$1/smart-compact-state.lock" || return 0
+  __state_read "$1"
+  [ "$SC_not_resent" != 1 ] || { SC_not_resent=0; __state_write "$1"; }
+  __unlock
+}
+
 # Writes every SC_<key> atomically (temp file in the same directory, then mv).
 __state_write() {
   local __k __n __v __tmp
@@ -484,6 +509,23 @@ import json, os, sys
 d = json.loads(sys.stdin.read() or "{}")
 v = d.get(os.environ.get("SC_KEY", ""), "")
 print(v if isinstance(v, str) else json.dumps(v, separators=(",", ":"), ensure_ascii=False), end="")
+' 2>/dev/null
+  fi
+}
+
+# __hook_image_paths: the file_path of each image in the hook input's attachments, one per line, in order.
+__hook_image_paths() {
+  local py
+  if command -v jq >/dev/null 2>&1; then
+    printf '%s' "$INPUT" | jq -r '(.attachments // [])[] | select(.type == "image") | .file_path // empty' 2>/dev/null
+  else
+    py="$(__json_parser)" || return 0
+    printf '%s' "$INPUT" | "$py" -c '
+import json, sys
+d = json.loads(sys.stdin.read() or "{}")
+for a in d.get("attachments") or []:
+    if isinstance(a, dict) and a.get("type") == "image" and a.get("file_path"):
+        print(a["file_path"])
 ' 2>/dev/null
   fi
 }

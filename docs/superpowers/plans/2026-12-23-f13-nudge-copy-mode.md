@@ -14,9 +14,9 @@
 
 ## Acceptance criteria (ticket 原文)
 
-- [ ] 測試列：在 copy mode 時不送也不記；計時由兩個不同的 gate 接手時接著算；閒置滿之後退出並送；對方使用者中途有操作時重新計時
-- [ ] e2e：被 nudge 的 session 在 copy mode，使用者持續捲動時這一輪一直等它，停下滿閒置時間後被送 `/compact`
-- [ ] 文件故事 10 nudge 的步驟 4 改寫，Docker hook 全套與 e2e 通過
+- [x] 測試列：在 copy mode 時不送也不記；計時由兩個不同的 gate 接手時接著算；閒置滿之後退出並送；對方使用者中途有操作時重新計時
+- [x] e2e：被 nudge 的 session 在 copy mode，使用者持續捲動時這一輪一直等它，停下滿閒置時間後被送 `/compact`
+- [x] 文件故事 10 nudge 的步驟 4 改寫，Docker hook 全套與 e2e 通過
   - 文件裡 nudge 是故事 11 (〈閒置而 cache 還熱的 session 由等待中的 session 送 `/compact`…〉)，ticket 的「故事 10」指的是它
 
 ## Global Constraints
@@ -35,16 +35,16 @@
 
 ## Tasks
 
-- [ ] Task 1 (TDD)：`tests/smart-compact-round-hooks.sh` 的 `nudge-copy-mode` 列改寫成 F13 的行為，並加上 AC 的四件事。閒置時間調成 1 秒左右，兩個 gate 用 `SMART_COMPACT_SELF=sidA` 與 `sidC` 區分
+- [x] Task 1 (TDD)：`tests/smart-compact-round-hooks.sh` 的 `nudge-copy-mode` 列改寫成 F13 的行為，並加上 AC 的四件事。閒置時間調成 1 秒左右，兩個 gate 用 `SMART_COMPACT_SELF=sidA` 與 `sidC` 區分
   - `nudge-copy-mode-skips`：第一圈不送鍵 (沒有 cancel、沒有 `/compact`)、登記板沒有 sidB、這一輪仍等 sidB、計時記在 sidB 的目錄
   - `nudge-copy-mode-other-gate`：sidA 看過之後過了閒置時間，由 sidC 來看就退出並送 (計時若跟著 gate，sidC 的第一眼只會開始計時)
   - `nudge-copy-mode-idle-sends`：退出時只有一次 cancel，接著 `/compact` 與 Enter，記 `sent`，計時紀錄刪掉
   - `nudge-copy-mode-restarts`：中途改變 copy mode 游標，從變化起不到閒置時間的那一圈不送，滿了才送
   - `nudge-copy-mode-user-left`：使用者自己退出後的那一圈立刻送，不送 cancel
   - 實作：`__round_nudge` 改 `idle` 與每個候選的 `BOX_COPY_MODE_DIR`。commit `feat(claude): a nudge skips a pane in copy mode until its user is idle (#149)`
-- [ ] Task 2：e2e `nudge-copy-mode` (閒置時間 6 秒)：被 nudge 的 session 進入 copy mode，外面每秒跑一圈 nudge，使用者每 2 秒移動游標或框選持續 16 秒，這段期間仍在 copy mode、沒有 compact、登記板沒有它；停手後不早於閒置時間才退出，接著 compact 一次、不切帳號。commit `test(claude): e2e of a nudge waiting for copy mode (#149)`
-- [ ] Task 3：`docs/smart-compact.md` 故事 11 步驟 4、〈hook 靠打字進輸入框來 compact 與送「繼續」〉copy mode 段落最後的 nudge 對照、〈輸入框判斷不了時寧可不送〉的 copy mode 條目改寫。commit `docs(claude): a nudge waits for copy mode to go idle (#149)`
-- [ ] Task 4：merge `feat/130-send-draft-tmux` 的最新頭，Docker 全套 hook 測試與 e2e
+- [x] Task 2：e2e `nudge-copy-mode` (閒置時間 6 秒)：被 nudge 的 session 進入 copy mode，外面每秒跑一圈 nudge，使用者每 2 秒移動游標或框選持續 16 秒，這段期間仍在 copy mode、沒有 compact、登記板沒有它；停手後不早於閒置時間才退出，接著 compact 一次、不切帳號。commit `test(claude): e2e of a nudge waiting for copy mode (#149)`
+- [x] Task 3：`docs/smart-compact.md` 故事 11 步驟 4、〈hook 靠打字進輸入框來 compact 與送「繼續」〉copy mode 段落最後的 nudge 對照、〈輸入框判斷不了時寧可不送〉的 copy mode 條目改寫。commit `docs(claude): a nudge waits for copy mode to go idle (#149)`
+- [x] Task 4：merge `feat/130-send-draft-tmux` 的最新頭，Docker 全套 hook 測試與 e2e
 
 ## Review Focus
 

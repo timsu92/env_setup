@@ -840,7 +840,7 @@ SMART_COMPACT_SEND_COPY_MODE_MAX_SEC=20 NUDGE_NOWAIT=1 gnudge sidA "$NOW"
 until_ok 10 "[ -e '$T/cm-set' ]"; sleep 0.5
 board_clear; rm -f "$CC/copy-mode"; cc_draw; nsend_all; cc_settle
 ck nudge-stash-round-over-unread "C-s|C-s||box=[Pasted text #1 +5 lines]|stash=|mode=stash|note=1" \
-  "$(k5 | tr '\n' '|')|box=$(cc_rows)|stash=$(cc_stash)|$(head -n1 "$BDIR/smart-compact-draft" 2>/dev/null)|note=$(grep -c 'a Ctrl+S was pressed to bring it back' "$BDIR/smart-compact-restore.log" 2>/dev/null)" \
+  "$(k5 | tr '\n' '|')|box=$(cc_rows)|stash=$(cc_stash)|$(head -n1 "$BDIR/smart-compact-draft" 2>/dev/null)|note=$(grep -c 'a Ctrl+S was pressed to bring it back.*holds a placeholder' "$BDIR/smart-compact-restore.log" 2>/dev/null)" \
   "the round ends with a draft not read whole in the stash: one more Ctrl+S on the empty box brings it back, but it is not compared, so the draft file stays and sidB's restore log says a Ctrl+S was tried"
 # the same while a draft's send (stash hint) waits for copy mode after the draft's Enter: /compact is not typed, the draft
 # comes back into the box and the user's stash stays stashed

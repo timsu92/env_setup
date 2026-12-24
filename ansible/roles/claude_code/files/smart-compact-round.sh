@@ -999,7 +999,7 @@ __round_nudge_unstash() {
   [ "$whole" != 1 ] || f="$(__draft_save "$BOX_DRAFT_ROWS" "$dir")" || f=''
   if [ "$whole" = 1 ]; then
     f="its rows are kept in ${f:-<nowhere: the copy could not be written>}"
-  elif [ "$BOX_DRAFT_READABLE" = 1 ]; then
+  elif __rows_have_placeholder "$BOX_DRAFT_ROWS"; then
     f='it holds a placeholder (an image or a paste), so no copy was kept'
   else
     f='it was not read whole, so no copy was kept'

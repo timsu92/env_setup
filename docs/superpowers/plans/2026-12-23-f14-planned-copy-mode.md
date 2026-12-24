@@ -119,3 +119,11 @@ controller 裁決 (計畫流程所有看框的地方) 與第一版審查 (`fix2.
 - Ruling (fix4 #2): 比對與清框都用 `__mux_box_read` 的溢出與貼上欄位，框沒有整個看得到就不算相同 (不按 Enter、照看不懂接手，清框那邊不清) — 看得到的列跟打的字一樣，不代表看不到的列也是 — 錯了的代價：框太高時不按 Enter 而接手 (`/compact` 不會高到超出框)
 - Ruling (fix4 #3): 清框照 `__send_clear_text` 的做法 (Ctrl+E Ctrl+U、重看、剩下的是原文開頭才繼續、最多 20 次)，每次按鍵在鎖內確認沒有別的流程在打字或等框、框整個看得到，第一次按之前框裡正好是原文；copy mode 最多等 600 秒，輪詢間隔 `SMART_COMPACT_SEND_POLL_SEC` — `__send_clear_text` 綁著送出草稿的狀態 (`SEND_*`、hook 的記號) 不能直接呼叫，所以照它的規則另寫一份；上限沿用 F12 的 `SMART_COMPACT_SEND_COPY_MODE_MAX_SEC` — 錯了的代價：超過 600 秒時 `/compact` 留在框裡，log 寫明
 - Ruling (fix4 #3): 流程在背景程序登記前就換手時，CR 用的背景程序不結束，只清框；hook 的 log 寫明原因 — 結束它就沒有人清框 — 錯了的代價：無
+
+## 修正第 4 輪
+
+第 3 輪審查 (`fix5.md`：Codex 1 條 P2、re-review 4 條 Minor)。清框維持兩份 (controller 接受)。
+
+- Ruling (fix5 #1): Enter 前的最後一次確認讀到看不懂的框時再問一次 mode，是 copy mode 就繼續等 — 先問 mode、再讀框的兩次查詢之間使用者又進 copy mode 時，框讀成看不懂，接手會讓打好的字留在框裡 — 錯了的代價：無
+- Ruling (fix5 #2、#3): 清框讀框時照 `__send_look` 設 `BOX_QUEUED_OK=1`，placeholder 而列裡有字時照有字的框比對 — 排隊的訊息不影響框，而游標在單列文字開頭時 Claude Code 的框讀成 placeholder，跟 F13 學到的一樣，placeholder 不代表框是空的；不是原文開頭的 placeholder (Claude Code 的建議) 照空框結束 — 錯了的代價：無
+- Ruling (fix5 #4、#5): 清到一半停手、copy mode 超過 600 秒時，restore log 寫出框裡可能留著的字與按 Enter 的後果 — 使用者要知道框裡那段字是什麼、要不要清 — 錯了的代價：無

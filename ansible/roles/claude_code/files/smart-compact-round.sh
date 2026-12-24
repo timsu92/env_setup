@@ -969,19 +969,27 @@ __round_nudge_send() {
 
 # __round_nudge_unstash <dir> <backend words...>: the round ended after the sender's Ctrl+S and before /compact. A box
 # that reads `empty` (not a placeholder: text of the user's with the cursor at its start reads as one too) gets one more
-# Ctrl+S to put the draft back (in an empty box nothing can be stashed over). It counts as back once the box holds the
-# draft's rows (BOX_DRAFT_ROWS, whole) within 1 s, and the draft file goes. Otherwise the draft may still be in the stash:
-# its rows, when whole, are kept in a copy, the session's restore log says so and how to get it back, and the draft file
-# stays for a later compact's follower. Rows not read whole cannot be compared, so then it never counts as back.
+# Ctrl+S to put the draft back (in an empty box nothing can be stashed over). It counts as back once the box, within 1 s,
+# shows no stash hint and holds the draft's rows (BOX_DRAFT_ROWS, whole) row by row, and the draft file goes. Otherwise
+# the draft may still be in the stash: its rows, when whole, are kept in a copy, the session's restore log says so and
+# how to get it back, and the draft file stays for a later compact's follower. Rows not read whole cannot be compared,
+# so then it never counts as back.
 __round_nudge_unstash() {
-  local dir="$1" want got i f='' tried=0
+  local dir="$1" got head hint more pasted i f='' tried=0
   shift
   if [ "$(__mux_inputbox_state "$@")" = empty ] && __mux_key "$@" C-s; then
     tried=1
     if [ "$BOX_DRAFT_READABLE" = 1 ]; then
-      want="$(printf '%s' "$BOX_DRAFT_ROWS" | LC_ALL=C tr -d ' \t\r\n')"
+      # (back: no stash hint, nothing scrolled out or pasted, and every row as captured, spaces included)
       for ((i = 0; i < 10; i++)); do
-        got="$(__mux_box_text "$2" "$3" 2>/dev/null)" && [ "$got" = "$want" ] && { rm -f "$dir/smart-compact-draft"; return 0; }
+        if [ "$(__mux_inputbox_state "$@")" = draft ] && got="$(__mux_box_read "$2" "$3" 2>/dev/null)"; then
+          head="${got%%$'\n'*}"
+          case "$got" in *$'\n'*) got="${got#*$'\n'}" ;; *) got='' ;; esac
+          read -r hint more pasted <<< "$head"
+          if [ "$hint" != 1 ] && [ "$more" = 0 ] && [ "$pasted" = 0 ] && [ "$got" = "$BOX_DRAFT_ROWS" ]; then
+            rm -f "$dir/smart-compact-draft"; return 0
+          fi
+        fi
         sleep 0.1
       done
     fi

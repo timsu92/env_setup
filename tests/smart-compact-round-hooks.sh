@@ -812,6 +812,17 @@ board_clear; echo 'try this' > "$CC/placeholder"; rm -f "$CC/copy-mode"; cc_draw
 ck nudge-stash-round-over-placeholder "C-s||stash=hello|copy=hello|mode=stash" "$(k5 | tr '\n' '|')|stash=$(cc_stash)|copy=$(kept_copy)|$(head -n1 "$BDIR/smart-compact-draft" 2>/dev/null)" \
   "the round ends and the box reads as a placeholder: no second Ctrl+S, the draft stays in the stash, kept in a copy named in sidB's restore log, its draft file stays"
 rm -f "$CC/placeholder" "$CC/cs-noop"
+# (#149 fix 5) the Ctrl+S meant to bring the draft back is eaten and the user types text that differs from the draft only in
+# its spaces: that is not the draft back (compared row by row, not with the spaces removed), so the copy, the note and the
+# draft file are kept
+mdraft 'a b'; rm -f "$T/cm-set" "$T/typed2"
+printf '%s\n' "grep -q . '$CC/stash' 2>/dev/null && [ ! -e '$T/cm-set' ] && { : > '$T/cm-set'; echo 'copy-mode|0|4|26|0||||' > '$CC/copy-mode'; bash '$T/cc.sh' draw; }; [ \$(grep -c 'send-keys -t %5 C-s' '$FAKE_LOG') -ge 2 ] && [ ! -e '$T/typed2' ] && { : > '$T/typed2'; echo ab > '$CC/rows'; bash '$T/cc.sh' draw; }; exit 0" > "$CC/on-capture"
+SMART_COMPACT_SEND_COPY_MODE_MAX_SEC=20 NUDGE_NOWAIT=1 gnudge sidA "$NOW"
+until_ok 10 "[ -e '$T/cm-set' ]"; sleep 0.5
+board_clear; : > "$CC/cs-noop"; rm -f "$CC/copy-mode"; cc_draw; nsend_all; cc_settle
+ck nudge-stash-round-over-spaces "C-s|C-s||box=ab|stash=a b|copy=a b|mode=stash" "$(k5 | tr '\n' '|')|box=$(cc_rows)|stash=$(cc_stash)|copy=$(kept_copy)|$(head -n1 "$BDIR/smart-compact-draft" 2>/dev/null)" \
+  "the round ends, the Ctrl+S meant to bring 'a b' back is eaten and the user types 'ab': not taken for the draft, which is kept in a copy named in sidB's restore log, its draft file stays"
+rm -f "$CC/cs-noop" "$CC/on-capture"
 # a draft not read whole (a paste placeholder): the Ctrl+S on the empty box still goes out (nothing in an empty box can be
 # stashed over), but the box cannot be compared with it, so it does not count as back: the draft file stays and the note
 # says a Ctrl+S was tried

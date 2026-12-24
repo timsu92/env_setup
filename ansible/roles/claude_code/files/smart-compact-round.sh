@@ -972,14 +972,16 @@ __round_nudge_send() {
 # Ctrl+S to put the draft back (in an empty box nothing can be stashed over). It counts as back once the box, within 1 s,
 # shows no stash hint and holds the draft's rows (BOX_DRAFT_ROWS, whole) row by row, and the draft file goes. Otherwise
 # the draft may still be in the stash: its rows, when whole, are kept in a copy, the session's restore log says so and
-# how to get it back, and the draft file stays for a later compact's follower. Rows not read whole cannot be compared,
-# so then it never counts as back.
+# how to get it back, and the draft file stays for a later compact's follower. Rows not read whole, or holding a
+# placeholder (__rows_have_placeholder), cannot be compared, so then it never counts as back.
 __round_nudge_unstash() {
-  local dir="$1" got head hint more pasted i f='' tried=0
+  local dir="$1" got head hint more pasted i f='' tried=0 whole="$BOX_DRAFT_READABLE"
   shift
+  # (an image or other placeholder stands for content the rows do not hold: neither compared nor copied)
+  ! __rows_have_placeholder "$BOX_DRAFT_ROWS" || whole=0
   if [ "$(__mux_inputbox_state "$@")" = empty ] && __mux_key "$@" C-s; then
     tried=1
-    if [ "$BOX_DRAFT_READABLE" = 1 ]; then
+    if [ "$whole" = 1 ]; then
       # (back: no stash hint, nothing scrolled out or pasted, and every row as captured, spaces included)
       for ((i = 0; i < 10; i++)); do
         if [ "$(__mux_inputbox_state "$@")" = draft ] && got="$(__mux_box_read "$2" "$3" 2>/dev/null)"; then
@@ -994,9 +996,11 @@ __round_nudge_unstash() {
       done
     fi
   fi
-  [ "$BOX_DRAFT_READABLE" != 1 ] || f="$(__draft_save "$BOX_DRAFT_ROWS" "$dir")" || f=''
-  if [ "$BOX_DRAFT_READABLE" = 1 ]; then
+  [ "$whole" != 1 ] || f="$(__draft_save "$BOX_DRAFT_ROWS" "$dir")" || f=''
+  if [ "$whole" = 1 ]; then
     f="its rows are kept in ${f:-<nowhere: the copy could not be written>}"
+  elif [ "$BOX_DRAFT_READABLE" = 1 ]; then
+    f='it holds a placeholder (an image or a paste), so no copy was kept'
   else
     f='it was not read whole, so no copy was kept'
   fi

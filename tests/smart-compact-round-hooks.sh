@@ -823,6 +823,15 @@ board_clear; : > "$CC/cs-noop"; rm -f "$CC/copy-mode"; cc_draw; nsend_all; cc_se
 ck nudge-stash-round-over-spaces "C-s|C-s||box=ab|stash=a b|copy=a b|mode=stash" "$(k5 | tr '\n' '|')|box=$(cc_rows)|stash=$(cc_stash)|copy=$(kept_copy)|$(head -n1 "$BDIR/smart-compact-draft" 2>/dev/null)" \
   "the round ends, the Ctrl+S meant to bring 'a b' back is eaten and the user types 'ab': not taken for the draft, which is kept in a copy named in sidB's restore log, its draft file stays"
 rm -f "$CC/cs-noop" "$CC/on-capture"
+# (#149 fix 6) a draft holding an image placeholder: its rows are only the label, so a box showing them again proves nothing
+# about the image; the Ctrl+S goes out, but the draft does not count as back, no copy is kept (it would be only the label)
+mdraft '[Image #1] look at this'; cm_after_cs
+SMART_COMPACT_SEND_COPY_MODE_MAX_SEC=20 NUDGE_NOWAIT=1 gnudge sidA "$NOW"
+until_ok 10 "[ -e '$T/cm-set' ]"; sleep 0.5
+board_clear; rm -f "$CC/copy-mode"; cc_draw; nsend_all; cc_settle
+ck nudge-stash-round-over-image "C-s|C-s||box=[Image #1] look at this|copy=|mode=stash|note=1" \
+  "$(k5 | tr '\n' '|')|box=$(cc_rows)|copy=$(kept_copy)|$(head -n1 "$BDIR/smart-compact-draft" 2>/dev/null)|note=$(grep -c 'a Ctrl+S was pressed to bring it back.*holds a placeholder' "$BDIR/smart-compact-restore.log" 2>/dev/null)" \
+  "the round ends with a draft holding an image placeholder: one more Ctrl+S, but it does not count as back: the draft file stays, no copy, and sidB's restore log says a Ctrl+S was tried and the draft holds a placeholder"
 # a draft not read whole (a paste placeholder): the Ctrl+S on the empty box still goes out (nothing in an empty box can be
 # stashed over), but the box cannot be compared with it, so it does not count as back: the draft file stays and the note
 # says a Ctrl+S was tried

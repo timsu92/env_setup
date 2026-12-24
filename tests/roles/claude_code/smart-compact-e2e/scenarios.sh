@@ -860,6 +860,40 @@ s_forced_copy_mode_user_left() {
   _copy_check_after
 }
 
+# (#149) a nudge finds this idle session's pane in copy mode: another session's gate looks every lap (here every second,
+# idle time 6 s) and skips it while the user moves the cursor and selects for 16 s; once they stop, the lap after the idle
+# time leaves copy mode and types /compact
+s_nudge_copy_mode() {
+  local sid i last k
+  local -a acts=(cursor-up cursor-up begin-selection cursor-left cursor-up cursor-right clear-selection cursor-up)
+  e2e_setup; e2e_launch
+  big_context
+  sid="$(events SessionStart .session_id | tail -n1 | tr -d '"')"
+  tmux copy-mode -t "$PANE"
+  printf 'started %s\n' "$(date +%s)" > "$(_board)"
+  ( while [ ! -e "$E/nudge.stop" ]; do SMART_COMPACT_TMUX_COPY_MODE_IDLE_SEC=6 _nudge; sleep 1; done ) >/dev/null 2>&1 &
+  for k in "${acts[@]}"; do
+    sleep 2; tmux send-keys -t "$PANE" -X "$k"; last=$EPOCHREALTIME
+    _in_copy || break
+  done
+  snap active
+  ok "while the user works in copy mode: still in copy mode" _in_copy
+  ok "while the user works in copy mode: no /compact" test "$(compacts)/$(nevents PreCompact)" = 0/0
+  ok "while the user works in copy mode: nothing on the board for this session" bash -c '! grep -q "^session $1 " "$2"' _ "$sid" "$(_board)"
+  e2e_wait 20 _out_of_copy || bad "$SCEN" "idle" "copy mode not left 20 s after the last change"
+  i="$(awk -v a="$last" -v b="$EPOCHREALTIME" 'BEGIN { printf "%.1f", b - a }')"
+  note "copy mode left ${i} s after the last change (idle time 6 s, a lap every second)"
+  ok "copy mode left no sooner than the idle time after the last change" awk -v d="$i" 'BEGIN { exit !(d >= 5.9) }'
+  wait_event 40 PreCompact 1 || bad "$SCEN" "PreCompact" "none in 40 s"
+  : > "$E/nudge.stop"
+  wait_event 60 PostCompact 1 || bad "$SCEN" "PostCompact" "none in 60 s"
+  _round_clear
+  e2e_wait 20 idle || bad "$SCEN" "idle" "box did not settle"
+  snap after
+  ok "the nudge's /compact went in: compacted once, no switch" test "$(compacts)/$(switched)" = 1/0
+  ok "the compact was the nudge's (its instructions)" bash -c 'grep -qF "這次 compact 是因為這台機器要切換帳號" <<<"$1"' _ "$(events PreCompact .custom_instructions)"
+}
+
 # the user goes into copy mode while the compact runs (idle time 6 s): after the compact the draft's follower waits,
 # no 繼續 while copy mode is on; once idle, copy mode is left, the draft is back and 繼續 goes out past it
 s_forced_copy_mode_after_compact() {

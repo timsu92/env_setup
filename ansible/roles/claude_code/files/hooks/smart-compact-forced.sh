@@ -152,8 +152,7 @@ __forced_draft_plan() {
 }
 
 # __forced_draft_write: DRAFT_FILE from BOX_PLAN and the BOX_DRAFT_* (none: no file). A send's draft
-# comes back by itself and is not compared; its `mode=send` file only says that the user's stash can come
-# back above a prompt blocked later (FORCED_draft_maybe).
+# comes back by itself and is not compared; its `mode=send` file only says that the draft was sent.
 __forced_draft_write() {
   if [ "$BOX_PLAN" = send ]; then BOX_DRAFT_ROWS='' BOX_DRAFT_READABLE=0 __box_draft_write "$DRAFT_FILE"; return 0; fi
   __box_draft_write "$DRAFT_FILE"
@@ -949,11 +948,15 @@ __forced_keep_images() {
 
 # __forced_prompt_compare <backend words...>: compares the box with the blocked prompt (__prompt_same) once two
 # reads 0.2 s apart are the same, so a box still changing is not compared halfway. FORCED_CMP: same,
-# differs, tall (taller than the screen while a draft was, or may have been, put aside this time: what is hidden
-# above can be that draft; with FORCED_RESTORING=1, after a stash, rows hidden below too), empty, dialog, queued or unsure.
+# differs, tall, empty, dialog, queued or unsure. Tall: rows hidden above while the stash slot held something this time
+# (a draft stashed, the forced flow's own or a nudge's, a stale one too; or the user's stash when a draft was sent,
+# FORCED_STASH_HELD) and the stash hint is gone, FORCED_TALL_ABOVE=1: Claude Code puts the stash back first and the
+# prompt after it, the cursor at its end, so the stash can be up there and a CR would send it as well; or, with
+# FORCED_RESTORING=1, rows hidden below, not compared and maybe typed during the compact. Rows hidden above under the
+# hint, or with nothing in the slot this time, are the prompt's own and not compared.
 __forced_prompt_compare() {
-  local prev='' cur='' up down i box
-  FORCED_CMP=differs
+  local prev='' cur='' up down hint i box
+  FORCED_CMP=differs FORCED_TALL_ABOVE=0
   for ((i = 0; i < 5; i++)); do
     box="$(__mux_inputbox_state "$1" "$2" "$3")"
     case "$box" in
@@ -968,9 +971,12 @@ __forced_prompt_compare() {
     sleep 0.2
   done
   [ -n "$cur" ] || return 0
-  read -r up down _ <<< "${cur%%$'\n'*}"
+  read -r up down hint _ <<< "${cur%%$'\n'*}"
   case "$up$down" in ''|*[!0-9]*) FORCED_CMP=unsure; return 0 ;; esac
-  if [ "$up" -gt 0 ] && { [ -n "${FORCED_draft_mode:-}" ] || [ "${FORCED_draft_maybe:-0}" = 1 ]; }; then FORCED_CMP=tall; return 0; fi
+  if [ "$up" -gt 0 ] && [ "${hint:-0}" != 1 ] \
+    && { [ -n "${FORCED_draft_mode:-}" ] || [ "${FORCED_RESTORING:-0}" = 1 ] || [ "${FORCED_STASH_HELD:-0}" = 1 ]; }; then
+    FORCED_CMP=tall FORCED_TALL_ABOVE=1; return 0
+  fi
   # (after a stash, rows hidden below are not compared either, and could be text typed during the compact)
   if [ "$down" -gt 0 ] && [ "${FORCED_RESTORING:-0}" = 1 ]; then FORCED_CMP=tall; return 0; fi
   case "$cur" in *$'\n'*) cur="${cur#*$'\n'}" ;; *) cur='' ;; esac
@@ -988,10 +994,20 @@ __forced_prompt_not_back() {
 # named.
 __forced_prompt_note() {
   local t f
+  [ "${FORCED_CMP:-}" != tall ] || [ "${FORCED_TALL_ABOVE:-0}" != 1 ] || __forced_not_resent_mark
   if [ "$2" != 1 ]; then __forced_note "the blocked prompt was not resubmitted ($1)"; return 0; fi
   t="$(__prompt_copy "$FORCED_prompt" "${FORCED_prompt_images:-}")"
   f="$(__draft_save "$t")"
   __forced_note "the blocked prompt was not resubmitted ($1); it is kept in ${f:-<nowhere: the copy could not be written>}"
+}
+
+# __forced_not_resent_mark: not_resent=1 in the state, for the statusline and `smart-compact status` to say the blocked
+# prompt was not resubmitted because the user's earlier draft is above it in the box. Cleared by the entry hook.
+__forced_not_resent_mark() {
+  __lock "$LOCK" || return 0
+  __state_read "$SDIR"
+  SC_not_resent=1; __state_write "$SDIR"
+  __unlock
 }
 
 # The note's reason when the box holds other text than the blocked prompt under the stash hint: the stash (the prompt, or a
@@ -1018,11 +1034,6 @@ __forced_after_prompt() {
   if [ "$how" = restore ] && [ "$FORCED_CMP" = differs ]; then
     __forced_hint_recheck "$@"
     if [ "$FORCED_CMP" = typed ]; then __forced_prompt_note "$SMART_COMPACT_PROMPT_UNDER_HINT" 1; return 0; fi
-  fi
-  # (after a stash, a placeholder in the box is no proof it is the prompt: it matches any paste or image of the prompt,
-  # and the user may have pasted during the compact; a box that cannot be read for it counts as one)
-  if [ "$how" = restore ] && [ "$FORCED_CMP" = same ] && __box_has_placeholder "$2" "$3"; then
-    __forced_prompt_note "input box: a placeholder (a paste, an image or a truncated text) that may not be the prompt's" 1; return 0
   fi
   if [ "$FORCED_CMP" = empty ] && [ "$lost" = 1 ]; then
     if ! __forced_still empty "$@"; then
@@ -1556,13 +1567,13 @@ __forced_foreign_after() {
   # shellcheck disable=SC2086  # the board fields, split on purpose (__RB_VARS)
   local backend $__RB_VARS
   local -a bw
-  FORCED_was_interrupted=0 FORCED_draft_mode='' FORCED_draft_readable=0 FORCED_draft_rows='' FORCED_draft_maybe=0 FORCED_draft_stale=0
+  FORCED_was_interrupted=0 FORCED_draft_mode='' FORCED_draft_readable=0 FORCED_draft_rows='' FORCED_draft_stale=0 FORCED_STASH_HELD=0
   backend="$(__mux_backend)"
   read -r -a bw <<< "$backend"
   if [ -n "$DF_rid" ]; then
-    # (a nudge stashed a draft, even when it is not compared below: it can come back above a blocked prompt)
-    FORCED_draft_maybe=1
     __round_read
+    # (a nudge that sent the draft left the user's stash in its slot)
+    [ "$DF_mode" != send ] || FORCED_STASH_HELD=1
     if [ "$DF_mode" = retype ] || [ "$DF_mode" = retype-pending ]; then
       __forced_legacy_draft_note
     elif [ "$DF_mode" = stash ] && [ "${bw[0]:-}" = tmux ]; then
@@ -1657,7 +1668,7 @@ __on_post_compact() {
   __forced_read
   if [ "$FORCED_phase" != waiting ]; then __unlock; __forced_cs_leave; return 0; fi
   # (in the lock that goes idle, which deletes the files: a prompt blocked while it waited is read here)
-  FORCED_had_prompt=0 FORCED_prompt='' FORCED_prompt_images='' FORCED_prompt_hook='' FORCED_draft_mode='' FORCED_draft_readable=0 FORCED_draft_rows='' FORCED_draft_maybe=0
+  FORCED_had_prompt=0 FORCED_prompt='' FORCED_prompt_images='' FORCED_prompt_hook='' FORCED_draft_mode='' FORCED_draft_readable=0 FORCED_draft_rows='' FORCED_STASH_HELD=0
   if [ -r "$PROMPT_FILE" ]; then
     FORCED_had_prompt=1; FORCED_prompt="$(cat "$PROMPT_FILE" 2>/dev/null)"
     FORCED_prompt_images="$(cat "$PROMPT_IMAGES_FILE" 2>/dev/null)"
@@ -1668,8 +1679,8 @@ __on_post_compact() {
     FORCED_draft_readable="$(sed -n '2s/^readable=//p' "$DRAFT_FILE" 2>/dev/null)"
     # (a stamp line, which only a nudge's file has, is not a row)
     FORCED_draft_rows="$(sed '1,2d; 3{/^round=[^ ]* at=[0-9]*$/d}' "$DRAFT_FILE" 2>/dev/null)"
-    # (a sent draft is back already: nothing to compare, but the stash may come back above a blocked prompt)
-    if [ "$FORCED_draft_mode" = send ]; then FORCED_draft_mode='' FORCED_draft_rows='' FORCED_draft_maybe=1; fi
+    # (a sent draft is back already: nothing to compare; the user's stash stayed in its slot)
+    if [ "$FORCED_draft_mode" = send ]; then FORCED_draft_mode='' FORCED_draft_rows='' FORCED_STASH_HELD=1; fi
   fi
   # Idle first: the text sent below must find no flow running. Going idle
   # clears interrupted, so __forced_resume reads the copy.

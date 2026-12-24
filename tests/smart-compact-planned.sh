@@ -603,14 +603,14 @@ for flow in planned forced; do
 done
 # ... also one that lacks only the newest function this library needs (an earlier version deployed on its own)
 for flow in planned forced; do
-  cp "$T/common-helpers.sh" "$T/common-helpers.sh.off"; sed -i 's/^__pid_alive() {/__pid_alive_gone() {/' "$T/common-helpers.sh"
+  cp "$T/common-helpers.sh" "$T/common-helpers.sh.off"; sed -i 's/^__planned_box_wait_phase() {/__planned_box_wait_phase_gone() {/' "$T/common-helpers.sh"
   printf '%s' '{"hook_event_name":"Stop","session_id":"s1"}' | "$BASH" "$T/hooks/smart-compact-$flow.sh" >"$T/out" 2>"$T/err"; rc=$?
   mv -f "$T/common-helpers.sh.off" "$T/common-helpers.sh"
   ck "older-common-helpers-newest-$flow" "rc=1 out= err=smart-compact: common-helpers.sh is older than smart-compact-common.sh" "rc=$rc out=$(cat "$T/out") err=$(cat "$T/err")"
 done
-# ... and one whose state has no suppress_takeover yet: the hook would neither read nor write it back
+# ... and one whose state has no not_resent yet (the newest state field): the hook would neither read nor write it back
 for flow in planned forced; do
-  cp "$T/common-helpers.sh" "$T/common-helpers.sh.off"; sed -i 's/ suppress_takeover / /g' "$T/common-helpers.sh"
+  cp "$T/common-helpers.sh" "$T/common-helpers.sh.off"; sed -i 's/ not_resent / /g' "$T/common-helpers.sh"
   printf '%s' '{"hook_event_name":"Stop","session_id":"s1"}' | "$BASH" "$T/hooks/smart-compact-$flow.sh" >"$T/out" 2>"$T/err"; rc=$?
   mv -f "$T/common-helpers.sh.off" "$T/common-helpers.sh"
   ck "older-common-helpers-state-field-$flow" "rc=1 out= err=smart-compact: common-helpers.sh is older than smart-compact-common.sh" "rc=$rc out=$(cat "$T/out") err=$(cat "$T/err")"
@@ -2559,6 +2559,10 @@ ck "pause-cmd-kept-with-images" "see [Image #1] and l1${NL}l2${NL}l3${NL}l4${NL}
 mkdir -p "$T/badawk"; printf '#!/bin/bash\ncase "$*" in *"function emit("*) exit 2 ;; esac\nexec /usr/bin/awk "$@"\n' > "$T/badawk/awk"; chmod +x "$T/badawk/awk"
 PATH="$T/badawk:$PATH" PCMD='/smart-compact-pause keep me whole' TMUX_PANE='' pcmd phase=standby
 ck "pause-cmd-kept-when-plan-fails" "keep me whole" "$(cat "$SDIR/smart-compact-typeback" 2>/dev/null)"
+# the same with tmux: reading the text into keys fails, so nothing is typed and the copy is kept
+PATH="$T/badawk:$PATH" PCMD='/smart-compact-pause keep me too' pcmd phase=standby
+typer_gone
+ck "pause-cmd-kept-when-plan-fails-tmux" "keep me too|" "$(cat "$SDIR/smart-compact-typeback" 2>/dev/null)|$(grep ' send-keys ' "$FAKE_LOG")"
 # the typer waits for the registered hook (the entry, which may still run the forced flow) to end, not
 # only for the planned flow: here the planned flow runs on its own with a stand-in entry pid that
 # lives on after it. Nothing is typed while the stand-in lives, the text lands once it has ended.

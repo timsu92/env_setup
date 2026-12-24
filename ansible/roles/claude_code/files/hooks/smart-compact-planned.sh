@@ -1283,27 +1283,22 @@ __planned_copy_follow() {
       moved=1
     else
       # (this process's own pid: its wait for the box to show the text was over)
-      if [ "$SC_box_wait_pid" = 0 ] || [ "$SC_box_wait_pid" = "$BASHPID" ] || ! __pid_alive "$SC_box_wait_pid" "${SC_box_wait_start:-0}"; then
-        SC_box_wait_pid="$fpid" SC_box_wait_start="$(__proc_start "$fpid")"
-        ! __state_write "$SDIR" || got=1
-      else
-        got=2
-      fi
+      __box_wait_mark 1 "$fpid" "$SDIR" "$BASHPID"
+      case $? in 0) got=1 ;; 1) got=2 ;; esac
     fi
     __unlock
   fi
   [ "$got" = 1 ] && return 0
   # (a CR follower stays when its flow moved on or could not record it: it clears the typed text, __planned_cr_cleanup)
+  if [ "$got" = 2 ]; then why="another follower already waits"
+  elif [ "$moved" = 1 ]; then why="the flow moved on before it was recorded"
+  else why="the state could not take it"; fi
   if [ "$act" = cr ] && [ -n "$fpid" ]; then
-    if [ "$got" = 2 ]; then why="another follower already waits"
-    elif [ "$moved" = 1 ]; then why="the flow moved on before it was recorded"
-    else why="the state could not take it"; fi
     echo "smart-compact: copy mode follower $fpid not recorded ($why); it only clears the typed text" >> "$SDIR/smart-compact-restore.log" 2>/dev/null
     [ "$moved" = 1 ] || [ "$got" = 2 ] || __planned_takeover "$ph" 1 || true
     return 0
   fi
   if [ -n "$fpid" ]; then
-    if [ "$got" = 2 ]; then why="another follower already waits"; elif [ "$moved" = 1 ]; then why="the flow moved on before it was recorded"; else why="the state could not take it"; fi
     echo "smart-compact: copy mode follower $fpid ended by its hook: $why" >> "$SDIR/smart-compact-restore.log" 2>/dev/null
     kill -USR1 "$fpid" 2>/dev/null
   fi

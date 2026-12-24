@@ -626,15 +626,15 @@ function u8split(s,   n, i, j, len, b, k, c, cp) {
 # What goes into the box for an image whose file is gone (N is its number): it must not read as a placeholder.
 SMART_COMPACT_IMAGE_MISSING='[圖片遺失 #N]'
 
-# __prompt_box_read <socket> <pane>: one capture: "<N of ↑ N more> <M of ↓ M more>", then the box's rows
+# __prompt_box_read <socket> <pane>: one capture: "<N of ↑ N more> <M of ↓ M more> <1 with the stash hint, else 0>", then the box's rows
 # (as __mux_box_read gives them). Fails with no box.
 __prompt_box_read() {
-  local __scr __t __up __down
+  local __scr __t __up __down __hint
   __scr="$(tmux -S "$1" capture-pane -p -t "$2" 2>/dev/null)" || return 1
   __t="$(printf '%s\n' "$__scr" | __mux_box_scan $'\xe2\x9d\xaf\xc2\xa0' $'\xe2\x94\x80' view)"
   [ -n "$__t" ] || return 1
-  read -r _ _ __up __down _ <<< "${__t%%$'\n'*}"
-  printf '%s %s\n' "$__up" "$__down"
+  read -r _ _ __up __down __hint _ <<< "${__t%%$'\n'*}"
+  printf '%s %s %s\n' "$__up" "$__down" "$__hint"
   case "$__t" in *$'\n'*) printf '%s\n' "${__t#*$'\n'}" ;; esac
 }
 
@@ -642,13 +642,6 @@ __prompt_box_read() {
 # the box's text with every space and row break taken out, so one cut anywhere is found as well.
 SMART_COMPACT_PLACEHOLDER_RE='\[(Pastedtext#[0-9]+(\+[0-9]+lines)?|Image#[0-9]+|\.\.\.Truncatedtext#[0-9]+\+[0-9]+lines\.\.\.|'$'\xe2\x9c\xa6''Teamsetupguide#[0-9]+)\]'
 
-# __box_has_placeholder <socket> <pane>: 0 when the box shows a placeholder (SMART_COMPACT_PLACEHOLDER_RE), or cannot be read.
-__box_has_placeholder() {
-  local r
-  r="$(__mux_box_read "$1" "$2")" || return 0
-  case "$r" in *$'\n'*) r="${r#*$'\n'}" ;; *) r='' ;; esac
-  __rows_have_placeholder "$r"
-}
 # __rows_have_placeholder <rows>: 0 when rows already read (as __mux_box_read gives them, without its first line) hold a
 # placeholder.
 __rows_have_placeholder() {
@@ -656,12 +649,31 @@ __rows_have_placeholder() {
   [[ "$r" =~ $SMART_COMPACT_PLACEHOLDER_RE ]]
 }
 
+# __prompt_file <prompt>: a new 0600 file holding the prompt and an x after it, its path. The prompt goes to awk
+# through it, not the environment: one environment string holds about 128 KiB, and a hook prompt can be longer.
+__prompt_file() {
+  local f
+  f="$(mktemp "${TMPDIR:-/tmp}/smart-compact-prompt.XXXXXX")" || return 1
+  printf '%sx' "$1" > "$f" || { rm -f "$f"; return 1; }
+  printf '%s' "$f"
+}
+# readp(): the prompt in the file of SC_PROMPT_FILE (__prompt_file), without the x.
+__PROMPT_AWK_READ='
+  function readp(    f, l, p, k) {
+    f = ENVIRON["SC_PROMPT_FILE"]; p = ""; k = 0
+    while ((getline l < f) > 0) p = p (k++ ? "\n" : "") l
+    close(f)
+    return substr(p, 1, length(p) - 1)
+  }'
+
 # __prompt_same <prompt> <up> <down> < rows: rc 0 when the box's rows show the prompt the hook got, else 1.
 # <up>/<down> are the rows hidden above/below (↑/↓ N more): the rows shown have to be found in the prompt in
 # order, from its start when none is hidden above and up to its end when none is hidden below.
 # Byte-based (LC_ALL=C).
 __prompt_same() {
-  SC_PH_RE="$SMART_COMPACT_PLACEHOLDER_RE" SC_PROMPT="$1" SC_UP="$2" SC_DOWN="$3" SC_TXT="$(cat; printf x)" LC_ALL=C awk '
+  local f rc
+  f="$(__prompt_file "$1")" || return 1
+  SC_PH_RE="$SMART_COMPACT_PLACEHOLDER_RE" SC_PROMPT_FILE="$f" SC_UP="$2" SC_DOWN="$3" SC_TXT="$(cat; printf x)" LC_ALL=C awk "$__PROMPT_AWK_READ"'
     # mseg(a, b, j): elements K[a..b] matched from byte j of O; the byte after them, or -1
     function mseg(a, b, j,    x, e, c) {
       for (x = a; x <= b; x++) {
@@ -708,7 +720,7 @@ __prompt_same() {
         K[++nk] = R[i]
       }
       # The prompt: each <pasted_content> is \002, each [Image #N] outside them \003, whitespace one space.
-      p = ENVIRON["SC_PROMPT"]; O = ""
+      p = readp(); O = ""
       while ((i = index(p, "<pasted_content id=\"")) > 0) {
         pre = substr(p, 1, i - 1); r = substr(p, i + 20)
         j = index(r, "\""); if (j == 0) break
@@ -746,6 +758,9 @@ __prompt_same() {
       }
       exit 0
     }'
+  rc=$?
+  rm -f "$f"
+  return "$rc"
 }
 
 # __prompt_plan <prompt>: the keys that put the prompt back, as records ending in \036: first
@@ -753,7 +768,9 @@ __prompt_same() {
 # P<text to paste> or I<N of [Image #N]>. Each <pasted_content> is one paste, with a newline added when
 # its text has one (Claude Code dropped a final newline of the paste and adds it back to the count).
 __prompt_plan() {
-  SC_PROMPT="$1" LC_ALL=C awk "$__BOX_AWK_U8"'
+  local f rc
+  f="$(__prompt_file "$1")" || return 1
+  SC_PROMPT_FILE="$f" LC_ALL=C awk "$__BOX_AWK_U8$__PROMPT_AWK_READ"'
     function emit(r) { OUT = OUT r "\036" }
     function text(s,    lines, nl, a, i, j, m, pre, num, chunk, c) {
       nl = split(s, lines, "\n")
@@ -770,7 +787,7 @@ __prompt_plan() {
         }
       }
     }
-    BEGIN { u8init(); p = ENVIRON["SC_PROMPT"]; OUT = ""; NI = ""
+    BEGIN { u8init(); p = readp(); OUT = ""; NI = ""
       while ((i = index(p, "<pasted_content id=\"")) > 0) {
         pre = substr(p, 1, i - 1); r = substr(p, i + 20)
         j = index(r, "\""); if (j == 0) break
@@ -787,6 +804,9 @@ __prompt_plan() {
       }
       text(p)
       printf "C%s\036%s", NI, OUT }' </dev/null
+  rc=$?
+  rm -f "$f"
+  return "$rc"
 }
 
 # __prompt_text <prompt>: the prompt with each <pasted_content> replaced by its text, for a copy a person reads.
@@ -846,11 +866,12 @@ __prompt_image() {
 # the box without a CR. Text is typed (a newline is M-Enter), each paste pasted, and each image pasted as
 # its file's path (__prompt_image). Claude Code takes a long typed text for a paste (around 800 characters
 # read at once), hence at most 200 per send-keys, each waited for until the box ends with it (up to 1 s) so
-# that pieces are not read together. A paste and an image show up a moment later, so the next key waits for them (up to 2 s). rc 0, 1 when a key or a paste failed,
+# that pieces are not read together. A paste and an image show up a moment later, so the next key waits for them (up to 2 s). rc 0, 1 when a key or a paste failed or the prompt could not be read into keys (nothing typed then),
 # 2 when an image file is missing (SMART_COMPACT_IMAGE_MISSING typed in its place).
 __prompt_put() {
-  local rec kind nums='' f before want now i rc=0
+  local rec kind nums='' f before want now i rc=0 plan
   [ "${1:-}" = tmux ] || return 1
+  plan="$(__prompt_plan "$4")" || return 1
   while IFS= read -r -d $'\036' rec; do
     kind="${rec:0:1}" rec="${rec:1}"
     case "$kind" in
@@ -880,7 +901,7 @@ __prompt_put() {
         __mux_paste "$1" "$2" "$3" "$f" || return 1
         for ((i = 0; i < 40; i++)); do [ "$(__prompt_box_count "$2" "$3" '[Image#')" -gt "$before" ] && break; sleep 0.05; done ;;
     esac
-  done < <(__prompt_plan "$4")
+  done <<< "$plan"
   return "$rc"
 }
 
@@ -905,11 +926,12 @@ SMART_COMPACT_SEND_GRACE_SEC="${SMART_COMPACT_SEND_GRACE_SEC:-1}"
 SMART_COMPACT_SEND_PAUSE_POLL_SEC="${SMART_COMPACT_SEND_PAUSE_POLL_SEC:-0.5}"
 SMART_COMPACT_SEND_RELEASE_TTL_SEC="${SMART_COMPACT_SEND_RELEASE_TTL_SEC:-600}"
 
-# __send_draft_files <dir>: SEND_MARK, SEND_TAKEN, SEND_RELEASE and SEND_EXTEND (`<token> <epoch>`: the hook
-# waits until then instead, when later than its own end) in <dir>.
+# __send_draft_files <dir>: SEND_MARK, SEND_TAKEN, SEND_RELEASE, SEND_EXTEND (`<token> <epoch>`: the hook
+# waits until then instead, when later than its own end) and SEND_ENTERED (the token, written just before the
+# Enter on the draft) in <dir>.
 __send_draft_files() {
   SEND_MARK="$1/smart-compact-send-mark" SEND_TAKEN="$1/smart-compact-send-taken" SEND_RELEASE="$1/smart-compact-send-release"
-  SEND_EXTEND="$1/smart-compact-send-extend"
+  SEND_EXTEND="$1/smart-compact-send-extend" SEND_ENTERED="$1/smart-compact-send-entered"
 }
 
 # __send_token_live <token>: its control process still runs.
@@ -921,14 +943,19 @@ __send_token_live() {
 }
 
 # __send_busy <session dir>: 0 while a live control process holds that session's mark or its taken mark,
-# that is, a send into it is under way.
+# that is, a send into it is under way; and while a mark no hook has taken yet has its Enter note
+# (smart-compact-send-entered) younger than SMART_COMPACT_SEND_RELEASE_TTL_SEC, whose control was killed after the
+# Enter: that draft's hook may still come and take a new send's mark.
 __send_busy() {
-  local f t
+  local f t e=''
   for f in "$1/smart-compact-send-mark" "$1/smart-compact-send-taken"; do
     t=''; { read -r t < "$f"; } 2>/dev/null
     [ -n "$t" ] && __send_token_live "$t" && return 0
   done
-  return 1
+  t=''; { read -r t < "$1/smart-compact-send-mark"; } 2>/dev/null
+  { read -r e < "$1/smart-compact-send-entered"; } 2>/dev/null
+  [ -n "$t" ] && [ "$t" = "$e" ] \
+    && [ $(( $(date +%s) - $(stat -c %Y "$1/smart-compact-send-entered" 2>/dev/null || echo 0) )) -lt "$SMART_COMPACT_SEND_RELEASE_TTL_SEC" ]
 }
 
 # __send_draft_hook <session dir>: on UserPromptSubmit (INPUT is the payload). 0 when this prompt is the
@@ -937,7 +964,7 @@ __send_busy() {
 # SMART_COMPACT_SEND_WAIT_SEC is over, whichever is first. A TERM or HUP the entry noted in SIG_PENDING ends it too,
 # and puts the mark back. 1: not the draft, the flows go on.
 __send_draft_hook() {
-  local tok at end b rel ext t gone='' nap
+  local tok at end b rel ext t gone='' nap late=''
   [ -n "${1:-}" ] || return 1
   __send_draft_files "$1"
   [ -e "$SEND_MARK" ] || return 1
@@ -949,7 +976,8 @@ __send_draft_hook() {
   # Released means the Enter went out: whatever comes first is blocked however late it is, up to
   # SMART_COMPACT_SEND_RELEASE_TTL_SEC after the release (a draft's hook is never that late; a mark
   # whose Enter never became a prompt must not block the user's prompt hours later). Without a release a
-  # mark is stale with no control process and past the wait.
+  # mark is stale with no control process and past the wait, unless its Enter went out (SEND_ENTERED): the control
+  # was killed before its release, and this late prompt may be the draft, so it is blocked as a released one is.
   if [ "$rel" = "$tok" ]; then
     if [ $(( $(date +%s) - $(stat -c %Y "$SEND_RELEASE" 2>/dev/null || echo 0) )) -ge "$SMART_COMPACT_SEND_RELEASE_TTL_SEC" ]; then
       [ "$(cat "$SEND_MARK" 2>/dev/null)" != "$tok" ] || rm -f "$SEND_MARK"
@@ -957,8 +985,13 @@ __send_draft_hook() {
       return 1
     fi
   elif [ $(( $(date +%s) - at )) -ge "$SMART_COMPACT_SEND_WAIT_SEC" ] && ! __send_token_live "$tok"; then
-    [ "$(cat "$SEND_MARK" 2>/dev/null)" != "$tok" ] || rm -f "$SEND_MARK"
-    return 1
+    if [ "$(cat "$SEND_ENTERED" 2>/dev/null)" != "$tok" ] \
+      || [ $(( $(date +%s) - $(stat -c %Y "$SEND_ENTERED" 2>/dev/null || echo 0) )) -ge "$SMART_COMPACT_SEND_RELEASE_TTL_SEC" ]; then
+      [ "$(cat "$SEND_MARK" 2>/dev/null)" != "$tok" ] || rm -f "$SEND_MARK"
+      [ "$(cat "$SEND_ENTERED" 2>/dev/null)" != "$tok" ] || rm -f "$SEND_ENTERED"
+      return 1
+    fi
+    late=1
   fi
   # (another hook that got here first has it)
   mv -f "$SEND_MARK" "$SEND_TAKEN" 2>/dev/null || return 1
@@ -969,6 +1002,8 @@ __send_draft_hook() {
     t="$(mktemp "$1/smart-compact-send-backup.XXXXXX" 2>/dev/null)" \
       && { printf '%s\n%s\n' "$tok" "$b" > "$t" && mv -f "$t" "$1/smart-compact-send-backup" || rm -f "$t"; }
   fi
+  [ -z "$late" ] || echo "smart-compact: $(date '+%F %T') a prompt came $(( $(date +%s) - at )) s after the draft's Enter with its control process gone; blocked as the draft, copy: ${b:-none}" \
+    >> "$1/smart-compact-restore.log" 2>/dev/null
   end=$(( $(date +%s) + SMART_COMPACT_SEND_WAIT_SEC ))
   while :; do
     # (checked first: Esc ends the control process at the same moment. It cancels this hook, and Claude Code
@@ -998,6 +1033,7 @@ __send_draft_hook() {
   done
   [ "$(cat "$SEND_RELEASE" 2>/dev/null)" != "$tok" ] || rm -f "$SEND_RELEASE"
   [ "$(cat "$SEND_TAKEN" 2>/dev/null)" != "$tok" ] || rm -f "$SEND_TAKEN"
+  [ -n "${SIG_PENDING:-}" ] || [ "$(cat "$SEND_ENTERED" 2>/dev/null)" != "$tok" ] || rm -f "$SEND_ENTERED"
   ext=''; { read -r ext < "$SEND_EXTEND"; } 2>/dev/null; [ "${ext% *}" != "$tok" ] || rm -f "$SEND_EXTEND"
   # (a control that never read it, e.g. one that was killed, leaves it here)
   [ "$(head -n1 "$1/smart-compact-send-backup" 2>/dev/null)" != "$tok" ] || rm -f "$1/smart-compact-send-backup"
@@ -1163,7 +1199,7 @@ __send_draft() {
   # (again: another send can start while __box_slash_first reads a tall draft)
   ! __send_busy "$SEND_DIR" || return 1
   # (a release or taken mark of a live control is that send's, not stale)
-  for f in "$SEND_RELEASE" "$SEND_TAKEN"; do
+  for f in "$SEND_RELEASE" "$SEND_TAKEN" "$SEND_ENTERED"; do
     t=''; { read -r t < "$f"; } 2>/dev/null
     [ -n "$t" ] && __send_token_live "$t" || rm -f "$f" 2>/dev/null
   done
@@ -1171,10 +1207,13 @@ __send_draft() {
   # (no key in the hook's last 2 s, so none lands after its block)
   SEND_TOK="$tok" SEND_HARD_END=$(( $(date +%s) + SMART_COMPACT_SEND_WAIT_SEC )) SEND_END=$(( $(date +%s) + SMART_COMPACT_SEND_WAIT_SEC - 2 ))
   SEND_COPY_CAP=$(( $(date +%s) + SMART_COMPACT_SEND_COPY_MODE_MAX_SEC ))
-  __mux_cr "$@" || { rm -f "$SEND_MARK"; return 1; }
+  # (written before the Enter: a control killed right after it leaves it for the draft's hook, however late)
+  tmp="$(mktemp "$SEND_ENTERED.XXXXXX" 2>/dev/null)" && { printf '%s\n' "$tok" > "$tmp" && mv -f "$tmp" "$SEND_ENTERED" || { rm -f "$tmp"; false; }; } 2>/dev/null \
+    || { rm -f "$SEND_MARK"; return 1; }
+  __mux_cr "$@" || { rm -f "$SEND_MARK" "$SEND_ENTERED"; return 1; }
   SEND_PRE="$pre" SEND_WANT="$want" SEND_TEXT_RAW="$text" __send_steps "$@"; rc=$?
   __send_backup_take
-  __send_release
+  __send_release || echo "smart-compact: the release of the draft could not be written; its Enter note stays for the hook" >&2
   t=''; { read -r t < "$SEND_EXTEND"; } 2>/dev/null; [ "${t% *}" != "$SEND_TOK" ] || rm -f "$SEND_EXTEND"
   if __send_target_gone; then
     for f in "$SEND_MARK" "$SEND_TAKEN" "$SEND_RELEASE"; do
@@ -1481,8 +1520,12 @@ __send_pause() {
   [ -z "${SEND_ON_PAUSE:-}" ] || "$SEND_ON_PAUSE" "$1" || true
 }
 
-# __send_release: the hook may block now (given up, it blocks whenever it runs).
+# __send_release: the hook may block now (given up, it blocks whenever it runs). Once the release is written, this
+# send's Enter note goes: the release covers a late hook from then on. 1 when it could not be written (the note stays).
 __send_release() {
   local tmp
-  tmp="$(mktemp "$SEND_RELEASE.XXXXXX" 2>/dev/null)" && { printf '%s\n' "$SEND_TOK" > "$tmp" && mv -f "$tmp" "$SEND_RELEASE" || rm -f "$tmp"; } 2>/dev/null
+  tmp="$(mktemp "$SEND_RELEASE.XXXXXX" 2>/dev/null)" \
+    && { printf '%s\n' "$SEND_TOK" > "$tmp" && mv -f "$tmp" "$SEND_RELEASE" || { rm -f "$tmp"; false; }; } 2>/dev/null || return 1
+  [ "$(cat "$SEND_ENTERED" 2>/dev/null)" != "$SEND_TOK" ] || rm -f "$SEND_ENTERED"
+  return 0
 }

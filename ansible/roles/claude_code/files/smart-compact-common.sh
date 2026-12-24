@@ -13,7 +13,7 @@ unset __sc_dir __sc_lib
 # The role replaces common-helpers.sh last, so for a moment an older one can sit next to this file. It
 # may read the state into other variable names, and a hook would then write back a state it never read.
 # What is checked is the newest function, the newest state field and the newest board field this library needs.
-declare -F __pid_alive >/dev/null && [[ " ${__SC_STATE_KEYS:-} " == *" suppress_takeover "* ]] \
+declare -F __planned_box_wait_phase >/dev/null && [[ " ${__SC_STATE_KEYS:-} " == *" not_resent "* ]] \
   && [[ " ${__RB_VARS:-} " == *" RB_forced "* ]] \
   || { echo "smart-compact: common-helpers.sh is older than smart-compact-common.sh" >&2; return 1; }
 
@@ -404,15 +404,27 @@ __hot_convert() {
 }
 
 # ---- state writes and locks ----
-# __box_wait_mark <1|0> <pid> <session dir>: on the SC_* just read (under the caller's lock), box_wait_pid
-# becomes <pid> (1, only while it is 0 or names a process that has ended) or 0 again (0, only while it is
-# <pid>), and the state is written. A waiter that ended without clearing it must not keep a new wait out.
+# __box_wait_mark <1|0> <pid> <session dir> [<pid it may replace>]: on the SC_* just read (under the caller's lock),
+# box_wait_pid becomes <pid> (1, only while it is 0, names a process that has ended, or is <pid it may replace>) or 0
+# again (0, only while it is <pid>), and the state is written. A waiter that ended without clearing it must not keep a
+# new wait out. 0: written, or nothing to do for 0. 1: (1) another live process holds it. 2: the state could not be written.
 __box_wait_mark() {
-  if [ "$1" = 1 ] && { [ "$SC_box_wait_pid" = 0 ] || ! __pid_alive "$SC_box_wait_pid" "${SC_box_wait_start:-0}"; }; then
-    SC_box_wait_pid="$2" SC_box_wait_start="$(__proc_start "$2")"; __state_write "$3"
+  if [ "$1" = 1 ]; then
+    [ "$SC_box_wait_pid" = 0 ] || [ "$SC_box_wait_pid" = "${4:-}" ] || ! __pid_alive "$SC_box_wait_pid" "${SC_box_wait_start:-0}" || return 1
+    SC_box_wait_pid="$2" SC_box_wait_start="$(__proc_start "$2")"; __state_write "$3" || return 2
   elif [ "$1" = 0 ] && [ "$SC_box_wait_pid" = "$2" ]; then
-    SC_box_wait_pid=0 SC_box_wait_start=0; __state_write "$3"
+    SC_box_wait_pid=0 SC_box_wait_start=0; __state_write "$3" || return 2
   fi
+  return 0
+}
+
+# __not_resent_clear <session dir>: not_resent back to 0, under the state lock, when it is set.
+__not_resent_clear() {
+  [ -n "${1:-}" ] && grep -q '^not_resent=1$' "$1/smart-compact-state" 2>/dev/null || return 0
+  __lock "$1/smart-compact-state.lock" || return 0
+  __state_read "$1"
+  [ "$SC_not_resent" != 1 ] || { SC_not_resent=0; __state_write "$1"; }
+  __unlock
 }
 
 # Writes every SC_<key> atomically (temp file in the same directory, then mv).

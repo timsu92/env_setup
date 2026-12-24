@@ -82,6 +82,12 @@ ck paste-load-fails "rc=1 delete-buffer -b <buf>" "rc=$RC $(calls | grep -v -e l
 ck paste-load-fails-no-temp "" "$(ls "$SC_TMP_BASE" | grep ic-paste)"
 cc_reset; put tmux ''
 ck paste-empty "rc=1 calls=" "rc=$RC calls=$(calls)"
+# a prompt past what one environment string holds (about 128 KiB): read back whole, and the box's rows still found in it
+got="$(bash -c '. "$1"; big="$(head -c 140000 /dev/zero | tr "\0" a)"; t=""
+  while IFS= read -r -d $'"'"'\036'"'"' r; do case "${r:0:1}" in T) t+="${r:1}" ;; esac; done < <(__prompt_plan "x$big")
+  [ "$t" = "x$big" ] && printf same || printf "differs %s" "${#t}"
+  printf "|"; printf "aaaa\n" | __prompt_same "x$big" 1 1; printf "%s" "$?"' _ "$LIB")"
+ck prompt-past-env-limit "same|0" "$got"
 # a nudge's stash draft file (#100): the stamp and every row, backslashes and an empty last row included, read back
 got="$(bash -c '. "$1"; BOX_PLAN=stash BOX_DRAFT_READABLE=1 BOX_DRAFT_ROWS="$2"
   __box_draft_write "$3/df" rid1 5; __box_draft_read "$3/df"; printf "%s|%s|%s|%s|%s" "$DF_mode" "$DF_readable" "$DF_rid" "$DF_at" "$DF_rows"' _ "$LIB" $'r1 a\\nb

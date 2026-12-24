@@ -753,7 +753,8 @@ D 的框裡有使用者打到一半的字時，送鍵的 gate 看框的方式跟
 - **`/compact` 送出了**：`sent` 留著。送出輸入框草稿時 `/compact` 叫回的暫存草稿存不回暫存位的話 (`__send_draft` 回傳 4)，暫存草稿在框裡、輸入框草稿接在它下面，D 的 `smart-compact-restore.log` 留一行說明
 - **`/compact` 打進框裡而 Enter 可能沒送到**：`sent` 留著，120 秒後那一圈重看。暫存位空著時不再按 Ctrl+S，因為框裡現在是 `/compact`，再按會把它存進暫存、蓋掉使用者的輸入框草稿，程式重讀一次框，框裡剛好是這段文字就再補一次 Enter，還是送不到就什麼都不再送，120 秒後的那一圈看到半送出的 nudge 只補 Enter。送出輸入框草稿時，框裡剩下的 `/compact` 開頭會先清掉再放行，清不掉時輸入框草稿接在它後面放回，這種框以 `/` 開頭，之後也不會被送出
 - **Ctrl+S 之後框沒有變空** (例如對話框正好在這時跳出來)：把佔住的 `sent` 改成 `skipped`，這一輪不等它，也不打 `/compact`
-- **Ctrl+S 之後 D 一直停在 copy mode，到了 600 秒的上限**：不打 `/compact`，佔住的 `sent` 與 `smart-compact-draft` 都留著，D 的 `smart-compact-restore.log` 寫明輸入框草稿在暫存位、清空框再按 Ctrl+S 叫回。改成 `skipped` 並刪掉草稿檔的話，草稿留在暫存位卻沒有任何紀錄 (測試列 `nudge-stash-copy-mode-gave-up`)
+- **Ctrl+S 之後 D 一直停在 copy mode，到了 600 秒的上限**：不打 `/compact`，`smart-compact-draft` 留著，D 的 `smart-compact-restore.log` 寫明輸入框草稿在暫存位、清空框再按 Ctrl+S 叫回。佔住的 `sent` 不改，但它 120 秒就過期了，背景程序結束時 pid 檔也刪掉，所以之後的某一圈會重新看 D 的框：還在 copy mode 就照步驟 4 等閒置，退出之後框是空的 (草稿還在暫存位)，就打 `/compact`。這次 compact 的 `PostCompact` 拿留著的草稿檔照〈用 Ctrl+S 移開的輸入框草稿回來後只比對〉處理，草稿檔來自較早的時間時一樣用掉，說明多一行它來自較早一輪。使用者已經照紀錄自己把草稿叫回框裡時，框裡就是那份草稿 (或使用者接著打的字)，所以收尾只比對、不按 Ctrl+S (測試列 `nudge-stash-copy-mode-gave-up`、`nudged-gave-up-popped-by-user`、`nudged-gave-up-popped-edited`)。改成 `skipped` 並刪掉草稿檔的話，草稿留在暫存位卻沒有任何紀錄
+- **這一輪在打 `/compact` 之前結束** (例如背景程序在 copy mode 裡等的期間，帳號的窗口 reset，gate 結束了這一輪)：不打 `/compact`，因為已經不需要切帳號，這次 compact 只會白花用量。背景程序在打 `/compact` 的前一刻重讀登記板，已經不是佔住時那一輪就不打。走 Ctrl+S 的這條路，框在那一刻仍是空的，就再按一次 Ctrl+S，把輸入框草稿叫回框裡 (跟 `/compact` 打不進框時再按一次 Ctrl+S 叫回的做法一樣)，看不清楚框時不按，草稿留在暫存位，restore log 寫明怎麼叫回。草稿檔刪掉，因為不會有這一輪的 compact 來比對。送出輸入框草稿的這條路，照送出放棄的規則清掉框裡的字、寫放行檔，輸入框草稿被擋下放回框裡，暫存草稿留在暫存位 (測試列 `nudge-stash-round-over`、`nudge-send-round-over`)
 - **輸入框草稿送出了而 `/compact` 沒有** (例如使用者在打字而控制端放棄)：送出的輸入框草稿一樣被擋下放回，`sent` 留著當作退避，120 秒後才再試
 - **鍵送不出去，或送出輸入框草稿的流程一個鍵都沒按**：把原本那一行放回去，下一圈再試
 

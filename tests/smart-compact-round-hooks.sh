@@ -484,8 +484,11 @@ nsend_all() {
     [ "$left" = 1 ] || return 0
     sleep 0.1
   done
-  echo "a nudge sender never ended" >&2
+  NSEND_STUCK="a nudge sender was still running 30 s after the gate returned"
 }
+# (a sender nsend_all gave up on fails the next row, with that reason)
+eval "$(declare -f ck | sed '1s/^ck /__ck_rows /')"
+ck() { if [ -n "${NSEND_STUCK:-}" ]; then bad "$1" "$4" "$NSEND_STUCK"; NSEND_STUCK=''; return; fi; __ck_rows "$@"; }
 # sent <pane>: how many /compact <text> went to that pane
 sent() { grep -cxF "tmux -S /s send-keys -l -t $1 /compact $NTXT" "$FAKE_LOG"; }
 # in_waiting <now>: whether __round_waiting lists sidB
@@ -764,9 +767,11 @@ ck nudge-stash-copy-mode-gate-returns "fast|C-s||session sidB sent <t>|sending" 
   "$(awk -v a="$t0" -v b="$t1" 'BEGIN { print (b - a < 3) ? "fast" : "took " b - a " s" }')|$(k5 | tr '\n' '|')|$(bsbt)|$([ -n "$sp" ] && kill -0 "$sp" 2>/dev/null && echo sending)" \
   "the pane goes into copy mode right after the nudge's Ctrl+S: the gate returns within 3 s, the claim is on the board, and a sender of sidB's is still running (waiting for copy mode)"
 b1="$(bsb)" n0="$(k5 | wc -l)"
-SMART_COMPACT_SEND_COPY_MODE_MAX_SEC=20 NUDGE_NOWAIT=1 gnudge sidC "$((NOW + 130))"
-ck nudge-stash-copy-mode-second-gate "0|same claim" "$(( $(k5 | wc -l) - n0 ))|$([ "$(bsb)" = "$b1" ] && echo same claim || echo "$(bsb)")" \
-  "another gate's lap 130 s later (the claim ran out) finds sidB's sender still running: no key to sidB, the board line as it was"
+# (that gate's idle time is 0, so its look would leave copy mode at once and type /compact into the emptied box: only the
+# sender's pid file keeps it off sidB)
+SMART_COMPACT_TMUX_COPY_MODE_IDLE_SEC=0 SMART_COMPACT_SEND_COPY_MODE_MAX_SEC=20 NUDGE_NOWAIT=1 gnudge sidC "$((NOW + 130))"
+ck nudge-stash-copy-mode-second-gate "0|same claim|in copy mode" "$(( $(k5 | wc -l) - n0 ))|$([ "$(bsb)" = "$b1" ] && echo same claim || echo "$(bsb)")|$([ -e "$CC/copy-mode" ] && echo in copy mode)" \
+  "another gate's lap 130 s later (the claim ran out), whose idle time is 0, finds sidB's sender still running: no key to sidB (not even a cancel), the board line as it was, still in copy mode"
 rm -f "$CC/copy-mode"; cc_draw; nsend_all; cc_settle
 ck nudge-stash-copy-mode-left "1|hello|session sidB sent <t>" "$(grep -cxF "/compact $NTXT" "$CC/submitted")|$(cc_stash)|$(bsbt)" \
   "the user leaves copy mode: the sender types /compact once, the draft stays in the stash, sent stays"
@@ -777,6 +782,25 @@ SMART_COMPACT_SEND_COPY_MODE_MAX_SEC=2 gnudge sidA "$NOW"
 ck nudge-stash-copy-mode-gave-up "C-s||session sidB sent <t>|mode=stash|note=1|hello|in copy mode" \
   "$(k5 | tr '\n' '|')|$(bsbt)|$(head -n1 "$BDIR/smart-compact-draft" 2>/dev/null)|note=$(grep -c 'copy mode' "$BDIR/smart-compact-restore.log" 2>/dev/null)|$(cc_stash)|$([ -e "$CC/copy-mode" ] && echo in copy mode)" \
   "copy mode outlasts the cap after the Ctrl+S: no /compact, the claim stays, the draft file (mode=stash) stays, a note in sidB's restore log, the draft still in the stash"
+rm -f "$CC/copy-mode" "$CC/on-capture"
+# (#149 fix 2) the round ends (its board deleted) while the sender waits for copy mode after the Ctrl+S: once the user leaves,
+# no /compact, which would only cost a compact now that no switch is wanted; the box read empty just before, so one more
+# Ctrl+S puts the draft back where it was, and the draft file goes
+mdraft 'hello'; cm_after_cs
+SMART_COMPACT_SEND_COPY_MODE_MAX_SEC=20 NUDGE_NOWAIT=1 gnudge sidA "$NOW"
+until_ok 10 "[ -e '$T/cm-set' ]"; sleep 0.5
+board_clear; rm -f "$CC/copy-mode"; cc_draw; nsend_all; cc_settle
+ck nudge-stash-round-over "C-s|C-s||box=hello|stash=|none" "$(k5 | tr '\n' '|')|box=$(cc_rows)|stash=$(cc_stash)|$([ -e "$BDIR/smart-compact-draft" ] && echo file || echo none)" \
+  "the round ends while copy mode holds the sender after its Ctrl+S: after the user leaves, no /compact, a second Ctrl+S pops the draft back into the box, the stash is empty, no draft file"
+# the same while a draft's send (stash hint) waits for copy mode after the draft's Enter: /compact is not typed, the draft
+# comes back into the box and the user's stash stays stashed
+msend 'fix the bug'; rm -f "$T/cm-set"
+printf '%s\n' "grep -q '<CR>' '$CC/submitted' 2>/dev/null && [ ! -e '$T/cm-set' ] && { : > '$T/cm-set'; echo 'copy-mode|0|4|26|0||||' > '$CC/copy-mode'; bash '$T/cc.sh' draw; }; exit 0" > "$CC/on-capture"
+SMART_COMPACT_SEND_COPY_MODE_MAX_SEC=20 NUDGE_NOWAIT=1 gnudge sidA "$NOW"
+until_ok 10 "[ -e '$T/cm-set' ]"; sleep 0.5
+board_clear; rm -f "$CC/copy-mode"; cc_draw; nsend_all; cc_settle
+ck nudge-send-round-over "0|box=fix the bug|stash=mine" "$(grep -c '^/compact' "$CC/submitted")|box=$(cc_rows | paste -sd'|')|stash=$(cc_stash)" \
+  "the round ends while copy mode holds a draft's send after the draft's Enter: after the user leaves, no /compact is submitted, the draft is back in the box, the user's stash still stashed"
 rm -f "$CC/copy-mode" "$CC/on-capture"
 unset SMART_COMPACT_TMUX_COPY_MODE_IDLE_SEC
 

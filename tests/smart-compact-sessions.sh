@@ -1,0 +1,690 @@
+#!/usr/bin/env bash
+# Tests for the roll call in common-helpers.sh: __sessions_scan (which sessions are alive
+# and interactive), __session_alive, __session_transcript and __session_need, then the
+# `smart-compact status` command built on them. Live sessions are `sleep 300` processes
+# started here, with session records written from their /proc/<pid>/stat.
+# Usage: smart-compact-sessions.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib/isolation.sh"
+source "$TESTS_DIR/lib/rows.sh"
+SRC="$TESTS_DIR/../ansible/roles/claude_code/files"
+T="$(mktemp -d)"
+# KILLS: every sleep a row starts, killed on exit
+KILLS=()
+trap 'kill "${KILLS[@]}" 2>/dev/null; rm -rf "$T" "$ISO"' EXIT
+cp "$SRC/common-helpers.sh" "$T/common-helpers.sh"
+ic() { bash -c 'set -u; . "$1"; shift; "$@"' _ "$T/common-helpers.sh" "$@"; }
+
+export SMART_COMPACT_SESSIONS_DIR="$T/sessions" SMART_COMPACT_PROJECTS_DIR="$T/projects"
+SD="$SMART_COMPACT_SESSIONS_DIR"
+TAB=$'\t'
+
+# live: starts a sleep, sets LP (its pid) and LS (field 22 of its /proc stat, worked out here
+# on its own so a mistake in the library's own reading does not hide itself)
+pstart() { local s; s="$(cat "/proc/$1/stat")"; s="${s##*) }"; set -- $s; echo "${20}"; }
+live() {
+  sleep 300 & LP=$!
+  KILLS+=("$LP")
+  LS="$(pstart "$LP")"
+}
+# rec <pid> <procStart> <entrypoint> <status> <sessionId> [extra json members, with a leading comma]
+# writes $SD/<pid>.json
+rec() {
+  printf '{"pid":%s,"sessionId":"%s","cwd":"/home/u/proj","procStart":"%s","entrypoint":"%s","name":"fix bug","nameSource":"user","status":"%s"%s}\n' \
+    "$1" "$5" "$2" "$3" "$4" "${6:-}" > "$SD/$1.json"
+}
+fresh() { rm -rf "$SD"; mkdir -p "$SD"; }
+# scan: SCAN_OUT, SCAN_RC; stderr in $T/err
+scan() { SCAN_OUT="$(ic __sessions_scan 2>"$T/err")"; SCAN_RC=$?; }
+want_line() { printf '%s\t%s\t%s\t%s\t%s\t%s\t%s' "$1" "$2" "$3" "$4" "$5" "$6" "$7"; }
+ck() { if [ "$2" = "$3" ]; then pass "$1" "$4"; else bad "$1" "$4" "want '$2', got '$3'"; fi; }
+
+# ---- the roll call ----
+fresh; live
+rec "$LP" "$LS" cli busy sidA
+scan
+ck scan-alive-cli "$(want_line "$LP" sidA busy - "fix bug" user /home/u/proj)|0" "$SCAN_OUT|$SCAN_RC" "a live cli session: one line, seven fields in order"
+[ ! -s "$T/err" ] && pass scan-quiet "nothing on stderr" || bad scan-quiet "stderr empty" "$(cat "$T/err")"
+
+fresh
+sleep 0.2 & DP=$!; wait "$DP"   # (not killed at once: a kill that lands before the exec runs this shell's EXIT trap in the child)
+rec "$DP" 12345 cli busy sidDead
+scan
+ck scan-dead-pid "|0" "$SCAN_OUT|$SCAN_RC" "a pid that is gone is not listed (the record file alone is no proof)"
+
+fresh; live
+rec "$LP" "$((LS + 1))" cli busy sidReuse
+scan
+ck scan-pid-reused "|0" "$SCAN_OUT|$SCAN_RC" "the pid is alive but procStart differs (another program has the pid) -> not listed"
+
+fresh; live; P1=$LP; live; P2=$LP
+rec "$P1" "$(pstart "$P1")" sdk-cli busy sidSdk1
+rec "$P2" "$LS" sdk-ts busy sidSdk2
+scan
+ck scan-sdk-excluded "|0" "$SCAN_OUT|$SCAN_RC" "sdk-cli and sdk-ts are not listed"
+
+fresh; live; P1=$LP; live; P2=$LP; live; P3=$LP
+rec "$P1" "$(pstart "$P1")" cli busy sidNum
+# the same live session, under names that are not <number>.json
+rec "$P2" "$(pstart "$P2")" cli busy sidKey; mv "$SD/$P2.json" "$SD/123.abc.key"
+rec "$P3" "$LS" cli busy sidNotes; mv "$SD/$P3.json" "$SD/notes.json"
+printf '%s\n' "$(cat "$SD/notes.json")" > "$SD/12x.json"
+printf '%s\n' "$(cat "$SD/notes.json")" > "$SD/$P3.abc.json"
+scan
+ck scan-filename-filter "$(want_line "$P1" sidNum busy - "fix bug" user /home/u/proj)|0" "$SCAN_OUT|$SCAN_RC" "only <number>.json is read (not 123.abc.key, notes.json, 12x.json, <n>.abc.json)"
+
+fresh; live; P1=$LP; live; P2=$LP
+printf '{"pid":' > "$SD/1.json"
+rec "$P2" "$LS" cli idle sidOk
+scan
+ck scan-bad-json-skipped "$(want_line "$P2" sidOk idle - "fix bug" user /home/u/proj)|0" "$SCAN_OUT|$SCAN_RC" "half a JSON file is skipped, the other session is still listed, rc 0"
+printf '[1,2]' > "$SD/2.json"; printf '' > "$SD/3.json"
+scan
+ck scan-non-object-skipped "$(want_line "$P2" sidOk idle - "fix bug" user /home/u/proj)|0" "$SCAN_OUT|$SCAN_RC" "an array and an empty file are skipped too"
+
+# retry once: a jq that fails on its first call and works after that
+fresh; live
+rec "$LP" "$LS" cli busy sidRetry
+FJ="$T/fakejq"; mkdir -p "$FJ"; real_jq="$(command -v jq)"
+cat > "$FJ/jq" <<FAKE
+#!/bin/sh
+n=\$(cat "$FJ/count" 2>/dev/null || echo 0); echo \$((n + 1)) > "$FJ/count"
+[ "\$n" = 0 ] && { echo 'parse error: Unfinished JSON term' >&2; exit 2; }
+exec "$real_jq" "\$@"
+FAKE
+chmod +x "$FJ/jq"; rm -f "$FJ/count"
+SCAN_OUT="$(PATH="$FJ:$PATH" ic __sessions_scan 2>/dev/null)"; SCAN_RC=$?
+ck scan-retry-once "$(want_line "$LP" sidRetry busy - "fix bug" user /home/u/proj)|0|2" "$SCAN_OUT|$SCAN_RC|$(cat "$FJ/count")" "the first read fails, the second works -> listed (jq called twice)"
+# a file that never parses is read twice, not forever
+fresh; printf '{"pid":' > "$SD/1.json"; rm -f "$FJ/count"
+printf '#!/bin/sh\nn=$(cat "%s/count" 2>/dev/null || echo 0); echo $((n + 1)) > "%s/count"; exit 2\n' "$FJ" "$FJ" > "$FJ/jq"
+SCAN_OUT="$(PATH="$FJ:$PATH" ic __sessions_scan 2>/dev/null)"; SCAN_RC=$?
+ck scan-retry-twice-only "|0|2" "$SCAN_OUT|$SCAN_RC|$(cat "$FJ/count")" "a file that still fails is read twice in all, then skipped"
+
+# unreadable or missing directory
+SCAN_OUT="$(SMART_COMPACT_SESSIONS_DIR="$T/nowhere" ic __sessions_scan 2>"$T/err")"; SCAN_RC=$?
+ck scan-unreadable-dir "|0|" "$SCAN_OUT|$SCAN_RC|$(cat "$T/err")" "a directory that is not there -> nothing printed, rc 0, no error"
+fresh; : > "$SD/file"
+SCAN_OUT="$(SMART_COMPACT_SESSIONS_DIR="$SD/file" ic __sessions_scan 2>"$T/err")"; SCAN_RC=$?
+ck scan-dir-is-a-file "|0|" "$SCAN_OUT|$SCAN_RC|$(cat "$T/err")" "the path is a file -> nothing printed, rc 0"
+if [ "$(id -u)" != 0 ]; then
+  fresh; live; rec "$LP" "$LS" cli busy sidMode; chmod 000 "$SD"
+  scan
+  chmod 700 "$SD"
+  ck scan-mode000-dir "|0|" "$SCAN_OUT|$SCAN_RC|$(cat "$T/err")" "a directory with mode 000 -> nothing printed, rc 0, no error"
+else
+  echo "SKIP [scan-mode000-dir] running as root"
+fi
+
+# empty fields: no waitingFor, a name with a tab
+fresh; live
+printf '{"pid":%s,"sessionId":"sidE","cwd":"/home/u/p","procStart":"%s","entrypoint":"cli","name":"a\\tb","nameSource":"user","status":"busy"}\n' "$LP" "$LS" > "$SD/$LP.json"
+scan
+ck scan-empty-fields "$(want_line "$LP" sidE busy - "a b" user /home/u/p)|0" "$SCAN_OUT|$SCAN_RC" "no waitingFor -> '-', the tab in the name becomes a space"
+IFS=$'\t' read -r f1 f2 f3 f4 f5 f6 f7 extra <<< "$SCAN_OUT"
+ck scan-empty-fields-read "$f4|$f5|$f6|$f7|${extra:-}" "-|a b|user|/home/u/p|" "read with IFS=tab gives the seven fields, none shifted"
+fresh; live
+printf '{"pid":%s,"sessionId":"sidW","cwd":"/home/u/p","procStart":"%s","entrypoint":"cli","name":"","nameSource":"derived","status":"waiting","waitingFor":"approve Bash\\nnow"}\n' "$LP" "$LS" > "$SD/$LP.json"
+scan
+ck scan-waiting-for "$(want_line "$LP" sidW waiting "approve Bash now" - derived /home/u/p)|0" "$SCAN_OUT|$SCAN_RC" "waitingFor kept (newline -> space), an empty name -> '-'"
+
+# no jq: python3 gives the same
+NOJQ="$T/nojq"; mkdir -p "$NOJQ"
+for b in bash python3 sleep cat dirname; do ln -sf "$(command -v "$b")" "$NOJQ/$b"; done
+for b in tmux screen cswap; do ln -sf "$TESTS_DIR/fakes/$b" "$NOJQ/$b"; done
+iso_guard "$NOJQ" "$NOJQ"
+if PATH="$NOJQ" command -v jq >/dev/null 2>&1; then bad scan-nojq-setup "jq still reachable" ""; fi
+ic_nojq() { PATH="$NOJQ" "$NOJQ/bash" -c 'set -u; . "$1"; shift; "$@"' _ "$T/common-helpers.sh" "$@"; }
+parity() { # <label> <what>: the scan with and without jq must agree, and must not be empty when $3 says so
+  local a b
+  a="$(ic __sessions_scan 2>/dev/null)"; b="$(ic_nojq __sessions_scan 2>/dev/null)"
+  if [ "$a" = "$b" ] && { [ "$3" = empty ] || [ -n "$a" ]; }; then pass "$1" "$2"; else bad "$1" "$2" "jq '$a' vs python '$b'"; fi
+}
+fresh; live
+rec "$LP" "$LS" cli busy sidA
+parity scan-nojq-alive-cli "no jq: a live cli session is listed the same" full
+fresh; live; P1=$LP; live; P2=$LP
+rec "$P1" "$(pstart "$P1")" sdk-cli busy sidS; rec "$P2" "$(pstart "$P2")" sdk-ts busy sidT
+parity scan-nojq-sdk "no jq: SDK sessions are left out the same" empty
+fresh; live; P1=$LP; live; P2=$LP
+rec "$P1" "$(pstart "$P1")" cli busy sidNum; rec "$P2" "$(pstart "$P2")" cli busy sidKey; mv "$SD/$P2.json" "$SD/123.abc.key"
+parity scan-nojq-filename "no jq: only <number>.json is read" full
+fresh; live; P1=$LP; live; P2=$LP
+printf '{"pid":' > "$SD/1.json"; printf '[1]' > "$SD/2.json"; rec "$P2" "$LS" cli idle sidOk
+parity scan-nojq-bad-json "no jq: a broken file is skipped, the others are listed" full
+fresh; live
+printf '{"pid":%s,"sessionId":"sidE","cwd":"/home/u/p","procStart":"%s","entrypoint":"cli","name":"a\\tb\\n中文","nameSource":"user","status":"busy"}\n' "$LP" "$LS" > "$SD/$LP.json"
+parity scan-nojq-empty-fields "no jq: empty fields, tab in the name, CJK" full
+fresh; live; rec "$LP" "$LS" cli busy sidA
+a="$(ic_nojq __sessions_scan 2>/dev/null)"
+ck scan-nojq-alive-value "$(want_line "$LP" sidA busy - "fix bug" user /home/u/proj)" "$a" "the python path itself gives the full line (not only the same as jq)"
+# neither jq nor python: nothing, rc 0
+NOPY="$T/nopy"; mkdir -p "$NOPY"
+for b in bash sleep cat dirname; do ln -sf "$(command -v "$b")" "$NOPY/$b"; done
+for b in tmux screen cswap; do ln -sf "$TESTS_DIR/fakes/$b" "$NOPY/$b"; done
+iso_guard "$NOPY" "$NOPY"
+SCAN_OUT="$(PATH="$NOPY" "$NOPY/bash" -c 'set -u; . "$1"; __sessions_scan' _ "$T/common-helpers.sh" 2>"$T/err")"; SCAN_RC=$?
+ck scan-no-parser "|0|" "$SCAN_OUT|$SCAN_RC|$(cat "$T/err")" "neither jq nor python: nothing printed, rc 0, no error"
+
+# ---- __session_alive ----
+fresh; live
+ic __session_alive "$LP" "$LS"; rc=$?
+ck alive-match "0" "$rc" "alive pid with the right procStart -> 0"
+ic __session_alive "$LP" "$((LS + 1))"; rc=$?
+[ "$rc" != 0 ] && pass alive-mismatch "procStart differs -> not 0" || bad alive-mismatch "non-zero" "rc=$rc"
+ic __session_alive "$LP" ""; rc=$?
+[ "$rc" != 0 ] && pass alive-empty-procstart "empty procStart -> not 0" || bad alive-empty-procstart "non-zero" "rc=$rc"
+ic __session_alive "" "$LS"; rc=$?
+[ "$rc" != 0 ] && pass alive-empty-pid "empty pid -> not 0" || bad alive-empty-pid "non-zero" "rc=$rc"
+ic __session_alive "../$LP" "$LS"; rc=$?
+[ "$rc" != 0 ] && pass alive-bad-pid "a pid with a path in it -> not 0" || bad alive-bad-pid "non-zero" "rc=$rc"
+
+# ---- __session_transcript ----
+rm -rf "$T/projects"; mkdir -p "$T/projects/-a" "$T/projects/-b"
+: > "$T/projects/-b/sidT.jsonl"
+ck transcript-found "$T/projects/-b/sidT.jsonl" "$(ic __session_transcript sidT)" "found in the second project directory"
+ck transcript-missing "" "$(ic __session_transcript nope)" "no such session -> empty"
+ck transcript-empty-id "" "$(ic __session_transcript '')" "empty id -> empty"
+: > "$T/projects/-a/sidT.jsonl"
+ck transcript-first "$T/projects/-a/sidT.jsonl" "$(ic __session_transcript sidT)" "in two directories -> the first"
+ck transcript-slash-id "" "$(ic __session_transcript '../projects/-a/sidT')" "an id with a slash is no id -> empty"
+
+# ---- __session_need <status> <context> <hot_until> <mux> <now> ----
+need() { ic __session_need "$@"; }
+NOW=1000000
+ck need-busy-big "yes" "$(need busy 250000 0 'tmux /s %1' $NOW)" "busy, big context, has a mux -> yes (busy does not need a hot cache)"
+ck need-waiting "yes" "$(need waiting 250000 0 'tmux /s %1' $NOW)" "waiting -> yes, a session stuck at a dialog still has to wait"
+ck need-idle-hot "yes" "$(need idle 250000 $((NOW + 60)) 'tmux /s %1' $NOW)" "idle with a hot cache -> yes"
+ck need-idle-cold "no cache cold" "$(need idle 250000 $((NOW - 1)) 'tmux /s %1' $NOW)" "idle, cache cold -> no cache cold"
+ck need-idle-hot-edge "no cache cold" "$(need idle 250000 $NOW 'tmux /s %1' $NOW)" "hot_until equal to now is cold (not greater than now)"
+ck need-shell-cold "no cache cold" "$(need shell 250000 0 'tmux /s %1' $NOW)" "shell, cache cold -> no cache cold"
+ck need-shell-hot "yes" "$(need shell 250000 $((NOW + 60)) 'tmux /s %1' $NOW)" "shell with a hot cache -> yes"
+ck need-no-mux "no no tmux/screen" "$(need busy 250000 0 '' $NOW)" "no send target -> no no tmux/screen"
+ck need-small-context "no context 150000 < 200000" "$(need busy 150000 0 'tmux /s %1' $NOW)" "context 150000 -> no context 150000 < 200000"
+ck need-context-edge "yes" "$(need busy 200000 0 'tmux /s %1' $NOW)" "context equal to the threshold counts"
+ck need-context-unknown "yes" "$(need busy '' 0 'tmux /s %1' $NOW)" "an empty (unknown) context is not 0, it counts as reached"
+ck need-status-starting "no status starting" "$(need starting 250000 0 'tmux /s %1' $NOW)" "status starting -> no status starting"
+ck need-status-empty "no status " "$(need '' 250000 0 'tmux /s %1' $NOW)" "an empty status -> no status "
+ck need-order-mux-first "no no tmux/screen" "$(need busy 100 0 '' $NOW)" "no mux and a small context -> the mux reason comes first"
+ck need-order-status-first "no status starting" "$(need starting 100 0 '' $NOW)" "a bad status and no mux -> the status reason comes first"
+ck need-order-context-before-cache "no context 100 < 200000" "$(need idle 100 0 'tmux /s %1' $NOW)" "small context and cold cache -> the context reason comes first"
+ck need-now-garbage "yes" "$(ic __session_need idle 250000 100 'tmux /s %1' abc 2>&1)" "a now that is no number counts as 0: no error on stderr, and a hot_until of 100 is after it -> yes"
+ck need-hot-garbage "no cache cold" "$(need idle 250000 abc 'tmux /s %1' $NOW)" "a hot_until that is no number is cold"
+
+# ---- smart-compact status ----
+SC="$SRC/smart-compact"
+sc() { SC_OUT="$(SMART_COMPACT_HELPERS="${SC_HELPERS:-$T/common-helpers.sh}" bash "$SC" "$@" 2>"$T/err")"; SC_RC=$?; }
+HEADER="pid${TAB}project${TAB}name${TAB}status${TAB}context${TAB}cache${TAB}mux${TAB}compact"
+# srow <pid> <procStart> <status> <sessionId> <cwd> <name> <nameSource> [extra json members, leading comma]
+srow() {
+  printf '{"pid":%s,"sessionId":"%s","cwd":"%s","procStart":"%s","entrypoint":"cli","name":"%s","nameSource":"%s","status":"%s"%s}\n' \
+    "$1" "$4" "$5" "$2" "$6" "$7" "$3" "${8:-}" > "$SD/$1.json"
+}
+# stamp <seconds ago>: a transcript timestamp
+stamp() { date -u -d "$1 seconds ago" +%Y-%m-%dT%H:%M:%S.000Z; }
+# transcript <sessionId> <context> <api-request seconds ago>: the last assistant record has
+# <context> input tokens, the api-request is the newest main-thread request
+transcript() {
+  mkdir -p "$T/projects/-x"
+  printf '{"type":"api-request","timestamp":"%s","querySource":"repl_main_thread"}\n{"type":"assistant","isSidechain":false,"timestamp":"%s","message":{"usage":{"input_tokens":%s}}}\n' \
+    "$(stamp "$3")" "$(stamp "$3")" "$2" > "$T/projects/-x/$1.jsonl"
+}
+# mux_state <sessionId> <mux>: the state file the hook of that session would have written
+mux_state() { mkdir -p "$IC_TMP_BASE/-x/$1"; printf 'mux=%s\n' "$2" > "$IC_TMP_BASE/-x/$1/smart-compact-state"; }
+# row_of <pid>: the line of status output that starts with the pid
+row_of() { printf '%s\n' "$SC_OUT" | awk -F'\t' -v p="$1" '$1 == p'; }
+want_row() { printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s' "$@"; }
+rm -rf "$T/projects" "$IC_TMP_BASE"; mkdir -p "$IC_TMP_BASE"
+
+fresh; live
+srow "$LP" "$LS" busy sidS1 /x/env_setup fix-it user
+transcript sidS1 300000 600; mux_state sidS1 "tmux /s %1"
+sc status
+ck status-header-and-row "$HEADER
+$(want_row "$LP" env_setup fix-it busy 300000 'hot 50m' tmux yes)|0|" "$SC_OUT|$SC_RC|$(cat "$T/err")" "header, then pid project name status context cache mux compact, tab separated"
+
+fresh; live
+srow "$LP" "$LS" busy sidS2 /x/env_setup "fix it" derived
+transcript sidS2 300000 600; mux_state sidS2 "tmux /s %1"
+sc status
+ck status-derived-name-hidden "$(want_row "$LP" env_setup - busy 300000 'hot 50m' tmux yes)" "$(row_of "$LP")" "nameSource derived -> the name column is -"
+
+fresh; live
+srow "$LP" "$LS" waiting sidS3 /x/env_setup fix-it user ',"waitingFor":"permission prompt"'
+transcript sidS3 300000 600; mux_state sidS3 "tmux /s %1"
+sc status
+ck status-waiting-for "$(want_row "$LP" env_setup fix-it 'waiting:permission prompt' 300000 'hot 50m' tmux yes)" "$(row_of "$LP")" "waitingFor follows the status, and a waiting session needs a compact"
+
+fresh; live; P1=$LP; live; P2=$LP; live; P3=$LP
+srow "$P1" "$(pstart "$P1")" busy sidR1 /x/a n1 user; transcript sidR1 250000 600
+srow "$P2" "$(pstart "$P2")" busy sidR2 /x/b n2 user; transcript sidR2 150000 600; mux_state sidR2 "tmux /s %2"
+srow "$P3" "$LS" idle sidR3 /x/c n3 user; transcript sidR3 250000 7200; mux_state sidR3 "screen 1.pts-0.h 2"
+sc status
+ck status-reason-no-mux "$(want_row "$P1" a n1 busy 250000 'hot 50m' - 'no: no tmux/screen')" "$(row_of "$P1")" "no send target -> the reason is written"
+ck status-reason-context "$(want_row "$P2" b n2 busy 150000 'hot 50m' tmux 'no: context 150000 < 200000')" "$(row_of "$P2")" "a small context -> the reason is written"
+ck status-reason-cache-cold "$(want_row "$P3" c n3 idle 250000 cold screen 'no: cache cold')" "$(row_of "$P3")" "idle with a cold cache -> the reason is written, cache says cold"
+
+# no transcript to be found: the context is ? (not 0) and the cache is cold. Without the
+# transcript's path the session's state directory is not known either, so there is no mux
+# and nothing to compact with
+fresh; live
+srow "$LP" "$LS" busy sidU1 /x/a n1 user
+sc status
+ck status-unknown-context "$(want_row "$LP" a n1 busy '?' cold - 'no: no transcript')" "$(row_of "$LP")" "no transcript found: context ?, cache cold, no mux, and the reason says so"
+# a transcript that cannot be read: the path is known, the context is not. An unknown
+# context counts as reached (as in __context_ready), so a busy session still needs a compact
+if [ "$(id -u)" != 0 ]; then
+  fresh; live; P1=$LP; live; P2=$LP
+  srow "$P1" "$(pstart "$P1")" busy sidU2 /x/a n1 user; transcript sidU2 250000 600; mux_state sidU2 "tmux /s %1"; chmod 000 "$T/projects/-x/sidU2.jsonl"
+  srow "$P2" "$LS" idle sidU3 /x/b n2 user; transcript sidU3 250000 600; mux_state sidU3 "tmux /s %2"; chmod 000 "$T/projects/-x/sidU3.jsonl"
+  sc status
+  chmod 600 "$T/projects/-x/sidU2.jsonl" "$T/projects/-x/sidU3.jsonl"
+  ck status-unreadable-transcript-busy "$(want_row "$P1" a n1 busy '?' cold tmux yes)" "$(row_of "$P1")" "unreadable transcript, busy: context ?, cache cold, an unknown context counts as reached -> yes"
+  ck status-unreadable-transcript-idle "$(want_row "$P2" b n2 idle '?' cold tmux 'no: cache cold')" "$(row_of "$P2")" "unreadable transcript, idle: context ?, no: cache cold"
+else
+  echo "SKIP [status-unreadable-transcript-busy] running as root"
+fi
+
+# nothing to list
+fresh
+sc status
+ck status-no-sessions-empty-dir "$HEADER|0|" "$SC_OUT|$SC_RC|$(cat "$T/err")" "an empty sessions directory -> only the header, rc 0, no error"
+SC_OUT="$(SMART_COMPACT_SESSIONS_DIR="$T/nowhere" SMART_COMPACT_HELPERS="$T/common-helpers.sh" bash "$SC" status 2>"$T/err")"; SC_RC=$?
+ck status-no-sessions-missing-dir "$HEADER|0|" "$SC_OUT|$SC_RC|$(cat "$T/err")" "a sessions directory that is not there -> only the header, rc 0, no error"
+fresh; live; P1=$LP; live; P2=$LP
+srow "$P1" "$(pstart "$P1")" busy sidX1 /x/a n1 user
+srow "$P2" "$LS" busy sidX2 /x/b n2 user; sed -i 's/"entrypoint":"cli"/"entrypoint":"sdk-cli"/' "$SD/$P2.json"
+srow 1 12345 busy sidX3 /x/c n3 user
+sc status
+ck status-only-live-cli "$(want_row "$P1" a n1 busy '?' cold - 'no: no transcript')" "$(printf '%s\n' "$SC_OUT" | tail -n +2)" "an SDK session and a pid whose procStart differs (pid 1 here) are not in the list"
+
+# the command line
+USAGE_LINE="Usage: smart-compact"
+sc
+ck cli-usage-no-args "0|1|" "$SC_RC|$(printf '%s\n' "$SC_OUT" | grep -c "^$USAGE_LINE")|$(cat "$T/err")" "no arguments -> the usage on stdout, rc 0"
+sc --help
+ck cli-usage-help "0|1|" "$SC_RC|$(printf '%s\n' "$SC_OUT" | grep -c "^$USAGE_LINE")|$(cat "$T/err")" "--help -> the usage on stdout, rc 0"
+sc -h
+ck cli-usage-h "0|1|" "$SC_RC|$(printf '%s\n' "$SC_OUT" | grep -c "^$USAGE_LINE")|$(cat "$T/err")" "-h -> the usage on stdout, rc 0"
+sc bogus
+ck cli-usage-bogus "2||1" "$SC_RC|$SC_OUT|$(grep -c "^$USAGE_LINE" "$T/err")" "an unknown subcommand -> the usage on stderr, nothing on stdout, rc 2"
+SC_HELPERS="$T/no-such-file" sc status
+ck cli-missing-helpers "1||1" "$SC_RC|$SC_OUT|$(grep -c 'smart-compact' "$T/err")" "the library is not there -> an error on stderr, rc 1, no output"
+SC_HELPERS="$T/no-such-file" sc bogus
+ck cli-missing-helpers-first "1" "$SC_RC" "the library is loaded before the subcommand is looked at: rc 1, not 2"
+
+# ---- __session_resolve, __session_field and smart-compact unhold ----
+# wstate <sessionId> <key=value>...: that session's state file, as its hook would have written it
+wstate() { local sid="$1"; shift; mkdir -p "$IC_TMP_BASE/-x/$sid"; printf '%s\n' "$@" > "$IC_TMP_BASE/-x/$sid/smart-compact-state"; }
+# holder: a process whose command line says it is a smart-compact script, HP is its pid
+holder() {
+  bash -c 'exec -a smart-compact-fake sleep 300' & HP=$!
+  KILLS+=("$HP")
+  local i
+  for ((i = 0; i < 30; i++)); do tr '\0' ' ' < "/proc/$HP/cmdline" 2>/dev/null | grep -q smart-compact-fake && break; sleep 0.1; done
+}
+resolve() { ic __session_resolve "$1"; }
+# the project of a directory, whatever shape it comes in: the last part, no trailing slash, `/` is `/`, nothing is `-`
+for pc in '/x/alpha:alpha' '/x/alpha/:alpha' '/x/alpha//:alpha' 'rel:rel' '/:/' '//:/' '-:-' ':-'; do
+  ck "session-project-[${pc%%:*}]" "${pc#*:}" "$(ic __session_project "${pc%%:*}")" "__session_project '${pc%%:*}' is '${pc#*:}'"
+done
+rm -rf "$T/projects" "$IC_TMP_BASE"; mkdir -p "$IC_TMP_BASE"
+
+fresh; live; P1=$LP; live; P2=$LP
+srow "$P1" "$(pstart "$P1")" busy sidA /x/alpha one user
+srow "$P2" "$(pstart "$P2")" busy sidB /x/beta two user
+ck resolve-by-project "$P2${TAB}sidB${TAB}beta${TAB}two" "$(resolve beta)" "the query is a project (the basename of the cwd): one line, pid, sessionId, project, name"
+ck resolve-by-project-not-a-prefix "" "$(resolve bet)" "a part of a project name does not match"
+
+fresh; live; P1=$LP; live; P2=$LP; live; P3=$LP
+srow "$P1" "$(pstart "$P1")" busy sidA /x/alpha work user
+srow "$P2" "$(pstart "$P2")" busy sidB /x/beta work derived
+srow "$P3" "$(pstart "$P3")" busy sidC /x/gamma other user
+ck resolve-by-user-name "$P1${TAB}sidA${TAB}alpha${TAB}work" "$(resolve work)" "the query is a name the user gave: that session only, a session whose name is derived is not matched by it"
+ck resolve-derived-name-shown-as-dash "$P2${TAB}sidB${TAB}beta${TAB}-" "$(resolve beta)" "a session whose name the user did not give shows - for the name"
+
+fresh; live; P1=$LP; live; P2=$LP
+srow "$P1" "$(pstart "$P1")" busy sidA /x/work one user
+srow "$P2" "$(pstart "$P2")" busy sidB /x/beta work user
+ck resolve-project-and-name-both "2" "$(resolve work | wc -l)" "one session's project and another's name are both <query>: two lines"
+# two unnamed sessions of one project cannot be told apart by it: the pid (what the ambiguity listing shows) and the
+# sessionId each pick exactly one
+fresh; live; P1=$LP; live; P2=$LP
+srow "$P1" "$(pstart "$P1")" busy sidA /x/alpha - derived
+srow "$P2" "$(pstart "$P2")" busy sidB /x/alpha - derived
+ck resolve-by-pid "$P2${TAB}sidB${TAB}alpha${TAB}-" "$(resolve "$P2")" "two sessions in alpha: the query is the pid of one of them: that one only"
+ck resolve-by-sid "$P1${TAB}sidA${TAB}alpha${TAB}-" "$(resolve sidA)" "the same two: the query is a sessionId: that session only"
+ck resolve-pid-is-exact "|" "$(resolve "${P2}0")|$(resolve sid)" "a pid with a digit added, a part of a sessionId: no line (the whole string has to be equal)"
+
+ck resolve-empty-query "" "$(resolve '')" "an empty query matches nothing"
+
+# __session_field: one key of another session's state, read in a subshell
+rm -rf "$T/projects" "$IC_TMP_BASE"; mkdir -p "$IC_TMP_BASE"
+transcript sidF1 250000 600; wstate sidF1 phase=waiting pc_pid=4242 kind=forced
+transcript sidF2 250000 600
+ck field-reads-key "waiting|4242" "$(ic __session_field sidF1 phase)|$(ic __session_field sidF1 pc_pid)" "phase and pc_pid of that session's state file"
+ck field-default "standby|0" "$(ic __session_field sidF2 phase)|$(ic __session_field sidF2 pc_pid)" "a transcript but no state file: the defaults (standby, 0)"
+ck field-no-transcript "" "$(ic __session_field sidNone phase)" "a session with no transcript: nothing"
+ck field-empty-args "|" "$(ic __session_field '' phase)|$(ic __session_field sidF1 '')" "an empty sessionId or key: nothing"
+OWN="$(bash -c 'set -u; . "$1"; IC_phase=armed; IC_pc_pid=7; IC_ledger=/l
+  __session_field sidF1 phase > "$2"
+  echo "$(cat "$2")|$IC_phase|$IC_pc_pid|$IC_ledger"' _ "$T/common-helpers.sh" "$T/field-out")"
+ck field-keeps-callers-state "waiting|armed|7|/l" "$OWN" "the caller's own IC_phase, IC_pc_pid and IC_ledger are unchanged after the call"
+
+# the command line
+fresh; live; P1=$LP; live; P2=$LP
+srow "$P1" "$(pstart "$P1")" busy sidA /x/alpha one user
+srow "$P2" "$(pstart "$P2")" busy sidB /x/alpha two user
+transcript sidA 250000 600; transcript sidB 250000 600
+holder; H1=$HP; holder; H2=$HP
+wstate sidA phase=waiting kind=forced held=1 pc_pid=$H1; wstate sidB phase=waiting kind=forced held=1 pc_pid=$H2
+sc unhold alpha
+ck resolve-ambiguous-cli "2||smart-compact: alpha is ambiguous:|  alpha (one) pid $P1
+  alpha (two) pid $P2" "$SC_RC|$SC_OUT|$(head -n1 "$T/err")|$(tail -n +2 "$T/err" | sort)" "two sessions of the project alpha: rc 2, the first line of stderr says so, then one line for each (in any order)"
+ck resolve-ambiguous-no-signal "yes yes" "$(kill -0 "$H1" 2>/dev/null && echo yes) $(kill -0 "$H2" 2>/dev/null && echo yes)" "no signal was sent to either hook"
+sc unhold "$P1"
+ck unhold-by-pid-after-ambiguity "0|unheld alpha (one): sent SIGTERM to $H1||yes" "$SC_RC|$SC_OUT|$(cat "$T/err")|$(kill -0 "$H2" 2>/dev/null && echo yes)" "unhold alpha was ambiguous: the pid it listed names the held session, whose hook gets the SIGTERM, and the other one is left alone"
+wait "$H1" 2>/dev/null
+sc unhold nope
+ck resolve-none-cli "2||smart-compact: no session matches nope" "$SC_RC|$SC_OUT|$(cat "$T/err")" "no session matches: rc 2, one line on stderr"
+sc unhold
+ck unhold-no-argument "2||1" "$SC_RC|$SC_OUT|$(grep -c "^$USAGE_LINE" "$T/err")" "no session given: the usage on stderr, rc 2"
+sc unhold alpha beta
+ck unhold-two-arguments "2||1" "$SC_RC|$SC_OUT|$(grep -c "^$USAGE_LINE" "$T/err")" "two arguments: the usage on stderr, rc 2"
+sc --help
+ck usage-lists-unhold "1" "$(printf '%s\n' "$SC_OUT" | grep -c 'unhold <session>')" "--help names unhold <session>"
+
+# ---- smart-compact exempt ----
+SBOARD="$IC_TMP_BASE/smart-compact-round"
+# round_board <line>...: the board file, as the round writes it
+round_board() { mkdir -p "$IC_TMP_BASE"; printf '%s\n' "$@" > "$SBOARD"; }
+rb() { grep -v '^gen ' "$SBOARD" 2>/dev/null; }
+fresh; live; P1=$LP; live; P2=$LP
+srow "$P1" "$(pstart "$P1")" busy sidA /x/alpha - derived
+srow "$P2" "$(pstart "$P2")" busy sidB /x/beta - derived
+rm -rf "$IC_TMP_BASE"; round_board "started 1000" "session sidA sent 1100"
+sc exempt beta
+ck exempt-cli-marks "0|exempted beta (-) from this round||started 1000
+session sidA sent 1100
+session sidB exempt" "$SC_RC|$SC_OUT|$(cat "$T/err")|$(rb | sed 's/^\(session sidB exempt\) [0-9]*$/\1/')" "a round is on: exempt beta says so on stdout, rc 0, and beta's session is exempt on the board (the other lines stay)"
+round_board "started 1000" "session sidB compacting $(date +%s)"
+ck exempt-cli-over-compacting-before "sidB" "$(SMART_COMPACT_SELF=other ic __round_waiting "$(date +%s)")" "sidB is compacting on the board a moment ago: the round (seen as another session) waits for it"
+sc exempt beta
+ck exempt-cli-over-compacting "0|session sidB exempt|" "$SC_RC|$(rb | grep '^session sidB' | cut -d' ' -f1-3)|$(SMART_COMPACT_SELF=other ic __round_waiting "$(date +%s)")" "sidB is compacting on the board: exempt makes it exempt (the user said not to wait for it), and the round no longer waits for it"
+# a session that has compacted is not waited for: exempt leaves its mark alone; held, the user is pointed to unhold
+fresh; live; P1=$LP
+srow "$P1" "$(pstart "$P1")" busy sidA /x/alpha one user; transcript sidA 250000 600
+round_board "started 1000" "session sidA compacted 1100"
+sc exempt alpha
+ck exempt-cli-compacted "0|alpha (one) has already compacted; the round does not wait for it||started 1000
+session sidA compacted 1100" "$SC_RC|$SC_OUT|$(cat "$T/err")|$(rb)" "sidA is compacted and not held: rc 0, said on stdout, and the mark stays compacted"
+holder; wstate sidA phase=waiting kind=forced held=1 pc_pid=$HP
+sc exempt alpha
+ck exempt-cli-held "1||smart-compact: alpha (one) has already compacted and is held until the round ends; smart-compact unhold alpha lets it go|session sidA compacted 1100" "$SC_RC|$SC_OUT|$(cat "$T/err")|$(rb | grep '^session sidA')" "sidA is compacted and held: rc 1, the way out on stderr (with the query the user gave), and the mark stays compacted"
+kill "$HP" 2>/dev/null; wait "$HP" 2>/dev/null
+rm -rf "$IC_TMP_BASE"; mkdir -p "$IC_TMP_BASE"
+sc exempt beta
+ck exempt-cli-no-round "1||smart-compact: no round is on|absent" "$SC_RC|$SC_OUT|$(cat "$T/err")|$([ -e "$SBOARD" ] && echo present || echo absent)" "no board: rc 1, nothing on stdout, 'no round is on' on stderr, and no board is made"
+fresh; live; P1=$LP; live; P2=$LP
+srow "$P1" "$(pstart "$P1")" busy sidA /x/alpha one user
+srow "$P2" "$(pstart "$P2")" busy sidB /x/alpha two user
+round_board "started 1000" "session sidA sent 1100"
+sc exempt alpha
+ck exempt-cli-ambiguous "2||smart-compact: alpha is ambiguous:|  alpha (one) pid $P1
+  alpha (two) pid $P2|started 1000
+session sidA sent 1100" "$SC_RC|$SC_OUT|$(head -n1 "$T/err")|$(tail -n +2 "$T/err" | sort)|$(rb)" "two sessions of the project alpha: rc 2, the same listing as unhold, and the board is as it was"
+rm -rf "$IC_TMP_BASE"; mkdir -p "$IC_TMP_BASE"
+sc exempt nope
+ck exempt-cli-no-round-unknown "1||smart-compact: no round is on|absent" "$SC_RC|$SC_OUT|$(cat "$T/err")|$([ -e "$SBOARD" ] && echo present || echo absent)" "no board and a session that matches nothing: the answer is still rc 1, 'no round is on' (the round is looked at before the session)"
+sc exempt alpha
+ck exempt-cli-no-round-ambiguous "1||smart-compact: no round is on|absent" "$SC_RC|$SC_OUT|$(cat "$T/err")|$([ -e "$SBOARD" ] && echo present || echo absent)" "no board and two sessions of the project alpha: rc 1, the one line, no candidates listed"
+round_board "started 1000" "session sidA sent 1100"
+sc exempt nope
+ck exempt-cli-none "2||smart-compact: no session matches nope" "$SC_RC|$SC_OUT|$(cat "$T/err")" "no session matches: rc 2, one line on stderr"
+sc exempt
+ck exempt-no-argument "2||1" "$SC_RC|$SC_OUT|$(grep -c "^$USAGE_LINE" "$T/err")" "no session given: the usage on stderr, rc 2"
+sc exempt alpha beta
+ck exempt-two-arguments "2||1" "$SC_RC|$SC_OUT|$(grep -c "^$USAGE_LINE" "$T/err")" "two arguments: the usage on stderr, rc 2"
+sc --help
+ck usage-lists-exempt "1" "$(printf '%s\n' "$SC_OUT" | grep -c 'smart-compact exempt <session>')" "--help names smart-compact exempt <session>"
+rm -rf "$IC_TMP_BASE"
+
+# unhold sends SIGTERM to the pid the state records, when that is a smart-compact process that waits
+fresh; live; P1=$LP
+srow "$P1" "$(pstart "$P1")" busy sidA /x/alpha one user; transcript sidA 250000 600
+holder; wstate sidA phase=waiting kind=forced held=1 pc_pid=$HP
+sc unhold alpha
+wait "$HP" 2>/dev/null; hrc=$?
+ck unhold-signals "0|unheld alpha (one): sent SIGTERM to $HP||143" "$SC_RC|$SC_OUT|$(cat "$T/err")|$hrc" "a waiting session, its pid a smart-compact process: rc 0, the message, the process ended by SIGTERM (143)"
+sc unhold one
+ck unhold-by-name "1|alpha: not held" "$SC_RC|$(cat "$T/err")" "the user's name finds the session too (and the pid is gone by now: not held)"
+
+fresh; live; P1=$LP
+srow "$P1" "$(pstart "$P1")" busy sidA /x/alpha one user; transcript sidA 250000 600
+holder; wstate sidA phase=compacting kind=forced pc_pid=$HP
+sc unhold alpha
+ck unhold-not-held "1||alpha: not held|yes" "$SC_RC|$SC_OUT|$(cat "$T/err")|$(kill -0 "$HP" 2>/dev/null && echo yes)" "phase is not waiting (even with a live smart-compact pid): rc 1, alpha: not held on stderr, no signal"
+wstate sidA phase=waiting kind=forced pc_pid=0
+sc unhold alpha
+ck unhold-no-pid "1||alpha: not held" "$SC_RC|$SC_OUT|$(cat "$T/err")" "waiting but pc_pid is 0: not held"
+rm -f "$IC_TMP_BASE/-x/sidA/smart-compact-state"
+sc unhold alpha
+ck unhold-no-state "1||alpha: not held" "$SC_RC|$SC_OUT|$(cat "$T/err")" "no state file at all: not held"
+
+fresh; live; P1=$LP
+srow "$P1" "$(pstart "$P1")" busy sidA /x/alpha one user; transcript sidA 250000 600
+sleep 0.2 & DP=$!; wait "$DP"
+wstate sidA phase=waiting kind=planned pc_pid=$DP
+sc unhold alpha
+ck unhold-dead-pid "1||alpha: not held" "$SC_RC|$SC_OUT|$(cat "$T/err")" "waiting, but the pid it records has ended (a planned hold that was cut off with claude): not held, nothing is signalled"
+
+fresh; live; P1=$LP; live; P2=$LP
+srow "$P1" "$(pstart "$P1")" busy sidA /x/alpha one user; transcript sidA 250000 600
+wstate sidA phase=waiting kind=forced held=1 pc_pid=$P2
+sc unhold alpha
+ck unhold-reused-pid "1||alpha: not held|yes" "$SC_RC|$SC_OUT|$(cat "$T/err")|$(kill -0 "$P2" 2>/dev/null && echo yes)" "waiting, the pid is alive but is a sleep (the pid was reused): rc 1, and that program is still alive"
+
+# ---- smart-compact status: the round ----
+# With a board, status says where the round is: a line before the header and a last column `round`. Without one,
+# it prints what it always did.
+HEADER_R="$HEADER${TAB}round"
+want_rowr() { want_row "${@:1:8}"; printf '\t%s' "$9"; }
+RSTART=1700000000
+RTIME="$(date -d "@$RSTART" "+%m-%d %H:%M")"   # (RSTART is not today: month-day and time)
+RNOW="$(date +%s)"
+# rsess <sessionId> <cwd> [name] [nameSource] [context]: a live session that needs a compact (busy, a hot
+# cache, a mux, 300000 tokens unless said otherwise), its pid in LP
+rsess() {
+  live
+  srow "$LP" "$LS" busy "$1" "$2" "${3:--}" "${4:-derived}"
+  transcript "$1" "${5:-300000}" 600; mux_state "$1" "tmux /s %1"
+}
+rstart() { rm -rf "$T/projects" "$IC_TMP_BASE"; mkdir -p "$IC_TMP_BASE"; fresh; }
+
+rstart; rsess sidN1 /x/alpha one user; PN=$LP
+sc status
+ck status-no-board-unchanged "$HEADER
+$(want_row "$PN" alpha one busy 300000 'hot 50m' tmux yes)|0|" "$SC_OUT|$SC_RC|$(cat "$T/err")" "no board: no summary line, no round column, the rows as they were"
+
+rstart; rsess sidB /x/beta two user; PB=$LP; rsess sidC /x/gamma; PC=$LP
+round_board "started $RSTART" "session sidC exempt $RNOW"
+sc status
+ck status-round-summary "round of account switches since $RTIME: waiting for 1 session
+$HEADER_R|0|" "$(printf '%s\n' "$SC_OUT" | head -n2)|$SC_RC|$(cat "$T/err")" "a board, sidB to wait for and sidC exempt: the first line says since when and how many are waited for, then the header, whose last column is round"
+round_board "started $RSTART" "failed 2,3" "session sidC exempt $RNOW"
+sc status
+ck status-round-failed "round of account switches since $RTIME: waiting for 1 session; switch failed for accounts 2,3" "$(printf '%s\n' "$SC_OUT" | head -n1)" "the board has failed accounts: the first line carries them after the count"
+
+rstart; rsess sidB /x/beta two user; PB=$LP; rsess sidC /x/gamma; PC=$LP
+rsess sidD /x/delta; PD=$LP; rsess sidE /x/eps - derived 100000; PE=$LP
+round_board "started $RSTART" "session sidB compacting $RNOW" "session sidC exempt $RNOW"
+sc status
+ck status-round-column "compacting|exempt|to compact|-" "$(row_of "$PB" | cut -f9)|$(row_of "$PC" | cut -f9)|$(row_of "$PD" | cut -f9)|$(row_of "$PE" | cut -f9)" "the board's mark when it has one; waiting for one with none that the round waits for; - for one that does not take part (sidE's context is too small)"
+ck status-round-column-row "$(want_rowr "$PD" delta - busy 300000 'hot 50m' tmux yes 'to compact')|round of account switches since $RTIME: waiting for 2 sessions" "$(row_of "$PD")|$(printf '%s\n' "$SC_OUT" | head -n1)" "the row is the status row with the round value last, and the two the round waits for (sidB compacting, sidD) are counted"
+round_board "started $RSTART" "session sidB sent $RNOW"
+sc status
+ck status-round-marks "/compact sent|to compact" "$(row_of "$PB" | cut -f9)|$(row_of "$PD" | cut -f9)" "sent is shown as it is on the board"
+
+# held: its phase is waiting and its pc_pid is a live smart-compact process
+rstart; rsess sidB /x/beta two user; PB=$LP
+round_board "started $RSTART" "session sidB compacted $RNOW"
+holder; wstate sidB phase=waiting kind=forced held=1 pc_pid=$HP
+sc status
+ck status-round-held "compacted,held" "$(row_of "$PB" | cut -f9)" "sidB is held until the round is over (its hook is alive): ,held after the board's mark"
+wstate sidB phase=standby kind=forced pc_pid=$HP
+sc status
+ck status-round-not-held-phase "compacted" "$(row_of "$PB" | cut -f9)" "a smart-compact pid but the phase is not waiting: no ,held"
+sleep 0.2 & DP=$!; wait "$DP"
+wstate sidB phase=waiting kind=planned pc_pid=$DP
+sc status
+ck status-round-not-held-dead "compacted" "$(row_of "$PB" | cut -f9)" "waiting, but the pid it records has ended: no ,held"
+round_board "started $RSTART"
+wstate sidB phase=waiting kind=forced held=1 pc_pid=$HP "mux=tmux /s %1"   # (the state file holds the mux, and no mux is no need)
+sc status
+ck status-round-held-waiting "to compact,held" "$(row_of "$PB" | cut -f9)" "held on top of waiting (no mark on the board)"
+kill "$HP" 2>/dev/null; wait "$HP" 2>/dev/null
+
+# a session on the board that is not alive is not a row, and nothing is said about it
+rstart; rsess sidB /x/beta two user; PB=$LP
+round_board "started $RSTART" "session sidGone exempt $RNOW" "session sidB exempt $RNOW"
+sc status
+ck status-round-dead-session "round of account switches since $RTIME: waiting for 0 sessions
+$HEADER_R
+$(want_rowr "$PB" beta two busy 300000 'hot 50m' tmux yes exempt)|0|" "$SC_OUT|$SC_RC|$(cat "$T/err")" "the board knows sidGone, no session of it is alive: the table has the one live row only, rc 0, no error"
+
+# a name with a space stays one field
+rstart; rsess sidB /x/beta 'fix the bug' user; PB=$LP
+round_board "started $RSTART" "session sidB sent $RNOW"
+sc status
+ck status-round-name-with-space "9|fix the bug|/compact sent" "$(row_of "$PB" | awk -F'\t' '{print NF "|" $3 "|" $9}')" "a name with spaces: nine tab separated fields, the name in the third, the round value in the last"
+
+# a round that started today shows the time only, one that started on an earlier day shows the date too
+rstart; rsess sidB /x/beta two user
+round_board "started $RNOW"
+sc status
+ck status-round-today "round of account switches since $(date -d "@$RNOW" +%H:%M): waiting for 1 session" "$(printf '%s\n' "$SC_OUT" | head -n1)" "started today: HH:MM only"
+YEST="$(date -d 'yesterday 12:00' +%s)"
+round_board "started $YEST"
+sc status
+ck status-round-date "round of account switches since $(date -d "@$YEST" '+%m-%d %H:%M'): waiting for 1 session" "$(printf '%s\n' "$SC_OUT" | head -n1)" "started yesterday: MM-DD HH:MM"
+
+# a compacting mark past the TTL on a session that needs no compact is not what the round waits for
+rstart; rsess sidE /x/eps - derived 100000; PE=$LP
+round_board "started $RSTART" "session sidE compacting $((RNOW - 2000))"
+sc status
+ck status-round-stale-compacting "-" "$(row_of "$PE" | cut -f9)" "a compacting mark older than SMART_COMPACT_COMPACT_TTL_SEC, and the round does not wait for the session: -"
+
+# a skipped session shows why when the box still holds a draft (the board has only the mark)
+export FAKE_SCREEN_DIR="$T/screens"; rm -rf "$FAKE_SCREEN_DIR"; mkdir -p "$FAKE_SCREEN_DIR"
+RULE="$(printf '─%.0s' 1 2 3 4 5 6 7 8 9 10)" NB=$'\xc2\xa0'
+rstart; rsess sidB /x/beta two user; PB=$LP
+round_board "started $RSTART" "session sidB skipped $RNOW"
+printf '%s\n❯%shello\n%s\n' "$RULE" "$NB" "$RULE" > "$FAKE_SCREEN_DIR/%1"; echo "8 1 0" > "$FAKE_SCREEN_DIR/%1.cursor"
+sc status
+ck status-round-skipped-draft "skipped: input draft" "$(row_of "$PB" | cut -f9)" "skipped, and the pane's input box holds a draft: the reason is given"
+printf '%s\n❯%s\n%s\n' "$RULE" "$NB" "$RULE" > "$FAKE_SCREEN_DIR/%1"; echo "2 1 0" > "$FAKE_SCREEN_DIR/%1.cursor"
+sc status
+ck status-round-skipped-plain "skipped" "$(row_of "$PB" | cut -f9)" "skipped, and the box is empty (the draft is gone): skipped alone"
+unset FAKE_SCREEN_DIR
+rm -rf "$IC_TMP_BASE"; mkdir -p "$IC_TMP_BASE"
+
+# ---- smart-compact __complete: the candidates the zsh completion offers ----
+# One line per session, <token> TAB <project> (<name>). The token is the first of the user's name, the project and
+# the pid that makes __session_resolve name that session and no other, so `smart-compact exempt <token>` works.
+rstart; rsess sidB /x/beta - derived; PB=$LP; rsess sidC /x/gamma; PC=$LP
+round_board "started $RSTART" "session sidC compacted $RNOW"
+sc __complete exempt
+ck complete-exempt "0|beta${TAB}beta (-)|" "$SC_RC|$SC_OUT|$(cat "$T/err")" "a board, sidB (beta) is waited for and sidC (gamma) is compacted: only beta is offered, by its project, described as project (name)"
+rstart; rsess sidB /x/beta; rsess sidC /x/gamma; rsess sidD /x/delta; rsess sidE /x/eps; rsess sidF /x/phi
+round_board "started $RSTART" "session sidB sent $RNOW" "session sidC compacting $RNOW" "session sidD exempt $RNOW" "session sidE skipped $RNOW" "session sidF compacted $RNOW"
+sc __complete exempt
+ck complete-exempt-marks "beta gamma" "$(printf '%s\n' "$SC_OUT" | cut -f1 | sort | tr '\n' ' ' | sed 's/ $//')" "sent and compacting are still waited for (offered); exempt, skipped and compacted are not"
+rstart; rsess sidB /x/beta; rsess sidC /x/gamma
+sc __complete exempt
+ck complete-exempt-no-board "0||" "$SC_RC|$SC_OUT|$(cat "$T/err")" "no board: nothing is printed, rc 0, nothing on stderr"
+
+rstart; rsess sidA /x/alpha; rsess sidB /x/beta; PB=$LP
+holder; wstate sidB phase=waiting kind=forced held=1 pc_pid=$HP
+sc __complete unhold
+ck complete-unhold "0|beta${TAB}beta (-)|" "$SC_RC|$SC_OUT|$(cat "$T/err")" "sidB is held (a live smart-compact pid, phase waiting), sidA is not: only beta is offered (no board is needed)"
+kill "$HP" 2>/dev/null; wait "$HP" 2>/dev/null
+
+# the user's name comes before the project
+rstart; rsess sidB /x/beta work user
+holder; wstate sidB phase=waiting kind=forced held=1 pc_pid=$HP
+sc __complete unhold
+ck complete-user-name-first "work${TAB}beta (work)" "$SC_OUT" "a held session the user named work: the token is the name, the description names the project and the name"
+kill "$HP" 2>/dev/null; wait "$HP" 2>/dev/null
+
+# two sessions of one project: the project is no token, the pid is, and it resolves back
+rstart; rsess sidA /x/alpha; PA=$LP; rsess sidB /x/alpha; PB=$LP
+round_board "started $RSTART"
+sc __complete exempt
+ck complete-same-project-pid "$(printf '%s\n' "$PA" "$PB" | sort | sed "s/\$/${TAB}alpha (-)/")" "$(printf '%s\n' "$SC_OUT" | sort)" "two alpha sessions are waited for: both tokens are the pids (alpha names two sessions)"
+n=0
+for tok in "$PA" "$PB"; do
+  n=$((n + 1))
+  sc exempt "$tok"
+  ck "complete-token-resolves-$n" "0|exempted alpha (-) from this round" "$SC_RC|$SC_OUT" "the token $tok is accepted by smart-compact exempt (rc 0)"
+done
+# one of two sessions of a project has a name of its own: that name is its token, the other one has only its pid
+rstart; rsess sidA /x/alpha one user; PA=$LP; rsess sidB /x/alpha; PB=$LP
+round_board "started $RSTART"
+sc __complete exempt
+ck complete-name-then-pid "$(printf '%s\n' "one${TAB}alpha (one)" "$PB${TAB}alpha (-)" | sort)" "$(printf '%s\n' "$SC_OUT" | sort)" "the named session's token is its name, the other's is its pid"
+
+# another session's project equals the pid of one of two same-project sessions: that pid names two sessions, so the
+# token of the one it belongs to is its sessionId, and it still resolves back
+rstart; rsess sidA /x/alpha; PA=$LP; rsess sidB /x/alpha; PB=$LP; rsess sidC "/x/$PA"
+round_board "started $RSTART"
+sc __complete exempt
+ck complete-pid-collides "$(printf '%s\n' sidA "$PB" | sort)" "$(printf '%s\n' "$SC_OUT" | awk -F'\t' '$2 == "alpha (-)" {print $1}' | sort)" "the pid of sidA is also the project of sidC: sidA's token is its sessionId, sidB's is its pid"
+sc exempt sidA
+ck complete-pid-collides-resolves "0|exempted alpha (-) from this round" "$SC_RC|$SC_OUT" "the sessionId token is accepted by smart-compact exempt (rc 0)"
+
+# the sessions offered are the ones the round waits for: a compacting mark past the TTL on a session that needs no
+# compact is on the board but not waited for
+rstart; rsess sidB /x/beta; rsess sidE /x/eps - derived 100000
+round_board "started $RSTART" "session sidE compacting $((RNOW - 2000))"
+sc __complete exempt
+ck complete-exempt-stale-compacting "beta" "$(printf '%s\n' "$SC_OUT" | cut -f1)" "sidB is waited for (offered), sidE's stale compacting mark is not a wait (not offered)"
+
+sc __complete foo
+ck complete-unknown "0||" "$SC_RC|$SC_OUT|$(cat "$T/err")" "an argument that is not exempt or unhold: nothing printed, rc 0"
+sc __complete
+ck complete-no-argument "0||" "$SC_RC|$SC_OUT|$(cat "$T/err")" "no argument: nothing printed, rc 0"
+rm -rf "$IC_TMP_BASE"; mkdir -p "$IC_TMP_BASE"
+
+# ---- __session_mux and __session_roll ----
+# another session's mux is read in a subshell: the caller's own IC_* stay as they are (the call writes to a file,
+# not into $(...), which would be a subshell on its own and hide the difference)
+rm -rf "$T/projects" "$IC_TMP_BASE"; mkdir -p "$IC_TMP_BASE"
+transcript sidM1 250000 600; mux_state sidM1 "tmux /s %7"
+transcript sidM2 250000 600
+TP1="$T/projects/-x/sidM1.jsonl"
+ck mux-other-session "tmux /s %7" "$(ic __session_mux "$TP1" sidM1)" "the mux recorded for that session"
+ck mux-none-recorded "" "$(ic __session_mux "$T/projects/-x/sidM2.jsonl" sidM2)" "a session with no state file -> empty"
+ck mux-empty-transcript "" "$(ic __session_mux '' sidM1)" "an empty transcript path -> empty"
+ck mux-empty-session-id "" "$(ic __session_mux "$TP1" '')" "an empty sessionId -> empty"
+OWN="$(bash -c 'set -u; . "$1"; IC_phase=armed; IC_mux="screen mine"; IC_skip=1; IC_ledger=/l
+  __session_mux "$2" sidM1 > "$3"
+  echo "$(cat "$3")|$IC_phase|$IC_mux|$IC_skip|$IC_ledger"' _ "$T/common-helpers.sh" "$TP1" "$T/mux-out")"
+ck mux-keeps-callers-state "tmux /s %7|armed|screen mine|1|/l" "$OWN" "the caller's IC_phase, IC_mux, IC_skip and IC_ledger are unchanged after the call"
+
+# __session_roll <pid> <sessionId> <status> <now>: transcript, context, hot_until, mux, need; tab separated, - for an empty one
+NOW2=$(date +%s)
+roll() { ic __session_roll 1234 "$@"; }
+HOTAT=$((NOW2 + 3000))
+transcript sidK1 300000 600; mux_state sidK1 "tmux /s %1"
+got="$(roll sidK1 busy "$NOW2")"
+IFS=$'\t' read -r r_tp r_ctx r_hot r_mux r_need <<< "$got"
+ck roll-found "$T/projects/-x/sidK1.jsonl|300000|tmux /s %1|yes" "$r_tp|$r_ctx|$r_mux|$r_need" "a session with a transcript and a mux: transcript, context, mux and need"
+[ "$r_hot" -ge $((HOTAT - 5)) ] && [ "$r_hot" -le $((HOTAT + 5)) ] && pass roll-hot-until "hot_until is the api-request's time + 3600 ($r_hot)" || bad roll-hot-until "about $HOTAT" "got '$r_hot'"
+got="$(roll sidK-none busy "$NOW2")"
+ck roll-no-transcript "-	-	0	-	no no transcript" "$got" "no transcript: context and mux unknown (-), hot_until 0, need says no no transcript"
+transcript sidK2 150000 600
+got="$(roll sidK2 busy "$NOW2")"
+IFS=$'\t' read -r r_tp r_ctx r_hot r_mux r_need <<< "$got"
+ck roll-no-mux "150000|-|no no tmux/screen" "$r_ctx|$r_mux|$r_need" "a transcript but no state: mux -, the need keeps __session_need's reason (no mux comes before the context)"
+ck roll-bad-status "no status starting" "$(roll sidK1 starting "$NOW2" | cut -f5)" "the need is __session_need's, with the status given"
+
+exit $fail

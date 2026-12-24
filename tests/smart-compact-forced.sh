@@ -73,7 +73,9 @@ state_file() {  # <kind-for-a-phase> key=value...
 }
 hw_state() { state_file forced "$@"; }
 ic_state() { state_file planned "$@"; }
-reset() { rm -rf "$SDIR"; mkdir -p "$SDIR"; : > "$FAKE_LOG"; : > "$STUB_SEQ"; }
+# (the round board too: a gate that starts one leaves it behind, and a PostCompact now holds for as long as it is
+# there, so a row must not inherit the board of an earlier one)
+reset() { rm -rf "$SDIR"; mkdir -p "$SDIR"; : > "$FAKE_LOG"; : > "$STUB_SEQ"; rm -f "$IC_TMP_BASE/smart-compact-round" "$IC_TMP_BASE/smart-compact-round.lock"; }
 ic() { sed -n "s/^$1=//p" "$SDIR/smart-compact-state" 2>/dev/null | tail -n1; }
 hw() { ic "$@"; }
 # send <event> [jq --arg pairs]: runs the hook; RC, stdout in $T/out, stderr in $T/err
@@ -163,8 +165,9 @@ hw_all "handback-state" "phase=queued interrupted=1"
 
 # ---- falling back to the direct switch ----
 # The first gate call only names account 2 (the flow is refused, nothing is
-# switched), the second (direct) call names it again and switches; `accounts`
-# then shows 2 active, so the switch is confirmed and no --exclude is ever asked.
+# switched), the second (direct) call names it again, is asked once more when it holds
+# the right to switch (a third answer), and switches; `accounts` then shows 2 active, so
+# the switch is confirmed and no --exclude is ever asked.
 fallback() {  # <name>: nothing typed, switched to account 2, no flow
   ck "$1-keys" "" "$(keys)"
   ck "$1-switched" "cswap switch 2" "$(switched)"
@@ -172,19 +175,52 @@ fallback() {  # <name>: nothing typed, switched to account 2, no flow
   local ph; ph="$(hw phase)"
   ck "$1-state" "standby kind=" "${ph:-standby} kind=$(hw kind)"
 }
-reset; box draft "16 1 0"; seq_set "switch 2" "switch 2"
+reset; box draft "16 1 0"; seq_set "switch 2" "switch 2" "switch 2"
 send PreToolUse --arg tool_name Bash
 fallback "draft"
-reset; box empty "2 1 0"; seq_set "switch 2" "switch 2"
+reset; box empty "2 1 0"; seq_set "switch 2" "switch 2" "switch 2"
 (unset TMUX TMUX_PANE; send PreToolUse --arg tool_name Bash)
 fallback "no-mux"
-for ph in to-compact compacting waiting continuing; do
-  reset; box empty "2 1 0"; seq_set "switch 2" "switch 2"; ic_state phase=$ph
+# (compacting: a main agent's tool call means the planned flow's compact failed, see below)
+for ph in compacting waiting continuing; do
+  reset; box empty "2 1 0"; seq_set "switch 2" "switch 2" "switch 2"; ic_state phase=$ph
   send PreToolUse --arg tool_name Bash
   # the planned flow's own later phases are not upgraded: the switch is direct, the phase stays its own
   ck "ic-$ph-direct" "cswap switch 2 phase=$ph kind=planned" "$(switched) phase=$(ic phase) kind=$(ic kind)"
   ck "ic-$ph-no-keys" "" "$(keys)"
   ck "ic-$ph-confirmed" "0" "$(grep -c -e '--exclude' "$FAKE_LOG")"
+done
+# The planned flow's own /compact is lined up (to-compact) or running (compacting): a direct switch
+# would come before it, and the compact would run on the new account. The event passes instead
+# (no block, no stop request, nothing typed or switched) and the planned flow's PostCompact
+# switches. A main agent's tool call during compacting is not one of them (the row above): the
+# compact failed.
+ic_pass() {  # <name> <phase>: passed, nothing switched or typed, the planned phase left as it was
+  ck "$1-pass" "rc=0 out=" "rc=$RC out=$(out)"
+  ck "$1-no-switch" "" "$(switched)"
+  ck "$1-no-keys" "" "$(keys)"
+  ck "$1-state" "phase=$2 kind=planned" "phase=$(ic phase) kind=$(ic kind)"
+}
+for ph in to-compact compacting; do
+  reset; box empty "2 1 0"; seq_set "switch 2" "switch 2" "switch 2"; ic_state phase=$ph
+  send PreToolUse --arg tool_name Bash --arg agent_id a1
+  ic_pass "ic-$ph-sub" "$ph"
+  reset; box empty "2 1 0"; seq_set "switch 2" "switch 2" "switch 2"; ic_state phase=$ph
+  send UserPromptSubmit --arg prompt '<task-notification>shell done</task-notification>'
+  ic_pass "ic-$ph-handback" "$ph"
+  [ -f "$SDIR/turn_start" ] && pass "ic-$ph-handback-stamp" "turn_start" || bad "ic-$ph-handback-stamp" "turn_start" "missing"
+done
+reset; box empty "2 1 0"; seq_set "switch 2" "switch 2" "switch 2"; ic_state phase=to-compact
+send PreToolUse --arg tool_name Bash
+ic_pass "ic-to-compact-main" to-compact
+# an expired phase (the /compact never ran, or its PostCompact never came) lets nothing through:
+# the gate switches as usual
+for e in "to-compact 121" "compacting 901"; do
+  read -r ph age <<< "$e"
+  reset; box empty "2 1 0"; seq_set "switch 2" "switch 2" "switch 2"; ic_state phase=$ph phase_at=$((NOW - age))
+  send PreToolUse --arg tool_name Bash --arg agent_id a1
+  ck "ic-$ph-expired-sub-direct" "rc=0 cswap switch 2" "rc=$RC $(switched)"
+  ck "ic-$ph-expired-sub-no-keys" "" "$(keys)"
 done
 # The flow starts only once the context has reached SMART_COMPACT_MIN_CONTEXT (200000, the sum
 # of the last main-conversation assistant record's three input fields). Below it a /compact
@@ -197,7 +233,7 @@ tpb() { printf '{"type":"system","subtype":"compact_boundary"}\n{"type":"user","
 mkdir -p "$(dirname "$TP")"
 # start-below-threshold: 1 + 199372 + 626 = 199999
 { tpa 1 199372 626; } > "$TP"
-reset; box empty "2 1 0"; seq_set "switch 2" "switch 2"
+reset; box empty "2 1 0"; seq_set "switch 2" "switch 2" "switch 2"
 send UserPromptSubmit --arg prompt "hello"
 fallback "start-below-threshold"
 ck "start-below-threshold-not-blocked" "" "$(out)"
@@ -208,13 +244,13 @@ send PreToolUse --arg tool_name Bash
 ck "start-at-threshold" "queued" "$(hw phase)"
 # a session with no assistant message at all (the old no-history row)
 printf '%s\n' '{"type":"user","message":{"role":"user","content":"hi"}}' > "$TP"
-reset; box empty "2 1 0"; seq_set "switch 2" "switch 2"
+reset; box empty "2 1 0"; seq_set "switch 2" "switch 2" "switch 2"
 send UserPromptSubmit --arg prompt "hello"
 fallback "start-no-assistant"
 ck "start-no-assistant-not-blocked" "" "$(out)"
 # start-after-boundary-none: 300000 before the last compact boundary does not count
 { tpa 0 300000 0; tpb; } > "$TP"
-reset; box empty "2 1 0"; seq_set "switch 2" "switch 2"
+reset; box empty "2 1 0"; seq_set "switch 2" "switch 2" "switch 2"
 send PreToolUse --arg tool_name Bash
 fallback "start-after-boundary-none"
 # an assistant record after the boundary that reaches the threshold: the flow starts
@@ -231,7 +267,7 @@ ck "start-synthetic-last" "queued" "$(hw phase)"
 rm -f "$TP"
 
 # a main-agent tool call while compacting: the compact failed, the gate is back
-reset; hw_state phase=compacting; seq_set "switch 2" "switch 2"
+reset; hw_state phase=compacting; seq_set "switch 2" "switch 2" "switch 2"
 box draft "16 1 0"
 send PreToolUse --arg tool_name Bash
 ck "compacting-main-tool" "standby cswap switch 2" "$(hw phase) $(switched)"
@@ -295,7 +331,7 @@ UP_ALL="phase kind phase_at skip suppress suppress_key suppress_win suppress_res
 snap() { local k out=''; for k in $UP_ALL; do out+="$k=$(ic "$k") "; done; printf '%s' "$out"; }
 for ph in armed stopped; do
   for kind in main sub prompt; do
-    reset; box empty "2 1 0"; seq_set "switch 2" "switch 2"
+    reset; box empty "2 1 0"; seq_set "switch 2" "switch 2" "switch 2"
     ic_state phase=$ph phase_at=$((NOW - 50)) $UP_FIX cheap_obs="KA 1 2" skip=1 dirty=3 ledger=/x/progress.md
     before="$(snap)"
     case "$kind" in
@@ -313,7 +349,7 @@ done
 # up-below-threshold: the conditions hold but the context is 1000 tokens: the planned flow's phase is not
 # upgraded (every field as it was, like after a failed /compact) and the switch is direct
 for ph in armed stopped; do
-  reset; box empty "2 1 0"; seq_set "switch 2" "switch 2"
+  reset; box empty "2 1 0"; seq_set "switch 2" "switch 2" "switch 2"
   ic_state phase=$ph phase_at=$((NOW - 50)) $UP_FIX cheap_obs="KA 1 2" skip=1 dirty=3 ledger=/x/progress.md
   mkdir -p "$(dirname "$TP")"; tpa 0 1000 0 > "$TP"
   before="$(snap)"
@@ -330,19 +366,20 @@ FAKE_FAIL_SEND_KEYS=1 FAKE_ON_CAPTURE="sed -i 's/^phase=armed\$/phase=to-compact
   send PreToolUse --arg tool_name Bash
 ck "up-moved-on-skip" "skip=1 phase=to-compact kind=planned suppress=0" "skip=$(ic skip) phase=$(ic phase) kind=$(ic kind) suppress=$(ic suppress)"
 # the planned flow moves on between the forced flow's unlocked check and its locked re-read
-# (the fake tmux's capture-pane runs inside that window): the forced flow backs off
-reset; box empty "2 1 0"; seq_set "switch 2" "switch 2"; ic_state phase=armed skip=0
+# (the fake tmux's capture-pane runs inside that window): the forced flow backs off, and since the
+# planned flow's own /compact is now lined up, nothing is switched before it (its PostCompact switches)
+reset; box empty "2 1 0"; seq_set "switch 2" "switch 2" "switch 2"; ic_state phase=armed skip=0
 FAKE_ON_CAPTURE="sed -i 's/^phase=armed\$/phase=to-compact/' '$SDIR/smart-compact-state'" \
   send PreToolUse --arg tool_name Bash
 ck "ic-moved-on-skip" "skip=0 phase=to-compact kind=planned suppress=0" "skip=$(ic skip) phase=$(ic phase) kind=$(ic kind) suppress=$(ic suppress)"
-ck "ic-moved-on-switched" "cswap switch 2" "$(switched)"
+ck "ic-moved-on-not-switched" "rc=0 out=" "rc=$RC out=$(out)$(switched)"
 ck "ic-moved-on-keys" "" "$(keys)"
 
 # /compact cannot be typed and the planned flow writes a skip inside that window (its
 # /smart-compact-skip ran after the upgrade and before the restore): the restore must not drop
 # it. skip=0 is what the upgrade wrote, so the restore puts o_skip back only while skip still is 0.
 for ph in armed stopped; do
-  reset; box empty "2 1 0"; seq_set "switch 2" "switch 2"; ic_state phase=$ph $UP_FIX skip=0
+  reset; box empty "2 1 0"; seq_set "switch 2" "switch 2" "switch 2"; ic_state phase=$ph $UP_FIX skip=0
   FAKE_FAIL_SEND_KEYS=1 FAKE_ON_SEND="sed -i 's/^skip=0\$/skip=1/' '$SDIR/smart-compact-state'" \
     send PreToolUse --arg tool_name Bash
   ck "up-sendfail-$ph-concurrent-skip-kept" "skip=1 phase=$ph kind=planned" "skip=$(ic skip) phase=$(ic phase) kind=$(ic kind)"
@@ -606,7 +643,7 @@ pc() {  # <screen> <cursor> <seq...|-> then state args via PC_STATE
   hw_state phase=compacting $PC_STATE
   send PostCompact --arg trigger manual
 }
-PC_STATE="interrupted=1" pc empty "2 1 0" "switch 2"
+PC_STATE="interrupted=1" pc empty "2 1 0" "switch 2" "switch 2"
 ck "pc-interrupted-switch" "cswap switch 2" "$(switched)"
 ck "pc-interrupted-confirmed" "0" "$(grep -c -e '--exclude' "$FAKE_LOG")"
 ck "pc-interrupted-keys" "$EXP_CONT" "$(keys)"
@@ -652,8 +689,55 @@ for _ in $(seq 50); do [ "$(hw phase)" = waiting ] && break; sleep 0.1; done
 # pc_pid is the forced flow, a live child of the entry ($PC), no longer the entry itself
 pc_pid="$(hw pc_pid)"
 ck "pc-kill-waiting" "waiting alive parent=$PC" "$(hw phase) $(kill -0 "$pc_pid" 2>/dev/null && echo alive || echo dead) parent=$(awk '/^PPid:/ { print $2 }' "/proc/$pc_pid/status" 2>/dev/null)"
+# (a list file of this session's, as a waiting gate leaves it: it goes with the wait)
+mkdir -p "$IC_TMP_BASE"; printf '%s g1\nsidZ\tp\t-\tbusy\t-\n' "$(date +%s)" > "$IC_TMP_BASE/smart-compact-round-list.sess1"
 sleep 0.3; kill -TERM "$PC"; wait "$PC"; RC=$?
 ck "pc-kill" "rc=1 standby keys=" "rc=$RC $(hw phase) keys=$(keys)"
+ck "list-dropped-on-signal-forced" "absent" "$([ -e "$IC_TMP_BASE/smart-compact-round-list.sess1" ] && echo present || echo absent)" "a TERM while the forced flow waits for an account: the session's list file is gone"
 
-unset TMUX TMUX_PANE FAKE_SCREEN FAKE_CURSOR
+# ---- the round board: PreCompact/PostCompact mark this session's progress ----
+# Whoever sent the compact and whatever the flow is doing (here: standby), as long as the board
+# is there. The hook's output and keys stay as they were. A PostCompact that is no compact of the
+# flow is held while the board is there (__hw_hold_foreign, tests/smart-compact-round.sh has the rows
+# for the hold itself): these rows look at the board while it holds (the stub helper's planned answer
+# is never `stay`, so nothing here ends the round), then delete the board to let it go.
+BOARD="$IC_TMP_BASE/smart-compact-round"
+export SMART_COMPACT_ROUND_POLL_SEC=1
+rb_mark() { grep -c "^session sess1 $1 [0-9][0-9]*\$" "$BOARD" 2>/dev/null; }
+rb_lines() { grep -c '^session ' "$BOARD" 2>/dev/null; }
+# send_held <event> [jq args]: `send` in the background, given a second to start holding (RC is the hook's)
+send_held() { ( send "$@"; exit "$RC" ) & HP=$!; KILLS+=("$HP"); sleep 1; }
+# let_go: the round ends (the board is deleted), the held hook ends, RC is its code
+# (bounded: a hook that does not end fails the row, with RC running, instead of hanging the suite)
+let_go() {
+  local i
+  rm -f "$BOARD"
+  for ((i = 0; i < 100; i++)); do kill -0 "$HP" 2>/dev/null || break; sleep 0.1; done
+  if kill -0 "$HP" 2>/dev/null; then kill "$HP" 2>/dev/null; RC=running; else wait "$HP"; RC=$?; fi
+}
+for trig in manual auto; do
+  reset; rm -f "$BOARD"; printf 'started %s\n' "$NOW" > "$BOARD"; hw_state phase=idle
+  send PreCompact --arg trigger $trig
+  ck "precompact-marks-$trig" "compacting 1 line rc=0 out= keys=" "compacting $(rb_mark compacting) line rc=$RC out=$(out) keys=$(keys)" "PreCompact ($trig) with a board and the flow in standby: this session is compacting"
+  send_held PostCompact --arg trigger $trig
+  mk="compacted $(rb_mark compacted) line $(rb_lines)"
+  let_go
+  ck "postcompact-marks-$trig" "compacted 1 line 1 rc=0 out= keys=" "$mk rc=$RC out=$(out) keys=$(keys)" "PostCompact ($trig): the same session line is compacted, there is still one"
+done
+reset; rm -f "$BOARD"; printf 'started %s\n' "$NOW" > "$BOARD"; hw_state phase=queued stop_pending=1
+send PreCompact --arg trigger manual
+ck "precompact-marks-and-flow" "1 compacting" "$(rb_mark compacting) $(hw phase)" "the flow's own queued compact is marked too, and the flow still moves to compacting"
+reset; rm -f "$BOARD"; printf 'started %s\n' "$NOW" > "$BOARD"; hw_state phase=idle
+send_held PostCompact --arg trigger manual
+mk="$(rb_mark compacted) line $(rb_lines)"
+let_go
+ck "postcompact-marks-without-precompact" "1 line 1" "$mk" "the board came up after PreCompact: PostCompact alone writes compacted"
+reset; rm -f "$BOARD"; hw_state phase=idle
+for ev in PreCompact PostCompact; do for trig in manual auto; do send $ev --arg trigger $trig; done; done
+ck "no-round-no-file" "absent" "$([ -e "$BOARD" ] && echo present || echo absent)" "no board: a round of PreCompact/PostCompact does not make one"
+reset; rm -f "$BOARD"; hw_state phase=compacting interrupted=1; box empty "2 1 0"
+send PostCompact --arg trigger manual
+ck "no-round-same-as-before" "standby rc=0 board=absent" "$(hw phase) rc=$RC board=$([ -e "$BOARD" ] && echo present || echo absent)" "no board, forced compacting: PostCompact ends as before and makes no board"
+
+unset TMUX TMUX_PANE FAKE_SCREEN FAKE_CURSOR SMART_COMPACT_ROUND_POLL_SEC
 exit $fail

@@ -6,13 +6,16 @@
 # `send-keys` fails with FAKE_FAIL_SEND_KEYS=1; everything else does nothing.
 # $FAKE_ON_CAPTURE, when set, is run with bash before `capture-pane` prints,
 # so a test can change a state file at that moment (a race window).
+# $FAKE_ON_SEND, when set, is run the same way before `send-keys` answers.
 [ -n "${FAKE_LOG:-}" ] && printf 'tmux %s\n' "$*" >> "$FAKE_LOG"
 for a in "$@"; do
   case "$a" in
     capture-pane)
       [ -n "${FAKE_ON_CAPTURE:-}" ] && bash -c "$FAKE_ON_CAPTURE"
       [ -r "${FAKE_SCREEN:-}" ] && cat "$FAKE_SCREEN"; exit 0 ;;
-    send-keys) [ "${FAKE_FAIL_SEND_KEYS:-}" = 1 ] && exit 1; exit 0 ;;
+    send-keys)
+      [ -n "${FAKE_ON_SEND:-}" ] && bash -c "$FAKE_ON_SEND"
+      [ "${FAKE_FAIL_SEND_KEYS:-}" = 1 ] && exit 1; exit 0 ;;
     display-message)
       if [ "${*: -1}" = '#{pane_pid}' ]; then
         [ "${FAKE_FAIL_PANE_PID:-}" = 1 ] && exit 1; printf '%s\n' "${FAKE_PANE_PID:-}"; exit 0

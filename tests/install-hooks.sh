@@ -2,7 +2,7 @@
 # install_hooks.bash must be idempotent: re-registering the same hooks reports
 # "no change" (exit 10) and leaves settings.json alone, even when another
 # script registered hooks on the same events (#16). Run against both merge
-# backends: jq, and python3 on a PATH without jq.
+# backends: jq, and python3 on a PATH without jq. `--remove` is covered too.
 source "$(dirname "${BASH_SOURCE[0]}")/lib/isolation.sh"
 source "$TESTS_DIR/lib/rows.sh"
 trap 'rm -rf "$ISO"' EXIT
@@ -32,6 +32,7 @@ hwap() { reg "$1" /h/hwap.sh PreToolUse:691200 UserPromptSubmit:691200 Stop; }
 ic()   { reg "$1" /h/ic.sh PostToolUse Stop PostCompact:691200 UserPromptSubmit; }
 commands() { jq -c "[.hooks.$1[].hooks[0].command]" "$SETTINGS"; }
 
+declare -A malformed_result
 for b in jq python; do
   rm -rf "${CLAUDE_CONFIG_DIR:?}"/*
 
@@ -82,6 +83,129 @@ for b in jq python; do
   # Every rewrite reuses the one backup file.
   n="$(find "$CLAUDE_CONFIG_DIR" -name 'settings.json.bak*' | wc -l)"
   [ "$n" = 1 ] && pass "$b" "only settings.json.bak is kept" || bad "$b" "backup files" "$n"
+
+  # --remove deletes every registration of one script and nothing else.
+  rm -rf "${CLAUDE_CONFIG_DIR:?}"/*
+  hwap "$b" >/dev/null; ic "$b" >/dev/null
+  # Foreign entries on both sides of ours, and a duplicate of the removed script.
+  jq '.hooks.Stop = [{"matcher":"M","hooks":[{"type":"command","command":"foreign-1","timeout":7}]}] + .hooks.Stop
+      + [{"hooks":[{"type":"command","command":"/h/ic.sh"}]}, {"hooks":[{"type":"command","command":"foreign-2"}]}]' \
+    "$SETTINGS" > "$ISO/s" && mv "$ISO/s" "$SETTINGS"
+  before="$(cat "$SETTINGS")"
+  rc="$(reg $b --remove /h/ic.sh)"
+  [ "$rc" = 0 ] && pass "$b" "--remove of a registered script changes settings.json" || bad "$b" "--remove" "rc=$rc"
+  [ "$(jq -c '[.hooks[][].hooks[0].command] | index("/h/ic.sh")' "$SETTINGS")" = null ] \
+    && pass "$b" "--remove leaves no registration of the script" || bad "$b" "--remove leftovers" "$(jq -c .hooks "$SETTINGS")"
+  [ "$(commands Stop)" = '["foreign-1","/h/hwap.sh","foreign-2"]' ] \
+    && pass "$b" "--remove keeps other entries and their order" || bad "$b" "--remove order" "$(commands Stop)"
+  [ "$(commands PreToolUse)" = '["/h/hwap.sh"]' ] && [ "$(commands UserPromptSubmit)" = '["/h/hwap.sh"]' ] \
+    && pass "$b" "--remove leaves the other script's other events alone" || bad "$b" "--remove other events" "$(jq -c .hooks "$SETTINGS")"
+  # Whole entries, not just command names: a foreign entry's other fields (matcher,
+  # timeout) must survive, and the result is exactly the file before minus our entries.
+  want="$(printf '%s' "$before" | jq -c '.hooks |= (map_values(map(select(.hooks[0].command != "/h/ic.sh"))) | with_entries(select(.value | length > 0)))')"
+  [ "$(jq -c . "$SETTINGS")" = "$want" ] \
+    && pass "$b" "--remove keeps every other entry whole" || bad "$b" "--remove whole entries" "$(jq -c .hooks "$SETTINGS")"
+  [ "$(cat "$SETTINGS.bak")" = "$before" ] && pass "$b" "--remove backs up the file as it was" || bad "$b" "--remove backup" "stale"
+  [ "$(jq -c '.hooks | has("PostToolUse") or has("PostCompact")' "$SETTINGS")" = false ] \
+    && pass "$b" "--remove drops an event left with no entry" || bad "$b" "--remove empty events" "$(jq -c '.hooks | keys' "$SETTINGS")"
+  [ "$(jq -c '[.hooks[] | length == 0] | any' "$SETTINGS")" = false ] \
+    && pass "$b" "--remove leaves no empty event array" || bad "$b" "--remove empty array" "$(jq -c .hooks "$SETTINGS")"
+  after="$(cat "$SETTINGS")"; mtime="$(stat -c %y "$SETTINGS")"
+  rc="$(reg $b --remove /h/ic.sh)"
+  [ "$rc" = 10 ] && pass "$b" "--remove again is a no-op" || bad "$b" "--remove again" "rc=$rc"
+  [ "$(cat "$SETTINGS")" = "$after" ] && [ "$(stat -c %y "$SETTINGS")" = "$mtime" ] \
+    && pass "$b" "--remove again leaves the file untouched" || bad "$b" "--remove again file" "rewritten"
+
+  # An event that was already empty is kept (it is not ours to drop), whether or
+  # not anything else gets removed.
+  echo '{"hooks":{"Empty":[],"Stop":[{"hooks":[{"type":"command","command":"/h/ic.sh"}]}]}}' > "$SETTINGS"
+  rc="$(reg $b --remove /h/ic.sh)"
+  [ "$rc" = 0 ] && [ "$(jq -c . "$SETTINGS")" = '{"hooks":{"Empty":[]}}' ] \
+    && pass "$b" "--remove keeps an event that was already empty" || bad "$b" "--remove pre-empty event" "rc=$rc $(cat "$SETTINGS")"
+  echo '{"hooks":{"Empty":[]}}' > "$SETTINGS"
+  rc="$(reg $b --remove /h/ic.sh)"
+  [ "$rc" = 10 ] && [ "$(jq -c . "$SETTINGS")" = '{"hooks":{"Empty":[]}}' ] \
+    && pass "$b" "--remove with only an empty event is a no-op" || bad "$b" "--remove only empty event" "rc=$rc $(cat "$SETTINGS")"
+
+  # Malformed events are left alone, and the well-formed ones beside them are still
+  # cleaned. Both backends must agree on the result (compared after this loop).
+  cat > "$SETTINGS" <<'JSON'
+{"hooks":{
+  "AsObject":{"hooks":[{"type":"command","command":"/h/ic.sh"}]},
+  "AsNull":null,
+  "AsString":"/h/ic.sh",
+  "Mixed":["str",5,null,{"hooks":"/h/ic.sh"},{"hooks":["/h/ic.sh"]},{"hooks":[null]},{"hooks":[]},{"matcher":"M"}],
+  "Stop":[{"hooks":[{"type":"command","command":"foreign-1","timeout":7}]},{"hooks":[{"type":"command","command":"/h/ic.sh"}]}],
+  "PostToolUse":[{"hooks":[{"type":"command","command":"/h/ic.sh"}]}]
+}}
+JSON
+  before="$(jq -c .hooks "$SETTINGS")"
+  rc="$(reg $b --remove /h/ic.sh)"
+  [ "$rc" = 0 ] && pass "$b" "--remove with malformed events still changes settings.json" || bad "$b" "--remove malformed rc" "rc=$rc"
+  [ "$(jq -c '.hooks | [.AsObject, .AsNull, .AsString, .Mixed]' "$SETTINGS")" = "$(printf '%s' "$before" | jq -c '[.AsObject, .AsNull, .AsString, .Mixed]')" ] \
+    && pass "$b" "--remove leaves malformed events unchanged" || bad "$b" "--remove malformed events" "$(jq -c .hooks "$SETTINGS")"
+  [ "$(jq -c '.hooks | [.Stop, has("PostToolUse")]' "$SETTINGS")" = '[[{"hooks":[{"type":"command","command":"foreign-1","timeout":7}]}],false]' ] \
+    && pass "$b" "--remove still cleans the well-formed events beside them" || bad "$b" "--remove beside malformed" "$(jq -c .hooks "$SETTINGS")"
+  malformed_result[$b]="$(jq -S -c . "$SETTINGS")"
+
+  # Nothing to remove from: no hooks key, or no file. Never create settings.json.
+  echo '{"theme":"dark"}' > "$SETTINGS"
+  rc="$(reg $b --remove /h/ic.sh)"
+  [ "$rc" = 10 ] && [ "$(cat "$SETTINGS")" = '{"theme":"dark"}' ] \
+    && pass "$b" "--remove without a hooks key is a no-op" || bad "$b" "--remove no hooks key" "rc=$rc $(cat "$SETTINGS")"
+  rm -f "$SETTINGS" "$SETTINGS.bak"
+  rc="$(reg $b --remove /h/ic.sh)"
+  [ "$rc" = 10 ] && [ ! -e "$SETTINGS" ] \
+    && pass "$b" "--remove without settings.json does not create it" || bad "$b" "--remove no file" "rc=$rc exists=$([ -e "$SETTINGS" ] && echo yes || echo no)"
+
+  # --remove takes exactly one script and no events.
+  rc="$(reg $b --remove /h/ic.sh Stop)"
+  [ "$rc" = 2 ] && pass "$b" "--remove with an event is a usage error" || bad "$b" "--remove with event" "rc=$rc"
+  rc="$(reg $b --remove)"
+  [ "$rc" = 2 ] && pass "$b" "--remove without a script is a usage error" || bad "$b" "--remove no script" "rc=$rc"
+
+  # Upgrade from a machine that has both old hooks: the role's own sequence
+  # (register the two old scripts, --remove both, register smart-compact.sh on
+  # the union of their events) leaves one registration per event, and a second
+  # pass changes nothing. Someone else's hook sits first on every event.
+  rm -rf "${CLAUDE_CONFIG_DIR:?}"/*
+  events="PreToolUse PostToolUse UserPromptSubmit Stop Notification PreCompact PostCompact SessionStart"
+  seed='{"hooks":{}}'
+  for e in $events; do
+    seed="$(printf '%s' "$seed" | jq -c --arg e "$e" '.hooks[$e] = [{"hooks":[{"type":"command","command":("foreign-" + $e)}]}]')"
+  done
+  printf '%s\n' "$seed" > "$SETTINGS"
+  OLD_IC=/h/ideal-compact.sh
+  OLD_HW=/h/high-watermark-auto-pause.sh
+  NEW=/h/smart-compact.sh
+  # What the role runs, in its order. Prints the three exit codes.
+  role_steps() {
+    local r3 r4 r5
+    r3="$(reg $b --remove $OLD_IC)"
+    r4="$(reg $b --remove $OLD_HW)"
+    r5="$(reg $b $NEW PreToolUse:691200 PostToolUse UserPromptSubmit:691200 Stop Notification PreCompact PostCompact:691200 SessionStart)"
+    echo "$r3/$r4/$r5"
+  }
+  # The old role versions, which put both scripts on the machine.
+  r1="$(reg $b $OLD_HW PreToolUse:691200 UserPromptSubmit:691200 Stop PostToolUse PreCompact PostCompact:691200 SessionStart)"
+  r2="$(reg $b $OLD_IC PostToolUse Stop Notification PreCompact PostCompact:691200 SessionStart UserPromptSubmit)"
+  [ "$r1/$r2" = "0/0" ] && pass "$b" "both old scripts register on the seeded file" || bad "$b" "old registrations" "$r1/$r2"
+  rcs="$(role_steps)"
+  [ "$rcs" = "0/0/0" ] && pass "$b" "upgrade steps each change settings.json" || bad "$b" "upgrade rcs" "$rcs"
+  want='[["Notification",[["foreign-Notification",null],["/h/smart-compact.sh",null]]],["PostCompact",[["foreign-PostCompact",null],["/h/smart-compact.sh",691200]]],["PostToolUse",[["foreign-PostToolUse",null],["/h/smart-compact.sh",null]]],["PreCompact",[["foreign-PreCompact",null],["/h/smart-compact.sh",null]]],["PreToolUse",[["foreign-PreToolUse",null],["/h/smart-compact.sh",691200]]],["SessionStart",[["foreign-SessionStart",null],["/h/smart-compact.sh",null]]],["Stop",[["foreign-Stop",null],["/h/smart-compact.sh",null]]],["UserPromptSubmit",[["foreign-UserPromptSubmit",null],["/h/smart-compact.sh",691200]]]]'
+  got="$(jq -c '[.hooks | to_entries | sort_by(.key)[] | [.key, [.value[].hooks[] | [.command, .timeout]]]]' "$SETTINGS")"
+  [ "$got" = "$want" ] && pass "$b" "upgrade leaves foreign hooks first and smart-compact.sh once per event with its timeout" || bad "$b" "upgrade result" "$got"
+  grep -q 'ideal-compact\|high-watermark' "$SETTINGS" \
+    && bad "$b" "upgrade leaves old scripts behind" "$(grep -c 'ideal-compact\|high-watermark' "$SETTINGS") lines" \
+    || pass "$b" "upgrade leaves no registration of either old script"
+  before="$(cat "$SETTINGS")"
+  rcs="$(role_steps)"
+  [ "$rcs" = "10/10/10" ] && pass "$b" "second upgrade pass: every step is a no-op" || bad "$b" "second upgrade pass" "$rcs"
+  [ "$(cat "$SETTINGS")" = "$before" ] && pass "$b" "second upgrade pass leaves the file byte-identical" || bad "$b" "second pass file" "rewritten"
 done
+
+[ "${malformed_result[jq]}" = "${malformed_result[python]}" ] \
+  && pass both "--remove on malformed settings.json gives the same result in both backends" \
+  || bad both "--remove malformed backends differ" "jq=${malformed_result[jq]} python=${malformed_result[python]}"
 
 exit $fail

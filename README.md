@@ -99,7 +99,7 @@ Roles implement individual capabilities. Each role encapsulates everything neede
 | `github_cli` | GitHub CLI (gh) + the `gh stack` extension (GitHub Stacked PRs) |
 | `htop` | htop process viewer |
 | `claude_desktop` | Claude Desktop (beta) from Anthropic's apt repository, plus `kvm` group membership for `setup_user` so Cowork can open `/dev/vhost-vsock`. Skipped unless Ubuntu >= 22.04 / Debian >= 12 on amd64 or arm64. Used by `vm-daily-pve` only |
-| `claude_code` | Claude Code + plugins, skills, hooks, MCP servers and the Codex CLI (for the `codex` plugin), plus the AppArmor profile Codex's sandbox needs on Ubuntu >= 24.04 and the config that lets Codex read `CLAUDE.md` |
+| `claude_code` | Claude Code + plugins, skills, hooks (including smart compact, which compacts before switching accounts; `/smart-compact-skip`, `/smart-compact-standby`), MCP servers and the Codex CLI (for the `codex` plugin), plus the AppArmor profile Codex's sandbox needs on Ubuntu >= 24.04 and the config that lets Codex read `CLAUDE.md` |
 
 ---
 

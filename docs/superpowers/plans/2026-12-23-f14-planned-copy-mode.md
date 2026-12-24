@@ -96,8 +96,17 @@ controller 裁決 (計畫流程所有看框的地方) 與第一版審查 (`fix2.
 
 - Ruling: `PostCompact` 看到 copy mode 時先把 phase 改成 `continuing`，再交給背景程序等，hook 結束 — `PostCompact` 的 hook 在跑時 Claude Code 停在 hook 裡，使用者什麼都送不出去；用 `continuing` 是因為它已經有「等框時不逾時」與「使用者說話就接手」的規則，等的期間使用者送出 prompt 就照〈`continuing` 時說話〉接手，不必新增 phase — 錯了的代價：等的期間 statusline 第三行顯示 `[continuing]`，實際上「繼續」還沒打
 - Ruling: 背景程序送「繼續」前把 `phase_at` 重設成那一刻 — 等的期間可能已經超過 `continuing` 的 120 秒，清掉 `box_wait_pid` 的同時不重設就會立刻逾時 — 錯了的代價：無
-- Ruling: Enter 前看到 copy mode 時在原地等 (hook 或背景程序裡)，期間 `box_wait_pid` 記著自己 — 字已經打進框，交給別的程序也只能等同一件事；`idle_prompt` 的 hook 最多等到 Claude Code 的 600 秒 timeout，被取消時 `to-compact` 照 `phase_at` 逾時 (跟以前 Enter 被吃掉的結果一樣) — 錯了的代價：使用者在打字後到 Enter 之間的幾十毫秒內進 copy mode 又連續操作超過 600 秒時，`/compact` 留在框裡
+- Ruling: Enter 前看到 copy mode 時在原地等 (hook 或背景程序裡)，期間 `box_wait_pid` 記著自己 (修正第 2 輪由 controller 推翻：改交給背景程序，見下面)
 - Ruling: `__type_back` 不改 — 它看到 copy mode 不會接手或改變流程，只是不把文字打回框裡、存進檔案並在 stderr 說明，而它只在指令送出後的幾秒內看框，使用者那時正在用輸入框 — 錯了的代價：送出指令後立刻進 copy mode 的人要自己從 `smart-compact-typeback` 拿回文字
 - Ruling (fix2 #1): 背景程序每次重新判斷前清掉 `CUR`/`CUR_ASKED` — 計畫流程只有這一個查詢快取 (`acc` 每次都重問)，接手時算 suppress 窗口的 `__takeover_window` 也讀它 — 錯了的代價：無
 - Ruling (fix2 #2): `__phase_set` 離開 `stopped` 或 `continuing` 時清掉 `box_wait_pid`，背景程序另外記下開始等時的 `phase_at`，送鍵、`paused`、接手之前在鎖底下比對 phase、`phase_at` 與 `box_wait_pid` — 只靠背景程序自己清會留下舊的 pid，讓別的等待記不進來，也讓舊背景程序替新的一次 `stopped` 打 `/compact`；放在 `__phase_set` 是因為離開這兩個 phase 的寫入散在很多地方 (說話、工具、逾時、強制流程)，強制流程啟動時本來就會自己設 — 錯了的代價：無
 - Ruling (fix2 #4): 背景程序裡的 tmux 呼叫 10 秒、helper 呼叫 60 秒沒回應就結束 (SIGTERM 給自己，清掉自己的 `box_wait_pid`) — 使用者一直操作時繼續等是 F12 的既定行為，不加總上限，但卡住的 tmux 或 helper 會讓 phase 永遠不逾時；helper 平常要問 cswap，給它比較長的時間 — 錯了的代價：helper 偶爾慢過 60 秒時這次等待結束，phase 照常逾時 (跟以前接手的結果相同)
+
+## 修正第 2 輪
+
+第 1 輪審查 (`fix3.md`：Codex 2 條 P1、re-review 1 條 Important、2 條 Minor)。
+
+- Ruling (fix3 #1): 背景程序的 SIGTERM 處理函式先 `__unlock` 再處理 — 它是在背景程序自己的程序裡跑的，持有的鎖就是 `__LOCK_FD`，先放掉再拿一次就不會等自己；另一個做法 (持鎖時不送 SIGTERM、讓呼叫端照常結束) 要讓每個持鎖的呼叫端都檢查逾時，漏一個就又卡死 — 錯了的代價：無 (`__unlock` 沒持鎖時什麼都不做)
+- Ruling (fix3 #2): copy mode 結束後按 Enter 之前重新確認流程 (phase、`phase_at`、`box_wait_pid`)、框讀得懂、框裡正好是打的那段文字；流程已經不是這一次的而框裡只有那段文字時用 Ctrl+E Ctrl+U 清掉，框的字變了照輸入框草稿接手 (不設 `inputbox_fail`)，看不懂照看不懂的框接手 — 等待可能長達數分鐘，Enter 可能送出使用者的字或選中對話框選項；清掉留下的 `/compact` 是為了使用者之後一按 Enter 不會把它送出 — 錯了的代價：框只有一行時 Ctrl+E Ctrl+U 清掉的就是那段文字，框的字變了就不清，所以不會清掉使用者的字
+- Ruling (fix3 #3，controller 裁決): Enter 前的等待交給背景程序 (已經在背景程序裡就自己等)，hook 不在裡面等 — 比照 F12 強制流程，`PostCompact` 與 `idle_prompt` 的 hook 都不占著，等待也沒有 600 秒的上限 — 錯了的代價：無
+- Ruling (fix3 #4): hook 結束自己開的背景程序時改送 SIGUSR1 (背景程序安靜結束)，原因由 hook 寫進 `smart-compact-restore.log` — SIGTERM 會被背景程序當成呼叫卡住 — 錯了的代價：無

@@ -860,20 +860,10 @@ __round_nudge() {
     __round_unlock
     [ "$RB_exists" = 1 ] || return 0
     [ "$claimed" = 1 ] || continue
-    if [ "$act" = send ]; then
-      # (in a process of its own, so a signal that ends this gate does not stop it halfway, with /compact typed)
-      __round_nudge_spawn "$sid" "$at" "$prev" "$claim_id" "${pick_dir[i]}" "${pick_pid[i]}" "${mw[@]}"
-      continue
-    fi
-    __box_draft_write "${pick_dir[i]}/smart-compact-draft" "$claim_id" "$at"
-    SMART_COMPACT_TYPED_WAIT_SEC="$SMART_COMPACT_NUDGE_TYPED_WAIT_SEC" \
-      __box_stash_send "/compact $SMART_COMPACT_NUDGE_COMPACT_TEXT" "${mw[@]}" </dev/null >/dev/null 2>&1; rc=$?
-    # (3: /compact is in the box but its CR did not go through. The claim stays: a lap after
-    # SMART_COMPACT_SENT_TTL_SEC finds the half-sent nudge and sends only the CR, and the draft file stays
-    # for the comparison once the draft comes back)
-    case "$rc" in 0|3) continue ;; esac
-    rm -f "${pick_dir[i]}/smart-compact-draft" 2>/dev/null
-    __round_nudge_unclaim "$sid" "$at" "$rc" "$prev" "$claim_id" || return 0
+    # (in a process of its own, so a signal that ends this gate does not stop it halfway, with /compact typed, and
+    # the gate does not wait for the box meanwhile: its pid file keeps other gates off this session once the claim
+    # has run out)
+    __round_nudge_spawn "$sid" "$at" "$prev" "$claim_id" "${pick_dir[i]}" "${pick_pid[i]}" "$act" "${mw[@]}"
   done
   return 0
 }
@@ -897,7 +887,7 @@ __round_nudge_sending() {
   __send_busy "$1"
 }
 
-# __round_nudge_spawn <sid> <claim epoch> <prev> <claim id> <dir> <claude pid> <backend words...>:
+# __round_nudge_spawn <sid> <claim epoch> <prev> <claim id> <dir> <claude pid> <stash|send> <backend words...>:
 # __round_nudge_send in a process that outlives the gate, started like __forced_spawn_after's follower:
 # its own process group, SIGHUP ignored, none of the hook's file descriptors. Its `<pid> <start>` is in
 # <dir>/smart-compact-nudge-send before this returns; it removes the file when it is done.
@@ -910,18 +900,42 @@ __round_nudge_spawn() {
   ) </dev/null >/dev/null 2>&1
 }
 
-# __round_nudge_send <sid> <claim epoch> <prev> <claim id> <dir> <claude pid> <backend words...>: sends the
-# session's draft and then /compact (__send_draft, SMART_COMPACT_NUDGE_SEND_WAIT_SEC). 0, 3 and 4 keep the claim (4 noted in the session's restore log); 2
-# (the draft went out, /compact did not) keeps it too, so the next try waits SMART_COMPACT_SENT_TTL_SEC
-# rather than pressing Enter on a box the user is typing in every lap; 1 puts back <prev>. A stamped
-# `mode=send` draft file says a draft was moved aside this round, so a prompt blocked later in a box
-# taller than the screen is not resubmitted (the user's stash can come back above it).
+# __round_nudge_send <sid> <claim epoch> <prev> <claim id> <dir> <claude pid> <stash|send> <backend words...>: moves the
+# session's draft aside the way __box_look decided (BOX_PLAN; BOX_DRAFT_* as the caller had them), then sends /compact.
+# stash: one Ctrl+S and /compact once the box reads empty (__box_stash_send). 0 and 3 keep the claim (3: /compact is in the
+# box but its CR did not go through; a lap after SMART_COMPACT_SENT_TTL_SEC sends only the CR, and the draft file stays
+# for the comparison once the draft comes back). 1 with the box still in copy mode at SMART_COMPACT_SEND_COPY_MODE_MAX_SEC
+# (BOX_COPY_GAVE_UP) keeps them too: the draft is in the stash, noted in the session's restore log. Any other 1 marks the
+# session skipped, 2 puts back <prev>.
+# send: the draft and then /compact (__send_draft, SMART_COMPACT_NUDGE_SEND_WAIT_SEC). 0, 3 and 4 keep the claim (4 noted
+# in the session's restore log); 2 (the draft went out, /compact did not) keeps it too, so the next try waits
+# SMART_COMPACT_SENT_TTL_SEC rather than pressing Enter on a box the user is typing in every lap; 1 puts back <prev>. A
+# stamped `mode=send` draft file says a draft was moved aside this round, so a prompt blocked later in a box taller than
+# the screen is not resubmitted (the user's stash can come back above it).
 __round_nudge_send() {
-  local sid="$1" at="$2" prev="$3" cid="$4" dir="$5" cpid="$6" rc BOX_PLAN=send BOX_DRAFT_ROWS='' BOX_DRAFT_READABLE=0
-  shift 6
+  local sid="$1" at="$2" prev="$3" cid="$4" dir="$5" cpid="$6" rc BOX_PLAN="$7"
+  local BOX_DRAFT_ROWS="${BOX_DRAFT_ROWS:-}" BOX_DRAFT_READABLE="${BOX_DRAFT_READABLE:-0}"
+  shift 7
   __NUDGE_PID_FILE="$dir/smart-compact-nudge-send" __NUDGE_BACKEND=("$@")
   trap '__round_nudge_term' TERM
+  [ "$BOX_PLAN" != send ] || BOX_DRAFT_ROWS='' BOX_DRAFT_READABLE=0
   __box_draft_write "$dir/smart-compact-draft" "$cid" "$at"
+  if [ "$BOX_PLAN" = stash ]; then
+    SMART_COMPACT_TYPED_WAIT_SEC="$SMART_COMPACT_NUDGE_TYPED_WAIT_SEC" \
+      __box_stash_send "/compact $SMART_COMPACT_NUDGE_COMPACT_TEXT" "$@"; rc=$?
+    case "$rc" in
+      0|3) ;;
+      1) if [ "${BOX_COPY_GAVE_UP:-0}" = 1 ]; then
+           printf 'smart-compact: a nudge stashed your draft, but the input box stayed in tmux'"'"'s copy mode, so its /compact was not typed; the draft is in the stash: empty the input box, then Ctrl+S\n' \
+             >> "$dir/smart-compact-restore.log" 2>/dev/null
+         else
+           rm -f "$dir/smart-compact-draft"; __round_nudge_unclaim "$sid" "$at" 1 "$prev" "$cid"
+         fi ;;
+      *) rm -f "$dir/smart-compact-draft"; __round_nudge_unclaim "$sid" "$at" "$rc" "$prev" "$cid" ;;
+    esac
+    __round_nudge_sent_done
+    return 0
+  fi
   SMART_COMPACT_SEND_WAIT_SEC="$SMART_COMPACT_NUDGE_SEND_WAIT_SEC" SEND_DIR="$dir" \
     SEND_TARGET="$cpid $(__proc_start "$cpid")" __send_draft "/compact $SMART_COMPACT_NUDGE_COMPACT_TEXT" "$@"; rc=$?
   case "$rc" in

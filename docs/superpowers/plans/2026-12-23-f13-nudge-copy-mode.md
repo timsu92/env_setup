@@ -32,6 +32,8 @@
 - Ruling: 被跳過的這一圈不記 `sent` 也不記 `skipped`，這一輪照常等它 — 跟對話框、排隊訊息的處理一樣 (步驟 4 的「什麼都不做也不記，下一圈再看」)；記 `skipped` 會讓這一輪不等一個只是在看畫面的 session，它的 cache 就白白在切帳號後全價重讀 — 錯了的代價：使用者一直在 copy mode 裡操作時，這一輪等它到 cache 冷掉 (cache 冷掉之後點名就不再等它)
 - Ruling: cache 快冷掉的 session 也照樣等閒置，不提早退出 — spec 沒有為 cache 快冷掉開例外，「使用者在操作就不退出」優先；快冷掉的門檻 (TTL 的 18%，1 小時是 10.8 分鐘) 比閒置時間 (120 秒) 長很多 — 錯了的代價：5 分鐘 TTL 的 cache (門檻 54 秒) 在使用者停手後的 120 秒內可能冷掉，這時 compact 已經省不到用量
 - Ruling: 被 filter 掉 (例如還在等正在工作的 session) 的那幾圈不看框，閒置計時也不前進 — 看框只在決定要送時做，多看一次就是多一次 tmux 呼叫；之後第一次看時，計時若已經 `SMART_COMPACT_TMUX_COPY_MODE_STALE_SEC` 以上沒人看就從頭算 (F12 的規則) — 錯了的代價：從「等別人」變成「可以送」之後，最多多等一個閒置時間
+- Ruling (修正第 1 輪，controller 裁決，取代第一條的代價): Ctrl+S 暫存並送 `/compact` 也交給 `__round_nudge_spawn` 起的脫離背景程序，跟送出輸入框草稿同一條路 — gate 自己等 copy mode 時，佔住的 `sent` 120 秒就過期，而暫存這條路沒有背景程序的 pid 檔，別的 gate 會再挑中同一個 session，兩邊都可能打 `/compact`；gate 所屬的 session 也多卡最多 600 秒 — 錯了的代價：無 (gate 不再等框)
+- Ruling (修正第 1 輪): 背景程序在 Ctrl+S 之後等 copy mode 到 `SMART_COMPACT_SEND_COPY_MODE_MAX_SEC` 上限時，比照回傳 3 保留佔住的 `sent` 與草稿檔，在對方的 `smart-compact-restore.log` 寫明草稿在暫存位與怎麼叫回 — 改成 `skipped` 並刪草稿檔會讓草稿留在暫存位卻沒有紀錄 — 錯了的代價：佔住在上限之前早已過期，背景程序結束後的下一圈照常看框，copy mode 還在就再等閒置，之後在空框打 `/compact`，暫存位裡的草稿照留著的草稿檔在 compact 後比對
 
 ## Tasks
 

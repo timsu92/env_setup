@@ -937,6 +937,45 @@ s_planned_copy_mode() {
   ok "the copy mode follower ran and is done (restore log)" bash -c 'grep -q "copy mode follower done" <(cat /tmp/claude-$(id -u)/*/*/smart-compact-restore.log)'
 }
 
+# (#150 round 1) the planned flow's compact runs and the user goes into copy mode meanwhile: after the compact no 繼續
+# while the user works in copy mode (PostCompact does not wait in the hook: a follower in continuing does); once
+# they stop, copy mode is left no sooner than the idle time and 繼續 goes out
+_cont_sent() { turns | grep -q '"繼續"'; }
+s_planned_copy_mode_after_compact() {
+  e2e_setup
+  jq '.messageIdleNotifThresholdMs = 5000' "$HOME/.claude.json" > "$E/c.json" && mv "$E/c.json" "$HOME/.claude.json"
+  echo "export SMART_COMPACT_TMUX_COPY_MODE_IDLE_SEC=6" >> "$E/env.sh"
+  e2e_launch
+  turn "warm up"
+  local f i last k
+  f="$(ls /tmp/claude-"$(id -u)"/*/*/smart-compact-state)"
+  turn "second"
+  sleep 1   # (the Stop hook of that turn is over before the state is written)
+  { cat "$f"; printf '%s\n' phase=stopped kind=planned "phase_at=$(date +%s)"; } > "$f.tmp" && mv "$f.tmp" "$f"
+  wait_event 40 PreCompact 1 || bad "$SCEN" "PreCompact" "the planned flow did not compact at idle_prompt"
+  tmux copy-mode -t "$PANE"
+  wait_event 60 PostCompact 1 || bad "$SCEN" "PostCompact" "none in 60 s"
+  e2e_wait 20 _state_has '^box_wait_pid=[1-9]' || bad "$SCEN" "follower" "the flow did not wait for the user after the compact"
+  local -a acts=(cursor-up cursor-up begin-selection cursor-left cursor-up clear-selection)
+  for k in "${acts[@]}"; do
+    sleep 2; tmux send-keys -t "$PANE" -X "$k"; last=$EPOCHREALTIME
+    _in_copy || break
+  done
+  snap active
+  ok "after the compact, while the user works in copy mode: still in copy mode" _in_copy
+  ok "after the compact, while the user works in copy mode: no 繼續" turns_lack '"繼續"'
+  ok "after the compact, while the user works in copy mode: continuing, no suppress" _state_has '^phase=continuing$'
+  ok "...no suppress" _no_suppress
+  e2e_wait 20 _out_of_copy || bad "$SCEN" "idle" "copy mode not left 20 s after the last change"
+  i="$(awk -v a="$last" -v b="$EPOCHREALTIME" 'BEGIN { printf "%.1f", b - a }')"
+  note "copy mode left ${i} s after the last change (idle time 6 s)"
+  ok "copy mode left no sooner than the idle time after the last change" awk -v d="$i" 'BEGIN { exit !(d >= 5.9) }'
+  e2e_wait 20 _cont_sent || bad "$SCEN" "繼續" "not sent 20 s after copy mode was left"
+  snap after
+  ok "繼續 reached the model once" test "$(turns | grep -c '"繼續"')" = 1
+  ok "compacted once" test "$(compacts)" = 1
+}
+
 # ---- an open dialog: no Ctrl+S, no /compact until it is gone (spec, dialog section) ----
 s_dialog_draft() {
   e2e_setup

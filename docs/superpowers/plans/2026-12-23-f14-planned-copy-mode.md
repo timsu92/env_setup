@@ -14,9 +14,9 @@
 
 ## Acceptance criteria (ticket 原文)
 
-- [ ] 測試列：copy mode 時不接手、不設 suppress；等的期間 `stopped` 不逾時；閒置滿後退出並送 `/compact`；使用者自己退出後在框裡打字照現有規則進 `paused`
-- [ ] e2e：計畫流程在 `stopped` 遇到 copy mode，持續捲動時一直等，停下滿閒置時間後 compact
-- [ ] 文件故事 4 與〈tmux 的 copy mode〉一節改寫，Docker hook 全套與 e2e 通過
+- [x] 測試列：copy mode 時不接手、不設 suppress；等的期間 `stopped` 不逾時；閒置滿後退出並送 `/compact`；使用者自己退出後在框裡打字照現有規則進 `paused`
+- [x] e2e：計畫流程在 `stopped` 遇到 copy mode，持續捲動時一直等，停下滿閒置時間後 compact
+- [x] 文件故事 4 與〈tmux 的 copy mode〉一節改寫，Docker hook 全套與 e2e 通過
 
 ## Global Constraints
 
@@ -49,34 +49,34 @@
 
 **Files:** `ansible/roles/claude_code/files/hooks/smart-compact-planned.sh`、`ansible/roles/claude_code/files/common-helpers.sh` (`__phase_expired`)、`ansible/roles/claude_code/files/smart-compact-input-field.sh` (`SMART_COMPACT_BOX_POLL_SEC`)、`ansible/roles/claude_code/files/hooks/smart-compact-forced.sh`、`tests/smart-compact-planned.sh`
 
-- [ ] 紅：`planned-copy-mode-*` 改成新行為：`idle empty "2 1 1"` 之後沒送鍵、phase 仍是 `stopped`、`suppress=0`、`inputbox_fail` 不變、`box_wait_pid` 是活著的程序
-- [ ] 紅：等的期間 `stopped` 不逾時 (`phase_at` 改成很久以前，另一個事件的 `__ttl_step` 不讓它回到 `standby`)；背景程序死掉之後照常逾時
-- [ ] 紅：閒置時間調短 (`SMART_COMPACT_TMUX_COPY_MODE_IDLE_SEC=1`、`SMART_COMPACT_BOX_POLL_SEC=0.2`)，fake tmux 的 `-X cancel` 讓 pane 離開 mode，背景程序送 `/compact`，phase 變成 `to-compact`，`box_wait_pid=0`
-- [ ] 紅：使用者自己退出 (cursor 檔改成 `2 1 0`)、框裡是輸入框草稿：背景程序讓流程進 `paused`，不送鍵
-- [ ] 紅：使用者送出 prompt (phase 變成 `paused`) 之後背景程序不送鍵、放手
-- [ ] 紅：clock-mode 照舊接手
-- [ ] 綠：實作
-- [ ] commit `feat(claude): the planned flow waits for copy mode in stopped (#150)`
+- [x] 紅：`planned-copy-mode-*` 改成新行為：`idle empty "2 1 1"` 之後沒送鍵、phase 仍是 `stopped`、`suppress=0`、`inputbox_fail` 不變、`box_wait_pid` 是活著的程序
+- [x] 紅：等的期間 `stopped` 不逾時 (`phase_at` 改成很久以前，另一個事件的 `__ttl_step` 不讓它回到 `standby`)；背景程序死掉之後照常逾時
+- [x] 紅：閒置時間調短 (`SMART_COMPACT_TMUX_COPY_MODE_IDLE_SEC=1`、`SMART_COMPACT_BOX_POLL_SEC=0.2`)，fake tmux 的 `-X cancel` 讓 pane 離開 mode，背景程序送 `/compact`，phase 變成 `to-compact`，`box_wait_pid=0`
+- [x] 紅：使用者自己退出 (cursor 檔改成 `2 1 0`)、框裡是輸入框草稿：背景程序讓流程進 `paused`，不送鍵
+- [x] 紅：使用者送出 prompt (phase 變成 `paused`) 之後背景程序不送鍵、放手
+- [x] 紅：clock-mode 照舊接手
+- [x] 綠：實作
+- [x] commit `feat(claude): the planned flow waits for copy mode in stopped (#150)`
 
 ### Task 2：`smart-compact status` 在 `stopped` 等 copy mode 時的說明
 
 **Files:** `ansible/roles/claude_code/files/smart-compact`、對應的測試 (`tests/smart-compact-sessions.sh` 或 status 的測試檔)
 
-- [ ] 紅：`stopped`、`box_wait_pid` 活著、pane 在 copy mode → 黃色「…等使用者離開才接著做」
-- [ ] 綠、commit
+- [x] 紅：`stopped`、`box_wait_pid` 活著、pane 在 copy mode → 黃色「…等使用者離開才接著做」
+- [x] 綠、commit
 
 ### Task 3：e2e
 
 **Files:** `tests/roles/claude_code/smart-compact-e2e/scenarios.sh`
 
-- [ ] 情境 `planned_copy_mode`：狀態設成計畫流程的 `stopped`，`messageIdleNotifThresholdMs=5000` (stopped 的逾時 25 秒)、閒置時間 6 秒；進 copy mode、等 `idle_prompt`，使用者每 2 秒動一次游標持續超過 25 秒：仍在 copy mode、沒有 compact、phase 仍是 `stopped`；停手後不早於 6 秒退出 copy mode 並 compact
-- [ ] commit `test(claude): e2e of the planned flow waiting for copy mode (#150)`
+- [x] 情境 `planned_copy_mode`：狀態設成計畫流程的 `stopped`，`messageIdleNotifThresholdMs=5000` (stopped 的逾時 25 秒)、閒置時間 6 秒；進 copy mode、等 `idle_prompt`，使用者每 2 秒動一次游標持續超過 25 秒：仍在 copy mode、沒有 compact、phase 仍是 `stopped`；停手後不早於 6 秒退出 copy mode 並 compact
+- [x] commit `test(claude): e2e of the planned flow waiting for copy mode (#150)`
 
 ### Task 4：文件
 
 **Files:** `docs/smart-compact.md`
 
-- [ ] 故事 4 的〈`stopped` 時框裡有輸入框草稿〉改寫，〈hook 靠打字…〉的 copy mode 段落改寫計畫流程那一句，常數表的 `SMART_COMPACT_BOX_POLL_SEC` 位置與意義
-- [ ] commit `docs(claude): the planned flow waits for copy mode (#150)`
+- [x] 故事 4 的〈`stopped` 時框裡有輸入框草稿〉改寫，〈hook 靠打字…〉的 copy mode 段落改寫計畫流程那一句，常數表的 `SMART_COMPACT_BOX_POLL_SEC` 位置與意義
+- [x] commit `docs(claude): the planned flow waits for copy mode (#150)`
 
 ### Task 5：merge `feat/130-send-draft-tmux`、全套 hook 測試與 e2e

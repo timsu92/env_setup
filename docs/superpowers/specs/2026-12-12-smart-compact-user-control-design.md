@@ -44,7 +44,7 @@ Spec issue：#92。
 8. 身為使用者，我希望 `paused` 時帳號到了門檻，強制切換照樣接手，因為用完的帳號不能再用
 9. 身為使用者，我希望 `paused` 的 session 一輪照樣等它，因為切帳號會讓它全價重讀 context，而它的 cache 冷了點名自然不等它
 10. 身為使用者，我希望 `paused` 的 session 不被別的 session nudge，因為我明確說了先不要 compact
-11. 身為使用者，我希望帳號或窗口換了、session 重開時，`paused` 自動回到 `standby`，因為那份預算已經不算數
+11. 身為使用者，我希望 session 重開時 `paused` 自動回到 `standby`。帳號或窗口換了時 `paused` 維持，只有我能解除 (spec E #115 的〈pause 只由使用者解除〉推翻了原本的「帳號或窗口換了也回到 `standby`」)
 12. 身為使用者，我希望下 `/smart-compact-resume` 從 `paused` 回到 `stopped`，流程照常 compact
 13. 身為使用者，我希望在 `armed` 時下了 pause 又反悔，`/smart-compact-resume` 取消那個 pause，agent 停下後照常 compact
 14. 身為使用者，我希望在 `standby` 時下 `/smart-compact-resume`，預算已經 ≤ 2 而 context 夠大的話馬上進入 `stopped`，不用等下一個 task 完成
@@ -92,10 +92,12 @@ Spec issue：#92。
 - **`paused` 期間**：`idle_prompt` 不 compact，沒有逾時。點名照樣等它 (它活著、cache 熱、context 夠大)，cache 冷了點名自然不等。不被 nudge，因為使用者明確說了先不要
 - **離開的方式**：
   - 使用者手動 `/compact` 或 Claude Code 的 auto-compact：當成流程自己的 compact，`PreCompact` 記 `compacting`，`PostCompact` 照計畫流程問 `planned`、加入或開始一輪、照常切帳號，但不送「繼續」，最後回到 `standby`
+  - 同樣的規則也用在使用者說話接手之後 (`to-compact`、`compacting`、`waiting`、`continuing` 時送出一般 prompt，回到 `standby` 並設 suppress)，同一個窗口內的手動 `/compact`：問 `planned`、該換就換，不送「繼續」，不看 task 預算與 context 門檻。平常 `standby` 時的手動 compact、auto-compact、逾時留下的 suppress 與下過 skip 的 session 都不問，只讓 `dirty` 加 1。已經有一輪在進行時照舊由強制流程的 `PostCompact` 擋到這一輪結束 (spec E #115 的〈接手之後自己 compact 也問要不要換帳號〉推翻了原本接手之後這個窗口的 compact 都不換帳號的行為，以前 suppress 期間任何 compact 都只讓 `dirty` 加 1)
   - 帳號到門檻：升級成強制切換，照故事 3
   - `/smart-compact-resume`：回到 `stopped`
-  - 帳號或窗口換了：回到 `standby`
+  - `/smart-compact-skip`：回到 `standby`
   - `SessionStart`：回到 `standby`，跟其他 phase 一樣
+  - 帳號或窗口換了不是離開的方式，`paused` 維持 (spec E #115 的〈pause 只由使用者解除〉推翻了原本的「帳號或窗口換了：回到 `standby`」)
 - **statusline 第三行**顯示 `paused`，讓使用者知道流程在等他。還沒用到的 pause 旗標顯示成 ` pause`，這個窗口的 skip 顯示成 ` skip`
 
 ### `stopped` 逾時改成 80 秒，逾時後讓別人 nudge
@@ -111,8 +113,8 @@ Spec issue：#92。
 | `/smart-compact-skip` | 這個窗口的計畫切換取消，每一輪都不等、不 nudge | `/smart-compact-exempt` skill |
 | `/smart-compact-resume` | 清掉 pause、skip、suppress 並馬上重算 | `/smart-compact-standby` |
 
-- **pause**：任何 phase 都設 pause 旗標。`stopped` 時立刻進入 `paused`，`armed` 時 agent 停下才進入，`standby` 時留到下一次計畫切換。強制流程不看這個旗標。旗標在流程從 `paused` 離開時用掉 (清掉)，帳號或窗口換了、`SessionStart`、resume 也清掉。`to-compact`、`compacting`、`waiting`、`continuing` 時下的 pause 只設旗標，這次的 compact 照常進行，旗標留到下一次計畫切換
-- **skip**：記下這個窗口 (跟 suppress 用同樣的帳號與窗口鍵)。`armed` 時注入取消暫停的指示，`stopped`、`paused` 時回到 `standby`。`to-compact`、`compacting`、`waiting`、`continuing` 時照故事 4 使用者在那個 phase 說話的規則接手 (`waiting` 時也離開那一輪)，因為使用者要的就是這個窗口別再管它。窗口內：
+- **pause**：任何 phase 都設 pause 旗標。`stopped` 時立刻進入 `paused`，`armed` 時 agent 停下才進入，`standby` 時留到下一次計畫切換。強制流程不看這個旗標。旗標在流程從 `paused` 離開時用掉 (清掉)，`SessionStart`、resume、skip 也清掉 (skip 在任何 phase 都清，spec E #115 決定)。帳號或窗口換了不清，旗標也不記帳號與窗口 (spec E #115 的〈pause 只由使用者解除〉推翻了原本的「帳號或窗口換了也清掉」)。`to-compact`、`compacting`、`waiting`、`continuing` 時下的 pause 只設旗標，這次的 compact 照常進行，旗標留到下一次計畫切換
+- **skip**：記下這個窗口 (跟 suppress 用同樣的帳號與窗口鍵)。`armed` 時注入取消暫停的指示，`stopped`、`paused` 時回到 `standby`。`to-compact`、`compacting`、`waiting`、`continuing` 時回到 `standby` 並設 suppress (`waiting` 時也停止等待那一輪，計畫切換時拿掉登記板上那一行，強制切換時那一行留著，spec E #115 的 E10 對照程式補上)，因為使用者要的就是這個窗口別再管它。這份 suppress 不算說話接手，所以之後同一個窗口的手動 compact 不換帳號，`compacting` 時也不像說話那樣把進行中的 compact 當成接手之後的 compact (spec E #115 的〈接手之後自己 compact 也問要不要換帳號〉改了說話接手的規則，skip 不跟著改，原本這裡寫「照故事 4 使用者在那個 phase 說話的規則接手」)。窗口內：
   - 不進入 `armed`
   - 點名不把它列進名單，也不 nudge 它，不論一輪是誰發起的
   - 強制切換照舊：它自己的 gate 照樣把它拉進強制切換，它自己 compact 時登記板照樣記錄
@@ -121,7 +123,7 @@ Spec issue：#92。
   - `armed` 而帶著 pause → 取消 pause，維持 `armed`
   - `standby` 而預算 ≤ 2、context 夠大 → `stopped`
   - 其他 phase 只清旗標
-  - **後面帶了文字時** (使用者 2026-12-13 決定)：文字打回框裡之後 `idle_prompt` 就不會發出，所以這次 resume 會帶到需要 `idle_prompt` 的狀態時不生效，phase 與 pause、`pause_obs`、skip、suppress 都不變，文字照樣打回框裡，回覆說明「後面帶了文字，所以這次 resume 沒有生效」。需要 `idle_prompt` 的狀態是：結果會是 `stopped` (從 `paused`、`stopped`，或會進入 `stopped` 的 `standby`)，以及 `armed` (agent 停下後同樣要等 `idle_prompt`)。其他情況 (維持 `standby`、`to-compact` 之後的 phase、強制流程的 phase) 照常 resume，文字照樣打回
+  - **後面帶了文字時** (使用者 2026-12-13 決定)：文字打回框裡之後 `idle_prompt` 就不會發出，所以這次 resume 會帶到需要 `idle_prompt` 的狀態時不生效，phase 與 pause、skip、suppress 都不變，文字照樣打回框裡，回覆說明「後面帶了文字，所以這次 resume 沒有生效」。需要 `idle_prompt` 的狀態是：結果會是 `stopped` (從 `paused`、`stopped`，或會進入 `stopped` 的 `standby`)，以及 `armed` (agent 停下後同樣要等 `idle_prompt`)。其他情況 (維持 `standby`、`to-compact` 之後的 phase、強制流程的 phase) 照常 resume，文字照樣打回
 - **resume 之後誰來 compact**：指令被 block 時沒有模型回合，`idle_prompt` 可能不會再發出。所以進入 `stopped` 的 resume 在 hook 結束後，由背景程序在框是 `empty` 或 `placeholder` 時打 `/compact`，跟 `idle_prompt` 的動作一樣。第二個 seam 確認 block 之後會不會發出 `idle_prompt`，會的話改回等它
 - **CLI 的 `smart-compact exempt` 維持原樣**，只作用在當下一輪。CLI 不加 skip 與 resume
 
@@ -141,7 +143,7 @@ Spec issue：#92。
    - **沒有暫存提示**：照這一步送 Ctrl+S
    - **有暫存提示，tmux，框裡的文字完整讀得出來**：備份框裡的文字，用 Ctrl+U 清空 (N 行按 2N−1 次，多按無害，清完截畫面確認是空的)，打 `/compact` 送出，**立刻**把文字打回框裡 (單行直接打，多行用下面的貼回)，不等 `PreCompact`。這時第 5 步的比對在 `PostCompact` 裡就能做，不用背景程序
    - **有暫存提示，但讀不出完整原文** (screen，或框裡有 `[Pasted text …]`)：等到離開這個狀態再看，通常是使用者打完字送出或清掉。強制流程停在這裡反覆檢查，nudge 這一圈不送、也不記 `skipped`，下一圈再看
-   - **框的內容超出畫面** (邊框上顯示 `↑ N more` 或 `↓ N more`)：讀不到完整的文字，同樣等到離開這個狀態。凡是需要完整原文的地方 (第二種情況的備份、按 Enter 前的比對) 都照這個規則
+   - **框的內容超出畫面** (邊框上顯示 `↑ N more` 或 `↓ N more`)：tmux 上有暫存提示時，照 `N more` 的數字移動游標把藏起來的行捲進畫面，確認沒有 `[Pasted text …]` 之後從最後一行一行讀、一行清，送出 `/compact` 再原樣打回 (spec E #115 的〈超出框高度的草稿一行一行讀下來〉推翻了原本的「讀不到完整的文字，同樣等到離開這個狀態」)。藏起來的行有 `[Pasted text …]`、screen，以及 compact 之後的比對 (打回去的框仍然超出畫面) 照舊讀不到完整的文字
 3. 重新檢查框變成 `empty` 才打 `/compact`。沒有變空 (例如對話框開著時 Ctrl+S 不作用) 就照現在不能啟動的規則：強制流程直接切帳號，nudge 記成 `skipped`
 4. nudge 送出後記 `sent`，這一輪照常等它 (取代現在的「有草稿就 `skipped`」)
 5. Claude Code 在 compact **與 `PostCompact` 都結束後**把草稿放回框裡 (實測，閒著時)，所以還原後的比對不能在 `PostCompact` 裡做。`PostCompact` 結束前開一個背景程序，等草稿回到框裡再比對：
@@ -217,7 +219,7 @@ spike 在 2.1.346 重驗了這份 spec 依據的 2.1.336 實測，被擋下的 p
 - **其餘閒置 session 等名單上正在工作 (`busy`) 的 session 都已 `compacting` 或 `compacted` 才送**，取代現在「一開始等就送」。卡在對話框的 (故事 12) 與 `paused` 的不算在內，因為它們不會自己 compact，算進來的話閒置 session 只能等到 cache 剩 18%
 - **帳號可用的 gate 每 120 秒確認一輪還要不要切時** (`planned` 說 `switch`)，也照同樣規則 nudge。發起一輪的 session 被 unhold 之後就是靠這個，閒置 session 才不會沒人送
 - `paused` 與 skip 的 session 不 nudge
-- **帶著 pause 旗標的 `standby` 與 `armed` 也跟 `paused` 一樣**：不 nudge、照樣等它，`busy` 時也不算在正在工作的 session 裡。這是使用者 2026-12-15 的決定 (帳號或窗口已經換了的旗標當成沒有)
+- **帶著 pause 旗標的 `standby` 與 `armed` 也跟 `paused` 一樣**：不 nudge、照樣等它，`busy` 時也不算在正在工作的 session 裡。這是使用者 2026-12-15 的決定。帳號或窗口換了之後也一樣 (spec E #115 的〈pause 只由使用者解除〉推翻了 12-15 的「帳號或窗口已經換了的旗標當成沒有」)
 
 ### cache 熱度也算 `/btw`
 
@@ -295,5 +297,11 @@ spike 在 2.1.346 重驗了這份 spec 依據的 2.1.336 實測，被擋下的 p
 | #106 | D11：強制流程遇到排隊的訊息照常 compact，等別人 compact 時收到的 prompt 記下來之後送回 | #102 (D9，佇列行為的實測) |
 | #107 | D12：resume 帶文字時在需要 `idle_prompt` 的狀態不生效，讀回草稿遇到較窄 pane 的歧義時直接讀 | 無 |
 | #103 | D10：smart compact 的介紹影片 | #94 到 #102、#106、#107 (前置檢查可以先做) |
+
+spec E (#115) 的〈pause 只由使用者解除〉(使用者 2026-12-16 決定，E8 #123) 推翻了這份 spec 裡 pause 旗標與 `paused` 因帳號或窗口改變而失效的規則，User Story 11、〈`paused`：停在 compact 之前，等使用者決定〉的離開方式、〈三個指令的分工〉的 pause 與 resume、〈nudge 的時機〉已直接改寫成現況。
+
+spec E (#115) 的〈接手之後自己 compact 也問要不要換帳號〉(使用者 2026-12-16 決定，同日縮小範圍，E6 #121) 推翻了接手留下的 suppress 期間手動 compact 一律不換帳號的行為，〈`paused`：停在 compact 之前，等使用者決定〉的離開方式新增一點說明，〈三個指令的分工〉的 skip 改寫成不照說話接手的規則。平常 `standby` 時的手動 compact 與 auto-compact 沒有改變。
+
+spec E (#115) 的〈超出框高度的草稿一行一行讀下來〉(使用者 2026-12-17 決定，E13 #128) 推翻了〈框裡有草稿時先 Ctrl+S 暫存再 compact〉第 2 步「框的內容超出畫面」一律等待的規則，已直接改寫成現況。
 
 #106、#107 是使用者在 2026-12-13 看完實作中留下的待決事項後做的決定，spec 這次直接改寫對應的段落 (〈三個指令的分工〉的 resume、〈比對〉的讀回、〈送「繼續」或重送 prompt 前先看有沒有排隊的訊息〉、User Stories 43-46)，讓 review 時讀檔案就看得到最後的行為。

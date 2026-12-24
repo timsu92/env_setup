@@ -12,7 +12,7 @@
 # Usage: cc-captures.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib/isolation.sh"
 source "$TESTS_DIR/lib/rows.sh"
-LIB="$TESTS_DIR/../ansible/roles/claude_code/files/common-helpers.sh"
+LIB="$TESTS_DIR/../ansible/roles/claude_code/files/smart-compact-common.sh"
 FIX="$TESTS_DIR/fixtures/cc-2.1.346"
 T="$(mktemp -d)"; trap 'rm -rf "$ISO" "$T"' EXIT
 export FAKE_LOG="$T/log" FAKE_SCREEN="$T/screen"

@@ -5,8 +5,8 @@ source /repo/tests/roles/claude_code/smart-compact-e2e/lib.sh
 SCEN="${1:-}"
 L_REPO=/repo/ansible/roles/claude_code/files
 
-# The text of a common-helpers.sh variable (the hook's own strings, so rows follow them)
-H() { bash -c '. "$1"; printf %s "${!2}"' _ "$CL/common-helpers.sh" "$1"; }
+# The text of a smart compact library variable (the hook's own strings, so rows follow them)
+H() { bash -c '. "$1"; . "$2"; printf %s "${!3}"' _ "$CL/hooks/smart-compact-planned.sh" "$CL/hooks/smart-compact-forced.sh" "$1"; }
 screen_has() { cap | grep -q "$1"; }
 turns_have() { turns | grep -qF "$1"; }
 turns_lack() { ! turns | grep -qF "$1"; }
@@ -61,7 +61,7 @@ s_blocked_cjk() {
   _blocked 'lit "$CJK_P"' "$(jq -n --arg p "$CJK_P" '$p')"
   # #96's layout function against what Claude Code drew (before the Enter)
   local want got
-  want="$(printf %s "$CJK_P" | bash -c '. "$1"; __box_render 96' _ "$CL/common-helpers.sh")"
+  want="$(printf %s "$CJK_P" | bash -c '. "$1"; __box_render 96' _ "$CL/hooks/smart-compact-forced.sh")"
   got="$(python3 - "$E/snap-before.txt" <<'PY'
 import sys
 L = open(sys.argv[1], encoding="utf-8").read().split("\n")
@@ -207,7 +207,73 @@ s_hint_retype_wrapped() {
   # row) and Ctrl+E (to the end of the line) take it to the end before Ctrl+U; the draft goes back
   # as a paste, which Claude Code's stash coming back would beat without the Ctrl+S that restashes it
   _hint_retype 'lit "$(printf "retype%.0s " $(seq 1 30))end"; key M-Enter; lit "second line"; key Up Up' \
-    'printf "%s\n%s" "$(printf %s "$(printf "retype%.0s " $(seq 1 30))end" | bash -c ". \"\$1\"; __box_render 96" _ "$CL/common-helpers.sh")" "second line"'
+    'printf "%s\n%s" "$(printf %s "$(printf "retype%.0s " $(seq 1 30))end" | bash -c ". \"\$1\"; __box_render 96" _ "$CL/hooks/smart-compact-forced.sh")" "second line"'
+}
+
+# ---- the user's own stash and a draft of several lines, or one taller than the box (#128) ----
+# The draft is cleared (a tall one row by row, the hidden rows scrolled in by moving the cursor first), /compact
+# goes in, and the draft is typed back at once. At the end the test presses Enter itself, so the text the mock
+# gets is compared with what was typed, character for character.
+_retype_exact() {  # <draft text> <how to type it>
+  e2e_setup; e2e_launch
+  big_context '"tool_when":"RUNTOOL","tool_cmd":"sleep 2","delay":6'
+  submit "RUNTOOL please"; sleep 0.8
+  lit "my own stash"; sleep 0.3; key C-s; sleep 0.4
+  eval "$2"; sleep 0.6
+  ok "the user's own stash shows the draft stashed hint" screen_has "draft stashed"
+  snap before
+  threshold
+  wait_event 60 PostCompact 1 || bad "$SCEN" "PostCompact" "none in 60 s"
+  sleep 3; e2e_wait 20 idle
+  snap after
+  ok "compacted once and switched once" test "$(compacts)/$(switched)" = 1/1
+  ok "the user's own stash is still stashed" screen_has "draft stashed"
+  ok "the stash never reached the model" turns_lack "my own stash"
+  ok "the draft never reached the model" turns_lack "draft line"
+  [ -z "${3:-}" ] || eval "$3"
+  key Enter
+  e2e_wait 40 _prompt_is "$1"
+  ok "the draft typed back is the draft as it was (the prompt the test submitted, pasted parts put in place)" _prompt_is "$1"
+  note "the submitted prompt starts: $(events UserPromptSubmit .prompt | tail -n1 | cut -c1-100)"
+}
+# _prompt_is <text>: the last UserPromptSubmit's prompt, with Claude Code's <pasted_content> wrappers replaced by
+# their text (the library's __pasted_split, as the forced flow reads a blocked prompt), is exactly <text>
+_prompt_is() {
+  local p; p="$(events UserPromptSubmit .prompt | tail -n1 | jq -r .)"
+  [ "$(bash -c '. "$1"; __pasted_split "$2"; printf %s "$PASTED_TEXT"' _ "$CL/smart-compact-common.sh" "$p")" = "$1" ]
+}
+LINES3="draft line one
+draft line two $(printf 'wrapped%.0s ' $(seq 1 15))end
+draft line three"
+s_hint_retype_lines() {
+  # three lines, the middle one wrapped, the cursor moved up into it
+  _retype_exact "$LINES3" 'lit "draft line one"; key M-Enter; lit "draft line two $(printf "wrapped%.0s " $(seq 1 15))end"; key M-Enter; lit "draft line three"; key Up Up'
+}
+TALL_DRAFT="$(for i in $(seq 1 13); do printf 'draft line %s\n' "$i"; done)
+draft line 14 $(printf 'wrapped%.0s ' $(seq 1 15))end
+draft line 15"
+s_hint_retype_tall() {
+  # 15 lines (one wrapped) in a box that shows 10 rows: `↑ N more` on its top border
+  _retype_exact "$TALL_DRAFT" 'local i; for i in $(seq 1 13); do lit "draft line $i"; key M-Enter; done; lit "draft line 14 $(printf "wrapped%.0s " $(seq 1 15))end"; key M-Enter; lit "draft line 15"; key Up Up Up' \
+    'ok "...and after it was typed back" screen_has "↑ [0-9]* more"'
+  ok "the box showed only part of the draft before" grep -qE '↑ [0-9]+ more' "$E/snap-before.txt"
+}
+
+# ---- tmux's copy mode (#128): the forced flow leaves it and goes on as with any box ----
+s_forced_copy_mode() {
+  e2e_setup; e2e_launch
+  big_context '"tool_when":"RUNTOOL","tool_cmd":"sleep 2","delay":3'
+  submit "RUNTOOL please"; sleep 1
+  lit "my draft text"; sleep 0.5
+  tmux copy-mode -t "$PANE"; tmux send-keys -t "$PANE" -X scroll-up
+  threshold
+  wait_event 40 PostCompact 1 || bad "$SCEN" "PostCompact" "none in 40 s"
+  e2e_wait 20 _restore_done || true
+  ok "compacted once and switched once" test "$(compacts)/$(switched)" = 1/1
+  ok "the copy mode was left" test "$(tmux display -p -t "$PANE" '#{pane_in_mode}')" = 0
+  ok "no box follower: the flow did not wait for the box" bash -c '! grep -q "box follower started" <(cat /tmp/claude-$(id -u)/*/*/smart-compact-restore.log)'
+  ok "the draft is back in the box as it was" box_is "my draft text"
+  ok "the draft was never submitted" turns_lack "my draft text"
 }
 
 # ---- an open dialog: no Ctrl+S, no /compact until it is gone (spec, dialog section) ----
@@ -232,6 +298,48 @@ s_dialog_draft() {
   ok "after Esc: compacted once and switched once" test "$(compacts)/$(switched)" = 1/1
   eq "the blocked prompt came back under the stashed draft: the box differs, nothing resubmitted" $'a draft\nlate prompt' "$(box)"
   ok "the blocked prompt never reached the model" turns_lack "late prompt"
+}
+
+# ---- an input box the forced flow cannot read when it starts (#116): it waits, then types /compact ----
+# tmux's clock-mode makes the box unsure (copy mode would be left, #128; `send-keys -X cancel` cannot leave
+# clock-mode). The flow starts all the same (queued, the stop request goes out), types nothing and switches
+# nothing while the box cannot be read, and its follower types /compact once the mode is left; then the flow
+# goes on as always (compact, switch, 繼續).
+_state_has() { state | grep -Eq "$1"; }
+# req_has <text>: some request the mock got carries <text> (anywhere in its body)
+req_has() {
+  python3 - "$E/requests.log" "$1" <<'PY'
+import json, sys
+for l in open(sys.argv[1], encoding="utf-8"):
+    if sys.argv[2] in json.dumps(json.loads(l).get("body"), ensure_ascii=False):
+        sys.exit(0)
+sys.exit(1)
+PY
+}
+s_forced_unsure_box() {
+  e2e_setup; e2e_launch
+  big_context '"tool_when":"RUNTOOL","tool_cmd":"sleep 2","delay":3'
+  submit "RUNTOOL please"; sleep 1
+  tmux clock-mode -t "$PANE"
+  threshold
+  wait_event 20 PreToolUse 1 || bad "$SCEN" "PreToolUse" "none in 20 s"
+  sleep 6
+  snap unsure
+  ok "while the box cannot be read: no switch" test "$(switched)" = 0
+  ok "while the box cannot be read: no /compact" test "$(compacts)" = 0
+  ok "while the box cannot be read: the pane is still in clock-mode" test "$(tmux display -p -t "$PANE" '#{pane_mode}')" = clock-mode
+  ok "the flow waits (queued or stopping) with a follower" _state_has '^phase=(queued|stopping)$'
+  ok "...whose pid is in box_wait_pid" _state_has '^box_wait_pid=[1-9]'
+  local stop; stop="$(H SMART_COMPACT_STOP_TEXT)"
+  ok "the agent got the stop request" req_has "${stop:0:12}"
+  tmux copy-mode -q -t "$PANE"
+  wait_event 40 PostCompact 1 || bad "$SCEN" "PostCompact" "none in 40 s"
+  sleep 3; e2e_wait 20 idle
+  snap after
+  ok "after the clock-mode: compacted once and switched once" test "$(compacts)/$(switched)" = 1/1
+  ok "the follower typed the /compact (restore log)" bash -c 'grep -q "/compact typed" <(cat /tmp/claude-$(id -u)/*/*/smart-compact-restore.log)'
+  ok "繼續 reached the model after the compact" turns_have '"繼續"'
+  ok "the flow is over (standby)" _state_has '^phase=standby$'
 }
 
 # ---- a prompt sent while a turn runs: UserPromptSubmit at Enter, the hook sees it queued ----
@@ -289,8 +397,8 @@ s_busy_queued_ahead() {
 }
 
 # ---- a box taller than the screen: `↑ N more` / `↓ N more` on its borders ----
-# _mux <function> [args]: one of common-helpers.sh's readers on the real pane
-_mux() { bash -c 'source "$1"; shift; "$@"' _ "$CL/common-helpers.sh" "$@"; }
+# _mux <function> [args]: one of the library's readers on the real pane
+_mux() { bash -c 'source "$1"; shift; "$@"' _ "$CL/smart-compact-common.sh" "$@"; }
 _sock() { tmux display -p '#{socket_path}'; }
 _pane() { tmux display -p -t "$PANE" '#{pane_id}'; }
 _type_lines() { local i; for i in $(seq 1 "$1"); do lit "line $i"; [ "$i" -lt "$1" ] && key M-Enter; done; sleep 0.8; }
@@ -327,7 +435,114 @@ s_forced_overflow_draft() {
   ok "the draft was never submitted" turns_lack "line 40"
 }
 
+# ---- a manual /compact after the user took the planned flow over (story 4): the planned query switches ----
+# The planned flow is seeded in continuing (its 繼續 typed), the user's own words take it over (standby with the
+# takeover's suppress), and the user's /compact then switches like the flow's compact, with no 繼續. A /compact
+# before the takeover, in plain standby, switches nothing. The accounts have emails, so the suppress names a
+# real account and window, and plan tiers, so the planned query can say `switch 2`.
+_cur() { bash -c 'source "$1"; "$2" current' _ "$E/env.sh" "$CL/hwap-helper.sh"; }
+s_takeover_manual_compact() {
+  e2e_setup
+  e2e_usage 50
+  jq '.accounts[0].email = "one@e2e.test" | .accounts[1].email = "two@e2e.test"' "$E/cswap.json" > "$E/c.json" && mv "$E/c.json" "$E/cswap.json"
+  mkdir -p "$HOME/.local/share/claude-swap/configs"
+  local n
+  for n in 1 2; do
+    printf '{"oauthAccount":{"userRateLimitTier":"default_claude_max_5x"}}\n' > "$HOME/.local/share/claude-swap/configs/.claude-config-$n-e2e.json"
+  done
+  e2e_launch
+  turn "warm up"
+  submit "/compact"
+  wait_event 40 PostCompact 1 || bad "$SCEN" "PostCompact" "none in 40 s"
+  sleep 2; e2e_wait 20 idle
+  ok "a /compact in plain standby compacts and switches nothing" test "$(compacts)/$(switched)" = 1/0
+  local key r5 f
+  read -r _ key _ r5 _ <<< "$(_cur)"
+  note "helper current: key=$key r5=$r5"
+  f="$(ls /tmp/claude-"$(id -u)"/*/*/smart-compact-state)"
+  printf '%s\n' phase=continuing kind=planned "phase_at=$(date +%s)" "armed_key=$key" armed_win=5h "armed_resets=$r5" > "$f.tmp" && mv "$f.tmp" "$f"
+  turn "let me look at something first"
+  ok "the user's words took the flow over (standby, the takeover's suppress)" _state_has '^phase=standby$'
+  ok "...with suppress_takeover=1" _state_has '^suppress_takeover=1$'
+  ok "...for the active account" _state_has "^suppress_key=$key\$"
+  submit "/compact"
+  wait_event 40 PostCompact 2 || bad "$SCEN" "PostCompact" "no second one in 40 s"
+  sleep 3; e2e_wait 20 idle
+  snap after
+  ok "the /compact after the takeover compacted once more and switched once" test "$(compacts)/$(switched)" = 2/1
+  ok "account 2 is active afterwards" test "$(jq -r '.accounts[] | select(.active) | .number' "$E/cswap.json")" = 2
+  ok "no 繼續 reached the model" turns_lack '"繼續"'
+  ok "the flow is back in standby" _state_has '^phase=standby$'
+  ok "...with the takeover's suppress as it was" _state_has '^suppress_takeover=1$'
+  ok "the box is empty afterwards" box_empty
+}
+
 # ---- measurements ----
+# _bst: one line about the box now: cursor (x,y), the box's first row on screen, the markers, the rows shown
+_bst() {
+  local s cy cx; s="$(cap)"; read -r cx cy <<< "$(tmux display -p -t "$PANE" '#{cursor_x} #{cursor_y}')"
+  python3 - "$cx" "$cy" <<PY
+import sys
+L = """$s""".split("\n")
+rules = [i for i, l in enumerate(L) if l.startswith("──")]
+top, bot = rules[-2], rules[-1]
+rows = [l[2:].rstrip() for l in L[top + 1:bot]]
+mk = lambda l: l.strip("─ ").strip()
+print("cur=(%s,%s) first=%d n=%d top=[%s] bot=[%s] rows=%s" % (sys.argv[1], sys.argv[2], top + 1, len(rows), mk(L[top]), mk(L[bot]), "|".join(rows)))
+PY
+}
+s_probe_box_scroll() {
+  e2e_setup; e2e_launch
+  _type_lines 40
+  note "A0 bottom: $(_bst)"
+  local i
+  for i in 1 2 3 9 10 11 12 20 30 38 39; do
+    while [ "${_up:-0}" -lt "$i" ]; do key Up; _up=$(( ${_up:-0} + 1 )); done; sleep 0.4
+    note "A up=$i: $(_bst)"
+  done
+  for i in 1 5 10 20 39; do
+    while [ "${_dn:-0}" -lt "$i" ]; do key Down; _dn=$(( ${_dn:-0} + 1 )); done; sleep 0.4
+    note "A down=$i: $(_bst)"
+  done
+  key C-e; sleep 0.3; note "B C-e: $(_bst)"
+  for i in 1 2 3 4 5 6; do key C-u; sleep 0.4; note "B C-u x$i: $(_bst)"; done
+  key C-u C-u C-u C-u C-u C-u C-u C-u C-u C-u C-u C-u C-u C-u C-u C-u C-u C-u C-u C-u; sleep 0.6; note "B C-u x26: $(_bst)"
+  # C: three lines, cursor in the middle row; Down, C-e, 5 C-u
+  key C-u C-u C-u C-u C-u C-u C-u C-u C-u C-u C-u C-u C-u C-u C-u C-u C-u C-u C-u C-u C-u C-u C-u C-u C-u C-u C-u C-u C-u C-u C-u C-u C-u C-u C-u C-u C-u C-u C-u C-u C-u C-u C-u C-u C-u C-u C-u C-u C-u C-u; sleep 0.6
+  note "C cleared first: $(_bst)"
+  lit "alpha one"; key M-Enter; lit "beta two"; key M-Enter; lit "gamma three"; sleep 0.3; key Up Left Left; sleep 0.3
+  note "C before: $(_bst)"
+  key Down C-e C-u C-u C-u C-u C-u; sleep 0.5
+  note "C after Down C-e 5xC-u: $(_bst)"
+  # D: wrapped logical lines in an overflowing box (does N more count screen rows?)
+  for i in 1 2 3 4 5 6; do lit "w$i $(printf 'word%.0s ' $(seq 1 30))end$i"; [ "$i" -lt 6 ] && key M-Enter; done; sleep 0.8
+  note "D bottom: $(_bst)"
+  key Up; sleep 0.3; note "D up1: $(_bst)"
+  key Up; sleep 0.3; note "D up2: $(_bst)"
+  key Down Down; sleep 0.3; key C-e; sleep 0.3; note "D back, C-e: $(_bst)"
+  key C-u; sleep 0.4; note "D C-u x1: $(_bst)"
+  key C-u; sleep 0.4; note "D C-u x2: $(_bst)"
+  key C-u; sleep 0.4; note "D C-u x3: $(_bst)"
+  # E: send-keys -X cancel outside and inside copy mode
+  key C-u C-u C-u C-u C-u C-u C-u C-u C-u C-u C-u C-u C-u C-u C-u C-u C-u C-u C-u C-u; sleep 0.5
+  lit "zz"; sleep 0.3
+  tmux send-keys -t "$PANE" -X cancel; note "E cancel outside copy mode: rc=$? box=$(box | paste -sd'|') mode=$(tmux display -p -t "$PANE" '#{pane_in_mode}')"
+  tmux copy-mode -t "$PANE"; sleep 0.3; note "E in copy mode: mode=$(tmux display -p -t "$PANE" '#{pane_in_mode}')"
+  tmux send-keys -t "$PANE" -X cancel; sleep 0.3; note "E cancel inside: rc=$? mode=$(tmux display -p -t "$PANE" '#{pane_in_mode}') box=$(box | paste -sd'|')"
+  tmux copy-mode -t "$PANE"; tmux send-keys -t "$PANE" -X scroll-up; tmux send-keys -t "$PANE" -X scroll-up; sleep 0.3
+  note "E scrolled copy mode: mode=$(tmux display -p -t "$PANE" '#{pane_in_mode}') scroll=$(tmux display -p -t "$PANE" '#{scroll_position}')"
+  tmux send-keys -t "$PANE" -X cancel; sleep 0.3; note "E cancel scrolled: mode=$(tmux display -p -t "$PANE" '#{pane_in_mode}') box=$(box | paste -sd'|')"
+  # F: how long Claude Code takes to redraw the box after one Ctrl+U (each key sent once the last one showed)
+  key C-u C-u C-u C-u C-u C-u C-u C-u C-u C-u C-u C-u C-u C-u C-u C-u C-u C-u C-u C-u; sleep 0.5
+  _type_lines 30; local before t0 ms all='' max=0
+  for i in $(seq 1 20); do
+    before="$(cap)"; t0=$(date +%s%N); key C-u
+    while [ "$(cap)" = "$before" ] && [ $(( ($(date +%s%N) - t0) / 1000000 )) -lt 5000 ]; do :; done
+    ms=$(( ($(date +%s%N) - t0) / 1000000 )); all+=" $ms"; [ "$ms" -le "$max" ] || max=$ms
+  done
+  note "F redraw after one Ctrl+U (ms):$all (max $max)"
+  pass "$SCEN" "measured"
+}
 s_probe_long_line() {
   e2e_setup; e2e_launch
   lit "$(printf 'x%.0s' $(seq 801))"; sleep 0.8

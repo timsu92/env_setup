@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
 # Tests for the planned flow (hooks/smart-compact-planned.sh), run through the
 # entry hooks/smart-compact.sh: SessionStart, UserPromptSubmit, PreCompact,
-# PostToolUse, Stop, Notification, phase timeouts and __ic_takeover. Usage: smart-compact-planned.sh
+# PostToolUse, Stop, Notification, phase timeouts and __planned_takeover. Usage: smart-compact-planned.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib/isolation.sh"
 source "$TESTS_DIR/lib/rows.sh"
 SRC="$TESTS_DIR/../ansible/roles/claude_code/files"
 T="$(mktemp -d)"
-# IC_CLAUDE_PID: a process the test owns with an empty environment, so __mux_backend
+# SC_CLAUDE_PID: a process the test owns with an empty environment, so __mux_backend
 # never picks up the multiplexer of the shell that started the test from /proc.
 env -i sleep 3600 & CLEAN_PID=$!
-export IC_CLAUDE_PID=$CLEAN_PID
+export SC_CLAUDE_PID=$CLEAN_PID
 # The fake tmux reports this shell as the pane pid: the parent of every claude
 # stand-in, so __mux_backend sees the pane as hosting claude.
 export FAKE_PANE_PID=$$
@@ -20,7 +20,7 @@ export FAKE_LOG="$T/fake.log"
 
 # Layout mirroring ~/.claude: <T>/common-helpers.sh, <T>/hwap-helper.sh (stub), <T>/hooks/smart-compact.sh (+ the two flows)
 mkdir -p "$T/hooks" "$T/cwd"
-cp "$SRC/common-helpers.sh" "$T/common-helpers.sh"
+cp "$SRC/common-helpers.sh" "$SRC"/smart-compact-*.sh "$T/"
 cp "$SRC/hooks/smart-compact.sh" "$SRC/hooks/smart-compact-planned.sh" "$SRC/hooks/smart-compact-forced.sh" "$T/hooks/"
 # The stub helper prints the scripted `current` / `accounts` text.
 cat > "$T/hwap-helper.sh" <<'STUB'
@@ -78,8 +78,8 @@ chmod +x "$T/apply-switch"
 
 
 TP="$T/projects/-tmp-proj/sess1.jsonl"   # transcript_path: translated path -tmp-proj
-SDIR="$IC_TMP_BASE/-tmp-proj/sess1"
-HIST="$IC_TMP_BASE/-tmp-proj/smart-compact-history"   # cwd is not in git: translated path
+SDIR="$SC_TMP_BASE/-tmp-proj/sess1"
+HIST="$SC_TMP_BASE/-tmp-proj/smart-compact-history"   # cwd is not in git: translated path
 NOW=$(date +%s)
 
 # set_state key=value...: a fresh state file: neutral defaults (phase_at is now, so no
@@ -87,9 +87,13 @@ NOW=$(date +%s)
 # "Now" is taken when the state is written, not from NOW at the start of the file: the file
 # runs for about two minutes, and the 120 s limit of to-compact and continuing counted from
 # NOW would make such a phase overdue before the row looks at it.
+# A waiting always has its PostCompact: one that names no pc_pid gets a live process (CLEAN_PID), so the
+# waiting does not time out; a row about a PostCompact that is gone names its own pc_pid.
 set_state() {
+  local pc=''
+  case " $* " in *" phase=waiting "*) case " $* " in *" pc_pid="*) ;; *) pc="pc_pid=$CLEAN_PID" ;; esac ;; esac
   rm -rf "$SDIR"; mkdir -p "$SDIR"
-  printf '%s\n' phase=standby phase_at="$(date +%s)" dirty=0 skip=0 suppress=0 "$@" > "$SDIR/smart-compact-state"
+  printf '%s\n' phase=standby phase_at="$(date +%s)" dirty=0 skip=0 suppress=0 $pc "$@" > "$SDIR/smart-compact-state"
 }
 # st <key>: value of a state key ('' when absent), the last line wins like in the reader
 st() { sed -n "s/^$1=//p" "$SDIR/smart-compact-state" 2>/dev/null | tail -n1; }
@@ -120,9 +124,9 @@ printf 'usage KEY1 50 %s 20 %s 97 99 120 3\n' $((NOW + 9000)) $((NOW + 90000)) >
 # This hook's claude stand-in has no multiplexer in its environment, so the plain case is disabled.
 NOTICE_OFF='{"systemMessage":"smart-compact: disabled (not in tmux or screen)"}'
 for src in startup resume clear; do
-  set_state phase=armed suppress=1 skip=1 skip_key=K skip_win=5h skip_resets=9 ledger=x dirty=1 armed_key=K
+  set_state phase=armed suppress=1 suppress_key=K suppress_win=5h suppress_resets=5 suppress_takeover=1 skip=1 skip_key=K skip_win=5h skip_resets=9 ledger=x dirty=1 armed_key=K
   send SessionStart --arg source "$src"
-  st_all "ss-$src" "phase=standby suppress=0 skip=0 skip_key= skip_win= skip_resets=0 ledger= dirty=1"
+  st_all "ss-$src" "phase=standby suppress=0 suppress_key= suppress_win= suppress_resets=0 suppress_takeover=0 skip=0 skip_key= skip_win= skip_resets=0 ledger= dirty=1"
   ck "ss-$src-notice" "rc=0 out=$NOTICE_OFF" "rc=$RC out=$(cat "$T/out")"
 done
 # the window's skip alone is something of an old flow too (#98)
@@ -153,7 +157,7 @@ TMUX="$T/sock,1,0" TMUX_PANE=%3 send SessionStart --arg source compact
 no_stdout "ss-notice-compact-quiet"
 bash -c 'sleep 3600; :' claude -p 'fix it' & HP=$!; sleep 0.2
 KILLS+=("$HP" "$(pgrep -P "$HP")")   # the sleep under it too, or it outlives the test
-IC_CLAUDE_PID=$HP TMUX="$T/sock,1,0" TMUX_PANE=%3 send SessionStart --arg source startup
+SC_CLAUDE_PID=$HP TMUX="$T/sock,1,0" TMUX_PANE=%3 send SessionStart --arg source startup
 no_stdout "ss-notice-headless-quiet"
 send SessionStart --arg source startup
 [ -e "$SDIR/smart-compact-state" ] && st_all "ss-clean-standby" "phase=standby dirty=0" || pass "ss-clean-standby" "no state"
@@ -193,7 +197,7 @@ send SessionStart --arg source compact
 ck "session-start-no-mux-compact" "|rc=0 out=" "$(st mux)|rc=$RC out=$(cat "$T/out")"
 # a claude -p has no multiplexer either
 set_state phase=standby mux="tmux /old/sock %9"
-IC_CLAUDE_PID=$HP TMUX="$T/sock,1,0" TMUX_PANE=%3 send SessionStart --arg source startup
+SC_CLAUDE_PID=$HP TMUX="$T/sock,1,0" TMUX_PANE=%3 send SessionStart --arg source startup
 ck "session-start-headless-no-mux" "" "$(st mux)"
 # no state file and no multiplexer: nothing is created
 rm -rf "$SDIR"
@@ -227,12 +231,37 @@ send UserPromptSubmit --arg prompt "do something else"
 st_all "prompt-armed-stays" "phase=armed suppress=0 skip=1 pending_inject=x dirty=3 armed_key=K"
 no_stdout "prompt-armed-stays-quiet"
 # (a takeover keeps the window's skip, #98: only SessionStart, a new window and resume end it)
-for ph in waiting to-compact compacting continuing; do
+for ph in waiting to-compact continuing; do
   set_state phase=$ph skip=1 pending_inject=x
   send UserPromptSubmit --arg prompt "do something else"
   st_all "takeover-$ph" "phase=standby suppress=1 skip=1 pending_inject="
+  ck "takeover-$ph-marked" "1" "$(st suppress_takeover)"
   no_stdout "takeover-$ph-quiet"
 done
+# compacting (the flow's own compact already on): the compact goes on as a takeover's compact, so its PostCompact
+# still asks the planned query and sends no 繼續 (user_compact); the suppress and the mark are the takeover's
+set_state phase=compacting kind=planned skip=1 pending_inject=x
+send UserPromptSubmit --arg prompt "do something else"
+st_all "takeover-compacting" "phase=compacting kind=planned user_compact=1 suppress=1 suppress_takeover=1 skip=1 pending_inject="
+no_stdout "takeover-compacting-quiet"
+# ... also when PreCompact moved to-compact to compacting between the prompt's first lock and its takeover (here:
+# while the takeover asks the helper for its window)
+set_state phase=to-compact armed_key=ARMK armed_win=5h armed_resets=9
+STUB_SIDE='[ "$1" = current ] && printf "phase=compacting\nkind=planned\n" >> "'"$SDIR"'/smart-compact-state"; true' send UserPromptSubmit --arg prompt "do something else"
+st_all "takeover-precompact-between" "phase=compacting user_compact=1 suppress=1 suppress_takeover=1"
+# ... but a user_compact already on (the user's compact from paused) is taken over as before
+set_state phase=compacting kind=planned user_compact=1
+send UserPromptSubmit --arg prompt "do something else"
+st_all "takeover-compacting-user-compact" "phase=standby user_compact=0 suppress=1"
+# ... and the compact is kept when its PostCompact moves on to waiting while the takeover asks the helper for its
+# window: the prompt's first lock already made it the takeover's compact
+set_state phase=compacting kind=planned armed_key=ARMK armed_win=5h armed_resets=9
+STUB_SIDE='[ "$1" = current ] && printf "phase=waiting\nkind=planned\npc_pid='"$CLEAN_PID"'\n" >> "'"$SDIR"'/smart-compact-state"; true' send UserPromptSubmit --arg prompt "do something else"
+st_all "takeover-compacting-then-waiting" "phase=waiting user_compact=1 suppress=1 suppress_takeover=1"
+# ... also when the prompt's first lock saw to-compact and both PreCompact and PostCompact ran during the helper
+set_state phase=to-compact armed_key=ARMK armed_win=5h armed_resets=9
+STUB_SIDE='[ "$1" = current ] && printf "phase=waiting\nkind=planned\npc_pid='"$CLEAN_PID"'\n" >> "'"$SDIR"'/smart-compact-state"; true' send UserPromptSubmit --arg prompt "do something else"
+st_all "takeover-to-compact-then-waiting" "phase=waiting user_compact=1 suppress=1 suppress_takeover=1"
 # stopped: the user talking pauses the flow before its compact instead of giving it up (no suppress);
 # paused stays paused, whatever the user says
 set_state phase=stopped skip=1 dirty=2 armed_key=K armed_win=5h armed_resets=123
@@ -274,14 +303,35 @@ send UserPromptSubmit --arg prompt "x"
 st_all "takeover-helper-error" "suppress_key=ARMK suppress_win=7d suppress_resets=777"
 printf 'usage KEY1 50 %s 20 %s 97 99 120 3\n' $((NOW + 9000)) $((NOW + 90000)) > "$T/current"
 
-# ---- __ic_takeover with a stale expected phase changes nothing ----
-tk() {  # tk <expected> [arg]: runs the hook's __ic_takeover on the current state, prints its rc
+# ---- only the user talking marks the suppress as a takeover's (suppress_takeover) ----
+# The suppress any other way sets, and every way that clears it, leaves the mark 0 (a stale 1 here shows it).
+set_state phase=to-compact phase_at=$(( $(date +%s) - 121 )) suppress_takeover=1 armed_key=ARMK
+send Stop
+st_all "takeover-mark-not-on-timeout" "phase=standby suppress=1 suppress_takeover=0"
+for ph in waiting continuing compacting; do
+  set_state phase=$ph suppress_takeover=1
+  send PreCompact --arg trigger manual
+  st_all "takeover-mark-not-on-foreign-compact-$ph" "phase=standby suppress=1 suppress_takeover=0"
+done
+set_state phase=to-compact suppress_takeover=1 armed_key=ARMK
+send UserPromptSubmit --arg prompt "/smart-compact-skip"
+st_all "takeover-mark-not-on-skip" "phase=standby suppress=1 skip=1 suppress_takeover=0"
+set_state phase=continuing suppress=1 suppress_key=K suppress_takeover=1
+send UserPromptSubmit --arg prompt "繼續"
+st_all "takeover-mark-cleared-by-continue" "phase=standby suppress=0 suppress_takeover=0"
+set_state phase=standby suppress=1 suppress_key=K suppress_takeover=1
+send UserPromptSubmit --arg prompt "/smart-compact-resume"
+st_all "takeover-mark-cleared-by-resume" "phase=standby suppress=0 suppress_takeover=0"
+set_state phase=standby suppress=1 suppress_key=K suppress_takeover=1
+send SessionStart --arg source startup
+st_all "takeover-mark-cleared-by-session-start" "phase=standby suppress=0 suppress_takeover=0"
+
+# ---- __planned_takeover with a stale expected phase changes nothing ----
+tk() {  # tk <expected> [arg]: runs the hook's __planned_takeover on the current state, prints its rc
   bash -c '
-    . "$1/common-helpers.sh"; __HWAP_HELPER="$1/hwap-helper.sh"
+    . "$1/hooks/smart-compact-planned.sh"; __HELPER_PATH="$1/hwap-helper.sh"
     SDIR="$2" TPATH="$3" CWD="$4" LOCK="$2/smart-compact-state.lock"
-    __IC_IN_CS=0 __IC_SIGNALED=0
-    eval "$(sed -n "/^__cs_lock() {/,/^}/p; /^__cs_unlock() {/p; /^__cs_leave() {/,/^}/p; /^__hist_path() {/,/^}/p; /^__ic_takeover() {/,/^}/p" "$1/hooks/smart-compact-planned.sh")"
-    __ic_takeover "${@:5}"; echo "rc=$?"' _ "$T" "$SDIR" "$TP" "$T/cwd" "$@"
+    __planned_takeover "${@:5}"; echo "rc=$?"' _ "$T" "$SDIR" "$TP" "$T/cwd" "$@"
 }
 set_state phase=armed dirty=2 armed_key=ARMK
 ck "takeover-stale" "rc=1" "$(tk to-compact)"
@@ -303,6 +353,23 @@ for exp in nonstandby queued; do
   ck "takeover-forced-owned-$exp" "rc=1" "$(tk "$exp")"
   ck "takeover-forced-owned-$exp-bytes" "$before" "$(cksum < "$SDIR/smart-compact-state")"
 done
+# the window comes from __takeover_window (current + the budget), not from armed_*: with no armed_* at all the
+# suppress still names the budget's account and window; with no budget (no history) or a helper error, armed_*
+# (here empty) stands in
+printf '1\tL\t1\tKEY1\t10\t1\t10\t1\t0\t10\t-\t0\t0\t0\t0\t0\t0\n' > "$HIST"   # c5=10: budget on 5h
+set_state phase=waiting
+ck "takeover-window-5h" "rc=0" "$(tk waiting)"
+st_all "takeover-window-5h-state" "phase=standby suppress=1 suppress_key=KEY1 suppress_win=5h suppress_resets=$((NOW + 9000))"
+printf '1\tL\t1\tKEY1\t10\t1\t10\t1\t0\t-\t1\t0\t0\t0\t0\t0\t0\n' > "$HIST"   # c7=1: budget on 7d
+set_state phase=to-compact
+ck "takeover-window-7d" "rc=0" "$(tk to-compact)"
+st_all "takeover-window-7d-state" "phase=standby suppress=1 suppress_key=KEY1 suppress_win=7d suppress_resets=$((NOW + 90000))"
+printf 'error:cswap_failed\n' > "$T/current"
+set_state phase=waiting armed_key=ARMK armed_win=7d armed_resets=777
+ck "takeover-window-helper-error" "rc=0" "$(tk waiting)"
+st_all "takeover-window-helper-error-state" "phase=standby suppress=1 suppress_key=ARMK suppress_win=7d suppress_resets=777"
+printf 'usage KEY1 50 %s 20 %s 97 99 120 3\n' $((NOW + 9000)) $((NOW + 90000)) > "$T/current"
+rm -f "$HIST"
 
 # ---- commands ----
 # The old skill markers and /smart-compact-exempt are ordinary prompts now (#98): in stopped they pause
@@ -395,6 +462,108 @@ set_state phase=standby phase_at=$(( $(date +%s) - 100000 ))
 send Stop
 st_all "ttl-standby-none" "phase=standby suppress=0"
 
+# A waiting whose PostCompact is gone (SIGKILL runs no trap) times out at the next event like the other phases:
+# standby, suppress from armed_*
+pstart() { local s; s="$(cat "/proc/$1/stat" 2>/dev/null)" || return 0; s="${s##*) }"; set -- $s; echo "${20}"; }
+# wait_state <pc_pid> <pc_start>: this flow's waiting with that PostCompact
+wait_state() { set_state phase=waiting kind=planned pc_pid="$1" pc_start="$2" armed_key=ARMK armed_win=5h armed_resets=55; }
+GONE="phase=standby kind= suppress=1 suppress_key=ARMK suppress_win=5h suppress_resets=55 pc_pid=0 pc_start=0"
+sleep 0 & PC_DEAD=$!; wait "$PC_DEAD"
+for ev in SessionStart UserPromptSubmit Stop PostToolUse Notification; do
+  wait_state "$PC_DEAD" 12345
+  case "$ev" in
+    SessionStart) send "$ev" --arg source compact ;;
+    UserPromptSubmit) send "$ev" --arg prompt "hello" ;;
+    *) send "$ev" ;;
+  esac
+  st_all "ttl-waiting-gone-$ev" "$GONE"
+  no_stdout "ttl-waiting-gone-$ev-quiet"
+done
+wait_state "$CLEAN_PID" "$(pstart "$CLEAN_PID")"
+send Stop
+st_all "ttl-waiting-alive" "phase=waiting kind=planned suppress=0 pc_pid=$CLEAN_PID"
+# a start time that is not known (0) only asks whether the pid runs
+wait_state "$CLEAN_PID" 0
+send Stop
+st_all "ttl-waiting-alive-start-unknown" "phase=waiting kind=planned suppress=0 pc_pid=$CLEAN_PID"
+wait_state 0 0
+send Stop
+st_all "ttl-waiting-no-pid" "$GONE"
+# a pid that is another process now (its start time is not the PostCompact's) counts as gone
+wait_state "$CLEAN_PID" 1
+send Stop
+st_all "ttl-waiting-pid-reused" "$GONE"
+# a PostCompact that exited but was never reaped (a zombie: its parent does not wait for it) is gone
+bash -c 'sleep 0 & echo $! > "$1"; exec sleep 300' _ "$T/zombie" & ZP=$!; KILLS+=("$ZP")
+for ((i = 0; i < 50; i++)); do z="$(cat "$T/zombie" 2>/dev/null)"; [ -n "$z" ] && [ "$(sed 's/.*) //; s/ .*//' "/proc/$z/stat" 2>/dev/null)" = Z ] && break; sleep 0.1; done
+wait_state "$z" "$(pstart "$z")"
+send Stop
+st_all "ttl-waiting-zombie" "$GONE"
+# The timed-out waiting leaves the round the way its gate would have: its line goes, and the board too when nothing
+# is left of it (no line, no unexpired claim). Its own list file goes as well.
+BRD="$SC_TMP_BASE/smart-compact-round" ENDED="$SC_TMP_BASE/smart-compact-round.ended" LST="$SC_TMP_BASE/smart-compact-round-list.sess1"
+# board <line>...: a board (round g1) with these lines after started/gen, and this session's list file
+board() { local now; now=$(date +%s); mkdir -p "$SC_TMP_BASE"; { printf 'started %s\ngen g1\n' "$now"; [ "$#" -eq 0 ] || printf '%s\n' "$@"; } > "$BRD"
+  printf '%s g1\nsidZ\tp\t-\tbusy\t-\n' "$now" > "$LST"; }
+have() { [ -e "$1" ] && echo present || echo absent; }
+lines() { grep -v -e '^started ' -e '^gen ' "$BRD" 2>/dev/null | sed 's/ [0-9]*$//' | tr '\n' ';'; }
+wait_state "$PC_DEAD" 12345; board "session sess1 compacted $NOW" "session other compacting $NOW"
+send Stop
+ck "ttl-waiting-board-left" "standby|session other compacting;|absent" "$(st phase)|$(lines)|$(have "$LST")"
+wait_state "$PC_DEAD" 12345; board "session sess1 compacted $NOW"; rm -f "$ENDED"
+send Stop
+ck "ttl-waiting-board-deleted" "standby|absent|present|absent" "$(st phase)|$(have "$BRD")|$(have "$ENDED")|$(have "$LST")"
+# another session holds an unexpired claim: the line goes, the board stays
+wait_state "$PC_DEAD" 12345; board "switching other:4242 $(date +%s)" "session sess1 compacted $NOW"
+send Stop
+ck "ttl-waiting-board-claim-kept" "standby|switching other:4242;" "$(st phase)|$(lines)"
+# a board with no line of this session (a forced round just made, nobody on it yet) is not this session's to delete
+wait_state "$PC_DEAD" 12345; board; BEFORE="$(cat "$BRD")"
+send Stop
+ck "ttl-waiting-board-without-self" "standby|same" "$(st phase)|$([ "$(cat "$BRD" 2>/dev/null)" = "$BEFORE" ] && echo same || echo changed)"
+# a PostCompact that still runs keeps its waiting, its line and its list file
+wait_state "$CLEAN_PID" "$(pstart "$CLEAN_PID")"; board "session sess1 compacted $NOW"
+send Stop
+ck "ttl-waiting-alive-board-kept" "waiting|session sess1 compacted;|present" "$(st phase)|$(lines)|$(have "$LST")"
+# only the compacted line the dead gate left is taken off: a compacting the forced flow's PreCompact marked first
+# (the entry runs both flows at once) stays, and so does the board it is alone on
+wait_state "$PC_DEAD" 12345; board "session sess1 compacting $NOW"
+send Stop
+ck "ttl-waiting-board-compacting-kept" "standby|session sess1 compacting;" "$(st phase)|$(lines)"
+# the next event is a PreCompact (a /compact or an auto-compact): the session ends up compacting on the board, in
+# whichever order the two flows run
+wait_state "$PC_DEAD" 12345; board "session sess1 compacted $NOW" "session other compacting $NOW"
+send PreCompact --arg trigger manual
+ck "ttl-waiting-precompact" "suppress=1 ARMK|session other compacting;session sess1 compacting;" \
+  "suppress=$(st suppress) $(st suppress_key)|$(grep '^session ' "$BRD" 2>/dev/null | sed 's/ [0-9]*$//' | sort | tr '\n' ';')"
+# ... also as the board's only line, with another gate holding the right to switch: the line never leaves the board,
+# so that gate cannot switch while this session compacts. Each order of the two flows is pinned with pflow.
+# pflow <planned|forced> <event> [jq --arg pairs]: runs one flow script directly, the way the entry starts it
+pflow() {
+  local f="$1" ev="$2"; shift 2
+  jq -n --arg ev "$ev" --arg tp "$TP" --arg cwd "$T/cwd" "$@" \
+    '{session_id: "sess1", transcript_path: $tp, cwd: $cwd, hook_event_name: $ev} + ($ARGS.named | del(.ev, .tp, .cwd))' \
+    | "$BASH" "$T/hooks/smart-compact-$f.sh" >/dev/null 2>&1
+}
+CLAIM="switching other:4242 $(date +%s)"
+for order in planned-first forced-first; do
+  wait_state "$PC_DEAD" 12345; board "$CLAIM" "session sess1 compacted $NOW"
+  case "$order" in
+    planned-first) pflow planned PreCompact --arg trigger manual; mid="$(lines)"; pflow forced PreCompact --arg trigger manual ;;
+    forced-first) pflow forced PreCompact --arg trigger manual; mid="$(lines)"; pflow planned PreCompact --arg trigger manual ;;
+  esac
+  ck "ttl-waiting-precompact-only-line-$order" "standby|switching other:4242;session sess1 compacting;|switching other:4242;session sess1 compacting;" "$(st phase)|$mid|$(lines)"
+done
+# the same through the entry, without a claim: the board stays with the session compacting on it
+wait_state "$PC_DEAD" 12345; board "session sess1 compacted $NOW"
+send PreCompact --arg trigger manual
+ck "ttl-waiting-precompact-only-line" "standby|session sess1 compacting;" "$(st phase)|$(lines)"
+# the next event is a prompt: the session leaves the round, the other session's line stays
+wait_state "$PC_DEAD" 12345; board "session sess1 compacted $NOW" "session other compacting $NOW"
+send UserPromptSubmit --arg prompt "hello"
+ck "ttl-waiting-prompt-board-left" "standby|session other compacting;|absent" "$(st phase)|$(lines)|$(have "$LST")"
+rm -f "$BRD" "$LST"
+
 # ---- robustness ----
 for ev in Stop PostToolUse Notification PostCompact SessionStart UserPromptSubmit PreCompact Bogus; do
   # PostToolUse in armed may legitimately print (see below); waiting only records
@@ -409,6 +578,38 @@ mv "$T/common-helpers.sh.bak" "$T/common-helpers.sh"
 # the entry exits 1 here (the old planned script exited 0): the user sees the message either way and no flow runs
 ck "no-library-exit" "1" "$rc"
 grep -q 'common-helpers.sh not found' "$T/err" && pass "no-library-message" ok || bad "no-library-message" "stderr names the library" "$(cat "$T/err")"
+# each flow run on its own without its library: rc 1 and one message naming the file that is missing, so a broken
+# hook is seen (not a silent 0)
+for lib in smart-compact-common.sh common-helpers.sh; do
+  for flow in planned forced; do
+    mv "$T/$lib" "$T/$lib.off"
+    printf '%s' '{"hook_event_name":"Stop","session_id":"s1"}' | "$BASH" "$T/hooks/smart-compact-$flow.sh" >"$T/out" 2>"$T/err"; rc=$?
+    mv "$T/$lib.off" "$T/$lib"
+    ck "no-library-$flow-${lib%.sh}" "rc=1 out= err=smart-compact: $lib not found" "rc=$rc out=$(cat "$T/out") err=$(cat "$T/err")"
+  done
+done
+# ... and with a common-helpers.sh older than the rest of the library (here: one that defines nothing),
+# which the role leaves for a moment while it replaces the files: rc 1, nothing runs, and the message says just that
+for flow in planned forced; do
+  mv "$T/common-helpers.sh" "$T/common-helpers.sh.off"; : > "$T/common-helpers.sh"
+  printf '%s' '{"hook_event_name":"Stop","session_id":"s1"}' | "$BASH" "$T/hooks/smart-compact-$flow.sh" >"$T/out" 2>"$T/err"; rc=$?
+  mv -f "$T/common-helpers.sh.off" "$T/common-helpers.sh"
+  ck "older-common-helpers-$flow" "rc=1 out= err=smart-compact: common-helpers.sh is older than smart-compact-common.sh" "rc=$rc out=$(cat "$T/out") err=$(cat "$T/err")"
+done
+# ... also one that lacks only the newest function this library needs (an earlier version deployed on its own)
+for flow in planned forced; do
+  cp "$T/common-helpers.sh" "$T/common-helpers.sh.off"; sed -i 's/^__pid_alive() {/__pid_alive_gone() {/' "$T/common-helpers.sh"
+  printf '%s' '{"hook_event_name":"Stop","session_id":"s1"}' | "$BASH" "$T/hooks/smart-compact-$flow.sh" >"$T/out" 2>"$T/err"; rc=$?
+  mv -f "$T/common-helpers.sh.off" "$T/common-helpers.sh"
+  ck "older-common-helpers-newest-$flow" "rc=1 out= err=smart-compact: common-helpers.sh is older than smart-compact-common.sh" "rc=$rc out=$(cat "$T/out") err=$(cat "$T/err")"
+done
+# ... and one whose state has no suppress_takeover yet: the hook would neither read nor write it back
+for flow in planned forced; do
+  cp "$T/common-helpers.sh" "$T/common-helpers.sh.off"; sed -i 's/ suppress_takeover / /g' "$T/common-helpers.sh"
+  printf '%s' '{"hook_event_name":"Stop","session_id":"s1"}' | "$BASH" "$T/hooks/smart-compact-$flow.sh" >"$T/out" 2>"$T/err"; rc=$?
+  mv -f "$T/common-helpers.sh.off" "$T/common-helpers.sh"
+  ck "older-common-helpers-state-field-$flow" "rc=1 out= err=smart-compact: common-helpers.sh is older than smart-compact-common.sh" "rc=$rc out=$(cat "$T/out") err=$(cat "$T/err")"
+done
 # no jq: the Python fallback reads the same fields
 mkdir -p "$T/nojq"
 for b in bash dirname basename cat date mktemp mv rm mkdir flock sed awk head id python3 tr git cp sleep; do
@@ -441,11 +642,11 @@ git -C "$R" init -q
 printf '### Task 1: a\n### Task 2: b\n### Task 3: c\n### Task 4: d\n' > "$R/docs/plan.md"
 RP="$(cd "$R" && pwd -P)"
 LED="$R/.superpowers/sdd/ws/progress.md"; LEDP="$RP/.superpowers/sdd/ws/progress.md"
-RHIST="$IC_TMP_BASE/$(printf '%s' "$RP" | sed 's/[^A-Za-z0-9]/-/g')/smart-compact-history"
+RHIST="$SC_TMP_BASE/$(printf '%s' "$RP" | sed 's/[^A-Za-z0-9]/-/g')/smart-compact-history"
 R5=$((NOW + 9000)) R7=$((NOW + 90000))
 printf 'usage KEY1 50 %s 20 %s 97 99 120 3\n' $R5 $R7 > "$T/current"
-PAUSE="$(bash -c '. "$1"; printf %s "$SMART_COMPACT_PAUSE_TEXT"' _ "$T/common-helpers.sh")"
-CANCEL="$(bash -c '. "$1"; printf %s "$SMART_COMPACT_CANCEL_TEXT"' _ "$T/common-helpers.sh")"
+PAUSE="$(bash -c '. "$1"; printf %s "$SMART_COMPACT_PAUSE_TEXT"' _ "$T/hooks/smart-compact-planned.sh")"
+CANCEL="$(bash -c '. "$1"; printf %s "$SMART_COMPACT_CANCEL_TEXT"' _ "$T/hooks/smart-compact-planned.sh")"
 # ledger <N...>: the ledger with these tasks complete
 ledger() { { printf '# SDD ledger — plan: docs/plan.md\n'; for n in "$@"; do printf 'Task %s: complete (ok)\n' "$n"; done; } > "$LED"; }
 # seed <c5> [<done>]: history with one other-ledger line of KEY1 carrying c5 (budget
@@ -904,7 +1105,7 @@ printf '%s\n❯%s\n%s\n' "$RULE" "$NB" "$RULE" > "$T/screen-empty"
 printf '%s\n❯%sTry "fix lint errors"\n%s\n' "$RULE" "$NB" "$RULE" > "$T/screen-placeholder"
 printf '%s\n❯%sdraft text\n%s\n' "$RULE" "$NB" "$RULE" > "$T/screen-draft"
 : > "$T/screen-none"
-COMPACT="$(bash -c '. "$1"; printf %s "$SMART_COMPACT_PLANNED_COMPACT_TEXT"' _ "$T/common-helpers.sh")"
+COMPACT="$(bash -c '. "$1"; printf %s "$SMART_COMPACT_PLANNED_COMPACT_TEXT"' _ "$T/hooks/smart-compact-planned.sh")"
 CR=$'\r'
 sent() { grep ' send-keys ' "$FAKE_LOG" 2>/dev/null; }
 # idle <screen> <cursor> [phase state...]: an idle_prompt in `stopped` from the repo
@@ -958,6 +1159,10 @@ idle empty "2 1 0"
 ck "idle-unsure-cursor-nothing-sent" "" "$(sent)"
 st_all "idle-unsure-cursor-takeover" "phase=standby suppress=1 inputbox_fail=1"
 unset FAKE_FAIL_CURSOR
+# tmux's copy mode (#128): the planned flow typing into its own session does not leave it, so it is unsure as before
+idle empty "2 1 1"
+ck "planned-copy-mode-not-left" "" "$(sent)"
+st_all "planned-copy-mode-takeover" "phase=standby suppress=1 inputbox_fail=1"
 idle none "2 1 0"
 ck "idle-unsure-nobox-nothing-sent" "" "$(sent)"
 st_all "idle-unsure-nobox-takeover" "phase=standby suppress=1 inputbox_fail=1"
@@ -1034,7 +1239,7 @@ rm -f "$T/pause-once"
 FAKE_ON_CAPTURE="$T/pause-now" idle empty "2 1 0"
 ck "race-pause-vs-idle-nothing-sent" "" "$(sent)"
 st_all "race-pause-vs-idle-state" "phase=paused kind=planned pause=1 suppress=0"
-ck "race-pause-vs-idle-pause-ran" "$(jq -cn --arg r "$(bash -c '. "$1"; printf %s "$SMART_COMPACT_PAUSE_REPLY_PAUSED"' _ "$T/common-helpers.sh")" '{decision: "block", reason: $r}')" "$(jq -c . "$T/pause-now.out" 2>&1)"
+ck "race-pause-vs-idle-pause-ran" "$(jq -cn --arg r "$(bash -c '. "$1"; printf %s "$SMART_COMPACT_PAUSE_REPLY_PAUSED"' _ "$T/hooks/smart-compact-planned.sh")" '{decision: "block", reason: $r}')" "$(jq -c . "$T/pause-now.out" 2>&1)"
 # stopped's 80 s (the default threshold: the tests' config sets none) run out between idle_prompt's box check and its lock (the injection moves phase_at
 # back, as if the clock had crossed the limit there): the locked re-read applies the timeout, so the
 # session is not both back in standby (where another session may nudge it) and sent its own /compact
@@ -1050,15 +1255,15 @@ unset FAKE_SCREEN FAKE_CURSOR
 # ---- PostCompact: switch, wait, continue ----
 # The hook runs in the background (it may wait for the gate); pc_wait collects it.
 FAKE_SCREEN="$T/screen-empty" FAKE_CURSOR="2 1 0"; export FAKE_SCREEN FAKE_CURSOR
-PCH="$SDIR/checkpoint-hold-until"; GH="$IC_TMP_BASE/hwap-hold-until"
+PCH="$SDIR/checkpoint-hold-until"; GH="$SC_TMP_BASE/hwap-hold-until"
 # pchist <c5 of KEY1> [<c5 of KEY2>]: history of the cwd's project (5h only)
 pchist() {
   mkdir -p "$(dirname "$HIST")"
   printf '1\tL\t1\tKEY1\t10\t1\t10\t1\t0\t%s\t-\t0\t0\t0\t0\t0\t0\n' "$1" > "$HIST"
   [ -z "${2:-}" ] || printf '1\tL\t1\tKEY2\t10\t1\t10\t1\t0\t%s\t-\t0\t0\t0\t0\t0\t0\n' "$2" >> "$HIST"
 }
-# new_claude: a fresh claude stand-in in IC_CLAUDE_PID (CLAUDE_PID), so a row can kill it
-new_claude() { env -i sleep 3600 & CLAUDE_PID=$!; KILLS+=("$CLAUDE_PID"); export IC_CLAUDE_PID=$CLAUDE_PID; }
+# new_claude: a fresh claude stand-in in SC_CLAUDE_PID (CLAUDE_PID), so a row can kill it
+new_claude() { env -i sleep 3600 & CLAUDE_PID=$!; KILLS+=("$CLAUDE_PID"); export SC_CLAUDE_PID=$CLAUDE_PID; }
 # pc_bg [state...]: phase compacting (plus these keys), then the hook in the background (HPID)
 pc_bg() {
   set_state phase=compacting "$@"; : > "$FAKE_LOG"; rm -f "$PCH" "$GH"
@@ -1121,12 +1326,12 @@ no_stdout "pc-switch-quiet"
 pchist 20 10; pc_cur $R5
 printf '1 KEY1 1 1 50 %s 20 %s 1 1\n2 KEY2 0 1 10 %s 20 %s 1 1\n3 KEY3 0 1 10 %s 20 %s 1 1\n' $R5 $R7 $R5 $R7 $R5 $R7 > "$T/accounts"
 echo 'switch 3' > "$T/planned"
-printf 'started %s\n' "$(date +%s)" > "$IC_TMP_BASE/smart-compact-round"
+printf 'started %s\n' "$(date +%s)" > "$SC_TMP_BASE/smart-compact-round"
 export STUB_SIDE="\"$T/apply-switch\""
 pc_bg; pc_wait 10
 unset STUB_SIDE
-BOARD_AFTER="$(absent "$IC_TMP_BASE/smart-compact-round")"
-rm -f "$IC_TMP_BASE/smart-compact-round"
+BOARD_AFTER="$(absent "$SC_TMP_BASE/smart-compact-round")"
+rm -f "$SC_TMP_BASE/smart-compact-round"
 : > "$T/accounts"; : > "$T/planned"
 ck "pick-switch-joins-round-rc" "0" "$RC"
 ck "pick-switch-joins-round" "cswap switch 3" "$(switched)"
@@ -1140,19 +1345,19 @@ ck "pick-switch-joins-round-sent" "$EXP_CONT" "$(sent)"
 pchist 20 10; pc_cur $R5
 printf '1 KEY1 1 1 50 %s 20 %s 1 1\n2 KEY2 0 1 10 %s 20 %s 1 1\n3 KEY3 0 1 10 %s 20 %s 1 1\n' $R5 $R7 $R5 $R7 $R5 $R7 > "$T/accounts"
 echo 'switch 3' > "$T/planned"
-rm -f "$IC_TMP_BASE/smart-compact-round"
+rm -f "$SC_TMP_BASE/smart-compact-round"
 export SMART_COMPACT_ROUND_POLL_SEC=1
-export STUB_SIDE='[ "$1" = planned ] && [ ! -e "$IC_TMP_BASE/smart-compact-round" ] && printf "started %s\nsession other compacting %s\n" "$(date +%s)" "$(date +%s)" > "$IC_TMP_BASE/smart-compact-round"; "'"$T"'/apply-switch"'
+export STUB_SIDE='[ "$1" = planned ] && [ ! -e "$SC_TMP_BASE/smart-compact-round" ] && printf "started %s\nsession other compacting %s\n" "$(date +%s)" "$(date +%s)" > "$SC_TMP_BASE/smart-compact-round"; "'"$T"'/apply-switch"'
 pc_bg; until_ok 5 in_sleep
 sleep 1.5
-ck "pick-switch-joins-round-waits" "|present|waiting" "$(switched)|$(absent "$IC_TMP_BASE/smart-compact-round")|$(st phase)"
-ck "pick-switch-joins-round-list-written" "present" "$(absent "$IC_TMP_BASE/smart-compact-round-list.sess1")" "the waiting gate wrote this session's list file for the statusline"
+ck "pick-switch-joins-round-waits" "|present|waiting" "$(switched)|$(absent "$SC_TMP_BASE/smart-compact-round")|$(st phase)"
+ck "pick-switch-joins-round-list-written" "present" "$(absent "$SC_TMP_BASE/smart-compact-round-list.sess1")" "the waiting gate wrote this session's list file for the statusline"
 printf 'phase=standby\n' >> "$SDIR/smart-compact-state"
 pc_wait 8
 unset STUB_SIDE SMART_COMPACT_ROUND_POLL_SEC
-ck "list-dropped-on-abort-planned" "absent" "$(absent "$IC_TMP_BASE/smart-compact-round-list.sess1")" "the user took the session back (standby): the gate aborts, and the list file is gone while the board stays"
-BOARD_MARK="$(grep -c '^session sess1 ' "$IC_TMP_BASE/smart-compact-round" 2>/dev/null)|$(grep -c '^session other ' "$IC_TMP_BASE/smart-compact-round" 2>/dev/null)"
-rm -f "$IC_TMP_BASE/smart-compact-round"
+ck "list-dropped-on-abort-planned" "absent" "$(absent "$SC_TMP_BASE/smart-compact-round-list.sess1")" "the user took the session back (standby): the gate aborts, and the list file is gone while the board stays"
+BOARD_MARK="$(grep -c '^session sess1 ' "$SC_TMP_BASE/smart-compact-round" 2>/dev/null)|$(grep -c '^session other ' "$SC_TMP_BASE/smart-compact-round" 2>/dev/null)"
+rm -f "$SC_TMP_BASE/smart-compact-round"
 : > "$T/accounts"; : > "$T/planned"
 ck "pick-switch-joins-round-abort-rc" "0" "$RC"
 ck "pick-switch-joins-round-abort-switched" "" "$(switched)"
@@ -1166,9 +1371,9 @@ ck "pick-switch-joins-round-abort-left" "0|1" "$BOARD_MARK"
 pchist 20 10; pc_cur $R5
 printf '1 KEY1 1 1 50 %s 20 %s 1 1\n2 KEY2 0 1 10 %s 20 %s 1 1\n3 KEY3 0 1 10 %s 20 %s 1 1\n' $R5 $R7 $R5 $R7 $R5 $R7 > "$T/accounts"
 echo 'switch 3' > "$T/planned"
-rm -f "$IC_TMP_BASE/smart-compact-round"
+rm -f "$SC_TMP_BASE/smart-compact-round"
 export SMART_COMPACT_ROUND_POLL_SEC=30
-export STUB_SIDE='[ "$1" = planned ] && [ ! -e "$IC_TMP_BASE/smart-compact-round" ] && printf "started %s\nsession other compacting %s\n" "$(date +%s)" "$(date +%s)" > "$IC_TMP_BASE/smart-compact-round"; "'"$T"'/apply-switch"'
+export STUB_SIDE='[ "$1" = planned ] && [ ! -e "$SC_TMP_BASE/smart-compact-round" ] && printf "started %s\nsession other compacting %s\n" "$(date +%s)" "$(date +%s)" > "$SC_TMP_BASE/smart-compact-round"; "'"$T"'/apply-switch"'
 pc_bg; until_ok 5 in_sleep
 UPS_START=$(date +%s%N)
 jq -n --arg tp "$TP" --arg cwd "$T/cwd" \
@@ -1177,8 +1382,8 @@ jq -n --arg tp "$TP" --arg cwd "$T/cwd" \
 pc_wait 5
 UPS_MS=$(( ($(date +%s%N) - UPS_START) / 1000000 ))
 unset STUB_SIDE SMART_COMPACT_ROUND_POLL_SEC
-BOARD_MARK="$(sed -n 's/^session sess1 \([a-z]*\) .*/\1/p' "$IC_TMP_BASE/smart-compact-round" 2>/dev/null)|$(grep -c '^session other ' "$IC_TMP_BASE/smart-compact-round" 2>/dev/null)"
-rm -f "$IC_TMP_BASE/smart-compact-round" "$IC_TMP_BASE"/smart-compact-round-list.*
+BOARD_MARK="$(sed -n 's/^session sess1 \([a-z]*\) .*/\1/p' "$SC_TMP_BASE/smart-compact-round" 2>/dev/null)|$(grep -c '^session other ' "$SC_TMP_BASE/smart-compact-round" 2>/dev/null)"
+rm -f "$SC_TMP_BASE/smart-compact-round" "$SC_TMP_BASE"/smart-compact-round-list.*
 : > "$T/accounts"; : > "$T/planned"
 # (guard rows: -keeps-compacted, -nothing-sent and -standby pass on the hook before #101 too, there the
 # 30 s poll keeps the old hook from leaving the round within the row; -hook-ended and the short-poll row
@@ -1187,22 +1392,23 @@ ck "waiting-prompt-keeps-compacted" "compacted|1" "$BOARD_MARK"
 ck "waiting-prompt-hook-ended" "ended (ups rc=0 out=)" "$([ "$RC" != timeout ] && [ "$UPS_MS" -lt 5000 ] && echo ended || echo "still running ($RC, ${UPS_MS}ms)") (ups rc=$UPS_RC out=$(cat "$T/ups-out"))"
 ck "waiting-prompt-nothing-sent" "|" "$(switched)|$(sent)"
 st_all "waiting-prompt-standby" "phase=standby pc_pid=0"
+st_all "waiting-prompt-takeover-marked" "suppress=1 suppress_takeover=1"
 # (the same with a 1 s poll: a hook that only noticed the takeover at its next look would leave the round by
 # then; the prompt's SIGTERM gets there first, so the line stays)
 pchist 20 10; pc_cur $R5
 printf '1 KEY1 1 1 50 %s 20 %s 1 1\n2 KEY2 0 1 10 %s 20 %s 1 1\n3 KEY3 0 1 10 %s 20 %s 1 1\n' $R5 $R7 $R5 $R7 $R5 $R7 > "$T/accounts"
 echo 'switch 3' > "$T/planned"
-rm -f "$IC_TMP_BASE/smart-compact-round"
+rm -f "$SC_TMP_BASE/smart-compact-round"
 export SMART_COMPACT_ROUND_POLL_SEC=1
-export STUB_SIDE='[ "$1" = planned ] && [ ! -e "$IC_TMP_BASE/smart-compact-round" ] && printf "started %s\nsession other compacting %s\n" "$(date +%s)" "$(date +%s)" > "$IC_TMP_BASE/smart-compact-round"; "'"$T"'/apply-switch"'
+export STUB_SIDE='[ "$1" = planned ] && [ ! -e "$SC_TMP_BASE/smart-compact-round" ] && printf "started %s\nsession other compacting %s\n" "$(date +%s)" "$(date +%s)" > "$SC_TMP_BASE/smart-compact-round"; "'"$T"'/apply-switch"'
 pc_bg; until_ok 5 in_sleep
 jq -n --arg tp "$TP" --arg cwd "$T/cwd" \
   '{session_id: "sess1", transcript_path: $tp, cwd: $cwd, hook_event_name: "UserPromptSubmit", prompt: "look at this first"}' \
   | "$T/hooks/smart-compact.sh" > "$T/ups-out" 2>/dev/null
 pc_wait 5; sleep 1.5
 unset STUB_SIDE SMART_COMPACT_ROUND_POLL_SEC
-BOARD_MARK="$(sed -n 's/^session sess1 \([a-z]*\) .*/\1/p' "$IC_TMP_BASE/smart-compact-round" 2>/dev/null)|$(grep -c '^session other ' "$IC_TMP_BASE/smart-compact-round" 2>/dev/null)"
-rm -f "$IC_TMP_BASE/smart-compact-round" "$IC_TMP_BASE"/smart-compact-round-list.*
+BOARD_MARK="$(sed -n 's/^session sess1 \([a-z]*\) .*/\1/p' "$SC_TMP_BASE/smart-compact-round" 2>/dev/null)|$(grep -c '^session other ' "$SC_TMP_BASE/smart-compact-round" 2>/dev/null)"
+rm -f "$SC_TMP_BASE/smart-compact-round" "$SC_TMP_BASE"/smart-compact-round-list.*
 : > "$T/accounts"; : > "$T/planned"
 ck "waiting-prompt-keeps-compacted-short-poll" "compacted|1|" "$BOARD_MARK|$(sent)"
 # the prompt arrives while `cswap switch` runs: the switch is not cut halfway (the signal waits until the
@@ -1210,7 +1416,7 @@ ck "waiting-prompt-keeps-compacted-short-poll" "compacted|1|" "$BOARD_MARK|$(sen
 pchist 20 10; pc_cur $R5
 printf '1 KEY1 1 1 50 %s 20 %s 1 1\n2 KEY2 0 1 10 %s 20 %s 1 1\n' $R5 $R7 $R5 $R7 > "$T/accounts"
 echo 'switch 2' > "$T/planned"
-rm -f "$IC_TMP_BASE/smart-compact-round"
+rm -f "$SC_TMP_BASE/smart-compact-round"
 export STUB_SIDE="\"$T/apply-switch\"" STUB_SWITCH_SLEEP=2
 pc_bg; until_ok 5 switched
 jq -n --arg tp "$TP" --arg cwd "$T/cwd" \
@@ -1219,8 +1425,8 @@ jq -n --arg tp "$TP" --arg cwd "$T/cwd" \
 pc_wait 8
 unset STUB_SIDE STUB_SWITCH_SLEEP
 ACTIVE="$(awk '$3 == 1 { print $1 }' "$T/accounts")"
-BOARD_AFTER="$(absent "$IC_TMP_BASE/smart-compact-round")"
-rm -f "$IC_TMP_BASE/smart-compact-round" "$IC_TMP_BASE"/smart-compact-round-list.*
+BOARD_AFTER="$(absent "$SC_TMP_BASE/smart-compact-round")"
+rm -f "$SC_TMP_BASE/smart-compact-round" "$SC_TMP_BASE"/smart-compact-round-list.*
 : > "$T/accounts"; : > "$T/planned"
 ck "waiting-prompt-during-switch" "active=2 board=absent rc=1 sent=" "active=$ACTIVE board=$BOARD_AFTER rc=$RC sent=$(sent)"
 st_all "waiting-prompt-during-switch-state" "phase=standby suppress=1 pc_pid=0"
@@ -1241,16 +1447,16 @@ ck "waiting-prompt-pid-not-signalled" "alive|alive" "$(kill -0 "$CLEAN_PID" 2>/d
 pchist 20 10; pc_cur $R5
 printf '1 KEY1 1 1 50 %s 20 %s 1 1\n2 KEY2 0 1 10 %s 20 %s 1 1\n3 KEY3 0 1 10 %s 20 %s 1 1\n' $R5 $R7 $R5 $R7 $R5 $R7 > "$T/accounts"
 echo 'switch 3' > "$T/planned"
-rm -f "$IC_TMP_BASE/smart-compact-round" "$IC_TMP_BASE"/smart-compact-round-list.*
+rm -f "$SC_TMP_BASE/smart-compact-round" "$SC_TMP_BASE"/smart-compact-round-list.*
 export SMART_COMPACT_ROUND_POLL_SEC=1
-export STUB_SIDE='[ "$1" = planned ] && [ ! -e "$IC_TMP_BASE/smart-compact-round" ] && printf "started %s\nsession other compacting %s\n" "$(date +%s)" "$(date +%s)" > "$IC_TMP_BASE/smart-compact-round"; "'"$T"'/apply-switch"'
+export STUB_SIDE='[ "$1" = planned ] && [ ! -e "$SC_TMP_BASE/smart-compact-round" ] && printf "started %s\nsession other compacting %s\n" "$(date +%s)" "$(date +%s)" > "$SC_TMP_BASE/smart-compact-round"; "'"$T"'/apply-switch"'
 pc_bg; until_ok 5 in_sleep
 sleep 1.5
-TERM_BEFORE="$(absent "$IC_TMP_BASE/smart-compact-round-list.sess1")"
+TERM_BEFORE="$(absent "$SC_TMP_BASE/smart-compact-round-list.sess1")"
 kill -TERM "$HPID"; pc_wait 3
 unset STUB_SIDE SMART_COMPACT_ROUND_POLL_SEC
-TERM_AFTER="$(absent "$IC_TMP_BASE/smart-compact-round-list.sess1")|$(absent "$IC_TMP_BASE/smart-compact-round")"
-rm -f "$IC_TMP_BASE/smart-compact-round" "$IC_TMP_BASE"/smart-compact-round-list.*
+TERM_AFTER="$(absent "$SC_TMP_BASE/smart-compact-round-list.sess1")|$(absent "$SC_TMP_BASE/smart-compact-round")"
+rm -f "$SC_TMP_BASE/smart-compact-round" "$SC_TMP_BASE"/smart-compact-round-list.*
 : > "$T/accounts"; : > "$T/planned"
 ck "list-dropped-on-signal-planned" "present|1|absent|present" "$TERM_BEFORE|$RC|$TERM_AFTER" "a planned hook waiting in a round gets TERM: it exits 1, its list file is gone, the board stays"
 
@@ -1347,7 +1553,7 @@ ck "pc-claude-gone-gate-rc" "0" "$RC"
 ck "pc-claude-gone-gate-acted-in-wait" "in-wait" "$acted"
 ck "pc-claude-gone-gate-nothing-sent" "" "$(sent)"
 ck "pc-claude-gone-gate-hold-gone" "absent" "$(absent "$GH")"
-export IC_CLAUDE_PID=$CLEAN_PID
+export SC_CLAUDE_PID=$CLEAN_PID
 
 # another hook sets standby during the gate's wait -> ends, nothing sent
 # Same 4 s wait and the same two checks as the claude-gone row above.
@@ -1419,7 +1625,7 @@ ck "pc-confirm-fail-excluded" "2 later-ones-carry-it" "$(grep -c -e 'helper plan
 ck "pc-confirm-fail-sent" "$EXP_CONT" "$(sent)"
 # the failed switch left the board with failed 2 (and this session compacted); the gate that follows
 # hears ok, asks `planned --exclude 2`, hears stay and ends the round
-ck "pc-confirm-fail-board-cleared" "absent" "$(absent "$IC_TMP_BASE/smart-compact-round")"
+ck "pc-confirm-fail-board-cleared" "absent" "$(absent "$SC_TMP_BASE/smart-compact-round")"
 ck "pc-confirm-fail-quiet" "0" "$(grep -c 'switching to account' "$T/err")"
 : > "$T/accounts"; : > "$T/planned"; pc_cur $R5
 
@@ -1436,7 +1642,7 @@ ck "pc-shared-failed-planned-rc" "0" "$RC"
 ck "pc-shared-failed-planned-switched-once" "cswap switch 2" "$(switched)"
 ck "pc-shared-failed-planned-gate-excludes" "helper --exclude 2" "$(grep -x -e 'helper --exclude 2' "$FAKE_LOG" | head -n1)"
 ck "pc-shared-failed-planned-sent" "$EXP_CONT" "$(sent)"
-ck "pc-shared-failed-planned-board-cleared" "absent" "$(absent "$IC_TMP_BASE/smart-compact-round")"
+ck "pc-shared-failed-planned-board-cleared" "absent" "$(absent "$SC_TMP_BASE/smart-compact-round")"
 : > "$T/accounts"; : > "$T/planned"; pc_cur $R5
 
 # `cswap switch 2` is slow and then fails; the user takes over (phase standby)
@@ -1469,10 +1675,10 @@ ck "pc-term-planned-nothing-sent" "" "$(sent)"
 
 # SIGTERM while the main path holds the state lock -> no deadlock, exit 1
 pchist 9
-export IC_TEST_CS_SLEEP=1.5
+export SC_TEST_CS_SLEEP=1.5
 pc_bg; until_ok 5 in_sleep
 kill -TERM "$HPID"; pc_wait 2
-unset IC_TEST_CS_SLEEP
+unset SC_TEST_CS_SLEEP
 ck "pc-term-in-lock-rc" "1" "$RC"
 st_all "pc-term-in-lock-state" "phase=standby suppress=1"
 ck "pc-term-in-lock-nothing-sent" "" "$(sent)"
@@ -1595,7 +1801,7 @@ done
 unset FAKE_SCREEN FAKE_CURSOR
 
 # ---- /smart-compact-pause: handled by the hook and blocked (no skill, no model turn) ----
-txt() { bash -c '. "$1"; n="$2"; printf %s "${!n}"' _ "$T/common-helpers.sh" "$1"; }
+txt() { bash -c '. "$1"; n="$2"; printf %s "${!n}"' _ "$T/hooks/smart-compact-planned.sh" "$1"; }
 R_STANDBY="$(txt SMART_COMPACT_PAUSE_REPLY_STANDBY)" R_ARMED="$(txt SMART_COMPACT_PAUSE_REPLY_ARMED)"
 R_PAUSED="$(txt SMART_COMPACT_PAUSE_REPLY_PAUSED)" R_LATER="$(txt SMART_COMPACT_PAUSE_REPLY_LATER)"
 ck "pause-replies-one-line" "4 0" "$(for r in "$R_STANDBY" "$R_ARMED" "$R_PAUSED" "$R_LATER"; do [ -n "$r" ] && echo x; done | wc -l | tr -d ' ') $(printf '%s' "$R_STANDBY$R_ARMED$R_PAUSED$R_LATER" | tr -cd '\n' | wc -c | tr -d ' ')"
@@ -1611,11 +1817,11 @@ pcmd() { set_state "$@"; : > "$FAKE_LOG"; SEND_CWD="$R" send UserPromptSubmit --
 pcmd_keep() { printf '%s\n' phase=standby phase_at="$(date +%s)" "$@" > "$SDIR/smart-compact-state"; : > "$FAKE_LOG"; SEND_CWD="$R" send UserPromptSubmit --arg prompt "${PCMD:-/smart-compact-pause}"; }
 pcmd phase=standby dirty=2
 st_all "pause-cmd-standby" "phase=standby pause=1 dirty=2"
-ck "pause-cmd-standby-obs" "$OBS_A" "$(st pause_obs)"
+ck "pause-cmd-standby-obs" "" "$(st pause_obs)"
 ck "pause-cmd-standby-block" "rc=0 $(blk "$R_STANDBY")" "rc=$RC $(outj)"
 pcmd phase=armed dirty=2 armed_key=KEY1
 st_all "pause-cmd-armed" "phase=armed pause=1 dirty=2"
-ck "pause-cmd-armed-obs" "$OBS_A" "$(st pause_obs)"
+ck "pause-cmd-armed-obs" "" "$(st pause_obs)"
 ck "pause-cmd-armed-block" "rc=0 $(blk "$R_ARMED")" "rc=$RC $(outj)"
 pcmd phase=stopped dirty=2
 st_all "pause-cmd-stopped" "phase=paused kind=planned pause=1 suppress=0 dirty=2"
@@ -1731,8 +1937,8 @@ kill "$EPID"; wait "$EPID" 2>/dev/null
 RS_STOPPED="$(txt SMART_COMPACT_RESUME_REPLY_STOPPED)" RS_ARMED="$(txt SMART_COMPACT_RESUME_REPLY_ARMED)"
 RS_STANDBY="$(txt SMART_COMPACT_RESUME_REPLY_STANDBY)" RS_LATER="$(txt SMART_COMPACT_RESUME_REPLY_LATER)"
 ck "resume-replies-one-line" "4 0" "$(for r in "$RS_STOPPED" "$RS_ARMED" "$RS_STANDBY" "$RS_LATER"; do [ -n "$r" ] && echo x; done | wc -l | tr -d ' ') $(printf '%s' "$RS_STOPPED$RS_ARMED$RS_STANDBY$RS_LATER" | tr -cd '\n' | wc -c | tr -d ' ')"
-FLAGS="skip=1 skip_key=K skip_win=5h skip_resets=9 suppress=1 suppress_key=K suppress_win=5h suppress_resets=5 pause=1 pause_obs=x"
-CLEARED="pause=0 pause_obs= skip=0 skip_key= skip_win= skip_resets=0 suppress=0 suppress_key= suppress_win= suppress_resets=0"
+FLAGS="skip=1 skip_key=K skip_win=5h skip_resets=9 suppress=1 suppress_key=K suppress_win=5h suppress_resets=5 suppress_takeover=1 pause=1 pause_obs=x"
+CLEARED="pause=0 pause_obs= skip=0 skip_key= skip_win= skip_resets=0 suppress=0 suppress_key= suppress_win= suppress_resets=0 suppress_takeover=0"
 # rcmd <state...>: /smart-compact-resume (or $RCMD) from that state, through the entry
 # shellcheck disable=SC2086  # $FLAGS: several key=value words on purpose
 rcmd() { PCMD="${RCMD:-/smart-compact-resume}" pcmd "$@"; }
@@ -1742,12 +1948,12 @@ rcmd phase=paused kind=planned dirty=2 cheap_obs="$OBS_A" $FLAGS
 st_all "resume-cmd-paused" "phase=stopped kind=planned $CLEARED dirty=2"
 ck "resume-cmd-paused-block" "rc=0 $(blk "$RS_STOPPED")" "rc=$RC $(outj)"
 ck "resume-cmd-paused-no-keys" "" "$(sent)"
-# paused, but the account changed since the flow armed: that paused is over, the resume recomputes
-# as from standby (budget 2 here, so stopped again, now on this account)
+# paused, and the account changed since the flow armed: still paused, so stopped like any paused (the
+# idle_prompt reads the budget again)
 cfg b@x.com
 rcmd phase=paused kind=planned cheap_obs="$OBS_A" armed_key=OLD $FLAGS
-st_all "resume-cmd-paused-obs-changed" "phase=stopped kind=planned armed_key=KEY1 armed_win=5h armed_resets=$R5 $CLEARED"
-ck "resume-cmd-paused-obs-changed-obs" "b@x.com-org1 $R5 $R7" "$(st cheap_obs)"
+st_all "resume-cmd-paused-obs-changed" "phase=stopped kind=planned armed_key=OLD $CLEARED"
+ck "resume-cmd-paused-obs-changed-obs" "$OBS_A" "$(st cheap_obs)"
 cfg a@x.com
 # armed with a pause: the pause is cancelled, armed stays (the agent stops and the flow compacts)
 rcmd phase=armed kind=planned armed_key=KEY1 dirty=2 $FLAGS
@@ -1860,15 +2066,15 @@ rtext resume-cmd-text-stopped phase=stopped kind=planned phase_at=$OLD_AT armed_
 rtext resume-cmd-text-standby-would-stop phase=standby phase_at=$OLD_AT $FLAGS
 # another hook makes the phase standby between the reading before the lock and the lock (paused with the same
 # account before, so no budget was read): the resume reads again for that standby, which would stop, so the text
-# still makes it do nothing. The change is injected right after the reading saw paused: at its __obs_same (an awk
-# wrapper first on PATH that rewrites the state once, then runs the real awk).
-mkdir -p "$T/awkbin"
-printf '#!/bin/bash\ncase "$*" in *"x = a - b"*) [ -e "%s" ] && { rm -f "%s"; printf "%%s\\n" phase=standby phase_at=%s dirty=0 %s > "%s"; } ;; esac\nexec %s "$@"\n' \
-  "$T/inject" "$T/inject" "$OLD_AT" "$FLAGS" "$SDIR/smart-compact-state" "$(command -v awk)" > "$T/awkbin/awk"
-chmod +x "$T/awkbin/awk"
+# still makes it do nothing. The change is injected right after the reading saw paused, when it takes the lock: a
+# flock wrapper first on PATH rewrites the state once, at the planned flow's second lock (the first is __ttl_step's)
+mkdir -p "$T/lockbin"
+printf '#!/bin/bash\nif [ -e "%s" ] && [ "${1:-}" != -u ] && tr "\\0" " " < /proc/$PPID/cmdline 2>/dev/null | grep -q smart-compact-planned.sh; then\n  n=$(( $(cat "%s.n" 2>/dev/null || echo 0) + 1 )); echo "$n" > "%s.n"\n  [ "$n" != 2 ] || { rm -f "%s" "%s.n"; printf "%%s\\n" phase=standby phase_at=%s dirty=0 %s > "%s"; }\nfi\nexec %s "$@"\n' \
+  "$T/inject" "$T/inject" "$T/inject" "$T/inject" "$T/inject" "$OLD_AT" "$FLAGS" "$SDIR/smart-compact-state" "$(command -v flock)" > "$T/lockbin/flock"
+chmod +x "$T/lockbin/flock"
 set_state phase=paused kind=planned phase_at=$OLD_AT cheap_obs="$OBS_A" armed_key=KEY1 $FLAGS
-: > "$FAKE_LOG"; : > "$T/inject"
-PATH="$T/awkbin:$PATH" SEND_CWD="$R" send UserPromptSubmit --arg prompt '/smart-compact-resume  then the docs '
+: > "$FAKE_LOG"; : > "$T/inject"; rm -f "$T/inject.n"
+PATH="$T/lockbin:$PATH" SEND_CWD="$R" send UserPromptSubmit --arg prompt '/smart-compact-resume  then the docs '
 ck "resume-cmd-text-standby-raced-injected" "yes" "$([ ! -e "$T/inject" ] && echo yes || echo no)"
 typer_gone
 st_all "resume-cmd-text-standby-raced" "phase=standby phase_at=$OLD_AT $FLAGS"
@@ -1876,13 +2082,13 @@ ck "resume-cmd-text-standby-raced-block" "$(blk "$RS_TEXT")" "$(outj)"
 # the same race without text: the resume is as before #107, no second reading (no helper call), the standby stays
 # standby and the flags go
 set_state phase=paused kind=planned phase_at=$OLD_AT cheap_obs="$OBS_A" armed_key=KEY1 $FLAGS
-: > "$FAKE_LOG"; : > "$T/inject"
-PATH="$T/awkbin:$PATH" SEND_CWD="$R" send UserPromptSubmit --arg prompt '/smart-compact-resume'
+: > "$FAKE_LOG"; : > "$T/inject"; rm -f "$T/inject.n"
+PATH="$T/lockbin:$PATH" SEND_CWD="$R" send UserPromptSubmit --arg prompt '/smart-compact-resume'
 ck "resume-cmd-standby-raced-injected" "yes" "$([ ! -e "$T/inject" ] && echo yes || echo no)"
 st_all "resume-cmd-standby-raced" "phase=standby $CLEARED"
 ck "resume-cmd-standby-raced-block" "$(blk "$RS_STANDBY")|0" "$(outj)|$(grep -c '^helper ' "$FAKE_LOG")"
 rtext resume-cmd-text-armed phase=armed kind=planned phase_at=$OLD_AT armed_key=KEY1 $FLAGS
-# paused whose account changed: it would recompute as standby, and that standby would stop
+# paused whose account changed: it is still paused and would go on as stopped
 cfg b@x.com
 rtext resume-cmd-text-paused-obs-changed phase=paused kind=planned phase_at=$OLD_AT cheap_obs="$OBS_A" armed_key=OLD $FLAGS
 cfg a@x.com
@@ -1895,12 +2101,13 @@ typer_gone
 st_all "resume-cmd-text-standby-changed-under-lock" "phase=standby $CLEARED"
 ck "resume-cmd-text-standby-changed-under-lock-block" "rc=0 $(blk "$RS_STANDBY")" "rc=$RC $(outj)"
 cfg a@x.com
-# paused whose account changed, recomputed as a standby that does not stop (budget over 2): the resume takes effect
+# paused whose account changed, with a budget over 2 on the new account: still a paused, which would go on as
+# stopped, so the text makes the resume do nothing
 seed 6; cfg b@x.com
 RCMD='/smart-compact-resume then the docs' rcmd phase=paused kind=planned cheap_obs="$OBS_A" armed_key=OLD $FLAGS
 typer_gone
-st_all "resume-cmd-text-paused-obs-changed-stays" "phase=standby kind= $CLEARED"
-ck "resume-cmd-text-paused-obs-changed-stays-block" "rc=0 $(blk "$RS_STANDBY")" "rc=$RC $(outj)"
+st_all "resume-cmd-text-paused-obs-changed-stays" "phase=paused kind=planned $FLAGS"
+ck "resume-cmd-text-paused-obs-changed-stays-block" "rc=0 $(blk "$RS_TEXT")" "rc=$RC $(outj)"
 cfg a@x.com; seed 20
 # where it resumes as without text: the flags go, the usual answer, the text is typed back
 seed 6
@@ -1973,6 +2180,16 @@ for ph in queued stopping compacting waiting; do
   scmd phase=$ph kind=forced interrupted=1 pc_pid=$$ dirty=2
   st_all "skip-cmd-forced-$ph" "phase=$ph kind=forced interrupted=1 $SKIP_WIN suppress=0 dirty=2"
   ck "skip-cmd-forced-$ph-block" "rc=0 $(blk "$S_STANDBY")" "rc=$RC $(outj)"
+done
+# the skip ends a pause flag in every phase, not only paused: this window is not to be touched, and a flag
+# left behind would pause the next window's planned switch
+for ph in standby armed to-compact; do
+  scmd phase=$ph kind=$([ $ph = standby ] || echo planned) pause=1 dirty=2
+  st_all "skip-cmd-pause-flag-$ph" "phase=standby skip=1 pause=0"
+done
+for ph in queued compacting; do
+  scmd phase=$ph kind=forced interrupted=1 pc_pid=$$ pause=1 dirty=2
+  st_all "skip-cmd-pause-flag-forced-$ph" "phase=$ph kind=forced skip=1 pause=0"
 done
 # the forced flow runs no gate for the command: the planned flow's block is the hook's only output
 export STUB_GATE='echo switch 2'
@@ -2088,8 +2305,124 @@ st_all "paused-pc-stay-state" "phase=standby user_compact=0 pc_pid=0"
 : > "$T/accounts"; : > "$T/planned"
 unset FAKE_SCREEN FAKE_CURSOR
 
-# the account or the window the flow was armed on changed while paused: back to standby, flag gone.
-# Seen on the main agent's tool calls and on the user's prompts (cheap: .claude.json and the hint)
+# ---- a manual /compact after the user took the planned flow over (suppress_takeover) ----
+# While the takeover's suppress holds for the account and window of now, the user's /compact is the flow's
+# compact, as from paused: compacting with user_compact=1, whatever the budget and the context. Any other compact
+# in standby is left alone: Claude Code's auto-compact, one after the suppress of a timeout, one in another window
+# or account, one after a skip, and one while a round is on (the forced flow's PostCompact holds that one).
+pc_cur $R5
+TKS="suppress=1 suppress_key=KEY1 suppress_win=5h suppress_resets=$R5"
+set_state phase=standby $TKS suppress_takeover=1 dirty=1
+send PreCompact --arg trigger manual
+st_all "takeover-compact-manual" "phase=compacting kind=planned user_compact=1 $TKS suppress_takeover=1 dirty=2"
+no_stdout "takeover-compact-manual-quiet"
+set_state phase=standby $TKS suppress_takeover=0
+send PreCompact --arg trigger manual
+st_all "takeover-compact-timeout-suppress" "phase=standby user_compact=0"
+set_state phase=standby
+send PreCompact --arg trigger manual
+st_all "standby-compact-manual-unchanged" "phase=standby user_compact=0"
+set_state phase=standby
+send PreCompact --arg trigger auto
+st_all "standby-compact-auto-unchanged" "phase=standby user_compact=0"
+set_state phase=standby $TKS suppress_takeover=1
+send PreCompact --arg trigger auto
+st_all "takeover-compact-auto" "phase=standby user_compact=0 suppress_takeover=1"
+set_state phase=standby suppress=1 suppress_key=KEY1 suppress_win=5h suppress_resets=$((R5 - 18000)) suppress_takeover=1
+send PreCompact --arg trigger manual
+st_all "takeover-compact-window-reset" "phase=standby user_compact=0"
+set_state phase=standby suppress=1 suppress_key=KEY9 suppress_win=5h suppress_resets=$R5 suppress_takeover=1
+send PreCompact --arg trigger manual
+st_all "takeover-compact-account-changed" "phase=standby user_compact=0"
+set_state phase=standby $TKS suppress_takeover=1
+send UserPromptSubmit --arg prompt "/smart-compact-skip"
+send PreCompact --arg trigger manual
+st_all "takeover-skip-then-compact" "phase=standby user_compact=0 skip=1"
+board "session other compacting $(date +%s)"
+set_state phase=standby $TKS suppress_takeover=1
+send PreCompact --arg trigger manual
+st_all "takeover-compact-round-on" "phase=standby user_compact=0"
+rm -f "$BRD" "$LST" "$ENDED"
+# (the helper failing: the window counts as the same, as for suppress itself; the planned query decides after)
+printf 'error:cswap_failed\n' > "$T/current"
+set_state phase=standby $TKS suppress_takeover=1
+send PreCompact --arg trigger manual
+st_all "takeover-compact-helper-error" "phase=compacting user_compact=1"
+# (to-compact taken over, then the flow's own /compact runs: whoever typed it, the compact is happening, so the
+# account is switched on it)
+pc_cur $R5
+set_state phase=to-compact armed_key=KEY1 armed_win=5h armed_resets=$R5
+send UserPromptSubmit --arg prompt "wait, one more thing"
+send PreCompact --arg trigger manual
+st_all "takeover-to-compact-then-compact" "phase=compacting user_compact=1 suppress=1 suppress_takeover=1"
+# ... also when the takeover lands between PreCompact's first look (to-compact, so no helper asked) and its lock: it
+# asks the helper then and looks again. Pinned with a flock that writes the takeover's standby on its third call,
+# PreCompact's lock (the timeout check locks and unlocks first), on the planned flow alone.
+mkdir -p "$T/swapbin"
+cat > "$T/swapbin/flock" <<SWAP
+#!/bin/bash
+n=\$(( \$(cat "$T/swap-n" 2>/dev/null || echo 0) + 1 )); echo "\$n" > "$T/swap-n"
+[ "\$n" != 3 ] || cp "$T/swap-state" "$SDIR/smart-compact-state"
+exec $(command -v flock) "\$@"
+SWAP
+chmod +x "$T/swapbin/flock"
+set_state phase=standby $TKS suppress_takeover=1; cp "$SDIR/smart-compact-state" "$T/swap-state"
+set_state phase=to-compact armed_key=KEY1 armed_win=5h armed_resets=$R5; rm -f "$T/swap-n"
+PATH="$T/swapbin:$PATH" pflow planned PreCompact --arg trigger manual
+st_all "takeover-before-precompact-lock" "phase=compacting user_compact=1 suppress=1 suppress_takeover=1"
+ck "takeover-before-precompact-lock-swapped" "yes" "$([ "$(cat "$T/swap-n" 2>/dev/null)" -ge 3 ] && echo yes)"
+# ... it goes back once only: when the state changed again before the second lock (here: a timeout's standby, not
+# the takeover's), the compact is left alone and this time nothing switches
+cat > "$T/swapbin/flock" <<SWAP
+#!/bin/bash
+n=\$(( \$(cat "$T/swap-n" 2>/dev/null || echo 0) + 1 )); echo "\$n" > "$T/swap-n"
+[ "\$n" != 3 ] || cp "$T/swap-state" "$SDIR/smart-compact-state"
+[ "\$n" != 5 ] || cp "$T/swap-state2" "$SDIR/smart-compact-state"
+exec $(command -v flock) "\$@"
+SWAP
+set_state phase=standby $TKS suppress_takeover=0; cp "$SDIR/smart-compact-state" "$T/swap-state2"
+set_state phase=to-compact armed_key=KEY1 armed_win=5h armed_resets=$R5; rm -f "$T/swap-n"
+PATH="$T/swapbin:$PATH" pflow planned PreCompact --arg trigger manual
+st_all "takeover-before-precompact-lock-again" "phase=standby user_compact=0 suppress=1 suppress_takeover=0"
+ck "takeover-before-precompact-lock-again-swapped" "yes" "$([ "$(cat "$T/swap-n" 2>/dev/null)" -ge 5 ] && echo yes)"
+# A manual /compact while still compacting after a takeover (the compact before it was cancelled: Esc, or nothing
+# to compact, so no PostCompact came): that compact is over, so this one is the takeover's compact again
+set_state phase=compacting kind=planned phase_at=$(( $(date +%s) - 300 )) user_compact=1 $TKS suppress_takeover=1
+send PreCompact --arg trigger manual
+st_all "takeover-compact-after-cancelled" "phase=compacting kind=planned user_compact=1 $TKS suppress_takeover=1"
+ck "takeover-compact-after-cancelled-restarted" "yes" "$([ $(( $(date +%s) - $(st phase_at) )) -lt 60 ] && echo yes)"
+# ... but not the flow's own compact that was cancelled (user_compact=0): taken over as any other compact
+set_state phase=compacting kind=planned user_compact=0 $TKS suppress_takeover=1
+send PreCompact --arg trigger manual
+st_all "takeover-compact-after-cancelled-own" "phase=standby user_compact=0 suppress_takeover=0"
+# PostCompact of that compact: the planned query decides as after paused (switch: a round started or joined, the
+# account switched), never 繼續, and the flow ends in standby with the takeover's suppress as it was
+export FAKE_SCREEN="$T/screen-empty" FAKE_CURSOR="2 1 0"
+pchist 20 10; pc_cur $R5
+printf 'usage KEY2 10 %s 20 %s 97 99 120 3\n' $R5 $R7 > "$T/current-alt"
+printf '1 KEY1 1 1 50 %s 20 %s 1 1\n2 KEY2 0 1 10 %s 20 %s 1 1\n' $R5 $R7 $R5 $R7 > "$T/accounts"
+echo 'switch 2' > "$T/planned"
+export STUB_SIDE="grep -q '^cswap switch 2' \"\$FAKE_LOG\" && cp \"$T/current-alt\" \"\$STUB_CURRENT\"; \"$T/apply-switch\""
+pc_bg user_compact=1 $TKS suppress_takeover=1; pc_wait 10
+unset STUB_SIDE
+ck "takeover-pc-switch" "0|cswap switch 2|" "$RC|$(switched)|$(sent)"
+st_all "takeover-pc-switch-state" "phase=standby kind= user_compact=0 pc_pid=0 $TKS suppress_takeover=1"
+no_stdout "takeover-pc-switch-quiet"
+pc_cur $R5
+printf '1 KEY1 1 1 50 %s 20 %s 1 1\n2 KEY2 0 1 10 %s 20 %s 1 1\n' $R5 $R7 $R5 $R7 > "$T/accounts"
+echo stay > "$T/planned"
+pc_bg user_compact=1 $TKS suppress_takeover=1; pc_wait 10
+ck "takeover-pc-stay" "0||" "$RC|$(switched)|$(sent)"
+st_all "takeover-pc-stay-state" "phase=standby user_compact=0 pc_pid=0 $TKS suppress_takeover=1"
+echo 'error:cswap_failed' > "$T/planned"
+pc_bg user_compact=1 $TKS suppress_takeover=1; pc_wait 10
+ck "takeover-pc-planned-error" "0||" "$RC|$(switched)|$(sent)"
+st_all "takeover-pc-planned-error-state" "phase=standby user_compact=0 pc_pid=0 $TKS suppress_takeover=1"
+: > "$T/accounts"; : > "$T/planned"
+unset FAKE_SCREEN FAKE_CURSOR
+
+# the account or the window the flow was armed on changed while paused: paused stays, only the user ends it.
+# Looked at on the main agent's tool calls and on the user's prompts
 cfg a@x.com
 for how in ptu prompt; do
   set_state phase=paused kind=planned pause=1 cheap_obs="$OBS_A" armed_key=KEY1 armed_win=5h armed_resets=$R5
@@ -2099,100 +2432,101 @@ for how in ptu prompt; do
   cfg b@x.com
   set_state phase=paused kind=planned pause=1 cheap_obs="$OBS_A" armed_key=KEY1 armed_win=5h armed_resets=$R5
   case $how in ptu) read_any ;; prompt) SEND_CWD="$R" send UserPromptSubmit --arg prompt "hi" ;; esac
-  st_all "paused-account-changed-$how" "phase=standby kind= pause=0 suppress=0"
+  st_all "paused-account-changed-$how" "phase=paused kind=planned pause=1 suppress=0"
   no_stdout "paused-account-changed-$how-quiet"
   cfg a@x.com
   printf '50 %s 20 %s\n' $((R5 + 18000)) $R7 > "$HWAP_HINT_DIR/usage-a@x.com-org1"
   set_state phase=paused kind=planned pause=1 cheap_obs="$OBS_A" armed_key=KEY1 armed_win=5h armed_resets=$R5
   case $how in ptu) read_any ;; prompt) SEND_CWD="$R" send UserPromptSubmit --arg prompt "hi" ;; esac
-  st_all "paused-window-reset-$how" "phase=standby pause=0"
+  st_all "paused-window-reset-$how" "phase=paused pause=1"
   cfg a@x.com
 done
-# a reset that moved by the helper's tolerance (3 s) is the same window
+# a reset moved by 3 s: paused stays
 printf '50 %s 20 %s\n' $((R5 + 2)) $R7 > "$HWAP_HINT_DIR/usage-a@x.com-org1"
 set_state phase=paused kind=planned pause=1 cheap_obs="$OBS_A"
 read_any
 st_all "paused-window-jitter-stays" "phase=paused pause=1"
 cfg a@x.com
-# a subagent's tool call does not look (like armed's re-evaluation, main agent only)
+# a subagent's tool call on another account: paused stays
 cfg b@x.com
 set_state phase=paused kind=planned pause=1 cheap_obs="$OBS_A"
 read_any --arg agent_id ag1
 st_all "paused-account-changed-subagent-stays" "phase=paused pause=1"
 cfg a@x.com
-# no observation at arming time (cheap_obs empty): nothing to compare, paused stays
+# no observation at arming time (cheap_obs empty), on another account: paused stays
 cfg b@x.com
 set_state phase=paused kind=planned pause=1 cheap_obs=
 read_any
 st_all "paused-no-obs-stays" "phase=paused pause=1"
 cfg a@x.com
 
-# a pause given in standby waits for the next planned switch, unless the account or a window changed
-# since: then the completion arms as usual and the flag is dropped
+# a pause given in standby waits for the next planned switch, also when the account or a window changed
+# since (the completion arms as usual, the flag stays). No account or windows are recorded with it
 seed 20 1; ledger 1 2
 set_state phase=standby pause=1 pause_obs="$OBS_A"
 ptu Bash '{"command":"task-done docs/plan.md 2 abc -- true"}'
 st_all "pause-flag-standby-same-account" "phase=armed pause=1"
-ck "pause-flag-standby-same-account-obs" "$OBS_A" "$(st pause_obs)"
+ck "pause-flag-standby-same-account-obs" "" "$(st pause_obs)"
 seed 20 1; ledger 1 2
 set_state phase=standby pause=1 pause_obs="b@x.com-org1 $R5 $R7"
 ptu Bash '{"command":"task-done docs/plan.md 2 abc -- true"}'
-st_all "pause-flag-standby-account-changed" "phase=armed pause=0 pause_obs="
+st_all "pause-flag-standby-account-changed" "phase=armed pause=1 pause_obs="
 seed 20 1; ledger 1 2
 set_state phase=standby pause=1 pause_obs="a@x.com-org1 $((R5 - 18000)) $R7"
 ptu Bash '{"command":"task-done docs/plan.md 2 abc -- true"}'
-st_all "pause-flag-standby-window-reset" "phase=armed pause=0 pause_obs="
-# a flag kept from a later phase has no observation: it waits for the next planned switch
+st_all "pause-flag-standby-window-reset" "phase=armed pause=1 pause_obs="
+# a flag kept from a later phase: it waits for the next planned switch
 seed 20 1; ledger 1 2
 set_state phase=standby pause=1 pause_obs=
 ptu Bash '{"command":"task-done docs/plan.md 2 abc -- true"}'
 st_all "pause-flag-standby-no-obs" "phase=armed pause=1"
-ck "pause-flag-standby-no-obs-recorded" "$OBS_A" "$(st pause_obs)"
-# a flag without an observation (given during a compact) gets one at the first evaluated completion in
-# standby that does not arm, and is dropped once the account changes after that
+ck "pause-flag-standby-no-obs-recorded" "" "$(st pause_obs)"
+# a flag given during a compact stays through a completion in standby that does not arm, and through an
+# account change after that
 seed 6 1; ledger 1 2
 set_state phase=standby pause=1 pause_obs=
 ptu Bash '{"command":"task-done docs/plan.md 2 abc -- true"}'
 st_all "pause-flag-obs-recorded-no-arm" "phase=standby pause=1"
-ck "pause-flag-obs-recorded-no-arm-obs" "$OBS_A" "$(st pause_obs)"
+ck "pause-flag-obs-recorded-no-arm-obs" "" "$(st pause_obs)"
 cfg b@x.com; seed 20 1; ledger 1 2
 sed -i 's/^ledger_done=.*/ledger_done=0/' "$SDIR/smart-compact-state"   # (the same completion counts again)
 ptu Bash '{"command":"task-done docs/plan.md 2 abc -- true"}'
-st_all "pause-flag-obs-recorded-then-dropped" "phase=armed pause=0 pause_obs="
+st_all "pause-flag-obs-recorded-then-kept" "phase=armed pause=1 pause_obs="
 cfg a@x.com
-# a flag given during a compact (to-compact) is for the next planned switch: it takes the account and
-# windows of the moment this flow ends in standby (after its own switch), so a change before any later
-# completion still drops it
+# a flag given during a compact (to-compact) is for the next planned switch: it stays when this flow ends in
+# standby (after its own switch), and through a change before any later completion
 cfg a@x.com
 pcmd phase=to-compact kind=planned
 sed -i 's/^phase=to-compact$/phase=continuing/' "$SDIR/smart-compact-state"   # (compacted, switched, 繼續 typed)
 SEND_CWD="$R" send UserPromptSubmit --arg prompt "繼續"
 st_all "pause-flag-later-flow-end" "phase=standby pause=1"
-ck "pause-flag-later-flow-end-obs" "$OBS_A" "$(st pause_obs)"
+ck "pause-flag-later-flow-end-obs" "" "$(st pause_obs)"
 cfg b@x.com; seed 20 1; ledger 1 2
 ptu Bash '{"command":"task-done docs/plan.md 2 abc -- true"}'
-st_all "pause-flag-later-changed-before-completion" "phase=armed pause=0 pause_obs="
+st_all "pause-flag-later-changed-before-completion" "phase=armed pause=1 pause_obs="
 cfg a@x.com
-# the same for a flag given during the forced flow: its end (here its stopping timeout) records it
+# the same for a flag given during the forced flow: its end (here its stopping timeout) keeps it
 set_state phase=stopping kind=forced phase_at=$(( $(date +%s) - 200 )) pause=1 pause_obs=
 send Stop --arg last_assistant_message "x" --argjson background_tasks '[]' --argjson session_crons '[]'
 st_all "pause-flag-forced-end" "phase=standby pause=1"
-ck "pause-flag-forced-end-obs" "$OBS_A" "$(st pause_obs)"
+ck "pause-flag-forced-end-obs" "" "$(st pause_obs)"
 cfg b@x.com; seed 20 1; ledger 1 2
 ptu Bash '{"command":"task-done docs/plan.md 2 abc -- true"}'
-st_all "pause-flag-forced-changed-before-completion" "phase=armed pause=0 pause_obs="
+st_all "pause-flag-forced-changed-before-completion" "phase=armed pause=1 pause_obs="
 cfg a@x.com
 # armed + pause, then the forced flow takes the flow over and switches the account: back in standby
-# the flag is for the old account, so the next completion drops it instead of pausing the new window
+# the flag stays, so the next planned switch on the new account pauses too
 export FAKE_SCREEN="$T/screen-empty" FAKE_CURSOR="2 1 0"
 pcmd phase=armed armed_key=KEY1 armed_win=5h armed_resets=$R5
 sed -i 's/^phase=armed$/phase=standby/' "$SDIR/smart-compact-state"   # (the forced flow came and went)
 cfg b@x.com; seed 20 1; ledger 1 2
 ptu Bash '{"command":"task-done docs/plan.md 2 abc -- true"}'
-st_all "pause-flag-armed-forced-switch-dropped" "phase=armed pause=0 pause_obs="
+st_all "pause-flag-armed-forced-switch-kept" "phase=armed pause=1 pause_obs="
+stop "$MARK"
+st_all "pause-flag-armed-forced-switch-pauses" "phase=paused kind=planned pause=1"
 cfg a@x.com
 # armed + pause, then the window resets: the budget recovers and armed goes back to standby (cancel);
-# the next arming is in the new window and the flag is dropped
+# the next arming is in the new window and the flag stays
 pcmd phase=armed armed_key=KEY1 armed_win=5h armed_resets=$R5 ledger="$LEDP" cheap_obs="$OBS_A"
 printf '50 %s 20 %s\n' $((R5 + 18000)) $R7 > "$HWAP_HINT_DIR/usage-a@x.com-org1"
 seed 5 1; ledger 1 2
@@ -2200,7 +2534,23 @@ ptu Bash '{"command":"task-done docs/plan.md 2 abc -- true"}'
 st_all "pause-flag-armed-window-reset-cancel" "phase=standby pause=1"
 seed 20 2; ledger 1 2 3
 ptu Bash '{"command":"task-done docs/plan.md 3 abc -- true"}'
-st_all "pause-flag-armed-window-reset-dropped" "phase=armed pause=0 pause_obs="
+st_all "pause-flag-armed-window-reset-kept" "phase=armed pause=1 pause_obs="
+cfg a@x.com
+# a state file an older version wrote, with the flag's account (another one) in pause_obs: the flag holds, the
+# completion arms, pause_obs is gone once written, and the agent's stop pauses
+seed 20 1; ledger 1 2
+set_state phase=standby pause=1 pause_obs="b@x.com-org1 $R5 $R7"
+ptu Bash '{"command":"task-done docs/plan.md 2 abc -- true"}'
+st_all "pause-flag-old-state-file" "phase=armed pause=1"
+ck "pause-flag-old-state-file-no-obs-line" "0" "$(grep -c '^pause_obs=' "$SDIR/smart-compact-state")"
+stop "$MARK"
+st_all "pause-flag-old-state-file-pauses" "phase=paused kind=planned pause=1"
+# the flag next to a takeover's suppress of another account: the completion drops the suppress (the account
+# changed), the flag stays, and the flow arms
+cfg b@x.com; seed 20 1; ledger 1 2
+set_state phase=standby pause=1 suppress=1 suppress_key=KEY0 suppress_win=5h suppress_resets=$R5 suppress_takeover=1
+ptu Bash '{"command":"task-done docs/plan.md 2 abc -- true"}'
+st_all "pause-flag-suppress-account-changed" "phase=armed pause=1 suppress=0 suppress_takeover=0"
 cfg a@x.com
 unset FAKE_SCREEN FAKE_CURSOR
 
@@ -2213,6 +2563,32 @@ done
 set_state phase=paused kind=planned pause=1
 send SessionStart --arg source compact
 st_all "ss-pause-compact-unchanged" "phase=paused pause=1"
+
+# __suppress_holds <key> <win> <resets>, on CUR (the helper's `current`): 0 while the stored account and window
+# still match, the reset within the tolerance `current` carries (3 s without one), 1 when not; nothing stored,
+# nothing known of now (no line, an error, key -) or a window other than 5h/7d holds
+# rows: <key>;<win>;<resets>;<CUR>;<want rc>
+while IFS=';' read -r skey swin sres cur want; do
+  out="$(bash -c '. "$1"; CUR="$5"; __suppress_holds "$2" "$3" "$4"; echo $?' _ "$T/hooks/smart-compact-planned.sh" "$skey" "$swin" "$sres" "$cur")"
+  ck "suppress-holds [$skey $swin $sres | $cur]" "$want" "$out"
+done <<'ROWS'
+;5h;100;usage K 10 100 20 900 80 90 60 3;0
+K;5h;100;;0
+K;5h;100;error:cswap_failed;0
+K;5h;100;none - 0 0 0 0 80 90 60 3;0
+K;5h;100;usage L 10 100 20 900 80 90 60 3;1
+K;5h;100;usage K 10 103 20 900 80 90 60 3;0
+K;5h;100;usage K 10 97 20 900 80 90 60 3;0
+K;5h;100;usage K 10 104 20 900 80 90 60 3;1
+K;5h;100;usage K 10 96 20 900 80 90 60 3;1
+K;7d;900;usage K 10 100 20 900 80 90 60 3;0
+K;7d;900;usage K 10 900 20 100 80 90 60 3;1
+K;;0;usage K 10 100 20 900 80 90 60 3;0
+K;5h;100;usage K 10 105 20 900 80 90 60 5;0
+K;5h;100;usage K 10 106 20 900 80 90 60 5;1
+K;5h;100;usage K 10 104 20 900;1
+K;5h;100;usage K 10 103 20 900;0
+ROWS
 
 unset TMUX TMUX_PANE
 

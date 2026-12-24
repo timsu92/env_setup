@@ -1,85 +1,16 @@
 #!/usr/bin/env bash
-# The one Claude Code hook of smart compact. It replaces the two hooks it grew
-# from: smart-compact-planned.sh (the planned switch flow, was ideal-compact.sh)
-# and smart-compact-forced.sh (the forced switch flow plus the rate-limit gate,
-# was high-watermark-auto-pause.sh). Register this script on every event
-# either flow handles; the flow scripts next to it are never registered.
-#
-# Dispatch, by hook_event_name:
-#   PreToolUse    forced only (the planned flow was never registered on it, and
-#                 running it would take its lock on every tool call)
-#   Notification  planned only (the forced flow was never registered on it)
-#   anything else both flows. That includes an event that cannot be read, such
-#                 as `{}`, because the two old hooks were both called then too
-# The event is read with `jq`, else `python3`, like the flows' own __field.
-#
-# The flows run as parallel child processes, because the two old hooks ran in
-# parallel and their timing is part of what they do: the gate of the forced
-# flow can sleep for hours on UserPromptSubmit, and a flow's `exit` must not cut
-# the other flow short. So the two flows stay two processes: each one decides on
-# its own when to stop and what to print, and they only meet in the state file
-# (under its lock). Both read the very same stdin (kept in a temp file, deleted
-# on exit).
-#
-# Library: common-helpers.sh next to this script's directory must be readable,
-# else this prints `smart-compact: common-helpers.sh not found` once on stderr,
-# exits 1 and runs no flow. (The forced flow already exited 1 there, the
-# planned flow 0; the user sees the message either way.)
-#
-# stdout, in one invocation (only PostToolUse can make both flows print):
-#   one flow printed        its bytes, untouched
-#   both printed JSON with  one JSON object: the forced one as the base, its
-#   hookSpecificOutput.     additionalContext + "\n\n" + the planned one's. Forced
-#   additionalContext       comes first because its stop request is what takes
-#                           effect when the two disagree
-#   anything else           the forced output only, and `smart-compact: dropped
-#                           planned output` on stderr. A block must not be
-#                           diluted. The forced flow blocks a prompt it saves for
-#                           its compact; the planned flow blocks only its own
-#                           commands (/smart-compact-pause, -resume, -skip), where the forced flow
-#                           prints nothing, so the two never block together
-#
-# Exit code: the forced flow's when it is not 0, else the planned flow's. With
-# one flow, that flow's. A non-zero code from either flow means Claude Code
-# ignores the JSON the other flow printed. That cannot happen today: the forced
-# flow exits 1 only on the PreToolUse/UserPromptSubmit gate errors, where the
-# planned flow prints nothing, and the planned flow exits 1 only when
-# PostCompact is cancelled, where the forced flow prints nothing.
-# A flow's code is the one it wrote to its rc file (#78): this hands each flow
-# a path in SMART_COMPACT_RC_FILE ($TMP/rc-planned, $TMP/rc-forced) and the
-# flow's EXIT trap writes the code of its `exit` there. Only when there is no
-# such file, or it holds no number, does `wait`'s code count: a flow killed by
-# SIGKILL or by a signal it does not trap writes nothing. `wait` alone is not
-# enough, because a TERM/HUP that comes in the moment a flow exits non-zero
-# can make bash report 0 for it.
-#
-# Timeout: both flows now share the one timeout of the event's registration
-# (settings.json), so the planned flow's UserPromptSubmit gets 691200 s, and a
-# planned PostToolUse that runs past 60 s now takes the forced flow's output
-# down with it.
-#
-# Signals: TERM and HUP are passed to every flow still running, then this waits
-# for them to end (each flow cancels itself its own way, e.g. PostCompact
-# leaves `waiting`) and merges and exits as above. A flow killed directly, not
-# through this entry, behaves as before. Only flows that are still
-# running get the signal (a flow that ended may have had its PID reused). A
-# signal that comes in before the flows have started ends this with 143
-# without starting any flow (the temp dir is still removed), because a flow
-# that has not set its traps yet would just die of it.
-#
-# Waiting: `wait -n -p` (bash 5.1 or newer) returns the moment either flow ends,
-# so this adds no delay to the slower flow, and it reaps each flow right away
-# so its PID cannot be reused before its status is read.
-#
-# The planned flow gets this script's pid in SMART_COMPACT_ENTRY_PID: what it leaves running in the
-# background after the hook (the type-back of /smart-compact-pause, -resume and -skip) waits for this script, the hook
-# Claude Code waits for, to end.
-#
-# Only bash builtins and cat, mktemp, rm, jq/python3 are used here.
+# The one registered Claude Code hook of smart compact: it runs the planned and the forced flow
+# (the two scripts next to it, never registered themselves) as parallel child processes on the same
+# stdin, then merges their output and exit codes. The dispatch, merge, exit code and signal rules are
+# in docs/smart-compact.md. Two processes rather than one: the forced flow's gate can sleep for hours
+# on UserPromptSubmit, and one flow's `exit` must not cut the other short.
+# A flow's exit code comes from the rc file it writes (SMART_COMPACT_RC_FILE), because a TERM/HUP
+# that comes in the moment a flow exits non-zero can make `wait` report 0 for it.
+# Only bash builtins and cat, mktemp, rm, jq/python3 are used here, besides what sourcing the library runs.
 set -u
 
-# Signals first, so none is lost while the input is still being read: until the
-# flows exist a signal is only noted, then replayed to them (see below).
+# Signals first, so none is lost while the input is still being read: until the flows exist a
+# signal is only noted, then replayed to them.
 TMP="" STARTED=0 SIG_PENDING="" PID_PLANNED="" PID_FORCED=""
 # __alive <pid>: <pid> is still one of this script's children and not a zombie.
 # Read from /proc, not `kill -0` or `jobs`, because bash reaps a finished flow at
@@ -108,40 +39,19 @@ trap '__on_signal HUP' HUP
 trap '[ -z "$TMP" ] || rm -rf "$TMP"' EXIT
 
 case "${BASH_SOURCE[0]}" in */*) DIR="${BASH_SOURCE[0]%/*}" ;; *) DIR=. ;; esac
-LIB="$DIR/../common-helpers.sh"
-if [ ! -r "$LIB" ]; then
-  echo "smart-compact: common-helpers.sh not found" >&2
-  exit 1
-fi
+for LIB in smart-compact-common.sh common-helpers.sh smart-compact-input-field.sh smart-compact-round.sh smart-compact-gate.sh; do
+  if [ ! -r "$DIR/../$LIB" ]; then
+    echo "smart-compact: $LIB not found" >&2
+    exit 1
+  fi
+done
+
+# For __hook_field and __json_parser, the same ones the flows use.
+# shellcheck source=../smart-compact-common.sh
+. "$DIR/../smart-compact-common.sh" || exit 1   # (it says why itself)
 
 TMP="$(mktemp -d 2>/dev/null)" || { echo "smart-compact: cannot create temp dir" >&2; exit 1; }
 cat > "$TMP/in"
-
-# __py: the name of a Python interpreter, or nothing.
-__py() {
-  if command -v python3 >/dev/null 2>&1; then printf python3
-  elif command -v python >/dev/null 2>&1; then printf python
-  fi
-}
-
-# __event: hook_event_name of the input, empty when it cannot be read.
-__event() {
-  if command -v jq >/dev/null 2>&1; then
-    jq -r '.hook_event_name // empty' < "$TMP/in" 2>/dev/null
-  else
-    local py
-    py="$(__py)"
-    [ -n "$py" ] || return 0
-    "$py" - "$TMP/in" <<'PYEOF' 2>/dev/null
-import json, sys
-try:
-    v = json.load(open(sys.argv[1], encoding='utf-8')).get('hook_event_name', '')
-except Exception:
-    v = ''
-print(v if isinstance(v, str) else '', end='')
-PYEOF
-  fi
-}
 
 # __context_json <file>: success when the file holds exactly one JSON value, an
 # object whose .hookSpecificOutput.additionalContext is a string.
@@ -150,8 +60,7 @@ __context_json() {
     jq -e -s 'length == 1 and (.[0] | type == "object") and ((.[0].hookSpecificOutput? | type) == "object") and ((.[0].hookSpecificOutput.additionalContext | type) == "string")' "$1" >/dev/null 2>&1
   else
     local py
-    py="$(__py)"
-    [ -n "$py" ] || return 1
+    py="$(__json_parser)" || return 1
     "$py" - "$1" <<'PYEOF' >/dev/null 2>&1
 import json, sys
 d = json.load(open(sys.argv[1], encoding='utf-8'))
@@ -161,15 +70,14 @@ PYEOF
   fi
 }
 
-# __merge <forced file> <planned file>: the one JSON object on stdout (see the
-# header). Nothing printed and a failure when it cannot be built.
+# __merge <forced file> <planned file>: one JSON object, the forced one first (its stop request is
+# what takes effect when the two disagree). Fails when it cannot be built.
 __merge() {
   if command -v jq >/dev/null 2>&1; then
     jq -c --slurpfile p "$2" '.hookSpecificOutput.additionalContext += "\n\n" + $p[0].hookSpecificOutput.additionalContext' "$1" 2>/dev/null
   else
     local py
-    py="$(__py)"
-    [ -n "$py" ] || return 1
+    py="$(__json_parser)" || return 1
     "$py" - "$1" "$2" <<'PYEOF' 2>/dev/null
 import json, sys
 f = json.load(open(sys.argv[1], encoding='utf-8'))
@@ -180,7 +88,8 @@ PYEOF
   fi
 }
 
-EVENT="$(__event)"
+INPUT="$(cat "$TMP/in")"
+EVENT="$(__hook_field hook_event_name)"
 RUN_PLANNED=1 RUN_FORCED=1
 case "$EVENT" in
   PreToolUse) RUN_PLANNED=0 ;;
@@ -203,12 +112,9 @@ STARTED=1
 # A signal in the few microseconds since the check above: pass it on now.
 for sig in $SIG_PENDING; do __forward "$sig"; done
 
-# Wait for both flows together, each one's real exit status. `wait -n -p WHO`
-# returns as soon as either ends. A trapped signal that interrupts it returns
-# above 128 with WHO unset: look again (the trap has already forwarded it).
-# With WHO set, that flow is done and the other one is waited for next. When
-# `wait -n -p` does not work at all (bash older than 5.1), the rest is waited
-# for one flow at a time.
+# `wait -n -p WHO` returns as soon as either flow ends and reaps it at once, so its PID cannot be
+# reused before its status is read. A trapped signal returns above 128 with WHO unset: look again.
+# Without `wait -n -p` (bash older than 5.1) the rest is waited for one flow at a time.
 RC_PLANNED=0 RC_FORCED=0
 while [ -n "$PID_PLANNED$PID_FORCED" ]; do
   PIDS=()
@@ -225,8 +131,6 @@ while [ -n "$PID_PLANNED$PID_FORCED" ]; do
   else RC_FORCED=$RC; PID_FORCED=""; fi
 done
 # __read_rc_file <file> <var>: <var> becomes the number in <file>, when it holds one.
-# The code a flow wrote there wins over the one `wait` reported (see "Exit
-# code" in the header).
 __read_rc_file() {
   local v=""
   { read -r v < "$1"; } 2>/dev/null

@@ -44,11 +44,13 @@
 - name: Install claude-swap
   ansible.builtin.include_tasks: claude-swap.yml
 
-- name: Install statusline
-  ansible.builtin.include_tasks: statusline.yml
-
+# Before the statusline: smart-compact.yml replaces common-helpers.sh only after the new hooks and
+# the command are in place, while an older hook would miss what moved out of it.
 - name: Install smart compact hook and skills
   ansible.builtin.include_tasks: smart-compact.yml
+
+- name: Install statusline
+  ansible.builtin.include_tasks: statusline.yml
 
 - name: Install RTK
   ansible.builtin.include_tasks: rtk.yml

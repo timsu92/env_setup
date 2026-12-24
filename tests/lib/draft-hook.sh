@@ -6,11 +6,11 @@ source "$TESTS_DIR/lib/rows.sh"
 SRC="$TESTS_DIR/../ansible/roles/claude_code/files"
 T="$(mktemp -d)"
 env -i sleep 3600 & CLEAN_PID=$!
-export IC_CLAUDE_PID=$CLEAN_PID FAKE_PANE_PID=$$
+export SC_CLAUDE_PID=$CLEAN_PID FAKE_PANE_PID=$$
 trap 'kill "$CLEAN_PID" 2>/dev/null; rm -rf "$T" "$ISO"' EXIT
 export FAKE_LOG="$T/fake.log" SMART_COMPACT_BOX_POLL_SEC=0.1 SMART_COMPACT_RESTORE_GIVEUP_SEC=5
 mkdir -p "$T/hooks"
-cp "$SRC/common-helpers.sh" "$T/common-helpers.sh"
+cp "$SRC/common-helpers.sh" "$SRC"/smart-compact-*.sh "$T/"
 cp "$SRC/hooks/smart-compact.sh" "$SRC/hooks/smart-compact-planned.sh" "$SRC/hooks/smart-compact-forced.sh" "$T/hooks/"
 chmod +x "$T"/hooks/*.sh
 # The stub helper answers a gate call with the first line of $STUB_SEQ ("ok" once
@@ -22,6 +22,8 @@ if [ "${1:-}" = accounts ]; then
   if grep -q '^cswap switch 2' "$FAKE_LOG"; then a1=0 a2=1; else a1=1 a2=0; fi
   printf '1 k1 %s 1 0 0 0 0 - -\n2 k2 %s 1 0 0 0 0 - -\n' "$a1" "$a2"; exit 0
 fi
+# STUB_PLANNED: the answer to the `planned` query (else "ok", which planned mode does not act on)
+if [ "${1:-}" = planned ] && [ -n "${STUB_PLANNED:-}" ]; then printf '%s' "$STUB_PLANNED"; exit 0; fi
 if { [ -z "${1:-}" ] || [ "$1" = --exclude ]; } && [ -s "$STUB_SEQ" ]; then
   head -n1 "$STUB_SEQ"; sed -i 1d "$STUB_SEQ"
 else
@@ -32,15 +34,15 @@ chmod +x "$T/hwap-helper.sh"
 export STUB_SEQ="$T/seq"
 seq_set() { printf '%s\n' "$@" > "$STUB_SEQ"; }
 TP="$T/projects/-tmp-proj/sess1.jsonl"
-SDIR="$IC_TMP_BASE/-tmp-proj/sess1"
-L() { bash -c '. "$1"; n="$2"; printf %s "${!n}"' _ "$T/common-helpers.sh" "$1"; }
+SDIR="$SC_TMP_BASE/-tmp-proj/sess1"
+L() { bash -c '. "$1"; n="$2"; printf %s "${!n}"' _ "$T/hooks/smart-compact-forced.sh" "$1"; }
 COMPACT="$(L SMART_COMPACT_FORCED_COMPACT_TEXT)" REASON="$(L SMART_COMPACT_BLOCK_REASON)" STOP="$(L SMART_COMPACT_STOP_TEXT)"
-reset() { rm -rf "$SDIR"; mkdir -p "$SDIR"; : > "$FAKE_LOG"; : > "$STUB_SEQ"; rm -f "$IC_TMP_BASE/smart-compact-round"; }
+reset() { rm -rf "$SDIR"; mkdir -p "$SDIR"; : > "$FAKE_LOG"; : > "$STUB_SEQ"; rm -f "$SC_TMP_BASE/smart-compact-round"; }
 hw() { sed -n "s/^$1=//p" "$SDIR/smart-compact-state" 2>/dev/null | tail -n1; }
 hw_state() {  # key=value...: a forced phase (kind=forced)
   mkdir -p "$SDIR"; { printf 'phase_at=%s\nkind=forced\n' "$(date +%s)"; printf '%s\n' "$@"; } > "$SDIR/smart-compact-state"
 }
-# send_as_claude <event> [jq --arg pairs]: like send, but with no IC_CLAUDE_PID: the hook runs as the child
+# send_as_claude <event> [jq --arg pairs]: like send, but with no SC_CLAUDE_PID: the hook runs as the child
 # of a stand-in process named claude ($CLAUDE_PID), which outlives the hook until the test kills it
 # (claude_gone), so the hook finds claude the way it does for real (__proc_claude_pid walks up from itself).
 mkdir -p "$T/cbin"
@@ -51,7 +53,7 @@ send_as_claude() {
   jq -n --arg ev "$ev" --arg tp "$TP" "$@" \
     '{session_id: "sess1", transcript_path: $tp, cwd: "/tmp", hook_event_name: $ev} + ($ARGS.named | del(.ev, .tp))' > "$T/in"
   rm -f "$T/claude-rc"
-  (unset IC_CLAUDE_PID; exec "$T/cbin/claude" "$T/hooks/smart-compact.sh" "$T/in" "$T/out" "$T/err" "$T/claude-rc") & CLAUDE_PID=$!
+  (unset SC_CLAUDE_PID; exec "$T/cbin/claude" "$T/hooks/smart-compact.sh" "$T/in" "$T/out" "$T/err" "$T/claude-rc") & CLAUDE_PID=$!
   for ((i = 0; i < 200; i++)); do [ -s "$T/claude-rc" ] && break; sleep 0.05; done
   RC="$(cat "$T/claude-rc" 2>/dev/null)"
 }

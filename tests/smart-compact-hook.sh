@@ -25,7 +25,7 @@ ck() { if [ "$2" = "$3" ]; then pass "$1" "$2"; else bad "$1" "$2" "got '$3'"; f
 FAKE="$T/fake"
 mkdir -p "$FAKE/hooks"
 cp "$SRC/hooks/smart-compact.sh" "$FAKE/hooks/smart-compact.sh" 2>/dev/null
-cp "$SRC/common-helpers.sh" "$FAKE/common-helpers.sh"
+cp "$SRC/common-helpers.sh" "$SRC"/smart-compact-*.sh "$FAKE/"
 for f in planned forced; do
   cat > "$FAKE/hooks/smart-compact-$f.sh" <<'FAKEFLOW'
 #!/usr/bin/env bash
@@ -278,6 +278,20 @@ ck "no-lib" "rc=1 ran= out=" "rc=$RC ran=$(ran) out=$(cat "$T/out")"
 ck "no-lib-message-once" "1" "$(grep -c 'common-helpers.sh not found' "$T/err")"
 ck "no-lib-message-text" "smart-compact: common-helpers.sh not found" "$(cat "$T/err")"
 ck "no-lib-tmp-clean" "" "$(ls -A "$T/tmp")"
+# a common-helpers.sh older than the rest of the library (here: one that defines nothing): one message that says
+# so, rc 1, no flow runs
+fresh_env
+mv "$FAKE/common-helpers.sh" "$FAKE/common-helpers.sh.off"; : > "$FAKE/common-helpers.sh"
+run "$PTU"
+mv -f "$FAKE/common-helpers.sh.off" "$FAKE/common-helpers.sh"
+ck "older-lib" "rc=1 ran= out=" "rc=$RC ran=$(ran) out=$(cat "$T/out")"
+ck "older-lib-message" "smart-compact: common-helpers.sh is older than smart-compact-common.sh" "$(cat "$T/err")"
+# one that has every function and state field but not the board's forced field
+fresh_env
+mv "$FAKE/common-helpers.sh" "$FAKE/common-helpers.sh.off"; sed '/^__RB_VARS=/s/ RB_forced//' "$FAKE/common-helpers.sh.off" > "$FAKE/common-helpers.sh"
+run "$PTU"
+mv -f "$FAKE/common-helpers.sh.off" "$FAKE/common-helpers.sh"
+ck "older-lib-no-forced" "rc=1 ran= err=smart-compact: common-helpers.sh is older than smart-compact-common.sh" "rc=$RC ran=$(ran) err=$(cat "$T/err")"
 
 # no jq: the event and the merge come from python3
 mkdir -p "$T/nojq"
@@ -291,6 +305,9 @@ run_nojq() {
 run_nojq "$(evj PreToolUse)";   ck "nojq-disp-PreToolUse" "forced ran " "$(ran)"
 run_nojq "$(evj Notification)"; ck "nojq-disp-Notification" "planned ran " "$(ran)"
 run_nojq "$(evj Stop)";         ck "nojq-disp-Stop" "forced ran planned ran " "$(ran)"
+# an input larger than one environment string may be (128 KB, e.g. a Write of a big file): the event still reads
+run_nojq "$(printf '{"hook_event_name":"PreToolUse","session_id":"s1","tool_input":{"content":"%s"}}' "$(head -c 200000 /dev/zero | tr '\0' a)")"
+ck "nojq-big-input-PreToolUse" "forced ran " "$(ran)"
 FAKE_FORCED_OUT="$CTX_F"$'\n' FAKE_PLANNED_OUT="$CTX_P"$'\n' run_nojq "$PTU"
 same_bytes "nojq-merge-bytes" "$MERGED"$'\n'
 ck "nojq-merge-quiet" "rc=0 err=" "rc=$RC err=$(cat "$T/err")"
@@ -309,7 +326,7 @@ fresh_env
 # Same layout as tests/smart-compact-forced.sh: the real library, entry and flows, a stub hwap-helper, the fake tmux.
 REAL="$T/real"
 mkdir -p "$REAL/hooks" "$T/cwd"
-cp "$SRC/common-helpers.sh" "$REAL/common-helpers.sh"
+cp "$SRC/common-helpers.sh" "$SRC"/smart-compact-*.sh "$REAL/"
 cp "$SRC/hooks/smart-compact.sh" "$SRC/hooks/smart-compact-planned.sh" "$SRC/hooks/smart-compact-forced.sh" "$REAL/hooks/"
 chmod +x "$REAL"/hooks/*.sh
 cat > "$REAL/hwap-helper.sh" <<'STUB'
@@ -325,17 +342,17 @@ exit 0
 STUB
 chmod +x "$REAL/hwap-helper.sh"
 export FAKE_LOG="$T/fake.log" STUB_CURRENT="$T/current"
-# IC_CLAUDE_PID: a process with an empty environment, so __mux_backend never reads the multiplexer of the shell that started the test
+# SC_CLAUDE_PID: a process with an empty environment, so __mux_backend never reads the multiplexer of the shell that started the test
 env -i sleep 3600 & CLEAN_PID=$!; KILLS+=("$CLEAN_PID")
-export IC_CLAUDE_PID=$CLEAN_PID FAKE_PANE_PID=$$
+export SC_CLAUDE_PID=$CLEAN_PID FAKE_PANE_PID=$$
 export TMUX="$T/sock,1,0" TMUX_PANE=%3
 REALENTRY="$REAL/hooks/smart-compact.sh"
 TP="$T/projects/-tmp-proj/sess1.jsonl"
-SDIR="$IC_TMP_BASE/-tmp-proj/sess1"
+SDIR="$SC_TMP_BASE/-tmp-proj/sess1"
 NOW=$(date +%s)
 R5=$((NOW + 9000)) R7=$((NOW + 90000))
 # the texts come from the library, not retyped here
-L() { bash -c '. "$1"; n="$2"; printf %s "${!n}"' _ "$REAL/common-helpers.sh" "$1"; }
+L() { bash -c '. "$1"; . "$2"; n="$3"; printf %s "${!n}"' _ "$REAL/hooks/smart-compact-planned.sh" "$REAL/hooks/smart-compact-forced.sh" "$1"; }
 STOP="$(L SMART_COMPACT_STOP_TEXT)" PAUSE="$(L SMART_COMPACT_PAUSE_TEXT)"
 # neither text has a character JSON would escape, so they go into the expected JSON as they are
 case "$STOP$PAUSE" in *'"'*|*'\'*) bad "real-texts-plain" "no quote or backslash in the texts" "has one" ;; esac
@@ -351,7 +368,7 @@ state_file() {
 }
 hw_state() { state_file forced "$@"; }
 ic_state() { state_file planned "$@"; }
-reset() { rm -rf "$SDIR" "$IC_TMP_BASE/hwap-hold-until"; mkdir -p "$SDIR"; : > "$FAKE_LOG"; unset STUB_GATE; }
+reset() { rm -rf "$SDIR" "$SC_TMP_BASE/hwap-hold-until"; mkdir -p "$SDIR"; : > "$FAKE_LOG"; unset STUB_GATE; }
 ic() { sed -n "s/^$1=//p" "$SDIR/smart-compact-state" 2>/dev/null | tail -n1; }
 hw() { ic "$@"; }
 keys() { grep ' send-keys ' "$FAKE_LOG" 2>/dev/null; }
@@ -442,17 +459,30 @@ rflow planned "$T/stop.json"; wait "$EP"; RC=$?
 ck "real-rcfile-planned-exit" "rc=0 file=0" "rc=$RC file=$(rcf)"
 # an untrapped TERM inside the exit wrapper, right before `builtin exit`: the EXIT trap still writes the code the
 # flow chose, not the $? of the wrapper's own last step. The flows' rc-file lines are taken as they are and run in a
-# shell whose DEBUG trap (set -T reaches into functions) sends that TERM at exactly that command.
-for f in forced planned; do
-  sed -n '/^__RC_FILE=/,/ EXIT$/p' "$REAL/hooks/smart-compact-$f.sh" > "$T/rcblock.sh"
-  rm -f "$T/rcf"
-  SMART_COMPACT_RC_FILE="$T/rcf" bash -c 'set -T; . "$1"; trap '"'"'case "$BASH_COMMAND" in "builtin exit"*) kill -TERM $$ ;; esac'"'"' DEBUG; exit 3' _ "$T/rcblock.sh" 2>/dev/null; RC=$?
-  ck "real-rcfile-$f-term-inside-exit" "lines=4 rc=143 file=3" "lines=$(wc -l < "$T/rcblock.sh") rc=$RC file=$(rcf)"
-done
+# shell whose DEBUG trap (set -T reaches into functions) sends that TERM at exactly that command. Both flows set
+# them up with the one __rc_file_setup in smart-compact-common.sh, so one row covers both.
+sed -n '/^  __RC_FILE=/,/ EXIT$/p' "$REAL/smart-compact-common.sh" > "$T/rcblock.sh"
+rm -f "$T/rcf"
+SMART_COMPACT_RC_FILE="$T/rcf" bash -c 'set -T; . "$1"; trap '"'"'case "$BASH_COMMAND" in "builtin exit"*) kill -TERM $$ ;; esac'"'"' DEBUG; exit 3' _ "$T/rcblock.sh" 2>/dev/null; RC=$?
+ck "real-rcfile-setup-term-inside-exit" "lines=4 rc=143 file=3" "lines=$(wc -l < "$T/rcblock.sh") rc=$RC file=$(rcf)"
 # run on their own, without SMART_COMPACT_RC_FILE: nothing written, nothing on stderr
 for f in forced planned; do
   reset; "$REAL/hooks/smart-compact-$f.sh" < "$T/stop.json" > "$T/out" 2> "$T/err"; RC=$?
   ck "real-rcfile-$f-standalone" "rc=0 err=" "rc=$RC err=$(cat "$T/err")"
+done
+
+# 4. sourced (the tests do), a flow only defines its functions: exit is still the builtin and no EXIT trap is
+# set, even with SMART_COMPACT_RC_FILE. Without the library, it fails the `.` with 1 instead of ending the
+# shell that sourced it.
+mkdir -p "$T/nolib/hooks"
+for f in forced planned; do
+  rm -f "$T/rcf"
+  out="$(SMART_COMPACT_RC_FILE="$T/rcf" bash -c '. "$1"; printf "%s|%s|" "$(type -t exit)" "$(trap -p EXIT)"' _ "$REAL/hooks/smart-compact-$f.sh" 2>&1)"
+  ck "real-sourced-$f-no-top-level" "builtin|||file=none" "$out|file=$(rcf)"
+  cp "$REAL/hooks/smart-compact-$f.sh" "$T/nolib/hooks/"
+  out="$(bash -c '. "$1"; printf "rc=%s alive" "$?"' _ "$T/nolib/hooks/smart-compact-$f.sh" 2>&1)"
+  ck "real-sourced-$f-no-lib" "smart-compact: smart-compact-common.sh not found
+rc=1 alive" "$out"
 done
 
 exit $fail

@@ -175,10 +175,116 @@ wait_rows() {  # <name> <capture after which the box changes> <change script> <w
   send PreToolUse --arg tool_name Bash
   ck "$1" "$4 ncap>=$2" "$(keys) ncap>=$([ "$(cat "$CC/ncap")" -ge "$2" ] && echo "$2" || cat "$CC/ncap")"
 }
-cc_reset 'line 7' 'line 8'; echo 'draft stashed' > "$CC/hint"; printf '↓ 3 more' > "$CC/more"; cc_draw
-wait_rows start-draft-hint-wait-more 4 ": > '$CC/rows'; rm -f '$CC/hint' '$CC/more'" "/compact${NL}<CR>"
 cc_reset 'see [Pasted text #1 +20 lines]'; echo 'draft stashed' > "$CC/hint"; cc_draw
 wait_rows start-draft-hint-wait-pasted 4 "rm -f '$CC/hint'" "C-s${NL}/compact${NL}<CR>"
+# ---- a draft taller than the box under a hint (#128): every row read by moving the cursor (never out of the box),
+# then cleared one Ctrl+U at a time from the last row, /compact, typed back. The model's box shows 4 of the 12 rows
+# (an empty one among them) and logs any Up on the first row or Down on the last one as a violation ----
+TALL=(); for i in $(seq 1 12); do TALL+=("line $i"); done; TALL[5]=''
+tall() {  # [cursor row] [rows...]: these rows (default TALL) in a box that shows 4, the user's own stash under the hint
+  local cr="${1:-}"; shift 2>/dev/null
+  reset; if [ $# -gt 0 ]; then cc_reset "$@"; else cc_reset "${TALL[@]}"; fi
+  echo 4 > "$CC/view"; echo 'draft stashed' > "$CC/hint"; echo mine > "$CC/stash"
+  if [ -n "$cr" ]; then echo "$cr" > "$CC/cursor-row"; echo 0 > "$CC/cursor-col"; fi
+  cc_draw; seq_set "switch 2"
+}
+nkey() { keys | grep -o "\b$1\b" | wc -l; }
+moves() { echo "up=$(nkey Up) down=$(nkey Down) cu=$(nkey C-u)"; }
+viol() { cat "$CC/violations" 2>/dev/null; }
+tall_ok() {  # <name>: /compact went into an empty box, the draft is back as it was, the user's stash untouched, nothing left the box
+  ck "$1" "submitted=/compact $COMPACT${NL}<CR> box=$(printf '%s\n' "${TALL[@]}") stash=mine violations= state=queued" \
+    "submitted=$(cat "$CC/submitted" 2>/dev/null) box=$(cc_rows) stash=$(cc_stash) violations=$(viol) state=$(hw phase)"
+}
+tall; send PreToolUse --arg tool_name Bash
+tall_ok start-draft-hint-tall
+ck start-draft-hint-tall-file "mode=retype${NL}readable=0${NL}$(printf '%s\n' "${TALL[@]}")" "$(draft_file)"
+# (11 Up to the first row and 11 Down back to the last one to read it, then 11 newlines and 11 non-empty rows to clear:
+# the empty row takes one Ctrl+U, every other row two, the first row one)
+ck start-draft-hint-tall-keys "up=11 down=11 cu=22" "$(moves)"
+# the cursor in the middle, rows hidden above and below it
+tall 5; send PreToolUse --arg tool_name Bash
+tall_ok start-draft-hint-tall-middle
+# copy mode on top of it: left first
+tall; : > "$CC/copy-mode"; cc_draw; send PreToolUse --arg tool_name Bash
+tall_ok start-draft-hint-tall-copy-mode
+ck start-draft-hint-tall-copy-mode-first "-X cancel" "$(keys | head -n1)"
+# the box shows Claude Code's placeholder once it is empty: that is empty, not the user typing
+tall; echo 'Try "fix lint errors"' > "$CC/placeholder"; cc_draw; send PreToolUse --arg tool_name Bash
+tall_ok start-draft-hint-tall-placeholder
+# the user moves the cursor while the rows are read: that read stops (the cursor goes back by the counts the screen shows),
+# the next look reads it again
+tall; printf '[ "$1" = 6 ] && [ ! -e "%s/moved" ] && { : > "%s/moved"; echo 2 > "%s/cursor-row"; echo 0 > "%s/cursor-col"; bash "%s" draw; }; true\n' "$CC" "$CC" "$CC" "$CC" "$T/cc.sh" > "$CC/on-capture"
+send PreToolUse --arg tool_name Bash
+tall_ok start-draft-hint-tall-cursor-moved
+# the user's own paste hidden above the screen: nothing is cleared, the cursor goes back where it was, and the box is not
+# read again while it looks the same; once the user empties the box the flow goes on
+tall '' "${TALL[0]}" 'see [Pasted text #1 +5 lines]' "${TALL[@]:2}"
+printf '[ "$1" = 40 ] && { : > "%s/rows"; rm -f "%s/hint" "%s/view"; bash "%s" draw; }; true\n' "$CC" "$CC" "$CC" "$T/cc.sh" > "$CC/on-capture"
+send PreToolUse --arg tool_name Bash
+ck start-draft-hint-tall-hidden-pasted "up=11 down=11 cu=0 violations= last=/compact|<CR> stash=mine" "$(moves) violations=$(viol) last=$(keys | tail -n2 | paste -sd'|') stash=$(cc_stash)"
+# a paste on the screen: waited out as before, the cursor never moves
+tall '' "${TALL[@]:0:11}" 'see [Pasted text #1 +5 lines]'
+printf '[ "$1" = 10 ] && { : > "%s/rows"; rm -f "%s/hint" "%s/view"; bash "%s" draw; }; true\n' "$CC" "$CC" "$CC" "$T/cc.sh" > "$CC/on-capture"
+send PreToolUse --arg tool_name Bash
+ck start-draft-hint-tall-visible-pasted "up=0 down=0 cu=0 last=/compact|<CR>" "$(moves) last=$(keys | tail -n2 | paste -sd'|')"
+# the user types right after the first Ctrl+U: the clearing stops and what it cleared goes back, so no word is lost;
+# no /compact, the switch is direct
+tall; printf 'X' > "$CC/after-cu"; seq_set "switch 2" "switch 2" "switch 2"
+send PreToolUse --arg tool_name Bash
+ck start-draft-hint-tall-user-types "compact=0 box=$(printf '%s\n' "${TALL[@]:0:11}")${NL}Xline 12 switched=cswap switch 2 violations=" \
+  "compact=$(keys | grep -c '^/compact') box=$(cc_rows) switched=$(switched) violations=$(viol)"
+# ...and the whole draft is kept in a copy of its own as well, named in the note
+f="$(savedf)"
+ck start-draft-hint-tall-user-types-saved "saved=$(printf '%s\n' "${TALL[@]}") note=yes" \
+  "saved=$(cat "$f" 2>/dev/null) note=$([ -n "$f" ] && grep -qF "$f" "$T/err" && echo yes || echo "no: $(cat "$T/err")")"
+# the window the screen cannot see: a key that lands between the hook's look at the box and its next Ctrl+U goes
+# into the row that Ctrl+U clears, so the box then looks as expected and the clearing goes on; that key is lost
+# (docs/smart-compact.md), the draft itself comes back whole after the /compact
+tall; printf 'X' > "$CC/before-cu"
+send PreToolUse --arg tool_name Bash
+ck start-draft-hint-tall-user-types-before-cu "compact=1 box=$(printf '%s\n' "${TALL[@]}")" "compact=$(keys | grep -c '^/compact') box=$(cc_rows)"
+# the user changes another row the box shows (the cursor back where it was): the whole box is compared after each
+# key, so the clearing stops, what it cleared goes back, and the copy is kept
+tall; printf '9 Z\n' > "$CC/after-cu-edit"; seq_set "switch 2" "switch 2" "switch 2"
+send PreToolUse --arg tool_name Bash
+EDIT=("${TALL[@]}"); EDIT[9]+='Z'
+ck start-draft-hint-tall-user-edits-other-row "compact=0 box=$(printf '%s\n' "${EDIT[@]}") saved=yes" \
+  "compact=$(keys | grep -c '^/compact') box=$(cc_rows) saved=$([ -n "$(savedf)" ] && echo yes || echo no)"
+# the cursor leaves the end of the last row (the user pressed Left): the next Ctrl+U would clear only part of it, so
+# the clearing stops; the cleared text goes back at the end of the box (Ctrl+E first), not into the middle of a row
+tall; printf '2 3\n' > "$CC/after-cu-cursor"; seq_set "switch 2" "switch 2" "switch 2"
+send PreToolUse --arg tool_name Bash
+ck start-draft-hint-tall-cursor-left "compact=0 box=$(printf '%s\n' "${TALL[@]}") saved=yes" \
+  "compact=$(keys | grep -c '^/compact') box=$(cc_rows) saved=$([ -n "$(savedf)" ] && echo yes || echo no)"
+# the user scrolls into copy mode while the box is cleared: copy mode is left before anything is typed back (in it
+# every key goes to copy mode), so what was cleared goes back whole, and the copy is kept
+tall; seq_set "switch 2" "switch 2" "switch 2"
+printf '%s\n' "grep -q ' send-keys -t %3 C-u' '$FAKE_LOG' && [ ! -e '$CC/cm' ] && { : > '$CC/cm'; : > '$CC/copy-mode'; bash '$T/cc.sh' draw; }; true" > "$CC/on-capture"
+send PreToolUse --arg tool_name Bash
+ck start-draft-hint-tall-copy-mode-midway "compact=0 box=$(printf '%s\n' "${TALL[@]}") saved=yes eaten=" \
+  "compact=$(keys | grep -c '^/compact') box=$(cc_rows) saved=$([ -n "$(savedf)" ] && echo yes || echo no) eaten=$(cat "$CC/eaten" 2>/dev/null)"
+# a draft that ends with an empty row: the newline it ends with is typed back too
+tall '' "${TALL[@]}" ''
+send PreToolUse --arg tool_name Bash
+ck start-draft-hint-tall-trailing-newline "compact=1 rows=13 last=empty violations=" \
+  "compact=$(keys | grep -c '^/compact') rows=$(wc -l < "$CC/rows") last=$([ -z "$(tail -n1 "$CC/rows")" ] && echo empty || tail -n1 "$CC/rows") violations=$(viol)"
+# the box's lock is taken by someone else right when the clearing starts (another hook reading the same box):
+# the clearing waits for it instead of giving the /compact up
+tall
+printf '%s\n' "[ \"\$(grep -c ' send-keys -t %3 Down' '$FAKE_LOG')\" -ge 4 ] && [ ! -e '$CC/held' ] && { : > '$CC/held'; ( exec 9>>'$SC_TMP_BASE/smart-compact-box-$(printf '%s %s' "$T/sock" %3 | cksum | cut -d' ' -f1).lock'; flock 9; sleep 1.5 ) </dev/null >/dev/null 2>&1 & }; true" > "$CC/on-capture"
+send PreToolUse --arg tool_name Bash
+tall_ok start-draft-hint-tall-clear-waits-lock
+# another process holds the box's lock: no key until it lets go
+tall; LF="$SC_TMP_BASE/smart-compact-box-$(printf '%s %s' "$T/sock" %3 | cksum | cut -d' ' -f1).lock"
+( exec 9>>"$LF"; flock 9; sleep 1; echo RELEASED >> "$FAKE_LOG" ) & HOLD=$!; sleep 0.3
+send PreToolUse --arg tool_name Bash; wait "$HOLD"
+ck start-draft-hint-tall-locked "moves-before-release=0" "moves-before-release=$(sed -n '1,/^RELEASED$/p' "$FAKE_LOG" | grep -cE ' send-keys -t %3 .*(Up|Down|C-u)')"
+tall_ok start-draft-hint-tall-locked-then
+# after the compact the box still shows only part of the draft: not compared, said so, no follower left waiting
+tall; send PreToolUse --arg tool_name Bash
+send PreCompact --arg trigger manual; seq_set "switch 2" "switch 2"
+send PostCompact --arg trigger manual
+ck start-draft-hint-tall-postcompact "note=yes switched=cswap switch 2" "note=$(grep -q 'a draft is back in the input box (not compared' "$T/err" && echo yes || echo "no: $(cat "$T/err")") switched=$(switched)"
 # more than one line under a hint (#99): read back with its newlines, cleared, /compact, pasted back
 reset; cc_reset 'ab' 'cd ef'; echo 'draft stashed' > "$CC/hint"; cc_draw; seq_set "switch 2"
 send PreToolUse --arg tool_name Bash
@@ -201,7 +307,7 @@ ck start-draft-hint-retype-four-lines "pastes=2 box=a${NL}b${NL}c${NL}dd ee ff b
 reset; cc_reset 'see [Pasted text #1 +20 lines]'; echo 'draft stashed' > "$CC/hint"; cc_draw; seq_set "switch 2" "switch 2" "switch 2"
 env -i sleep 3600 & GONE=$!
 printf '[ "$1" = 3 ] && kill %s\n' "$GONE" > "$CC/on-capture"
-IC_CLAUDE_PID=$GONE send PreToolUse --arg tool_name Bash
+SC_CLAUDE_PID=$GONE send PreToolUse --arg tool_name Bash
 wait "$GONE" 2>/dev/null
 ck start-draft-hint-wait-claude-gone "keys= switched=cswap switch 2" "keys=$(keys) switched=$(switched)"
 
@@ -225,7 +331,7 @@ ck start-dialog-stash-hint-draft "C-e C-u${NL}/compact${NL}<CR>${NL}half typed v
 reset; cc_reset 'half typed'; : > "$CC/dialog"; cc_draw; seq_set "switch 2" "switch 2" "switch 2"
 env -i sleep 3600 & GONE=$!
 printf '[ "$1" = 3 ] && kill %s\n' "$GONE" > "$CC/on-capture"
-IC_CLAUDE_PID=$GONE send PreToolUse --arg tool_name Bash
+SC_CLAUDE_PID=$GONE send PreToolUse --arg tool_name Bash
 wait "$GONE" 2>/dev/null
 ck start-dialog-claude-gone "keys= switched=cswap switch 2 box=half typed violations=" "keys=$(keys) switched=$(switched) box=$(cc_rows) violations=$(cat "$CC/violations" 2>/dev/null)"
 # ---- a queued message at the start (#106, story 43): /compact is queued behind it, no direct switch ----
@@ -351,7 +457,7 @@ ck start-screen-queued-compact "keys=/compact${NL}<CR> switched= state=queued ah
 reset; cc_reset 'something else'; echo 'draft stashed' > "$CC/hint"; cc_draw; seq_set "switch 2" "switch 2" "switch 2"
 env -i sleep 3600 & GONE=$!
 ( sleep 1; kill "$GONE" ) &
-IC_CLAUDE_PID=$GONE on_screen send PreToolUse --arg tool_name Bash
+SC_CLAUDE_PID=$GONE on_screen send PreToolUse --arg tool_name Bash
 wait "$GONE" 2>/dev/null
 ck start-screen-draft-hint-waits "keys= switched=cswap switch 2 box=something else" "keys=$(skeys) switched=$(switched) box=$(cc_rows)"
 # a blocked prompt put back by Claude Code: left in the box, no Enter (the box cannot be compared), a note
@@ -439,7 +545,7 @@ ck pc-prompt-pasted-two "keys=<CR> pastes=2" "keys=$(keys) pastes=$(pastes)"
 for c in 'count|fix [Pasted text #7 +9 lines]' 'number|fix [Pasted text #7 +4 lines] [Pasted text #8 +4 lines]'; do
   cc_reset "${c#*|}"
   env -i sleep 3600 & FOLLOWER_CLAUDE=$!
-  IC_CLAUDE_PID=$FOLLOWER_CLAUDE pc "$PP"
+  SC_CLAUDE_PID=$FOLLOWER_CLAUDE pc "$PP"
   ck "pc-prompt-pasted-mismatch-${c%%|*}" "keys= pastes=0" "keys=$(keys) pastes=$(pastes)"
   kill "$FOLLOWER_CLAUDE"; wait "$FOLLOWER_CLAUDE" 2>/dev/null; sleep 0.5
 done
@@ -467,7 +573,7 @@ ck pc-retype-gone-continue "keys=繼續${NL}<CR> note=yes" "keys=$(keys) note=$(
 cc_reset 'fix the bug'; printf '↓ 2 more' > "$CC/more"; cc_draw
 reset; hw_state phase=compacting interrupted=0; printf 'mode=retype\nreadable=1\nfix the bug\n' > "$SDIR/smart-compact-draft"
 env -i sleep 3600 & FOLLOWER_CLAUDE=$!
-IC_CLAUDE_PID=$FOLLOWER_CLAUDE send PostCompact --arg trigger manual
+SC_CLAUDE_PID=$FOLLOWER_CLAUDE send PostCompact --arg trigger manual
 ck pc-retype-unreadable-no-keys "" "$(keys)"
 # (the follower it left waiting stops once claude is gone)
 kill "$FOLLOWER_CLAUDE"; wait "$FOLLOWER_CLAUDE" 2>/dev/null; sleep 0.5
@@ -520,14 +626,14 @@ ck pc-queued-race-continue-control "繼續${NL}<CR> captures=2" "$(keys) capture
 
 # ---- a prompt while the hold of a foreign compact waits (#106, story 44) ----
 # A round is on and a compact of neither flow ends (Claude Code's auto-compact in a turn, during which
-# UserPromptSubmit fires at Enter): __hw_hold_foreign holds the PostCompact. A prompt then is kept and
+# UserPromptSubmit fires at Enter): __forced_hold_foreign holds the PostCompact. A prompt then is kept and
 # blocked like the one that starts the forced flow, the hold goes on, and once it is over the prompt goes
 # back by the blocked prompt's rules: a CR only when the box holds it as it was, a slash command (which
 # Claude Code does not put back) or a multi-line one put back first, nothing into a queued box or a dialog.
-BOARDF="$IC_TMP_BASE/smart-compact-round"
+BOARDF="$SC_TMP_BASE/smart-compact-round"
 # hold_on: a board, sidA in standby, the PostCompact of an auto-compact held in the background (HPID)
 hold_on() {
-  reset; mkdir -p "$IC_TMP_BASE"; printf 'started %s\n' "$(date +%s)" > "$BOARDF"
+  reset; mkdir -p "$SC_TMP_BASE"; printf 'started %s\n' "$(date +%s)" > "$BOARDF"
   jq -n --arg tp "$TP" '{session_id: "sess1", transcript_path: $tp, cwd: "/tmp", hook_event_name: "PostCompact", trigger: "auto"}' \
     | SMART_COMPACT_ROUND_POLL_SEC=0.2 "$T/hooks/smart-compact.sh" >"$T/hout" 2>"$T/herr" & HPID=$!
   local i; for ((i = 0; i < 50; i++)); do [ "$(hw held)" = 1 ] && break; sleep 0.1; done
@@ -651,5 +757,125 @@ rm -f "$TP"
 cc_reset; reset
 send UserPromptSubmit --arg prompt 'fix the bug'
 ck no-hold-prompt-passes "out= kept=" "out=$(out) kept=$(cat "$SDIR/smart-compact-prompt" 2>/dev/null)"
+
+# ---- a prompt while the forced flow's own PostCompact waits (#120) ----
+# The same as the hold above, but the compact is the forced flow's own (interrupted=1, held=0): the prompt is kept
+# and blocked, goes back by the blocked prompt's rules once the wait is over, and 繼續 never goes out after it.
+# own_on: a board, the forced flow's own compact, its PostCompact waiting in the background (HPID)
+own_on() {
+  reset; mkdir -p "$SC_TMP_BASE"; printf 'started %s\n' "$(date +%s)" > "$BOARDF"
+  hw_state phase=compacting interrupted=1
+  jq -n --arg tp "$TP" '{session_id: "sess1", transcript_path: $tp, cwd: "/tmp", hook_event_name: "PostCompact", trigger: "manual"}' \
+    | SMART_COMPACT_ROUND_POLL_SEC=0.2 "$T/hooks/smart-compact.sh" >"$T/hout" 2>"$T/herr" & HPID=$!
+  local i; for ((i = 0; i < 50; i++)); do [ "$(hw phase)" = waiting ] && break; sleep 0.1; done
+}
+cc_reset; own_on
+send UserPromptSubmit --arg prompt 'fix the bug'
+ck own-wait-prompt-blocked "out={\"decision\":\"block\",\"reason\":\"$REASON\"} kept=fix the bug phase=waiting held=0 interrupted=0 keys=" \
+  "out=$(out) kept=$(cat "$SDIR/smart-compact-prompt" 2>/dev/null) phase=$(hw phase) held=$(hw held) interrupted=$(hw interrupted) keys=$(keys)"
+put_back 'fix the bug'
+hold_off
+ck own-wait-prompt-resubmitted "end=done keys=<CR> sent=fix the bug phase=standby kept=" \
+  "end=$HELD_END keys=$(keys) sent=$(head -n1 "$CC/submitted" 2>/dev/null) phase=$(hw phase) kept=$(cat "$SDIR/smart-compact-prompt" 2>/dev/null)"
+# the user cleared the put-back prompt: neither the prompt nor 繼續
+cc_reset; own_on
+send UserPromptSubmit --arg prompt 'fix the bug'
+hold_off
+ck own-wait-prompt-cleared "keys= note=yes" "keys=$(keys) note=$(herr_has 'not resubmitted (input box: empty)')"
+# the hook that blocked the prompt does not end in time: not resubmitted, and no 繼續 either
+cc_reset; SMART_COMPACT_PROMPT_HOOK_WAIT_SEC=1 own_on; hook_race 30 0.5
+hold_off; kill "$SPID" 2>/dev/null; wait "$SPID" "$RPID" 2>/dev/null
+ck own-wait-prompt-hook-timeout "keys= note=yes" "keys=$(keys) note=$(herr_has 'not resubmitted (its UserPromptSubmit hook did not end)')"
+# the same while the box still shows the prompt as queued: that one note, nothing about the box
+cc_reset; SMART_COMPACT_PROMPT_HOOK_WAIT_SEC=1 own_on; hook_race 30 30
+hold_off; kill "$SPID" "$RPID" 2>/dev/null; wait "$SPID" "$RPID" 2>/dev/null
+ck own-wait-prompt-hook-timeout-queued "keys= notes=1" "keys=$(keys) notes=$(grep -c '^smart-compact: account switched' "$T/herr")"
+# a background agent's hand-back is not the user speaking: never blocked, and 繼續 still goes out
+cc_reset; own_on
+send UserPromptSubmit --arg prompt '<task-notification> done'
+ck own-wait-handback-not-blocked "out= kept= interrupted=1" "out=$(out) kept=$(cat "$SDIR/smart-compact-prompt" 2>/dev/null) interrupted=$(hw interrupted)"
+hold_off
+ck own-wait-handback-continue "keys=繼續${NL}<CR>" "keys=$(keys)"
+# (review focus) a TERM ends the wait (unhold): nothing sent, the prompt file gone, the prompt stays in the box
+cc_reset; own_on
+send UserPromptSubmit --arg prompt 'fix the bug'
+put_back 'fix the bug'
+kill -TERM "$(hw pc_pid)" 2>/dev/null
+for ((i = 0; i < 30; i++)); do kill -0 "$HPID" 2>/dev/null || break; sleep 0.1; done
+ck own-wait-prompt-term "keys= phase=standby box=fix the bug kept=" "keys=$(keys) phase=$(hw phase) box=$(cc_rows) kept=$(cat "$SDIR/smart-compact-prompt" 2>/dev/null)"
+hold_off
+# (review focus) SIGKILL: no trap runs, the prompt file stays until the next event finds the waiting expired; that
+# event's prompt then passes the gate as in standby
+cc_reset; own_on
+send UserPromptSubmit --arg prompt 'fix the bug'
+kill -KILL "$(hw pc_pid)" 2>/dev/null; kill -KILL "$HPID" 2>/dev/null; wait "$HPID" 2>/dev/null
+before="$(cat "$SDIR/smart-compact-prompt" 2>/dev/null)"; rm -f "$BOARDF"
+send UserPromptSubmit --arg prompt 'fix the bug'
+ck own-wait-prompt-killed "before=fix the bug out= kept= phase=standby keys=" \
+  "before=$before out=$(out) kept=$(cat "$SDIR/smart-compact-prompt" 2>/dev/null) phase=$(hw phase) keys=$(keys)"
+# (review focus) a queued message when the wait is over: neither the prompt nor 繼續
+cc_reset; own_on
+send UserPromptSubmit --arg prompt 'fix the bug'
+put_back 'fix the bug'; echo 'later' > "$CC/queued"; cc_draw
+hold_off
+ck own-wait-prompt-queued "keys= note=yes" "keys=$(keys) note=$(herr_has 'not resubmitted (input box: queued)')"
+# (review focus) two prompts: the last one is what goes back
+cc_reset; own_on
+send UserPromptSubmit --arg prompt 'first try'
+send UserPromptSubmit --arg prompt 'second try'
+ck own-wait-prompt-twice-kept "second try" "$(cat "$SDIR/smart-compact-prompt" 2>/dev/null)"
+put_back 'second try'
+hold_off
+ck own-wait-prompt-twice "keys=<CR> sent=second try" "keys=$(keys) sent=$(head -n1 "$CC/submitted" 2>/dev/null)"
+# (review focus) a slash command, which Claude Code does not put back: typed back, compared, a CR
+cc_reset; own_on
+send UserPromptSubmit --arg prompt '/review'
+hold_off
+ck own-wait-prompt-slash "keys=/review${NL}<CR> sent=/review" "keys=$(keys) sent=$(head -n1 "$CC/submitted" 2>/dev/null)"
+# (review focus) the user typed into the put-back prompt before the wait was over: neither the prompt nor 繼續
+cc_reset; own_on
+send UserPromptSubmit --arg prompt 'fix the bug'
+put_back 'fix the bug more'
+hold_off
+ck own-wait-prompt-edited "keys= box=fix the bug more note=yes" "keys=$(keys) box=$(cc_rows) note=$(herr_has 'not resubmitted (input box: differs)')"
+
+# ---- the window reset while the forced flow's own PostCompact waits (#122) ----
+# The round was started by the account's limit (forced line), the account is usable again and planned still says
+# switch 2. sidB, another session, works at first; once it sits at a dialog nobody left works by itself, so the
+# round ends with no switch and the wait goes on by its own rules: the blocked prompt goes back, or 繼續.
+export SMART_COMPACT_SESSIONS_DIR="$T/sessions" SMART_COMPACT_PROJECTS_DIR="$T/projects" SMART_COMPACT_ROUND_ASK_SEC=1 STUB_PLANNED='switch 2'
+# reset_on: sidB busy with a big context and a mux, a forced board, the forced flow's own compact waiting (HPID)
+reset_on() {
+  reset; rm -rf "$T/sessions"; mkdir -p "$T/sessions" "$T/projects/-x" "$SC_TMP_BASE/-x/sidB"
+  sleep 300 & BPID=$!
+  printf '{"pid":%s,"sessionId":"sidB","cwd":"/tmp","procStart":"%s","entrypoint":"cli","status":"busy"}\n' "$BPID" "$(pstart "$BPID")" > "$T/sessions/$BPID.json"
+  printf '{"type":"assistant","isSidechain":false,"timestamp":"%s","message":{"usage":{"input_tokens":300000}}}\n' "$(date -u +%Y-%m-%dT%H:%M:%S.000Z)" > "$T/projects/-x/sidB.jsonl"
+  printf 'mux=tmux /s %%9\n' > "$SC_TMP_BASE/-x/sidB/smart-compact-state"
+  printf 'started %s\nforced %s\n' "$(date +%s)" "$(date +%s)" > "$BOARDF"
+  hw_state phase=compacting interrupted=1
+  jq -n --arg tp "$TP" '{session_id: "sess1", transcript_path: $tp, cwd: "/tmp", hook_event_name: "PostCompact", trigger: "manual"}' \
+    | SMART_COMPACT_ROUND_POLL_SEC=0.2 "$T/hooks/smart-compact.sh" >"$T/hout" 2>"$T/herr" & HPID=$!
+  local i; for ((i = 0; i < 50; i++)); do [ "$(hw phase)" = waiting ] && break; sleep 0.1; done
+}
+# to_dialog: sidB now sits at a dialog; waits up to 30 s for the held hook to end by itself
+to_dialog() {
+  sed -i 's/"status":"busy"/"status":"waiting"/' "$T/sessions/$BPID.json"
+  local i; for ((i = 0; i < 300; i++)); do kill -0 "$HPID" 2>/dev/null || break; sleep 0.1; done
+  kill -0 "$HPID" 2>/dev/null && HELD_END=running || HELD_END=done
+  [ -e "$BOARDF" ] && HELD_BOARD=present || HELD_BOARD=absent
+  hold_off; kill "$BPID" 2>/dev/null
+}
+cc_reset; reset_on
+sleep 1.5
+before="$(kill -0 "$HPID" 2>/dev/null && echo waits || echo ended)"
+send UserPromptSubmit --arg prompt 'fix the bug'
+put_back 'fix the bug'
+to_dialog
+ck own-wait-prompt-reset-dissolve "before=waits end=done board=absent keys=<CR> sent=fix the bug switched=" \
+  "before=$before end=$HELD_END board=$HELD_BOARD keys=$(keys) sent=$(head -n1 "$CC/submitted" 2>/dev/null) switched=$(switched)"
+cc_reset; reset_on
+to_dialog
+ck own-wait-reset-dissolve-continue "end=done board=absent keys=繼續${NL}<CR> switched=" "end=$HELD_END board=$HELD_BOARD keys=$(keys) switched=$(switched)"
+unset SMART_COMPACT_SESSIONS_DIR SMART_COMPACT_PROJECTS_DIR SMART_COMPACT_ROUND_ASK_SEC STUB_PLANNED
 
 exit $fail

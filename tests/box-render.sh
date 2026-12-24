@@ -7,7 +7,7 @@
 # Usage: box-render.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib/isolation.sh"
 source "$TESTS_DIR/lib/rows.sh"
-LIB="$TESTS_DIR/../ansible/roles/claude_code/files/common-helpers.sh"
+LIB="$TESTS_DIR/../ansible/roles/claude_code/files/hooks/smart-compact-forced.sh"
 trap 'rm -rf "$ISO"' EXIT
 NL=$'\n'
 # r <name> <width> <text> <want rows joined by \n>: __box_render

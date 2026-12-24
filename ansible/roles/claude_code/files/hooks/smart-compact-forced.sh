@@ -948,8 +948,8 @@ __forced_keep_images() {
 
 # __forced_prompt_compare <backend words...>: compares the box with the blocked prompt (__prompt_same) once two
 # reads 0.2 s apart are the same, so a box still changing is not compared halfway. FORCED_CMP: same,
-# differs, tall (taller than the screen while a draft was, or may have been, put aside this time: what is hidden
-# above can be that draft; with FORCED_RESTORING=1, after a stash, rows hidden below too), empty, dialog, queued or unsure.
+# differs, tall (with FORCED_RESTORING=1, after a stash, rows hidden below: they are not compared and could be text typed
+# during the compact), empty, dialog, queued or unsure. Rows hidden above are not compared.
 __forced_prompt_compare() {
   local prev='' cur='' up down i box
   FORCED_CMP=differs
@@ -969,7 +969,6 @@ __forced_prompt_compare() {
   [ -n "$cur" ] || return 0
   read -r up down _ <<< "${cur%%$'\n'*}"
   case "$up$down" in ''|*[!0-9]*) FORCED_CMP=unsure; return 0 ;; esac
-  if [ "$up" -gt 0 ] && { [ -n "${FORCED_draft_mode:-}" ] || [ "${FORCED_draft_maybe:-0}" = 1 ]; }; then FORCED_CMP=tall; return 0; fi
   # (after a stash, rows hidden below are not compared either, and could be text typed during the compact)
   if [ "$down" -gt 0 ] && [ "${FORCED_RESTORING:-0}" = 1 ]; then FORCED_CMP=tall; return 0; fi
   case "$cur" in *$'\n'*) cur="${cur#*$'\n'}" ;; *) cur='' ;; esac
@@ -1550,13 +1549,10 @@ __forced_foreign_after() {
   # shellcheck disable=SC2086  # the board fields, split on purpose (__RB_VARS)
   local backend $__RB_VARS
   local -a bw
-  FORCED_was_interrupted=0 FORCED_draft_mode='' FORCED_draft_readable=0 FORCED_draft_rows='' FORCED_draft_maybe=0 FORCED_draft_stale=0
+  FORCED_was_interrupted=0 FORCED_draft_mode='' FORCED_draft_readable=0 FORCED_draft_rows='' FORCED_draft_stale=0
   backend="$(__mux_backend)"
   read -r -a bw <<< "$backend"
   if [ -n "$DF_rid" ]; then
-    # (a nudge stashed a draft, even when it is not compared below: it can come back above a blocked prompt; a sent one is
-    # back already)
-    [ "$DF_mode" = send ] || FORCED_draft_maybe=1
     __round_read
     if [ "$DF_mode" = retype ] || [ "$DF_mode" = retype-pending ]; then
       __forced_legacy_draft_note
@@ -1652,7 +1648,7 @@ __on_post_compact() {
   __forced_read
   if [ "$FORCED_phase" != waiting ]; then __unlock; __forced_cs_leave; return 0; fi
   # (in the lock that goes idle, which deletes the files: a prompt blocked while it waited is read here)
-  FORCED_had_prompt=0 FORCED_prompt='' FORCED_prompt_images='' FORCED_prompt_hook='' FORCED_draft_mode='' FORCED_draft_readable=0 FORCED_draft_rows='' FORCED_draft_maybe=0
+  FORCED_had_prompt=0 FORCED_prompt='' FORCED_prompt_images='' FORCED_prompt_hook='' FORCED_draft_mode='' FORCED_draft_readable=0 FORCED_draft_rows=''
   if [ -r "$PROMPT_FILE" ]; then
     FORCED_had_prompt=1; FORCED_prompt="$(cat "$PROMPT_FILE" 2>/dev/null)"
     FORCED_prompt_images="$(cat "$PROMPT_IMAGES_FILE" 2>/dev/null)"

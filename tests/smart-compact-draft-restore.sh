@@ -213,10 +213,10 @@ reset; hw_state phase=compacting; printf '%s' $'line 1\nline 2\nline 3\nline 4\n
 send PostCompact --arg trigger manual
 ck fol-more-partial-cr "keys=<CR> follower=no" "keys=$(keys) follower=$(grep -q 'follower started' "$LOG" 2>/dev/null && echo yes || echo no)"
 # (#136 review, a stash since #134) a draft was stashed this time and rows are hidden above the blocked prompt once it is back:
-# they can be that draft, so no CR
+# what is seen compares the same, so it is resubmitted (fix1 round 4: the hidden rows alone differing is too unlikely)
 TP20="$(for i in $(seq 1 20); do printf 'line %s\n' "$i"; done)"
 stash_box 'my draft'; printf '%s\n' "$TP20" >> "$CC/stash"; echo 10 > "$CC/view"; on_back "$POP"; fol "$TP20" 'my draft'; fol_done
-ck fol-prompt-tall-after-stash "keys=0 note=yes" "keys=$(keys | grep -c '<CR>') note=$(log_has 'not resubmitted (input box: tall)')"
+ck fol-prompt-tall-after-stash "keys=1 note=no" "keys=$(keys | grep -c '<CR>') note=$(grep -q 'not resubmitted' "$LOG" && echo yes || echo no)"
 # (#134 review) the same after a sent draft: the draft is back before the compact and is not compared; rows hidden above
 # the blocked prompt are taken for the prompt's own (what is seen compares the same), so it is resubmitted
 cc_reset 'my stash'; printf '%s\n' "$TP20" >> "$CC/rows"; echo 10 > "$CC/view"; cc_draw
@@ -281,12 +281,12 @@ stash_box 'something else'; on_back "printf 'something else more\\n' > '$CC/rows
 nudged stash board 'something else'; wait_nudged_hold; board_clear; hook_end 30 >/dev/null; fol_done
 ck nudged-stash-differs "keys= note=yes" "keys=$(keys) note=$(log_has 'not the draft as it was (input box: differs)')" "the box after the compact is not the draft the nudge saved (the user typed between the look and Ctrl+S): a note, no key"
 # (#136 review) a prompt blocked while the hold waited after a stale nudge draft (checked by the follower since #146):
-# rows hidden above it can be that draft, so a box taller than the screen is not resubmitted
+# rows hidden above it are not compared, and what is seen compares the same: resubmitted
 cc_reset; STAMP='round=g0 at=1' nudged stash board 'my draft'; wait_nudged_hold
 send UserPromptSubmit --arg prompt "$TP20"
 { echo 'my draft'; printf '%s\n' "$TP20"; } > "$CC/rows"; echo 10 > "$CC/view"; cc_draw
 board_clear; hook_end 30 >/dev/null; fol_done
-ck nudged-stale-tall-prompt "keys= note=yes" "keys=$(keys) note=$(log_has 'not resubmitted (input box: tall)')"
+ck nudged-stale-tall-prompt "keys=<CR> note=no" "keys=$(keys) note=$(grep -q 'not resubmitted' "$LOG" && echo yes || echo no)"
 # (#134 review) a nudge sent the draft (a stamped mode=send file): the prompt blocked while the hold waited is resubmitted in a
 # box taller than the screen when what is seen compares the same
 cc_reset; nudged send board ''; wait_nudged_hold
@@ -349,13 +349,13 @@ send UserPromptSubmit --arg prompt '[Image #1]' --argjson attachments '[{"type":
 mv "$CC/rows" "$CC/stash"; echo '[Image #9]' > "$CC/rows"; echo "$HINT" > "$CC/hint"; cc_draw
 board_clear; hook_end 30 >/dev/null; fol_done
 ck nudged-image-under-hint "keys=<CR> kept=no" "keys=$(keys) kept=$(grep -qF 'it is kept in' "$LOG" && echo yes || echo no)"
-# (#146 re-review) the blocked prompt taller than the box under the hint: the note says what the comparison found (tall),
-# not that other text is in the box
+# (#146 re-review) the blocked prompt taller than the box under the hint: what is seen compares the same, so it is
+# resubmitted, and no note says other text is in the box
 cc_reset 'my draft'; nudged stash board 'my draft'; wait_nudged_hold
 send UserPromptSubmit --arg prompt "$TP20"
 mv "$CC/rows" "$CC/stash"; printf '%s\n' "$TP20" > "$CC/rows"; echo 10 > "$CC/view"; echo "$HINT" > "$CC/hint"; cc_draw
 board_clear; hook_end 30 >/dev/null; fol_done
-ck nudged-tall-under-hint "keys= note=yes other=no" "keys=$(keys) note=$(log_has 'input box: tall') other=$(grep -q 'other text is in the input box' "$LOG" && echo yes || echo no)"
+ck nudged-tall-under-hint "keys=<CR> note=no other=no" "keys=$(keys) note=$(grep -q 'not resubmitted' "$LOG" && echo yes || echo no) other=$(grep -q 'other text is in the input box' "$LOG" && echo yes || echo no)"
 # (#146 round 3) a placeholder cut over two rows (a narrow pane) is found as the comparison finds it, spaces and row
 # breaks taken out: Enter
 cc_reset 'my draft'; nudged stash board 'my draft'; wait_nudged_hold

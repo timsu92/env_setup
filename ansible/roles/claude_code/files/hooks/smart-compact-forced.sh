@@ -948,13 +948,14 @@ __forced_keep_images() {
 
 # __forced_prompt_compare <backend words...>: compares the box with the blocked prompt (__prompt_same) once two
 # reads 0.2 s apart are the same, so a box still changing is not compared halfway. FORCED_CMP: same,
-# differs, tall, empty, dialog, queued or unsure. Tall: rows hidden above while a draft was stashed this time (the forced
-# flow's own or a nudge's, a stale one too), FORCED_TALL_ABOVE=1: Claude Code puts the stash back first and the prompt
-# after it, the cursor at its end, so the draft can be up there and a CR would send it as well; or, with
-# FORCED_RESTORING=1, rows hidden below, not compared and maybe typed during the compact. Rows hidden above after a sent
-# draft or none are not compared.
+# differs, tall, empty, dialog, queued or unsure. Tall: rows hidden above while the stash slot held something this time
+# (a draft stashed, the forced flow's own or a nudge's, a stale one too; or the user's stash when a draft was sent,
+# FORCED_STASH_HELD) and the stash hint is gone, FORCED_TALL_ABOVE=1: Claude Code puts the stash back first and the
+# prompt after it, the cursor at its end, so the stash can be up there and a CR would send it as well; or, with
+# FORCED_RESTORING=1, rows hidden below, not compared and maybe typed during the compact. Rows hidden above under the
+# hint, or with nothing in the slot this time, are the prompt's own and not compared.
 __forced_prompt_compare() {
-  local prev='' cur='' up down i box
+  local prev='' cur='' up down hint i box
   FORCED_CMP=differs FORCED_TALL_ABOVE=0
   for ((i = 0; i < 5; i++)); do
     box="$(__mux_inputbox_state "$1" "$2" "$3")"
@@ -970,9 +971,10 @@ __forced_prompt_compare() {
     sleep 0.2
   done
   [ -n "$cur" ] || return 0
-  read -r up down _ <<< "${cur%%$'\n'*}"
+  read -r up down hint _ <<< "${cur%%$'\n'*}"
   case "$up$down" in ''|*[!0-9]*) FORCED_CMP=unsure; return 0 ;; esac
-  if [ "$up" -gt 0 ] && { [ -n "${FORCED_draft_mode:-}" ] || [ "${FORCED_RESTORING:-0}" = 1 ]; }; then
+  if [ "$up" -gt 0 ] && [ "${hint:-0}" != 1 ] \
+    && { [ -n "${FORCED_draft_mode:-}" ] || [ "${FORCED_RESTORING:-0}" = 1 ] || [ "${FORCED_STASH_HELD:-0}" = 1 ]; }; then
     FORCED_CMP=tall FORCED_TALL_ABOVE=1; return 0
   fi
   # (after a stash, rows hidden below are not compared either, and could be text typed during the compact)
@@ -1565,11 +1567,13 @@ __forced_foreign_after() {
   # shellcheck disable=SC2086  # the board fields, split on purpose (__RB_VARS)
   local backend $__RB_VARS
   local -a bw
-  FORCED_was_interrupted=0 FORCED_draft_mode='' FORCED_draft_readable=0 FORCED_draft_rows='' FORCED_draft_stale=0
+  FORCED_was_interrupted=0 FORCED_draft_mode='' FORCED_draft_readable=0 FORCED_draft_rows='' FORCED_draft_stale=0 FORCED_STASH_HELD=0
   backend="$(__mux_backend)"
   read -r -a bw <<< "$backend"
   if [ -n "$DF_rid" ]; then
     __round_read
+    # (a nudge that sent the draft left the user's stash in its slot)
+    [ "$DF_mode" != send ] || FORCED_STASH_HELD=1
     if [ "$DF_mode" = retype ] || [ "$DF_mode" = retype-pending ]; then
       __forced_legacy_draft_note
     elif [ "$DF_mode" = stash ] && [ "${bw[0]:-}" = tmux ]; then
@@ -1664,7 +1668,7 @@ __on_post_compact() {
   __forced_read
   if [ "$FORCED_phase" != waiting ]; then __unlock; __forced_cs_leave; return 0; fi
   # (in the lock that goes idle, which deletes the files: a prompt blocked while it waited is read here)
-  FORCED_had_prompt=0 FORCED_prompt='' FORCED_prompt_images='' FORCED_prompt_hook='' FORCED_draft_mode='' FORCED_draft_readable=0 FORCED_draft_rows=''
+  FORCED_had_prompt=0 FORCED_prompt='' FORCED_prompt_images='' FORCED_prompt_hook='' FORCED_draft_mode='' FORCED_draft_readable=0 FORCED_draft_rows='' FORCED_STASH_HELD=0
   if [ -r "$PROMPT_FILE" ]; then
     FORCED_had_prompt=1; FORCED_prompt="$(cat "$PROMPT_FILE" 2>/dev/null)"
     FORCED_prompt_images="$(cat "$PROMPT_IMAGES_FILE" 2>/dev/null)"
@@ -1675,8 +1679,8 @@ __on_post_compact() {
     FORCED_draft_readable="$(sed -n '2s/^readable=//p' "$DRAFT_FILE" 2>/dev/null)"
     # (a stamp line, which only a nudge's file has, is not a row)
     FORCED_draft_rows="$(sed '1,2d; 3{/^round=[^ ]* at=[0-9]*$/d}' "$DRAFT_FILE" 2>/dev/null)"
-    # (a sent draft is back already: nothing to compare)
-    if [ "$FORCED_draft_mode" = send ]; then FORCED_draft_mode='' FORCED_draft_rows=''; fi
+    # (a sent draft is back already: nothing to compare; the user's stash stayed in its slot)
+    if [ "$FORCED_draft_mode" = send ]; then FORCED_draft_mode='' FORCED_draft_rows='' FORCED_STASH_HELD=1; fi
   fi
   # Idle first: the text sent below must find no flow running. Going idle
   # clears interrupted, so __forced_resume reads the copy.

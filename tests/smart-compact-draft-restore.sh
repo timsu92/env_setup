@@ -221,12 +221,20 @@ stash_box 'my draft'; printf '%s\n' "$TP20" >> "$CC/stash"; echo 10 > "$CC/view"
 ck fol-prompt-tall-after-stash "keys=0 note=yes" "keys=$(keys | grep -c '<CR>') note=$(log_has 'not resubmitted (input box: tall)')"
 # (fix1 round 5) the statusline and `smart-compact status` say why: the state notes it
 ck fol-prompt-tall-after-stash-noted "1" "$(hw not_resent)"
-# (#134 review) the same after a sent draft: the draft is back before the compact and is not compared; rows hidden above
-# the blocked prompt are taken for the prompt's own (what is seen compares the same), so it is resubmitted
+# (#134 review) the same after a sent draft: the stash slot was taken all along (the send puts the user's stash back into
+# it), so a prompt blocked later comes back after that stash, the stash hint gone (spike 2026-12-19, row 8): rows hidden
+# above can be the stash, no CR, and the statusline says why (fix1 round 6)
 cc_reset 'my stash'; printf '%s\n' "$TP20" >> "$CC/rows"; echo 10 > "$CC/view"; cc_draw
 reset; hw_state phase=compacting; printf '%s' "$TP20" > "$SDIR/smart-compact-prompt"; printf 'mode=send\nreadable=0\n\n' > "$SDIR/smart-compact-draft"
 send PostCompact --arg trigger manual
-ck fol-prompt-tall-after-send "keys=1 note=no follower=no" "keys=$(keys | grep -c '<CR>') note=$(grep -q 'not resubmitted' "$T/err" && echo yes || echo no) follower=$(grep -q 'follower started' "$LOG" 2>/dev/null && echo yes || echo no)"
+ck fol-prompt-tall-after-send "keys=0 note=yes follower=no" "keys=$(keys | grep -c '<CR>') note=$(grep -q 'not resubmitted (input box: tall)' "$T/err" && echo yes || echo no) follower=$(grep -q 'follower started' "$LOG" 2>/dev/null && echo yes || echo no)"
+ck fol-prompt-tall-after-send-noted "1" "$(hw not_resent)"
+# (fix1 round 6) the same with the stash hint still shown: the stash is in its slot, not in the box, so rows hidden above
+# are the prompt's own: what is seen compares the same, CR, nothing noted
+cc_reset; printf '%s\n' "$TP20" > "$CC/rows"; echo 'my stash' > "$CC/stash"; echo "$HINT" > "$CC/hint"; echo 10 > "$CC/view"; cc_draw
+reset; hw_state phase=compacting; printf '%s' "$TP20" > "$SDIR/smart-compact-prompt"; printf 'mode=send\nreadable=0\n\n' > "$SDIR/smart-compact-draft"
+send PostCompact --arg trigger manual
+ck fol-prompt-tall-after-send-hint "keys=1 noted=0" "keys=$(keys | grep -c '<CR>') noted=$(hw not_resent)"
 
 # ---- a draft another session's nudge cleared out of the box (#100) ----
 # The nudge leaves the rows in this session's smart-compact-draft; the compact is not the forced flow's (standby),
@@ -292,13 +300,14 @@ send UserPromptSubmit --arg prompt "$TP20"
 board_clear; hook_end 30 >/dev/null; fol_done
 ck nudged-stale-tall-prompt "keys= note=yes" "keys=$(keys) note=$(log_has 'not resubmitted (input box: tall)')"
 ck nudged-stale-tall-prompt-noted "1" "$(hw not_resent)"
-# (#134 review) a nudge sent the draft (a stamped mode=send file): the prompt blocked while the hold waited is resubmitted in a
-# box taller than the screen when what is seen compares the same
+# (#134 review) a nudge sent the draft (a stamped mode=send file): the user's stash stayed in its slot, so the prompt blocked
+# while the hold waited comes back after it, the hint gone: rows hidden above can be the stash, no CR (fix1 round 6)
 cc_reset; nudged send board ''; wait_nudged_hold
 send UserPromptSubmit --arg prompt "$TP20"
 { echo 'my stash'; printf '%s\n' "$TP20"; } > "$CC/rows"; echo 10 > "$CC/view"; cc_draw
 board_clear; hook_end 30 >/dev/null
-ck nudged-send-tall-prompt "keys=<CR> note=no follower=0" "keys=$(keys) note=$(grep -q 'not resubmitted' "$T/err-held" && echo yes || echo no) follower=$(cat "$LOG" 2>/dev/null | grep -c 'follower started')"
+ck nudged-send-tall-prompt "keys= note=yes follower=0" "keys=$(keys) note=$(grep -q 'not resubmitted (input box: tall)' "$T/err-held" && echo yes || echo no) follower=$(cat "$LOG" 2>/dev/null | grep -c 'follower started')"
+ck nudged-send-tall-prompt-noted "1" "$(hw not_resent)"
 # stale or not a nudge's (#100 review): another round's draft and a stamp 900 s old or more are used up and checked all
 # the same (#146), with a note that says so; a file with no stamp (the forced flow's own) is left alone
 stash_box 'something else'; STAMP='round=g0 at=1' nudged stash board 'something else'; wait_nudged_hold; board_clear; hook_end 30 >/dev/null
@@ -354,14 +363,14 @@ send UserPromptSubmit --arg prompt '[Image #1]' --argjson attachments '[{"type":
 mv "$CC/rows" "$CC/stash"; echo '[Image #9]' > "$CC/rows"; echo "$HINT" > "$CC/hint"; cc_draw
 board_clear; hook_end 30 >/dev/null; fol_done
 ck nudged-image-under-hint "keys=<CR> kept=no" "keys=$(keys) kept=$(grep -qF 'it is kept in' "$LOG" && echo yes || echo no)"
-# (#146 re-review) the blocked prompt taller than the box under the hint: the note says what the comparison found (tall),
-# not that other text is in the box
+# (#146 re-review) the blocked prompt taller than the box under the hint: the stash is still in its slot, so rows hidden
+# above are the prompt's own; what is seen compares the same, CR, nothing noted (fix1 round 6)
 cc_reset 'my draft'; nudged stash board 'my draft'; wait_nudged_hold
 send UserPromptSubmit --arg prompt "$TP20"
 mv "$CC/rows" "$CC/stash"; printf '%s\n' "$TP20" > "$CC/rows"; echo 10 > "$CC/view"; echo "$HINT" > "$CC/hint"; cc_draw
 board_clear; hook_end 30 >/dev/null; fol_done
-ck nudged-tall-under-hint "keys= note=yes other=no" "keys=$(keys) note=$(log_has 'input box: tall') other=$(grep -q 'other text is in the input box' "$LOG" && echo yes || echo no)"
-ck nudged-tall-under-hint-noted "1" "$(hw not_resent)"
+ck nudged-tall-under-hint "keys=<CR> note=no other=no" "keys=$(keys) note=$(grep -q 'not resubmitted' "$LOG" && echo yes || echo no) other=$(grep -q 'other text is in the input box' "$LOG" && echo yes || echo no)"
+ck nudged-tall-under-hint-noted "0" "$(hw not_resent)"
 # (#146 round 3) a placeholder cut over two rows (a narrow pane) is found as the comparison finds it, spaces and row
 # breaks taken out: Enter
 cc_reset 'my draft'; nudged stash board 'my draft'; wait_nudged_hold

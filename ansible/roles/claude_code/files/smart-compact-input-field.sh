@@ -626,15 +626,15 @@ function u8split(s,   n, i, j, len, b, k, c, cp) {
 # What goes into the box for an image whose file is gone (N is its number): it must not read as a placeholder.
 SMART_COMPACT_IMAGE_MISSING='[圖片遺失 #N]'
 
-# __prompt_box_read <socket> <pane>: one capture: "<N of ↑ N more> <M of ↓ M more>", then the box's rows
+# __prompt_box_read <socket> <pane>: one capture: "<N of ↑ N more> <M of ↓ M more> <1 with the stash hint, else 0>", then the box's rows
 # (as __mux_box_read gives them). Fails with no box.
 __prompt_box_read() {
-  local __scr __t __up __down
+  local __scr __t __up __down __hint
   __scr="$(tmux -S "$1" capture-pane -p -t "$2" 2>/dev/null)" || return 1
   __t="$(printf '%s\n' "$__scr" | __mux_box_scan $'\xe2\x9d\xaf\xc2\xa0' $'\xe2\x94\x80' view)"
   [ -n "$__t" ] || return 1
-  read -r _ _ __up __down _ <<< "${__t%%$'\n'*}"
-  printf '%s %s\n' "$__up" "$__down"
+  read -r _ _ __up __down __hint _ <<< "${__t%%$'\n'*}"
+  printf '%s %s %s\n' "$__up" "$__down" "$__hint"
   case "$__t" in *$'\n'*) printf '%s\n' "${__t#*$'\n'}" ;; esac
 }
 

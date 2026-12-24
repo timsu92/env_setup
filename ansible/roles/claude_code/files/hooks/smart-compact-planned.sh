@@ -1196,7 +1196,7 @@ __planned_cr_go() {
 # queued, stopping, or someone else's live box_wait_pid), the box is shown whole, and at the first one it holds exactly
 # the text.
 __planned_cr_cleanup() {
-  local end i r more pasted rows st text want why=''
+  local end i r more pasted rows st text want why='' last=''
   end=$(( $(date +%s) + SMART_COMPACT_SEND_COPY_MODE_MAX_SEC ))
   want="$(printf '%s' "$PLANNED_CR_TEXT" | LC_ALL=C tr -d ' \t\r\n')"
   i=0
@@ -1229,22 +1229,28 @@ __planned_cr_cleanup() {
     read -r _ more pasted _ <<< "${r%%$'\n'*}"
     case "$r" in *$'\n'*) rows="${r#*$'\n'}" ;; *) rows='' ;; esac
     text="$(printf '%s' "$rows" | LC_ALL=C tr -d ' \t\r\n')"
-    # (a placeholder is no empty box: the text alone with the cursor at its start reads as one, so its rows are
-    # compared as a draft's; a suggestion of Claude Code's is not the start of the text and ends it below)
-    if [ "$st" = empty ] || [ -z "$text" ] || { [ "$st" = placeholder ] && [ "${want#"$text"}" = "$want" ]; }; then
-      __unlock; [ "$i" = 0 ] || echo "smart-compact: the typed text left in the box was cleared" >&2; return 0
-    fi
-    if [ "$more" != 0 ] || [ "$pasted" != 0 ]; then
+    # (a box not shown whole says nothing of the rows it hides, placeholder or not)
+    if [ -n "$text" ] && { [ "$more" != 0 ] || [ "$pasted" != 0 ]; }; then
       __unlock; echo "smart-compact: the box is not shown whole; it may still hold: $PLANNED_CR_TEXT" >&2; return 0
+    fi
+    # (a placeholder is no empty box: the text alone with the cursor at its start reads as one, so its rows are
+    # compared as a draft's. A suggestion of Claude Code's that is not the start of the text, or one the last key did
+    # not change, is an empty box)
+    if [ "$st" = empty ] || [ -z "$text" ] \
+       || { [ "$st" = placeholder ] && { [ "${want#"$text"}" = "$want" ] || { [ "$i" -gt 0 ] && [ "$text" = "$last" ]; }; }; }; then
+      __unlock; [ "$i" = 0 ] || echo "smart-compact: the typed text left in the box was cleared" >&2; return 0
     fi
     # (the first key only on the text itself; then only while what is left is its start)
     if { [ "$i" = 0 ] && [ "$text" != "$want" ]; } || [ "${want#"$text"}" = "$want" ]; then
       __unlock
       if [ "$i" = 0 ]; then echo "smart-compact: the box holds other text than the typed one; nothing cleared" >&2
-      else echo "smart-compact: stopped clearing: what is left is not the start of the typed text; the box may still hold: $(printf '%s' "$rows" | tr '\n' ' ')" >&2
+      else
+        echo "smart-compact: stopped clearing: what is left is not the start of the typed text; the box may still hold: $(printf '%s' "$rows" | tr '\n' ' ')" >&2
+        echo "smart-compact: Enter would send what the box holds now; clear it if that is not wanted" >&2
       fi
       return 0
     fi
+    last="$text"
     __mux_key "$@" C-e C-u || { __unlock; return 0; }
     __unlock
     i=$((i + 1))

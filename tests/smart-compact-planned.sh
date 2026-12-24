@@ -2249,7 +2249,12 @@ elif "C-e" in a and "C-u" in a:
     head, rs = split(); rs = rs[:-1]
     # (WRAP_ALTER: the first row is changed as the first row is cleared, as if the user had typed into it)
     if os.environ.get("WRAP_ALTER") and rs: rs[0] = "user words"
-    draw(rs, int(mode()), head)
+    # (WRAP_SUGGEST: an emptied box shows that suggestion in gray, the cursor at its start: a placeholder)
+    if not rs and os.environ.get("WRAP_SUGGEST"):
+        draw([os.environ["WRAP_SUGGEST"]], int(mode()), head)
+        _, y, m = open(cur).read().split(); open(cur, "w").write("2 %s %s\n" % (y, m))
+    else:
+        draw(rs, int(mode()), head)
 WRAP
 cm_box_empty() { [ "$(sed -n 2p "$CMD_DIR/%3")" = "❯$NB" ] && [ "$(wc -l < "$CMD_DIR/%3")" = 3 ]; }
 cm_clears() { grep -c ' send-keys -t %3 C-e C-u$' "$FAKE_LOG"; }
@@ -2362,7 +2367,19 @@ SEND_CWD="$R" send UserPromptSubmit --arg prompt "one more thing"
 cm_left
 cm_until 5 cm_gone "$cmp" || true
 ck "idle-copy-mode-cr-stopped-clearing" "1" "$(cm_clears)"
-grep -q 'stopped clearing: .*may still hold: user words' "$SDIR/smart-compact-restore.log" && pass "idle-copy-mode-cr-stopped-clearing-log" "noted" || bad "idle-copy-mode-cr-stopped-clearing-log" "noted with what is left" "$(tail -3 "$SDIR/smart-compact-restore.log")"
+grep -q 'stopped clearing: .*may still hold: user words' "$SDIR/smart-compact-restore.log" && grep -q 'Enter would send what the box holds now' "$SDIR/smart-compact-restore.log" && pass "idle-copy-mode-cr-stopped-clearing-log" "noted" || bad "idle-copy-mode-cr-stopped-clearing-log" "noted with what is left" "$(tail -3 "$SDIR/smart-compact-restore.log")"
+# (round 5) a box not shown whole whose row shown is a placeholder (not the start of the text): not taken as empty, no key
+cm_taken_cont
+printf '%s\n❯%sother words\n%s ↓ 2 more\n' "$RULE" "$NB" '────' > "$CMD_DIR/%3"; echo "2 1 0" > "$CMD_DIR/%3.cursor"
+cm_until 5 cm_gone "$cmp" || true
+ck "pc-copy-mode-cr-overflow-placeholder-not-cleared" "0" "$(cm_clears)"
+grep -q 'the box is not shown whole' "$SDIR/smart-compact-restore.log" && pass "pc-copy-mode-cr-overflow-placeholder-log" "noted" || bad "pc-copy-mode-cr-overflow-placeholder-log" "noted" "$(tail -3 "$SDIR/smart-compact-restore.log")"
+# (round 5) once cleared, the box shows a gray suggestion that is the typed text itself: one key, then done (not 20)
+WRAP_SUGGEST='繼續' cm_taken_cont
+cm_left
+cm_until 5 cm_gone "$cmp" || true
+ck "pc-copy-mode-cr-suggestion-same-text" "1" "$(cm_clears)"
+grep -q 'the typed text left in the box was cleared' "$SDIR/smart-compact-restore.log" && pass "pc-copy-mode-cr-suggestion-same-text-log" "cleared" || bad "pc-copy-mode-cr-suggestion-same-text-log" "cleared" "$(tail -3 "$SDIR/smart-compact-restore.log")"
 # (round 4) copy mode outlasts SMART_COMPACT_SEND_COPY_MODE_MAX_SEC: nothing cleared, the log names the text and what
 # Enter would do with it
 cp "$T/screen-empty" "$CMD_DIR/%3"; echo "2 1 0" > "$CMD_DIR/%3.cursor"

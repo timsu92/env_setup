@@ -444,6 +444,11 @@ FAKE_CURSOR='2 4 1' FAKE_COPY='copy-mode|0|0|0|0||||' expl status-box-wait-copy-
 # (#150) the planned flow's follower waits in stopped for the user in copy mode: the same yellow row
 one sidT2j idle; sstate sidT2j phase=stopped kind=planned "phase_at=$NOWS" "box_wait_pid=$BGP" box_wait_start=0
 FAKE_CURSOR='2 4 1' FAKE_COPY='copy-mode|0|0|0|0||||' expl status-box-wait-copy-stopped stopped "$D_COPY_AFTER" "stopped with a live box_wait_pid, the pane in copy mode: yellow copy mode row"
+# (#150 round 1) after the compact the planned flow waits in continuing for the user in copy mode, or a CR waits in to-compact
+one sidT2k idle; sstate sidT2k phase=continuing kind=planned "phase_at=$NOWS" "box_wait_pid=$BGP" box_wait_start=0
+FAKE_CURSOR='2 4 1' FAKE_COPY='copy-mode|0|0|0|0||||' expl status-box-wait-copy-continuing continuing "$D_COPY_AFTER" "continuing with a live box_wait_pid, the pane in copy mode: yellow copy mode row"
+one sidT2l idle; sstate sidT2l phase=to-compact kind=planned "phase_at=$NOWS" "box_wait_pid=$BGP" box_wait_start=0
+FAKE_CURSOR='2 4 1' FAKE_COPY='copy-mode|0|0|0|0||||' expl status-box-wait-copy-to-compact to-compact "$D_COPY_AFTER" "to-compact with a live box_wait_pid, the pane in copy mode: yellow copy mode row"
 one sidT2g idle; sstate sidT2g phase=standby "box_wait_pid=$DEAD" box_wait_start=0
 expl status-box-wait-continue-dead standby "$D_STANDBY" "standby with a box_wait_pid whose process is gone: no red row"
 # (#143) the planned flow typed /compact or 繼續 and waits for the box to show it before Enter

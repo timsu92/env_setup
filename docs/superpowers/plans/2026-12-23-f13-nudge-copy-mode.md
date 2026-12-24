@@ -35,6 +35,8 @@
 - Ruling (修正第 1 輪，controller 裁決，取代第一條的代價): Ctrl+S 暫存並送 `/compact` 也交給 `__round_nudge_spawn` 起的脫離背景程序，跟送出輸入框草稿同一條路 — gate 自己等 copy mode 時，佔住的 `sent` 120 秒就過期，而暫存這條路沒有背景程序的 pid 檔，別的 gate 會再挑中同一個 session，兩邊都可能打 `/compact`；gate 所屬的 session 也多卡最多 600 秒 — 錯了的代價：無 (gate 不再等框)
 - Ruling (修正第 1 輪，第 2 輪修訂說明): 背景程序在 Ctrl+S 之後等 copy mode 到 `SMART_COMPACT_SEND_COPY_MODE_MAX_SEC` 上限時，不打 `/compact`，草稿檔留著，在對方的 `smart-compact-restore.log` 寫明草稿在暫存位與怎麼叫回；佔住 120 秒早已過期、pid 檔也隨背景程序結束刪掉，所以之後某一圈照步驟 4 重看框，使用者閒置或離開 copy mode 後在空框打 `/compact`，那次 compact 的收尾拿留著的草稿檔叫回草稿 (只在確定時按 Ctrl+S，使用者已自己叫回時只比對) — 改成 `skipped` 並刪草稿檔會讓草稿留在暫存位卻沒有紀錄 — 錯了的代價：使用者一直沒照紀錄叫回、這個 session 也一直沒 compact 時，草稿檔一直留著，直到下一次 compact 的收尾把它當成較早一輪的檔案用掉
 - Ruling (修正第 2 輪): 背景程序在打 `/compact` 的前一刻確認登記板還是佔住時那一輪，不是就不打 — 這一輪結束代表不再需要切帳號，這時 compact 只白花用量；暫存那條路在框仍讀成空時再按一次 Ctrl+S 叫回草稿，這是 `__box_stash_send` 與強制流程在最後一眼不讓打字時 (`BOX_BEFORE_SUBMIT` 失敗) 既有的做法，使用者回到 nudge 之前的樣子；框讀不清楚時不按 (F11 只在確定時按)，草稿留在暫存位並寫紀錄。送出草稿那條路用 `SEND_ALIVE`，只在打 `/compact` 前判斷一次並記住答案，因為更早放棄會讓叫回的暫存草稿留在框裡，之後再改答案會讓 `__send_clear_text` 清不掉已打進去的 `/compact` — 錯了的代價：判斷與打字之間這一輪才結束時，`/compact` 照樣送出 (一次多餘的 compact)
+- Ruling (修正第 3 輪): 這一輪結束時叫回草稿的 Ctrl+S 只在框讀成 `empty`、截下的行完整時按，按完 1 秒內框裡的字跟截下的行相同才算叫回；其他情況當成草稿還在暫存位，完整時存副本、restore log 寫出路徑與叫回方法、草稿檔留著 — `placeholder` 也可能是游標在行首的使用者文字，按了會蓋掉暫存位裡的草稿；沒確認就刪草稿檔，按鍵被吃掉時草稿只剩暫存位一份且沒有紀錄 — 錯了的代價：讀不完整 (超出框高、有貼上佔位符) 的草稿不自動叫回，只寫紀錄請使用者自己叫回
+- Ruling (修正第 3 輪): 送出草稿那條路在 `/compact` 的 Enter 前用 `SEND_BEFORE_CR` 再讀一次登記板 (不改 `SEND_ALIVE` 記住的答案，`__send_clear_text` 才清得掉 `/compact`)；Ctrl+S 那條路打完字到 Enter 只等最多 3 秒、不受 copy mode 延長，所以不加 — 錯了的代價：那 3 秒內這一輪才結束時多一次 compact
 
 ## Tasks
 

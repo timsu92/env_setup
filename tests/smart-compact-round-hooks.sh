@@ -792,6 +792,26 @@ until_ok 10 "[ -e '$T/cm-set' ]"; sleep 0.5
 board_clear; rm -f "$CC/copy-mode"; cc_draw; nsend_all; cc_settle
 ck nudge-stash-round-over "C-s|C-s||box=hello|stash=|none" "$(k5 | tr '\n' '|')|box=$(cc_rows)|stash=$(cc_stash)|$([ -e "$BDIR/smart-compact-draft" ] && echo file || echo none)" \
   "the round ends while copy mode holds the sender after its Ctrl+S: after the user leaves, no /compact, a second Ctrl+S pops the draft back into the box, the stash is empty, no draft file"
+# (#149 fix 3) the Ctrl+S that should bring the draft back does nothing (a key eaten, say): the box is not seen to hold the
+# draft, so the draft is taken to be still in the stash: its rows are kept in a copy named in sidB's restore log, and the
+# draft file stays for a later compact's follower
+# kept_copy: the text of the copy sidB's restore log names
+kept_copy() { local f; f="$(sed -n 's/.*its rows are kept in \(\/[^ ]*\)$/\1/p' "$BDIR/smart-compact-restore.log" 2>/dev/null | tail -n1)"; [ -n "$f" ] && cat "$f" 2>/dev/null; }
+mdraft 'hello'; cm_after_cs
+SMART_COMPACT_SEND_COPY_MODE_MAX_SEC=20 NUDGE_NOWAIT=1 gnudge sidA "$NOW"
+until_ok 10 "[ -e '$T/cm-set' ]"; sleep 0.5
+board_clear; : > "$CC/cs-noop"; rm -f "$CC/copy-mode"; cc_draw; nsend_all; cc_settle
+ck nudge-stash-round-over-not-back "C-s|C-s||stash=hello|copy=hello|mode=stash" "$(k5 | tr '\n' '|')|stash=$(cc_stash)|copy=$(kept_copy)|$(head -n1 "$BDIR/smart-compact-draft" 2>/dev/null)" \
+  "the round ends and the Ctrl+S meant to bring the draft back does nothing: the draft (still in the stash) is kept in a copy named in sidB's restore log, and its draft file stays"
+# the box reads as a placeholder (grey text, or the user's text with the cursor at its start): no Ctrl+S, which would stash
+# that text over the draft; the copy and the note as above
+mdraft 'hello'; cm_after_cs
+SMART_COMPACT_SEND_COPY_MODE_MAX_SEC=20 NUDGE_NOWAIT=1 gnudge sidA "$NOW"
+until_ok 10 "[ -e '$T/cm-set' ]"; sleep 0.5
+board_clear; echo 'try this' > "$CC/placeholder"; rm -f "$CC/copy-mode"; cc_draw; nsend_all; cc_settle
+ck nudge-stash-round-over-placeholder "C-s||stash=hello|copy=hello|mode=stash" "$(k5 | tr '\n' '|')|stash=$(cc_stash)|copy=$(kept_copy)|$(head -n1 "$BDIR/smart-compact-draft" 2>/dev/null)" \
+  "the round ends and the box reads as a placeholder: no second Ctrl+S, the draft stays in the stash, kept in a copy named in sidB's restore log, its draft file stays"
+rm -f "$CC/placeholder" "$CC/cs-noop"
 # the same while a draft's send (stash hint) waits for copy mode after the draft's Enter: /compact is not typed, the draft
 # comes back into the box and the user's stash stays stashed
 msend 'fix the bug'; rm -f "$T/cm-set"
@@ -801,6 +821,16 @@ until_ok 10 "[ -e '$T/cm-set' ]"; sleep 0.5
 board_clear; rm -f "$CC/copy-mode"; cc_draw; nsend_all; cc_settle
 ck nudge-send-round-over "0|box=fix the bug|stash=mine" "$(grep -c '^/compact' "$CC/submitted")|box=$(cc_rows | paste -sd'|')|stash=$(cc_stash)" \
   "the round ends while copy mode holds a draft's send after the draft's Enter: after the user leaves, no /compact is submitted, the draft is back in the box, the user's stash still stashed"
+rm -f "$CC/copy-mode" "$CC/on-capture"
+# (#149 fix 3) the round ends after /compact was typed and before its Enter, while copy mode holds the send: once the user
+# leaves, no Enter; /compact is cleared, the draft comes back into the box and the user's stash stays stashed
+msend 'fix the bug'; rm -f "$T/cm-set"
+printf '%s\n' "head -n1 '$CC/rows' | grep -q '^/compact' && [ ! -e '$T/cm-set' ] && { : > '$T/cm-set'; echo 'copy-mode|0|4|26|0||||' > '$CC/copy-mode'; bash '$T/cc.sh' draw; }; exit 0" > "$CC/on-capture"
+SMART_COMPACT_SEND_COPY_MODE_MAX_SEC=20 NUDGE_NOWAIT=1 gnudge sidA "$NOW"
+until_ok 10 "[ -e '$T/cm-set' ]"; sleep 0.5
+board_clear; rm -f "$CC/copy-mode"; cc_draw; nsend_all; cc_settle
+ck nudge-send-round-over-typed "0|box=fix the bug|stash=mine" "$(grep -c '^/compact' "$CC/submitted")|box=$(cc_rows | paste -sd'|')|stash=$(cc_stash)" \
+  "the round ends while copy mode holds a draft's send between /compact typed and its Enter: after the user leaves, no /compact is submitted, it is cleared, the draft is back in the box, the user's stash still stashed"
 rm -f "$CC/copy-mode" "$CC/on-capture"
 unset SMART_COMPACT_TMUX_COPY_MODE_IDLE_SEC
 

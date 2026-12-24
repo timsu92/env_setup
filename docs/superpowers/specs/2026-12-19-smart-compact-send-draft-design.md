@@ -105,11 +105,14 @@ smart compact 在切帳號前要往 Claude Code 的輸入框打 `/compact`。框
 - **placeholder 的辨認**：placeholder 被換行切開時，同時用「列與列之間加空白」與「列與列直接接起來」兩種接法比對，任一種比中就算 (E14 實測：47 個中文字接圖片會被切成 `[I` / `mage #1]`)。認得的寫法包括 Claude Code 自己的四種：`[Pasted text #N (+M lines)]`、`[Image #N]`、`[...Truncated text #N +M lines...]`、`[✦ Team setup guide #N]`
 - **Claude Code 沒有放回時由程式放回**：被擋下的是 slash command，或暫存草稿被別的動作蓋掉而沒有回來時，程式把原文放回框裡。原文裡的貼上照貼上放回，`[Image #N]` 的位置改用 bracketed paste 貼上 `attachments[].file_path` 的絕對路徑 (效果跟把圖拖進 terminal 一樣，Claude Code 會變成 `[Image #N]`、送出時帶著圖)，不用 `@路徑` (那是提及檔案，prompt 裡會留著路徑文字)。路徑插在文字中間時的位置在實作時實測
 
+### tmux 的 copy mode
+
+- tmux 的 copy mode 不再自動退出：強制流程、計畫流程與 nudge 看到 copy mode 都先等，使用者還在捲動、移動游標或框選就一直等，停手滿 120 秒才退出 copy mode 接著做
+
 ### 拿掉的東西
 
 - 暫存位被占用時的清框再打回、超出框高度時一列一列讀的掃描、逐個 Ctrl+U 清框、遇到 `[Pasted text …]` 或圖片就等、把原文排版成畫面樣子的逐行比對，以及只為這些存在的 state 欄位、草稿檔欄位、鎖與畫面指紋，連同它們的測試列
 - screen 的全部支援：hook 裡的 screen 路徑、`hardcopy` 讀框、screen 專用的訊息與文件段落、點名條件裡的 screen
-- tmux 的 copy mode 自動退出保留，新流程一樣要讀框、送鍵
 
 ### tmux 啟動器
 

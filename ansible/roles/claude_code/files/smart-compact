@@ -156,13 +156,14 @@ __sc_explain() {
   read -ra mw <<< "$mux"
   if [ "$box_wait" != 0 ] && [ "${mw[0]:-}" = tmux ] && __box_in_copy_mode "${mw[1]:-}" "${mw[2]:-}" </dev/null 2>/dev/null; then
     if [ "$kind" = forced ] && { [ "$ph" = queued ] || [ "$ph" = stopping ]; }; then
-      printf '33 輸入框在 tmux 的 copy mode，等使用者離開才送指令'; return
+      printf '33 在 copy mode，等使用者離開或閒置 %s 秒才送指令' "$SMART_COMPACT_TMUX_COPY_MODE_IDLE_SEC"; return
     fi
     # (armed: a nudge's stash is put back while the planned flow is armed; stopped, to-compact, continuing: the planned
     # flow waits for the user before its /compact, its CR or 繼續)
-    case "$ph" in standby|armed) cw=1 ;; stopped|to-compact|continuing) [ "$kind" = forced ] || cw=1 ;; esac
+    case "$ph" in standby|armed) cw=1 ;; esac
+    [ "$kind" = forced ] || ! __planned_box_wait_phase "$ph" || cw=1
     if [ "$cw" = 1 ] && __pid_alive "$box_wait" "${box_wait_start:-0}"; then
-      printf '33 輸入框在 tmux 的 copy mode，等使用者離開才接著做'; return
+      printf '33 在 copy mode，等使用者離開或閒置 %s 秒才接著做' "$SMART_COMPACT_TMUX_COPY_MODE_IDLE_SEC"; return
     fi
   fi
   mw=()

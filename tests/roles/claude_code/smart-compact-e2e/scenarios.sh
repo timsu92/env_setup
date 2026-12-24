@@ -959,8 +959,8 @@ s_planned_copy_mode() {
   ok "while the user works in copy mode: no suppress" _no_suppress
   ok "while the user works in copy mode: the follower still waits" _state_has '^box_wait_pid=[1-9]'
   smart-compact status > "$E/status.txt" 2>&1
-  ok "smart-compact status says it waits for the user in copy mode" grep -q 'copy mode，等使用者離開才接著做' "$E/status.txt"
-  grep -q 'copy mode，等使用者離開才接著做' "$E/status.txt" || note "smart-compact status: $(tr '\n' '|' < "$E/status.txt")"
+  ok "smart-compact status says it waits for the user in copy mode" grep -qE 'copy mode，等使用者離開或閒置 [0-9]+ 秒才接著做' "$E/status.txt"
+  grep -qE 'copy mode，等使用者離開或閒置 [0-9]+ 秒才接著做' "$E/status.txt" || note "smart-compact status: $(tr '\n' '|' < "$E/status.txt")"
   e2e_wait 20 _out_of_copy || bad "$SCEN" "idle" "copy mode not left 20 s after the last change"
   i="$(awk -v a="$last" -v b="$EPOCHREALTIME" 'BEGIN { printf "%.1f", b - a }')"
   note "copy mode left ${i} s after the last change (idle time 6 s)"

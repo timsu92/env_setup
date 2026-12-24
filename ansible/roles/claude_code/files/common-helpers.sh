@@ -145,8 +145,11 @@ __skip_holds() {
 # the pause flag up.
 __phase_set() {
   [ "${SC_phase:-standby}" != paused ] || [ "$1" = paused ] || SC_pause=0
-  # (the planned flow's follower waiting in stopped or continuing for the user in copy mode waits for that phase only)
-  case "${SC_phase:-standby}" in stopped|continuing) [ "$1" = "$SC_phase" ] || SC_box_wait_pid=0 SC_box_wait_start=0 ;; esac
+  # (the planned flow's follower waiting in stopped or continuing for the user in copy mode waits for that phase only;
+  # a process another phase left there, such as a nudge's stash follower from armed, is not one of stopped's)
+  if [ "$1" != "${SC_phase:-standby}" ]; then
+    case "${SC_phase:-standby}:$1" in stopped:*|continuing:*|*:stopped) SC_box_wait_pid=0 SC_box_wait_start=0 ;; esac
+  fi
   SC_phase="$1"
   SC_phase_at="$(date +%s)"
   SC_pending_inject=''

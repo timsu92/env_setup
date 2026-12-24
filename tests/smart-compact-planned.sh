@@ -1325,6 +1325,8 @@ cm_until() {
 }
 cm_alive() { local p; p="$(st box_wait_pid)"; [ -n "$p" ] && [ "$p" != 0 ] && kill -0 "$p" 2>/dev/null; }
 cm_gone() { ! kill -0 "$1" 2>/dev/null; }
+# cm_log <pid>: the restore log from that follower's start on (a follower of an earlier row may still write to it)
+cm_log() { sed -n "/copy mode follower started (pid $1)/,\$p" "$SDIR/smart-compact-restore.log" 2>/dev/null; }
 cm_phase() { [ "$(st phase)" = "$1" ]; }
 # cm_ttl_later: what the timeout check makes of the state an hour from now (`kept` or `expired`); the follower is
 # left alone (it watches phase_at, so the row cannot age the phase itself)
@@ -2272,7 +2274,7 @@ st_all "idle-copy-mode-cr-long-taken-over" "phase=standby"
 read -r cx cy _ < "$CMD_DIR/%3.cursor"; echo "$cx $cy 0" > "$CMD_DIR/%3.cursor"
 cm_until 5 cm_gone "$cmp" || true
 ck "idle-copy-mode-cr-long-cleared" "$NROWS|empty|no CR" "$(cm_clears)|$(cm_box_empty && echo empty)|$(grep -q $'send-keys -l -t %3 \r' "$FAKE_LOG" && echo CR || echo 'no CR')"
-grep -q 'the typed text left in the box was cleared' "$SDIR/smart-compact-restore.log" && pass "idle-copy-mode-cr-long-cleared-log" "noted" || bad "idle-copy-mode-cr-long-cleared-log" "noted" "$(tail -3 "$SDIR/smart-compact-restore.log")"
+cm_log "$cmp" | grep -q 'the typed text left in the box was cleared' && pass "idle-copy-mode-cr-long-cleared-log" "noted" || bad "idle-copy-mode-cr-long-cleared-log" "noted" "$(tail -3 "$SDIR/smart-compact-restore.log")"
 # (round 3) the flow moved on right as copy mode came, before the follower was recorded: it stays only to clear the
 # text, and its hook does not say the state could not take it
 cp "$T/screen-empty" "$CMD_DIR/%3"; echo "2 1 0" > "$CMD_DIR/%3.cursor"
@@ -2293,7 +2295,7 @@ printf '%s\n' phase=standby phase=to-compact "phase_at=$(( $(date +%s) + 5 ))" b
 read -r cx cy _ < "$CMD_DIR/%3.cursor"; echo "$cx $cy 0" > "$CMD_DIR/%3.cursor"
 cm_until 5 cm_gone "$cmp" || true
 ck "idle-copy-mode-cr-other-flow-not-cleared" "0" "$(cm_clears)"
-grep -q 'another flow is at the box (to-compact)' "$SDIR/smart-compact-restore.log" && pass "idle-copy-mode-cr-other-flow-log" "noted" || bad "idle-copy-mode-cr-other-flow-log" "noted" "$(tail -3 "$SDIR/smart-compact-restore.log")"
+cm_log "$cmp" | grep -q 'another flow is at the box (to-compact)' && pass "idle-copy-mode-cr-other-flow-log" "noted" || bad "idle-copy-mode-cr-other-flow-log" "noted" "$(tail -3 "$SDIR/smart-compact-restore.log")"
 # ... and the continuing path's 繼續 left alone after a takeover is cleared the same way
 cp "$T/screen-empty" "$CMD_DIR/%3"; echo "2 1 0" > "$CMD_DIR/%3.cursor"
 pchist 9
@@ -2350,13 +2352,13 @@ PYQ
 read -r cx cy _ < "$CMD_DIR/%3.cursor"; echo "$cx $((cy + 2)) 0" > "$CMD_DIR/%3.cursor"
 cm_until 5 cm_gone "$cmp" || true
 ck "pc-copy-mode-cr-queued-cleared" "1|queued kept" "$(cm_clears)|$(grep -q 'Queued' "$CMD_DIR/%3" && echo 'queued kept')"
-grep -q 'the typed text left in the box was cleared' "$SDIR/smart-compact-restore.log" && pass "pc-copy-mode-cr-queued-log" "cleared" || bad "pc-copy-mode-cr-queued-log" "cleared" "$(tail -3 "$SDIR/smart-compact-restore.log")"
+cm_log "$cmp" | grep -q 'the typed text left in the box was cleared' && pass "pc-copy-mode-cr-queued-log" "cleared" || bad "pc-copy-mode-cr-queued-log" "cleared" "$(tail -3 "$SDIR/smart-compact-restore.log")"
 # (round 4) the cursor at the start of the single row 繼續 (it reads as a placeholder): cleared all the same
 cm_taken_cont
 cm_left 2
 cm_until 5 cm_gone "$cmp" || true
 ck "pc-copy-mode-cr-placeholder-cleared" "1|empty" "$(cm_clears)|$(cm_box_empty && echo empty)"
-grep -q 'the typed text left in the box was cleared' "$SDIR/smart-compact-restore.log" && pass "pc-copy-mode-cr-placeholder-log" "cleared" || bad "pc-copy-mode-cr-placeholder-log" "cleared" "$(tail -3 "$SDIR/smart-compact-restore.log")"
+cm_log "$cmp" | grep -q 'the typed text left in the box was cleared' && pass "pc-copy-mode-cr-placeholder-log" "cleared" || bad "pc-copy-mode-cr-placeholder-log" "cleared" "$(tail -3 "$SDIR/smart-compact-restore.log")"
 # (round 4) what is left is no longer the start of the typed text halfway through: it stops, and says what may be left
 cp "$T/screen-empty" "$CMD_DIR/%3"; echo "2 1 0" > "$CMD_DIR/%3.cursor"
 seed 20; set_state phase=stopped; : > "$FAKE_LOG"
@@ -2367,19 +2369,32 @@ SEND_CWD="$R" send UserPromptSubmit --arg prompt "one more thing"
 cm_left
 cm_until 5 cm_gone "$cmp" || true
 ck "idle-copy-mode-cr-stopped-clearing" "1" "$(cm_clears)"
-grep -q 'stopped clearing: .*may still hold: user words' "$SDIR/smart-compact-restore.log" && grep -q 'Enter would send what the box holds now' "$SDIR/smart-compact-restore.log" && pass "idle-copy-mode-cr-stopped-clearing-log" "noted" || bad "idle-copy-mode-cr-stopped-clearing-log" "noted with what is left" "$(tail -3 "$SDIR/smart-compact-restore.log")"
+cm_log "$cmp" | grep -q 'stopped clearing: .*may still hold: user words' && cm_log "$cmp" | grep -q 'Enter would send what the box holds now' && pass "idle-copy-mode-cr-stopped-clearing-log" "noted" || bad "idle-copy-mode-cr-stopped-clearing-log" "noted with what is left" "$(tail -3 "$SDIR/smart-compact-restore.log")"
 # (round 5) a box not shown whole whose row shown is a placeholder (not the start of the text): not taken as empty, no key
 cm_taken_cont
 printf '%s\n❯%sother words\n%s ↓ 2 more\n' "$RULE" "$NB" '────' > "$CMD_DIR/%3"; echo "2 1 0" > "$CMD_DIR/%3.cursor"
 cm_until 5 cm_gone "$cmp" || true
 ck "pc-copy-mode-cr-overflow-placeholder-not-cleared" "0" "$(cm_clears)"
-grep -q 'the box is not shown whole' "$SDIR/smart-compact-restore.log" && pass "pc-copy-mode-cr-overflow-placeholder-log" "noted" || bad "pc-copy-mode-cr-overflow-placeholder-log" "noted" "$(tail -3 "$SDIR/smart-compact-restore.log")"
+cm_log "$cmp" | grep -q 'the box is not shown whole' && pass "pc-copy-mode-cr-overflow-placeholder-log" "noted" || bad "pc-copy-mode-cr-overflow-placeholder-log" "noted" "$(tail -3 "$SDIR/smart-compact-restore.log")"
 # (round 5) once cleared, the box shows a gray suggestion that is the typed text itself: one key, then done (not 20)
 WRAP_SUGGEST='繼續' cm_taken_cont
 cm_left
 cm_until 5 cm_gone "$cmp" || true
 ck "pc-copy-mode-cr-suggestion-same-text" "1" "$(cm_clears)"
-grep -q 'the typed text left in the box was cleared' "$SDIR/smart-compact-restore.log" && pass "pc-copy-mode-cr-suggestion-same-text-log" "cleared" || bad "pc-copy-mode-cr-suggestion-same-text-log" "cleared" "$(tail -3 "$SDIR/smart-compact-restore.log")"
+cm_log "$cmp" | grep -q 'the typed text left in the box was cleared' && pass "pc-copy-mode-cr-suggestion-same-text-log" "cleared" || bad "pc-copy-mode-cr-suggestion-same-text-log" "cleared" "$(tail -3 "$SDIR/smart-compact-restore.log")"
+# (merge with F13) a nudge's stash follower marked box_wait_pid while armed; the agent stops (stopped): that process is
+# not one of stopped's, so idle_prompt in copy mode starts the planned flow's own follower
+cp "$T/screen-empty" "$CMD_DIR/%3"; echo "2 1 1" > "$CMD_DIR/%3.cursor"
+set_state phase=armed "box_wait_pid=$CLEAN_PID" box_wait_start=0
+stop $'OK\n'"$MARK"
+st_all "planned-copy-mode-armed-follower-not-stopped" "phase=stopped box_wait_pid=0"
+: > "$FAKE_LOG"
+SMART_COMPACT_TMUX_COPY_MODE_IDLE_SEC=60 SEND_CWD="$R" send Notification --arg notification_type idle_prompt
+cmp="$(st box_wait_pid)"
+case "$cmp" in ''|0|"$CLEAN_PID") ;; *) KILLS+=("$cmp") ;; esac
+[ -n "$cmp" ] && [ "$cmp" != 0 ] && [ "$cmp" != "$CLEAN_PID" ] && kill -0 "$cmp" 2>/dev/null \
+  && pass "planned-copy-mode-armed-follower-own" "its own follower waits" || bad "planned-copy-mode-armed-follower-own" "a live follower of its own" "box_wait_pid '$cmp'"
+st_all "planned-copy-mode-armed-follower-state" "phase=stopped suppress=0"
 # (round 4) copy mode outlasts SMART_COMPACT_SEND_COPY_MODE_MAX_SEC: nothing cleared, the log names the text and what
 # Enter would do with it
 cp "$T/screen-empty" "$CMD_DIR/%3"; echo "2 1 0" > "$CMD_DIR/%3.cursor"
@@ -2390,7 +2405,7 @@ cmp="$(st box_wait_pid)"
 SEND_CWD="$R" send UserPromptSubmit --arg prompt "one more thing"
 cm_until 5 cm_gone "$cmp" || true
 ck "pc-copy-mode-cr-past-limit-not-cleared" "0" "$(cm_clears)"
-grep -q 'may still hold: 繼續' "$SDIR/smart-compact-restore.log" && grep -q 'Enter would send it' "$SDIR/smart-compact-restore.log" \
+cm_log "$cmp" | grep -q 'may still hold: 繼續' && cm_log "$cmp" | grep -q 'Enter would send it' \
   && pass "pc-copy-mode-cr-past-limit-log" "the text and what Enter does" || bad "pc-copy-mode-cr-past-limit-log" "the text and what Enter does" "$(tail -3 "$SDIR/smart-compact-restore.log")"
 unset FAKE_SCREEN_DIR FAKE_ON_SEND SMART_COMPACT_BOX_POLL_SEC
 FAKE_SCREEN="$T/screen-empty" FAKE_CURSOR="2 1 0"; export FAKE_SCREEN FAKE_CURSOR

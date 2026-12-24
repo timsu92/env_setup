@@ -1304,8 +1304,8 @@ out="$(ibs '2 4 0' 'tmux /tmp/s %3')"
 [ "$out" = empty ] && pass box-tmux-not-in-mode "empty box, pane_in_mode 0 -> empty" || bad box-tmux-not-in-mode "got" "$out"
 out="$(ibs '2 4' 'tmux /tmp/s %3')"
 [ "$out" = unsure ] && pass box-tmux-no-mode-field "answer without pane_in_mode -> unsure" || bad box-tmux-no-mode-field "got" "$out"
-# copy mode is left only when the caller asks (BOX_LEAVE_COPY_MODE=1): one `send-keys -X cancel`, then a fresh look.
-# The pane's cursor answer lives in a file of its own here, so the cancel can change it.
+# copy mode is not left unless the caller asks (BOX_LEAVE_COPY_MODE=idle, below). The pane's cursor answer lives in a
+# file of its own here, so a cancel can change it.
 MD="$T/modes"; mkdir -p "$MD"; cp "$FAKE_SCREEN" "$MD/%3"
 ibm() {  # <cursor before> <cursor after a cancel that works, or "fail"> [BOX_LEAVE_COPY_MODE]
   printf '%s\n' "$1" > "$MD/%3.cursor"; : > "$FAKE_LOG"
@@ -1315,14 +1315,6 @@ ibm() {  # <cursor before> <cursor after a cancel that works, or "fail"> [BOX_LE
 xkeys() { grep -c ' send-keys ' "$FAKE_LOG"; }
 out="$(ibm '2 4 1' '2 4 0')"
 [ "$out|$(xkeys)" = "unsure|0" ] && pass box-tmux-copy-mode-not-asked "copy mode, the caller did not ask to leave it -> unsure, no key sent" || bad box-tmux-copy-mode-not-asked "got" "$out|$(cat "$FAKE_LOG")"
-out="$(ibm '2 4 1' '2 4 0' 1)"
-[ "$out|$(xkeys)|$(grep -c '^tmux -S /tmp/s send-keys -t %3 -X cancel$' "$FAKE_LOG")" = "empty|1|1" ] && pass box-tmux-copy-mode-left "copy mode with BOX_LEAVE_COPY_MODE=1 -> one -X cancel to that pane, looked at again: empty" || bad box-tmux-copy-mode-left "got" "$out|$(cat "$FAKE_LOG")"
-out="$(ibm '2 4 0' '2 4 0' 1)"
-[ "$out|$(xkeys)" = "empty|0" ] && pass box-tmux-not-in-mode-no-cancel "not in a mode with BOX_LEAVE_COPY_MODE=1 -> no key at all" || bad box-tmux-not-in-mode-no-cancel "got" "$out|$(cat "$FAKE_LOG")"
-out="$(ibm '2 4 1' fail 1)"
-[ "$out|$(xkeys)" = "unsure|1" ] && pass box-tmux-stuck-mode "a mode -X cancel cannot leave (clock-mode) -> unsure after one try" || bad box-tmux-stuck-mode "got" "$out|$(cat "$FAKE_LOG")"
-out="$(ibm '2 4 2' '2 4 1' 1)"
-[ "$out|$(xkeys)" = "unsure|1" ] && pass box-tmux-mode-still "the cancel works but another mode is under it -> unsure, no second cancel" || bad box-tmux-mode-still "got" "$out|$(cat "$FAKE_LOG")"
 
 # copy mode left once the user is idle (BOX_LEAVE_COPY_MODE=idle, #147): __box_copy_mode keeps the time of the last
 # change of the copy mode values (scroll position, cursor, selection) in <dir>/smart-compact-copy-mode and cancels once

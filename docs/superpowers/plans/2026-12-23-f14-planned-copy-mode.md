@@ -135,3 +135,8 @@ controller 裁決 (計畫流程所有看框的地方) 與第一版審查 (`fix2.
 - Ruling: 清框時先檢查框整個看得到，再判斷框是不是空的 — 看得到的那列是灰字建議，不代表看不到的列也是空的 — 錯了的代價：無
 - Ruling: 按過鍵之後讀到的 placeholder 跟按鍵前的文字一樣，就當框已經空了 — 灰字建議剛好是「繼續」或原文開頭時，Ctrl+U 不會改變它，再按只會重複到 20 次，log 也會誤寫成清不掉 — 錯了的代價：Ctrl+U 沒有作用、而那段字剛好讀成 placeholder 時，它會被記成已清除而留在框裡
 - Ruling: 清到一半停手的 log 也寫出按 Enter 會送出框裡目前的內容 — 跟 600 秒那條一致 — 錯了的代價：無
+
+## merge F13 (#149) 之後
+
+- Ruling: 進入 `stopped` 時也清掉 `box_wait_pid` (`__phase_set`)，而不是另記擁有者欄位 — F13 的 nudge 暫存背景程序在 `armed` 記下自己，它本來就只在自己的 phase (`phase` 與 `phase_at`) 還在時才重新記，phase 變了它也不會再當成自己的；用 phase 判斷不必在狀態檔加新欄位，statusline 與 `smart-compact status` 都不用改 — 錯了的代價：nudge 的暫存背景程序在 `stopped` 還在等 copy mode 時，`smart-compact status` 不再顯示它在等框；它與計畫流程的背景程序在 copy mode 結束後各自照自己的規則看框
+- Ruling: 刪掉 `BOX_LEAVE_COPY_MODE=1` (立刻退出) 分支與只測它的四列 (`box-tmux-copy-mode-left`、`box-tmux-not-in-mode-no-cancel`、`box-tmux-stuck-mode`、`box-tmux-mode-still`) — F13 之後沒有呼叫者；退不出的 mode 與疊著的 mode 由閒置路徑的 `copy-idle-stuck`、`copy-idle-mode-under` 涵蓋 — 錯了的代價：無

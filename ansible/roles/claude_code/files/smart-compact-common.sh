@@ -13,7 +13,7 @@ unset __sc_dir __sc_lib
 # The role replaces common-helpers.sh last, so for a moment an older one can sit next to this file. It
 # may read the state into other variable names, and a hook would then write back a state it never read.
 # What is checked is the newest function, the newest state field and the newest board field this library needs.
-declare -F __planned_box_wait_phase >/dev/null && [[ " ${__SC_STATE_KEYS:-} " == *" suppress_takeover "* ]] \
+declare -F __planned_box_wait_phase >/dev/null && [[ " ${__SC_STATE_KEYS:-} " == *" not_resent "* ]] \
   && [[ " ${__RB_VARS:-} " == *" RB_forced "* ]] \
   || { echo "smart-compact: common-helpers.sh is older than smart-compact-common.sh" >&2; return 1; }
 
@@ -416,6 +416,15 @@ __box_wait_mark() {
     SC_box_wait_pid=0 SC_box_wait_start=0; __state_write "$3" || return 2
   fi
   return 0
+}
+
+# __not_resent_clear <session dir>: not_resent back to 0, under the state lock, when it is set.
+__not_resent_clear() {
+  [ -n "${1:-}" ] && grep -q '^not_resent=1$' "$1/smart-compact-state" 2>/dev/null || return 0
+  __lock "$1/smart-compact-state.lock" || return 0
+  __state_read "$1"
+  [ "$SC_not_resent" != 1 ] || { SC_not_resent=0; __state_write "$1"; }
+  __unlock
 }
 
 # Writes every SC_<key> atomically (temp file in the same directory, then mv).

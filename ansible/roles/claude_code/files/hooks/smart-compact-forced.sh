@@ -948,11 +948,14 @@ __forced_keep_images() {
 
 # __forced_prompt_compare <backend words...>: compares the box with the blocked prompt (__prompt_same) once two
 # reads 0.2 s apart are the same, so a box still changing is not compared halfway. FORCED_CMP: same,
-# differs, tall (with FORCED_RESTORING=1, after a stash, rows hidden below: they are not compared and could be text typed
-# during the compact), empty, dialog, queued or unsure. Rows hidden above are not compared.
+# differs, tall, empty, dialog, queued or unsure. Tall: rows hidden above while a draft was stashed this time (the forced
+# flow's own or a nudge's, a stale one too), FORCED_TALL_ABOVE=1: Claude Code puts the stash back first and the prompt
+# after it, the cursor at its end, so the draft can be up there and a CR would send it as well; or, with
+# FORCED_RESTORING=1, rows hidden below, not compared and maybe typed during the compact. Rows hidden above after a sent
+# draft or none are not compared.
 __forced_prompt_compare() {
   local prev='' cur='' up down i box
-  FORCED_CMP=differs
+  FORCED_CMP=differs FORCED_TALL_ABOVE=0
   for ((i = 0; i < 5; i++)); do
     box="$(__mux_inputbox_state "$1" "$2" "$3")"
     case "$box" in
@@ -969,6 +972,9 @@ __forced_prompt_compare() {
   [ -n "$cur" ] || return 0
   read -r up down _ <<< "${cur%%$'\n'*}"
   case "$up$down" in ''|*[!0-9]*) FORCED_CMP=unsure; return 0 ;; esac
+  if [ "$up" -gt 0 ] && { [ -n "${FORCED_draft_mode:-}" ] || [ "${FORCED_RESTORING:-0}" = 1 ]; }; then
+    FORCED_CMP=tall FORCED_TALL_ABOVE=1; return 0
+  fi
   # (after a stash, rows hidden below are not compared either, and could be text typed during the compact)
   if [ "$down" -gt 0 ] && [ "${FORCED_RESTORING:-0}" = 1 ]; then FORCED_CMP=tall; return 0; fi
   case "$cur" in *$'\n'*) cur="${cur#*$'\n'}" ;; *) cur='' ;; esac
@@ -986,10 +992,20 @@ __forced_prompt_not_back() {
 # named.
 __forced_prompt_note() {
   local t f
+  [ "${FORCED_CMP:-}" != tall ] || [ "${FORCED_TALL_ABOVE:-0}" != 1 ] || __forced_not_resent_mark
   if [ "$2" != 1 ]; then __forced_note "the blocked prompt was not resubmitted ($1)"; return 0; fi
   t="$(__prompt_copy "$FORCED_prompt" "${FORCED_prompt_images:-}")"
   f="$(__draft_save "$t")"
   __forced_note "the blocked prompt was not resubmitted ($1); it is kept in ${f:-<nowhere: the copy could not be written>}"
+}
+
+# __forced_not_resent_mark: not_resent=1 in the state, for the statusline and `smart-compact status` to say the blocked
+# prompt was not resubmitted because the user's earlier draft is above it in the box. Cleared by the entry hook.
+__forced_not_resent_mark() {
+  __lock "$LOCK" || return 0
+  __state_read "$SDIR"
+  SC_not_resent=1; __state_write "$SDIR"
+  __unlock
 }
 
 # The note's reason when the box holds other text than the blocked prompt under the stash hint: the stash (the prompt, or a

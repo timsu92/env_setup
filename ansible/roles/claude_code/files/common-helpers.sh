@@ -20,6 +20,9 @@ SMART_COMPACT_STOPPED_TTL_SEC=80
 # The queued /compact never ran when stopping is older than this.
 SMART_COMPACT_STOPPING_TTL_SEC=120
 
+# The statusline's line and `smart-compact status`'s note while not_resent is set.
+SMART_COMPACT_NOT_RESENT_TEXT="Your message wasn't resent: your earlier unsent text is above it in the box"
+
 # __planned_box_wait_phase <phase>: one of the planned phases in which a live box_wait_pid is the planned flow
 # waiting for the input box (to-compact and continuing: its typed /compact or 繼續 to show, or the user in tmux's
 # copy mode; stopped: the user in copy mode). Such a phase does not time out while that process runs, and the
@@ -92,8 +95,8 @@ __json_parser() {
 # <session dir>/smart-compact-state, key=value lines read into SC_<key> (the fields are in
 # docs/smart-compact.md). Readers take no lock: every write is a temp file plus mv.
 
-__SC_STATE_KEYS="phase kind phase_at skip skip_key skip_win skip_resets pause user_compact suppress suppress_key suppress_win suppress_resets suppress_takeover dirty ledger ledger_done last_record_ledger armed_key armed_win armed_resets cheap_obs inputbox_fail pending_inject stop_pending interrupted pc_pid pc_start held ahead box_wait_pid box_wait_start mux"
-__SC_STATE_NUMERIC=" phase_at skip skip_resets pause user_compact suppress suppress_resets suppress_takeover dirty ledger_done armed_resets inputbox_fail stop_pending interrupted pc_pid pc_start held ahead box_wait_pid box_wait_start "
+__SC_STATE_KEYS="phase kind phase_at skip skip_key skip_win skip_resets pause user_compact suppress suppress_key suppress_win suppress_resets suppress_takeover dirty ledger ledger_done last_record_ledger armed_key armed_win armed_resets cheap_obs inputbox_fail pending_inject stop_pending interrupted pc_pid pc_start held ahead box_wait_pid box_wait_start not_resent mux"
+__SC_STATE_NUMERIC=" phase_at skip skip_resets pause user_compact suppress suppress_resets suppress_takeover dirty ledger_done armed_resets inputbox_fail stop_pending interrupted pc_pid pc_start held ahead box_wait_pid box_wait_start not_resent "
 
 # Sets every SC_<key>, with defaults for anything missing or malformed. Parsed line by line,
 # never sourced: values may hold spaces and are not trusted.
@@ -101,7 +104,7 @@ __state_read() {
   local __k __line __v
   SC_phase=standby SC_kind='' SC_phase_at=0 SC_skip=0 SC_skip_key='' SC_skip_win='' SC_skip_resets=0 SC_pause=0 SC_user_compact=0 SC_suppress=0 SC_suppress_key='' SC_suppress_win=''
   SC_suppress_resets=0 SC_suppress_takeover=0 SC_dirty=0 SC_ledger='' SC_ledger_done=0 SC_last_record_ledger='' SC_armed_key='' SC_armed_win='' SC_armed_resets=0
-  SC_cheap_obs='' SC_inputbox_fail=0 SC_pending_inject='' SC_stop_pending=0 SC_interrupted=0 SC_pc_pid=0 SC_pc_start=0 SC_held=0 SC_ahead=0 SC_box_wait_pid=0 SC_box_wait_start=0 SC_mux=''
+  SC_cheap_obs='' SC_inputbox_fail=0 SC_pending_inject='' SC_stop_pending=0 SC_interrupted=0 SC_pc_pid=0 SC_pc_start=0 SC_held=0 SC_ahead=0 SC_box_wait_pid=0 SC_box_wait_start=0 SC_not_resent=0 SC_mux=''
   [ -n "${1:-}" ] && [ -r "$1/smart-compact-state" ] || return 0
   while IFS= read -r __line || [ -n "$__line" ]; do
     case "$__line" in *=*) ;; *) continue ;; esac

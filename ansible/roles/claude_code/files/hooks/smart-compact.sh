@@ -106,6 +106,12 @@ if [ "$EVENT" = UserPromptSubmit ] \
   exit 0
 fi
 
+# The note that a blocked prompt was not resubmitted (not_resent, the forced flow) lasts until the user's next prompt or
+# this session's next compact.
+if [ "$EVENT" = PreCompact ] || { [ "$EVENT" = UserPromptSubmit ] && ! __is_handback "$(__hook_field prompt)"; }; then
+  __not_resent_clear "$(__session_dir "$(__hook_field transcript_path)" "$(__hook_field session_id)")"
+fi
+
 if [ "$RUN_PLANNED" = 1 ]; then
   SMART_COMPACT_RC_FILE="$TMP/rc-planned" SMART_COMPACT_ENTRY_PID=$$ "$BASH" "$DIR/smart-compact-planned.sh" < "$TMP/in" > "$TMP/out-planned" &
   PID_PLANNED=$!

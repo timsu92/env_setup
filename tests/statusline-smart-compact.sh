@@ -538,4 +538,15 @@ new_session; fstate; rboard; rlist 5 g1 "$(printf 's-a\talpha\tbo\033[31mb\r\twa
   && has "$(line2_of)" '⏸  Paused: waiting for 1 session to compact: alpha (bo[31mb): per]0;xmission ' \
   && ok "round-control-chars" || bad "round-control-chars" "$(printf '%s' "$RAW" | od -c | tail -5)"
 
+# (fix1 round 5) the blocked prompt was not resubmitted, the user's earlier draft above it: a yellow line of its own
+# between the first and the second, cut to 4 columns short of the terminal
+NR="Your message wasn't resent: your earlier unsent text is above it in the box"
+new_session; state phase=standby not_resent=1; render
+line_is "not-resent-line" 2 "$NR"
+has "$RAW" $'\033[1;38;2;224;175;104m'"Your message" && ok "not-resent-yellow" || bad "not-resent-yellow" "$(printf '%s' "$RAW" | od -c | head -20)"
+new_session; state phase=standby not_resent=1; COLS=40 render
+line_is "not-resent-cut" 2 "${NR:0:35}…"
+new_session; state phase=standby not_resent=0; render
+has "$TXT" "wasn't resent" && bad "not-resent-off" "$TXT" || ok "not-resent-off"
+
 exit $fail

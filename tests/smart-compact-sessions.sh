@@ -438,6 +438,13 @@ sstate sidT2c phase=queued kind=forced "phase_at=$NOWS" "box_wait_pid=$BGP" box_
 FAKE_CURSOR='2 4 1' FAKE_COPY='copy-mode|0|0|0|0||||' expl status-box-wait-copy queued "$D_COPY" "the forced flow waits for the box, the pane in copy mode: yellow copy mode row"
 one sidT2d idle; sstate sidT2d phase=standby "box_wait_pid=$BGP" box_wait_start=0
 FAKE_CURSOR='2 4 1' FAKE_COPY='copy-mode|0|0|0|0||||' expl status-box-wait-copy-after standby "$D_COPY_AFTER" "after the compact a follower waits, the pane in copy mode: yellow, says nothing of 繼續"
+# (fix1 round 5) a blocked prompt not resubmitted because the user's earlier draft is above it: a line under the table,
+# yellow on a terminal; none once it is cleared
+one sidNR idle; sstate sidNR phase=standby not_resent=1; sc status
+ck status-not-resent "p (pid $LP): Your message wasn't resent: your earlier unsent text is above it in the box|$D_STANDBY" "$(printf '%s\n' "$SC_OUT" | grep "wasn't resent")|$(col_of "$LP" 7)"
+tty_sc; case "$TTY_OUT" in *"${ESC}[33mp (pid $LP): Your message"*) pass status-not-resent-color "yellow on a terminal" ;; *) bad status-not-resent-color "yellow" "$TTY_OUT" ;; esac
+one sidNR0 idle; sstate sidNR0 phase=standby not_resent=0; sc status
+ck status-not-resent-off "" "$(printf '%s\n' "$SC_OUT" | grep "wasn't resent")"
 # (#147 round 7) a nudge's stash restored while the planned flow is armed: its follower waits for copy mode the same way
 one sidT2e idle; sstate sidT2e phase=armed kind=planned "phase_at=$NOWS" "box_wait_pid=$BGP" box_wait_start=0
 FAKE_CURSOR='2 4 1' FAKE_COPY='copy-mode|0|0|0|0||||' expl status-box-wait-copy-armed armed "$D_COPY_AFTER" "armed with a live box_wait_pid, the pane in copy mode: the same yellow row as after a forced compact"

@@ -727,6 +727,14 @@ if [ "$__failed_shown" = 1 ]; then
   printf '\n'
   __reset
 fi
+# The forced flow left the blocked prompt in the box, the user's earlier draft above it (not_resent): until the user's
+# next prompt or this session's next compact.
+if [ "${SC_not_resent:-0}" = 1 ]; then
+  __emit '1;38;2;224;175;104' "$(__truncate "$SMART_COMPACT_NOT_RESENT_TEXT" $((STATUSLINE_COLS - 4)))"
+  __reset
+  printf '\n'
+  __reset
+fi
 # Where the numbers come from. Mid-turn, Claude Code's own are fresh. Idle, they
 # are frozen (and may even belong to the account before a switch), so use
 # cswap's for the active account (its last good ones when it can't fetch right

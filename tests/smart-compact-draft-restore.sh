@@ -212,11 +212,15 @@ cc_reset 'line 1' 'line 2' 'line 3' 'line 4' 'line 5' 'line 6' 'line 7' 'line 8'
 reset; hw_state phase=compacting; printf '%s' $'line 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8' > "$SDIR/smart-compact-prompt"
 send PostCompact --arg trigger manual
 ck fol-more-partial-cr "keys=<CR> follower=no" "keys=$(keys) follower=$(grep -q 'follower started' "$LOG" 2>/dev/null && echo yes || echo no)"
+ck fol-more-partial-cr-not-noted "0" "$(hw not_resent)"
 # (#136 review, a stash since #134) a draft was stashed this time and rows are hidden above the blocked prompt once it is back:
-# what is seen compares the same, so it is resubmitted (fix1 round 4: the hidden rows alone differing is too unlikely)
+# Claude Code puts the stash back first and the prompt after it with the cursor at its end (spike 2026-12-19, rows 7 and 8),
+# so a prompt taller than the box hides the draft above it: no CR, which would send the draft as well
 TP20="$(for i in $(seq 1 20); do printf 'line %s\n' "$i"; done)"
 stash_box 'my draft'; printf '%s\n' "$TP20" >> "$CC/stash"; echo 10 > "$CC/view"; on_back "$POP"; fol "$TP20" 'my draft'; fol_done
-ck fol-prompt-tall-after-stash "keys=1 note=no" "keys=$(keys | grep -c '<CR>') note=$(grep -q 'not resubmitted' "$LOG" && echo yes || echo no)"
+ck fol-prompt-tall-after-stash "keys=0 note=yes" "keys=$(keys | grep -c '<CR>') note=$(log_has 'not resubmitted (input box: tall)')"
+# (fix1 round 5) the statusline and `smart-compact status` say why: the state notes it
+ck fol-prompt-tall-after-stash-noted "1" "$(hw not_resent)"
 # (#134 review) the same after a sent draft: the draft is back before the compact and is not compared; rows hidden above
 # the blocked prompt are taken for the prompt's own (what is seen compares the same), so it is resubmitted
 cc_reset 'my stash'; printf '%s\n' "$TP20" >> "$CC/rows"; echo 10 > "$CC/view"; cc_draw
@@ -281,12 +285,13 @@ stash_box 'something else'; on_back "printf 'something else more\\n' > '$CC/rows
 nudged stash board 'something else'; wait_nudged_hold; board_clear; hook_end 30 >/dev/null; fol_done
 ck nudged-stash-differs "keys= note=yes" "keys=$(keys) note=$(log_has 'not the draft as it was (input box: differs)')" "the box after the compact is not the draft the nudge saved (the user typed between the look and Ctrl+S): a note, no key"
 # (#136 review) a prompt blocked while the hold waited after a stale nudge draft (checked by the follower since #146):
-# rows hidden above it are not compared, and what is seen compares the same: resubmitted
+# rows hidden above it can be that draft, so a box taller than the screen is not resubmitted
 cc_reset; STAMP='round=g0 at=1' nudged stash board 'my draft'; wait_nudged_hold
 send UserPromptSubmit --arg prompt "$TP20"
 { echo 'my draft'; printf '%s\n' "$TP20"; } > "$CC/rows"; echo 10 > "$CC/view"; cc_draw
 board_clear; hook_end 30 >/dev/null; fol_done
-ck nudged-stale-tall-prompt "keys=<CR> note=no" "keys=$(keys) note=$(grep -q 'not resubmitted' "$LOG" && echo yes || echo no)"
+ck nudged-stale-tall-prompt "keys= note=yes" "keys=$(keys) note=$(log_has 'not resubmitted (input box: tall)')"
+ck nudged-stale-tall-prompt-noted "1" "$(hw not_resent)"
 # (#134 review) a nudge sent the draft (a stamped mode=send file): the prompt blocked while the hold waited is resubmitted in a
 # box taller than the screen when what is seen compares the same
 cc_reset; nudged send board ''; wait_nudged_hold
@@ -349,13 +354,14 @@ send UserPromptSubmit --arg prompt '[Image #1]' --argjson attachments '[{"type":
 mv "$CC/rows" "$CC/stash"; echo '[Image #9]' > "$CC/rows"; echo "$HINT" > "$CC/hint"; cc_draw
 board_clear; hook_end 30 >/dev/null; fol_done
 ck nudged-image-under-hint "keys=<CR> kept=no" "keys=$(keys) kept=$(grep -qF 'it is kept in' "$LOG" && echo yes || echo no)"
-# (#146 re-review) the blocked prompt taller than the box under the hint: what is seen compares the same, so it is
-# resubmitted, and no note says other text is in the box
+# (#146 re-review) the blocked prompt taller than the box under the hint: the note says what the comparison found (tall),
+# not that other text is in the box
 cc_reset 'my draft'; nudged stash board 'my draft'; wait_nudged_hold
 send UserPromptSubmit --arg prompt "$TP20"
 mv "$CC/rows" "$CC/stash"; printf '%s\n' "$TP20" > "$CC/rows"; echo 10 > "$CC/view"; echo "$HINT" > "$CC/hint"; cc_draw
 board_clear; hook_end 30 >/dev/null; fol_done
-ck nudged-tall-under-hint "keys=<CR> note=no other=no" "keys=$(keys) note=$(grep -q 'not resubmitted' "$LOG" && echo yes || echo no) other=$(grep -q 'other text is in the input box' "$LOG" && echo yes || echo no)"
+ck nudged-tall-under-hint "keys= note=yes other=no" "keys=$(keys) note=$(log_has 'input box: tall') other=$(grep -q 'other text is in the input box' "$LOG" && echo yes || echo no)"
+ck nudged-tall-under-hint-noted "1" "$(hw not_resent)"
 # (#146 round 3) a placeholder cut over two rows (a narrow pane) is found as the comparison finds it, spaces and row
 # breaks taken out: Enter
 cc_reset 'my draft'; nudged stash board 'my draft'; wait_nudged_hold
@@ -382,6 +388,8 @@ send UserPromptSubmit --arg prompt "$TP20"
 mv "$CC/rows" "$CC/stash"; printf '%s\n' "$TP20" > "$CC/rows"; echo 10 > "$CC/view"; echo 0 > "$CC/cursor-row"; echo 0 > "$CC/cursor-col"; rm -f "$CC/hint"; cc_draw
 board_clear; hook_end 30 >/dev/null; fol_done
 ck nudged-rows-hidden-below "keys= note=yes" "keys=$(keys) note=$(log_has 'input box: tall')"
+# (fix1 round 5) only rows hidden above are noted: what is below may be the user's own typing, which the box shows
+ck nudged-rows-hidden-below-not-noted "0" "$(hw not_resent)"
 # (#146 round 4) a team setup guide placeholder under the hint (the comparison takes it for any stretch): Enter
 cc_reset 'my draft'; nudged stash board 'my draft'; wait_nudged_hold
 send UserPromptSubmit --arg prompt 'fix the bug'
@@ -483,5 +491,16 @@ cc_reset; echo 'something else' > "$CC/stash"; echo "$COPYV" > "$CC/copy-mode"; 
 printf 'mode=stash\nreadable=1\nsomething else\n' > "$SDIR/smart-compact-draft"
 FAKE_ON_COPY_QUERY="$CQM" SMART_COMPACT_RESTORE_WAIT_SEC=0 SMART_COMPACT_TMUX_COPY_MODE_IDLE_SEC=30 send PostCompact --arg trigger manual; fol_done
 ck fol-copy-just-left-new-flow-at-check "keys=" "keys=$(keys)"
+
+# ---- (fix1 round 5) the not-resubmitted note lasts until the user's next prompt or this session's next compact ----
+nr_state() { reset; printf '%s\n' phase=standby not_resent=1 > "$SDIR/smart-compact-state"; }
+nr_state; send UserPromptSubmit --arg prompt 'next thing'
+ck not-resent-cleared-by-prompt "0" "$(hw not_resent)"
+nr_state; send UserPromptSubmit --arg prompt '<task-notification> bg done </task-notification>'
+ck not-resent-kept-by-handback "1" "$(hw not_resent)"
+nr_state; send PreCompact --arg trigger manual
+ck not-resent-cleared-by-precompact "0" "$(hw not_resent)"
+nr_state; send PreToolUse --arg tool_name Bash
+ck not-resent-kept-by-tool "1" "$(hw not_resent)"
 
 exit $fail

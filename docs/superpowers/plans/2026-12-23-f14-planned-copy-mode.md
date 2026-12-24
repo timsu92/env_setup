@@ -127,3 +127,11 @@ controller 裁決 (計畫流程所有看框的地方) 與第一版審查 (`fix2.
 - Ruling (fix5 #1): Enter 前的最後一次確認讀到看不懂的框時再問一次 mode，是 copy mode 就繼續等 — 先問 mode、再讀框的兩次查詢之間使用者又進 copy mode 時，框讀成看不懂，接手會讓打好的字留在框裡 — 錯了的代價：無
 - Ruling (fix5 #2、#3): 清框讀框時照 `__send_look` 設 `BOX_QUEUED_OK=1`，placeholder 而列裡有字時照有字的框比對 — 排隊的訊息不影響框，而游標在單列文字開頭時 Claude Code 的框讀成 placeholder，跟 F13 學到的一樣，placeholder 不代表框是空的；不是原文開頭的 placeholder (Claude Code 的建議) 照空框結束 — 錯了的代價：無
 - Ruling (fix5 #4、#5): 清到一半停手、copy mode 超過 600 秒時，restore log 寫出框裡可能留著的字與按 Enter 的後果 — 使用者要知道框裡那段字是什麼、要不要清 — 錯了的代價：無
+
+## 修正第 5 輪
+
+第 4 輪審查 (Codex P2、P3，re-review 1 條 Minor)。
+
+- Ruling: 清框時先檢查框整個看得到，再判斷框是不是空的 — 看得到的那列是灰字建議，不代表看不到的列也是空的 — 錯了的代價：無
+- Ruling: 按過鍵之後讀到的 placeholder 跟按鍵前的文字一樣，就當框已經空了 — 灰字建議剛好是「繼續」或原文開頭時，Ctrl+U 不會改變它，再按只會重複到 20 次，log 也會誤寫成清不掉 — 錯了的代價：Ctrl+U 沒有作用、而那段字剛好讀成 placeholder 時，它會被記成已清除而留在框裡
+- Ruling: 清到一半停手的 log 也寫出按 Enter 會送出框裡目前的內容 — 跟 600 秒那條一致 — 錯了的代價：無

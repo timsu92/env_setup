@@ -22,11 +22,11 @@
 
 - 測試只在 Docker 裡跑，全套 hook 測試與 e2e 包在 `flock /tmp/claude-1000/s/601234057246/scratchpad/heavy-docker.lock` 裡，平行度最多 `-j 4`
 - 不減少既有測試覆蓋，文件與測試的 email 只用 example.com
-- 只改計畫流程的 `stopped` 看框。`PostCompact` 送「繼續」前的看框 (`waiting`/`continuing`) 不在這張 ticket 的範圍 (ticket 與 spec 只寫 `stopped`)，照舊 `unsure` 接手
+- 計畫流程每個看框的地方都等 copy mode (修正第 1 輪 controller 裁決：spec 修訂寫的是計畫流程所有看框的地方，ticket 只列 `stopped` 是漏寫)
 
 ## 決策
 
-- Ruling: 等待交給背景程序，hook 不在裡面等 — Notification hook 沒有註冊長 timeout (預設 60 秒)，閒置時間是 120 秒，在 hook 裡等會被 Claude Code 殺掉 — 錯了的代價：無 (背景程序的做法跟強制流程的 follower 相同，已在 e2e 驗過)
+- Ruling: 等待交給背景程序，hook 不在裡面等 — Notification hook 沒有註冊 timeout，Claude Code 的預設是 600 秒 (修正第 1 輪更正：原本寫 60 秒是錯的，查 https://code.claude.com/docs/en/hooks#timeouts)，而使用者一直在操作時等待沒有上限，超過就被 Claude Code 取消 — 錯了的代價：無 (背景程序的做法跟強制流程的 follower 相同，已在 e2e 驗過)
 - Ruling: `box_wait_pid` 記背景程序，`__phase_expired` 在它活著時不讓 `stopped` 逾時 — spec 寫明「計畫流程等的期間 `stopped` 不逾時」，沿用 `to-compact`/`continuing` 等框的同一個欄位，statusline 的 ` · waiting for a readable input box` 與 `smart-compact status` 不必另加欄位 — 錯了的代價：背景程序被 SIGKILL 時 `stopped` 照 `phase_at` 立刻逾時回到 `standby` 並設 suppress (跟以前接手一樣)
 - Ruling: 只有 `pane_mode` 是 copy-mode 或 view-mode 才等 (`__box_copy_waiting` 回 0)，clock-mode 這類照舊當成看不懂而接手 — F12 已經規定只有這兩種算「有人在讀畫面」，其他 mode 退出也不一定成功 — 錯了的代價：無
 - Ruling: 背景程序在 copy mode 退出後重新問一次 helper 算預算再看框 — 等待可能長達數分鐘，預算 (要 compact 還是直接送「繼續」) 可能已經變了；hook 裡原本的順序 (先問 helper、最後看框、看框與送鍵之間沒有慢的步驟) 不變 — 錯了的代價：多一次 helper 呼叫
@@ -80,3 +80,24 @@
 - [x] commit `docs(claude): the planned flow waits for copy mode (#150)`
 
 ### Task 5：merge `feat/130-send-draft-tmux`、全套 hook 測試與 e2e
+
+## 修正第 1 輪
+
+controller 裁決 (計畫流程所有看框的地方) 與第一版審查 (`fix2.md`：Codex 1 條 P2、re-review 3 條 Minor)。
+
+### 盤點：計畫流程看框的地方
+
+- `stopped` 的 `idle_prompt` (第一版已改)
+- `PostCompact` 送「繼續」前的兩次看框 (`waiting` 與 `continuing`)：本輪改成等
+- `/compact` 與「繼續」打進框之後、按 Enter 之前 (`__mux_send` 的 `BOX_BEFORE_CR`)：這時才進 copy mode 時 Enter 會被 copy mode 吃掉 (`capture-pane` 截的是底下的畫面，所以程式以為框裡有字就按 Enter)，本輪改成等
+- 指令後面多打的文字打回框裡 (`__type_back`)：看到 copy mode 不接手，只是把文字存進 `smart-compact-typeback` 不打回去，跟框裡有輸入框草稿時一樣。不改，理由見下面的 Ruling
+
+### 決策
+
+- Ruling: `PostCompact` 看到 copy mode 時先把 phase 改成 `continuing`，再交給背景程序等，hook 結束 — `PostCompact` 的 hook 在跑時 Claude Code 停在 hook 裡，使用者什麼都送不出去；用 `continuing` 是因為它已經有「等框時不逾時」與「使用者說話就接手」的規則，等的期間使用者送出 prompt 就照〈`continuing` 時說話〉接手，不必新增 phase — 錯了的代價：等的期間 statusline 第三行顯示 `[continuing]`，實際上「繼續」還沒打
+- Ruling: 背景程序送「繼續」前把 `phase_at` 重設成那一刻 — 等的期間可能已經超過 `continuing` 的 120 秒，清掉 `box_wait_pid` 的同時不重設就會立刻逾時 — 錯了的代價：無
+- Ruling: Enter 前看到 copy mode 時在原地等 (hook 或背景程序裡)，期間 `box_wait_pid` 記著自己 — 字已經打進框，交給別的程序也只能等同一件事；`idle_prompt` 的 hook 最多等到 Claude Code 的 600 秒 timeout，被取消時 `to-compact` 照 `phase_at` 逾時 (跟以前 Enter 被吃掉的結果一樣) — 錯了的代價：使用者在打字後到 Enter 之間的幾十毫秒內進 copy mode 又連續操作超過 600 秒時，`/compact` 留在框裡
+- Ruling: `__type_back` 不改 — 它看到 copy mode 不會接手或改變流程，只是不把文字打回框裡、存進檔案並在 stderr 說明，而它只在指令送出後的幾秒內看框，使用者那時正在用輸入框 — 錯了的代價：送出指令後立刻進 copy mode 的人要自己從 `smart-compact-typeback` 拿回文字
+- Ruling (fix2 #1): 背景程序每次重新判斷前清掉 `CUR`/`CUR_ASKED` — 計畫流程只有這一個查詢快取 (`acc` 每次都重問)，接手時算 suppress 窗口的 `__takeover_window` 也讀它 — 錯了的代價：無
+- Ruling (fix2 #2): `__phase_set` 離開 `stopped` 或 `continuing` 時清掉 `box_wait_pid`，背景程序另外記下開始等時的 `phase_at`，送鍵、`paused`、接手之前在鎖底下比對 phase、`phase_at` 與 `box_wait_pid` — 只靠背景程序自己清會留下舊的 pid，讓別的等待記不進來，也讓舊背景程序替新的一次 `stopped` 打 `/compact`；放在 `__phase_set` 是因為離開這兩個 phase 的寫入散在很多地方 (說話、工具、逾時、強制流程)，強制流程啟動時本來就會自己設 — 錯了的代價：無
+- Ruling (fix2 #4): 背景程序裡的 tmux 呼叫 10 秒、helper 呼叫 60 秒沒回應就結束 (SIGTERM 給自己，清掉自己的 `box_wait_pid`) — 使用者一直操作時繼續等是 F12 的既定行為，不加總上限，但卡住的 tmux 或 helper 會讓 phase 永遠不逾時；helper 平常要問 cswap，給它比較長的時間 — 錯了的代價：helper 偶爾慢過 60 秒時這次等待結束，phase 照常逾時 (跟以前接手的結果相同)

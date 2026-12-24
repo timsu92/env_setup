@@ -20,6 +20,15 @@ SMART_COMPACT_STOPPED_TTL_SEC=80
 # The queued /compact never ran when stopping is older than this.
 SMART_COMPACT_STOPPING_TTL_SEC=120
 
+# __planned_box_wait_phase <phase>: one of the planned phases in which a live box_wait_pid is the planned flow
+# waiting for the input box (to-compact and continuing: its typed /compact or 繼續 to show, or the user in tmux's
+# copy mode; stopped: the user in copy mode). Such a phase does not time out while that process runs, and the
+# process waits for that phase only.
+__planned_box_wait_phase() {
+  case "$1" in to-compact|continuing|stopped) return 0 ;; esac
+  return 1
+}
+
 # ---- paths ----
 # These only print; callers mkdir.
 
@@ -145,10 +154,10 @@ __skip_holds() {
 # the pause flag up.
 __phase_set() {
   [ "${SC_phase:-standby}" != paused ] || [ "$1" = paused ] || SC_pause=0
-  # (the planned flow's follower waiting in stopped or continuing for the user in copy mode waits for that phase only;
-  # a process another phase left there, such as a nudge's stash follower from armed, is not one of stopped's)
-  if [ "$1" != "${SC_phase:-standby}" ]; then
-    case "${SC_phase:-standby}:$1" in stopped:*|continuing:*|*:stopped) SC_box_wait_pid=0 SC_box_wait_start=0 ;; esac
+  # (a process waiting for the box in a __planned_box_wait_phase waits for that phase only; a process another phase
+  # left there, such as a nudge's stash follower from armed, is not one of stopped's)
+  if [ "$1" != "${SC_phase:-standby}" ] && { __planned_box_wait_phase "${SC_phase:-standby}" || [ "$1" = stopped ]; }; then
+    SC_box_wait_pid=0 SC_box_wait_start=0
   fi
   SC_phase="$1"
   SC_phase_at="$(date +%s)"
@@ -435,9 +444,10 @@ __pid_alive() {
 __phase_expired() {
   local ttl
   case "$1:$3:${7:-0}" in
-    forced:queued:0|forced:stopping:0|planned:to-compact:0|planned:continuing:0|planned:stopped:0) ;;
+    forced:queued:0|forced:stopping:0) ;;
     forced:queued:*|forced:stopping:*) ! __pid_alive "$7" "${8:-0}"; return ;;
-    planned:to-compact:*|planned:continuing:*|planned:stopped:*) ! __pid_alive "$7" "${8:-0}" || return 1 ;;
+    planned:*)
+      if [ "${7:-0}" != 0 ] && __planned_box_wait_phase "$3"; then ! __pid_alive "$7" "${8:-0}" || return 1; fi ;;
   esac
   if [ "$3" = waiting ]; then
     { [ -n "$5" ] && [ "$5" != 0 ]; } || return 0

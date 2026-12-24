@@ -2017,8 +2017,11 @@ SMART_COMPACT_TMUX_COPY_MODE_IDLE_SEC=60 pc_bg
 cm_until 5 grep -q -e '-l -t %3 繼續' "$FAKE_LOG" || true
 sleep 1
 ck "pc-copy-mode-before-cr-no-cr" "1" "$(cm_keys | wc -l | tr -d ' ')"
+ck "pc-copy-mode-before-cr-hook-over" "1" "$(cm_until 5 cm_gone "$HPID" && echo 1)"
 echo "2 1 0" > "$CMD_DIR/%3.cursor"
 pc_wait 10
+cm_until 5 cm_sent || true
+cm_until 3 cm_phase continuing || true
 ck "pc-copy-mode-before-cr-continue" "$EXP_CONT" "$(cm_keys)"
 st_all "pc-copy-mode-before-cr-state" "phase=continuing box_wait_pid=0"
 # the same for idle_prompt's /compact
@@ -2031,6 +2034,7 @@ KILLS+=("$NPID")
 cm_until 5 grep -q -e '-l -t %3 /compact' "$FAKE_LOG" || true
 sleep 1
 ck "idle-copy-mode-before-cr-no-cr" "1" "$(cm_keys | wc -l | tr -d ' ')"
+ck "idle-copy-mode-before-cr-hook-over" "1" "$(cm_until 5 cm_gone "$NPID" && echo 1)"
 echo "2 1 0" > "$CMD_DIR/%3.cursor"
 cm_until 10 cm_sent || true
 wait "$NPID" 2>/dev/null
@@ -2080,6 +2084,8 @@ cmn="$(sed -n 's/.*copy mode follower started (pid \([0-9]*\)).*/\1/p' "$SDIR/sm
 [ -n "$cmn" ] && KILLS+=("$cmn")
 st_all "planned-copy-mode-second-waits" "phase=stopped suppress=0 box_wait_pid=$CLEAN_PID"
 [ -n "$cmn" ] && cm_until 3 cm_gone "$cmn" && pass "planned-copy-mode-second-follower-ends" "ended" || bad "planned-copy-mode-second-follower-ends" "a started follower that ended" "pid '$cmn'"
+cm_until 3 grep -q 'ended by its hook: another follower already waits' "$SDIR/smart-compact-restore.log"
+ck "planned-copy-mode-second-log" "why noted|not a stuck call" "$(grep -q 'ended by its hook: another follower already waits' "$SDIR/smart-compact-restore.log" && echo 'why noted')|$(grep -q 'did not answer' "$SDIR/smart-compact-restore.log" && echo 'a stuck call' || echo 'not a stuck call')"
 # (review) the forced flow takes the session over while the follower waits: it lets go, nothing typed
 SMART_COMPACT_TMUX_COPY_MODE_IDLE_SEC=60 cm_idle empty "2 1 1"
 cmp="$(st box_wait_pid)"
@@ -2109,6 +2115,7 @@ if [ "$(id -u)" != 0 ]; then
   grep -q 'no follower could wait for it; taking over' "$T/err" && pass "planned-copy-mode-unrecorded-note" "a note" || bad "planned-copy-mode-unrecorded-note" "the takeover note" "$(cat "$T/err")"
   [ -n "$cmn" ] && cm_until 3 cm_gone "$cmn" && pass "planned-copy-mode-unrecorded-follower-ends" "ended" || bad "planned-copy-mode-unrecorded-follower-ends" "a started follower that ended" "pid '$cmn'"
   ck "planned-copy-mode-unrecorded-nothing-sent" "" "$(sent)"
+  ck "planned-copy-mode-unrecorded-log" "why noted|not a stuck call" "$(grep -q 'ended by its hook: the state could not take it' "$SDIR/smart-compact-restore.log" && echo 'why noted')|$(grep -q 'did not answer' "$SDIR/smart-compact-restore.log" && echo 'a stuck call' || echo 'not a stuck call')"
 else
   echo "SKIP [planned-copy-mode-unrecorded-*] running as root"
 fi
@@ -2133,6 +2140,62 @@ PATH="$OLDPATH"
 st_all "planned-copy-mode-tmux-stuck-state" "phase=stopped box_wait_pid=0"
 ck "planned-copy-mode-tmux-stuck-ttl" "expired" "$(cm_ttl_later)"
 ck "planned-copy-mode-tmux-stuck-nothing-sent" "" "$(sent)"
+# (round 2) tmux stops answering while the follower types 繼續 under the state lock: it lets the lock go before it ends,
+# box_wait_pid back to 0, continuing times out as usual (and later hooks are not held up)
+HANG_SEND=1; export HANG_SEND
+cat > "$T/hangbin/tmux" <<'HANG'
+#!/usr/bin/env bash
+if [ -e "$HANG_FLAG" ]; then
+  if [ -z "${HANG_SEND:-}" ] || [[ " $* " == *" send-keys -l "* ]]; then sleep 30; fi
+fi
+exec "$TESTS_DIR/fakes/tmux" "$@"
+HANG
+export FAKE_ON_SEND='case " $* " in *" -X cancel "*) echo "2 1 0" > "$FAKE_SCREEN_DIR/%3.cursor" ;; esac'
+OLDPATH="$PATH"; PATH="$T/hangbin:$PATH"
+SMART_COMPACT_FOLLOWER_TMUX_SEC=1 SMART_COMPACT_TMUX_COPY_MODE_IDLE_SEC=60 cm_pc empty "2 1 1"
+cmp="$(st box_wait_pid)"
+touch "$HANG_FLAG"
+echo "2 1 0" > "$CMD_DIR/%3.cursor"
+cm_until 10 cm_gone "$cmp" && pass "pc-copy-mode-send-stuck-follower-ends" "ended" || bad "pc-copy-mode-send-stuck-follower-ends" "ended" "still runs"
+rm -f "$HANG_FLAG"; PATH="$OLDPATH"; unset HANG_SEND
+flock -n -w 0 "$SDIR/smart-compact-state.lock" true && pass "pc-copy-mode-send-stuck-lock-free" "free" || bad "pc-copy-mode-send-stuck-lock-free" "free" "held"
+kill -9 "$cmp" 2>/dev/null
+st_all "pc-copy-mode-send-stuck-state" "phase=continuing box_wait_pid=0"
+ck "pc-copy-mode-send-stuck-ttl" "expired" "$(cm_ttl_later)"
+# (round 2) copy mode came before the CR; when it is over the box no longer holds only the typed text: no CR, taken
+# over as a draft is
+export FAKE_ON_SEND='case " $* " in *" -X cancel "*) echo "2 1 0" > "$FAKE_SCREEN_DIR/%3.cursor" ;; *" -l -t %3 繼續 "*) echo "2 1 1" > "$FAKE_SCREEN_DIR/%3.cursor" ;; esac'
+cp "$T/screen-empty" "$CMD_DIR/%3"; echo "2 1 0" > "$CMD_DIR/%3.cursor"
+pchist 9
+SMART_COMPACT_TMUX_COPY_MODE_IDLE_SEC=60 pc_bg; pc_wait 10
+cm_until 3 cm_alive || true
+cmp="$(st box_wait_pid)"
+printf '%s' '繼續 and more' > "$FAKE_ECHO_TYPED"
+echo "7 1 0" > "$CMD_DIR/%3.cursor"
+cm_until 5 cm_gone "$cmp" || true
+ck "pc-copy-mode-cr-text-changed-no-cr" "1" "$(cm_keys | wc -l | tr -d ' ')"
+st_all "pc-copy-mode-cr-text-changed-takeover" "phase=standby suppress=1 inputbox_fail=0"
+# ... or a dialog took the box: no CR, taken over as an unreadable box
+printf '%s\n' 'some output' '' ' Do you want to proceed?' ' ❯ 1. Yes' '   2. No' '' ' Esc to cancel' > "$T/screen-dialog-cm"
+cp "$T/screen-empty" "$CMD_DIR/%3"; echo "2 1 0" > "$CMD_DIR/%3.cursor"
+pchist 9
+SMART_COMPACT_TMUX_COPY_MODE_IDLE_SEC=60 pc_bg; pc_wait 10
+cm_until 3 cm_alive || true
+cmp="$(st box_wait_pid)"
+cp "$T/screen-dialog-cm" "$CMD_DIR/%3"; echo "2 4 0" > "$CMD_DIR/%3.cursor"
+cm_until 5 cm_gone "$cmp" || true
+ck "pc-copy-mode-cr-dialog-no-cr" "1" "$(cm_keys | wc -l | tr -d ' ')"
+st_all "pc-copy-mode-cr-dialog-takeover" "phase=standby suppress=1 inputbox_fail=1"
+# ... or the user took the session over meanwhile: no CR, and 繼續, still alone in the box, is cleared
+cp "$T/screen-empty" "$CMD_DIR/%3"; echo "2 1 0" > "$CMD_DIR/%3.cursor"
+pchist 9
+SMART_COMPACT_TMUX_COPY_MODE_IDLE_SEC=60 pc_bg; pc_wait 10
+cm_until 3 cm_alive || true
+cmp="$(st box_wait_pid)"
+SEND_CWD="$R" send UserPromptSubmit --arg prompt "one more thing"
+echo "7 1 0" > "$CMD_DIR/%3.cursor"
+cm_until 5 cm_gone "$cmp" || true
+ck "pc-copy-mode-cr-taken-over" "tmux -S $SOCK send-keys -l -t %3 繼續"$'\n'"tmux -S $SOCK send-keys -t %3 C-e C-u" "$(cm_keys)"
 unset FAKE_SCREEN_DIR FAKE_ON_SEND SMART_COMPACT_BOX_POLL_SEC
 FAKE_SCREEN="$T/screen-empty" FAKE_CURSOR="2 1 0"; export FAKE_SCREEN FAKE_CURSOR
 

@@ -1,7 +1,48 @@
 #!/usr/bin/env bash
 # Test double for cswap. Logs its argv to $FAKE_LOG, prints the file named by
 # $STUB_JSON for `list --json`, exits 1 when $STUB_FAIL is set, else exits 0.
+# `add` first sleeps $STUB_ADD_SLEEP seconds (default none), then exits with
+# $STUB_ADD_RC (default 0). With $STUB_ADD_IGNORE_TERM set, that sleep ignores
+# SIGTERM (only KILL ends it early), so it always lasts the full time.
+# `list --json` does the same with $STUB_LIST_SLEEP and $STUB_LIST_IGNORE_TERM
+# before it prints, and exits 0.
+# `switch <num>` first sleeps $STUB_SWITCH_SLEEP seconds (default none; TERM ends
+# it, or with $STUB_SWITCH_IGNORE_TERM only KILL does), then exits with
+# $STUB_SWITCH_RC_<num> when that is set, else $STUB_SWITCH_RC (default 0).
 [ -n "${FAKE_LOG:-}" ] && printf 'cswap %s\n' "$*" >> "$FAKE_LOG"
 [ -n "${STUB_FAIL:-}" ] && exit 1
-if [ "${1:-}" = list ] && [ "${2:-}" = --json ]; then cat "$STUB_JSON"; fi
+if [ "${1:-}" = list ] && [ "${2:-}" = --json ]; then
+  if [ -n "${STUB_LIST_SLEEP:-}" ] && [ -n "${STUB_LIST_IGNORE_TERM:-}" ]; then
+    trap '' TERM
+    end=$((SECONDS + STUB_LIST_SLEEP))
+    while [ "$SECONDS" -lt "$end" ]; do sleep 1; done
+  elif [ -n "${STUB_LIST_SLEEP:-}" ]; then
+    sleep "$STUB_LIST_SLEEP" & trap 'kill $! 2>/dev/null; exit 143' TERM
+    wait $!
+  fi
+  cat "$STUB_JSON"
+fi
+if [ "${1:-}" = add ]; then
+  if [ -n "${STUB_ADD_SLEEP:-}" ] && [ -n "${STUB_ADD_IGNORE_TERM:-}" ]; then
+    trap '' TERM
+    end=$((SECONDS + STUB_ADD_SLEEP))
+    while [ "$SECONDS" -lt "$end" ]; do sleep 1; done
+  elif [ -n "${STUB_ADD_SLEEP:-}" ]; then
+    sleep "$STUB_ADD_SLEEP" & trap 'kill $! 2>/dev/null; exit 143' TERM
+    wait $!
+  fi
+  exit "${STUB_ADD_RC:-0}"
+fi
+if [ "${1:-}" = switch ]; then
+  if [ -n "${STUB_SWITCH_SLEEP:-}" ] && [ -n "${STUB_SWITCH_IGNORE_TERM:-}" ]; then
+    trap '' TERM
+    end=$((SECONDS + STUB_SWITCH_SLEEP))
+    while [ "$SECONDS" -lt "$end" ]; do sleep 1; done
+  elif [ -n "${STUB_SWITCH_SLEEP:-}" ]; then
+    sleep "$STUB_SWITCH_SLEEP" & trap 'kill $! 2>/dev/null; exit 143' TERM
+    wait $!
+  fi
+  rcvar="STUB_SWITCH_RC_${2:-}"
+  exit "${!rcvar:-${STUB_SWITCH_RC:-0}}"
+fi
 exit 0

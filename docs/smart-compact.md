@@ -104,7 +104,7 @@ hook 不能執行 slash command，所以 smart compact 用 tmux 的 `send-keys` 
 
 `SessionStart` (`startup`、`resume`、`clear`) 時 hook 會用 `systemMessage` 印出一行 `smart-compact: tmux mode`、`smart-compact: disabled (not in tmux)`，或在 VS Code 的終端機 (啟動器刻意不包 tmux) 印 `smart-compact: disabled (VS Code terminal)`。`claude -p` 這類沒有輸入框的 session 不印。
 
-#### 停在 tmux 的 copy mode 時，等使用者閒置滿 120 秒才替他退出
+#### 停在 tmux 的 copy mode 時，等使用者閒置滿 120 秒才退出
 
 pane 停在 copy mode 時打的字都被 copy mode 吃掉，所以要先退出才能送鍵，但使用者可能正在捲動、框選，退出會把畫面跳回最底下、框選消失。所以強制流程看自己的輸入框時 (包括送出輸入框草稿的每一步、compact 之後比對輸入框草稿與送「繼續」)，pane 在任何 mode 裡就先等：每看一次框，讀一次 pane 的捲動位置、copy mode 的游標與框選範圍 (`pane_mode`、`scroll_position`、`copy_cursor_x`/`copy_cursor_y`、`selection_present` 與框選的起點、終點)，跟上一次看到的不同就算使用者還在操作，從這一刻重新計時。從最後一次變化起連續 `SMART_COMPACT_TMUX_COPY_MODE_IDLE_SEC` (120 秒) 都一樣，才送一次 `tmux send-keys -t <pane> -X cancel` 退出，再重新截畫面、讀游標，往下一步走。使用者自己退出時，下一次看框就照常繼續。滑鼠沒按鍵的移動 tmux 收不到，不算操作。
 
@@ -571,7 +571,7 @@ compact 完、帳號可用之後，讀一次框 (框正在變的話，讀到連�
 - **`armed` 時說話不會取消流程**：使用者送出的一般 prompt (`UserPromptSubmit`) 只讓 `dirty` 加 1，phase 維持 `armed`，第三行也不變。使用者通常只是補充一句話，不是要接手。agent 可能因此改做別的事而忘了要停，這由「每完成一個 task 就再注入一次暫停指示」補上。已經排隊的 `pending_inject` 也保留
 - **`stopped` 時說話代表暫停**：一般 prompt 讓流程進入 `paused` (故事 20)，不設 suppress，agent 照常回應這則 prompt，第三行變成 `[paused]`。使用者常常只是想先處理一件事，處理完還希望 compact，所以流程停在 compact 之前等他，而不是回到 `standby` 並設 suppress、放棄這個窗口
 - **`stopped` 時框裡有輸入框草稿**：`idle_prompt` 只保證回應結束後沒有再打字，不保證框是空的 (回應結束前就打好的輸入框草稿會留著)。檢查到 `draft` 或 `queued` 時視為使用者在忙，同樣進入 `paused`，什麼都不送，輸入框草稿原封不動。檢查到 `unsure` 或對話框 (`dialog`) 時照舊接手 (回到 `standby` 並設 suppress)，另外設 `inputbox_fail=1`，第三行多出 ` · input box check failed`，直到下一次檢查成功才清掉
-- **`stopped` 時 pane 停在 tmux 的 copy mode**：使用者在捲動或框選，只是在讀畫面，不是要接手，所以流程不設 suppress、phase 維持 `stopped`，由背景程序等使用者 (登場角色〈hook 靠打字進輸入框來 compact 與送「繼續」〉)。這段期間 `stopped` 不逾時，`smart-compact status` 顯示黃色的「在 copy mode，等使用者離開或閒置 120 秒才接著做」。使用者停手滿 `SMART_COMPACT_TMUX_COPY_MODE_IDLE_SEC` (120 秒) 才替他退出 copy mode 並照常 compact，自己退出時下一次看框 (0.05 秒內) 就照常處理。退出之後的事照這一節的其他規則：在框裡打了字就跟框裡有輸入框草稿一樣進入 `paused`，送出 prompt 就跟 `stopped` 時說話一樣進入 `paused`，背景程序看到 phase 變了就不送鍵
+- **`stopped` 時 pane 停在 tmux 的 copy mode**：使用者在捲動或框選，只是在讀畫面，不是要接手，所以流程不設 suppress、phase 維持 `stopped`，由背景程序等使用者 (登場角色〈hook 靠打字進輸入框來 compact 與送「繼續」〉)。這段期間 `stopped` 不逾時，`smart-compact status` 顯示黃色的「在 copy mode，等使用者離開或閒置 120 秒才接著做」。使用者停手滿 `SMART_COMPACT_TMUX_COPY_MODE_IDLE_SEC` (120 秒) 才替使用者退出 copy mode 並照常 compact，自己退出時下一次看框 (0.05 秒內) 就照常處理。退出之後的事照這一節的其他規則：在框裡打了字就跟框裡有輸入框草稿一樣進入 `paused`，送出 prompt 就跟 `stopped` 時說話一樣進入 `paused`，背景程序看到 phase 變了就不送鍵
 - **compact 之後送「繼續」前 pane 停在 tmux 的 copy mode**：一樣不接手，phase 改成 `continuing` 交給背景程序等使用者 (`PostCompact` 結束，Claude Code 不必停在 hook 裡)，期間 `continuing` 不逾時。使用者退出後框是空的就送「繼續」，框裡有字就照〈`waiting` 而框上方有排隊的訊息〉同樣的理由接手，等的期間送出 prompt 照〈`continuing` 時說話〉接手
 - **`stopped` 時打了字又刪掉**：打字應該會讓 `idle_prompt` 不發出 (舊 spec 列為未驗證)，於是流程等到 `stopped` 逾時，回到 `standby` 並設 suppress。逾時是 Claude Code 的 `messageIdleNotifThresholdMs` (預設 60000) 加 20 秒，預設就是 80 秒，因為 `idle_prompt` 每個回合結束後只在使用者這段時間沒打字時發出一次，再多等 20 秒還沒來就不會來了。這個設定在 Claude Code 的全域設定檔 `~/.claude.json` (有 `CLAUDE_CONFIG_DIR` 時是那個目錄底下的 `.claude.json`) 裡，hook 每次判斷 `stopped` 有沒有逾時都讀它，而且只讀這個檔，旁邊有帳號用的舊檔 `~/.claude/.config.json` (statusline 認帳號時優先讀它) 也一樣，讀不到或不是非負的數字就照 80 秒 (2.1.346 實測，e2e 情境 `idle-after-block` 把它設成 5000 時 `idle_prompt` 在回合結束約 5.1 秒後發出)。不多等，是因為 `stopped` 還沒逾時的期間，這個 session 既不自己 compact，也不能被別人 nudge。逾時之後 phase 讀成 `standby`，一輪裡等待中的 session 可以替它送 `/compact` (故事 11)
 - **`stopped` 逾時剛好落在 `idle_prompt` 處理到一半**：`idle_prompt` 先問 helper、再看輸入框，最後才拿鎖寫入 `to-compact`、放鎖後送鍵，這段時間裡逾時可能剛好到了。它在鎖底下寫入 `to-compact` 之前再套用一次逾時，已經過了就回到 `standby` 並設 suppress，不送 `/compact`。因為逾時之後 statusline 與別的 session 都把它讀成 `standby`，別的 session 可能已經替它送了 `/compact`，這時再送自己的就會 compact 兩次 (測試列 `race-ttl-vs-idle-81-*`、`race-ttl-vs-idle-70-*`)
@@ -1072,7 +1072,7 @@ pid   專案      Claude                     context  cache     smart compact   
 |---|---|---|
 | 狀態檔是 `compacting`，但已超過 900 秒 | compact 超過 15 分鐘沒結束，可能失敗了 | 紅 |
 | 有程序在等框，而 pane 現在停在 tmux 的 copy mode (只讀 pane 的 mode，不動閒置計時)：強制流程在 `queued`/`stopping` | 在 copy mode，等使用者離開或閒置 120 秒才送指令 | 黃 |
-| 同上，`standby` 而 compact 之後的收尾 (比對暫存草稿、重送被擋下的 prompt、送「繼續」) 在等，`armed` 而別的 session 的 nudge 暫存的草稿在等著放回，或計畫流程在 `stopped`、`continuing` 等使用者離開 copy mode 才打 `/compact` 或「繼續」、在 `to-compact`、`continuing` 等使用者離開 copy mode 才按 Enter (使用者閒置滿 120 秒時由程式替他退出) | 在 copy mode，等使用者離開或閒置 120 秒才接著做 | 黃 |
+| 同上，`standby` 而 compact 之後的收尾 (比對暫存草稿、重送被擋下的 prompt、送「繼續」) 在等，`armed` 而別的 session 的 nudge 暫存的草稿在等著放回，或計畫流程在 `stopped`、`continuing` 等使用者離開 copy mode 才打 `/compact` 或「繼續」、在 `to-compact`、`continuing` 等使用者離開 copy mode 才按 Enter (使用者閒置滿 120 秒時由程式替使用者退出) | 在 copy mode，等使用者離開或閒置 120 秒才接著做 | 黃 |
 | 強制流程在 `queued`/`stopping`，`/compact` 還沒送進去而有程序在等框：啟動時框看不懂 (故事 2 的〈輸入框看不懂時…〉)，要送出輸入框草稿而等觸發的 hook 結束 (到背景程序送出輸入框草稿、打出 `/compact` 為止，通常不到 1 秒)，送出輸入框草稿的某一步看到意料外的框而暫停 (故事 2 的〈送出輸入框草稿分七步…〉)，或打了 `/compact` 而框一直沒顯示 (登場角色〈hook 靠打字進輸入框…〉的〈打完字，等框顯示出那段文字才按 Enter〉) | 看不懂輸入框，無法送指令 | 紅 |
 | `standby`，而強制流程 compact 完送「繼續」的程式還在等框：框裡的輸入框草稿要先處理而框看不懂或開著對話框，或打了「繼續」而框一直沒顯示 (故事 2 的〈compact 之後，框裡有輸入框草稿時照樣送「繼續」〉) | 看不懂輸入框，「繼續」送不出去 | 紅 |
 | 計畫流程在 `to-compact`/`continuing`，打了 `/compact` 或「繼續」而框過了 1 秒還沒顯示那段文字，程式還在等 (見登場角色〈hook 靠打字進輸入框…〉的〈打完字，等框顯示出那段文字才按 Enter〉) | `to-compact` 是「看不懂輸入框，無法送指令」，`continuing` 是「看不懂輸入框，「繼續」送不出去」 | 紅 |

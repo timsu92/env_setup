@@ -1,0 +1,31 @@
+
+
+❯ go3
+
+  Ran 1 shell command
+
+● ok
+
+✻ Sautéed for 8s · done 6:39 PM
+
+❯ /compact x
+  ⎿  Compacted (ctrl+o to see full summary)
+     PreCompact [python3 /home/user/spike/hook.py PreCompact] completed successfully
+     PostCompact [python3 /home/user/spike/hook.py PostCompact] completed successfully
+
+❯ go4
+
+  Did not run 1 call
+  ⎿  $ X=/tmp/a; touch "$X" && echo done
+  ⎿  Interrupted · What should Claude do instead?
+
+❯ /compact x
+  ⎿  Compacted (ctrl+o to see full summary)
+     PreCompact [python3 /home/user/spike/hook.py PreCompact] completed successfully
+     PostCompact [python3 /home/user/spike/hook.py PostCompact] completed successfully
+                                                                                     draft stashed
+────────────────────────────────────────────────────────────────────────────────────────────────────
+❯ 
+────────────────────────────────────────────────────────────────────────────────────────────────────
+  ⏸ manual mode on · ? for shortcuts
+cursor=2,27

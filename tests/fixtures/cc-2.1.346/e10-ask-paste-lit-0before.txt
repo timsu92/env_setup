@@ -1,0 +1,31 @@
+
+❯ m
+
+● Declined to answer Claude's questions:
+  ⎿  · Which color? (Red / Blue)
+
+❯ m
+
+● Declined to answer Claude's questions:
+  ⎿  · Which color? (Red / Blue)
+
+❯ m
+
+────────────────────────────────────────────────────────────────────────────────────────────────────
+  Ask · Color
+
+  Which color?
+    1. Red
+       r
+    2. Blue
+       b
+    3. Type something else
+
+
+  Send or clear your message to answer · ctrl+s to stash
+
+────────────────────────────────────────────────────────────────────────────────────────────────────
+❯ [Pasted text #8 +5 lines]
+────────────────────────────────────────────────────────────────────────────────────────────────────
+  paste again to expand
+cursor=27,27

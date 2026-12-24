@@ -506,11 +506,13 @@ __load_turn_stamps() {
 
 # Writes the hint file the hook reads through hwap-helper.sh (see there for the
 # format and the matching rule): Claude Code's own numbers for the account in
-# use, one file per account (<key> from the helper's usage line). Only a window
-# whose flag (<m5>/<m7>, set by the helper when the stdin reset equals cswap's
-# for the active account) is 1 is written; the other window keeps what the file
-# already holds (a missing or malformed file counts as 0 0 0 0), and with
-# neither flag set the file is left alone. The numbers are the __stdin_* copies
+# use, one file per account (<key> from the helper's usage or lastgood line).
+# Only a window whose flag (<m5>/<m7>) is 1 is written. The helper sets it when
+# the stdin reset equals cswap's for the active account; on a lastgood line it
+# compares with the lastGoodUsage reset instead, and only while that reset is
+# still in the future. The other window keeps what the file already holds (a
+# missing or malformed file counts as 0 0 0 0), and with neither flag set the
+# file is left alone. The numbers are the __stdin_* copies
 # taken before the display source selection. Atomic, and never a failure.
 __write_usage_hint() {
   local key="$1" m5="$2" m7="$3"
@@ -629,9 +631,10 @@ if [ -n "$__sid" ]; then
     __now=$(date +%s)
     __elapsed_ms=$(( (__now - __ts_start) * 1000 ))
     if [ "$__elapsed_ms" -gt 5000 ]; then
-      __spin='⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏'
-      __idx=$(( __now % 10 ))
-      __frame="$(printf '%s' "$__spin" | awk -v i="$__idx" '{print substr($0, i+1, 1)}')"
+      # An array, not substr on a string: mawk (Ubuntu's awk) and a non-UTF-8
+      # locale count bytes, which cut a 3-byte frame down to one broken byte.
+      __spin=(⠋ ⠙ ⠹ ⠸ ⠼ ⠴ ⠦ ⠧ ⠇ ⠏)
+      __frame="${__spin[__now % 10]}"
       __emit '' "$__frame "
       __out="$(__dur_human "$__elapsed_ms")"
       __emit '' "$__out"
@@ -668,7 +671,10 @@ __usage_stale=0
 read -r __u_tag __u_age __u_p5 __u_r5 __u_p7 __u_r7 __u_key __u_m5 __u_m7 <<< "$__hwap_usage"
 if [ "$__turn_running" = 1 ]; then
   # Mid-turn Claude Code's numbers are on screen, and are also handed to the hook.
-  if [ "${__u_tag:-}" = usage ]; then __write_usage_hint "${__u_key:-}" "${__u_m5:-0}" "${__u_m7:-0}"; fi
+  # "lastgood" too (#72): the helper flags its windows only against a
+  # lastGoodUsage reset that has not passed, so a switch's frozen stdin of the
+  # previous account (other resets) is never written for this one.
+  if [ "${__u_tag:-}" = usage ] || [ "${__u_tag:-}" = lastgood ]; then __write_usage_hint "${__u_key:-}" "${__u_m5:-0}" "${__u_m7:-0}"; fi
 else
   if { [ "${__u_tag:-}" = usage ] || [ "${__u_tag:-}" = lastgood ]; } && [[ "${__u_age:-}" =~ ^[0-9]+$ ]]; then
     __usage_age="$__u_age"
@@ -864,10 +870,19 @@ if [ -n "$__ic_sdir" ] && declare -F __state_read >/dev/null && declare -F __bud
     if [ "$__rd_n" -gt 0 ]; then __ic_label="[$__rd_text]$__rd_failed_text"
     elif [ -n "$__rd_failed" ]; then __ic_label="[switch failed: $__rd_failed]"; fi
   fi
-  # The flags after the phase, the same with or without a ledger: skip and
-  # suppressed go right after the label, the failed input box check at the end.
+  # The flags after the phase, the same with or without a ledger: pause (a
+  # /smart-compact-pause not used yet: paused itself is the label), skip (this
+  # window's /smart-compact-skip, only while it holds for the account and the
+  # usage hint of now, __skip_holds) and suppressed go right after the label,
+  # the failed input box check at the end.
   __ic_flags=""
-  [ "$IC_skip" != 1 ] || __ic_flags+=" skip"
+  [ "$IC_pause" != 1 ] || [ "$__ic_phase" = paused ] || __ic_flags+=" pause"
+  __ic_skip=0
+  if [ "$IC_skip" = 1 ] && declare -F __skip_holds >/dev/null; then
+    read -r __ic_sk __ic_s5 __ic_s7 _ <<< "$(__obs_now)"
+    ! __skip_holds "${__ic_sk:-}" "${__ic_s5:-}" "${__ic_s7:-}" || __ic_skip=1
+  fi
+  [ "$__ic_skip" != 1 ] || __ic_flags+=" skip"
   [ "$IC_suppress" != 1 ] || __ic_flags+=" suppressed"
   __ic_boxfail=""
   [ "$IC_inputbox_fail" != 1 ] || __ic_boxfail=" · input box check failed"
@@ -901,7 +916,9 @@ if [ -n "$__ic_sdir" ] && declare -F __state_read >/dev/null && declare -F __bud
   else
     __ic_warn=0
     __ic_text=""
-    if [ "$__ic_phase" != standby ]; then
+    # (standby shows nothing, except a pause flag waiting for the next planned switch and the
+    # window's skip, which lives in standby)
+    if [ "$__ic_phase" != standby ] || [ "$IC_pause" = 1 ] || [ "$__ic_skip" = 1 ]; then
       __ic_text="$__ic_label$__ic_flags$__ic_boxfail"
       __ic_text="${__ic_text# }"
     fi

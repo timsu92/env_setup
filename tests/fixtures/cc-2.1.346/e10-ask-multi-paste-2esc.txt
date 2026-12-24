@@ -1,0 +1,31 @@
+
+❯ m
+
+● Declined to answer Claude's questions:
+  ⎿  · Which color? (Red / Blue)
+
+❯ line 1
+  m
+
+● Declined to answer Claude's questions:
+  ⎿  · Which color? (Red / Blue)
+
+❯ m
+
+● Declined to answer Claude's questions:
+  ⎿  · Which color? (Red / Blue)
+
+❯ line 1
+  m
+
+● Declined to answer Claude's questions:
+  ⎿  · Which color? (Red / Blue)
+
+────────────────────────────────────────────────────────────────────────────────────────────────────
+❯ line 1
+  line 2
+  line 3PA
+  PB
+────────────────────────────────────────────────────────────────────────────────────────────────────
+  ⏸ manual mode on
+cursor=4,27

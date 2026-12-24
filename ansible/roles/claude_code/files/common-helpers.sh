@@ -24,13 +24,83 @@ SMART_COMPACT_ROUND_ASK_SEC="${SMART_COMPACT_ROUND_ASK_SEC:-120}"
 # `cswap switch` (CSWAP_SWITCH_TIMEOUT_SEC plus CSWAP_KILL_AFTER_SEC, 30 + 5) and the helper's
 # `accounts` confirmation (a `cswap list`, up to 30 + 5 as well), with room to spare.
 SMART_COMPACT_SWITCH_CLAIM_TTL_SEC="${SMART_COMPACT_SWITCH_CLAIM_TTL_SEC:-120}"
-SMART_COMPACT_STOPPED_TTL_SEC=900
+# stopped waits for idle_prompt, which Claude Code sends once per turn after the user has not
+# typed for messageIdleNotifThresholdMs (60000 by default, read from Claude Code's global config,
+# see __stopped_ttl): one that has not come SMART_COMPACT_IDLE_GRACE_SEC after that is not coming,
+# and the session reads as standby again (nudgeable, see __round_nudge). SMART_COMPACT_STOPPED_TTL_SEC
+# is that timeout with the default threshold, used when the setting cannot be read.
+SMART_COMPACT_IDLE_GRACE_SEC=20
+SMART_COMPACT_STOPPED_TTL_SEC=80
 # Both flows start a compact only when the context has reached this many tokens
 # (see __context_ready).
 SMART_COMPACT_MIN_CONTEXT=200000
 # How long a prompt cache stays hot after the last request that used it (see
 # __cache_hot_until).
 SMART_COMPACT_CACHE_TTL_SEC=3600
+# An idle session whose cache has at most this percent of SMART_COMPACT_CACHE_TTL_SEC left is
+# nudged at once, without waiting for the busy sessions (see __cache_nearly_cold, __round_nudge).
+# Claude Code's idle compaction compacts by itself at 10 % left; a waiting gate looks every lap and
+# re-asks every 120 s (about 3.3 % of an hour); the rest is a margin.
+SMART_COMPACT_NUDGE_SOON_PCT=18
+
+# ---- the input box's draft (#96, see __mux_box_scan and __box_unwrap) ----
+# What the screen shows around the input box, as byte-based awk EREs (LC_ALL=C:
+# a multibyte character must stand on its own or in an alternation, never in a
+# bracket). Measured on Claude Code 2.1.346 (spike captures, 2026-12-12); #102
+# confirms them in its end-to-end tests.
+# The "stashed" hint while the one-slot Ctrl+S stash holds something: right
+# aligned on the line right above the box's top rule, joined to other hints
+# with " · " (e.g. `ctrl+r to search history · draft stashed`).
+SMART_COMPACT_STASH_HINT_RE='draft stashed'
+# The box's text is taller than the box: `↑ N more` / `↓ N more` inside the
+# top / bottom rule (e.g. `─── ↑ 31 more ───`); the ❯ row may be scrolled out.
+SMART_COMPACT_BOX_MORE_RE='(↑|↓) [0-9]+ more'
+# An open dialog (permission prompt, AskUserQuestion). With text in the box
+# the box stays and this line shows above it; Ctrl+S then stashes the draft
+# and gives the dialog the focus, and later typed text is dropped.
+# The line is that sentence alone (a narrow pane drops the " · ctrl+s to
+# stash" part), so the same words inside other output do not match.
+# 2.1.346 also shows `You can answer in a moment` there while a dialog is
+# not yet ready for input (capture e9c-3e): no key may go in then either.
+SMART_COMPACT_DIALOG_SEND_RE='^ *(Send or clear your message to answer|You can answer in a moment)( · .*)? *$'
+# With an empty box the dialog takes the whole input area (no ❯ row) and
+# shows one of these; a lone digit typed then picks an option. Lower case: the
+# screen is matched case-insensitively (2.1.336 wrote `Esc to cancel`).
+# 2.1.346 footers: `tab to amend · esc to cancel`, `↑/↓ to navigate · enter
+# to select · esc to cancel` (or `enter to submit`); AskUserQuestion shows
+# `Ask · <title>` and a `Type something else` option.
+SMART_COMPACT_DIALOG_HINT_RE='do you want to proceed\?|tab to amend|esc to cancel|enter to select|enter to submit|type something else'
+# Where they are looked for: the Send line only on the first line above the
+# box's top rule that is neither blank nor the stash hint, the hints only in the last this many non-empty lines (the
+# dialog's footer) and only when there is no box, so the same words in the
+# output or in a draft do not count.
+SMART_COMPACT_DIALOG_FOOTER_LINES=3
+# A message the user sent while a hook (PostCompact) or a turn runs waits in Claude Code's queue
+# (#101, spike E6/E11): `  ⎿  Queued · ctrl+x ctrl+s to send now` above the box (under the queued
+# text, any number of rows above the box: a spinner, a tip, a todo list or a dialog can be in
+# between, so every line above the box is looked at), and an empty box shows
+# `Press up to edit queued messages` with the cursor at column 2. Nothing may be typed then, or it
+# piles onto that message. A tool result whose first line starts with `Queued` is drawn under the
+# same `  ⎿  `, so the whole line must be Claude Code's: SMART_COMPACT_QUEUED_RE and then nothing,
+# or SMART_COMPACT_QUEUED_HINT or the start of it (a narrow pane cuts or wraps it; not measured,
+# 2.1.346 at 100 columns shows it whole). \xbf and \xb7 are what screen's hardcopy keeps of ⎿ and ·.
+SMART_COMPACT_QUEUED_RE=$'^ *(⎿|\xbf) +Queued'
+SMART_COMPACT_QUEUED_HINT=' · ctrl+x ctrl+s to send now'
+SMART_COMPACT_QUEUED_BOX_RE='^Press up to edit queued messages *$'
+# A big paste shows as `[Pasted text #N +M lines]` (spike E4), not as its text,
+# a single line over 800 characters as `[Pasted text #N]` (2.1.346, see __pasted_find).
+SMART_COMPACT_PASTED_RE='\[Pasted text #[0-9]+( \+[0-9]+ lines)?\]'
+# How often a forced flow waiting for a draft it cannot read checks the box again.
+SMART_COMPACT_BOX_POLL_SEC="${SMART_COMPACT_BOX_POLL_SEC:-2}"
+# How long, after the PostCompact hook ended, a stashed draft gets to come back
+# before it counts as not restored.
+SMART_COMPACT_RESTORE_WAIT_SEC="${SMART_COMPACT_RESTORE_WAIT_SEC:-10}"
+# The longest the restore follower waits for a box it cannot read to change.
+SMART_COMPACT_RESTORE_GIVEUP_SEC="${SMART_COMPACT_RESTORE_GIVEUP_SEC:-900}"
+# How long the hold of a foreign compact, once over, waits for the UserPromptSubmit hook that blocked a
+# prompt meanwhile to end (Claude Code puts the prompt back only after that, #106), before it gives the
+# prompt up with a note.
+SMART_COMPACT_PROMPT_HOOK_WAIT_SEC="${SMART_COMPACT_PROMPT_HOOK_WAIT_SEC:-10}"
 
 # ---- cswap add and cswap switch (what the gate runs itself, see __gate) ----
 # Tests may override all of these through the environment.
@@ -49,6 +119,26 @@ SMART_COMPACT_PAUSE_TEXT='目前用量接近上限，系統會在這個 task 結
 SMART_COMPACT_PLANNED_COMPACT_TEXT='使用者目前不在場，不知道上次查看之後發生了什麼事。摘要請保留這幾個 task 過程中發現的事、完成了什麼與結果如何，以及每一個還在等使用者回答的問題，讓使用者回來問的時候答得出來。compact 之後不用先回報，依摘要接著做下一個 task。'
 SMART_COMPACT_CANCEL_TEXT='用量已經恢復，不需要停下了。請忽略先前的暫停要求，繼續正常工作，不用寫 [[STOP_FOR_COMPACT]]。'
 SMART_COMPACT_CONTINUE_TEXT='繼續'
+# What /smart-compact-pause answers (the block reason, shown to the user only), by where the flow is.
+SMART_COMPACT_PAUSE_REPLY_STANDBY='smart compact：下一次計畫切換會暫停在 compact 之前'
+SMART_COMPACT_PAUSE_REPLY_ARMED='smart compact：agent 做完這個 task 停下後會暫停，不會自動 compact'
+SMART_COMPACT_PAUSE_REPLY_PAUSED='smart compact：已暫停在 compact 之前，自己 /compact 時照常切帳號'
+SMART_COMPACT_PAUSE_REPLY_LATER='smart compact：這次 compact 照常進行，下一次計畫切換會暫停在 compact 之前'
+# What /smart-compact-skip answers (the block reason, shown to the user only), by where the flow is.
+SMART_COMPACT_SKIP_REPLY='smart compact：這個窗口不再計畫切換，一輪也不等這個 session，強制切換照舊'
+SMART_COMPACT_SKIP_REPLY_ARMED='smart compact：暫停取消了，agent 不會停下來 compact，這個窗口不再計畫切換'
+SMART_COMPACT_SKIP_REPLY_STOPPED='smart compact：這次的 compact 取消了，這個窗口不再計畫切換，一輪也不等這個 session'
+SMART_COMPACT_SKIP_REPLY_TAKEOVER='smart compact：這個窗口不再計畫切換，已經開始的 compact 照常完成，之後不換帳號也不送「繼續」，強制切換照舊，一輪也不等這個 session'
+# What /smart-compact-resume answers, by where it leaves the flow: stopped (the next idle_prompt, which
+# Claude Code sends after a blocked command as after a turn, types /compact), armed (the agent still
+# stops first), standby (nothing to start now), or a later phase of this flow or the forced flow's.
+SMART_COMPACT_RESUME_REPLY_STOPPED='smart compact：已恢復，接下來一段時間沒有打字就會自動 compact'
+SMART_COMPACT_RESUME_REPLY_ARMED='smart compact：已取消暫停，agent 做完這個 task 停下後會自動 compact'
+SMART_COMPACT_RESUME_REPLY_STANDBY='smart compact：已清掉暫停、skip 與 suppress，下一次計畫切換照常進行'
+SMART_COMPACT_RESUME_REPLY_LATER='smart compact：已清掉暫停、skip 與 suppress，這次的流程照常進行'
+# ... and when text typed after it went back into the box where the resume would lead to stopped or armed:
+# the text keeps idle_prompt from coming, so that resume does nothing (#107).
+SMART_COMPACT_RESUME_REPLY_TEXT='smart compact：指令後面帶了文字，所以這次 resume 沒有生效，要恢復請單獨送出 /smart-compact-resume'
 
 # ---- the forced switch flow (hooks/smart-compact-forced.sh) ----
 # A stopping phase older than this means the queued /compact never ran.
@@ -176,7 +266,7 @@ __run_cswap() {
   else
     "$cswap" "$@" </dev/null >/dev/null 2>&1 & __SLEEP_PID=$!
   fi
-  wait "$__SLEEP_PID" || rc=$?
+  __wait_child "$__SLEEP_PID" || rc=$?
   # Only when it ran under timeout: 124 is timeout's own code after TERM, 137
   # is GNU timeout -k after it had to KILL, 143 is what BusyBox timeout exits
   # with after TERM (the same three as the helper's cswap list).
@@ -184,6 +274,32 @@ __run_cswap() {
     __CSWAP_TIMED_OUT=1
   fi
   return "$rc"
+}
+
+# __wait_child <pid>: waits for a child started in the background, like `wait`, except while
+# __HOLD_SIGNALS is 1: a trap that ran meanwhile (and deferred itself, see __release_signals) cut the
+# wait short, so it waits again for the child's own status.
+__wait_child() {
+  local rc r2
+  wait "$1"; rc=$?
+  if [ "$rc" -gt 128 ] && [ "${__HOLD_SIGNALS:-0}" = 1 ]; then
+    while kill -0 "$1" 2>/dev/null; do wait "$1"; rc=$?; done
+    # (bash keeps an ended child's status: asked again it gives the child's own, 127 when it has none)
+    wait "$1"; r2=$?
+    [ "$r2" = 127 ] || rc=$r2
+  fi
+  return "$rc"
+}
+
+# __HOLD_SIGNALS is 1 while __gate runs `cswap switch`, confirms it and does the board's bookkeeping
+# for it: a flow whose trap honours it (the planned flow, see its __on_signal) only remembers a signal
+# then, so a prompt or an unhold does not cut a switch halfway (#101). __release_signals ends that and
+# calls the flow's __ON_SIGNALS_RELEASED (a function name, empty for none), which acts on what it remembered.
+__HOLD_SIGNALS=0 __ON_SIGNALS_RELEASED=''
+__release_signals() {
+  __HOLD_SIGNALS=0
+  [ -z "$__ON_SIGNALS_RELEASED" ] || "$__ON_SIGNALS_RELEASED"
+  return 0
 }
 
 __helper_run() {
@@ -209,7 +325,7 @@ __helper_run() {
   exec {wfd}>"$tmp" {rfd}<"$tmp"
   rm -f "$tmp"
   "$__HWAP_HELPER" "$@" >&"$wfd" & __SLEEP_PID=$!
-  wait "$__SLEEP_PID" || rc=$?
+  __wait_child "$__SLEEP_PID" || rc=$?
   __HELPER_OUT="$(cat <&"$rfd")"
   exec {wfd}>&- {rfd}<&-
   return "$rc"
@@ -331,7 +447,9 @@ __gate() {
   # and the helper is asked again only every SMART_COMPACT_ROUND_ASK_SEC (the roll call runs every
   # poll), or at once when the board's failed list has taken in the account that answer names.
   # While the list is not empty every lap also calls __round_nudge, which types /compact into the
-  # idle sessions whose cache is still hot, so that they have compacted by the time the list is empty.
+  # idle sessions whose cache is still hot, so that they have compacted by the time the list is empty:
+  # at once when the cache is nearly cold, else once every busy session on the list has started
+  # compacting (see __round_nudge).
   # With the list empty the gate takes the right to switch (__round_claim, under the board's
   # lock, for the board generation the list was counted from; the board gone or replaced means ask
   # again). The holder is a token of the session and this process (__round_token), so two gates of
@@ -341,7 +459,8 @@ __gate() {
   # helper still says "switch" and the refresh went through: success ends the round (the board is
   # deleted), a failure goes on the board's failed list and the round stays (every helper question
   # carries this call's failed list plus the board's). When the helper says "ok" and a round is
-  # on, the helper's `planned` answer decides: "stay" ends the round, anything else leaves it. That
+  # on, the helper's `planned` answer decides: "stay" ends the round, "switch" leaves it and nudges
+  # the idle sessions on its list by the same rules (__round_nudge), anything else leaves it. That
   # question is asked at most once per SMART_COMPACT_ROUND_ASK_SEC by all the gates of the machine
   # together (the board's `checked` line, __round_check_due); the others let the turn through.
   # Every clear is conditional on the board that was looked at (__round_clear_if): a newer round
@@ -511,7 +630,7 @@ __gate() {
               __round_list_write "$scan_id" "$(date +%s)" "$detail"
               # (only with a list: when the list is empty another session holds the right to switch, and
               # nobody has to be sent anything)
-              [ -z "$waiting" ] || __round_nudge "$now"
+              [ -z "$waiting" ] || __round_nudge "$now" "$detail" "$scan_id"
               if [ -n "$abort_fn" ] && ! "$abort_fn"; then
                 [ "$pl" = 0 ] || __round_leave "${SMART_COMPACT_SELF:-}" "$scan_id"
                 __round_list_drop
@@ -573,11 +692,12 @@ __gate() {
           echo "smart-compact: switching to account $target did not take effect" >&2
           __failed_add "$fv" "$target"
           [ "$board" = 0 ] || __round_release "$me" "$target"
-        elif __switch_to "$target"; then
+        elif __HOLD_SIGNALS=1; __switch_to "$target"; then
           last_target="$target"
           # The round is over (this also gives the right to switch back), unless a newer round has
           # replaced the one this call took part in.
           [ "$board" = 0 ] || __round_clear_if "$RB_id" "$me"
+          __release_signals
           # The planned switch is one account: done, whatever the query says now.
           [ "$pl" = 0 ] || return 0
         else
@@ -587,6 +707,7 @@ __gate() {
           __failed_add "$fv" "$target"
           # The failure stays on the board for the rest of the round.
           [ "$board" = 0 ] || __round_release "$me" "$target"
+          __release_signals
         fi
         continue
         ;;
@@ -602,9 +723,26 @@ __gate() {
           # asked at most once per SMART_COMPACT_ROUND_ASK_SEC for the whole machine
           # (__round_check_due), as a round that is waiting for sessions that use their tools all
           # the while would otherwise ask it on every one of their hook events.
+          # `switch <n>` means the round is still wanted, and the idle sessions it waits for need
+          # someone to type their /compact: maybe no gate waits for the list (the session that
+          # started the round was unheld, and nobody else waits). So this gate nudges, by the rules
+          # of a waiting gate's lap (__round_nudge), for the board that was looked at.
           if __round_check_due "$(date +%s)"; then
             __gate_ask 1 "$failed"
-            case "$__HELPER_OUT" in stay) __round_clear_if "$RB_id" "$me" ;; esac
+            case "$__HELPER_OUT" in
+              stay) __round_clear_if "$RB_id" "$me" ;;
+              switch\ *)
+                # (the answer is about the board the check stamped (__CHECKED_ID, __CHECKED_ENDED: it may differ from
+                # the one this lap read, and it cannot be checked again for ROUND_ASK_SEC). When that board was
+                # replaced or a board was deleted while the question ran, the answer says nothing about the round there
+                # now, so nothing is nudged this time; __round_nudge checks the id once more under the lock, right before
+                # each key)
+                if [ "$(__round_ended_read)" = "$__CHECKED_ENDED" ] && __round_is "$__CHECKED_ID"; then
+                  now=$(date +%s)
+                  detail="$(__round_waiting_detail "$now")"
+                  [ -z "$detail" ] || __round_nudge "$now" "$detail" "$__CHECKED_ID"
+                fi ;;
+            esac
           fi
         fi
         ;;
@@ -912,9 +1050,9 @@ else:
 
 # ---- cache heat: how long a session's prompt cache stays hot ----
 
-# __cache_hot_until <transcript_path>: prints the epoch second after which the
+# __cache_hot_until <transcript_path> [<sessionId>]: prints the epoch second after which the
 # session's prompt cache is cold, or 0 when it is cold already or cannot be
-# told (the transcript is missing or unreadable, no parser, no record). It is
+# told (no record in the transcript or the history: both missing or unreadable, no parser). It is
 # SMART_COMPACT_CACHE_TTL_SEC after the later of two moments: the newest request
 # of the main conversation and the newest away_summary record. A request of the
 # main conversation (not a compact's or a subagent's) is an api-request record
@@ -929,9 +1067,17 @@ else:
 # __context_ready), and stops at the newest api-request that has a time: an
 # away_summary written before it is older than it, so only those after it can
 # matter.
+# The session's newest /btw (__btw_last, from the history file: /btw leaves no
+# transcript record) is a third moment, and the latest of the three counts. The
+# session is <sessionId>, by default the transcript's name without .jsonl. When
+# the history gives nothing (missing, unreadable, no /btw line it can use), only
+# the transcript counts.
 __cache_hot_until() {
-  local line api='' away='' asst='' best=0
-  __scan_run "${1:-}" __hot_scan END || { printf '0\n'; return 0; }
+  local line api='' away='' asst='' best=0 sid="${2:-}" btw
+  if [ -z "$sid" ]; then sid="${1##*/}"; sid="${sid%.jsonl}"; fi
+  btw="$(__btw_last "$sid")"
+  __SCAN_OUT=''
+  __scan_run "${1:-}" __hot_scan END || __SCAN_OUT=''
   while IFS= read -r line; do
     case "${line#? }" in ''|*[!0-9]*) continue ;; esac
     case "$line" in
@@ -946,8 +1092,91 @@ __cache_hot_until() {
   elif [ -n "$asst" ]; then
     best="$asst"
   fi
+  [ -z "$btw" ] || [ "$btw" -le "$best" ] || best="$btw"
   if [ "$best" -gt 0 ]; then printf '%s\n' $(( best + SMART_COMPACT_CACHE_TTL_SEC )); else printf '0\n'; fi
   return 0
+}
+
+# __history_file: Claude Code's prompt history, SMART_COMPACT_HISTORY_FILE when it is set (tests), else
+# <CLAUDE_CONFIG_DIR or ~/.claude>/history.jsonl.
+__history_file() {
+  printf '%s' "${SMART_COMPACT_HISTORY_FILE:-${CLAUDE_CONFIG_DIR:-$HOME/.claude}/history.jsonl}"
+}
+
+# __btw_last <sessionId>: prints the epoch second of that session's newest /btw, nothing when there is
+# none or it cannot be told. /btw sends a request on the main conversation's cache but writes nothing to
+# the transcript, only a line to the history (__history_file) before the request goes out (also when it
+# fails): {"display":"/btw ...","pastedContents":{},"timestamp":<Date.now(), ms>,"project":...,
+# "sessionId":...}, as Claude Code 2.1.336 writes and reads it. A line counts when it is a JSON object
+# whose sessionId is <sessionId>, whose display is a string that starts with /btw followed by white
+# space or nothing, and whose timestamp is a number above 0 (milliseconds, floored to seconds). Any other
+# line (not JSON, another session's, a field missing or of another type) is skipped, and the scan goes on
+# to an older one. The file is read from the end (__scan_run, the steps of __context_ready) and only the
+# lines that hold the text /btw go to the parser, so a session that never used /btw costs a grep of the
+# file. A missing or unreadable file, a directory, no parser: nothing.
+__btw_last() {
+  local __BTW_SID="${1:-}" res
+  [ -n "$__BTW_SID" ] || return 0
+  __scan_run "$(__history_file)" __btw_scan || return 0
+  res="${__SCAN_OUT%%$'\n'*}"
+  case "$res" in ''|*[!0-9]*) return 0 ;; esac
+  [ "${#res}" -le 15 ] || return 0
+  printf '%s\n' "$res"
+}
+
+# __btw_scan <file> <python or empty for jq>: the history lines that hold /btw, newest first, through
+# __btw_parse for the session in __BTW_SID (a variable of the caller, __btw_last).
+__btw_scan() {
+  __tail_lines "$1" | __context_filter '/btw' | __btw_parse "$2" "$__BTW_SID"
+}
+
+# __btw_parse <python or empty for jq> <sessionId>: stdin history lines to the epoch second of the first
+# one that is a /btw of that session (the rules at __btw_last), then it ends; "none" when there is none.
+__btw_parse() {
+  if [ -z "$1" ]; then
+    jq -nrR --unbuffered --arg sid "$2" '
+      (inputs | (fromjson? // empty) | select(type == "object") | (try (
+        # the /btw rule: keep in sync with the python branch below
+        if .sessionId == $sid and (.display | type) == "string" and (.display | test("^/btw(\\s|$)"))
+           and (.timestamp | type) == "number" and .timestamp > 0 then (.timestamp / 1000 | floor)
+        else empty end
+      ) catch empty) | (., halt)), "none"'
+  else
+    "$1" -I -u -c '
+import json, math, re, sys
+sid = sys.argv[1]
+btw = re.compile(r"/btw(\s|$)")
+for raw in sys.stdin.buffer:
+    try:
+        d = json.loads(raw.decode("utf-8", "replace"))
+    except ValueError:
+        continue
+    if not isinstance(d, dict):
+        continue
+    # the /btw rule: keep in sync with the jq branch above
+    s, t = d.get("display"), d.get("timestamp")
+    if d.get("sessionId") != sid or not isinstance(s, str) or not btw.match(s):
+        continue
+    if isinstance(t, bool) or not isinstance(t, (int, float)) or not math.isfinite(t) or t <= 0:
+        continue
+    print(int(t // 1000))
+    sys.stdout.flush()
+    break
+else:
+    print("none")
+' "$2"
+  fi
+}
+
+# __cache_nearly_cold <hot_until> <now>: 0 when the cache has at most SMART_COMPACT_NUDGE_SOON_PCT
+# percent of SMART_COMPACT_CACHE_TTL_SEC left at <now> (or none: a time not after <now>), 1 when it
+# has more, or when <hot_until> is not a plain number. A pure function of its arguments.
+__cache_nearly_cold() {
+  local hot="${1:-}" now="${2:-0}"
+  case "$hot" in ''|*[!0-9]*) return 1 ;; esac
+  case "$now" in ''|*[!0-9]*) now=0 ;; esac
+  [ "${#hot}" -le 15 ] || return 1
+  [ $(( (10#$hot - 10#$now) * 100 )) -le $(( SMART_COMPACT_CACHE_TTL_SEC * SMART_COMPACT_NUDGE_SOON_PCT )) ]
 }
 
 # __hot_scan <file> <python or empty for jq>: the lines of the file that may
@@ -1255,7 +1484,7 @@ __session_roll() {
     return 0
   fi
   ctx="$(__context_tokens "$tp")"
-  hot="$(__cache_hot_until "$tp")"
+  hot="$(__cache_hot_until "$tp" "$sid")"
   mux="$(__session_mux "$tp" "$sid")"
   need="$(__session_need "$status" "$ctx" "$hot" "$mux" "$now")"
   printf '%s\t%s\t%s\t%s\t%s\n' "$tp" "${ctx:--}" "$hot" "${mux:--}" "$need"
@@ -1276,24 +1505,43 @@ __session_roll() {
 # the other flow owns is read as standby: see __planned_owns.
 # `pc_pid` is the pid of the PostCompact hook that waits in `waiting` (either flow), 0 for none: the
 # forced flow's timeout reads it (a dead pid means the wait is over) and `smart-compact unhold`
-# signals it. `held` is 1 when that waiting is a hold of a compact that belongs to neither flow
-# (the user's `/compact`, Claude Code's auto-compact, another session's) while a round is on, so a
-# reader can tell it from the forced flow's own `waiting`; it is only ever 1 with kind=forced.
+# signals it. `pc_start` is that process's start time (__proc_start), written with it by the
+# planned flow, so a pid reused by another process is not signalled (0: not known). `held` is 1
+# when that waiting is a hold of a compact that belongs to neither flow (the user's `/compact`,
+# Claude Code's auto-compact, another session's) while a round is on, so a reader can tell it from
+# the forced flow's own `waiting`; it is only ever 1 with kind=forced.
+# `ahead` is 1 while the forced flow is `queued` behind a message the user had queued when it started
+# (#106): the next Stop ends the turn before that message, so it leaves the phase queued (and ahead 0),
+# and only the Stop after it moves on to `stopping`, whose timeout would otherwise run during the
+# message's own turn. Only ever 1 with phase=queued and kind=forced.
+# `pause` is the flag /smart-compact-pause sets in any phase: the planned flow stops before its
+# compact (phase `paused`) instead of compacting. It is used up when the flow leaves `paused`
+# (__phase_set), and dropped on SessionStart or when the account or window changes; `pause_obs`
+# is "<account key> <5h reset> <7d reset>" the flag belongs to, to tell that change: recorded when
+# it is set in standby or armed, else when the flow it was given in ends in standby (__phase_set,
+# the forced flow's __hw_write), else at the first budget evaluation back in standby.
+# `skip` is 1 after /smart-compact-skip: the planned flow does not arm in this window, and the roll
+# call and the nudges of a round leave this session out (__session_skips), whoever started the round;
+# the forced flow does not look at it. `skip_key`, `skip_win` and `skip_resets` are the account and
+# the window it was given in, the same key as suppress_*: it ends when they change (__skip_holds),
+# and on SessionStart; returning to standby keeps it (#98). __skip_clear drops it.
+# `user_compact` is 1 while this flow runs a compact the user started from `paused` (their own
+# /compact or Claude Code's auto-compact): it switches like the flow's own, but sends no 繼續.
 # `mux` is not part of either flow: it is where this session's keys can be sent
 # (the output of __mux_backend, empty when there is none), written by the
 # planned flow on every SessionStart, so that another session can find it from
 # this one's sessionId (see __session_dir).
 
-__IC_STATE_KEYS="phase kind phase_at skip suppress suppress_key suppress_win suppress_resets dirty ledger ledger_done last_record_ledger armed_key armed_win armed_resets cheap_obs inputbox_fail pending_inject stop_pending interrupted pc_pid held mux"
-__IC_STATE_NUMERIC=" phase_at skip suppress suppress_resets dirty ledger_done armed_resets inputbox_fail stop_pending interrupted pc_pid held "
+__IC_STATE_KEYS="phase kind phase_at skip skip_key skip_win skip_resets pause pause_obs user_compact suppress suppress_key suppress_win suppress_resets dirty ledger ledger_done last_record_ledger armed_key armed_win armed_resets cheap_obs inputbox_fail pending_inject stop_pending interrupted pc_pid pc_start held ahead mux"
+__IC_STATE_NUMERIC=" phase_at skip skip_resets pause user_compact suppress suppress_resets dirty ledger_done armed_resets inputbox_fail stop_pending interrupted pc_pid pc_start held ahead "
 
 # Sets every IC_<key> (defaults for anything missing or malformed). Parsed
 # line by line, never sourced: values may hold spaces and are not trusted.
 __state_read() {
   local __k __line __v
-  IC_phase=standby IC_kind='' IC_phase_at=0 IC_skip=0 IC_suppress=0 IC_suppress_key='' IC_suppress_win=''
+  IC_phase=standby IC_kind='' IC_phase_at=0 IC_skip=0 IC_skip_key='' IC_skip_win='' IC_skip_resets=0 IC_pause=0 IC_pause_obs='' IC_user_compact=0 IC_suppress=0 IC_suppress_key='' IC_suppress_win=''
   IC_suppress_resets=0 IC_dirty=0 IC_ledger='' IC_ledger_done=0 IC_last_record_ledger='' IC_armed_key='' IC_armed_win='' IC_armed_resets=0
-  IC_cheap_obs='' IC_inputbox_fail=0 IC_pending_inject='' IC_stop_pending=0 IC_interrupted=0 IC_pc_pid=0 IC_held=0 IC_mux=''
+  IC_cheap_obs='' IC_inputbox_fail=0 IC_pending_inject='' IC_stop_pending=0 IC_interrupted=0 IC_pc_pid=0 IC_pc_start=0 IC_held=0 IC_ahead=0 IC_mux=''
   [ -n "${1:-}" ] && [ -r "$1/smart-compact-state" ] || return 0
   while IFS= read -r __line || [ -n "$__line" ]; do
     case "$__line" in *=*) ;; *) continue ;; esac
@@ -1307,7 +1555,7 @@ __state_read() {
         __v=$((10#$__v)) ;;
     esac
     if [ "$__k" = phase ]; then
-      case "$__v" in standby|armed|stopped|to-compact|queued|stopping|compacting|waiting|continuing) ;; *) continue ;; esac
+      case "$__v" in standby|armed|stopped|paused|to-compact|queued|stopping|compacting|waiting|continuing) ;; *) continue ;; esac
     fi
     if [ "$__k" = kind ]; then
       case "$__v" in ''|planned|forced) ;; *) continue ;; esac
@@ -1334,24 +1582,148 @@ __state_write() {
   done > "$__tmp" 2>/dev/null && mv -f "$__tmp" "$1/smart-compact-state" 2>/dev/null || { rm -f "$__tmp" 2>/dev/null; return 1; }
 }
 
+# __skip_clear: drops the window's skip (/smart-compact-skip) from the IC_* variables; the caller holds
+# the lock and writes. SessionStart and an expired window call it, and so does resume (#97).
+__skip_clear() {
+  IC_skip=0 IC_skip_key='' IC_skip_win='' IC_skip_resets=0
+}
+
+# __skip_holds <key> <r5> <r7> [<tol>]: on the IC_* variables the caller just read, 0 while the window's
+# skip still holds for the account <key> whose 5h and 7d windows reset at <r5> and <r7>: same account,
+# and the reset of the window it was given in (skip_win) within <tol> seconds of skip_resets (the
+# helper's tolerance from its `current` line, 3 without one). 1 when there is no skip, or it was given
+# for another account or window. What cannot be compared holds, like suppress (__suppress_holds): no
+# account recorded with the skip, nothing known of now (an empty <key>, or `-`, the helper's `current`
+# with no usage data), no window recorded (only the account counts then), or no reset known for that
+# window. So one helper call without data does not end the user's skip. A skip recorded with no
+# account at all (neither the helper nor __obs_now knew one) holds until SessionStart or resume.
+__skip_holds() {
+  local r t="${4:-3}"
+  [ "${IC_skip:-0}" = 1 ] || return 1
+  [ -n "${IC_skip_key:-}" ] && [ -n "${1:-}" ] && [ "$1" != - ] || return 0
+  [ "$1" = "$IC_skip_key" ] || return 1
+  case "${IC_skip_win:-}" in 5h) r="${2:-}" ;; 7d) r="${3:-}" ;; *) return 0 ;; esac
+  [[ "$r" =~ ^[0-9]+$ ]] || return 0
+  [[ "$t" =~ ^[0-9]+$ ]] || t=3
+  [ $(( r - IC_skip_resets )) -le "$t" ] && [ $(( IC_skip_resets - r )) -le "$t" ]
+}
+
+# __session_skips <session dir>: 0 when that session skipped this window (/smart-compact-skip) and the skip
+# still holds for the account and windows of now as the statusline sees them (__obs_now: the account is
+# the machine's, so another session's view of it is this one's), by __skip_holds' rule (nothing known of
+# now holds). The roll call and the nudges of a round leave such a session out. Reads the state without
+# a lock, in a subshell (the caller's IC_* stay), and prints nothing.
+__session_skips() {
+  [ -n "${1:-}" ] || return 1
+  (
+    __state_read "$1"
+    [ "$IC_skip" = 1 ] || exit 1
+    read -r __k __r5 __r7 _ <<< "$(__obs_now)"
+    __skip_holds "${__k:-}" "${__r5:-}" "${__r7:-}"
+  )
+}
+
 # __phase_set <new>: only changes the IC_* variables; the caller writes.
 # Standby clears kind and the forced flow's fields; any other phase sets
 # kind=planned when it is empty (the forced flow sets kind=forced itself).
 # A caller that queues an injection sets IC_pending_inject after this call.
 # Only standby clears pc_pid and held; a caller that leaves `waiting` for another phase clears them
 # itself, and one that enters `waiting` with its own pid writes IC_pc_pid=$$ after this call.
+# Leaving `paused` uses the pause flag up; standby keeps it otherwise (a pause given in standby or
+# during a compact waits for the next planned switch), but ends user_compact. A kept flag that has
+# no pause_obs yet (given during a compact) takes the account and windows of now (__obs_now): this
+# flow's own switch is behind it, any later change drops it. The window's skip is not touched.
 __phase_set() {
+  [ "${IC_phase:-standby}" != paused ] || [ "$1" = paused ] || IC_pause=0 IC_pause_obs=''
   IC_phase="$1"
   IC_phase_at="$(date +%s)"
   IC_pending_inject=''
   if [ "$1" = standby ]; then
-    IC_skip=0
+    [ "${IC_pause:-0}" != 1 ] || [ -n "${IC_pause_obs:-}" ] || IC_pause_obs="$(__obs_now)"
+    IC_user_compact=0
     IC_kind=''
-    IC_stop_pending=0 IC_interrupted=0 IC_pc_pid=0 IC_held=0   # nothing the forced flow carried survives standby
+    IC_stop_pending=0 IC_interrupted=0 IC_pc_pid=0 IC_pc_start=0 IC_held=0 IC_ahead=0   # nothing the forced flow carried survives standby
   elif [ -z "${IC_kind:-}" ]; then
     IC_kind=planned
   fi
   return 0
+}
+
+# __obs_key: the key (helper's rule: <email>-<organizationUuid or personal>,
+# [^A-Za-z0-9._@+-] -> _) of the account in the config file the statusline's
+# __oauth_email reads, same lookup order. Nothing when unknown.
+__obs_key() {
+  local home cfg py
+  home="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
+  if [ -f "$home/.config.json" ]; then
+    cfg="$home/.config.json"
+  else
+    cfg="${CLAUDE_CONFIG_DIR:-$HOME}/.claude.json"
+  fi
+  [ -f "$cfg" ] || return 0
+  if command -v jq >/dev/null 2>&1; then
+    jq -r 'def clean: tostring | gsub("[^A-Za-z0-9._@+-]"; "_");
+      (.oauthAccount // {}) as $a
+      | if ($a.emailAddress // "") == "" then empty
+        else "\($a.emailAddress | clean)-\(if ($a.organizationUuid // "") == "" then "personal" else ($a.organizationUuid | clean) end)" end' \
+      "$cfg" 2>/dev/null
+  else
+    py="$(__json_parser)" || return 0
+    [ -n "$py" ] || return 0
+    IC_CFG="$cfg" "$py" - <<'PYEOF' 2>/dev/null
+import json, os, re
+def clean(x):
+    return re.sub(r'[^A-Za-z0-9._@+-]', '_', str(x))
+try:
+    with open(os.environ['IC_CFG'], encoding='utf-8') as f:
+        a = json.load(f).get('oauthAccount') or {}
+    e, o = a.get('emailAddress') or '', a.get('organizationUuid') or ''
+    if e:
+        print('%s-%s' % (clean(e), clean(o) if o else 'personal'), end='')
+except Exception:
+    pass
+PYEOF
+  fi
+}
+
+# __obs_now: "<key> <r5> <r7>" of the active account without asking cswap: the key from
+# __obs_key and the two resets from the statusline's usage hint for it; nothing when either is
+# missing. The pause flag is tied to this (pause_obs).
+__obs_now() {
+  local key r5='' r7='' _x
+  key="$(__obs_key)"
+  [[ "$key" =~ ^[A-Za-z0-9._@+-]+$ ]] || return 0
+  { read -r _x r5 _x r7 _x < "${HWAP_HINT_DIR:-/tmp/claude-$(id -u)}/usage-$key"; } 2>/dev/null
+  [[ "$r5" =~ ^[0-9]+$ && "$r7" =~ ^[0-9]+$ ]] || return 0
+  printf '%s %s %s' "$key" "$r5" "$r7"
+}
+
+# __obs_same <obs> <obs>: 0 when two "<key> <r5> <r7>" observations name the same account and the
+# same two windows (each reset within the helper's 3 s tolerance); also 0 when either is empty
+# (nothing to compare). paused and the pause flag end when this says 1, and a round's nudge
+# (__session_pause_flag) counts the flag as gone.
+__obs_same() {
+  local ka a5 a7 kb b5 b7
+  [ -n "$1" ] && [ -n "$2" ] || return 0
+  read -r ka a5 a7 _ <<< "$1"
+  read -r kb b5 b7 _ <<< "$2"
+  [ "$ka" = "$kb" ] || return 1
+  awk -v a="$a5" -v b="$b5" -v c="$a7" -v d="$b7" 'BEGIN { x = a - b; y = c - d; exit !(x <= 3 && -x <= 3 && y <= 3 && -y <= 3) }'
+}
+
+# __session_pause_flag <session dir>: 0 when that session's pause flag (/smart-compact-pause) is set and not
+# stale: its pause_obs and the account and windows of now as the statusline sees them (__obs_now, the account
+# is the machine's) are the same by __obs_same, whose rule the next budget evaluation drops the flag by. What
+# cannot be compared (no pause_obs, nothing known of now) counts as set. A round's nudge treats a standby or
+# armed session with it as paused (the user's decision of 2026-12-15). Reads the state without a lock, in a
+# subshell (the caller's IC_* stay), and prints nothing.
+__session_pause_flag() {
+  [ -n "${1:-}" ] || return 1
+  (
+    __state_read "$1"
+    [ "$IC_pause" = 1 ] || exit 1
+    __obs_same "$IC_pause_obs" "$(__obs_now)"
+  )
 }
 
 # __lock <file>: a fresh fd per call (bash picks one >= 10), kept in
@@ -1782,6 +2154,15 @@ __round_refresh() {
   return "$rc"
 }
 
+# __round_is <id>: 0 when the board exists and is round <id> (its RB_id). It reads without the lock and leaves the
+# caller's RB_* variables as they were.
+__round_is() {
+  # shellcheck disable=SC2086  # the board fields, split on purpose (__RB_VARS)
+  local $__RB_VARS
+  __round_read
+  [ "$RB_exists" = 1 ] && [ -n "${1:-}" ] && [ "$RB_id" = "$1" ]
+}
+
 # __round_exists: 0 when the board exists. It reads without the lock and leaves the caller's RB_*
 # variables as they were.
 __round_exists() {
@@ -1801,7 +2182,11 @@ __round_exists() {
 # stamp in the future would block the question until the clock caught up), writes
 # `checked <now>` and returns 0: this call asks, outside the lock. It returns 1 when it need not
 # ask: no board, a question asked recently, or the lock or the write failed (nothing is asked then,
-# and the next call tries again). It leaves the caller's RB_* variables as they were.
+# and the next call tries again). It leaves the caller's RB_* variables as they were. On 0 it sets
+# __CHECKED_ID and __CHECKED_ENDED to the RB_id of the board it stamped and the ended marker read under the same
+# lock: the question that follows is about that board, which need not be the one the caller read before (another
+# round may have replaced it meanwhile), and nobody can check that board again for ROUND_ASK_SEC.
+__CHECKED_ID='' __CHECKED_ENDED=''
 __round_check_due() {
   # shellcheck disable=SC2086  # the board fields, split on purpose (__RB_VARS)
   local $__RB_VARS
@@ -1811,7 +2196,7 @@ __round_check_due() {
   if [ "$RB_exists" = 1 ] && { [ "$RB_checked" -gt "${1:-0}" ] \
       || [ $(( ${1:-0} - RB_checked )) -ge "$SMART_COMPACT_ROUND_ASK_SEC" ]; }; then
     RB_checked="${1:-0}"
-    if __round_write; then rc=0; fi
+    if __round_write; then rc=0; __CHECKED_ID="$RB_id" __CHECKED_ENDED="$(__round_ended_read)"; fi
   fi
   __round_unlock
   return "$rc"
@@ -1882,7 +2267,8 @@ __round_release() {
 #     roll call lists them at all: the wait ends when the session turns `compacted`, or at the
 #     timeout, which is what keeps it finite
 #   - the sessions the roll call lists (alive, interactive) that need a compact and are not
-#     `compacted`, `exempt` or `skipped` on the board
+#     `compacted`, `exempt` or `skipped` on the board, and did not skip this window
+#     (/smart-compact-skip, __session_skips; its own compact still counts by the first part)
 # each named once, and never this session (__round_self: its own compact is the forced
 # flow's business, and its `compacted` may not be written yet when its PostCompact asks).
 # An unreadable sessions directory means an empty roll call, so only the first part is left.
@@ -1922,6 +2308,8 @@ __round_waiting_detail() {
     case "${state%% *}" in compacted|exempt|skipped) continue ;; esac
     roll="$(__session_roll "$pid" "$sid" "$status" "$now" </dev/null 2>/dev/null)"
     IFS=$'\t' read -r tp ctx hot mux need <<< "$roll"
+    # (a session that skipped this window is not waited for, whoever started the round)
+    [ "$need" != yes ] || ! __session_skips "$(__session_dir "$tp" "$sid")" || continue
     case "$need" in
       yes)
         [ "$ns" = user ] || name=-
@@ -1958,7 +2346,92 @@ __round_nudge_open() {
   return 0
 }
 
-# __round_nudge <now>: for the gate that waits for the round, types `/compact <text>`
+# __round_nudge_held <now> <detail> <scan> <self>: 0 when a busy session still holds the nudges back:
+# a session that the round waits for (a line of <detail>, __round_waiting_detail's output) or this
+# session (<self>, which the list never names: it counts when the board has no mark for it, or only
+# `sent`, and the roll call says it needs a compact) whose status (<scan>, __sessions_scan's output,
+# for this session) is busy and that has not started compacting: no `compacting` younger than
+# SMART_COMPACT_COMPACT_TTL_SEC on the board (the caller's RB_sessions). compacted, exempt and skipped
+# ones are not on the list. A session at a dialog (status waiting) does not hold back, and neither
+# does one that waits for the user (__round_waits_user: paused, or standby or armed with the pause
+# flag): none of them compacts by itself, so the idle ones would wait until their cache is nearly cold.
+# 1 when nothing holds back. Takes no lock and prints nothing.
+__round_nudge_held() {
+  local now="${1:-0}" sid status st e pid ssid sstatus roll tp ctx hot mux need
+  while IFS=$'\t' read -r sid _ _ status _; do
+    [ -n "$sid" ] && [ "$status" = busy ] || continue
+    read -r st e <<< "$(__round_mark_of "$sid")"
+    if [ "$st" = compacting ] && [ $(( now - e )) -lt "$SMART_COMPACT_COMPACT_TTL_SEC" ]; then continue; fi
+    ! __round_waits_user "$sid" </dev/null 2>/dev/null || continue
+    return 0
+  done <<< "${2:-}"
+  read -r st e <<< "$(__round_mark_of "${4:-}")"
+  case "$st" in ''|sent) ;; *) return 1 ;; esac
+  while IFS=$'\t' read -r pid ssid sstatus _; do
+    [ "$ssid" = "${4:-}" ] && [ "$sstatus" = busy ] || continue
+    roll="$(__session_roll "$pid" "$ssid" "$sstatus" "$now" </dev/null 2>/dev/null)"
+    IFS=$'\t' read -r tp ctx hot mux need <<< "$roll"
+    [ "$need" = yes ] || return 1
+    ! __round_waits_user "$ssid" </dev/null 2>/dev/null || return 1
+    return 0
+  done <<< "${3:-}"
+  return 1
+}
+
+# __round_waits_user <sessionId>: 0 when that session's planned flow waits for the user and will not compact by
+# itself: its phase (as the state file has it) is paused, or it is standby or armed and its pause flag holds
+# (__session_pause_flag: a stale one, of another account or window, does not). 1 otherwise, and when the
+# session's state directory is not known. Takes no lock and prints nothing.
+__round_waits_user() {
+  local tp dir
+  tp="$(__session_transcript "${1:-}")"
+  [ -n "$tp" ] || return 1
+  dir="$(__session_dir "$tp" "$1")"
+  [ -n "$dir" ] || return 1
+  case "$(__state_read "$dir"; printf '%s' "$IC_phase")" in
+    paused) return 0 ;;
+    standby|armed) __session_pause_flag "$dir" ;;
+    *) return 1 ;;
+  esac
+}
+
+# __round_nudge_unclaim <sessionId> <now> <rc> <prev> <id>: __round_nudge claimed the session with
+# `sent <now>` and then could not send: rc 1 (the box did not get empty) marks it skipped, as the
+# rule for a session that cannot take part says; any other puts back <prev> (its mark before the
+# claim, __round_mark_of's "<state> <epoch>", or none), so the next lap tries again. Only while the
+# board is still round <id> (the board the claim was written on) and holds that very claim: a
+# compacting the session's own PreCompact wrote meanwhile stays, and so does a board another round
+# put in its place. 1 when the board is gone or replaced (the caller's loop ends), else 0.
+__round_nudge_unclaim() {
+  local out='' s st e try
+  # (the lock is only ever held for a read or a write, so a failure is a passing one: it is
+  # tried a few times, because giving up leaves the claim standing for SMART_COMPACT_SENT_TTL_SEC)
+  for try in 1 2 3 4 5; do
+    __round_lock && break
+    [ "$try" -lt 5 ] || return 0
+    sleep 0.2
+  done
+  __round_read
+  if [ "$RB_exists" = 1 ] && [ -n "$5" ] && [ "$RB_id" != "$5" ]; then RB_exists=0; fi
+  if [ "$RB_exists" = 1 ] && [ "$(__round_mark_of "$1")" = "sent $2" ]; then
+    if [ "$3" = 1 ]; then
+      __round_put "$1" skipped "$2"
+    elif [ -n "$4" ]; then
+      __round_put "$1" "${4% *}" "${4##* }"
+    else
+      while read -r s st e; do
+        [ -n "$s" ] && [ "$s" != "$1" ] && out+="$s $st $e"$'\n'
+      done <<< "$RB_sessions"
+      RB_sessions="${out%$'\n'}"
+    fi
+    __round_write || true
+  fi
+  __round_unlock
+  [ "$RB_exists" = 1 ]
+}
+
+# __round_nudge <now> [<detail> [<id>]]: for the gate that waits for the round (and for a gate whose check of a
+# round it does not wait for gets `switch` from the planned query, see __gate), types `/compact <text>`
 # (SMART_COMPACT_NUDGE_COMPACT_TEXT) into every session that has to compact before the switch
 # but will not do it by itself, so that the wait does not depend on the user coming back to it.
 # A session is picked when
@@ -1970,35 +2443,69 @@ __round_nudge_open() {
 #   - the board has nothing against it (__round_nudge_open: not compacted, exempt or skipped, no
 #     `compacting` younger than SMART_COMPACT_COMPACT_TTL_SEC and no `sent` younger than
 #     SMART_COMPACT_SENT_TTL_SEC)
+#   - it did not skip this window (/smart-compact-skip, __session_skips)
 #   - its phase as the statusline shows it (__phase_display: a phase that has outlived its
 #     timeout reads as standby, which an idle session never expires itself, because it runs no
 #     hook) is standby or armed. Any other phase means a compact of its own is lined up
 #     (to-compact, queued, stopping), going (compacting), waited for (waiting, continuing) or
 #     about to be typed by its own idle_prompt (a stopped one that has not expired), and a
 #     second /compact would compact twice or take that compact's text and 繼續 away. An armed
-#     one is fine: the planned flow's PreCompact takes the nudge over
+#     one is fine: the planned flow's PreCompact takes the nudge over (paused, the user's "not
+#     yet", is not picked either)
+#   - it has no pause flag that holds (__session_pause_flag): standby or armed with /smart-compact-pause
+#     is treated as paused (the user's decision of 2026-12-15), it is not picked and stays on the list
+#   - its cache is nearly cold (__cache_nearly_cold: at most SMART_COMPACT_NUDGE_SOON_PCT of the
+#     TTL left, from __session_roll's hot_until), or no busy session holds the nudges back
+#     (__round_nudge_held: every busy session on the list has started compacting or is done). A
+#     nudged session stops until the user comes back, so it is sent only once the busy ones are
+#     on their way too, unless its cache would go cold first. <detail> is the list the caller
+#     has just counted (__round_waiting_detail's output); without it the list is counted here,
+#     and only when a pick needs it. <id>, when given, is the round the caller's answer belongs to
+#     (RB_id): a board that is another round, at the start or under the lock before a key, gets
+#     nothing, and the loop ends
 # The picks are then handled one at a time, each with its own look at the input box and its own
 # short stay under the lock, so that what separates the look from the key is one box check and
 # not the later sessions' work. The box is looked at outside the lock, because
 # __mux_inputbox_state sleeps and retries (the lock may not be held for that), so a draft typed
 # after the look is the price: /compact then follows the draft, as the planned flow's key can.
 #   - empty or a placeholder: the nudge is typed
-#   - a draft: the session does not take part (the existing rule: a draft in the box means no
-#     part in the round), so it is marked `skipped` and the round stops waiting for it; its own
-#     later PreCompact still overwrites that with `compacting`. The one exception is on tmux a box
+#   - a draft (#100): it is cleared out of the way first, as the forced flow does (__box_plan and the
+#     rest of the "clearing a draft" helpers), and the round waits for the session as usual. With no
+#     stash hint, one Ctrl+S and /compact once the box reads empty (__box_stash_send); with the hint
+#     and a draft that reads back whole (one line or more, __box_unwrap), the box is cleared, /compact
+#     typed and the text put back at once, typed or, with more than one line, pasted
+#     (__box_retype_send), after a last look that the box still holds what was looked at.
+#     The rows are left as `smart-compact-draft` in that session's own directory, for its PostCompact
+#     to compare once the draft is back (__hw_hold_foreign in smart-compact-forced.sh: a note, no
+#     key). A box that does not get empty marks it `skipped` (the session cannot take part, and its
+#     own later PreCompact still overwrites that with `compacting`). A hinted draft that cannot be
+#     read whole (overflow, pasted text) gets nothing this lap and no mark: the next lap looks again.
+#     On screen the box text cannot be read (#99), but its state and the stash hint can: a draft with
+#     no hint is stashed the same way, with no rows in the file (readable=0, nothing is compared,
+#     Claude Code puts it back by itself), and one under the hint waits for the next lap like an
+#     unreadable one (closing review of #92). Before any of that, on tmux a box
 #     that holds exactly this nudge (__mux_box_text, every space, tab, CR and LF removed on both
 #     sides, as __hw_resume compares): our own half-sent one (__mux_send types the text and the
-#     CR as two calls and the CR can be rejected), which gets only a CR (__mux_cr). On screen
-#     the box text cannot be compared, so a half-sent nudge there is a draft like any other
-#   - no box to be seen, or copy mode (unsure): nothing is done and nothing is marked, the next
-#     lap looks again
+#     CR as two calls and the CR can be rejected), which gets only a CR (__mux_cr). On screen a
+#     half-sent nudge cannot be told from a draft: with no hint it is stashed and a new /compact
+#     typed (Claude Code then puts the half-sent text back into the box, where it waits unsent), and
+#     a half-sent one of a stash (under the hint its own Ctrl+S left) waits for the user
+#   - a dialog (__mux_inputbox_state's dialog), no box to be seen, or copy mode (unsure): nothing is
+#     done and nothing is marked, the next lap looks again
 # Under the lock the board is read again and the pick is looked at once more
 # (__round_nudge_open): two waiters that picked the same session together send only once,
 # because the second sees the first one's `sent`; a session that has meanwhile turned
 # compacting, compacted or exempt keeps that mark; a board that has gone (the round is over)
 # gets no key and ends the loop. The key is typed under the lock (it does not sleep), and
 # `session <sid> sent <now>` is put on the board only when the send (or the CR) went through, so
-# a failed one is tried again on the next lap. A session that never turns `compacting` is sent
+# a failed one is tried again on the next lap. A draft is the exception: clearing it waits for the
+# box, which may not happen under the lock, so `sent <now>` is put on the board first as a claim
+# (the second waiter sees it and sends no Ctrl+S of its own) and the keys go out after the lock is
+# released. A box that did not get empty turns the claim into `skipped`, a key that failed or a box
+# that changed before the keys gives the earlier mark back (__round_nudge_unclaim), only while the
+# board still holds the claim. A /compact that went in without its CR (__box_submit's 3) keeps the
+# claim and the draft file and gets no Ctrl+S: a lap after SMART_COMPACT_SENT_TTL_SEC sees the
+# half-sent nudge and sends only the CR. A session that never turns `compacting` is sent
 # to again after SMART_COMPACT_SENT_TTL_SEC, and `sent` stays on the roll call's list meanwhile
 # (__round_waiting does not look at it). The status is not read again before the key: a session
 # that has just started working gets its /compact after its turn, which is what its own compact
@@ -2007,12 +2514,16 @@ __round_nudge_open() {
 __round_nudge() {
   # shellcheck disable=SC2086  # the board fields, split on purpose (__RB_VARS)
   local now="${1:-0}" $__RB_VARS
-  local self scan pid sid status wf name ns cwd roll tp ctx hot mux need ph dir box i want got act ok
-  local -a pick_sid=() pick_mux=() mw=()
+  local self scan pid sid status wf name ns cwd roll tp ctx hot mux need ph dir box i want got act ok claimed prev rc claim_id
+  local detail="${2:-}" have_detail=0 held='' want_id="${3:-}"
+  local HW_PLAN HW_DRAFT_ROWS HW_DRAFT_READABLE HW_DRAFT_TEXT HW_DRAFT_N DF_mode DF_readable DF_rid DF_at DF_text DF_saved DF_rows BOX_SAVED_PATH
+  local -a pick_sid=() pick_mux=() pick_dir=() mw=()
+  [ "$#" -lt 2 ] || have_detail=1
   want="$(printf '%s' "/compact $SMART_COMPACT_NUDGE_COMPACT_TEXT" | LC_ALL=C tr -d ' \t\r\n')"
   case "$now" in ''|*[!0-9]*) now=0 ;; esac
   __round_read
   [ "$RB_exists" = 1 ] || return 0
+  [ -z "$want_id" ] || [ "$RB_id" = "$want_id" ] || return 0
   self="$(__round_self)"
   scan="$(__sessions_scan 2>/dev/null)"
   [ -n "$scan" ] || return 0
@@ -2026,9 +2537,20 @@ __round_nudge() {
     [ "$need" = yes ] || continue
     dir="$(__session_dir "$tp" "$sid")"
     [ -n "$dir" ] || continue
+    ! __session_skips "$dir" || continue
     ph="$(__phase_display "$dir" "$now" </dev/null 2>/dev/null)"
     case "$ph" in standby|armed) ;; *) continue ;; esac
-    pick_sid+=("$sid") pick_mux+=("$mux")
+    ! __session_pause_flag "$dir" </dev/null 2>/dev/null || continue
+    # (a cache that is nearly cold cannot wait; any other waits for the busy sessions, worked out once)
+    if ! __cache_nearly_cold "$hot" "$now"; then
+      if [ -z "$held" ]; then
+        [ "$have_detail" = 1 ] || detail="$(__round_waiting_detail "$now" </dev/null 2>/dev/null)"
+        held=0
+        __round_nudge_held "$now" "$detail" "$scan" "$self" && held=1
+      fi
+      [ "$held" = 0 ] || continue
+    fi
+    pick_sid+=("$sid") pick_mux+=("$mux") pick_dir+=("$dir")
   done 3<<< "$scan"
   for i in "${!pick_sid[@]}"; do
     sid="${pick_sid[i]}"
@@ -2042,18 +2564,43 @@ __round_nudge() {
             && [ "$got" = "$want" ]; then
           act=cr
         else
-          act=skip
+          # (#96's look at the box: anything it cannot decide now, a dialog or a hinted draft that
+          # cannot be read whole, waits for the next lap, with nothing sent and nothing marked. On screen
+          # a draft with no stash hint is stashed, one under the hint waits, see __box_plan)
+          __box_plan "${mw[@]}" </dev/null >/dev/null 2>&1 || continue
+          case "$HW_PLAN" in
+            none) ;;
+            stash|retype) act="$HW_PLAN" ;;
+            *) continue ;;
+          esac
         fi ;;
       *) continue ;;
     esac
     __round_lock || return 0
     __round_read
-    if [ "$RB_exists" = 1 ] && __round_nudge_open "$sid" "$now"; then
+    # (a board that another round has replaced since is not the round this nudge is for: it ends the loop like a board
+    # that is gone)
+    if [ "$RB_exists" = 1 ] && [ -n "$want_id" ] && [ "$RB_id" != "$want_id" ]; then RB_exists=0; fi
+    claimed=0
+    # (a skip the session recorded since the pick, /smart-compact-skip, or a pause flag: nothing sent, nothing recorded)
+    if [ "$RB_exists" = 1 ] && __round_nudge_open "$sid" "$now" && ! __session_skips "${pick_dir[i]}" \
+        && ! __session_pause_flag "${pick_dir[i]}"; then
       ok=1
       case "$act" in
-        skip) __round_put "$sid" skipped "$now" ;;
         cr)
-          if __mux_cr "${mw[@]}" </dev/null >/dev/null 2>&1; then __round_put "$sid" sent "$now"; else ok=0; fi ;;
+          if __mux_cr "${mw[@]}" </dev/null >/dev/null 2>&1; then
+            __round_put "$sid" sent "$now"
+            # (a half-sent nudge of a retype: the draft goes back right after the CR, as the retype does)
+            __box_pending_type_back "${pick_dir[i]}" "$RB_id" "${mw[@]}" </dev/null >/dev/null 2>&1
+          else
+            ok=0
+          fi ;;
+        stash|retype)
+          # (claimed with `sent` under the lock, so a second waiter sends no Ctrl+S of its own; the keys go out
+          # after the lock is released, because waiting for the box to empty sleeps)
+          prev="$(__round_mark_of "$sid")" claim_id="$RB_id"
+          __round_put "$sid" sent "$now"
+          claimed=1 ;;
         *)
           if __mux_send "${mw[@]}" "/compact $SMART_COMPACT_NUDGE_COMPACT_TEXT" </dev/null >/dev/null 2>&1; then
             __round_put "$sid" sent "$now"
@@ -2061,10 +2608,40 @@ __round_nudge() {
             ok=0
           fi ;;
       esac
-      [ "$ok" = 0 ] || __round_write || true
+      [ "$ok" = 0 ] || __round_write || claimed=0
     fi
     __round_unlock
     [ "$RB_exists" = 1 ] || return 0
+    [ "$claimed" = 1 ] || continue
+    BOX_SAVED_PATH=''
+    __box_draft_write "${pick_dir[i]}/smart-compact-draft" "$claim_id" "$now"
+    if [ "$act" = stash ]; then
+      __box_stash_send "/compact $SMART_COMPACT_NUDGE_COMPACT_TEXT" "${mw[@]}" </dev/null >/dev/null 2>&1; rc=$?
+    elif got="$(__hw_box_rows "${mw[@]}" </dev/null 2>/dev/null)" && [ "$got" = "$HW_DRAFT_ROWS" ]; then
+      BOX_SAVE_DIR="${pick_dir[i]}" __box_retype_send "/compact $SMART_COMPACT_NUDGE_COMPACT_TEXT" "${mw[@]}" </dev/null >/dev/null 2>&1; rc=$?
+    else
+      # (the box is not what was looked at any more, the user may be typing: the next lap looks again)
+      rc=4
+    fi
+    # (3: /compact is in the box but its CR did not go through. The claim stays: a lap after
+    # SMART_COMPACT_SENT_TTL_SEC finds the half-sent nudge and sends only the CR, and the draft file stays
+    # for the comparison once the draft comes back)
+    # (a retype whose CR is missing has the draft out of the box: the file says so and holds the text, for whoever
+    # sees the /compact go through, this loop's CR on a later lap or that session's PostCompact, to type it back)
+    if [ "$rc" = 3 ] && [ "$act" = retype ]; then
+      HW_PLAN=retype-pending
+      __box_draft_write "${pick_dir[i]}/smart-compact-draft" "$claim_id" "$now"
+    elif [ "$rc" = 0 ] && [ -n "$BOX_SAVED_PATH" ]; then
+      # (sent, but the draft could not be typed back after it: the file names the copy for that session's PostCompact)
+      __box_draft_write "${pick_dir[i]}/smart-compact-draft" "$claim_id" "$now"
+    fi
+    case "$rc" in 0|3) continue ;; esac
+    rm -f "${pick_dir[i]}/smart-compact-draft" 2>/dev/null
+    # (no compact is coming, so no PostCompact will name the copy of a draft that could not be typed back: the note
+    # goes into that session's restore log, where the forced flow's follower writes its notes too)
+    [ -z "$BOX_SAVED_PATH" ] || printf 'smart-compact: a nudge cleared the draft out of the input box and could not type it back; it is kept in %s\n' \
+      "$BOX_SAVED_PATH" >> "${pick_dir[i]}/smart-compact-restore.log" 2>/dev/null
+    __round_nudge_unclaim "$sid" "$now" "$rc" "$prev" "$claim_id" || return 0
   done
   return 0
 }
@@ -2138,11 +2715,45 @@ __forced_owns() {
   case "${IC_phase:-standby}" in queued|stopping|compacting|waiting) return 0 ;; *) return 1 ;; esac
 }
 
+# __stopped_ttl: prints stopped's timeout in seconds: Claude Code's messageIdleNotifThresholdMs
+# (rounded up to seconds) plus SMART_COMPACT_IDLE_GRACE_SEC. Claude Code reads the setting from its
+# global config, <CLAUDE_CONFIG_DIR or ~>/.claude.json (2.1.346 measured, the e2e scenario
+# idle-after-block), and only that file is read: a legacy .config.json next to it (which __obs_key
+# prefers for the account) does not hide it. A file or value that cannot be read, or one that is not a non-negative number,
+# gives SMART_COMPACT_STOPPED_TTL_SEC (the 60000 default plus the grace). Prints nothing else.
+__stopped_ttl() {
+  local cfg="${CLAUDE_CONFIG_DIR:-$HOME}/.claude.json" py v=''
+  if [ -f "$cfg" ] && [ -r "$cfg" ] && py="$(__json_parser)"; then
+    if [ -z "$py" ]; then
+      v="$(jq -r 'if type == "object" then .messageIdleNotifThresholdMs else null end
+        | if type == "number" and . >= 0 then (. / 1000 | ceil) else empty end' "$cfg" 2>/dev/null)"
+    else
+      v="$(IC_CFG="$cfg" "$py" - <<'PYEOF' 2>/dev/null
+import json, math, os
+try:
+    with open(os.environ['IC_CFG'], encoding='utf-8') as f:
+        d = json.load(f)
+    m = d.get('messageIdleNotifThresholdMs') if isinstance(d, dict) else None
+    if isinstance(m, (int, float)) and not isinstance(m, bool) and m >= 0:
+        print(int(math.ceil(m / 1000.0)), end='')
+except Exception:
+    pass
+PYEOF
+)"
+    fi
+  fi
+  case "$v" in
+    ''|*[!0-9]*) printf '%s' "$SMART_COMPACT_STOPPED_TTL_SEC" ;;
+    *) printf '%s' $((10#$v + SMART_COMPACT_IDLE_GRACE_SEC)) ;;
+  esac
+}
+
 # __phase_ttl_check <now>: works on the IC_* variables the caller just read
 # (the caller holds the lock and writes afterwards). A phase that outlived
 # its timeout goes back to standby with suppress=1 for the window it was
 # armed on; armed_* is copied rather than asking the helper because the
-# helper must not run under the lock. Returns 0 when it expired one. A phase
+# helper must not run under the lock. stopped's timeout follows Claude Code's idle_prompt
+# threshold (__stopped_ttl). Returns 0 when it expired one. A phase
 # the forced flow owns is never expired here (it runs its own timeouts).
 __phase_ttl_check() {
   local ttl
@@ -2150,7 +2761,7 @@ __phase_ttl_check() {
   case "$IC_phase" in
     to-compact|continuing) ttl="$SMART_COMPACT_SENT_TTL_SEC" ;;
     compacting) ttl="$SMART_COMPACT_COMPACT_TTL_SEC" ;;
-    stopped) ttl="$SMART_COMPACT_STOPPED_TTL_SEC" ;;
+    stopped) ttl="$(__stopped_ttl)" ;;
     *) return 1 ;;
   esac
   [ $(( $1 - IC_phase_at )) -gt "$ttl" ] || return 1
@@ -2434,13 +3045,27 @@ __proc_claude_pid() {
 # __proc_claude_alive: true while the claude process (__proc_claude_pid) exists
 # and is not a zombie. A hook that waits a long time stops once it is false
 # (the planned and the forced switch flow's PostCompact waits both use it).
+# With IC_CLAUDE_START set (__proc_start of that pid when it was resolved, see
+# the forced flow's restore follower), a process with another start time is a
+# reused pid and counts as gone.
 __proc_claude_alive() {
   local __pid __s
   __pid="$(__proc_claude_pid)"
   [ -n "$__pid" ] && kill -0 "$__pid" 2>/dev/null || return 1
   { read -r __s < "/proc/$__pid/stat"; } 2>/dev/null || return 1
   __s="${__s##*) }"
-  [ "${__s%% *}" != Z ]
+  [ "${__s%% *}" != Z ] || return 1
+  [ -z "${IC_CLAUDE_START:-}" ] || [ "$(__proc_start "$__pid")" = "$IC_CLAUDE_START" ]
+}
+
+# __proc_start <pid>: the process's start time (field 22 of /proc/<pid>/stat,
+# clock ticks since boot), empty when it cannot be read.
+__proc_start() {
+  local __s
+  { read -r __s < "/proc/$1/stat"; } 2>/dev/null || return 0
+  __s="${__s##*) }"
+  set -- $__s
+  printf '%s' "${20:-}"
 }
 
 # __is_handback <prompt>: true for a prompt Claude Code submits itself, a
@@ -2450,6 +3075,16 @@ __proc_claude_alive() {
 __is_handback() {
   case "${1:-}" in '<agent-message '*|'<task-notification>'*) return 0 ;; esac
   return 1
+}
+
+# __sc_command <prompt>: the name of the smart compact command the hook handles and blocks itself
+# (the prompt's first word is the command), or nothing. The forced flow lets such a prompt through
+# untouched (no gate), the planned flow handles it.
+__sc_command() {
+  local __f
+  read -r __f _ <<< "${1:-}"
+  case "$__f" in /smart-compact-pause) printf pause ;; /smart-compact-resume) printf resume ;; /smart-compact-skip) printf skip ;; esac
+  return 0
 }
 
 # __proc_hosts <pid> <claude pid>: true when <pid> (> 1) is <claude pid> or
@@ -2538,10 +3173,24 @@ __mux_backend() {
 # indented run of them is draft text, not a rule. Prints "<box lines>
 # <0-based line of the first one> <1 if text>", or nothing when there is
 # no such box. The line above the prompt may be a border with a name in it
-# (see istop). With a third argument `text`, prints the box's text instead
-# (prompt prefix and every space removed). Byte-based (LC_ALL=C).
+# (see istop). Either border may carry the overflow marker
+# (SMART_COMPACT_BOX_MORE_RE, see ismore). With a third argument `text`,
+# prints the box's text instead (prompt prefix and every space removed). With
+# `rows`, prints "<hint> <more> <pasted>" (1 or 0 each: the stash hint on the
+# nearest non-blank line above the top border, the overflow marker on a border, a pasted
+# text placeholder in a row) and then the box's rows, one per line: the prompt
+# prefix or the 2-space continuation indent and trailing spaces dropped.
+# The stats line has a fourth field: 1 when the first line above the top rule
+# that is neither blank nor the stash hint is a dialog's
+# SMART_COMPACT_DIALOG_SEND_RE line, a fifth: 1 when any line above the top
+# rule is Claude Code's queued line (SMART_COMPACT_QUEUED_RE), and a sixth: 1 when the
+# box is one row reading SMART_COMPACT_QUEUED_BOX_RE (its cursor decides,
+# __mux_inputbox_state). Byte-based (LC_ALL=C).
 __mux_box_scan() {
-  IC_P="$1" IC_R="$2" IC_M="${3:-}" LC_ALL=C awk '
+  IC_P="$1" IC_R="$2" IC_M="${3:-}" IC_HINT="$SMART_COMPACT_STASH_HINT_RE" IC_MORE="$SMART_COMPACT_BOX_MORE_RE" \
+    IC_PASTED="$SMART_COMPACT_PASTED_RE" IC_SEND="$SMART_COMPACT_DIALOG_SEND_RE" \
+    IC_QUE="$SMART_COMPACT_QUEUED_RE" IC_QH="$SMART_COMPACT_QUEUED_HINT" IC_QH2="${SMART_COMPACT_QUEUED_HINT/·/$'\xb7'}" \
+    IC_QBOX="$SMART_COMPACT_QUEUED_BOX_RE" LC_ALL=C awk '
     function isrule(s,    t, n) { t = s; sub(/ +$/, "", t); n = 0
       while (index(t, R) == 1) { t = substr(t, length(R) + 1); n++ }
       return t == "" && n >= 8 }
@@ -2553,22 +3202,69 @@ __mux_box_scan() {
       while (index(t, R) == 1) { t = substr(t, length(R) + 1); n++ }
       return n >= 8 && substr(t, 1, 1) == " " && length(t) >= length(R) + 2 \
         && substr(t, length(t) - length(R)) == " " R }
+    # A border that shows "↑ N more" / "↓ N more": rules, a space, the marker.
+    function ismore(s,    t, n) { t = s; n = 0
+      while (index(t, R) == 1) { t = substr(t, length(R) + 1); n++ }
+      return n >= 3 && substr(t, 1, 1) == " " && t ~ ENVIRON["IC_MORE"] }
+    function rtrim(s) { sub(/ +$/, "", s); return s }
+    # Claude Code'"'"'s queued line: the head, then nothing or the start of the hint (see SMART_COMPACT_QUEUED_HINT).
+    function isqueued(s,    t) { if (s !~ ENVIRON["IC_QUE"]) return 0
+      t = s; sub(ENVIRON["IC_QUE"], "", t); t = rtrim(t)
+      return t == "" || index(ENVIRON["IC_QH"], t) == 1 || index(ENVIRON["IC_QH2"], t) == 1 }
     BEGIN { P = ENVIRON["IC_P"]; R = ENVIRON["IC_R"] }
     { L[NR] = $0 }
     END {
       found = 0
       for (i = 1; i <= NR; i++) {
-        if (index(L[i], P) != 1 || i < 2 || !istop(L[i - 1])) continue
-        for (j = i + 1; j <= NR && !isrule(L[j]); j++) ;
+        # (under an overflow marker the first row shown can be a continuation row)
+        if (i < 2) continue
+        if (!((index(L[i], P) == 1 && (istop(L[i - 1]) || ismore(L[i - 1]))) \
+          || (ismore(L[i - 1]) && substr(L[i], 1, 2) == "  "))) continue
+        for (j = i + 1; j <= NR && !isrule(L[j]) && !ismore(L[j]); j++) ;
         if (j > NR) continue
         text = substr(L[i], length(P) + 1)
         for (k = i + 1; k < j; k++) text = text L[k]
         gsub(/ /, "", text)
         n = j - i; row = i - 1; has = (text != ""); btext = text; found = 1
+        bi = i; bj = j
       }
       if (!found) exit
+      # Above the top rule, going up: blank (or whitespace-only) lines are
+      # skipped, and so are the right-aligned hint lines Claude Code draws
+      # there (10 or more leading spaces: `draft stashed`, which sets hint1,
+      # `ctrl+r to search history · draft stashed`, `ctrl+y to paste deleted
+      # text`). The first other line decides whether a dialog is open: the
+      # 2.1.346 order is the Send line, a blank line or a hint line, the rule.
+      # The line right above the rule is Claude Code'"'"'s notification row and is
+      # skipped whatever it holds (#102: `tmux focus-events off · …`, drawn
+      # left-aligned for a while under a tmux without focus-events).
+      hint1 = 0; dlg = 0
+      for (k = bi - 2; k >= 1; k--) {
+        if (L[k] ~ /^ *$/) continue
+        if (L[k] ~ /^          /) { if (L[k] ~ ENVIRON["IC_HINT"]) hint1 = 1; continue }
+        if (k == bi - 2) { if (L[k] ~ ENVIRON["IC_HINT"]) hint1 = 1; continue }
+        dlg = (L[k] ~ ENVIRON["IC_SEND"]); break
+      }
+      que = 0
+      for (k = bi - 2; k >= 1; k--) if (isqueued(L[k])) { que = 1; break }
+      r = L[bi]; qbox = 0
+      if (n == 1 && index(r, P) == 1) { r = substr(r, length(P) + 1); qbox = (rtrim(r) ~ ENVIRON["IC_QBOX"]) }
+      if (ENVIRON["IC_M"] == "rows") {
+        hint = hint1
+        more = (ismore(L[bi - 1]) || ismore(L[bj]))
+        r = L[bi]; if (index(r, P) == 1) r = substr(r, length(P) + 1); else r = substr(r, 3)
+        pasted = 0; rows = rtrim(r)
+        for (k = bi + 1; k < bj; k++) {
+          r = L[k]; if (substr(r, 1, 2) == "  ") r = substr(r, 3)
+          rows = rows "\n" rtrim(r)
+        }
+        # (rows joined by a space: a placeholder wrapped at one of its spaces lost it)
+        pj = rows; gsub(/\n/, " ", pj); pasted = (pj ~ ENVIRON["IC_PASTED"])
+        printf "%d %d %d\n%s\n", hint, more, pasted, rows
+        exit
+      }
       if (ENVIRON["IC_M"] == "text") printf "%s", btext
-      else printf "%d %d %d", n, row, has
+      else printf "%d %d %d %d %d %d", n, row, has, dlg, que, qbox
     }'
 }
 
@@ -2584,15 +3280,55 @@ __mux_box_text() {
   printf '%s' "$__t"
 }
 
-# __mux_inputbox_state <backend words...>: empty, placeholder, draft or unsure.
+# __mux_box_read <tmux socket> <pane>: one capture of the pane through
+# __mux_box_scan's `rows`: "<hint> <more> <pasted>" and then the rows. tmux
+# only (screen's hardcopy keeps one byte per character). Fails when there is
+# no box.
+__mux_box_read() {
+  local __scr __t
+  __scr="$(tmux -S "$1" capture-pane -p -t "$2" 2>/dev/null)" || return 1
+  __t="$(printf '%s\n' "$__scr" | __mux_box_scan $'\xe2\x9d\xaf\xc2\xa0' $'\xe2\x94\x80' rows)"
+  [ -n "$__t" ] || return 1
+  printf '%s\n' "$__t"
+}
+
+# __mux_pane_width <tmux socket> <pane>: the pane's width in columns.
+__mux_pane_width() {
+  local __w
+  __w="$(tmux -S "$1" display-message -p -t "$2" '#{pane_width}' 2>/dev/null)" || return 1
+  case "$__w" in ''|*[!0-9]*) return 1 ;; esac
+  printf '%s' "$__w"
+}
+
+# __mux_dialog_scan < screen: prints 1 when the last
+# SMART_COMPACT_DIALOG_FOOTER_LINES non-empty lines hold one of
+# SMART_COMPACT_DIALOG_HINT_RE, case-insensitively (a dialog that took the whole input area; only
+# asked when no box was found), else 0. Byte-based (LC_ALL=C).
+__mux_dialog_scan() {
+  IC_HINT="$SMART_COMPACT_DIALOG_HINT_RE" IC_N="$SMART_COMPACT_DIALOG_FOOTER_LINES" LC_ALL=C awk '
+    /[^ ]/ { L[++n] = $0 }
+    END { d = 0
+      for (i = n; i >= 1 && i > n - ENVIRON["IC_N"]; i--) if (tolower(L[i]) ~ ENVIRON["IC_HINT"]) d = 1
+      print d }'
+}
+
+# __mux_inputbox_state <backend words...>: empty, placeholder, draft, dialog, queued or unsure.
 # One box line with the cursor right after the prompt (tmux: col 2 of that
 # row, 0-based; screen: col 3, 1-based) is empty or, with text, a suggested
 # placeholder; anything else in a box is a draft. No box or no cursor is
 # unsure. screen's hardcopy keeps only the low byte of each character (the
 # prompt reads o+0xa0, a rule NULs) and a CJK character can split a row, so
-# screen never compares rows.
+# screen never compares rows. dialog (the Send line above the box, or
+# a dialog footer with no box, see SMART_COMPACT_DIALOG_FOOTER_LINES): a dialog is open;
+# every caller treats it like unsure and types nothing (#96). queued (after
+# dialog): a SMART_COMPACT_QUEUED_RE line above the box, or the box's one row
+# is the queued hint with the cursor right after the prompt; nothing may be
+# typed, no CR either (#101). With BOX_QUEUED_OK=1 (the forced flow's start
+# only, #106: its /compact is meant to queue behind the message) a queued
+# message does not count: the box under it reads as it is, and the queued
+# hint with the cursor right after the prompt reads empty.
 __mux_inputbox_state() {
-  local __scr __cur __box __n __row __has __x __y='' __mode='' __f __i __at_prompt=0
+  local __scr __cur __box __n __row __has __x __y='' __mode='' __f __i __at_prompt=0 __dlg=0 __que=0 __qbox=0 __rc=0
   case "${1:-}" in
     tmux)
       [ -n "${2:-}" ] && [ -n "${3:-}" ] || { printf unsure; return 0; }
@@ -2605,6 +3341,7 @@ __mux_inputbox_state() {
       case "$__y" in ''|*[!0-9]*) printf unsure; return 0 ;; esac
       [ "$__mode" = 0 ] || { printf unsure; return 0; }
       __box="$(printf '%s\n' "$__scr" | __mux_box_scan $'\xe2\x9d\xaf\xc2\xa0' $'\xe2\x94\x80')"
+      [ -n "$__box" ] || __dlg="$(printf '%s\n' "$__scr" | __mux_dialog_scan)"
       ;;
     screen)
       [ -n "${2:-}" ] && [ -n "${3:-}" ] || { printf unsure; return 0; }
@@ -2618,21 +3355,38 @@ __mux_inputbox_state() {
         sleep 0.1
       done
       __box="$(tr '\000' '\001' < "$__f" 2>/dev/null | __mux_box_scan $'o\xa0' $'\001')"
+      [ -n "$__box" ] || __dlg="$(__mux_dialog_scan < "$__f" 2>/dev/null)"
       rm -f "$__f"
       # The cursor is read after the hardcopy (up to ~1 s later): a keystroke
       # in between moves it off column 3, which reads as draft (abandon).
-      __cur="$(screen -S "$2" -p "$3" -Q info 2>/dev/null)" || { printf unsure; return 0; }
+      # screen 4.09 shows the answer as a message and stops updating the
+      # window (its output and the keys typed into it) for msgwait, 5 s by
+      # default (#102: a Ctrl+S right after this landed seconds late), so
+      # msgwait is 0 around the query, then screen's default 5 again, which
+      # resets a msgwait the user set (screen cannot tell its value), like
+      # __mux_put does.
+      screen -S "$2" -p "$3" -X msgwait 0 >/dev/null 2>&1
+      __cur="$(screen -S "$2" -p "$3" -Q info 2>/dev/null)"; __rc=$?
+      screen -S "$2" -p "$3" -X msgwait 5 >/dev/null 2>&1
+      [ "$__rc" = 0 ] || { printf unsure; return 0; }
       __x="$(printf '%s' "$__cur" | sed -n '1s/^(\([0-9]*\),[0-9]*).*/\1/p')"
       ;;
     *) printf unsure; return 0 ;;
   esac
   case "$__x" in ''|*[!0-9]*) printf unsure; return 0 ;; esac
+  [ "$__dlg" = 1 ] && { printf dialog; return 0; }
   [ -n "$__box" ] || { printf unsure; return 0; }
-  read -r __n __row __has <<< "$__box"
+  read -r __n __row __has __dlg __que __qbox <<< "$__box"
+  [ "$__dlg" = 1 ] && { printf dialog; return 0; }
+  [ "$__que" = 1 ] && [ "${BOX_QUEUED_OK:-0}" != 1 ] && { printf queued; return 0; }
   if [ "$1" = tmux ]; then
     [ "$__x" = 2 ] && [ "$__y" = "$__row" ] && __at_prompt=1
   else
     [ "$__x" = 3 ] && __at_prompt=1
+  fi
+  if [ "$__qbox" = 1 ] && [ "$__at_prompt" = 1 ]; then
+    if [ "${BOX_QUEUED_OK:-0}" = 1 ]; then printf empty; else printf queued; fi
+    return 0
   fi
   if [ "$__n" = 1 ] && [ "$__at_prompt" = 1 ]; then
     if [ "$__has" = 1 ]; then printf placeholder; else printf empty; fi
@@ -2668,4 +3422,756 @@ __mux_cr() {
     screen) screen -S "$2" -p "$3" -X stuff $'\r' >/dev/null 2>&1 ;;
     *) return 1 ;;
   esac
+}
+
+# __mux_type <backend words...> <text>: types <text> into the input box without a CR, so it stays
+# there as a draft. One line only: a newline would submit, so a text with one (or an empty
+# text) fails (multi-line paste: #99). On screen the text goes through a temp
+# file read into register s and pasted (`stuff` would expand $VAR and turn ^M into a CR); the user's
+# paste buffer `.` is not touched. Returns the backend's rc.
+__mux_type() {
+  local __f __d __rc
+  case "$4" in *$'\n'*|'') return 1 ;; esac
+  case "${1:-}" in
+    tmux) tmux -S "$2" send-keys -l -t "$3" "$4" >/dev/null 2>&1 ;;
+    screen)
+      __d="${IC_TMP_BASE:-/tmp/claude-$(id -u)}"
+      mkdir -p "$__d" 2>/dev/null && __f="$(mktemp "$__d/ic-type.XXXXXX" 2>/dev/null)" || return 1
+      printf '%s' "$4" > "$__f" || { rm -f "$__f"; return 1; }
+      screen -S "$2" -p "$3" -X readreg s "$__f" >/dev/null 2>&1 \
+        && screen -S "$2" -p "$3" -X paste s >/dev/null 2>&1; __rc=$?
+      rm -f "$__f"
+      return "$__rc" ;;
+    *) return 1 ;;
+  esac
+}
+
+# __mux_key <backend words...> <key...>: sends named keys (C-s, C-u) to the
+# pane, all in one call. On screen (#99) only C-s, C-u and C-e, each `stuff`ed
+# as its control character (any other key fails before anything is sent).
+__mux_key() {
+  local __s="$2" __p="$3" __k __t=''
+  case "${1:-}" in
+    tmux) shift 3; tmux -S "$__s" send-keys -t "$__p" "$@" >/dev/null 2>&1 ;;
+    screen)
+      shift 3
+      for __k in "$@"; do
+        case "$__k" in C-s) __t+=$'\x13' ;; C-u) __t+=$'\x15' ;; C-e) __t+=$'\x05' ;; *) return 1 ;; esac
+      done
+      [ -n "$__t" ] || return 1
+      screen -S "$__s" -p "$__p" -X stuff "$__t" >/dev/null 2>&1 ;;
+    *) return 1 ;;
+  esac
+}
+
+# __mux_box_head_screen <sty> <window>: __mux_box_scan's `rows` header
+# ("<hint> <more> <pasted>") of a screen hardcopy, the ASCII parts of which
+# (the stash hint, the overflow marker, a placeholder) hold up under its one
+# byte per character; the rows themselves do not and are left out (#99). Fails
+# when there is no box.
+__mux_box_head_screen() {
+  local __f __h __i
+  __f="${IC_TMP_BASE:-/tmp/claude-$(id -u)}"
+  mkdir -p "$__f" 2>/dev/null && __f="$(mktemp "$__f/ic-hardcopy.XXXXXX" 2>/dev/null)" || return 1
+  if ! screen -S "$1" -p "$2" -X hardcopy "$__f" >/dev/null 2>&1; then rm -f "$__f"; return 1; fi
+  for __i in 1 2 3 4 5 6 7 8 9 10; do
+    [ -s "$__f" ] && break
+    sleep 0.1
+  done
+  __h="$(tr '\000' '\001' < "$__f" 2>/dev/null | __mux_box_scan $'o\xa0' $'\001' rows | head -n1)"
+  rm -f "$__f"
+  [ -n "$__h" ] || return 1
+  printf '%s\n' "$__h"
+}
+
+# __mux_paste <backend words...> <text>: puts <text> into the input box as one
+# bracketed paste, so its newlines do not submit (#99, spike E4/E5). tmux: a
+# named buffer of this process (`load-buffer -b`, then `paste-buffer -p -d -b`,
+# which deletes it; deleted by hand when the paste did not happen), so the
+# user's own buffers are not touched. screen: the file carries the ESC[200~ …
+# ESC[201~ markers itself (screen's paste adds none), `msgwait 0` goes first
+# (else the paste waits ~5 s behind the "Slurped" message) and the file is
+# read into register s, not the paste buffer `.` the user may hold. The text
+# goes through a 0600 temp file that is removed afterwards. Returns the
+# backend's rc. Measured on GNU screen 4.09.01 (#99 review, a raw-mode program
+# with bracketed paste on in an attached window): `readreg s` + `paste s`
+# delivers the same bytes as `readbuf` + `paste .` (markers intact, `$`/`^`
+# literal, each LF turned into a CR by screen in both), readreg has read the
+# file when its -X returns (removing it right after is safe), and no 5 s delay
+# showed up with or without `msgwait 0`. msgwait cannot be queried, so it is
+# set back to screen's default 5 afterwards on every path.
+__mux_paste() {
+  local __d __f __b __rc
+  [ -n "$4" ] || return 1
+  __d="${IC_TMP_BASE:-/tmp/claude-$(id -u)}"
+  mkdir -p "$__d" 2>/dev/null && __f="$(mktemp "$__d/ic-paste.XXXXXX" 2>/dev/null)" || return 1
+  case "${1:-}" in
+    tmux)
+      printf '%s' "$4" > "$__f" || { rm -f "$__f"; return 1; }
+      __b="smart-compact-paste-$$.$RANDOM"
+      tmux -S "$2" load-buffer -b "$__b" "$__f" >/dev/null 2>&1 \
+        && tmux -S "$2" paste-buffer -p -d -b "$__b" -t "$3" >/dev/null 2>&1; __rc=$?
+      [ "$__rc" = 0 ] || tmux -S "$2" delete-buffer -b "$__b" >/dev/null 2>&1 ;;
+    screen)
+      printf '\033[200~%s\033[201~' "$4" > "$__f" || { rm -f "$__f"; return 1; }
+      screen -S "$2" -p "$3" -X msgwait 0 >/dev/null 2>&1
+      screen -S "$2" -p "$3" -X readreg s "$__f" >/dev/null 2>&1 \
+        && screen -S "$2" -p "$3" -X paste s >/dev/null 2>&1; __rc=$?
+      screen -S "$2" -p "$3" -X msgwait 5 >/dev/null 2>&1 ;;
+    *) __rc=1 ;;
+  esac
+  rm -f "$__f"
+  return "$__rc"
+}
+
+# __mux_put <backend words...> <text>: puts <text> back into the input box
+# without a CR. One line is typed (__mux_type), more lines are pasted
+# (__mux_paste). On tmux, a paste big enough to show as a placeholder
+# (__pasted_expect) is pasted a second time once one more placeholder with its
+# line count is in the box (up to 1 s), which expands it in place; one that
+# never shows up is not pasted again. 1 on an empty text or a failed send.
+__mux_put() {
+  local __m __c0 __c __i
+  case "$4" in '') return 1 ;; *$'\n'*) ;; *) __mux_type "$@"; return ;; esac
+  if [ "$1" != tmux ] || ! __m="$(__pasted_expect "$4")"; then
+    __mux_paste "$@"; return
+  fi
+  __c0="$(__mux_box_read "$2" "$3" | tail -n +2 | __pasted_find | grep -c " $__m\$")"
+  __mux_paste "$@" || return
+  for __i in 1 2 3 4 5 6 7 8 9 10; do
+    __c="$(__mux_box_read "$2" "$3" | tail -n +2 | __pasted_find | grep -c " $__m\$")"
+    [ "$__c" -gt "$__c0" ] && { __mux_paste "$@"; return; }
+    sleep 0.1
+  done
+  return 0
+}
+
+# __typeback_save <text> [<token>] [<dir>]: leaves <text> in <dir>/smart-compact-typeback (<dir>
+# defaults to the running hook's SDIR) for the user, readable by them only (0600: it is what they
+# typed). With <token>, only while that is still the newest type-back
+# (smart-compact-typeback.token), so a typer that a later command replaced does not overwrite what
+# that one left. The planned flow's blocked command (#95); a draft cleared before /compact has its
+# own files (__draft_save), so neither replaces the other.
+__typeback_save() {
+  local d="${3:-${SDIR:-}}"
+  [ -n "$d" ] || return 0
+  (
+    umask 077
+    if [ -n "${2:-}" ]; then
+      [ "$(cat "$d/smart-compact-typeback.token" 2>/dev/null)" = "$2" ] || exit 0
+    fi
+    mkdir -p "$d" 2>/dev/null || exit 0
+    f="$(mktemp "$d/smart-compact-typeback.XXXXXX" 2>/dev/null)" || exit 0
+    printf '%s' "$1" > "$f" && mv -f "$f" "$d/smart-compact-typeback" || rm -f "$f"
+  ) 2>/dev/null
+}
+
+# ---- clearing a draft out of the input box before /compact (#96, #100) ----
+# Shared by the forced flow (its own box, smart-compact-forced.sh) and
+# __round_nudge (another session's box). Claude Code's Ctrl+S is a one-slot
+# stash: it moves the box's text there and puts it back after the next submit
+# (an idle /compact: after the compact and PostCompact are over), and pressed
+# on an empty box it pops the stash instead, so a caller sends it at most once
+# per compact, after it has won its lock. These work on the caller's
+# HW_PLAN, HW_DRAFT_ROWS, HW_DRAFT_READABLE, HW_DRAFT_TEXT and HW_DRAFT_N (a
+# caller that is not the forced flow makes them local). On screen the
+# hardcopy keeps one byte per character (#99), so only the box state and the
+# ASCII stash hint are read there: never the rows.
+
+# __box_plan <backend words...>: one look at the box, the decision in HW_PLAN:
+# none (empty or a placeholder), stash (a draft and no stash hint: Ctrl+S) or
+# retype (a draft and the hint: Ctrl+S would overwrite the user's own stash,
+# so the text is backed up, cleared with Ctrl+U and put back after
+# /compact, pasted when it has more than one line, see __box_unwrap and
+# __mux_put). The box's rows go in HW_DRAFT_ROWS (HW_DRAFT_N of them),
+# HW_DRAFT_READABLE says whether they are the whole text (no overflow marker,
+# no pasted text placeholder), HW_DRAFT_TEXT holds the text to type back.
+# On screen (#99, closing review of #92) a draft with no stash hint is a
+# stash with no rows (HW_DRAFT_READABLE=0: nothing is compared later, Claude
+# Code puts the draft back by itself) and one under the hint is 2, as it can
+# be neither stashed nor read back.
+# 0: decided. 2: not now (a dialog is open, or a hinted draft cannot be read
+# whole: overflow, pasted text, screen), the caller waits or looks
+# again later. 1: no (unsure box, no rows, no box head on screen).
+__box_plan() {
+  local head rows hint more pasted w again
+  HW_PLAN=none HW_DRAFT_ROWS='' HW_DRAFT_READABLE=0 HW_DRAFT_TEXT='' HW_DRAFT_N=0
+  for ((again = 0; again < 3; again++)); do
+    case "$(__mux_inputbox_state "$@")" in
+      empty|placeholder) HW_PLAN=none; return 0 ;;
+      draft) ;;
+      # An open dialog would take Ctrl+S (stash, then the focus) and drop typed text.
+      dialog) return 2 ;;
+      *) return 1 ;;
+    esac
+    if [ "$1" = screen ]; then
+      head="$(__mux_box_head_screen "$2" "$3")" || return 1
+      read -r hint more pasted <<< "$head"
+      [ "$hint" = 1 ] && return 2
+      HW_PLAN=stash
+      return 0
+    fi
+    [ "$1" = tmux ] || return 1
+    rows="$(__mux_box_read "$2" "$3")" || return 1
+    head="${rows%%$'\n'*}"
+    case "$rows" in *$'\n'*) rows="${rows#*$'\n'}" ;; *) rows='' ;; esac
+    read -r hint more pasted <<< "$head"
+    # The box changed between the two captures (it reads empty now): look again, a few times.
+    [ -n "${rows//[$'\n ']/}" ] || continue
+    HW_DRAFT_ROWS="$rows" HW_DRAFT_N="$(printf '%s\n' "$rows" | wc -l)"
+    if [ "$hint" != 1 ]; then
+      HW_PLAN=stash HW_DRAFT_READABLE=1
+      [ "$more" = 0 ] && [ "$pasted" = 0 ] || HW_DRAFT_READABLE=0
+      return 0
+    fi
+    if [ "$more" = 0 ] && [ "$pasted" = 0 ] && w="$(__mux_pane_width "$2" "$3")" \
+      && HW_DRAFT_TEXT="$(printf '%s' "$rows" | __box_unwrap $((w - 4)))"; then
+      HW_PLAN=retype HW_DRAFT_READABLE=1
+      return 0
+    fi
+    return 2
+  done
+  return 1
+}
+
+# __box_draft_write <file> [<round id> <epoch>]: <file> from HW_PLAN and the
+# HW_DRAFT_*: `mode=`, `readable=`, then the rows (none: no file). With a
+# round id (a nudge's draft, written into another session's directory) a
+# `round=<id> at=<epoch>` line comes before the rows, so that session's
+# PostCompact can tell this round's draft from a stale one
+# (__hw_foreign_draft). HW_PLAN retype-pending (a retype whose /compact went
+# in without its CR, so the cleared draft is not back in the box yet) adds a
+# `text=<HW_DRAFT_TEXT>` line after that, the text to type back, with `\` as
+# `\\` and a newline as `\n` (#99: a retyped draft can have more lines). A stamped
+# file whose draft has a saved copy (BOX_SAVED_PATH, __box_save) adds a
+# `saved=<path>` line too. Written whole or not at all, 0600.
+__box_draft_write() {
+  local tmp stamp='' textl='' savedl=''
+  rm -f "$1" 2>/dev/null
+  [ "$HW_PLAN" != none ] || return 0
+  [ -z "${2:-}" ] || stamp="round=$2 at=${3:-0}"$'\n'
+  if [ "$HW_PLAN" = retype-pending ]; then
+    textl="${HW_DRAFT_TEXT//\\/\\\\}"; textl="text=${textl//$'\n'/\\n}"$'\n'
+  fi
+  [ -z "${2:-}" ] || [ -z "${BOX_SAVED_PATH:-}" ] || savedl="saved=$BOX_SAVED_PATH"$'\n'
+  tmp="$(mktemp "$1.XXXXXX" 2>/dev/null)" \
+    && { printf 'mode=%s\nreadable=%s\n%s%s%s%s\n' "$HW_PLAN" "$HW_DRAFT_READABLE" "$stamp" "$textl" "$savedl" "$HW_DRAFT_ROWS" > "$tmp" \
+      && mv -f "$tmp" "$1" || rm -f "$tmp"; } 2>/dev/null
+}
+
+# __box_draft_read <file>: reads a file __box_draft_write wrote into DF_mode,
+# DF_readable, DF_rid and DF_at (empty without a stamp line), DF_text and
+# DF_saved (empty without their lines, which only a stamped file has) and
+# DF_rows. Fails when the file cannot be read.
+__box_draft_read() {
+  local l n=0 got=0
+  DF_mode='' DF_readable=0 DF_rid='' DF_at='' DF_text='' DF_saved='' DF_rows=''
+  [ -r "$1" ] || return 1
+  while IFS= read -r l || [ -n "$l" ]; do
+    n=$((n + 1))
+    case "$n" in
+      1) DF_mode="${l#mode=}"; continue ;;
+      2) DF_readable="${l#readable=}"; continue ;;
+    esac
+    if [ "$n" = 3 ] && [[ "$l" =~ ^round=([^[:space:]]+)\ at=([0-9]+)$ ]]; then
+      DF_rid="${BASH_REMATCH[1]}" DF_at="${BASH_REMATCH[2]}"; continue
+    fi
+    if [ "$n" -le 4 ] && [ "$got" = 0 ] && [ -n "$DF_rid" ] && [ "$DF_mode" = retype-pending ] && [ -z "$DF_text" ] && [[ "$l" == text=* ]]; then
+      DF_text="${l#text=}"
+      # (decoded: \\ is a backslash, \n a newline)
+      DF_text="${DF_text//\\\\/$'\x01'}"; DF_text="${DF_text//\\n/$'\n'}"; DF_text="${DF_text//$'\x01'/\\}"
+      continue
+    fi
+    if [ "$n" -le 5 ] && [ "$got" = 0 ] && [ -n "$DF_rid" ] && [ -z "$DF_saved" ] && [[ "$l" == saved=* ]] \
+        && { [ "$DF_mode" = retype ] || [ "$DF_mode" = retype-pending ]; }; then
+      DF_saved="${l#saved=}"; continue
+    fi
+    if [ "$got" = 1 ]; then DF_rows+=$'\n'"$l"; else DF_rows="$l" got=1; fi
+  done < "$1"
+  # (as $(sed ...) read them: trailing empty rows dropped)
+  while [[ "$DF_rows" == *$'\n' ]]; do DF_rows="${DF_rows%$'\n'}"; done
+  return 0
+}
+
+# __hw_box_cleared <backend words...>: waits up to 1 s for the box to read
+# empty (or a placeholder: nothing typed).
+__hw_box_cleared() {
+  local i
+  for i in 1 2 3 4 5 6 7 8 9 10; do
+    case "$(__mux_inputbox_state "$@")" in empty|placeholder) return 0 ;; esac
+    sleep 0.1
+  done
+  return 1
+}
+
+# __hw_box_rows <backend words...>: the box's rows now (no header), or fails.
+__hw_box_rows() {
+  local r
+  r="$(__mux_box_read "$2" "$3")" || return 1
+  case "$r" in *$'\n'*) printf '%s' "${r#*$'\n'}" ;; esac
+}
+
+# __hw_send_keys <backend words...> <key...>: the keys in send-keys calls of
+# at most 40 (2.1.346 ignores a whole send-keys of 64 keys or more).
+__hw_send_keys() {
+  local -a bw=("$1" "$2" "$3") k
+  shift 3
+  while [ "$#" -gt 0 ]; do
+    k=("${@:1:40}")
+    __mux_key "${bw[@]}" "${k[@]}" || return 1
+    shift "${#k[@]}"
+  done
+}
+
+# __hw_rows_below <backend words...>: how many box rows are below the cursor's
+# row (0 when it cannot be told).
+__hw_rows_below() {
+  local scr cur y n row
+  scr="$(tmux -S "$2" capture-pane -p -t "$3" 2>/dev/null)" || { echo 0; return; }
+  read -r _ cur _ <<< "$(tmux -S "$2" display-message -p -t "$3" '#{cursor_x} #{cursor_y} #{pane_in_mode}' 2>/dev/null)"
+  read -r n row _ <<< "$(printf '%s\n' "$scr" | __mux_box_scan $'\xe2\x9d\xaf\xc2\xa0' $'\xe2\x94\x80')"
+  case "$cur$n$row" in ''|*[!0-9]*) echo 0; return ;; esac
+  y=$((row + n - 1 - cur))
+  [ "$y" -ge 0 ] && [ "$y" -lt "$n" ] || y=0
+  echo "$y"
+}
+
+# __hw_clear <backend words...>: empties a box holding HW_DRAFT_ROWS. Ctrl+U
+# deletes only what is before the cursor in its line, so the cursor goes to
+# the last row first (one Down per row below it, never more: Down on the last
+# row recalls history) and to the end of it (Ctrl+E), then 2N-1 Ctrl+U for N
+# rows. That clears the rows from the last one up, so a round that stops short
+# leaves the first rows of the draft. Whether Down and Ctrl+E move by visual row
+# is not measured, so the box is read again after each round, and another round
+# goes out only when what is left is exactly the first rows of the draft (empty
+# rows at the end aside) and there is less of it than before. Anything else
+# (text the user typed meanwhile, a tail left mid-row) stops here: nothing the
+# draft did not have is ever cleared. 1 when it does not get empty.
+__hw_clear() {
+  local i k n below now left prevlen=-1 draft
+  local -a keys
+  draft=$'\n'"$HW_DRAFT_ROWS"$'\n'
+  for ((i = 0; i < 4; i++)); do
+    now="$(__hw_box_rows "$@")" || return 1
+    [ -n "${now//[$'\n ']/}" ] || return 0
+    if [ "$i" -gt 0 ]; then
+      left="$now"
+      while [[ "$left" == *$'\n' ]] || [[ "$left" =~ $'\n'' *'$ ]]; do left="${left%$'\n'*}"; done
+      [ "${draft:0:${#left}+2}" = $'\n'"$left"$'\n' ] || return 1
+      [ "${#left}" -lt "$prevlen" ] || return 1
+      prevlen=${#left}
+    else
+      prevlen=${#now}
+    fi
+    n="$(printf '%s\n' "$now" | wc -l)"
+    below="$(__hw_rows_below "$@")"
+    keys=()
+    for ((k = 0; k < below; k++)); do keys+=(Down); done
+    keys+=(C-e)
+    for ((k = 1; k < 2 * n; k++)); do keys+=(C-u); done
+    __hw_send_keys "$@" "${keys[@]}" || return 1
+    __hw_box_cleared "$@" && return 0
+  done
+  return 1
+}
+
+# __box_submit <text> <backend words...>: types <text> into a box the caller
+# has just emptied and then a CR, as two calls (the CR can fail on its own,
+# like __mux_send's). 0: both went through. 2: <text> did not go in: the box
+# still reads empty (nothing of it is there). 3: <text> may be in the box but
+# the CR did not go through: the box is read again and, when it holds exactly
+# <text> (__mux_box_text, every space removed on both sides), the CR is tried
+# once more; still no CR (or a box that holds anything else) is 3 and nothing
+# else is sent, so the caller must not press Ctrl+S (it would stash <text>
+# over the draft) or type anything after it.
+__box_submit() {
+  local t="$1" want got
+  shift
+  # (a caller's last look at the box right before <text> goes in, BOX_BEFORE_SUBMIT <backend words...>:
+  # the forced flow's start, which records a message queued meanwhile, #106)
+  [ -z "${BOX_BEFORE_SUBMIT:-}" ] || "$BOX_BEFORE_SUBMIT" "$@"
+  if ! __mux_type "$@" "$t"; then
+    # (read for up to 1 s, not once: a box still redrawing must not pass for one without <text>)
+    __hw_box_cleared "$@" && return 2
+    return 3
+  fi
+  __mux_cr "$@" && return 0
+  want="$(printf '%s' "$t" | LC_ALL=C tr -d ' \t\r\n')"
+  got="$(__mux_box_text "$2" "$3")" && [ "$got" = "$want" ] && __mux_cr "$@" && return 0
+  return 3
+}
+
+# __box_stash_send <text> <backend words...>: one Ctrl+S, then <text> (and a
+# CR, __box_submit) once the box reads empty within 1 s. 1: the box did not
+# get empty (a dialog that came up, the user typing): nothing is typed. 2: a
+# key could not be sent and nothing of <text> is in the box: Ctrl+S (nothing
+# happened), or <text>, and then a second Ctrl+S on the empty box pops the
+# stash back. 3: <text> went in but its CR did not: the draft stays in the
+# stash, no second Ctrl+S (it would put <text> in the stash in its place), so
+# the caller keeps its copy of the rows.
+__box_stash_send() {
+  local t="$1" rc
+  shift
+  __mux_key "$@" C-s || return 2
+  __hw_box_cleared "$@" || return 1
+  __box_submit "$t" "$@"; rc=$?
+  [ "$rc" = 2 ] && __mux_key "$@" C-s
+  return "$rc"
+}
+
+# __box_retype_send <text> <backend words...>: for a box the caller has just
+# read as HW_DRAFT_ROWS: clears it (__hw_clear), types <text> (and a CR,
+# __box_submit) and types HW_DRAFT_TEXT back at once, not after PreCompact,
+# once a stash Claude Code put back meanwhile is stashed again
+# (__box_settle_stash; when that fails the draft is only kept, rc 0).
+# 1: the box did not get empty, and what was cleared of the draft is typed
+# back (unless the box still shows it as it was). 2: <text> did not go in,
+# and the draft is typed back. 3: <text> went in but its CR did not: nothing
+# is typed after it (the draft would join it). Whenever the cleared draft
+# is not typed back (rc 3, or a type-back that fails), its text is kept in a
+# copy of its own (__box_save, path in BOX_SAVED_PATH) in BOX_SAVE_DIR, the
+# directory of the session whose box this is (the running hook's SDIR when
+# unset), so it is never lost.
+__box_retype_send() {
+  local t="$1" now rc
+  shift
+  if ! __hw_clear "$@"; then
+    now="$(__hw_box_rows "$@")" && [ "$now" = "$HW_DRAFT_ROWS" ] && return 1
+    __box_type_back "$@"
+    return 1
+  fi
+  __box_submit "$t" "$@"; rc=$?
+  if [ "$rc" = 0 ] && ! __box_settle_stash "$@"; then
+    __box_save
+    return 0
+  fi
+  case "$rc" in
+    0|2) __box_type_back "$@" ;;
+    *) __box_save ;;
+  esac
+  return "$rc"
+}
+
+# __box_settle_stash <backend words...>: right after the CR of a /compact that
+# a running turn queues, Claude Code 2.1.346 puts the user's own stash back
+# into the empty box (#102: about 16 ms later), so a draft typed back would be
+# joined to it and the stash emptied. For up to 0.5 s the box is read: empty
+# (or only the queued-message line) waits on; text with the stash hint still
+# shown is the user typing, and text with the hint gone counts as the stash
+# coming back only when nothing hides the hint, that is the notification row
+# right above the box is blank or right-aligned (Claude Code's own hints such
+# as `ctrl+y to paste deleted text · draft restored`), not a left-aligned
+# notification such as `tmux focus-events off · …`, which can hide the hint
+# while the user types.
+# Only then one Ctrl+S puts it back into the stash. 0 when the box can take
+# the draft (it stayed empty, or the stash went back), 1 when it cannot (the
+# user's text, or a stash that would not go back): nothing is typed and the
+# caller keeps the draft's copy.
+__box_settle_stash() {
+  local i
+  for ((i = 0; i < 5; i++)); do
+    sleep 0.1
+    __box_stash_look "$2" "$3" || continue
+    [ "$BOX_EMPTY" = 1 ] && continue
+    [ "$BOX_HINT" = 0 ] && [ "$BOX_NOTE_CLEAR" = 1 ] || return 1
+    __mux_key "$@" C-s || return 1
+    # (the box then shows the queued /compact's "Press up to edit queued messages", which
+    # __mux_inputbox_state reads as queued, so emptiness is read here: no text, the hint back)
+    for ((i = 0; i < 10; i++)); do
+      sleep 0.1
+      __box_stash_look "$2" "$3" && [ "$BOX_HINT" = 1 ] && [ "$BOX_EMPTY" = 1 ] && return 0
+    done
+    return 1
+  done
+  return 0
+}
+
+# __box_stash_look <socket> <pane>: from one capture, BOX_HINT (1: the stash
+# hint is shown), BOX_EMPTY (1: no text in the box, its queued-message line
+# counting as none) and BOX_NOTE_CLEAR (1: the notification row right above
+# the box's top rule is blank or right-aligned); 1 when no box is found.
+__box_stash_look() {
+  local scr st b n row
+  scr="$(tmux -S "$1" capture-pane -p -t "$2" 2>/dev/null)" || return 1
+  st="$(printf '%s\n' "$scr" | __mux_box_scan $'\xe2\x9d\xaf\xc2\xa0' $'\xe2\x94\x80')"
+  [ -n "$st" ] || return 1
+  read -r n row _ <<< "$st"
+  b="$(printf '%s\n' "$scr" | __mux_box_scan $'\xe2\x9d\xaf\xc2\xa0' $'\xe2\x94\x80' rows)"
+  read -r BOX_HINT _ <<< "${b%%$'\n'*}"
+  case "$b" in *$'\n'*) b="${b#*$'\n'}" ;; *) b='' ;; esac
+  BOX_EMPTY=0
+  { [ -z "$b" ] || [[ "$b" =~ $SMART_COMPACT_QUEUED_BOX_RE ]]; } && BOX_EMPTY=1
+  BOX_NOTE_CLEAR=0
+  [ "$row" -ge 2 ] 2>/dev/null || return 0
+  b="$(printf '%s\n' "$scr" | sed -n "$((row - 1))p")"
+  # (blank, or right-aligned like the hints Claude Code draws there, e.g. `ctrl+y to paste deleted text`)
+  { [[ "$b" =~ ^[[:space:]]*$ ]] || [[ "$b" == '          '* ]]; } && BOX_NOTE_CLEAR=1
+  return 0
+}
+
+# __box_type_back <backend words...>: puts HW_DRAFT_TEXT back into the box
+# (__mux_put: pasted when it has more than one line), or keeps it (__box_save)
+# when that fails.
+__box_type_back() {
+  __mux_put "$@" "$HW_DRAFT_TEXT" && return 0
+  __box_save
+  return 1
+}
+
+# __draft_save <text> [<dir>]: keeps <text> in a file of its own,
+# <dir>/smart-compact-draft-saved.<YYYYmmdd-HHMMSS>.<random> (<dir> defaults to
+# the running hook's SDIR), readable by the user only (0600), and prints its
+# path. One file per draft, so a later one never replaces an earlier one that
+# was not read yet, and #95's smart-compact-typeback is a different file.
+__draft_save() {
+  local d="${2:-${SDIR:-}}" f
+  [ -n "$d" ] || return 1
+  f="$(umask 077; mkdir -p "$d" 2>/dev/null && mktemp "$d/smart-compact-draft-saved.$(date +%Y%m%d-%H%M%S).XXXXXX" 2>/dev/null)" || return 1
+  printf '%s\n' "$1" > "$f" 2>/dev/null || { rm -f "$f"; return 1; }
+  printf '%s' "$f"
+}
+
+# __draft_saved_ok <path> <dir>: true when <path> is one of __draft_save's
+# copies in <dir>: its directory is exactly <dir> and its name is
+# smart-compact-draft-saved.<something> with no `/` and no `..` in it. A
+# `saved=` line read from a file is used (deleted, named) only then.
+__draft_saved_ok() {
+  local b="${1##*/}"
+  [ -n "$1" ] && [ -n "$2" ] && [ "${1%/*}" = "$2" ] || return 1
+  [[ "$b" == smart-compact-draft-saved.?* ]] && [[ "$b" != *..* ]] && [[ "${1#"$2"/}" != */* ]]
+}
+
+# __box_save: HW_DRAFT_TEXT kept with __draft_save in BOX_SAVE_DIR, the copy's
+# path in BOX_SAVED_PATH (the caller resets it and names it in its note).
+__box_save() {
+  BOX_SAVED_PATH="$(__draft_save "$HW_DRAFT_TEXT" "${BOX_SAVE_DIR:-}")"
+}
+
+# __box_pending_type_back <dir> <round id> <backend words...>: when <dir>'s
+# smart-compact-draft is a retype-pending of round <id> (__box_draft_write),
+# the /compact it was waiting for has just been submitted: its text is typed
+# back and the file becomes a plain retype, compared after the compact by
+# that session's PostCompact, which removes the saved copy (`saved=`) only
+# once it finds the draft in the box. A type-back that fails leaves the file
+# pending (that PostCompact tries again). 1 when there was nothing to do.
+__box_pending_type_back() {
+  local d="$1" rid="$2" f
+  shift 2
+  f="$d/smart-compact-draft"
+  __box_draft_read "$f" && [ "$DF_mode" = retype-pending ] && [ "$DF_rid" = "$rid" ] && [ -n "$DF_text" ] || return 1
+  __draft_saved_ok "$DF_saved" "$d" || DF_saved=''
+  __mux_put "$@" "$DF_text" || return 0
+  HW_PLAN=retype HW_DRAFT_READABLE="$DF_readable" HW_DRAFT_ROWS="$DF_rows" HW_DRAFT_TEXT="$DF_text" BOX_SAVED_PATH="$DF_saved"
+  __box_draft_write "$f" "$DF_rid" "$DF_at"
+  return 0
+}
+
+# ---- the input box's text, laid out the way Claude Code wraps it (#96) ----
+# Claude Code 2.1.336 (spike, 100-column pane): column 0 of the first box row
+# is ❯, column 1 U+00A0, the text starts at column 2; continuation rows start
+# with 2 spaces and the 2 rightmost columns stay empty, so the text is the pane
+# width minus 4 wide. Each line is wrapped word by word, the words being what
+# lies between single spaces (Claude Code 2.1.346, measured by #102: wrap-ansi
+# in hard mode). A word that does not fit what is left of the row but fits a
+# whole row moves to the next row, and the space before it stays behind
+# (trailing, so not seen). A word wider than a row is cut where it stands,
+# right after what the row already holds, unless starting it on the next row
+# saves a cut; then it starts there. Spaces that would start a wrapped row are
+# dropped, while the spaces a line starts with are kept. capture-pane drops
+# trailing spaces, so the screen cannot tell a typed newline from a wrap: the
+# original is laid out and compared row by row instead of rebuilt from the
+# screen. A CJK character is 2 cells and never split: one that does not fit
+# goes to the next row (2.1.346: 48 fill a 96-cell row). Byte-based awk
+# (LC_ALL=C) with its own UTF-8 decoding, so no UTF-8 locale is needed.
+__BOX_AWK_U8='
+function u8init(   i) { for (i = 1; i < 256; i++) ORD[sprintf("%c", i)] = i }
+function u8wide(cp) {
+  return (cp >= 4352 && cp <= 4447) || (cp >= 11904 && cp <= 12350) \
+    || (cp >= 12353 && cp <= 13311) || (cp >= 13312 && cp <= 19903) \
+    || (cp >= 19968 && cp <= 40959) || (cp >= 40960 && cp <= 42191) \
+    || (cp >= 44032 && cp <= 55203) || (cp >= 63744 && cp <= 64255) \
+    || (cp >= 65072 && cp <= 65103) || (cp >= 65280 && cp <= 65376) \
+    || (cp >= 65504 && cp <= 65510) || (cp >= 127744 && cp <= 128591) \
+    || (cp >= 129280 && cp <= 129535) || (cp >= 131072 && cp <= 262141)
+}
+# u8split <s>: CH[1..n] the characters of s, WD[1..n] their cells; returns n
+function u8split(s,   n, i, j, len, b, k, c, cp) {
+  n = 0; i = 1; len = length(s)
+  while (i <= len) {
+    b = ORD[substr(s, i, 1)]
+    if (b >= 240) k = 4; else if (b >= 224) k = 3; else if (b >= 192) k = 2; else k = 1
+    c = substr(s, i, k)
+    if (k == 1) cp = b; else if (k == 2) cp = b % 32; else if (k == 3) cp = b % 16; else cp = b % 8
+    for (j = 2; j <= k; j++) cp = cp * 64 + ORD[substr(c, j, 1)] % 64
+    n++; CH[n] = c; WD[n] = u8wide(cp) ? 2 : 1
+    i += k
+  }
+  return n
+}
+function rtrim(s) { sub(/ +$/, "", s); return s }
+# layout <text> <width>: ROWS[1..m] the rows of the text, trailing spaces
+# trimmed; returns m. Each newline starts a row, an empty line is an empty row.
+# The rules are in the comment above; RN, RC and PUSHED are the row being
+# filled, its cells and whether this line has wrapped yet.
+function newrow() { ROWS[++M] = rtrim(RN); RN = ""; RC = 0; PUSHED = 1 }
+function layout(t, w,   nl, L, k, n, i, j, x, lw, rem) {
+  M = 0
+  if (t == "") return 0
+  nl = split(t, L, "\n")
+  for (k = 1; k <= nl; k++) {
+    n = u8split(L[k])
+    if (n == 0) { ROWS[++M] = ""; continue }
+    RN = ""; RC = 0; PUSHED = 0
+    for (i = 1; ; i = j + 1) {
+      lw = 0
+      for (j = i; j <= n && CH[j] != " "; j++) lw += WD[j]
+      if (i > 1) {
+        if (RC >= w) newrow()
+        if (RC > 0 || !PUSHED) { RN = RN " "; RC++ }
+      }
+      if (lw > w) {
+        rem = w - RC
+        if (int((lw - 1) / w) < 1 + int((lw - rem - 1) / w)) newrow()
+        for (x = i; x < j; x++) {
+          if (RC + WD[x] > w) newrow()
+          RN = RN CH[x]; RC += WD[x]
+          if (RC == w && x < j - 1) newrow()
+        }
+      } else {
+        if (RC + lw > w && RC > 0 && lw > 0) newrow()
+        for (x = i; x < j; x++) RN = RN CH[x]
+        RC += lw
+      }
+      if (j > n) break
+    }
+    ROWS[++M] = rtrim(RN)
+  }
+  return M
+}
+'
+
+# __box_render <width> < text: the rows the input box shows for the text, one
+# per line (see above).
+__box_render() {
+  IC_TXT="$(cat; printf x)" IC_W="$1" LC_ALL=C awk "$__BOX_AWK_U8"'
+    BEGIN { u8init(); t = ENVIRON["IC_TXT"]; t = substr(t, 1, length(t) - 1)
+      w = ENVIRON["IC_W"] + 0; if (w < 2) w = 2
+      m = layout(t, w); for (k = 1; k <= m; k++) print ROWS[k] }'
+}
+
+# __box_unwrap <width> < rows: the text the box rows show, or rc 1 when it
+# cannot be told. A row break is a hard cut when the row has no space and is
+# full (or one cell short with a wide character next), else a wrap at a dropped
+# space, which needs the next word not to have fitted on the row; a break that
+# is neither is a typed newline, kept as one (#99). All three are judged at
+# this width only: rows another (narrower) width laid out read their wraps as
+# newlines, which is taken (#107) rather than waiting, so a first row that is
+# the widest (`fix the bug` / `thanks`) is read too. A `[Pasted text …]`
+# placeholder is not the text. The answer laid out again must give the same
+# rows. A full row that
+# holds a space, where joining it to the next row with no space (one word
+# wider than a row, cut where it stands) lays out to the same rows, cannot be
+# told apart: it is read as a cut when the characters on both sides of the
+# break are wide (a CJK run), else as a space (#102, spec: never refused). Three cases read
+# wrong and lay out to the same rows: a space typed right at a full row's edge
+# (read as a hard cut), extra spaces at a break (read as one) and a newline
+# typed where a wrap could also be (read as a wrap, so a space).
+__box_unwrap() {
+  IC_TXT="$(cat; printf x)" IC_W="$1" IC_PASTED="$SMART_COMPACT_PASTED_RE" LC_ALL=C awk "$__BOX_AWK_U8"'
+    function cells(s,   n, i, c) { n = u8split(s); c = 0; for (i = 1; i <= n; i++) c += WD[i]; return c }
+    function firstwide(s) { return u8split(s) > 0 && WD[1] == 2 }
+    function lastwide(s,   n) { n = u8split(s); return n > 0 && WD[n] == 2 }
+    function firstword(s) { sub(/ .*/, "", s); return s }
+    # joined(<k>): the rows joined by S[], with break <k> (0: none) joined with no space
+    function joined(cut,   i, o) { o = R[1]; for (i = 1; i < n; i++) o = o (i == cut ? "" : S[i]) R[i + 1]; return o }
+    function same(o,   i) { if (layout(o, w) != n) return 0; for (i = 1; i <= n; i++) if (ROWS[i] != R[i]) return 0; return 1 }
+    BEGIN { u8init(); t = ENVIRON["IC_TXT"]; t = substr(t, 1, length(t) - 1)
+      w = ENVIRON["IC_W"] + 0; if (w < 2) w = 2
+      n = split(t, R, "\n")
+      if (n == 0) exit 1
+      pj = R[1]; for (k = 2; k <= n; k++) pj = pj " " R[k]
+      if (pj ~ ENVIRON["IC_PASTED"]) exit 1
+      for (k = 1; k < n; k++) {
+        c = cells(R[k]); full = c == w || (c == w - 1 && firstwide(R[k + 1]))
+        if (index(R[k], " ") == 0 && full) S[k] = ""
+        else if (c + 1 + cells(firstword(R[k + 1])) > w) { S[k] = " "; if (full) FW[k] = 1 }
+        else S[k] = "\n"
+      }
+      # (#102) a full row with a space read as a wrap: when the row below can also be the rest of one
+      # word wider than a row, cut right there, both texts give these rows. Not refused (spec, the
+      # user'"'"'s 2026-12-13 decision): a wide character on both sides of the break makes it a cut
+      # (no space, as in a CJK run), anything else stays a space
+      for (k = 1; k < n; k++) if (FW[k] && lastwide(R[k]) && firstwide(R[k + 1])) {
+        S[k] = ""; if (!same(joined(0))) S[k] = " "
+      }
+      out = joined(0)
+      if (!same(out)) exit 1
+      printf "%s", out
+    }'
+}
+
+# ---- `[Pasted text …]` placeholders (#99) ----
+# Claude Code 2.1.346 (spike E4, E11): a bracketed paste with 3 or more newlines
+# (4 lines, or 3 lines and a final newline) shows in the box as
+# `[Pasted text #N +M lines]`, M its newlines, and a single line over 800
+# characters as `[Pasted text #N]`; anything less goes in as text. Pasting the
+# same text again while the placeholder is in the box expands it in place (one
+# copy). A blocked prompt that held such a paste comes back to the box as its
+# placeholder, while the hook got the text inside `<pasted_content id="…">`
+# wrappers (spike E1b, see __pasted_split for the exact shape).
+
+# __pasted_find < rows: one line "N M" per placeholder in the box's rows, in
+# order (M is - for `[Pasted text #N]`). The rows are joined by a space, so a
+# placeholder wrapped at one of its spaces is found too.
+__pasted_find() {
+  LC_ALL=C awk '{ t = (NR == 1 ? $0 : t " " $0) }
+    END { while (match(t, /\[Pasted text #[0-9]+( \+[0-9]+ lines)?\]/)) {
+        s = substr(t, RSTART + 14, RLENGTH - 15); t = substr(t, RSTART + RLENGTH)
+        n = s; sub(/ .*/, "", n); m = "-"
+        if (index(s, "+")) { m = s; sub(/^[0-9]+ \+/, "", m); sub(/ lines$/, "", m) }
+        print n, m } }'
+}
+
+# __pasted_expect <text>: prints the M a bracketed paste of <text> shows as
+# (__pasted_find's second field: its newlines, or - for one long line); rc 1
+# when it goes in as text. Characters, not bytes, are counted.
+__pasted_expect() {
+  IC_TXT="$1" LC_ALL=C awk "$__BOX_AWK_U8"'
+    BEGIN { u8init(); t = ENVIRON["IC_TXT"]; nl = gsub(/\n/, "&", t)
+      if (nl >= 3) { print nl; exit 0 }
+      if (nl == 0 && u8split(t) > 800) { print "-"; exit 0 }
+      exit 1 }'
+}
+
+# __pasted_split <prompt>: PASTED_TEXT, the prompt as the box shows it with
+# every placeholder expanded (each wrapper replaced by its text), and
+# PASTED_PARTS, the pasted texts in order. A wrapper without its closing tag is
+# left as it is. Claude Code 2.1.346 (#102) writes each placeholder as
+# `\n\n<open>\n<text>\n<close>\n` and one more `\n` when text follows that
+# does not start with a newline, so a newline typed right after a paste reads
+# the same as none: it is taken as none, and such a box then differs. A paste
+# that ended in a newline loses it (`<text>\n<close>`): its placeholder's line
+# count no longer matches, so it is not pasted again (__hw_expand).
+__pasted_split() {
+  local p="$1" pre rest id close body
+  PASTED_TEXT='' PASTED_PARTS=()
+  while [[ "$p" == *'<pasted_content id="'* ]]; do
+    pre="${p%%<pasted_content id=\"*}"
+    rest="${p#*<pasted_content id=\"}"
+    id="${rest%%\"*}"
+    rest="${rest#*\"}"
+    [ "${rest:0:1}" = '>' ] || break
+    rest="${rest:1}"
+    close="</pasted_content id=\"$id\">"
+    [[ "$rest" == *"$close"* ]] || break
+    body="${rest%%"$close"*}"
+    rest="${rest#*"$close"}"
+    pre="${pre%$'\n\n'}" body="${body#$'\n'}" body="${body%$'\n'}" rest="${rest#$'\n'}"
+    # (the one more newline Claude Code puts before text that follows, unless that is the next wrapper)
+    [[ "$rest" == $'\n\n<pasted_content id="'* ]] || rest="${rest#$'\n'}"
+    PASTED_TEXT+="$pre$body"
+    PASTED_PARTS+=("$body")
+    p="$rest"
+  done
+  PASTED_TEXT+="$p"
 }

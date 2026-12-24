@@ -1,0 +1,31 @@
+
+
+❯ abc
+
+● ok done.
+
+✻ Worked for 0s · done 6:59 PM
+
+❯ m
+
+● Declined to answer Claude's questions:
+  ⎿  · Which color? (Red / Blue)
+
+❯ line 1
+  m
+
+● Declined to answer Claude's questions:
+  ⎿  · Which color? (Red / Blue)
+
+❯ m
+
+● Declined to answer Claude's questions:
+  ⎿  · Which color? (Red / Blue)
+
+────────────────────────────────────────────────────────────────────────────────────────────────────
+❯ line 1
+  line 2
+  line 3XYZ qq
+────────────────────────────────────────────────────────────────────────────────────────────────────
+  ⏸ manual mode on
+cursor=14,27

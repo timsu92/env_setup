@@ -1,0 +1,31 @@
+
+❯ p1
+  p2
+  p3
+  p4
+  p5
+
+● ok done.
+
+✻ Churned for 0s · done 6:56 PM
+
+❯ m
+
+● Declined to answer Claude's questions:
+  ⎿  · Which color? (Red / Blue)
+
+❯ m
+
+● Declined to answer Claude's questions:
+  ⎿  · Which color? (Red / Blue)
+
+❯ m
+
+● Declined to answer Claude's questions:
+  ⎿  · Which color? (Red / Blue)
+
+────────────────────────────────────────────────────────────────────────────────────────────────────
+❯ XYZ qq
+────────────────────────────────────────────────────────────────────────────────────────────────────
+  ⏸ manual mode on
+cursor=8,27

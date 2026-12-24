@@ -7,7 +7,9 @@ BASH_BIN="$(command -v bash)"
 UID_N="$(id -u)"
 T="$(mktemp -d)"
 HD="$T/hints"
-FAKE_EMAIL="statusline-test@example.invalid"
+# (the pid in it: the cache below sits at a fixed path outside $T, and copies of this test run in parallel would
+# otherwise write and delete each other's)
+FAKE_EMAIL="statusline-test-$$@example.invalid"
 CACHE="/tmp/claude-$UID_N/ratelimit-$FAKE_EMAIL"
 # The old ratelimit cache lived in /tmp/claude-<uid>/, which a fresh test container lacks:
 # make it so the cache rows below can write a cache, and remove it again if made here.
@@ -267,10 +269,18 @@ EOF
   case "$TXT" in *"Paused, resuming in"*) check $mode "pause segment still shown" 1 ;; *) check $mode "pause segment still shown" 0 "missing" ;; esac
 
   # spinner behaviour is unchanged by the shared stamp loader
+  # A whole frame followed by its space, compared as a string: a grep bracket
+  # expression of the frames matches any of their bytes outside a UTF-8 locale,
+  # so a broken one-byte frame passed when run as root in a bare container.
+  has_spinner_frame() {
+    local f
+    for f in ⠋ ⠙ ⠹ ⠸ ⠼ ⠴ ⠦ ⠧ ⠇ ⠏; do case "$1" in *"$f "*) return 0 ;; esac; done
+    return 1
+  }
   render $mode 40 50 idle "$T/c-fresh.json"
   case "$TXT" in *"🧊"*) check $mode "idle turn still shows the elapsed/idle segment" 1 ;; *) check $mode "idle turn still shows the elapsed/idle segment" 0 "no idle glyph" ;; esac
   render $mode 40 50 running "$T/c-fresh.json"
-  case "$TXT" in *"🧊"*) check $mode "running turn shows spinner, not idle segment" 0 "idle glyph present" ;; *) printf '%s' "$TXT" | sed -n 1p | grep -qE '[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏]' && check $mode "running turn shows spinner, not idle segment" 1 || check $mode "running turn shows spinner, not idle segment" 0 "no spinner glyph" ;; esac
+  case "$TXT" in *"🧊"*) check $mode "running turn shows spinner, not idle segment" 0 "idle glyph present" ;; *) has_spinner_frame "$(printf '%s' "$TXT" | sed -n 1p)" && check $mode "running turn shows spinner, not idle segment" 1 || check $mode "running turn shows spinner, not idle segment" 0 "no spinner glyph" ;; esac
 
   # ---- Task 3 rows (age and stale look) ----
   if [ -n "${STAGE3:-}" ]; then
@@ -379,9 +389,30 @@ EOF2
   hcheck "hint: idle writes nothing" "$([ ! -e "$HF" ] && echo 1)" "written"
   render $mode 41 51 none "$T/h-ok.json"
   hcheck "hint: no stamps writes nothing" "$([ ! -e "$HF" ] && echo 1)" "written"
+  # #72: a non-ok account (cswap hands over lastGoodUsage) still gets the hint for
+  # a window whose not yet passed lastGoodUsage reset equals Claude Code's.
   hjson 95 $E5 10 $E7 relogin_required > "$T/h-lg.json"
   render $mode 41 51 running "$T/h-lg.json"
-  hcheck "hint: lastgood line writes nothing" "$([ ! -e "$HF" ] && echo 1)" "written"
+  hcheck "hint: lastgood line writes the matching windows" "$([ "$(cat "$HF" 2>/dev/null)" = "41 $E5 51 $E7" ] && echo 1)" "'$(cat "$HF" 2>&1)'"
+  rm -rf "$HD"
+  render $mode 41 51 idle "$T/h-lg.json"
+  hcheck "hint: lastgood line idle writes nothing" "$([ ! -e "$HF" ] && echo 1)" "written"
+  rm -rf "$HD"
+  hjson 50 $E5 10 $E7 token_expired > "$T/h72.json"
+  render $mode 99 10 running "$T/h72.json"
+  hcheck "e2e: non-ok account at 50% gets stdin's 99% as its hint" "$([ "$(cat "$HF" 2>/dev/null)" = "99 $E5 10 $E7" ] && echo 1)" "'$(cat "$HF" 2>&1)'"
+  hcheck "e2e: that hint makes the helper switch away" "$([ "$(hhelper "$T/h72.json")" = "switch 2" ] && echo 1)" "$(hhelper "$T/h72.json")"
+  # Just switched to a non-ok account: Claude Code's stdin is still the previous
+  # account's (frozen at 98%, other resets), so nothing is written for this one.
+  rm -rf "$HD"
+  hjson 50 $((E5+100)) 10 $((E7+100)) token_expired > "$T/h72-sw.json"
+  render $mode 98 10 running "$T/h72-sw.json"
+  hcheck "hint: lastgood, previous account's frozen stdin (other resets) is not written" "$([ ! -e "$HF" ] && [ "$(hhelper "$T/h72-sw.json")" = ok ] && echo 1)" "'$(cat "$HF" 2>&1)' $(hhelper "$T/h72-sw.json")"
+  # A lastGoodUsage window whose reset has passed is not data: nothing written.
+  rm -rf "$HD"
+  hjson 50 $((NOW-60)) 10 $((NOW-60)) token_expired > "$T/h72-past.json"
+  S_R5=$((NOW-60)) S_R7=$((NOW-60)) render $mode 99 99 running "$T/h72-past.json"
+  hcheck "hint: lastgood window already reset is not written" "$([ ! -e "$HF" ] && echo 1)" "'$(cat "$HF" 2>&1)'"
   echo '{"accounts":[{"number":1,"active":true,"usageStatus":"ok","disabled":false,"usage":{"fiveHour":{"pct":5,"resetsAt":"'"$(hts $E5)"'"},"sevenDay":{"pct":5,"resetsAt":"'"$(hts $E7)"'"}},"usageAgeSeconds":3}]}' > "$T/h-noemail.json"
   render $mode 41 51 running "$T/h-noemail.json"
   hcheck "hint: account without email writes nothing" "$([ -z "$(ls "$HD" 2>/dev/null)" ] && echo 1)" "$(ls "$HD" 2>&1)"

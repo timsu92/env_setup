@@ -1,0 +1,31 @@
+  Did not run 1 call
+  ⎿  $ X=/tmp/a; touch "$X" && echo done
+  ⎿  Interrupted · What should Claude do instead?
+
+❯ m
+
+● Declined to answer Claude's questions:
+  ⎿  · Which color? (Red / Blue)
+
+❯ m
+
+  Did not run 1 call
+  ⎿  $ X=/tmp/a; touch "$X" && echo done
+  ⎿  Interrupted · What should Claude do instead?
+
+∷ UserPromptSubmit operation blocked by hook:
+  已處理 (spike)
+
+  Original prompt: BLOCKME alpha
+
+∷ UserPromptSubmit operation blocked by hook:
+  已處理 (spike)
+
+  Original prompt: BLOCKME first
+
+────────────────────────────────────────────────────────────────────────────────────────────────────
+❯ typed during hook
+  BLOCKME first
+────────────────────────────────────────────────────────────────────────────────────────────────────
+  ⏸ manual mode on
+cursor=15,27

@@ -425,13 +425,14 @@ __pid_alive() {
 # whose PostCompact is gone has (SIGKILL runs no trap). The forced queued has no timeout, because a
 # long tool call or a subagent may keep the turn going for any length of time. The planned to-compact
 # and continuing do not run out while <box_wait_pid> runs (the key typed for them waits for the box to
-# show it, up to SMART_COMPACT_TYPED_WAIT_SEC); without it their seconds apply.
+# show it, up to SMART_COMPACT_TYPED_WAIT_SEC), nor does stopped (its follower waits for the user in
+# tmux's copy mode); without it their seconds apply.
 __phase_expired() {
   local ttl
   case "$1:$3:${7:-0}" in
-    forced:queued:0|forced:stopping:0|planned:to-compact:0|planned:continuing:0) ;;
+    forced:queued:0|forced:stopping:0|planned:to-compact:0|planned:continuing:0|planned:stopped:0) ;;
     forced:queued:*|forced:stopping:*) ! __pid_alive "$7" "${8:-0}"; return ;;
-    planned:to-compact:*|planned:continuing:*) ! __pid_alive "$7" "${8:-0}" || return 1 ;;
+    planned:to-compact:*|planned:continuing:*|planned:stopped:*) ! __pid_alive "$7" "${8:-0}" || return 1 ;;
   esac
   if [ "$3" = waiting ]; then
     { [ -n "$5" ] && [ "$5" != 0 ]; } || return 0

@@ -955,9 +955,10 @@ __on_stop() {
 }
 
 # idle_prompt while stopped: /compact, or 繼續 when the budget has room again. The box is checked last,
-# right before the lock, so nothing slow sits between the check and the keys.
+# right before the lock, so nothing slow sits between the check and the keys. A user reading the pane in
+# tmux's copy mode is waited for by a follower (__planned_copy_follow).
 __on_notification() {
-  local backend box acc='' budget n next text
+  local backend rc
   local -a bw
   [ "$(__hook_field notification_type)" = idle_prompt ] || return 0
   __state_read "$SDIR"
@@ -968,6 +969,17 @@ __on_notification() {
     return 0
   fi
   read -r -a bw <<< "$backend"
+  __planned_idle_go "${bw[@]}"; rc=$?
+  [ "$rc" = 3 ] || return 0
+  __planned_copy_follow "${bw[@]}"
+}
+
+# __planned_idle_go <backend words...>: the budget, then the box, then /compact or 繼續 (or paused, or a
+# takeover). rc 3, with nothing changed: the user is in tmux's copy mode and not idle in it for
+# SMART_COMPACT_TMUX_COPY_MODE_IDLE_SEC yet (once idle, the look leaves it). In the follower
+# (PLANNED_FOLLOWER=1) nothing is typed unless box_wait_pid is still the follower.
+__planned_idle_go() {
+  local box acc='' budget n next text again rc
   __get_cur
   [ -x "$__HELPER_PATH" ] && acc="$("$__HELPER_PATH" accounts 2>/dev/null)"
   n=''
@@ -976,7 +988,14 @@ __on_notification() {
     *) budget="$(__budget_tasks "$(__hist_path)" "$CUR" "$acc")"; n="${budget%% *}" ;;
   esac
   case "$n" in ''|*[!0-9]*) n='' ;; esac
-  box="$(__mux_inputbox_state "${bw[@]}")"
+  for again in 0 1; do
+    box="$(BOX_LEAVE_COPY_MODE=idle BOX_COPY_MODE_DIR="$SDIR" __mux_inputbox_state "$@")"
+    [ "$box" = unsure ] || break
+    # (rc 2: copy mode was left right after that look: look once more)
+    BOX_LEAVE_COPY_MODE=idle BOX_COPY_MODE_DIR="$SDIR" __box_copy_waiting "$@"; rc=$?
+    [ "$rc" != 0 ] || return 3
+    [ "$rc" = 2 ] || break
+  done
   case "$box" in
     empty|placeholder) ;;
     draft|queued) __planned_pause stopped || true; return 0 ;;
@@ -996,15 +1015,94 @@ __on_notification() {
   # it as standby and may nudge it, so our own /compact would compact twice. This re-read is also what
   # keeps the forced flow's queued or a pause from meeting our keys.
   __phase_ttl_check "$(date +%s)" || true
-  if [ "$SC_phase" != stopped ] || ! __planned_owns; then
+  if [ "$SC_phase" != stopped ] || ! __planned_owns \
+     || { [ "${PLANNED_FOLLOWER:-0}" = 1 ] && [ "$SC_box_wait_pid" != "$BASHPID" ]; }; then
     __state_write "$SDIR"
     __unlock
     return 0
   fi
   __phase_set "$next"
+  # (the follower's wait is over: to-compact and continuing time out by their own rule again)
+  [ "$SC_box_wait_pid" != "$BASHPID" ] || SC_box_wait_pid=0 SC_box_wait_start=0
   __state_write "$SDIR"
   __unlock
-  BOX_ON_PAUSE=__planned_box_pause __mux_send "${bw[@]}" "$text" || true
+  BOX_ON_PAUSE=__planned_box_pause __mux_send "$@" "$text" || true
+}
+
+# __planned_copy_follow <backend words...>: a follower waits for the user in copy mode, its pid in box_wait_pid so
+# stopped does not time out meanwhile (__phase_expired). One that cannot start or be recorded is a takeover, as an
+# unreadable box is; a live follower already there goes on waiting alone.
+__planned_copy_follow() {
+  local fpid got=0
+  fpid="$(__planned_spawn_copy_wait "$@")"
+  if [ -n "$fpid" ] && __lock "$LOCK"; then
+    __state_read "$SDIR"
+    if __phase_ttl_check "$(date +%s)"; then
+      __state_write "$SDIR"
+    elif [ "$SC_phase" = stopped ] && __planned_owns; then
+      if [ "$SC_box_wait_pid" = 0 ] || ! __pid_alive "$SC_box_wait_pid" "${SC_box_wait_start:-0}"; then
+        SC_box_wait_pid="$fpid" SC_box_wait_start="$(__proc_start "$fpid")"
+        ! __state_write "$SDIR" || got=1
+      else
+        got=2
+      fi
+    fi
+    __unlock
+  fi
+  [ "$got" = 1 ] && return 0
+  [ -z "$fpid" ] || kill "$fpid" 2>/dev/null
+  [ "$got" = 2 ] && return 0
+  echo "smart-compact: the input box is in copy mode, but no follower could wait for it; taking over" >&2
+  __planned_takeover stopped 1 || true
+}
+
+# __planned_spawn_copy_wait <backend words...>: __planned_copy_wait in a process group of its own that ignores SIGHUP
+# and does not hold the hook's stdout, so the hook ends at once (as the forced flow's followers). Prints its pid.
+__planned_spawn_copy_wait() {
+  local cpid cstart
+  PLANNED_FLOW_PID=$$
+  cpid="$(__proc_claude_pid)"
+  cstart="$([ -n "$cpid" ] && __proc_start "$cpid")"
+  ( set -m
+    ( trap - EXIT TERM; trap '' HUP; __RC_FILE=''; PLANNED_FOLLOWER=1
+      SC_CLAUDE_PID="$cpid" SC_CLAUDE_START="$cstart"
+      echo "smart-compact: copy mode follower started (pid $BASHPID)" >&2
+      __planned_copy_wait "$@"; echo "smart-compact: copy mode follower done" >&2 ) \
+      </dev/null >>"$SDIR/smart-compact-restore.log" 2>&1 &
+    printf '%s' "$!" ) </dev/null 2>/dev/null
+}
+
+# __planned_copy_mine <pid>: on a fresh read, the flow still waits in stopped with <pid> as its follower.
+__planned_copy_mine() {
+  __state_read "$SDIR"
+  [ "$SC_phase" = stopped ] && __planned_owns && [ "$SC_box_wait_pid" = "$1" ]
+}
+
+# __planned_copy_wait <backend words...>: the follower. Once the hook is over it asks tmux every 0.05 s whether the
+# pane is still in copy mode (a look at its mode only), and every SMART_COMPACT_BOX_POLL_SEC runs the idle check
+# (which leaves copy mode once the user was idle long enough). Out of copy mode it does what idle_prompt does
+# (__planned_idle_go). It lets go once the phase is not this flow's stopped with it as box_wait_pid, or claude is gone.
+__planned_copy_wait() {
+  local me=$BASHPID end next rc poll
+  end=$(( $(date +%s) + 10 ))
+  while kill -0 "$PLANNED_FLOW_PID" 2>/dev/null && [ "$(date +%s)" -lt "$end" ]; do sleep 0.05; done
+  poll="$(__sec_us "$SMART_COMPACT_BOX_POLL_SEC")"
+  next=$(( ${EPOCHREALTIME/./} + poll ))
+  while :; do
+    __planned_copy_mine "$me" || { echo "smart-compact: the flow moved on, nothing typed" >&2; break; }
+    __proc_claude_alive || { echo "smart-compact: claude is gone, nothing typed" >&2; break; }
+    if __box_in_copy_mode "$2" "$3" && [ "${EPOCHREALTIME/./}" -lt "$next" ]; then sleep 0.05; continue; fi
+    next=$(( ${EPOCHREALTIME/./} + poll ))
+    BOX_LEAVE_COPY_MODE=idle BOX_COPY_MODE_DIR="$SDIR" __box_copy_waiting "$@"
+    [ "$?" != 0 ] || continue
+    __planned_idle_go "$@"; rc=$?
+    [ "$rc" = 3 ] || break
+  done
+  if __lock "$LOCK"; then
+    __state_read "$SDIR"
+    __box_wait_mark 0 "$me" "$SDIR"
+    __unlock
+  fi
 }
 
 # __planned_box_pause <1|0> [<rc of the wait>]: while a key of this flow waits for the box to show its text

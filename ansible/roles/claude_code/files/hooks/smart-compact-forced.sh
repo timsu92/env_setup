@@ -14,7 +14,6 @@ LIB="$(dirname "${BASH_SOURCE[0]}")/../smart-compact-common.sh"
 . "$LIB" || { [ "${BASH_SOURCE[0]}" = "$0" ] || return 1; exit 1; }
 
 # ---- constants and texts only this flow uses (the shared ones are in smart-compact-common.sh) ----
-SMART_COMPACT_BOX_POLL_SEC="${SMART_COMPACT_BOX_POLL_SEC:-2}"
 # A look at this session's own box leaves tmux's copy mode once the user is idle in it, and reads unsure until
 # then (__mux_inputbox_state); the timer is in this session's directory (BOX_COPY_MODE_DIR, set with SDIR).
 BOX_LEAVE_COPY_MODE=idle

@@ -158,8 +158,8 @@ __sc_explain() {
     if [ "$kind" = forced ] && { [ "$ph" = queued ] || [ "$ph" = stopping ]; }; then
       printf '33 輸入框在 tmux 的 copy mode，等使用者離開才送指令'; return
     fi
-    # (armed: a nudge's stash is put back while the planned flow is armed)
-    if { [ "$ph" = standby ] || [ "$ph" = armed ]; } && __pid_alive "$box_wait" "${box_wait_start:-0}"; then
+    # (armed: a nudge's stash is put back while the planned flow is armed; stopped: the planned flow waits to compact)
+    if { [ "$ph" = standby ] || [ "$ph" = armed ] || [ "$ph" = stopped ]; } && __pid_alive "$box_wait" "${box_wait_start:-0}"; then
       printf '33 輸入框在 tmux 的 copy mode，等使用者離開才接著做'; return
     fi
   fi

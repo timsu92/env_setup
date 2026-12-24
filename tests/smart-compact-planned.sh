@@ -1164,10 +1164,7 @@ idle empty "2 1 0"
 ck "idle-unsure-cursor-nothing-sent" "" "$(sent)"
 st_all "idle-unsure-cursor-takeover" "phase=standby suppress=1 inputbox_fail=1"
 unset FAKE_FAIL_CURSOR
-# tmux's copy mode (#128): the planned flow typing into its own session does not leave it, so it is unsure as before
-idle empty "2 1 1"
-ck "planned-copy-mode-not-left" "" "$(sent)"
-st_all "planned-copy-mode-takeover" "phase=standby suppress=1 inputbox_fail=1"
+# (tmux's copy mode: the flow waits for the user, see the section on copy mode in stopped below)
 idle none "2 1 0"
 ck "idle-unsure-nobox-nothing-sent" "" "$(sent)"
 st_all "idle-unsure-nobox-takeover" "phase=standby suppress=1 inputbox_fail=1"
@@ -1305,6 +1302,83 @@ st_all "idle-late-box-gives-up-state" "phase=to-compact box_wait_pid=0"
 send Notification --arg notification_type permission_prompt
 st_all "idle-late-box-gives-up-then-expires" "phase=standby suppress=1"
 unset FAKE_SCREEN FAKE_CURSOR
+
+# ---- copy mode in stopped (#150): the flow waits for the user instead of taking over ----
+# The pane %3 has a screen of its own (FAKE_SCREEN_DIR), so a row can change it while the follower waits; copy mode's
+# cancel takes the pane out of its mode, the way tmux does.
+CMD_DIR="$T/cm-screens"; mkdir -p "$CMD_DIR"
+export FAKE_SCREEN_DIR="$CMD_DIR"
+export FAKE_ON_SEND='case " $* " in *" -X cancel "*) echo "2 1 0" > "$FAKE_SCREEN_DIR/%3.cursor" ;; esac'
+# cm_idle <screen> <cursor> [phase state...]: like idle, on the pane's own screen; the follower it starts is killed on exit
+cm_idle() {
+  cp "$T/screen-$1" "$CMD_DIR/%3"; printf '%s\n' "$2" > "$CMD_DIR/%3.cursor"; rm -f "$CMD_DIR/%3.copy"
+  shift 2
+  set_state phase=stopped "$@"; : > "$FAKE_LOG"
+  SEND_CWD="$R" send Notification --arg notification_type idle_prompt
+  case "$(st box_wait_pid)" in ''|0) ;; *) KILLS+=("$(st box_wait_pid)") ;; esac
+}
+# cm_until <seconds> <command...>: polls every 0.1 s until the command succeeds; 1 on timeout
+cm_until() {
+  local n=$(( $1 * 10 )) i; shift
+  for ((i = 0; i < n; i++)); do "$@" && return 0; sleep 0.1; done
+  return 1
+}
+cm_alive() { local p; p="$(st box_wait_pid)"; [ -n "$p" ] && [ "$p" != 0 ] && kill -0 "$p" 2>/dev/null; }
+cm_gone() { ! kill -0 "$1" 2>/dev/null; }
+cm_phase() { [ "$(st phase)" = "$1" ]; }
+cm_keys() { grep ' send-keys ' "$FAKE_LOG" 2>/dev/null | grep -v -e ' -X ' ; }
+# cm_sent: the /compact and its CR are out
+cm_sent() { [ "$(cm_keys | wc -l)" -ge 2 ]; }
+seed 20
+export SMART_COMPACT_BOX_POLL_SEC=0.2
+# in copy mode the flow takes nothing over: no key, no suppress, stopped stays, a follower waits (box_wait_pid)
+SMART_COMPACT_TMUX_COPY_MODE_IDLE_SEC=60 cm_idle empty "2 1 1" inputbox_fail=0
+ck "planned-copy-mode-nothing-sent" "" "$(sent)"
+st_all "planned-copy-mode-waits" "phase=stopped suppress=0 inputbox_fail=0"
+cm_alive && pass "planned-copy-mode-follower" "box_wait_pid runs" || bad "planned-copy-mode-follower" "a live box_wait_pid" "$(st box_wait_pid)"
+# stopped does not time out while it waits: another event's timeout check leaves it be
+printf 'phase_at=%s\n' $(( $(date +%s) - 3600 )) >> "$SDIR/smart-compact-state"
+SEND_CWD="$R" send Notification --arg notification_type permission_prompt
+st_all "planned-copy-mode-no-ttl" "phase=stopped suppress=0"
+# ... and once the follower is gone it times out as before
+cmp="$(st box_wait_pid)"; [ "${cmp:-0}" = 0 ] || { kill "$cmp" 2>/dev/null; cm_until 5 cm_gone "$cmp"; }
+SEND_CWD="$R" send Notification --arg notification_type permission_prompt
+st_all "planned-copy-mode-ttl-after-follower" "phase=standby suppress=1"
+# idle for the idle time: copy mode is left and /compact goes out as usual
+SMART_COMPACT_TMUX_COPY_MODE_IDLE_SEC=1 cm_idle empty "2 1 1"
+cm_until 10 cm_sent || true
+cm_until 3 cm_phase to-compact || true
+ck "planned-copy-mode-idle-left" "1" "$(grep -c ' send-keys -t %3 -X cancel$' "$FAKE_LOG")"
+ck "planned-copy-mode-idle-compact" "$EXP_COMPACT" "$(cm_keys)"
+st_all "planned-copy-mode-idle-state" "phase=to-compact suppress=0 inputbox_fail=0 box_wait_pid=0"
+# the user leaves copy mode and has typed into the box: paused, as a draft at idle_prompt is, nothing sent
+SMART_COMPACT_TMUX_COPY_MODE_IDLE_SEC=60 cm_idle empty "2 1 1"
+cmp="$(st box_wait_pid)"
+cp "$T/screen-draft" "$CMD_DIR/%3"; echo "7 1 0" > "$CMD_DIR/%3.cursor"
+cm_until 5 cm_phase paused || true
+cm_until 5 cm_gone "$cmp" || true
+ck "planned-copy-mode-user-left-draft-nothing-sent" "" "$(sent)"
+st_all "planned-copy-mode-user-left-draft-paused" "phase=paused kind=planned suppress=0 box_wait_pid=0"
+# the user leaves copy mode with the box empty: /compact at the next look, well before the idle time
+SMART_COMPACT_TMUX_COPY_MODE_IDLE_SEC=60 cm_idle empty "2 1 1"
+echo "2 1 0" > "$CMD_DIR/%3.cursor"
+cm_until 5 cm_sent || true
+ck "planned-copy-mode-user-left-compact" "$EXP_COMPACT" "$(cm_keys)"
+cm_until 3 cm_phase to-compact || true
+st_all "planned-copy-mode-user-left-state" "phase=to-compact box_wait_pid=0"
+# the user sends a prompt meanwhile (paused): the follower lets go, nothing typed once copy mode is left
+SMART_COMPACT_TMUX_COPY_MODE_IDLE_SEC=60 cm_idle empty "2 1 1"
+cmp="$(st box_wait_pid)"
+SEND_CWD="$R" send UserPromptSubmit --arg prompt "one more thing"
+echo "2 1 0" > "$CMD_DIR/%3.cursor"
+cm_until 5 cm_gone "$cmp" && pass "planned-copy-mode-prompt-follower-ends" "ended" || bad "planned-copy-mode-prompt-follower-ends" "ended" "still runs"
+ck "planned-copy-mode-prompt-nothing-sent" "" "$(sent)"
+st_all "planned-copy-mode-prompt-paused" "phase=paused"
+# a mode that is not someone reading (clock-mode): the box cannot be read, taken over as before, no follower
+SMART_COMPACT_TMUX_COPY_MODE_IDLE_SEC=60 FAKE_COPY='clock-mode|0|0|0|0||||' cm_idle empty "2 1 1"
+ck "planned-clock-mode-nothing-sent" "" "$(sent)"
+st_all "planned-clock-mode-takeover" "phase=standby suppress=1 inputbox_fail=1 box_wait_pid=0"
+unset FAKE_SCREEN_DIR FAKE_ON_SEND SMART_COMPACT_BOX_POLL_SEC
 
 # ---- PostCompact: switch, wait, continue ----
 # The hook runs in the background (it may wait for the gate); pc_wait collects it.

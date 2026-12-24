@@ -759,9 +759,12 @@ box_wait_start=1")"
   # (a box_wait_pid that ended does not shorten the TTL: a young phase stays)
   [ "$(ttl_run "$ph" 60 "box_wait_pid=$ttl_dead")" = "1 $ph 0 //0 1 2" ] && pass "ttl-$ph-box-wait-gone-young" "60 s, box_wait_pid ended -> unchanged" || bad "ttl-$ph-box-wait-gone-young" "got" "$(ttl_run "$ph" 60 "box_wait_pid=$ttl_dead")"
 done
-# (only the two phases that type a key wait for the box: compacting and stopped keep their TTL)
-got="$(ttl_run compacting 901 "box_wait_pid=$$")|$(ttl_run stopped 81 "box_wait_pid=$$")"
-[ "$got" = "0 standby 1 AK/5h/1700004000 1 2|0 standby 1 AK/5h/1700004000 1 2" ] && pass ttl-box-wait-other-phases "compacting/stopped expire even with a live box_wait_pid" || bad ttl-box-wait-other-phases "got" "$got"
+# (compacting keeps its TTL with a live box_wait_pid: nothing of the flow waits for the box then)
+got="$(ttl_run compacting 901 "box_wait_pid=$$")"
+[ "$got" = "0 standby 1 AK/5h/1700004000 1 2" ] && pass ttl-box-wait-other-phases "compacting expires even with a live box_wait_pid" || bad ttl-box-wait-other-phases "got" "$got"
+# (#150) stopped does not run out while its follower waits for the user in tmux's copy mode; once it is gone, it does
+got="$(ttl_run stopped 81 "box_wait_pid=$$")|$(ttl_run stopped 81 "box_wait_pid=$ttl_dead")"
+[ "$got" = "1 stopped 0 //0 1 2|0 standby 1 AK/5h/1700004000 1 2" ] && pass ttl-stopped-box-wait "81 s: a live box_wait_pid keeps stopped, an ended one does not" || bad ttl-stopped-box-wait "got" "$got"
 
 # paused: a phase of the planned flow that is read back as it is (not dropped as unknown)
 d="$T/paused"; mkdir -p "$d"

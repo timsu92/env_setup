@@ -461,7 +461,8 @@ fol_done() { local i; for ((i = 0; i < 300; i++)); do grep -q 'restore follower 
 # run on the model right before PostCompact (knobs).
 cpc() {
   local h="$1"; shift
-  reset; cc_reset "$@"
+  # (an earlier row's hooks are stopped before its session files go, so a dying one cannot write them back)
+  cc_stop_leftovers; reset; cc_reset "$@"
   # (nohint: the slot is empty, and the hint shows once something is stashed)
   if [ "$h" = hint ]; then echo "$HINT" > "$CC/hint"; echo 'my own stash' > "$CC/stash"; else echo "$HINT" > "$CC/hint-off"; fi
   [ "${BUSY:-0}" = 1 ] && : > "$CC/busy"
@@ -485,6 +486,11 @@ cpc hint 'fix the bug'
 ck cont-send-idle "keys=<CR> C-s 繼續 <CR> C-s box=fix the bug stash=my own stash sent=繼續 phase=standby" "keys=$(k1) box=$(cc_rows) stash=$(cc_stash) sent=$(cc_sent) phase=$(hw phase)"
 BUSY=1 cpc hint 'fix the bug'
 ck cont-send-busy "keys=<CR> 繼續 <CR> C-s box=fix the bug stash=my own stash sent=繼續" "keys=$(k1) box=$(cc_rows) stash=$(cc_stash) sent=$(cc_sent)"
+# (a row's leftovers) the draft's hook gets its input 15 s late and the send gives up after 2 s, so that hook still
+# waits when the row ends: the next row starts with it stopped, not acting on that row's box and mark later
+SMART_COMPACT_SEND_WAIT_SEC=2 BUSY=1 CPC_PRE="echo 15 > '$CC/hook-delay'" cpc hint 'fix the bug'
+BUSY=1 cpc hint 'fix the bug'; sleep 12; cc_settle
+ck cc-box-row-leftovers-stopped "keys=<CR> 繼續 <CR> C-s box=fix the bug stash=my own stash sent=繼續" "keys=$(k1) box=$(cc_rows) stash=$(cc_stash) sent=$(cc_sent)"
 # 繼續's own hook takes 0.5 s while a turn runs: the stash comes back only then, so the box empty under the hint
 # right after the Enter is not the end of step 6 (the follower sees that hook run under claude, however long a loaded
 # machine makes it take); Ctrl+S once it is back, and the draft comes back alone

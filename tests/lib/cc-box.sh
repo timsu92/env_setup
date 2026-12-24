@@ -250,6 +250,7 @@ submit_prompt() {
       [ "$busy" = 1 ] && [ -e "$CC/stash" ] && [ ! -s "$CC/rows" ] && pop_stash
     fi
     rm -f "$CC/pending.$n"; draw ) </dev/null >/dev/null 2>&1 9>&- &
+  [ -z "${CC_BG_PIDS:-}" ] || echo "$!" >> "$CC_BG_PIDS"
 }
 case "$1" in
   draw) draw; exit 0 ;;
@@ -411,10 +412,31 @@ while :; do
 done
 HOSTEOF
 CC="$CC" bash "$T/cchost/host.sh" "$T/cchost/req" "$$" </dev/null >/dev/null 2>&1 &
-export CC_HOST_PID=$! CC_HOST_FIFO="$T/cchost/req"
+export CC_HOST_PID=$! CC_HOST_FIFO="$T/cchost/req" CC_BG_PIDS="$T/cchost/bg"
 export FAKE_BUFFER_DIR="${FAKE_BUFFER_DIR:-$T/buffers}"; mkdir -p "$FAKE_BUFFER_DIR"
 # cc_reset [row...]: a fresh model with these rows in the box, no knobs
+# cc_kill_tree <pid>...: each process and everything under it
+cc_kill_tree() {
+  local p c
+  for p in "$@"; do
+    for c in $(pgrep -P "$p" 2>/dev/null); do cc_kill_tree "$c"; done
+    kill "$p" 2>/dev/null
+  done
+}
+# cc_stop_leftovers: ends what an earlier row left running (a prompt still waiting for its hook, the hook itself), which
+# would otherwise act on the next row's box and session files; waits up to 2 s for the stand-in's hooks to be gone.
+cc_stop_leftovers() {
+  local p i
+  while read -r p; do cc_kill_tree "$p"; done < "$CC_BG_PIDS" 2>/dev/null; : > "$CC_BG_PIDS"
+  # shellcheck disable=SC2046  # (one pid per word)
+  cc_kill_tree $(cc_live_children "$CC_HOST_PID")
+  for ((i = 0; i < 40; i++)); do [ -n "$(cc_live_children "$CC_HOST_PID")" ] || break; sleep 0.05; done
+}
+# cc_live_children <pid>: its children that have not ended (the stand-in reaps its ended ones only now and then)
+cc_live_children() { ps -o pid=,stat= --ppid "$1" 2>/dev/null | awk '$2 !~ /^Z/ { print $1 }'; }
+# cc_reset [rows...]: a new box for the next row, with nothing an earlier row started still running
 cc_reset() {
+  cc_stop_leftovers
   rm -rf "$CC"; mkdir -p "$CC"; : > "$CC/rows"
   [ $# -gt 0 ] && printf '%s\n' "$@" > "$CC/rows"; cc_draw
 }

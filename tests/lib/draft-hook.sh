@@ -74,7 +74,9 @@ ck() {
   fi
   : > "$T/ck-stamp"
   if [ -n "$v" ]; then bad "$1" "$(printf '%q' "$2")" "$v"; return; fi
-  if [ "$2" = "$3" ]; then pass "$1" "$(printf '%q' "$2")"; else bad "$1" "$(printf '%q' "$2")" "got $(printf '%q' "$3")"; fi
+  if [ "$2" = "$3" ]; then pass "$1" "$(printf '%q' "$2")"; return; fi
+  # (a failing row that ran a restore follower also shows its last notes, so a failure seen once can be told apart)
+  bad "$1" "$(printf '%q' "$2")" "got $(printf '%q' "$3")$([ -s "${RLOG:-}" ] && printf ' | follower: %s' "$(tail -n 4 "$RLOG" | tr '\n' ' ')")"
 }
 out() { cat "$T/out"; }
 # keys: what the hook sent, one line each: C-s, C-u…, a typed text or <CR>

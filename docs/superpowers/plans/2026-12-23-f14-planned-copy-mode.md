@@ -110,3 +110,12 @@ controller 裁決 (計畫流程所有看框的地方) 與第一版審查 (`fix2.
 - Ruling (fix3 #2): copy mode 結束後按 Enter 之前重新確認流程 (phase、`phase_at`、`box_wait_pid`)、框讀得懂、框裡正好是打的那段文字；流程已經不是這一次的而框裡只有那段文字時用 Ctrl+E Ctrl+U 清掉，框的字變了照輸入框草稿接手 (不設 `inputbox_fail`)，看不懂照看不懂的框接手 — 等待可能長達數分鐘，Enter 可能送出使用者的字或選中對話框選項；清掉留下的 `/compact` 是為了使用者之後一按 Enter 不會把它送出 — 錯了的代價：框只有一行時 Ctrl+E Ctrl+U 清掉的就是那段文字，框的字變了就不清，所以不會清掉使用者的字
 - Ruling (fix3 #3，controller 裁決): Enter 前的等待交給背景程序 (已經在背景程序裡就自己等)，hook 不在裡面等 — 比照 F12 強制流程，`PostCompact` 與 `idle_prompt` 的 hook 都不占著，等待也沒有 600 秒的上限 — 錯了的代價：無
 - Ruling (fix3 #4): hook 結束自己開的背景程序時改送 SIGUSR1 (背景程序安靜結束)，原因由 hook 寫進 `smart-compact-restore.log` — SIGTERM 會被背景程序當成呼叫卡住 — 錯了的代價：無
+
+## 修正第 3 輪
+
+第 2 輪審查 (`fix4.md`：Codex 2 條 P1、1 條 P2，re-review 1 條 Important、2 條 Minor)。
+
+- Ruling (fix4 #1): 按 Enter 前最後一次看框 (copy mode、框的狀態、框裡的字) 移到狀態鎖內，看完馬上按 — 鎖外看完再等鎖時，使用者改的字或跳出的對話框看不到 — 錯了的代價：無 (鎖內多幾次 tmux 呼叫，卡住時處理函式會先放鎖)
+- Ruling (fix4 #2): 比對與清框都用 `__mux_box_read` 的溢出與貼上欄位，框沒有整個看得到就不算相同 (不按 Enter、照看不懂接手，清框那邊不清) — 看得到的列跟打的字一樣，不代表看不到的列也是 — 錯了的代價：框太高時不按 Enter 而接手 (`/compact` 不會高到超出框)
+- Ruling (fix4 #3): 清框照 `__send_clear_text` 的做法 (Ctrl+E Ctrl+U、重看、剩下的是原文開頭才繼續、最多 20 次)，每次按鍵在鎖內確認沒有別的流程在打字或等框、框整個看得到，第一次按之前框裡正好是原文；copy mode 最多等 600 秒，輪詢間隔 `SMART_COMPACT_SEND_POLL_SEC` — `__send_clear_text` 綁著送出草稿的狀態 (`SEND_*`、hook 的記號) 不能直接呼叫，所以照它的規則另寫一份；上限沿用 F12 的 `SMART_COMPACT_SEND_COPY_MODE_MAX_SEC` — 錯了的代價：超過 600 秒時 `/compact` 留在框裡，log 寫明
+- Ruling (fix4 #3): 流程在背景程序登記前就換手時，CR 用的背景程序不結束，只清框；hook 的 log 寫明原因 — 結束它就沒有人清框 — 錯了的代價：無

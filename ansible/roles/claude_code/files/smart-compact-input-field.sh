@@ -1128,7 +1128,8 @@ __box_slash_first_locked() {
 # session the box belongs to; SEND_ON_PAUSE, when set, is called with 1 when a step pauses and 0 when it
 # goes on. SEND_TARGET, when set, is `<pid> <start time>` of that session's claude: once it is gone the send
 # gives up and takes its mark, taken mark and release away (no hook will read them). SEND_ALIVE, when set,
-# is checked before every key and look, and its failure gives up as the hook's end does. Not to be called
+# is checked before every key and look, and its failure gives up as the hook's end does. SEND_BEFORE_CR, when set, is
+# checked once more right before <text>'s Enter; its failure clears <text> and returns 3. Not to be called
 # inside a UserPromptSubmit hook of that same session: Claude Code runs the draft's hook only after it.
 # SEND_STASH_SETTLED, when set, is a function that says (0) whether a plain <text>'s step 6, with an empty box or text
 # still under the stash hint after <text>'s Enter (SEND_TEXT_CR_AT) and with the box as it is since SEND_SAME_SINCE, may take the stash for
@@ -1230,7 +1231,8 @@ __send_steps() {
   __send_live && __mux_type "$@" "$SEND_TEXT_RAW" || { __send_clear_text "$@"; return 2; }
   # (SEND_TEXT_CR_SENT when the Enter goes out, SEND_TEXT_CR_AT once the tmux call is back: Claude Code can start the
   # prompt's hooks in between)
-  __send_until __send_is_text "$@" && __send_live && SEND_TEXT_CR_SENT="${EPOCHREALTIME/./}" && __mux_cr "$@" || { __send_clear_text "$@"; return 3; }
+  __send_until __send_is_text "$@" && __send_live && { [ -z "${SEND_BEFORE_CR:-}" ] || "$SEND_BEFORE_CR"; } \
+    && SEND_TEXT_CR_SENT="${EPOCHREALTIME/./}" && __mux_cr "$@" || { __send_clear_text "$@"; return 3; }
   SEND_TEXT_CR_AT="${EPOCHREALTIME/./}"
   # 6. the box left <text> (a blocked 繼續 never does), holds still, no text under the hint; the stash
   # came back: Ctrl+S. A plain text always brings the stash back once accepted, while a turn runs only once

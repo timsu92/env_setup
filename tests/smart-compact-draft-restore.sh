@@ -306,6 +306,13 @@ ck nudged-old-stamp "keys= follower=1 draft=<none> stale=yes back=yes" "keys=$(k
 # (#146) a stale file whose draft did not come back: the empty box under the hint still gets its one Ctrl+S
 stash_box 'something else'; echo "$HINT" > "$CC/hint"; STAMP='round=g0 at=1' SMART_COMPACT_RESTORE_WAIT_SEC=$EXPIRE nudged stash board 'something else'; wait_nudged_hold; board_clear; hook_end 30 >/dev/null; fol_done
 ck nudged-other-round-popped "keys=C-s box=something else stale=yes" "keys=$(keys) box=$(cc_rows) stale=$(log_has 'from an earlier round or 900 s old')"
+# (#149) a nudge's sender gave up in copy mode after its Ctrl+S, kept its (now older) draft file, and the restore log told
+# the user to empty the box and press Ctrl+S, which they did: the draft is in the box, the stash is empty. A later compact's
+# follower presses nothing over it, whether the box holds the draft as it was or the user went on typing in it
+cc_reset 'something else'; STAMP='round=g0 at=1' nudged stash board 'something else'; wait_nudged_hold; board_clear; hook_end 30 >/dev/null; fol_done
+ck nudged-gave-up-popped-by-user "keys= box=something else stash= back=yes" "keys=$(keys) box=$(cc_rows) stash=$(cc_stash) back=$(log_has 'the draft is back')"
+cc_reset 'something else and more'; STAMP='round=g0 at=1' nudged stash board 'something else'; wait_nudged_hold; board_clear; hook_end 30 >/dev/null; fol_done
+ck nudged-gave-up-popped-edited "keys= box=something else and more stash=" "keys=$(keys) box=$(cc_rows) stash=$(cc_stash)"
 # (#146) the nudge's stash not back (empty box under the hint): one Ctrl+S pops it
 stash_box 'something else'; echo "$HINT" > "$CC/hint"; SMART_COMPACT_RESTORE_WAIT_SEC=$EXPIRE nudged stash board 'something else'; wait_nudged_hold; board_clear; hook_end 30 >/dev/null; fol_done
 ck nudged-stash-not-back-popped "keys=C-s box=something else popped=yes" "keys=$(keys) box=$(cc_rows) popped=$(log_has 'popped it back out of the stash')"

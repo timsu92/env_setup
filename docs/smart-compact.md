@@ -746,7 +746,7 @@ compact 後的 context 本來就還有約 83k 到 133k，context 不到 200000 �
 ### 部署新版本時要重開所有 Claude Code session
 
 - `tasks/smart-compact.yml` 先裝 `hwap-helper.sh` (statusline 也裝它)，再依序部署四個 `smart-compact-*.sh` 函式庫、三支 hook script、`smart-compact` 指令、`common-helpers.sh` (最後才換，理由見〈函式庫依「誰會呼叫」分成五個檔…〉)、zsh completion 與三個 skill (`smart-compact-pause`、`smart-compact-resume`、`smart-compact-skip`)，接著用一個 task 刪掉以前部署過的四個 skill (`ideal-compact-skip`、`ideal-compact-standby`、`smart-compact-exempt`、`smart-compact-standby`)，從 `settings.json` 移除舊的兩支 hook (`ideal-compact.sh`、`high-watermark-auto-pause.sh`) 的註冊、刪掉這兩支舊 script，最後註冊新的 entry。第二次執行不會再有變更
-- 已經在跑的 session 如果還用啟動時讀到的舊 hook 設定，每個事件都會找不到舊 script，gate 也跟著失效 (B2 執行紀錄)
+- Claude Code 在 session 啟動時讀進 `settings.json` 的 hook 設定，所以部署前就開著的 session 每個事件仍呼叫已經刪掉的 `ideal-compact.sh` 與 `high-watermark-auto-pause.sh`，找不到 script，新註冊的 `smart-compact.sh` 也不會被呼叫，gate 跟著失效 (B2 執行紀錄)。所以部署之後要把開著的 Claude Code session 都結束再重開 (用 `--resume` 接回原本的對話也可以)，新的 hook 才會生效
 - 部署當下還在跑的舊 hook 程序 (例如正在等帳號的 `PostCompact`) 會用舊程式碼讀寫舊的狀態檔，仍然可能切帳號、送「繼續」。spec 說「部署時正在進行的舊流程會中斷，回到待命」，這只對新的 hook 呼叫成立 (B3 執行紀錄)
 - spec C 部署之後，已經開著的 session 要到下一次 `SessionStart` (包括 compact 之後的那一次) 才有 `mux`，在那之前點名把它當成沒有 tmux，不等它，也不替它送鍵
 - spec F 部署之前在 screen 裡開著的 session (狀態檔記著 `mux=screen`) 一律當成沒有 tmux：不會自動 compact，點名不等它，nudge 也不替它送鍵。重開之後由啟動器開在 tmux 裡

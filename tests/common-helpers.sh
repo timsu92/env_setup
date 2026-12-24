@@ -759,9 +759,12 @@ box_wait_start=1")"
   # (a box_wait_pid that ended does not shorten the TTL: a young phase stays)
   [ "$(ttl_run "$ph" 60 "box_wait_pid=$ttl_dead")" = "1 $ph 0 //0 1 2" ] && pass "ttl-$ph-box-wait-gone-young" "60 s, box_wait_pid ended -> unchanged" || bad "ttl-$ph-box-wait-gone-young" "got" "$(ttl_run "$ph" 60 "box_wait_pid=$ttl_dead")"
 done
-# (only the two phases that type a key wait for the box: compacting and stopped keep their TTL)
-got="$(ttl_run compacting 901 "box_wait_pid=$$")|$(ttl_run stopped 81 "box_wait_pid=$$")"
-[ "$got" = "0 standby 1 AK/5h/1700004000 1 2|0 standby 1 AK/5h/1700004000 1 2" ] && pass ttl-box-wait-other-phases "compacting/stopped expire even with a live box_wait_pid" || bad ttl-box-wait-other-phases "got" "$got"
+# (compacting keeps its TTL with a live box_wait_pid: nothing of the flow waits for the box then)
+got="$(ttl_run compacting 901 "box_wait_pid=$$")"
+[ "$got" = "0 standby 1 AK/5h/1700004000 1 2" ] && pass ttl-box-wait-other-phases "compacting expires even with a live box_wait_pid" || bad ttl-box-wait-other-phases "got" "$got"
+# (#150) stopped does not run out while its follower waits for the user in tmux's copy mode; once it is gone, it does
+got="$(ttl_run stopped 81 "box_wait_pid=$$")|$(ttl_run stopped 81 "box_wait_pid=$ttl_dead")"
+[ "$got" = "1 stopped 0 //0 1 2|0 standby 1 AK/5h/1700004000 1 2" ] && pass ttl-stopped-box-wait "81 s: a live box_wait_pid keeps stopped, an ended one does not" || bad ttl-stopped-box-wait "got" "$got"
 
 # paused: a phase of the planned flow that is read back as it is (not dropped as unknown)
 d="$T/paused"; mkdir -p "$d"
@@ -1301,8 +1304,8 @@ out="$(ibs '2 4 0' 'tmux /tmp/s %3')"
 [ "$out" = empty ] && pass box-tmux-not-in-mode "empty box, pane_in_mode 0 -> empty" || bad box-tmux-not-in-mode "got" "$out"
 out="$(ibs '2 4' 'tmux /tmp/s %3')"
 [ "$out" = unsure ] && pass box-tmux-no-mode-field "answer without pane_in_mode -> unsure" || bad box-tmux-no-mode-field "got" "$out"
-# copy mode is left only when the caller asks (BOX_LEAVE_COPY_MODE=1): one `send-keys -X cancel`, then a fresh look.
-# The pane's cursor answer lives in a file of its own here, so the cancel can change it.
+# copy mode is not left unless the caller asks (BOX_LEAVE_COPY_MODE=idle, below). The pane's cursor answer lives in a
+# file of its own here, so a cancel can change it.
 MD="$T/modes"; mkdir -p "$MD"; cp "$FAKE_SCREEN" "$MD/%3"
 ibm() {  # <cursor before> <cursor after a cancel that works, or "fail"> [BOX_LEAVE_COPY_MODE]
   printf '%s\n' "$1" > "$MD/%3.cursor"; : > "$FAKE_LOG"
@@ -1312,14 +1315,6 @@ ibm() {  # <cursor before> <cursor after a cancel that works, or "fail"> [BOX_LE
 xkeys() { grep -c ' send-keys ' "$FAKE_LOG"; }
 out="$(ibm '2 4 1' '2 4 0')"
 [ "$out|$(xkeys)" = "unsure|0" ] && pass box-tmux-copy-mode-not-asked "copy mode, the caller did not ask to leave it -> unsure, no key sent" || bad box-tmux-copy-mode-not-asked "got" "$out|$(cat "$FAKE_LOG")"
-out="$(ibm '2 4 1' '2 4 0' 1)"
-[ "$out|$(xkeys)|$(grep -c '^tmux -S /tmp/s send-keys -t %3 -X cancel$' "$FAKE_LOG")" = "empty|1|1" ] && pass box-tmux-copy-mode-left "copy mode with BOX_LEAVE_COPY_MODE=1 -> one -X cancel to that pane, looked at again: empty" || bad box-tmux-copy-mode-left "got" "$out|$(cat "$FAKE_LOG")"
-out="$(ibm '2 4 0' '2 4 0' 1)"
-[ "$out|$(xkeys)" = "empty|0" ] && pass box-tmux-not-in-mode-no-cancel "not in a mode with BOX_LEAVE_COPY_MODE=1 -> no key at all" || bad box-tmux-not-in-mode-no-cancel "got" "$out|$(cat "$FAKE_LOG")"
-out="$(ibm '2 4 1' fail 1)"
-[ "$out|$(xkeys)" = "unsure|1" ] && pass box-tmux-stuck-mode "a mode -X cancel cannot leave (clock-mode) -> unsure after one try" || bad box-tmux-stuck-mode "got" "$out|$(cat "$FAKE_LOG")"
-out="$(ibm '2 4 2' '2 4 1' 1)"
-[ "$out|$(xkeys)" = "unsure|1" ] && pass box-tmux-mode-still "the cancel works but another mode is under it -> unsure, no second cancel" || bad box-tmux-mode-still "got" "$out|$(cat "$FAKE_LOG")"
 
 # copy mode left once the user is idle (BOX_LEAVE_COPY_MODE=idle, #147): __box_copy_mode keeps the time of the last
 # change of the copy mode values (scroll position, cursor, selection) in <dir>/smart-compact-copy-mode and cancels once
@@ -1379,6 +1374,9 @@ sleep 0.4; ibi "$CMD" >/dev/null; sleep 0.3; out="$(ibi "$CMD")"
 [ "$out|$(xkeys)" = "empty|1" ] && pass box-idle-left "BOX_LEAVE_COPY_MODE=idle, idle for the idle time -> one -X cancel, looked at again: empty" || bad box-idle-left "got" "$out|$(cat "$FAKE_LOG")"
 cm_reset '2 4 1'; out="$(ibi '')"; sleep 0.4; ibi '' >/dev/null; sleep 0.3; out="$out $(ibi '')"
 [ "$out|$(xkeys)" = "unsure unsure|0" ] && pass box-idle-no-dir "BOX_LEAVE_COPY_MODE=idle with no BOX_COPY_MODE_DIR -> never cancels: unsure" || bad box-idle-no-dir "got" "$out|$(cat "$FAKE_LOG")"
+# the pane in no mode: the box is read as usual, no key, no timer
+cm_reset '2 4 0'; out="$(ibi "$CMD")"
+[ "$out|$(xkeys)|$([ -e "$CMD/smart-compact-copy-mode" ] && echo kept || echo gone)" = "empty|0|gone" ] && pass box-idle-not-in-mode "BOX_LEAVE_COPY_MODE=idle, pane_in_mode 0 -> empty, no key, no timer" || bad box-idle-not-in-mode "got" "$out|$(cat "$FAKE_LOG")"
 
 # leaving copy mode by hand drops the timer at the look that sees it, so coming back at the same spot starts over
 cm_reset '2 4 1'; ibi "$CMD" >/dev/null; sleep 0.4

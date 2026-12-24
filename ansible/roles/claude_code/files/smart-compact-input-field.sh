@@ -132,17 +132,14 @@ __mux_inputbox_state() {
       __scr="$(tmux -S "$2" capture-pane -p -t "$3" 2>/dev/null)" || { printf unsure; return 0; }
       __cur="$(tmux -S "$2" display-message -p -t "$3" '#{cursor_x} #{cursor_y} #{pane_in_mode}' 2>/dev/null)" || { printf unsure; return 0; }
       read -r __x __y __mode _ <<< "$__cur"
-      # In copy mode the pane eats typed keys. With BOX_LEAVE_COPY_MODE=1 copy mode's cancel goes out once:
-      # in no mode it fails and no key reaches Claude Code; a mode it cannot leave (clock-mode), or another
-      # one under it, stays unsure.
-      # With BOX_LEAVE_COPY_MODE=idle it goes out only once __box_copy_mode saw the user idle (timer in
-      # BOX_COPY_MODE_DIR, the looked-at session's directory; none: never), and the box is unsure until then.
+      # In copy mode the pane eats typed keys. With BOX_LEAVE_COPY_MODE=idle copy mode's cancel goes out only once
+      # __box_copy_mode saw the user idle (timer in BOX_COPY_MODE_DIR, the looked-at session's directory; none: never),
+      # and the box is unsure until then; a mode it cannot leave (clock-mode), or another one under it, stays unsure.
       case "$__mode" in ''|0|*[!0-9]*) ;; *)
         __leave=0
-        case "${BOX_LEAVE_COPY_MODE:-0}" in
-          1) tmux -S "$2" send-keys -t "$3" -X cancel >/dev/null 2>&1 && __leave=1 ;;
-          idle) [ -n "${BOX_COPY_MODE_DIR:-}" ] && __box_copy_mode "$2" "$3" "$BOX_COPY_MODE_DIR" >/dev/null && __leave=1 ;;
-        esac
+        if [ "${BOX_LEAVE_COPY_MODE:-0}" = idle ] && [ -n "${BOX_COPY_MODE_DIR:-}" ]; then
+          __box_copy_mode "$2" "$3" "$BOX_COPY_MODE_DIR" >/dev/null && __leave=1
+        fi
         if [ "$__leave" = 1 ]; then
           __scr="$(tmux -S "$2" capture-pane -p -t "$3" 2>/dev/null)" || { printf unsure; return 0; }
           __cur="$(tmux -S "$2" display-message -p -t "$3" '#{cursor_x} #{cursor_y} #{pane_in_mode}' 2>/dev/null)" || { printf unsure; return 0; }
@@ -183,6 +180,8 @@ __mux_inputbox_state() {
 # docs/superpowers/spikes/2026-12-23-copy-mode-idle-signals.md). history_size is not one of them: it grows
 # with the pane's output while the user does nothing.
 SMART_COMPACT_TMUX_COPY_MODE_IDLE_SEC="${SMART_COMPACT_TMUX_COPY_MODE_IDLE_SEC:-120}"
+# How often a process waiting for a box it cannot read (a dialog, copy mode) looks again.
+SMART_COMPACT_BOX_POLL_SEC="${SMART_COMPACT_BOX_POLL_SEC:-2}"
 # (tests/fakes/tmux checks this exact format: change it there too)
 __BOX_COPY_MODE_FMT='#{pane_in_mode}|#{pane_mode}|#{scroll_position}|#{copy_cursor_x}|#{copy_cursor_y}|#{selection_present}|#{selection_start_x}|#{selection_start_y}|#{selection_end_x}|#{selection_end_y}'
 

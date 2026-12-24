@@ -186,7 +186,7 @@ __takeover_window() {
   local acc='' budget bwin key r5 r7
   TW_key='' TW_win='' TW_resets=0
   __get_cur
-  [ -x "$__HELPER_PATH" ] && acc="$("$__HELPER_PATH" accounts 2>/dev/null)"
+  [ -x "$__HELPER_PATH" ] && acc="$(__planned_ask accounts 2>/dev/null)"
   case "$CUR" in error:*|'') return 0 ;; esac
   __state_read "$SDIR"
   budget="$(__budget_tasks "$(__hist_path)" "$CUR" "$acc")"
@@ -206,8 +206,9 @@ __planned_takeover() {
   bwin="$TW_win" s_key="$TW_key" s_win="$TW_win" s_resets="$TW_resets"
   __cs_lock || return 1
   __state_read "$SDIR"
-  # The forced flow may have upgraded an armed phase meanwhile: not ours to take over.
-  __planned_owns || { __cs_unlock; return 1; }
+  # The forced flow may have upgraded an armed phase meanwhile: not ours to take over. (A follower's: only the wait
+  # it started.)
+  { __planned_owns && __planned_follower_owns; } || { __cs_unlock; return 1; }
   if [ "$expected" = nonstandby ]; then
     [ "$SC_phase" != standby ] || { __cs_unlock; return 1; }
   else
@@ -235,7 +236,7 @@ __planned_takeover() {
 __planned_pause() {
   __cs_lock || return 1
   __state_read "$SDIR"
-  if [ "$SC_phase" != "$1" ] || ! __planned_owns; then __cs_unlock; return 1; fi
+  if [ "$SC_phase" != "$1" ] || ! __planned_owns || ! __planned_follower_owns; then __cs_unlock; return 1; fi
   __phase_set paused
   __state_write "$SDIR"
   __cs_unlock
@@ -694,7 +695,7 @@ CUR='' CUR_ASKED=0
 __get_cur() {
   [ "$CUR_ASKED" = 1 ] && return 0
   CUR_ASKED=1
-  [ -x "$__HELPER_PATH" ] && CUR="$("$__HELPER_PATH" current 2>/dev/null)"
+  [ -x "$__HELPER_PATH" ] && CUR="$(__planned_ask current 2>/dev/null)"
   return 0
 }
 
@@ -954,10 +955,66 @@ __on_stop() {
   __unlock
 }
 
+# ---- waiting for the user in tmux's copy mode (story 4) ----
+# A follower's calls to tmux and the helper that do not answer in this long end the follower (its box_wait_pid is
+# cleared, so the phase it held times out as usual). A call that outlives its SIGTERM is killed this much later.
+SMART_COMPACT_FOLLOWER_TMUX_SEC="${SMART_COMPACT_FOLLOWER_TMUX_SEC:-10}"
+SMART_COMPACT_FOLLOWER_HELPER_SEC="${SMART_COMPACT_FOLLOWER_HELPER_SEC:-60}"
+SMART_COMPACT_FOLLOWER_KILL_SEC="${SMART_COMPACT_FOLLOWER_KILL_SEC:-2}"
+
+# __planned_ask <helper args...>: the helper; in a follower (PLANNED_FOLLOWER=1) with a time limit.
+__planned_ask() {
+  if [ "${PLANNED_FOLLOWER:-0}" = 1 ]; then __planned_timed "$SMART_COMPACT_FOLLOWER_HELPER_SEC" "$__HELPER_PATH" "$@"
+  else "$__HELPER_PATH" "$@"; fi
+}
+
+# __planned_timed <seconds> <command...>: the command, given up after <seconds> (SIGTERM, then SIGKILL
+# SMART_COMPACT_FOLLOWER_KILL_SEC later); then the follower is told to end (SIGTERM to PLANNED_FOLLOWER_PID,
+# __planned_follower_stuck), since a later call would hang the same way.
+__planned_timed() {
+  local sec="$1" rc
+  shift
+  timeout -k "$SMART_COMPACT_FOLLOWER_KILL_SEC" "$sec" "$@"; rc=$?
+  if [ "$rc" = 124 ] || [ "$rc" = 137 ]; then
+    echo "smart-compact: $1 did not answer in $sec s; the follower gives up" >&2
+    kill -TERM "${PLANNED_FOLLOWER_PID:-0}" 2>/dev/null
+  fi
+  return "$rc"
+}
+
+# __planned_look <backend words...>: the box as __mux_inputbox_state reads it, copy mode left once the user was idle
+# in it (timer in SDIR), or `copy` while the user is still in copy-mode or view-mode, or while a nudge's sender is
+# still at work on this session (__round_nudge_sending).
+__planned_look() {
+  local box again rc
+  # (its /compact and ours would compact twice)
+  if __round_nudge_sending "$SDIR"; then
+    echo "smart-compact: a nudge is sending into this session; waiting for it to finish" >&2
+    printf copy; return 0
+  fi
+  for again in 0 1; do
+    box="$(BOX_LEAVE_COPY_MODE=idle BOX_COPY_MODE_DIR="$SDIR" __mux_inputbox_state "$@")"
+    [ "$box" = unsure ] || break
+    # (2: copy mode was left right after that look: look once more)
+    BOX_LEAVE_COPY_MODE=idle BOX_COPY_MODE_DIR="$SDIR" __box_copy_waiting "$@"; rc=$?
+    [ "$rc" != 0 ] || { box=copy; break; }
+    [ "$rc" = 2 ] || break
+  done
+  printf '%s' "$box"
+}
+
+# __planned_follower_owns: on SC_* read under the lock, true outside a follower, and in one only while the phase is
+# still the one it started to wait in (the same phase_at) with it as box_wait_pid.
+__planned_follower_owns() {
+  [ -n "${PLANNED_FOLLOW_AT:-}" ] || return 0
+  [ "$SC_box_wait_pid" = "$BASHPID" ] && [ "$SC_phase_at" = "$PLANNED_FOLLOW_AT" ]
+}
+
 # idle_prompt while stopped: /compact, or 繼續 when the budget has room again. The box is checked last,
-# right before the lock, so nothing slow sits between the check and the keys.
+# right before the lock, so nothing slow sits between the check and the keys. A user reading the pane in
+# tmux's copy mode is waited for by a follower (__planned_copy_follow).
 __on_notification() {
-  local backend box acc='' budget n next text
+  local backend rc
   local -a bw
   [ "$(__hook_field notification_type)" = idle_prompt ] || return 0
   __state_read "$SDIR"
@@ -968,16 +1025,28 @@ __on_notification() {
     return 0
   fi
   read -r -a bw <<< "$backend"
+  __planned_idle_go "${bw[@]}"; rc=$?
+  [ "$rc" = 3 ] || return 0
+  __planned_copy_follow stopped go "${bw[@]}"
+}
+
+# __planned_idle_go <backend words...>: the budget, then the box, then /compact or 繼續 (or paused, or a
+# takeover). rc 3, with nothing changed: the user is in tmux's copy mode and not idle in it for
+# SMART_COMPACT_TMUX_COPY_MODE_IDLE_SEC yet (once idle, the look leaves it).
+__planned_idle_go() {
+  local box acc='' budget n next text
+  local -a PLANNED_BW=("$@")
   __get_cur
-  [ -x "$__HELPER_PATH" ] && acc="$("$__HELPER_PATH" accounts 2>/dev/null)"
+  [ -x "$__HELPER_PATH" ] && acc="$(__planned_ask accounts 2>/dev/null)"
   n=''
   case "$CUR" in
     error:*|'') ;;
     *) budget="$(__budget_tasks "$(__hist_path)" "$CUR" "$acc")"; n="${budget%% *}" ;;
   esac
   case "$n" in ''|*[!0-9]*) n='' ;; esac
-  box="$(__mux_inputbox_state "${bw[@]}")"
+  box="$(__planned_look "$@")"
   case "$box" in
+    copy) return 3 ;;
     empty|placeholder) ;;
     draft|queued) __planned_pause stopped || true; return 0 ;;
     *) __planned_takeover stopped 1 || true; return 0 ;;
@@ -996,15 +1065,339 @@ __on_notification() {
   # it as standby and may nudge it, so our own /compact would compact twice. This re-read is also what
   # keeps the forced flow's queued or a pause from meeting our keys.
   __phase_ttl_check "$(date +%s)" || true
-  if [ "$SC_phase" != stopped ] || ! __planned_owns; then
+  if [ "$SC_phase" != stopped ] || ! __planned_owns || ! __planned_follower_owns; then
     __state_write "$SDIR"
     __unlock
     return 0
   fi
+  # (leaving stopped also ends a follower's wait: box_wait_pid back to 0, __phase_set)
   __phase_set "$next"
   __state_write "$SDIR"
   __unlock
-  BOX_ON_PAUSE=__planned_box_pause __mux_send "${bw[@]}" "$text" || true
+  PLANNED_FOLLOW_AT='' PLANNED_CR_TEXT="$text" PLANNED_CR_PHASE="$next"
+  BOX_BEFORE_CR=__planned_before_cr PLANNED_CR_NEXT='' BOX_ON_PAUSE=__planned_box_pause __mux_send "$@" "$text" || true
+}
+
+# __planned_cont_go <backend words...>: PostCompact's last look before 繼續, in its follower once copy mode is
+# over: 繼續 on an empty box (continuing stamped anew, its seconds start again), a takeover as PostCompact's own
+# look does otherwise. rc 3, with nothing changed: still in copy mode.
+__planned_cont_go() {
+  local box
+  local -a PLANNED_BW=("$@")
+  box="$(__planned_look "$@")"
+  case "$box" in
+    copy) return 3 ;;
+    empty|placeholder) ;;
+    draft|queued) __planned_takeover continuing || true; return 0 ;;
+    *) __planned_takeover continuing 1 || true; return 0 ;;
+  esac
+  __lock "$LOCK" || return 0
+  __state_read "$SDIR"
+  if [ "$SC_phase" = continuing ] && __planned_owns && __planned_follower_owns; then
+    SC_box_wait_pid=0 SC_box_wait_start=0 SC_phase_at="$(date +%s)" SC_inputbox_fail=0
+    __state_write "$SDIR"
+    PLANNED_FOLLOW_AT='' PLANNED_CR_TEXT="$SMART_COMPACT_CONTINUE_TEXT" PLANNED_CR_PHASE=continuing
+    BOX_AFTER_TYPE=__unlock BOX_BEFORE_CR=__planned_before_cr PLANNED_CR_NEXT=__planned_relock_continuing \
+      BOX_ON_PAUSE=__planned_box_pause __mux_send "$@" "$SMART_COMPACT_CONTINUE_TEXT" || true
+  fi
+  __unlock
+}
+
+# __planned_before_cr: the planned flow's BOX_BEFORE_CR. Copy mode entered after the text (PLANNED_CR_TEXT, typed for
+# PLANNED_CR_PHASE) went in would take the CR, so no CR now (1): the wait for the user goes to a follower (a follower
+# waits itself), which checks the flow, the box and the text again before its CR (__planned_cr_go). Else
+# PLANNED_CR_NEXT, when set. PLANNED_BW: the backend.
+__planned_before_cr() {
+  if [ "${PLANNED_BW[0]:-}" = tmux ] && __box_in_copy_mode "${PLANNED_BW[1]}" "${PLANNED_BW[2]}"; then
+    echo "smart-compact: copy mode came after the text was typed; the CR waits for the user" >&2
+    if [ "${PLANNED_FOLLOWER:-0}" = 1 ]; then
+      __planned_cr_wait_here "${PLANNED_BW[@]}"
+    else
+      __planned_copy_follow "$PLANNED_CR_PHASE" cr "${PLANNED_BW[@]}"
+    fi
+    return 1
+  fi
+  [ -z "${PLANNED_CR_NEXT:-}" ] || "$PLANNED_CR_NEXT"
+}
+
+# __planned_cr_wait_here <backend words...>: a follower that typed the text waits for copy mode to end itself: its pid in
+# box_wait_pid (while the phase is still this flow's PLANNED_CR_PHASE and nobody else waits), then the follower's loop.
+# A flow that moved on already only gets the typed text cleared (__planned_cr_cleanup).
+__planned_cr_wait_here() {
+  local got=0
+  __lock "$LOCK" || return 0
+  __state_read "$SDIR"
+  if [ "$SC_phase" = "$PLANNED_CR_PHASE" ] && __planned_owns \
+     && { [ "$SC_box_wait_pid" = 0 ] || [ "$SC_box_wait_pid" = "$BASHPID" ] || ! __pid_alive "$SC_box_wait_pid" "${SC_box_wait_start:-0}"; }; then
+    SC_box_wait_pid=$BASHPID SC_box_wait_start="$(__proc_start "$BASHPID")"
+    ! __state_write "$SDIR" || got=1
+  fi
+  PLANNED_FOLLOW_AT="$SC_phase_at"
+  __unlock
+  if [ "$got" != 1 ]; then
+    echo "smart-compact: the CR could not wait for copy mode (the flow moved on, or the state could not take it); no CR" >&2
+    __planned_cr_cleanup "$@"
+    return 0
+  fi
+  __planned_follow_loop "$PLANNED_CR_PHASE" cr "$@"
+}
+
+# __planned_box_exact <backend words...>: one look (the caller holds the lock and sends the CR right after): 0 when the
+# pane is in no mode and the box holds exactly PLANNED_CR_TEXT (spaces and newlines aside, as __box_shows compares),
+# shown whole (no `↑`/`↓ N more`, no paste placeholder). Else 1, with PLANNED_BOX_STATE: copy (copy mode again),
+# overflow (a box not shown whole), or the box's state (a text other than the typed one reads as draft).
+__planned_box_exact() {
+  local r more pasted rows want
+  PLANNED_BOX_STATE=copy
+  ! __box_in_copy_mode "$2" "$3" || return 1
+  PLANNED_BOX_STATE="$(__mux_inputbox_state "$@")"
+  # (copy mode entered again between the two queries reads as unsure: it is waited for, not taken as unreadable)
+  if [ "$PLANNED_BOX_STATE" = unsure ] && __box_in_copy_mode "$2" "$3"; then PLANNED_BOX_STATE=copy; return 1; fi
+  # (the text alone reads as a draft; a box drawn without the cursor after it can read as a placeholder)
+  case "$PLANNED_BOX_STATE" in draft|placeholder) ;; *) return 1 ;; esac
+  r="$(__mux_box_read "$2" "$3")" || { PLANNED_BOX_STATE=unsure; return 1; }
+  read -r _ more pasted _ <<< "${r%%$'\n'*}"
+  [ "$more" = 0 ] && [ "$pasted" = 0 ] || { PLANNED_BOX_STATE=overflow; return 1; }
+  case "$r" in *$'\n'*) rows="${r#*$'\n'}" ;; *) rows='' ;; esac
+  want="$(printf '%s' "$PLANNED_CR_TEXT" | LC_ALL=C tr -d ' \t\r\n')"
+  [ "$(printf '%s' "$rows" | LC_ALL=C tr -d ' \t\r\n')" = "$want" ] || { PLANNED_BOX_STATE=draft; return 1; }
+}
+
+# __planned_cr_go <backend words...>: the CR of PLANNED_CR_TEXT once copy mode is over, only when the flow is still the
+# one that typed it (phase, phase_at, box_wait_pid this follower) and the box holds exactly that text, both checked
+# under the lock right before the CR (__planned_box_exact), with phase_at stamped anew. Otherwise no CR: a flow that
+# moved on gets the text cleared (__planned_cr_cleanup); one still waiting for it takes over (a box that cannot be read,
+# or is not shown whole, with inputbox_fail). rc 3: copy mode again.
+__planned_cr_go() {
+  local own=0
+  [ "$(__planned_look "$@")" != copy ] || return 3
+  __lock "$LOCK" || return 0
+  __state_read "$SDIR"
+  [ "$SC_phase" = "$PLANNED_CR_PHASE" ] && __planned_owns && __planned_follower_owns && own=1
+  if [ "$own" = 1 ] && __planned_box_exact "$@"; then
+    SC_box_wait_pid=0 SC_box_wait_start=0 SC_phase_at="$(date +%s)"
+    __state_write "$SDIR"
+    __mux_cr "$@"
+    __unlock
+    echo "smart-compact: copy mode over, the text still in the box: CR sent" >&2
+    return 0
+  fi
+  __unlock
+  if [ "$own" = 0 ]; then
+    echo "smart-compact: copy mode over, but the flow moved on: no CR" >&2
+    __planned_cr_cleanup "$@"
+    return 0
+  fi
+  [ "$PLANNED_BOX_STATE" != copy ] || return 3
+  echo "smart-compact: copy mode over, but the box is not the typed text alone ($PLANNED_BOX_STATE): no CR" >&2
+  case "$PLANNED_BOX_STATE" in
+    empty|placeholder|draft|queued) __planned_takeover "$PLANNED_CR_PHASE" || true ;;
+    *) __planned_takeover "$PLANNED_CR_PHASE" 1 || true ;;
+  esac
+}
+
+# __planned_cr_cleanup <backend words...>: the typed text (PLANNED_CR_TEXT) of a flow that moved on is cleared, so the
+# user's next Enter does not send it. First copy mode has to be over (looked at every SMART_COMPACT_SEND_POLL_SEC, up to
+# SMART_COMPACT_SEND_COPY_MODE_MAX_SEC, then left with a note). Then, as __send_clear_text does: Ctrl+E Ctrl+U (one
+# screen row each), looked at again, and on only while what is left is the start of the text, 20 times at most. Each
+# key goes out under the state lock, only while no other flow types or waits at the box (to-compact, continuing,
+# queued, stopping, or someone else's live box_wait_pid), the box is shown whole, and at the first one it holds exactly
+# the text.
+__planned_cr_cleanup() {
+  local end i r more pasted rows st text want why='' last=''
+  end=$(( $(date +%s) + SMART_COMPACT_SEND_COPY_MODE_MAX_SEC ))
+  want="$(printf '%s' "$PLANNED_CR_TEXT" | LC_ALL=C tr -d ' \t\r\n')"
+  i=0
+  while [ "$i" -lt 20 ]; do
+    while __box_in_copy_mode "$2" "$3"; do
+      __proc_claude_alive || return 0
+      if [ "$(date +%s)" -ge "$end" ]; then
+        echo "smart-compact: copy mode lasted past ${SMART_COMPACT_SEND_COPY_MODE_MAX_SEC} s, so the box was not cleared; it may still hold: $PLANNED_CR_TEXT" >&2
+        echo "smart-compact: Enter would send it (/compact compacts the conversation, 繼續 makes the agent go on); clear it if that is not wanted" >&2
+        return 0
+      fi
+      sleep "$SMART_COMPACT_SEND_POLL_SEC"
+    done
+    __lock "$LOCK" || return 0
+    __state_read "$SDIR"
+    case "$SC_phase" in to-compact|continuing|queued|stopping) why="another flow is at the box ($SC_phase)" ;; esac
+    if [ "${SC_box_wait_pid:-0}" != 0 ] && [ "$SC_box_wait_pid" != "$BASHPID" ] && __pid_alive "$SC_box_wait_pid" "${SC_box_wait_start:-0}"; then
+      why="another process waits for the box"
+    fi
+    if [ -n "$why" ]; then __unlock; echo "smart-compact: $why; the typed text may still be in the box" >&2; return 0; fi
+    # (copy mode again since the look above: wait for it once more)
+    if __box_in_copy_mode "$2" "$3"; then __unlock; continue; fi
+    # (as __send_look: a message queued above the box does not make the box unreadable)
+    st="$(BOX_QUEUED_OK=1 __mux_inputbox_state "$@")"
+    case "$st" in
+      empty|placeholder|draft) ;;
+      *) __unlock; echo "smart-compact: the box cannot be read ($st); it may still hold: $PLANNED_CR_TEXT" >&2; return 0 ;;
+    esac
+    r="$(__mux_box_read "$2" "$3")" || { __unlock; [ "$st" = empty ] || echo "smart-compact: the box cannot be read; it may still hold: $PLANNED_CR_TEXT" >&2; return 0; }
+    read -r _ more pasted _ <<< "${r%%$'\n'*}"
+    case "$r" in *$'\n'*) rows="${r#*$'\n'}" ;; *) rows='' ;; esac
+    text="$(printf '%s' "$rows" | LC_ALL=C tr -d ' \t\r\n')"
+    # (a box not shown whole says nothing of the rows it hides, placeholder or not)
+    if [ -n "$text" ] && { [ "$more" != 0 ] || [ "$pasted" != 0 ]; }; then
+      __unlock; echo "smart-compact: the box is not shown whole; it may still hold: $PLANNED_CR_TEXT" >&2; return 0
+    fi
+    # (a placeholder is no empty box: the text alone with the cursor at its start reads as one, so its rows are
+    # compared as a draft's. A suggestion of Claude Code's that is not the start of the text, or one the last key did
+    # not change, is an empty box)
+    if [ "$st" = empty ] || [ -z "$text" ] \
+       || { [ "$st" = placeholder ] && { [ "${want#"$text"}" = "$want" ] || { [ "$i" -gt 0 ] && [ "$text" = "$last" ]; }; }; }; then
+      __unlock; [ "$i" = 0 ] || echo "smart-compact: the typed text left in the box was cleared" >&2; return 0
+    fi
+    # (the first key only on the text itself; then only while what is left is its start)
+    if { [ "$i" = 0 ] && [ "$text" != "$want" ]; } || [ "${want#"$text"}" = "$want" ]; then
+      __unlock
+      if [ "$i" = 0 ]; then echo "smart-compact: the box holds other text than the typed one; nothing cleared" >&2
+      else
+        echo "smart-compact: stopped clearing: what is left is not the start of the typed text; the box may still hold: $(printf '%s' "$rows" | tr '\n' ' ')" >&2
+        echo "smart-compact: Enter would send what the box holds now; clear it if that is not wanted" >&2
+      fi
+      return 0
+    fi
+    last="$text"
+    __mux_key "$@" C-e C-u || { __unlock; return 0; }
+    __unlock
+    i=$((i + 1))
+    sleep "$SMART_COMPACT_SEND_POLL_SEC"
+  done
+  echo "smart-compact: the typed text could not be cleared in 20 tries; it may still be in the box" >&2
+}
+
+# __planned_copy_follow <phase> <go|cr> <backend words...>: a follower waits for the user in copy mode, its pid in
+# box_wait_pid so the phase does not time out meanwhile (__phase_expired): `go` does what the hook would have once
+# copy mode is over (stopped, continuing), `cr` sends the CR of the text typed for that phase (__planned_cr_go). One
+# that cannot be recorded is a takeover, as an unreadable box is; a live follower already there goes on waiting alone.
+__planned_copy_follow() {
+  local ph="$1" act="$2" fpid got=0 why moved=0
+  shift 2
+  fpid="$(__planned_spawn_copy_wait "$ph" "$act" "$@")"
+  if [ -n "$fpid" ] && __lock "$LOCK"; then
+    __state_read "$SDIR"
+    if __phase_ttl_check "$(date +%s)"; then
+      __state_write "$SDIR"; moved=1
+    elif [ "$SC_phase" != "$ph" ] || ! __planned_owns; then
+      moved=1
+    else
+      # (this process's own pid: its wait for the box to show the text was over)
+      if [ "$SC_box_wait_pid" = 0 ] || [ "$SC_box_wait_pid" = "$BASHPID" ] || ! __pid_alive "$SC_box_wait_pid" "${SC_box_wait_start:-0}"; then
+        SC_box_wait_pid="$fpid" SC_box_wait_start="$(__proc_start "$fpid")"
+        ! __state_write "$SDIR" || got=1
+      else
+        got=2
+      fi
+    fi
+    __unlock
+  fi
+  [ "$got" = 1 ] && return 0
+  # (a CR follower stays when its flow moved on or could not record it: it clears the typed text, __planned_cr_cleanup)
+  if [ "$act" = cr ] && [ -n "$fpid" ]; then
+    if [ "$got" = 2 ]; then why="another follower already waits"
+    elif [ "$moved" = 1 ]; then why="the flow moved on before it was recorded"
+    else why="the state could not take it"; fi
+    echo "smart-compact: copy mode follower $fpid not recorded ($why); it only clears the typed text" >> "$SDIR/smart-compact-restore.log" 2>/dev/null
+    [ "$moved" = 1 ] || [ "$got" = 2 ] || __planned_takeover "$ph" 1 || true
+    return 0
+  fi
+  if [ -n "$fpid" ]; then
+    if [ "$got" = 2 ]; then why="another follower already waits"; elif [ "$moved" = 1 ]; then why="the flow moved on before it was recorded"; else why="the state could not take it"; fi
+    echo "smart-compact: copy mode follower $fpid ended by its hook: $why" >> "$SDIR/smart-compact-restore.log" 2>/dev/null
+    kill -USR1 "$fpid" 2>/dev/null
+  fi
+  if [ "$got" = 2 ] || [ "$moved" = 1 ]; then return 0; fi
+  echo "smart-compact: the input box is in copy mode, but no follower could wait for it; taking over" >&2
+  __planned_takeover "$ph" 1 || true
+}
+
+# __planned_spawn_copy_wait <phase> <go|cr> <backend words...>: __planned_copy_wait in a process group of its own that
+# ignores SIGHUP and does not hold the hook's stdout, so the hook ends at once (as the forced flow's followers). Prints
+# its pid. SIGUSR1 (its hook could not record it) ends it quietly.
+__planned_spawn_copy_wait() {
+  local cpid cstart
+  PLANNED_FLOW_PID=$$
+  cpid="$(__proc_claude_pid)"
+  cstart="$([ -n "$cpid" ] && __proc_start "$cpid")"
+  ( set -m
+    ( trap - EXIT; trap '' HUP; __RC_FILE=''; PLANNED_FOLLOWER=1 PLANNED_FOLLOWER_PID=$BASHPID
+      trap __planned_follower_stuck TERM
+      trap 'builtin exit 0' USR1
+      SC_CLAUDE_PID="$cpid" SC_CLAUDE_START="$cstart"
+      echo "smart-compact: copy mode follower started (pid $BASHPID)" >&2
+      __planned_copy_wait "$@"; echo "smart-compact: copy mode follower done" >&2 ) \
+      </dev/null >>"$SDIR/smart-compact-restore.log" 2>&1 &
+    printf '%s' "$!" ) </dev/null 2>/dev/null
+}
+
+# __planned_follower_stuck: the follower's SIGTERM (a call that did not answer, __planned_timed). A lock it holds then
+# (a key typed under it) is let go first, else taking it again here would wait for itself forever; then its
+# box_wait_pid back to 0, so the phase it held times out as usual.
+__planned_follower_stuck() {
+  trap '' TERM
+  __unlock
+  if __lock "$LOCK"; then
+    __state_read "$SDIR"
+    __box_wait_mark 0 "$PLANNED_FOLLOWER_PID" "$SDIR"
+    __unlock
+  fi
+  echo "smart-compact: copy mode follower ended (a call did not answer), nothing more typed" >&2
+  echo "smart-compact: copy mode follower done" >&2
+  builtin exit 0
+}
+
+# __planned_copy_wait <phase> <go|cr> <backend words...>: the follower. Its tmux calls have a time limit. It waits
+# for the hook to end, then for copy mode (__planned_follow_loop).
+__planned_copy_wait() {
+  local ph="$1" act="$2" end
+  shift 2
+  tmux() { __planned_timed "$SMART_COMPACT_FOLLOWER_TMUX_SEC" tmux "$@"; }
+  end=$(( $(date +%s) + 10 ))
+  while kill -0 "$PLANNED_FLOW_PID" 2>/dev/null && [ "$(date +%s)" -lt "$end" ]; do sleep 0.05; done
+  __state_read "$SDIR"
+  PLANNED_FOLLOW_AT="$SC_phase_at"
+  __planned_follow_loop "$ph" "$act" "$@"
+}
+
+# __planned_follow_loop <phase> <go|cr> <backend words...>: asks tmux every 0.05 s whether the pane is still in copy
+# mode (a look at its mode only), and every SMART_COMPACT_BOX_POLL_SEC runs the idle check (which leaves copy mode
+# once the user was idle long enough). Out of copy mode: `go` does what the hook would have (__planned_idle_go in
+# stopped, __planned_cont_go in continuing) with the usage asked anew, `cr` the CR (__planned_cr_go). It lets go once
+# the phase is not the one it started to wait in (same phase_at, PLANNED_FOLLOW_AT) with it as box_wait_pid, or
+# claude is gone; its box_wait_pid back to 0 at the end.
+__planned_follow_loop() {
+  local ph="$1" act="$2" me=$BASHPID next rc poll
+  shift 2
+  poll="$(__sec_us "$SMART_COMPACT_BOX_POLL_SEC")"
+  next=$(( ${EPOCHREALTIME/./} + poll ))
+  while :; do
+    __state_read "$SDIR"
+    if [ "$SC_phase" != "$ph" ] || ! __planned_owns || ! __planned_follower_owns; then
+      echo "smart-compact: the flow moved on, nothing typed" >&2
+      [ "$act" != cr ] || __planned_cr_cleanup "$@"
+      break
+    fi
+    __proc_claude_alive || { echo "smart-compact: claude is gone, nothing typed" >&2; break; }
+    # (a nudge's sender still at work on this pane: nothing typed until it is done, then the box is looked at anew)
+    if __round_nudge_sending "$SDIR"; then sleep "$SMART_COMPACT_BOX_POLL_SEC"; continue; fi
+    if [ "$1" = tmux ] && __box_in_copy_mode "$2" "$3" && [ "${EPOCHREALTIME/./}" -lt "$next" ]; then sleep 0.05; continue; fi
+    next=$(( ${EPOCHREALTIME/./} + poll ))
+    BOX_LEAVE_COPY_MODE=idle BOX_COPY_MODE_DIR="$SDIR" __box_copy_waiting "$@"
+    [ "$?" != 0 ] || continue
+    # (the usage may have changed while the user read: asked again)
+    CUR='' CUR_ASKED=0
+    if [ "$act" = cr ]; then __planned_cr_go "$@"
+    elif [ "$ph" = stopped ]; then __planned_idle_go "$@"
+    else __planned_cont_go "$@"; fi
+    rc=$?
+    [ "$rc" = 3 ] || break
+  done
+  if __lock "$LOCK"; then
+    __state_read "$SDIR"
+    __box_wait_mark 0 "$me" "$SDIR"
+    __unlock
+  fi
 }
 
 # __planned_box_pause <1|0> [<rc of the wait>]: while a key of this flow waits for the box to show its text
@@ -1127,16 +1520,17 @@ __on_post_compact() {
     return 0
   fi
   read -r -a bw <<< "$backend"
-  box="$(__mux_inputbox_state "${bw[@]}")"
+  box="$(__planned_look "${bw[@]}")"
   case "$box" in
-    empty|placeholder) ;;
+    # (copy: the user reads in tmux's copy mode; a follower waits in continuing, below)
+    empty|placeholder|copy) ;;
     # (a queued message is sent once the hook is over; 繼續 would pile onto it)
     draft|queued) __planned_takeover waiting || true; return 0 ;;
     *) __planned_takeover waiting 1 || true; return 0 ;;
   esac
   __cs_lock || return 0
   __state_read "$SDIR"
-  SC_inputbox_fail=0
+  [ "$box" = copy ] || SC_inputbox_fail=0
   if [ "$SC_phase" != waiting ] || ! __planned_owns; then
     __state_write "$SDIR"
     __cs_unlock
@@ -1149,9 +1543,11 @@ __on_post_compact() {
   # text and its CR go out as a unit; a signal meanwhile is replayed after.
   __unlock
   # One more look right before the key.
-  box="$(__mux_inputbox_state "${bw[@]}")"
+  [ "$box" = copy ] || box="$(__planned_look "${bw[@]}")"
   case "$box" in
     empty|placeholder) ;;
+    # (the hook does not wait for the user: Claude Code would sit in PostCompact meanwhile)
+    copy) __cs_leave; __planned_copy_follow continuing go "${bw[@]}"; return 0 ;;
     draft|queued) __cs_leave; __planned_takeover continuing || true; return 0 ;;
     *) __cs_leave; __planned_takeover continuing 1 || true; return 0 ;;
   esac
@@ -1161,8 +1557,9 @@ __on_post_compact() {
   __lock "$LOCK" || { __cs_leave; return 0; }
   __state_read "$SDIR"
   if [ "$SC_phase" = continuing ] && __planned_owns; then
-    BOX_AFTER_TYPE=__unlock BOX_BEFORE_CR=__planned_relock_continuing BOX_ON_PAUSE=__planned_box_pause \
-      __mux_send "${bw[@]}" "$SMART_COMPACT_CONTINUE_TEXT" || true
+    PLANNED_BW=("${bw[@]}") PLANNED_CR_TEXT="$SMART_COMPACT_CONTINUE_TEXT" PLANNED_CR_PHASE=continuing
+    BOX_AFTER_TYPE=__unlock BOX_BEFORE_CR=__planned_before_cr PLANNED_CR_NEXT=__planned_relock_continuing \
+      BOX_ON_PAUSE=__planned_box_pause __mux_send "${bw[@]}" "$SMART_COMPACT_CONTINUE_TEXT" || true
   fi
   __unlock
   __cs_leave

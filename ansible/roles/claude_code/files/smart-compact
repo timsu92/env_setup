@@ -147,7 +147,7 @@ __sc_round_value() {
 # applies, red before yellow before blue before gray before green, except that the yellow copy mode rows come
 # before the red unreadable box rows they stand in for.
 __sc_explain() {
-  local mst box mw=()
+  local mst box mw=() cw=0
   case "$board_value" in '/compact sent'*) mst=sent ;; *) mst="${board_value%%,*}" ;; esac
   if [ "$raw" = compacting ] && [ "$ph" = standby ]; then
     printf '31 compact 超過 %s 分鐘沒結束，可能失敗了' "$(( SMART_COMPACT_COMPACT_TTL_SEC / 60 ))"; return
@@ -158,8 +158,10 @@ __sc_explain() {
     if [ "$kind" = forced ] && { [ "$ph" = queued ] || [ "$ph" = stopping ]; }; then
       printf '33 輸入框在 tmux 的 copy mode，等使用者離開才送指令'; return
     fi
-    # (armed: a nudge's stash is put back while the planned flow is armed)
-    if { [ "$ph" = standby ] || [ "$ph" = armed ]; } && __pid_alive "$box_wait" "${box_wait_start:-0}"; then
+    # (armed: a nudge's stash is put back while the planned flow is armed; stopped, to-compact, continuing: the planned
+    # flow waits for the user before its /compact, its CR or 繼續)
+    case "$ph" in standby|armed) cw=1 ;; stopped|to-compact|continuing) [ "$kind" = forced ] || cw=1 ;; esac
+    if [ "$cw" = 1 ] && __pid_alive "$box_wait" "${box_wait_start:-0}"; then
       printf '33 輸入框在 tmux 的 copy mode，等使用者離開才接著做'; return
     fi
   fi

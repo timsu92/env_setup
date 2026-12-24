@@ -479,5 +479,12 @@ cc_reset; echo 'something else' > "$CC/stash"; echo "$COPYV" > "$CC/copy-mode"; 
 printf 'mode=stash\nreadable=1\nsomething else\n' > "$SDIR/smart-compact-draft"
 FAKE_ON_COPY_QUERY="$CQN" SMART_COMPACT_RESTORE_WAIT_SEC=0 SMART_COMPACT_TMUX_COPY_MODE_IDLE_SEC=30 send PostCompact --arg trigger manual; fol_done
 ck fol-copy-just-left-new-flow "keys=" "keys=$(keys)"
+# (fix 6) the same, but the new flow starts at the check itself, the moment the user leaves copy mode: the follower
+# looks at the phase again once copy mode is over and presses nothing
+CQM="n=\$(( \$(cat '$CC/cq' 2>/dev/null || echo 0) + 1 )); echo \$n > '$CC/cq'; [ \$n = 3 ] && { printf 'phase=queued\\nkind=forced\\nphase_at=%s\\n' \$(( \$(date +%s) + 5 )) > '$SDIR/smart-compact-state'; rm -f '$CC/copy-mode'; bash '$T/cc.sh' draw; }; true"
+cc_reset; echo 'something else' > "$CC/stash"; echo "$COPYV" > "$CC/copy-mode"; cc_draw; reset; rm -f "$CC/cq"; hw_state phase=compacting
+printf 'mode=stash\nreadable=1\nsomething else\n' > "$SDIR/smart-compact-draft"
+FAKE_ON_COPY_QUERY="$CQM" SMART_COMPACT_RESTORE_WAIT_SEC=0 SMART_COMPACT_TMUX_COPY_MODE_IDLE_SEC=30 send PostCompact --arg trigger manual; fol_done
+ck fol-copy-just-left-new-flow-at-check "keys=" "keys=$(keys)"
 
 exit $fail

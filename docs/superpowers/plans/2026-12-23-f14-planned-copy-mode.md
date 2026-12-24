@@ -140,3 +140,9 @@ controller 裁決 (計畫流程所有看框的地方) 與第一版審查 (`fix2.
 
 - Ruling: 進入 `stopped` 時也清掉 `box_wait_pid` (`__phase_set`)，而不是另記擁有者欄位 — F13 的 nudge 暫存背景程序在 `armed` 記下自己，它本來就只在自己的 phase (`phase` 與 `phase_at`) 還在時才重新記，phase 變了它也不會再當成自己的；用 phase 判斷不必在狀態檔加新欄位，statusline 與 `smart-compact status` 都不用改 — 錯了的代價：nudge 的暫存背景程序在 `stopped` 還在等 copy mode 時，`smart-compact status` 不再顯示它在等框；它與計畫流程的背景程序在 copy mode 結束後各自照自己的規則看框
 - Ruling: 刪掉 `BOX_LEAVE_COPY_MODE=1` (立刻退出) 分支與只測它的四列 (`box-tmux-copy-mode-left`、`box-tmux-not-in-mode-no-cancel`、`box-tmux-stuck-mode`、`box-tmux-mode-still`) — F13 之後沒有呼叫者；退不出的 mode 與疊著的 mode 由閒置路徑的 `copy-idle-stuck`、`copy-idle-mode-under` 涵蓋 — 錯了的代價：無
+
+## merge F13 後的審查修正
+
+- Ruling: nudge 的寄件程序還活著時 (`__round_nudge_sending`)，計畫流程看框一律回 `copy`，交給背景程序等，背景程序在寄件程序結束前不看框、不打字 — 兩邊在 copy mode 退出後同時醒來會 compact 兩次，或把寄件程序打到一半的字當成草稿而進 `paused`；沿用 copy mode 的等待路徑，不另開一種背景程序 — 錯了的代價：寄件程序在等的期間，`smart-compact status` 照 copy mode 的說法顯示「等使用者離開」
+- Ruling: 背景程序呼叫 tmux 與 helper 的 `timeout` 加上 `-k SMART_COMPACT_FOLLOWER_KILL_SEC` (預設 2 秒)，退出碼 137 跟 124 一樣當成沒回應 — 不理 SIGTERM 的程序會讓背景程序一直卡著，鎖放不開 — 錯了的代價：無
+- Ruling: 強制流程的 restore 背景程序等完 copy mode 之後再確認 phase 還是自己的 (`__forced_own_phase`)，包括「剛退出」那條 — 退出的那一刻新的流程可能已經開始，空框上的 Ctrl+S 會打進新流程的框 — 錯了的代價：無

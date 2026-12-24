@@ -1374,6 +1374,9 @@ sleep 0.4; ibi "$CMD" >/dev/null; sleep 0.3; out="$(ibi "$CMD")"
 [ "$out|$(xkeys)" = "empty|1" ] && pass box-idle-left "BOX_LEAVE_COPY_MODE=idle, idle for the idle time -> one -X cancel, looked at again: empty" || bad box-idle-left "got" "$out|$(cat "$FAKE_LOG")"
 cm_reset '2 4 1'; out="$(ibi '')"; sleep 0.4; ibi '' >/dev/null; sleep 0.3; out="$out $(ibi '')"
 [ "$out|$(xkeys)" = "unsure unsure|0" ] && pass box-idle-no-dir "BOX_LEAVE_COPY_MODE=idle with no BOX_COPY_MODE_DIR -> never cancels: unsure" || bad box-idle-no-dir "got" "$out|$(cat "$FAKE_LOG")"
+# the pane in no mode: the box is read as usual, no key, no timer
+cm_reset '2 4 0'; out="$(ibi "$CMD")"
+[ "$out|$(xkeys)|$([ -e "$CMD/smart-compact-copy-mode" ] && echo kept || echo gone)" = "empty|0|gone" ] && pass box-idle-not-in-mode "BOX_LEAVE_COPY_MODE=idle, pane_in_mode 0 -> empty, no key, no timer" || bad box-idle-not-in-mode "got" "$out|$(cat "$FAKE_LOG")"
 
 # leaving copy mode by hand drops the timer at the look that sees it, so coming back at the same spot starts over
 cm_reset '2 4 1'; ibi "$CMD" >/dev/null; sleep 0.4

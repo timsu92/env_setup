@@ -717,16 +717,17 @@ __forced_note() { echo "smart-compact: account switched after compact; $1" >&2; 
 
 # __forced_copy_wait <backend words...>: in a follower, when the box reads unsure because the user works in tmux's
 # copy mode (__box_copy_waiting): looked at every SMART_COMPACT_BOX_POLL_SEC (box_wait_pid this process meanwhile,
-# `smart-compact status`) until copy mode is left, by the user or once idle (0: the caller looks again). 1 at once
-# when that is not why, and when a mode that cannot be left stays, claude is gone, a new flow started
-# (__forced_own_phase) or SMART_COMPACT_RESTORE_GIVEUP_SEC is over.
+# `smart-compact status`) until copy mode is left, by the user or once idle (0: the caller looks again, only while the
+# phase is still this follower's). 1 at once when that is not why, and when a mode that cannot be left stays, claude
+# is gone, a new flow started (__forced_own_phase, also checked once copy mode is left) or
+# SMART_COMPACT_RESTORE_GIVEUP_SEC is over.
 __forced_copy_wait() {
   local end rc
   [ "${FORCED_IN_FOLLOWER:-0}" = 1 ] || return 1
   # (before the look at copy mode, which can cancel it: the box of a new flow is not this follower's)
   __forced_own_phase || return 1
   __box_copy_waiting "$@"; rc=$?
-  [ "$rc" != 2 ] || return 0
+  if [ "$rc" = 2 ]; then __forced_own_phase; return; fi
   [ "$rc" = 0 ] || return 1
   end=$(( $(date +%s) + SMART_COMPACT_RESTORE_GIVEUP_SEC ))
   __forced_cont_pause 1
@@ -737,7 +738,7 @@ __forced_copy_wait() {
     [ "$rc" = 1 ] || break
   done
   __forced_cont_pause 0
-  [ "$rc" = 0 ]
+  [ "$rc" = 0 ] && __forced_own_phase
 }
 
 # __forced_box_compare <backend words...> <rows>: compares the box with <rows> once two reads 0.2 s apart are

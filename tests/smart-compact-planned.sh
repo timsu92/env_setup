@@ -2407,6 +2407,49 @@ cm_until 5 cm_gone "$cmp" || true
 ck "pc-copy-mode-cr-past-limit-not-cleared" "0" "$(cm_clears)"
 cm_log "$cmp" | grep -q 'may still hold: 繼續' && cm_log "$cmp" | grep -q 'Enter would send it' \
   && pass "pc-copy-mode-cr-past-limit-log" "the text and what Enter does" || bad "pc-copy-mode-cr-past-limit-log" "the text and what Enter does" "$(tail -3 "$SDIR/smart-compact-restore.log")"
+# (fix 6) the quick look at copy mode asks the pane's own socket: while the user stays in copy mode the follower asks
+# tmux about 20 times a second (and runs the idle check once a second), never without a pause
+export FAKE_ON_SEND='case " $* " in *" -X cancel "*) echo "2 1 0" > "$FAKE_SCREEN_DIR/%3.cursor" ;; esac'
+SMART_COMPACT_BOX_POLL_SEC=1 SMART_COMPACT_TMUX_COPY_MODE_IDLE_SEC=60 cm_idle empty "2 1 1"
+cmp="$(st box_wait_pid)"
+sleep 0.5; : > "$FAKE_LOG"; sleep 2
+n="$(grep -c ' display-message ' "$FAKE_LOG")"
+[ "$n" -ge 10 ] && [ "$n" -le 70 ] && pass "planned-copy-mode-quick-look-rate" "$n queries in 2 s" || bad "planned-copy-mode-quick-look-rate" "10 to 70 queries in 2 s" "$n"
+ck "planned-copy-mode-quick-look-socket" "0" "$(grep -c -e '-S tmux ' "$FAKE_LOG")"
+[ "${cmp:-0}" = 0 ] || { kill "$cmp" 2>/dev/null; cm_until 5 cm_gone "$cmp"; }
+# (fix 6) a tmux call that ignores SIGTERM: killed SMART_COMPACT_FOLLOWER_KILL_SEC after the time limit, and the
+# follower ends as for a call that did not answer (box_wait_pid back to 0)
+cat > "$T/hangbin/tmux" <<'HANG'
+#!/usr/bin/env bash
+if [ -e "$HANG_FLAG" ]; then trap '' TERM; sleep 30; fi
+exec "$TESTS_DIR/fakes/tmux" "$@"
+HANG
+rm -f "$HANG_FLAG"; OLDPATH="$PATH"; PATH="$T/hangbin:$PATH"
+SMART_COMPACT_FOLLOWER_KILL_SEC=1 SMART_COMPACT_FOLLOWER_TMUX_SEC=1 SMART_COMPACT_TMUX_COPY_MODE_IDLE_SEC=60 cm_idle empty "2 1 1"
+cmp="$(st box_wait_pid)"
+touch "$HANG_FLAG"
+cm_until 8 cm_gone "$cmp" && pass "planned-copy-mode-tmux-term-ignored-follower-ends" "ended" || bad "planned-copy-mode-tmux-term-ignored-follower-ends" "ended" "still runs"
+rm -f "$HANG_FLAG"; PATH="$OLDPATH"
+st_all "planned-copy-mode-tmux-term-ignored-state" "phase=stopped box_wait_pid=0"
+cm_log "$cmp" | grep -q 'did not answer' && pass "planned-copy-mode-tmux-term-ignored-log" "noted" || bad "planned-copy-mode-tmux-term-ignored-log" "a stuck call noted" "$(tail -3 "$SDIR/smart-compact-restore.log")"
+# (fix 6) a nudge's sender still at work on this session (its pid file): nothing typed, nothing taken over, a follower
+# waits; once the sender is gone it looks at the box again and goes on as usual
+cp "$T/screen-empty" "$CMD_DIR/%3"; echo "2 1 0" > "$CMD_DIR/%3.cursor"; rm -f "$CMD_DIR/%3.copy"
+set_state phase=stopped; : > "$FAKE_LOG"
+sleep 60 & NSP=$!; KILLS+=("$NSP")
+printf '%s %s\n' "$NSP" "$(bash -c '. "$1/common-helpers.sh"; __proc_start "$2"' _ "$T" "$NSP")" > "$SDIR/smart-compact-nudge-send"
+SEND_CWD="$R" send Notification --arg notification_type idle_prompt
+cmp="$(st box_wait_pid)"
+case "$cmp" in ''|0) ;; *) KILLS+=("$cmp") ;; esac
+sleep 1
+ck "planned-nudge-sender-nothing-sent" "" "$(cm_keys)"
+st_all "planned-nudge-sender-waits" "phase=stopped suppress=0"
+cm_alive && pass "planned-nudge-sender-follower" "box_wait_pid runs" || bad "planned-nudge-sender-follower" "a live box_wait_pid" "$(st box_wait_pid)"
+kill "$NSP" 2>/dev/null; wait "$NSP" 2>/dev/null
+cm_until 5 cm_sent || true
+cm_until 3 cm_phase to-compact || true
+ck "planned-nudge-sender-gone-compact" "$EXP_COMPACT" "$(cm_keys)"
+st_all "planned-nudge-sender-gone-state" "phase=to-compact box_wait_pid=0"
 unset FAKE_SCREEN_DIR FAKE_ON_SEND SMART_COMPACT_BOX_POLL_SEC
 FAKE_SCREEN="$T/screen-empty" FAKE_CURSOR="2 1 0"; export FAKE_SCREEN FAKE_CURSOR
 

@@ -957,9 +957,10 @@ __on_stop() {
 
 # ---- waiting for the user in tmux's copy mode (story 4) ----
 # A follower's calls to tmux and the helper that do not answer in this long end the follower (its box_wait_pid is
-# cleared, so the phase it held times out as usual).
+# cleared, so the phase it held times out as usual). A call that outlives its SIGTERM is killed this much later.
 SMART_COMPACT_FOLLOWER_TMUX_SEC="${SMART_COMPACT_FOLLOWER_TMUX_SEC:-10}"
 SMART_COMPACT_FOLLOWER_HELPER_SEC="${SMART_COMPACT_FOLLOWER_HELPER_SEC:-60}"
+SMART_COMPACT_FOLLOWER_KILL_SEC="${SMART_COMPACT_FOLLOWER_KILL_SEC:-2}"
 
 # __planned_ask <helper args...>: the helper; in a follower (PLANNED_FOLLOWER=1) with a time limit.
 __planned_ask() {
@@ -967,13 +968,14 @@ __planned_ask() {
   else "$__HELPER_PATH" "$@"; fi
 }
 
-# __planned_timed <seconds> <command...>: the command, given up after <seconds>; then the follower is told to end
-# (SIGTERM to PLANNED_FOLLOWER_PID, __planned_follower_stuck), since a later call would hang the same way.
+# __planned_timed <seconds> <command...>: the command, given up after <seconds> (SIGTERM, then SIGKILL
+# SMART_COMPACT_FOLLOWER_KILL_SEC later); then the follower is told to end (SIGTERM to PLANNED_FOLLOWER_PID,
+# __planned_follower_stuck), since a later call would hang the same way.
 __planned_timed() {
   local sec="$1" rc
   shift
-  timeout "$sec" "$@"; rc=$?
-  if [ "$rc" = 124 ]; then
+  timeout -k "$SMART_COMPACT_FOLLOWER_KILL_SEC" "$sec" "$@"; rc=$?
+  if [ "$rc" = 124 ] || [ "$rc" = 137 ]; then
     echo "smart-compact: $1 did not answer in $sec s; the follower gives up" >&2
     kill -TERM "${PLANNED_FOLLOWER_PID:-0}" 2>/dev/null
   fi
@@ -981,9 +983,15 @@ __planned_timed() {
 }
 
 # __planned_look <backend words...>: the box as __mux_inputbox_state reads it, copy mode left once the user was idle
-# in it (timer in SDIR), or `copy` while the user is still in copy-mode or view-mode.
+# in it (timer in SDIR), or `copy` while the user is still in copy-mode or view-mode, or while a nudge's sender is
+# still at work on this session (__round_nudge_sending).
 __planned_look() {
   local box again rc
+  # (its /compact and ours would compact twice)
+  if __round_nudge_sending "$SDIR"; then
+    echo "smart-compact: a nudge is sending into this session; waiting for it to finish" >&2
+    printf copy; return 0
+  fi
   for again in 0 1; do
     box="$(BOX_LEAVE_COPY_MODE=idle BOX_COPY_MODE_DIR="$SDIR" __mux_inputbox_state "$@")"
     [ "$box" = unsure ] || break
@@ -1371,7 +1379,9 @@ __planned_follow_loop() {
       break
     fi
     __proc_claude_alive || { echo "smart-compact: claude is gone, nothing typed" >&2; break; }
-    if __box_in_copy_mode "$1" "$2" && [ "${EPOCHREALTIME/./}" -lt "$next" ]; then sleep 0.05; continue; fi
+    # (a nudge's sender still at work on this pane: nothing typed until it is done, then the box is looked at anew)
+    if __round_nudge_sending "$SDIR"; then sleep "$SMART_COMPACT_BOX_POLL_SEC"; continue; fi
+    if [ "$1" = tmux ] && __box_in_copy_mode "$2" "$3" && [ "${EPOCHREALTIME/./}" -lt "$next" ]; then sleep 0.05; continue; fi
     next=$(( ${EPOCHREALTIME/./} + poll ))
     BOX_LEAVE_COPY_MODE=idle BOX_COPY_MODE_DIR="$SDIR" __box_copy_waiting "$@"
     [ "$?" != 0 ] || continue

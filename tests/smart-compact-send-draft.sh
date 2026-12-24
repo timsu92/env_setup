@@ -79,6 +79,16 @@ sleep 30 & dead=$!; reset; mark "$dead" 10; kill "$dead"; wait "$dead" 2>/dev/nu
 send UserPromptSubmit --arg prompt 'much later'
 ck hook-stale-mark-ignored "out=|no mark|none" "out=$(out)|$([ -e "$MARK" ] && echo mark || echo no mark)|$([ -n "$(backups)" ] && echo backup || echo none)"
 
+# the control pressed Enter on the draft (entered) and was killed before its release, and the draft's hook comes only
+# past the wait: blocked all the same, never sent, with the backup kept and a line in the restore log
+sleep 30 & dead=$!; reset; mark "$dead" 130; cp "$MARK" "$SDIR/smart-compact-send-entered"; kill "$dead"; wait "$dead" 2>/dev/null
+send UserPromptSubmit --arg prompt 'draft text'
+ck hook-stale-mark-entered-blocks "$BLOCK|no mark|none|draft text|1" "$(out)|$([ -e "$MARK" ] && echo mark || echo no mark)|$([ -e "$SDIR/smart-compact-send-entered" ] && echo entered || echo none)|$(jq -r .prompt "$(backups)" 2>/dev/null)|$(grep -c 'control process gone' "$SDIR/smart-compact-restore.log" 2>/dev/null)"
+# an Enter older than SMART_COMPACT_SEND_RELEASE_TTL_SEC holds no more than a release that old: cleared, the prompt passes
+sleep 30 & dead=$!; reset; mark "$dead" 2000; cp "$MARK" "$SDIR/smart-compact-send-entered"; touch -d '-11 minutes' "$SDIR/smart-compact-send-entered"; kill "$dead"; wait "$dead" 2>/dev/null
+send UserPromptSubmit --arg prompt 'hours later'
+ck hook-old-entered-cleared "out=|no mark|none" "out=$(out)|$([ -e "$MARK" ] && echo mark || echo no mark)|$([ -e "$SDIR/smart-compact-send-entered" ] && echo entered || echo none)"
+
 # the control gave up at the end of its wait (released) and the draft's hook comes only after it, past the wait (a
 # hook of another prompt ran before it): blocked all the same, never sent
 sleep 30 & dead=$!; reset; mark "$dead" 130; cp "$MARK" "$RELEASE"; kill "$dead"; wait "$dead" 2>/dev/null

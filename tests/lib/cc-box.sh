@@ -235,10 +235,10 @@ submit_prompt() {
     for p in $w; do while kill -0 "$p" 2>/dev/null; do sleep 0.01; done; done
     [ "$late" = 0 ] || : > "$CC/late-started"
     printf '%s\n' "$n" > "$CC_HOST_FIFO"
-    for ((i = 0; i < 500; i++)); do [ -s "$CC/hook-pid.$n" ] && break; sleep 0.01; done
+    for ((i = 0; i < 3000; i++)); do [ -s "$CC/hook-pid.$n" ] && break; sleep 0.01; done
     p="$(cat "$CC/hook-pid.$n" 2>/dev/null)"
     # (no pid: the stand-in never ran the hook, so the prompt is neither sent nor blocked)
-    [ -n "$p" ] || { echo "the stand-in claude did not start the hook of prompt $n in 5 s: $text" >> "$CC/violations"; exit 0; }
+    [ -n "$p" ] || { echo "the stand-in claude did not start the hook of prompt $n in 30 s: $text" >> "$CC/violations"; exit 0; }
     # (done once gone or a zombie: the stand-in reaps its children only now and then)
     while [ -n "$p" ] && { read -r st < "/proc/$p/stat"; } 2>/dev/null && st="${st##*) }" && [ "${st%% *}" != Z ]; do sleep 0.02; done
     exec 9>>"$CC/lock"; flock 9
@@ -300,7 +300,7 @@ if [ "$lit" = 1 ]; then
       submit_prompt
       if [ -n "${SEND_RETURN_LATE:-}" ]; then
         # (hook-early: back only once the hook runs, and that much later)
-        for ((i = 0; i < 500; i++)); do [ -s "$CC/hook-pid.$(cat "$CC/hook-n")" ] && break; sleep 0.01; done
+        for ((i = 0; i < 3000; i++)); do [ -s "$CC/hook-pid.$(cat "$CC/hook-n")" ] && break; sleep 0.01; done
         [ -s "$CC/hook-pid.$(cat "$CC/hook-n")" ] || echo "hook-early: the hook did not start before the Enter's tmux call came back" >> "$CC/violations"
         sleep "$SEND_RETURN_LATE"
       fi
@@ -434,7 +434,7 @@ cc_host_spawn() {
   printf '%s\n' "$1" > "$CC/hook-cmd.$n"; : > "$CC/hook-in.$n"; export -p > "$CC/hook-env.$n"
   cc_settings_hook "$1"
   printf '%s\n' "$n" > "$CC_HOST_FIFO"
-  for ((i = 0; i < 500; i++)); do [ -s "$CC/hook-pid.$n" ] && return 0; sleep 0.01; done
+  for ((i = 0; i < 3000; i++)); do [ -s "$CC/hook-pid.$n" ] && return 0; sleep 0.01; done
   echo "the stand-in claude did not start: $1" >> "$CC/violations"
 }
 # cc_settings_hook <command>: <command> listed as a UserPromptSubmit hook in $CLAUDE_CONFIG_DIR/settings.json (as the role

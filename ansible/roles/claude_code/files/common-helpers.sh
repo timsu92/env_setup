@@ -479,6 +479,28 @@ __phase_display() {
   )
 }
 
+# ---- progress file and budget ----
+
+# __progress_counts <progress file>: "<done> <todo> <units>" (units: every id listed, dropped ones too),
+# no trailing newline; "0 0 0" when unreadable. A unit row has log.sh's six cells, the id
+# <ticket>.<number> as its phase and todo, done or dropped as the first word of its result; an id's last
+# row wins, and any other row (a second header too) is a decision record.
+__progress_counts() {
+  [ -f "${1:-}" ] && [ -r "$1" ] || { printf '0 0 0'; return 0; }
+  # The extra tab gives a last row whose newline is not written yet a seventh cell, so it does not count.
+  { cat "$1"; printf '\t\n'; } 2>/dev/null | LC_ALL=C awk -F'\t' '
+    NF == 6 && $2 ~ /^[^ \047][^ ]*\.[0-9]+$/ {
+      sub(/^ +/, "", $6)
+      if (!match($6, /^(todo|done|dropped)/)) next
+      if (substr($6, RLENGTH + 1) ~ /^-?[A-Za-z0-9_]/) next
+      state[$2] = substr($6, 1, RLENGTH)
+    }
+    END {
+      for (id in state) { n[state[id]]++; units++ }
+      printf "%d %d %d", n["done"], n["todo"], units
+    }'
+}
+
 # ---- ledger and budget ----
 
 # __ledger_done <ledger>: distinct N in "Task N: complete" lines (a rerun of task-done adds a line).

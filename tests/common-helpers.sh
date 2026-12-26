@@ -868,6 +868,72 @@ wait "$w1" "$w2"
 [ "$(sc "__state_read '$CD'; echo \$SC_dirty")" = 100 ] && pass lock-concurrent "2 writers x 50 rounds -> dirty=100" || bad lock-concurrent "got" "$(sc "__state_read '$CD'; echo \$SC_dirty")"
 
 
+# ---- the progress file ----
+# Every file here is written by the real log.sh (lib/progress.sh). pc <file>: "<done> <todo> <units>"
+source "$TESTS_DIR/lib/progress.sh"
+PD="$T/prog"; PF="$PD/p.tsv"
+pc() { sc "__progress_counts '$1'"; }
+# pck <id> <what> <expected> [<file>]
+pck() { local g; g="$(pc "${4:-$PF}")"; [ "$g" = "$3" ] && pass "$1" "$2 -> $3" || bad "$1" "$2, expected '$3'" "$g"; }
+pck progress-missing "no file" "0 0 0" "$PD/none.tsv"
+mkdir -p "$PD/dir.tsv"; pck progress-directory "a directory" "0 0 0" "$PD/dir.tsv"
+: > "$PD/empty.tsv"; pck progress-empty "an empty file" "0 0 0" "$PD/empty.tsv"
+prog "$PF"
+pck progress-no-units "the header and a start row" "0 0 0"
+prog "$PF" '#73.1=todo' '#73.2=todo' '#73.3=todo' '#73.1=done: tests/run green'
+pck progress-basic "three units listed, one done" "1 2 3"
+plog "$PF" '#73.1' 'todo: review sent it back'
+pck progress-redo "a done unit sent back counts as todo again, its last row wins" "0 3 3"
+plog "$PF" '#73.1' done; plog "$PF" '#73.1' 'done again'
+pck progress-done-twice "a unit done twice counts once" "1 2 3"
+plog "$PF" '#73.3' 'dropped: not needed'
+pck progress-dropped "a dropped unit is neither done nor left, but still a unit" "1 1 3"
+prog "$PF" '#73.1=todo' '#73.2=todo' '#73.1=dropped' '#73.2=dropped'
+pck progress-all-dropped "every unit dropped" "0 0 2"
+prog "$PF" '#73.1=done' '#74.1=todo' '#74.10=todo' 'agent-skills#75.3=todo' '#74.1=done'
+pck progress-tickets "ids of several tickets, 74.1 and 74.10 apart" "2 2 4"
+# what follows the state's word is free text; a longer word is another word
+prog "$PF" '#1.1=done：全綠' '#1.2=done, all green' '#1.3=done (3 files)' '#1.4=done。' '#1.5=done - ok' '#1.6=todo—之後' '#1.7=dropped/not needed'
+pck progress-state-then-text "text after the state, full-width punctuation too" "5 1 7"
+prog "$PF" '#1.1=done-ish' '#1.2=doneness' '#1.3=done_1' '#1.4=done2' '#1.5=Done' '#1.6=not done' '#1.7=todos' '#1.8=dropped-out' '#1.9='
+pck progress-state-other-words "words that only begin with or contain a state" "0 0 0"
+# rows that are no unit: other phases, and a unit's id with a result that is no state
+prog "$PF" '#73.1=todo' 'decision=done' 'start=done' '#73=done' '#73.=done' '#73.a=done' '#73.2b=done' '.5=done' '#73 a.2=done' 'review #73.2=done' '#73.1=started'
+pck progress-decision-rows "decision rows, start rows and ids that are not <ticket>.<number>" "0 1 1"
+# log.sh puts a single quote before a cell that starts with = + - @
+prog "$PF" '#73.1=todo'
+for id in =73.2 +73.3 -73.4 @73.5; do plog "$PF" "$id" done; done
+plog "$PF" '#73.6' -done
+[ "$(grep -c "$(printf '\t')'[=+@-]" "$PF")" = 5 ] && pass progress-quoted-made "log.sh quoted those five cells" || bad progress-quoted-made "quoted cells" "$(cat "$PF")"
+pck progress-quoted-ids "ids and results log.sh put a single quote before" "0 1 1"
+prog "$PF"; plog "$PF" '#73.1' 'done: ok' "$(printf 'two\tcells\nand lines')" '=why' -
+pck progress-quoted-other-cells "a unit row whose other cells were quoted or held a tab and a newline" "1 0 1"
+# two writers creating the file together leave a second header
+prog "$PF" '#73.1=done'; prog "$PD/other.tsv" '#73.2=todo'; cat "$PD/other.tsv" >> "$PF"
+[ "$(grep -c '^ts' "$PF")" = 2 ] && pass progress-two-headers-made "the file has two headers" || bad progress-two-headers-made "headers" "$(cat "$PF")"
+pck progress-two-headers "a repeated header" "1 1 2"
+# a last row still being written, cut after every one of its bytes, the last cut missing only its newline
+prog "$PF" '#73.1=todo' '#73.2=todo'
+size="$(wc -c < "$PF")"; plog "$PF" '#73.1' 'done: ok'; plog "$PF" '#73.2' 'done：全綠'; full="$(wc -c < "$PF")"
+row1=$(( $(head -n 5 "$PF" | wc -c) )) got=''
+for ((i = size + 1; i < full; i++)); do
+  head -c "$i" "$PF" > "$PD/cut.tsv"
+  want="0 2 2"; [ "$i" -lt "$row1" ] || want="1 1 2"
+  g="$(pc "$PD/cut.tsv")"; [ "$g" = "$want" ] || got+="$i:$g "
+done
+[ -z "$got" ] && [ "$row1" -gt "$size" ] && pass progress-half-row "cut anywhere in a new row, the row does not count until its newline" || bad progress-half-row "cuts that miscount" "$got"
+pck progress-half-row-done "the same file whole" "2 0 2"
+# the awks the hook may meet (mawk is ubuntu:24.04's): the same file, the same counts
+prog "$PF" '#73.1=todo' '#73.2=todo' "@73.9=done" '#73.1=done：全綠' '#73.2=done-ish' '#73.3=dropped' 'decision=done'
+for a in mawk gawk busybox; do
+  command -v "$a" >/dev/null 2>&1 || continue
+  mkdir -p "$PD/awk-$a"; ln -sf "$(command -v "$a")" "$PD/awk-$a/awk"
+  for loc in C C.UTF-8; do
+    g="$(PATH="$PD/awk-$a:$PATH" LC_ALL=$loc pc "$PF")"
+    [ "$g" = "1 1 3" ] && pass "progress-awk-$a-$loc" "the same counts with $a" || bad "progress-awk-$a-$loc" "counts with $a" "$g"
+  done
+done
+
 # ---- ledger counting, plan lookup ----
 LD="$T/led"; mkdir -p "$LD"
 printf '# Plan 6 progress ledger\nTask 1: complete (a)\nTask 2: complete\nTask 2: complete (rerun)\nTask 3: pending\n  Task 4: complete\n' > "$LD/l1.md"

@@ -556,6 +556,7 @@ ck nudge-small-context "0|started $NOW" "$(sent %5)|$(bd)" "sidB's context is 10
 # a draft in sidB's box (#100): the box model of tests/lib/cc-box.sh plays Claude Code in pane %5 (Ctrl+S stashes,
 # Ctrl+U clears, a CR submits); its hooks go only to the rows that call mnudge
 source "$TESTS_DIR/lib/cc-box.sh"
+source "$TESTS_DIR/lib/peer-prompts.sh"
 # (sidB's entry hook, for the rows whose box model runs it behind a submitted prompt)
 mkdir -p "$T/hooks"; cp "$SRC"/hooks/smart-compact*.sh "$T/hooks/"; chmod +x "$T"/hooks/*.sh
 export CC_PANE=%5
@@ -644,6 +645,16 @@ ck nudge-send-tall "session sidB sent <t>|$(printf '%s\n' "${NT[@]}")|mine|1|" "
 msend '/clear later'
 mnudge "$NOW"; nsend_done
 ck nudge-send-slash-draft "0|started $NOW|yes|/clear later" "$(k5 | grep -c '<CR>')|$(bd)|$(in_waiting "$NOW")|$(cc_rows)" "sidB's draft starts with /: no Enter, no claim, still waited for, the box as it was"
+for d in "${HANDBACK_DRAFTS[@]}"; do
+  msend "$d"
+  mnudge "$NOW"; nsend_done
+  ck "nudge-send-handback-draft [${d:0:14}]" "|started $NOW|yes|$d|mine|" "$(k5 | paste -sd'|')|$(bd)|$(in_waiting "$NOW")|$(cc_rows)|$(cc_stash)|$(cc_sent)" \
+    "sidB's draft starts like a hand-back, which sidB's hook would let through: no key, no claim, still waited for, the box as it was"
+done
+msend " ${HANDBACK_DRAFTS[0]}"
+mnudge "$NOW"; nsend_done; cc_settle
+ck nudge-send-handback-draft-after-space "session sidB sent <t>| ${HANDBACK_DRAFTS[0]}|mine|" "$(bsbt)|$(cc_rows)|$(cc_stash)|$(cc_sent)" \
+  "a space before the opening: sidB's hook blocks it, so it is sent like any draft and comes back"
 # the user types in sidB right after the draft went out while the stash hint is still there (the stash did not come back,
 # as while a turn runs): no Ctrl+S, which would stash the typing over the user's stash; the sender gives up after its own
 # short wait (SMART_COMPACT_NUDGE_SEND_WAIT_SEC, here 4), the draft comes back after the typing, nothing else goes in, and the

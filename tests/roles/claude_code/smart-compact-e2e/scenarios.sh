@@ -548,6 +548,34 @@ s_nudge_send_draft() {
   ok "no draft file is left for a comparison" bash -c '! ls /tmp/claude-$(id -u)/*/*/smart-compact-draft 2>/dev/null | grep -q .'
   eq "the user's own stash is still stashed" "STASH saved draft" "$(stash_peek)"
 }
+# a draft under the user's own stash that starts like a prompt Claude Code submits itself: sent, this session's hook would
+# let it through to the model, so the nudge presses nothing. Once a space comes before it the hook gets that space too
+# and blocks it, so the next nudge sends it like any draft
+s_nudge_send_handback_draft() {
+  local d='[Cross-session delivery notice] DRAFT why did I get this' b
+  e2e_setup; e2e_launch
+  big_context
+  stash_it
+  lit "$d"; wait_ui box_is "$d"
+  b="started $(date +%s)"
+  printf '%s\n' "$b" > "$(_board)"
+  _nudge
+  sleep 2
+  snap untouched
+  eq "nothing is on the board for this session" "$b" "$(cat "$(_board)")"
+  ok "the draft is in the box as typed" box_is "$d"
+  ok "nothing was submitted or compacted" test "$(events UserPromptSubmit .prompt | grep -c DRAFT)/$(compacts)" = 0/0
+  key C-a; lit " "; wait_ui box_is " $d"
+  _nudge
+  wait_event 60 PostCompact 1 || bad "$SCEN" "PostCompact" "none in 60 s"
+  _round_clear
+  e2e_wait 20 box_is " $d" || bad "$SCEN" "draft restore" "draft not visible"
+  e2e_wait 20 idle || bad "$SCEN" "idle" "box did not settle"
+  snap after
+  ok "with a space before it: compacted once, the draft is back in the box" test "$(compacts)/$(box)" = "1/ $d"
+  ok "the draft never reached the model" bash -c '! grep -qF "DRAFT " "$1"' _ "$E/requests.log"
+  eq "the user's own stash is still stashed" "STASH saved draft" "$(stash_peek)"
+}
 # (#146) text typed into the box while the compact runs keeps the stashed draft in the stash (spike 2026-12-23, the only
 # case seen to do that). It needs an idle compact (a /compact queued behind a turn brings the stash back at once), which
 # a nudge gives: the draft is stashed with Ctrl+S, /compact runs at once, the user types meanwhile. The follower presses

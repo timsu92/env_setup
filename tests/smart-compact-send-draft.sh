@@ -233,6 +233,29 @@ send PreToolUse --arg tool_name Bash; sleep 0.5
 ck send-slash-draft-not-sent "keys= box=/clear now box_wait=yes" "keys=$(k1) box=$(cc_rows) box_wait=$([ "$(hw box_wait_pid)" -gt 0 ] 2>/dev/null && echo yes || echo no)"
 stop_follower; reset
 
+# a draft that starts like a hand-back: the hook would let it through to the model, so it is not sent either
+hb_not_sent() {  # <name> <row...>
+  local name="$1"; shift
+  sd "$@"
+  send PreToolUse --arg tool_name Bash; sleep 0.5
+  ck "$name" "keys= box=$(IFS='|'; echo "$*") stash=my own stash sent= box_wait=yes mark=none" \
+    "keys=$(k1) box=$(cc_rows | paste -sd'|') stash=$(cc_stash) sent=$(cc_sent) box_wait=$([ "$(hw box_wait_pid)" -gt 0 ] 2>/dev/null && echo yes || echo no) mark=$([ -e "$MARK" ] && echo mark || echo none)"
+  stop_follower; reset
+}
+for d in "${HANDBACK_DRAFTS[@]}"; do hb_not_sent "send-handback-draft-not-sent [${d:0:14}]" "$d"; done
+# (a narrow pane wraps the opening: at a space, which the row then loses, or inside a word longer than the box)
+hb_not_sent send-handback-draft-wrapped-not-sent '[Cross-session delivery' 'notice] why'
+hb_not_sent send-handback-draft-broken-word-not-sent '<cross-session-mess' 'age from="x"> why'
+# spaces or a newline before the opening are part of the prompt the hook gets, so it is no hand-back: sent and blocked
+for d in "${HANDBACK_DRAFTS[@]}"; do
+  sd "  $d"
+  send PreToolUse --arg tool_name Bash; cc_settle
+  ck "send-handback-draft-after-spaces [${d:0:14}]" "keys=<CR> /compact <CR> C-s box=  $d stash=my own stash sent=" "keys=$(k1) box=$(cc_rows) stash=$(cc_stash) sent=$(cc_sent)"
+  sd '' "$d"
+  send PreToolUse --arg tool_name Bash; cc_settle
+  ck "send-handback-draft-after-newline [${d:0:14}]" "keys=<CR> /compact <CR> C-s box=|$d stash=my own stash sent=" "keys=$(k1) box=$(cc_rows | paste -sd'|') stash=$(cc_stash) sent=$(cc_sent)"
+done
+
 # a dialog opens right after the draft went out: paused (box_wait_pid is the hook's, `smart-compact status` says the box
 # is not understood: the row reads box_wait_pid), and once it is closed the flow goes on
 sd 'fix the bug'
@@ -408,8 +431,14 @@ send PreToolUse --arg tool_name Bash; sleep 0.5
 ck send-tall-slash-not-sent "cr=0 ups=11 downs=11 violations= box_wait=yes" "cr=$(keys | grep -c '<CR>') ups=$(ups) downs=$(downs) violations=$(cat "$CC/violations" 2>/dev/null) box_wait=$([ "$(hw box_wait_pid)" -gt 0 ] 2>/dev/null && echo yes || echo no)"
 ck send-tall-slash-box-kept "/clear everything|line 2|line 3|line 4|line 5|line 6|line 7|line 8|line 9|line 10|line 11|line 12" "$(cc_rows | paste -sd'|')"
 # the same box later, past SMART_COMPACT_SLASH_MARK_SEC (here 0): read once more
-SMART_COMPACT_SLASH_MARK_SEC=0 bash -c '. "$1"; __box_slash_first tmux "$2" %3' _ "$T/smart-compact-common.sh" "$T/sock"
+SMART_COMPACT_SLASH_MARK_SEC=0 bash -c '. "$1"; __box_unsendable tmux "$2" %3' _ "$T/smart-compact-common.sh" "$T/sock"
 ck send-tall-slash-mark-expires "rc=0 ups=22" "rc=$? ups=$(ups)"
+stop_follower; reset
+# the same for one that starts like a hand-back; a second look at the unchanged box still says why
+tall_sd "${HANDBACK_DRAFTS[3]}"
+send PreToolUse --arg tool_name Bash; sleep 0.5
+ck send-tall-handback-not-sent "cr=0 ups=11 downs=11 violations= box_wait=yes" "cr=$(keys | grep -c '<CR>') ups=$(ups) downs=$(downs) violations=$(cat "$CC/violations" 2>/dev/null) box_wait=$([ "$(hw box_wait_pid)" -gt 0 ] 2>/dev/null && echo yes || echo no)"
+ck send-tall-handback-look-again "rc=1 why=handback ups=11" "$(bash -c '. "$1"; __box_look tmux "$2" %3; echo "rc=$? why=$BOX_LOOK_WHY"' _ "$T/smart-compact-common.sh" "$T/sock") ups=$(ups)"
 stop_follower; reset
 # no / at the top: read the same way, back, then sent and blocked, the draft back whole, the stash in its slot
 tall_sd 'line 1'
@@ -807,6 +836,11 @@ ck cont-stash-blocked "keys=C-s 繼續 <CR> C-e C-u C-s box=fix the bug stash= s
 # a draft that starts with / under the hint: Enter would run it, nothing is pressed
 cpc hint '/clear now'
 ck cont-slash-not-sent "keys= box=/clear now note=1" "keys=$(k1) box=$(cc_rows) note=$(grep -c '繼續 not sent' "$RLOG")"
+for d in "${HANDBACK_DRAFTS[@]}"; do
+  cpc hint "$d"
+  ck "cont-handback-draft-not-sent [${d:0:14}]" "keys= box=$d stash=my own stash sent= note=1" \
+    "keys=$(k1) box=$(cc_rows) stash=$(cc_stash) sent=$(cc_sent) note=$(grep -c '繼續 not sent (input box: a draft that starts like a prompt Claude Code submits itself)' "$RLOG")"
+done
 # the user empties the box once, before the follower looks: 繼續 straight into it
 CPC_PRE="rm -f '$CC/user-cleared'; printf '%s\n' \"[ ! -e '$CC/user-cleared' ] && grep -q 'restore follower started' '$RLOG' 2>/dev/null && [ -s '$CC/rows' ] && { : > '$CC/rows'; touch '$CC/user-cleared'; bash '$T/cc.sh' draw; }; true\" > '$CC/on-capture'" cpc nohint 'fix the bug'
 ck cont-empty-at-look "keys=繼續 <CR> sent=繼續" "keys=$(k1) sent=$(cc_sent)"

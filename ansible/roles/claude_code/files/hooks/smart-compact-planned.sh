@@ -757,18 +757,21 @@ __LOG_CALLS='
       r = substr(r, RSTART + RLENGTH)
       gsub("[$][{]?" name "[}]", "/log.sh", text)
     }
+    # MAIN=<dir>; ... "$MAIN/.problem-router/...": a directory set in the text, put into the paths that begin with it
+    for (r = text; match(r, /[ \t\n;&({][A-Za-z_][A-Za-z0-9_]*=/); ) {
+      name = substr(r, RSTART + 1, RLENGTH - 2); r = substr(r, RSTART + RLENGTH); dir = word(r)
+      if (dir ~ /^[\/~]/ && dir !~ /[&\\]/) gsub("[$][{]?" name "[}]/", dir "/", text)
+    }
     call = "([\n;&|(){}!]|(then|do|else)[ \t])[ \t]*([A-Za-z_][A-Za-z0-9_]*=[^ \t\n]*[ \t]+)*((bash|sh|zsh)[ \t]+(-[a-z]+[ \t]+)*)?" \
       "([^ \t\n;&|()\"\047]*/|\"[^\"\n]*/|\047[^\047\n]*/)?log\\.sh[\"\047]?[ \t]+"
     for (r = text; match(r, call); ) {
       r = substr(r, RSTART + RLENGTH); arg = word(r)
-      if (arg ~ /[$][(]|`/) continue
-      if (arg !~ /[$]/) print arg
-      else {
-        name = arg; gsub(/[${}]/, "", name)
-        out = (name ~ /^[A-Za-z_][A-Za-z0-9_]*$/) ? named("[^A-Za-z0-9_]" name "=") : ""
-        printf "%s", (out != "") ? out : named("[ \t\n=(]")
-      }
-      print ""
+      if (arg !~ /[$]/) { print arg "\n"; continue }
+      name = arg; gsub(/[${}]/, "", name)
+      # ($(...), or a path that begins with what the text does not tell: another file it names is not this one)
+      if (name ~ /[^A-Za-z0-9_@]/) continue
+      out = named("[^A-Za-z0-9_]" name "=")
+      print ((out != "") ? out : named("[ \t\n=(]"))
     }
   }'
 

@@ -896,7 +896,6 @@ ck nudge-half-sent-resubmitted "0|1|1|session sidB sent $NOW" "$(sent %5)|$(crs)
 mdraft "/compact $NTXT but with something else after it"
 mnudge "$NOW"
 ck nudge-other-draft-stashed "C-s|/compact|<CR>|session sidB sent <t>" "$(k5 | tr '\n' '|')$(bsbt)" "a different draft in sidB's box (it only starts like the nudge): no lone CR, it is stashed like any other draft and the nudge goes in"
-# (a /compact the user typed is a draft like any other, bare or with a text of its own: only the nudge's goes out)
 for own in '/compact' '/compact 保留測試結果' '/compact 這次 compact 是因為這台機器要切換帳號'; do
   mdraft "$own"
   mnudge "$NOW"

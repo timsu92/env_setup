@@ -511,7 +511,6 @@ cc_reset; hold_on
 send UserPromptSubmit --arg prompt '<task-notification> done'
 ck hold-handback-not-blocked "out= kept=" "out=$(out) kept=$(cat "$SDIR/smart-compact-prompt" 2>/dev/null)"
 hold_off
-# nor is another session's message
 cc_reset; hold_on
 send UserPromptSubmit --arg prompt "$PEER_MESSAGE"
 ck hold-peer-not-blocked "out= kept=" "out=$(out) kept=$(cat "$SDIR/smart-compact-prompt" 2>/dev/null)"

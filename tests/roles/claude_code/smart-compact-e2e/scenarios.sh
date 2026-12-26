@@ -621,13 +621,12 @@ s_nudge_send_hold_prompt() {
   ok "the stash never reached the model" bash -c '! grep -qF "STASH saved" "$1"' _ "$E/requests.log"
   ok "the draft never reached the model" bash -c '! grep -qF "DRAFT " "$1"' _ "$E/requests.log"
 }
-# an idle session that waits for other sessions' reports gets a nudge's compact, then another real Claude Code session
-# sends it one with SendMessage: it starts a turn by itself (the test presses no key in it), and the compact's
-# instructions held nothing that tells it to stop. The second report comes with the account over the threshold, so it
-# starts the forced flow, and still has to reach the model.
+# an idle session gets a nudge's compact, then two reports from another real Claude Code session (SendMessage). The test
+# presses no key in it: a report has to start the turn by itself. The second one comes with the account over the
+# threshold, so it starts the forced flow, and still has to reach the model.
 # The peer runs without hooks: events.log then holds only this session's events, and past the threshold no gate
 # blocks the peer's own prompt.
-_report() {  # <text>: the peer sends it
+_report() {  # <name> <text>: the peer sends the text to the session of that name
   ctl "$(jq -nc --arg to "$1" --arg m "$2" '{input_tokens: 210000, tool_when: "SENDREPORT", tool_name: "SendMessage",
     tool_input: {to: $to, summary: "owner report", message: $m}}')"
   PANE=peer submit "SENDREPORT please"

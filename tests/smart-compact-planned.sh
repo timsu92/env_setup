@@ -424,8 +424,6 @@ for ph in armed stopped; do
   st_all "task-notification-$ph" "phase=$ph dirty=3 skip=1 suppress=0"
 done
 no_stdout "task-notification-quiet"
-# Neither is another session's message, nor the notice about a message this one sent: the state is left as it was in
-# every phase (the user's own prompt pauses stopped, takes over the later ones and counts in dirty).
 for ph in standby armed stopped paused to-compact compacting waiting continuing; do
   for m in "$PEER_MESSAGE" "$PEER_NOTICE"; do
     set_state phase=$ph dirty=3 skip=1
@@ -434,7 +432,6 @@ for ph in standby armed stopped paused to-compact compacting waiting continuing;
     ck "peer-$ph [${m:0:14}]" "$want|rc=0 out=" "$(cat "$SDIR/smart-compact-state")|rc=$RC out=$(cat "$T/out")"
   done
 done
-# The user's prompt that only quotes one is the user speaking.
 set_state phase=stopped dirty=3
 send UserPromptSubmit --arg prompt "what is this? $PEER_MESSAGE"
 st_all "peer-quoted-by-user" "phase=paused dirty=4"

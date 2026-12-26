@@ -955,6 +955,7 @@ found "find-function-path-argument" "log() { local f=\"\$1\"; shift; bash $LOG_S
 found "find-function-all-arguments" "function log { bash $LOG_SH \"\$@\"; }; log OURS $ROW"
 found "find-function-variable-reused" "log() { bash $LOG_SH \"\$LOG\" \"\$@\"; }; LOG=OURS; log $ROW; LOG=$OTHER; tail -n 3 \"\$LOG\""
 found "find-loop-variable" "for f in OURS; do bash $LOG_SH \"\$f\" $ROW; done"
+found "find-loop-variable-copied" "for f in OURS; do P=\$f; bash $LOG_SH \"\$P\" $ROW; done"
 found "find-loop" "for i in 1 2; do bash $LOG_SH OURS \"#9.\$i\" a b c 'done: \"ok\"' >/dev/null 2>&1; done"
 found "find-sh-with-options" "sh -e -u $LOG_SH OURS $ROW"
 found "find-if-and-continuation" "$(printf 'if true; then bash %s \\\n  OURS \\\n  %s; fi' "$LOG_SH" "$ROW")"
@@ -1048,6 +1049,8 @@ reads "read-other-unknown-variable" Bash "$(cmd_json "LOG=\$(ls -t x/*.tsv | hea
 reads "read-other-unknown-backquoted" Bash "$(cmd_json "LOG=\`cat where\`; bash $LOG_SH \"\$LOG\" $WR")"
 reads "read-other-unknown-directory-of-directory" Bash "$(cmd_json "D=\$(cat where)/progress; F=\$D/own.tsv; bash $LOG_SH \"\$F\" $WR")"
 reads "read-other-unknown-environment" Bash "$(cmd_json "LOG=\$GROUP_LOG; bash $LOG_SH \"\$LOG\" $WR")"
+reads "read-other-environment" Bash "$(cmd_json "bash $LOG_SH \"\$GROUP_LOG\" $WR")"
+reads "read-other-read-variable" Bash "$(cmd_json "read -r LOG < where; bash $LOG_SH \"\$LOG\" $WR")"
 reads "read-other-unknown-pwd" Bash "$(cmd_json "cd \"\$(cat where)\"; P=\$PWD/progress/own.tsv; bash $LOG_SH \"\$P\" $WR")"
 reads "read-other-unquoted-variable-before" Bash "$(cmd_json "grep -c \$X log.sh '$OTHER'")"
 reads "read-agent-prompt" Agent "$(jq -cn --arg p "$(printf 'log each unit with:\nbash %s %s a b c d done' "$LOG_SH" "$OTHER")" '{description: "do it", prompt: $p}')"
@@ -1061,7 +1064,7 @@ no_stdout "read-armed-quiet"
 units 2; units 4 "$OTHER"; seed 20 1; set_state phase=standby progress="$PRGP" progress_done=1
 ptu Bash "$(cmd_json "bash $LOG_SH '$PRG' $ROW; tail -n 5 '$OTHER'")"
 ck "read-and-write" "armed $PRGP 2 0" "$(st phase) $(st progress) $(hlast "$PRGP" 3) $(hl "$OTHERP")"
-for f in "${own_forms[@]}"; do
+for f in "${own_forms[@]}" "environment|bash $LOG_SH \"\$GROUP_LOG\" $WR"; do
   units 2; units 4 "$OTHER"; seed 20 1; set_state phase=standby progress="$PRGP" progress_done=1
   ptu Bash "$(cmd_json "${f#*|}")"
   ck "read-and-write-${f%%|*}" "armed $PRGP 2 0" "$(st phase) $(st progress) $(hlast "$PRGP" 3) $(hl "$OTHERP")"

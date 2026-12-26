@@ -718,7 +718,8 @@ __cheap_obs() {
 
 # __LOG_CALLS: awk, a shell command on stdin, the cwd in SC_CWD: for each call `log.sh <file> ...` in it, the paths its
 # file may be and then an empty line. The path itself, with the variable it begins with put in; for a variable set only
-# after the call (a function's body), all it is set to; for $1 or a loop's variable, every progress file the text names.
+# after the call (a function's body), all it is set to; for $1, $@ and the X of "for X in", every progress file the text
+# names. None for any other variable the text does not set: a file it names may be another group's, only read here.
 # A match on the text, not a shell. Here-documents (a brief may quote such a call) and comment lines are left out.
 # shellcheck disable=SC2016
 __LOG_CALLS='
@@ -773,7 +774,7 @@ __LOG_CALLS='
     for (r = text; match(r, "[^A-Za-z0-9_.$/-][A-Za-z_][A-Za-z0-9_]*=|" first "cd[ \t]+|" call); ) {
       x = substr(r, RSTART, RLENGTH); r = substr(r, RSTART + RLENGTH); v = value(word(r))
       if (x ~ /=$/) { name = substr(x, 2, length(x) - 2); V[name] = v; set[name] = set[name] v "\n" }
-      else if (x !~ /cd[ \t]+$/) { arg[++n] = word(r); file[n] = v; dir[n] = V["PWD"] }
+      else if (x !~ /cd[ \t]+$/) { file[++n] = v; dir[n] = V["PWD"] }
       else if (v ~ /^[\/~$]/) V["PWD"] = cd = v
       else if (cd != "") V["PWD"] = cd = cd "/" v   # (without one before it, the cwd may already have followed)
     }
@@ -782,8 +783,7 @@ __LOG_CALLS='
       if (file[i] ~ /^[$][A-Za-z0-9_@*]+[}]?$/) {
         name = file[i]; gsub(/[$}]/, "", name)
         if (name in set) v = set[name]
-        # (X=$Y with no Y= in the text: another file it names is not this one)
-        else v = (file[i] == arg[i] || name !~ /^[A-Za-z_]/) ? named() : ""
+        else v = (name !~ /^[A-Za-z_]/ || text ~ ("[^A-Za-z0-9_]for[ \t]+" name "[ \t]+in[ \t]")) ? named() : ""
       }
       m = split(v, part, "\n")
       for (j = 1; j <= m; j++) if (part[j] != "") print (part[j] ~ /^[\/~]/ ? "" : dir[i] "/") part[j]

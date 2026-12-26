@@ -716,87 +716,104 @@ __cheap_obs() {
   return 0
 }
 
-# __LOG_CALLS: awk, a shell command on stdin: for each call `log.sh <file> ...` in it, the paths its file may be and
-# then an empty line. The path itself when it is written out; for a variable or $1, what the text sets that variable to,
-# else every progress file it names. A match on the text, not a shell: log.sh and the path must be in the same command.
-# Here-documents (a brief may quote such a call) and comment lines are left out.
+# __LOG_CALLS: awk, a shell command on stdin, the cwd in SC_CWD: for each call `log.sh <file> ...` in it, the paths its
+# file may be and then an empty line. The path itself, with the variable it begins with put in; for a variable set only
+# after the call (a function's body), all it is set to; for $1 or a loop's variable, every progress file the text names.
+# A match on the text, not a shell. Here-documents (a brief may quote such a call) and comment lines are left out.
 # shellcheck disable=SC2016
 __LOG_CALLS='
-  doc != "" { sub(/^\t+/, ""); if ($0 == doc) doc = ""; next }
-  /^[ \t]*#/ { next }
-  {
-    text = text $0 "\n"
-    gsub(/<<</, "")
-    if (match($0, /<<-?[ \t]*["\047\\]?[A-Za-z_][A-Za-z0-9_]*/)) {
-      doc = substr($0, RSTART, RLENGTH)
-      sub(/^<<-?[ \t]*["\047\\]?/, "", doc)
-    }
-  }
-  # the word x begins with, without its quotes
-  function word(x) {
-    if (match(x, /^("[^"]*"|\047[^\047]*\047)/)) return substr(x, 2, RLENGTH - 2)
-    if (!match(x, /^([^ \t\n;&|<>()"\047\\]|\\.)+/)) return ""
+  { line[NR] = $0 }
+  # the word x begins with, without its quotes ("$DIR"/x.tsv is one word)
+  function word(x,   v) {
+    if (match(x, /^("[^"]*"|\047[^\047]*\047)/)) { v = substr(x, 2, RLENGTH - 2); x = substr(x, RLENGTH + 1) }
+    if (!match(x, /^([^ \t\n;&|<>()"\047\\]|\\.)+/)) return v
     x = substr(x, 1, RLENGTH); gsub(/\\/, "", x)
-    return x
+    return v x
   }
-  # the words of the text that follow <before> and name a progress file, one per line
-  function named(before,   r, v, out) {
-    for (r = text; match(r, before); ) {
-      r = substr(r, RSTART + RLENGTH); v = word(r)
+  # x with the variable it begins with put in, as far as the text has set it
+  function value(x,   name) {
+    if (!match(x, /^[$][A-Za-z_][A-Za-z0-9_]*[}]/)) return x
+    name = substr(x, 2, RLENGTH - 2)
+    return (name in V) ? V[name] substr(x, RLENGTH + 1) : x
+  }
+  # every progress file the text names, one per line
+  function named(   r, v, out) {
+    for (r = text; match(r, /[ \t\n=(]/); ) {
+      r = substr(r, RSTART + 1); v = value(word(r))
       if (v ~ /\.problem-router\/progress\/[^\/]*\.tsv$/) out = out v "\n"
     }
     return out
   }
   END {
-    text = "\n" text; gsub(/\\\n/, " ", text)
-    gsub(/[$](HOME|[{]HOME[}])\//, "~/", text)
-    gsub(/[$][A-Za-z_][A-Za-z0-9_]*/, "&}", text)   # ($S}: where a name ends, $L is not the start of $LOG)
+    for (i = 1; i <= NR; i++) {
+      if (line[i] ~ /^[ \t]*#/) continue
+      text = text "\n" line[i]; l = line[i]; gsub(/<<</, "", l)
+      while (match(l, /<<-?[ \t]*/)) {
+        tabs = substr(l, RSTART + 2, 1) == "-"; l = substr(l, RSTART + RLENGTH); doc = word(l)
+        # (without a line that ends it, this is a shift or a text about here-documents)
+        for (j = i + 1; j <= NR && doc != ""; j++) {
+          x = line[j]; if (tabs) sub(/^\t+/, "", x)
+          if (x == doc) { i = j; break }
+        }
+      }
+    }
+    text = text "\n"; gsub(/\\\n/, " ", text)
+    # $X and ${X} both as $X}, so that $L is not the start of $LOG
+    gsub(/[$][A-Za-z_][A-Za-z0-9_]*/, "&}", text); gsub(/[$][{]/, "$", text)
     # S=<...>/log.sh; bash "$S" ...: the variable stands for the script
     for (r = text; match(r, /[ \t\n;&({][A-Za-z_][A-Za-z0-9_]*=("[^"\n]*|\047[^\047\n]*|[$][(][^)\n]*|[^ \t\n;&|"\047]*)log\.sh/); ) {
       name = substr(r, RSTART + 1, index(substr(r, RSTART), "=") - 2)
       r = substr(r, RSTART + RLENGTH)
-      gsub("[$][{]?" name "[}]", "/log.sh", text)
+      gsub("[$]" name "[}]", "/log.sh", text)
     }
-    # MAIN=<dir>; ... "$MAIN/.problem-router/...": a directory set in the text, put into the paths that begin with it
-    for (r = text; match(r, /[ \t\n;&({][A-Za-z_][A-Za-z0-9_]*=/); ) {
-      name = substr(r, RSTART + 1, RLENGTH - 2); r = substr(r, RSTART + RLENGTH); dir = word(r)
-      if (dir ~ /^[\/~]/ && dir !~ /[&\\]/) gsub("[$][{]?" name "[}]/", dir "/", text)
+    V["HOME"] = ENVIRON["HOME"]; V["PWD"] = ENVIRON["SC_CWD"]
+    first = "([\n;&|(){!]|(then|do|else)[ \t])[ \t]*"
+    call = first "([A-Za-z_][A-Za-z0-9_]*=[^ \t\n;&|]*[ \t]+)*((bash|sh)[ \t]+(-[a-z]+[ \t]+)*)?" \
+      "([^ \t\n;&|()\"\047=]*/|\"[^\"\n;&|=]*/|\047[^\047\n;&|=]*/)?log\\.sh[\"\047]?[ \t]+"
+    for (r = text; match(r, "[^A-Za-z0-9_.$/-][A-Za-z_][A-Za-z0-9_]*=|" first "cd[ \t]+|" call); ) {
+      x = substr(r, RSTART, RLENGTH); r = substr(r, RSTART + RLENGTH); v = value(word(r))
+      if (x ~ /=$/) { name = substr(x, 2, length(x) - 2); V[name] = v; set[name] = set[name] v "\n" }
+      else if (x !~ /cd[ \t]+$/) { arg[++n] = word(r); file[n] = v; dir[n] = V["PWD"] }
+      else if (v ~ /^[\/~$]/) V["PWD"] = cd = v
+      else if (cd != "") V["PWD"] = cd = cd "/" v   # (without one before it, the cwd may already have followed)
     }
-    call = "([\n;&|(){}!]|(then|do|else)[ \t])[ \t]*([A-Za-z_][A-Za-z0-9_]*=[^ \t\n]*[ \t]+)*((bash|sh|zsh)[ \t]+(-[a-z]+[ \t]+)*)?" \
-      "([^ \t\n;&|()\"\047]*/|\"[^\"\n]*/|\047[^\047\n]*/)?log\\.sh[\"\047]?[ \t]+"
-    for (r = text; match(r, call); ) {
-      r = substr(r, RSTART + RLENGTH); arg = word(r)
-      if (arg !~ /[$]/) { print arg "\n"; continue }
-      name = arg; gsub(/[${}]/, "", name)
-      # ($(...), or a path that begins with what the text does not tell: another file it names is not this one)
-      if (name ~ /[^A-Za-z0-9_@]/) continue
-      out = named("[^A-Za-z0-9_]" name "=")
-      print ((out != "") ? out : named("[ \t\n=(]"))
+    for (i = 1; i <= n; i++) {
+      v = value(file[i])
+      if (file[i] ~ /^[$][A-Za-z0-9_@*]+[}]?$/) {
+        name = file[i]; gsub(/[$}]/, "", name)
+        if (name in set) v = set[name]
+        # (X=$Y with no Y= in the text: another file it names is not this one)
+        else v = (file[i] == arg[i] || name !~ /^[A-Za-z_]/) ? named() : ""
+      }
+      m = split(v, part, "\n")
+      for (j = 1; j <= m; j++) if (part[j] != "") print (part[j] ~ /^[\/~]/ ? "" : dir[i] "/") part[j]
+      print ""
     }
   }'
 
 # __progress_file <path>: the physical path, when that is an existing <...>/.problem-router/progress/<name>.tsv.
 __progress_file() {
   local p="${1/#\~\//$HOME/}"
-  case "$p" in /*) ;; *) p="$CWD/$p" ;; esac
   [ -f "$p" ] && p="$(readlink -f -- "$p" 2>/dev/null)" || return 0
-  case "${p%/*}:${p##*/}" in *$'\n'*) ;; */.problem-router/progress:?*.tsv) printf '%s' "$p" ;; esac
+  case "${p%/*}:${p##*/}" in */.problem-router/progress:?*.tsv) printf '%s' "$p" ;; esac
 }
 
-# __find_progress <tool_input>: the progress file this call wrote with log.sh (the last such call's), or nothing.
-# Only a write names the session's file: one that reads another group's (tail, Read, a subagent's prompt) must not
-# take the session there. Among several paths a call may mean, the file the session is on wins, else the first.
+# __find_progress <tool_input>: the progress file this call wrote with log.sh (the last such call's), or nothing when
+# the command does not tell it; 1 when there is no such call. Only a write names the session's file: one that reads
+# another group's (tail, Read, a subagent's prompt) must not take the session there. Among several paths a call may
+# mean, the file the session is on wins, else the first.
 __find_progress() {
-  local cmd line file='' found=''
-  [[ "$1" == *log.sh* ]] || return 0
+  local cmd line file='' found='' rc=1
+  [[ "$1" == *log.sh* ]] || return 1
   cmd="$(INPUT="$1"; __hook_field command)"
-  [[ "$cmd" == *log.sh* ]] || return 0
+  [[ "$cmd" == *log.sh* ]] || return 1
   while IFS= read -r line; do
-    if [ -z "$line" ]; then found="${file:-$found}" file=''; continue; fi
+    if [ -z "$line" ]; then found="${file:-$found}" file='' rc=0; continue; fi
     line="$(__progress_file "$line")"
     if [ -n "$line" ] && { [ -z "$file" ] || [ "$line" = "$SC_progress" ]; }; then file="$line"; fi
-  done < <(printf '%s\n' "$cmd" | LC_ALL=C awk "$__LOG_CALLS")
+  done < <(printf '%s\n' "$cmd" | SC_CWD="$CWD" LC_ALL=C awk "$__LOG_CALLS")
   printf '%s' "$found"
+  return "$rc"
 }
 
 # __suppress_holds <key> <win> <resets>: 0 while the stored account and window still match `current`

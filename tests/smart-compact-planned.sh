@@ -914,6 +914,16 @@ found "find-absolute" "bash $LOG_SH OURS $ROW"
 found "find-relative" "bash $LOG_SH .problem-router/progress/own.tsv $ROW"
 FOUND_CWD="$R/docs" found "find-relative-parent" "bash $LOG_SH ../.problem-router/progress/own.tsv $ROW"
 FOUND_CWD="$R/docs" found "find-after-cd-cwd-followed" "cd docs && bash $LOG_SH ../.problem-router/progress/own.tsv $ROW"
+FOUND_CWD="$T/cwd" found "find-after-cd" "cd '$R' && bash $LOG_SH .problem-router/progress/own.tsv $ROW"
+FOUND_CWD="$T/cwd" found "find-after-cd-twice" "cd '$T'; cd repo/docs && bash $LOG_SH ../.problem-router/progress/own.tsv $ROW"
+FOUND_CWD="$T/cwd" found "find-after-cd-variable" "MAIN='$R'; cd \"\$MAIN\" && bash $LOG_SH .problem-router/progress/own.tsv $ROW"
+FOUND_CWD="$T/cwd" found "find-pwd-after-cd" "$(printf 'cd %s\nP=$PWD/progress/own.tsv\nbash %s "$P" %s' "$R/.problem-router" "$LOG_SH" "$ROW")"
+found "find-pwd" "bash $LOG_SH \"\$PWD/.problem-router/progress/own.tsv\" $ROW"
+found "find-pwd-before-cd" "P=\${PWD}/.problem-router/progress/own.tsv; cd /tmp; bash $LOG_SH \"\$P\" $ROW"
+found "find-before-cd" "bash $LOG_SH .problem-router/progress/own.tsv $ROW; cd /tmp"
+# the write went to the other directory, not to the file of the same name in the session's
+found "find-after-cd-away-ignored" "cd /tmp && bash $LOG_SH .problem-router/progress/own.tsv $ROW" ""
+found "find-after-cd-unknown-ignored" "cd \"\$(mktemp -d)\" && bash $LOG_SH .problem-router/progress/own.tsv $ROW" ""
 found "find-variable" "$(printf 'LOG=OURS\nbash %s "$LOG" %s' "$LOG_SH" "$ROW")"
 found "find-variable-both" "S='$LOG_SH'; LOG=\"OURS\"; bash \"\$S\" \"\${LOG}\" $ROW"
 found "find-variable-directory" "MAIN='$R'; bash $LOG_SH \"\$MAIN/.problem-router/progress/own.tsv\" $ROW; tail $OTHER"
@@ -922,6 +932,7 @@ found "find-variable-command" "L='bash $LOG_SH OURS'; \$L $ROW"
 found "find-variable-of-the-call" "THEIRS=$OTHER; LOG=OURS; tail \"\$THEIRS\"; bash $LOG_SH \"\$LOG\" $ROW"
 found "find-variable-first-existing" "LOG=/gone/.problem-router/progress/own.tsv; LOG=OURS; bash $LOG_SH \"\$LOG\" $ROW"
 found "find-variables-on-one-line" "$(printf 'LOG=OURS S=%s\nbash "$S" "$LOG" %s' "$LOG_SH" "$ROW")"
+found "find-variables-script-first" "tail $OTHER; S=$LOG_SH LOG=OURS; bash \"\$S\" \"\$LOG\" $ROW"
 found "find-variable-name-in-another" "L=$LOG_SH; LOG=OURS; bash \$L \$LOG $ROW"
 found "find-script-with-blanks" "S='/a b/log.sh'; bash \"\$S\" OURS $ROW"
 found "find-script-found" "S=\"\$(ls -d /nowhere/*/scripts/log.sh | head -n 1)\"; bash \"\$S\" OURS $ROW"
@@ -931,11 +942,18 @@ found "find-function-multiline" "$(printf 'S=%s\nlog()\n{\n  if [ -n "$1" ]; the
 found "find-function-path-argument" "log() { local f=\"\$1\"; shift; bash $LOG_SH \"\$f\" \"\$@\"; }; log OURS $ROW; tail $OTHER"
 found "find-function-all-arguments" "function log { bash $LOG_SH \"\$@\"; }; log OURS $ROW"
 found "find-function-variable-reused" "log() { bash $LOG_SH \"\$LOG\" \"\$@\"; }; LOG=OURS; log $ROW; LOG=$OTHER; tail -n 3 \"\$LOG\""
+found "find-loop-variable" "for f in OURS; do bash $LOG_SH \"\$f\" $ROW; done"
 found "find-loop" "for i in 1 2; do bash $LOG_SH OURS \"#9.\$i\" a b c 'done: \"ok\"' >/dev/null 2>&1; done"
+found "find-sh-with-options" "sh -e -u $LOG_SH OURS $ROW"
 found "find-if-and-continuation" "$(printf 'if true; then bash %s \\\n  OURS \\\n  %s; fi' "$LOG_SH" "$ROW")"
 found "find-bash-c" "bash -c 'LOG=OURS; bash $LOG_SH \"\$LOG\" a b c d done'"
 found "find-text-with-shell-characters" "bash $LOG_SH OURS '#9.1' \"ran \`x\` (all; of > them)\" \"it's # fine\" 'a \"b' done"
 found "find-after-heredoc" "$(printf "cat > brief.md <<'EOF'\ndon't: bash %s %s a b c d done\nEOF\nbash %s OURS %s" "$LOG_SH" "$OTHER" "$LOG_SH" "$ROW")"
+found "find-after-heredoc-dashed-word" "$(printf "cat > brief.md <<'END-OF-FILE'\ndon't: bash %s %s a b c d done\nEND-OF-FILE\nbash %s OURS %s" "$LOG_SH" "$OTHER" "$LOG_SH" "$ROW")"
+found "find-after-shift" "$(printf 'n=3; echo $((1<<n))\nbash %s OURS %s' "$LOG_SH" "$ROW")"
+found "find-after-shift-parenthesis" "$(printf 'n=$((1 << (2)))\nbash %s OURS %s\n\nls' "$LOG_SH" "$ROW")"
+found "find-after-heredoc-in-pattern" "$(printf "grep -c '<<E' x.sh\nbash %s OURS %s" "$LOG_SH" "$ROW")"
+found "find-after-heredoc-in-text" "$(printf "echo 'write it with << EOF'\nbash %s OURS %s" "$LOG_SH" "$ROW")"
 found "find-after-comment" "$(printf "# it's the last one\nbash %s OURS %s" "$LOG_SH" "$ROW")"
 found "find-after-here-string" "$(printf 'cat <<< "one line" >/dev/null\nbash %s OURS %s' "$LOG_SH" "$ROW")"
 found "find-long-word" "echo $(head -c 100000 /dev/zero | tr '\0' x) >/dev/null; bash $LOG_SH OURS $ROW"
@@ -954,8 +972,11 @@ jq -cn --arg tp "$TP" --arg cwd "$R" --arg c "bash $LOG_SH '$SPF' $ROW" \
   '{session_id: "sess1", transcript_path: $tp, cwd: $cwd, hook_event_name: "PostToolUse", tool_name: "Bash", tool_input: {command: $c}}' \
   | PATH="$T/nojq" "$T/nojq/bash" "$T/hooks/smart-compact.sh" >"$T/out" 2>"$T/err"
 ck "find-blanks-without-jq" "$SPP" "$(st progress)"
+AMP="$T/a&b\\c"; mkdir -p "$AMP/.problem-router/progress"; units 1 "$AMP/.problem-router/progress/own.tsv"
+found "find-variable-directory-special" "MAIN='$AMP'; bash $LOG_SH \"\$MAIN/.problem-router/progress/own.tsv\" $ROW" "$(cd "$AMP" && pwd -P)/.problem-router/progress/own.tsv"
 ln -s "$RP" "$HOME/repo"; ln -s "$PRGP" "$R/docs/link.tsv"
 found "find-home" "LOG=~/repo/.problem-router/progress/own.tsv; bash $LOG_SH \"\$LOG\" $ROW"
+found "find-home-variable" "bash $LOG_SH \"\$HOME/repo/.problem-router/progress/own.tsv\" $ROW"
 found "find-linked-file" "bash $LOG_SH docs/link.tsv $ROW"
 
 mkdir -p "$R/.problem-router/progress/deeper" "$R/my.problem-router/progress" "$R/progress"
@@ -975,14 +996,14 @@ rm -rf "$R/.problem-router/progress/deeper" "$R/my.problem-router" "$R/progress"
 # ---- reading a file is not writing it ----
 # The other group's file has more units done than any history line, and the budget is 2: taken for a completion it
 # would be recorded and arm.
-# reads <row> <tool> <tool_input json>
+# reads <row> <tool> <tool_input json> [<the file a session on none is on after it>]
 reads() {
   local own sum
   for own in "$PRGP" ""; do
     units 2; units 4 "$OTHER"; seed 20 2; sum="$(cksum < "$RHIST")"
     set_state phase=standby progress="$own" progress_done="$([ -n "$own" ] && echo 2 || echo 0)"
     ptu "$2" "$3"
-    ck "$1 [${own:+with our file}]" "phase=standby progress=$own history=same out=" \
+    ck "$1 [${own:+with our file}]" "phase=standby progress=${own:-${4:-}} history=same out=" \
       "phase=$(st phase) progress=$(st progress) history=$([ "$(cksum < "$RHIST")" = "$sum" ] && echo same || echo changed) out=$(cat "$T/out")"
   done
 }
@@ -998,6 +1019,25 @@ reads "read-commented-command" Bash "$(cmd_json "$(printf '# later; bash %s %s a
 reads "read-heredoc-command" Bash "$(cmd_json "$(printf 'cat > brief.md <<EOF\nbash %s %s a b c d done\nEOF\n' "$LOG_SH" "$OTHER")")"
 reads "read-unknown-write" Bash "$(cmd_json "bash $LOG_SH \"\$(cat where)\" a b c d done; tail '$OTHER'")"
 reads "read-unknown-directory" Bash "$(cmd_json "ROOT=\"\$(git rev-parse --show-toplevel)\"; bash $LOG_SH \"\$ROOT/.problem-router/progress/own.tsv\" a b c d done; tail '$OTHER'")"
+reads "read-heredoc-tabs" Bash "$(cmd_json "$(printf 'cat > brief.md <<-EOF\n\tbash %s %s a b c d done\n\tEOF\nls' "$LOG_SH" "$OTHER")")"
+reads "read-heredoc-tab-in-body" Bash "$(cmd_json "$(printf 'cat > brief.md <<EOF\n\tEOF\nbash %s %s a b c d done\nEOF\nls' "$LOG_SH" "$OTHER")")"
+reads "read-heredoc-dashed-word" Bash "$(cmd_json "$(printf "cat > brief.md <<'END-OF-FILE'\nbash %s %s a b c d done\nEND-OF-FILE" "$LOG_SH" "$OTHER")")"
+reads "read-heredoc-after-shift" Bash "$(cmd_json "$(printf 'x=$((1<<3)); cat <<EOF>brief.md\nbash %s %s a b c d done\nEOF' "$LOG_SH" "$OTHER")")"
+# a write whose file is ours or cannot be told, in a command that also reads the other group's
+WR="a b c d done; tail -n 5 '$OTHER'"
+own_forms=("quoted-directory|MAIN='$R'; bash $LOG_SH \"\$MAIN\"/.problem-router/progress/own.tsv $WR"
+  "directory-of-directory|MAIN='$R'; D=\$MAIN/.problem-router/progress; F=\$D/own.tsv; bash $LOG_SH \"\$F\" $WR"
+  "pwd|P=\$PWD/.problem-router/progress/own.tsv; bash $LOG_SH \"\$P\" $WR"
+  "pwd-after-cd|cd '$R/.problem-router'; P=\$PWD/progress/own.tsv; bash $LOG_SH \"\$P\" $WR"
+  "function-first|log() { bash $LOG_SH \"\$MAIN\"/.problem-router/progress/own.tsv \"\$@\"; }; MAIN='$R'; log $WR")
+for f in "${own_forms[@]}"; do reads "read-other-write-${f%%|*}" Bash "$(cmd_json "${f#*|}")" "$PRGP"; done
+reads "read-other-unknown-quoted-directory" Bash "$(cmd_json "MAIN=\"\$(git rev-parse --show-toplevel)\"; bash $LOG_SH \"\$MAIN\"/.problem-router/progress/own.tsv $WR")"
+reads "read-other-unknown-variable" Bash "$(cmd_json "LOG=\$(ls -t x/*.tsv | head -n 1); bash $LOG_SH \"\$LOG\" $WR")"
+reads "read-other-unknown-backquoted" Bash "$(cmd_json "LOG=\`cat where\`; bash $LOG_SH \"\$LOG\" $WR")"
+reads "read-other-unknown-directory-of-directory" Bash "$(cmd_json "D=\$(cat where)/progress; F=\$D/own.tsv; bash $LOG_SH \"\$F\" $WR")"
+reads "read-other-unknown-environment" Bash "$(cmd_json "LOG=\$GROUP_LOG; bash $LOG_SH \"\$LOG\" $WR")"
+reads "read-other-unknown-pwd" Bash "$(cmd_json "cd \"\$(cat where)\"; P=\$PWD/progress/own.tsv; bash $LOG_SH \"\$P\" $WR")"
+reads "read-other-unquoted-variable-before" Bash "$(cmd_json "grep -c \$X log.sh '$OTHER'")"
 reads "read-agent-prompt" Agent "$(jq -cn --arg p "$(printf 'log each unit with:\nbash %s %s a b c d done' "$LOG_SH" "$OTHER")" '{description: "do it", prompt: $p}')"
 reads "read-brief-written" Write "$(jq -cn --arg p "bash $LOG_SH $OTHER '#8.1' a b c done" '{file_path: "/tmp/brief.md", content: $p}')"
 reads "read-file-edited" Edit "$(jq -cn --arg f "$OTHER" '{file_path: $f, old_string: "x", new_string: "y"}')"
@@ -1009,6 +1049,11 @@ no_stdout "read-armed-quiet"
 units 2; units 4 "$OTHER"; seed 20 1; set_state phase=standby progress="$PRGP" progress_done=1
 ptu Bash "$(cmd_json "bash $LOG_SH '$PRG' $ROW; tail -n 5 '$OTHER'")"
 ck "read-and-write" "armed $PRGP 2 0" "$(st phase) $(st progress) $(hlast "$PRGP" 3) $(hl "$OTHERP")"
+for f in "${own_forms[@]}"; do
+  units 2; units 4 "$OTHER"; seed 20 1; set_state phase=standby progress="$PRGP" progress_done=1
+  ptu Bash "$(cmd_json "${f#*|}")"
+  ck "read-and-write-${f%%|*}" "armed $PRGP 2 0" "$(st phase) $(st progress) $(hlast "$PRGP" 3) $(hl "$OTHERP")"
+done
 units 2; units 4 "$OTHER"; seed 20 1; set_state phase=standby progress="$PRGP" progress_done=1
 ptu Bash "$(cmd_json "log() { bash $LOG_SH \"\$1\" \"\$2\" a b c d; }; tail -n 5 '$OTHER'; log '$PRG' '#9.2'")"
 ck "ours-before-the-first-named" "armed $PRGP 2 0" "$(st phase) $(st progress) $(hlast "$PRGP" 3) $(hl "$OTHERP")"

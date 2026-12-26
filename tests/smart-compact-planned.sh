@@ -1121,6 +1121,12 @@ SEND_CWD="$WT" send PostToolUse --arg tool_name Bash --argjson tool_input "$(cmd
 ck "ptu-worktree-foreign-ignored" "" "$(st progress)"
 git -C "$R" worktree remove --force "$WT"; git -C "$R" branch -q -D wt
 
+# the history is kept with the progress file's repo, whatever repo the session is in: the statusline reads it there
+git init -q "$T/repo2"; R2HIST="$SC_TMP_BASE/$(cd "$T/repo2" && pwd -P | sed 's/[^A-Za-z0-9]/-/g')/smart-compact-unit-history"
+units 1; rm -f "$RHIST"; set_state phase=standby
+SEND_CWD="$T/repo2" send PostToolUse --arg tool_name Bash --argjson tool_input "$(cmd_json "bash $LOG_SH '$PRG' $ROW")"
+ck "ptu-history-in-the-files-repo" "$PRGP 1 absent" "$(st progress) $(hl "$PRGP") $([ -e "$R2HIST" ] && echo present || echo absent)"
+
 # two subagents of one session finish a unit each: while the first one's helper answers, the second writes its unit
 # and records both (56 %). The first records nothing older over it, so the next unit (59 %) cost 3, not 1.5
 units 1; seed - 1; set_state phase=standby progress="$PRGP" progress_done=1

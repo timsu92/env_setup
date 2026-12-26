@@ -894,6 +894,8 @@ prog "$PF" '#73.1=done' '#74.1=todo' '#74.10=todo' 'agent-skills#75.3=todo' '#74
 pck progress-tickets "ids of several tickets, 74.1 and 74.10 apart" "2 2 4"
 prog "$PF" '#1.1=done：全綠' '#1.2=done, all green' '#1.3=done (3 files)' '#1.4=done。' '#1.5=done - ok' '#1.6=todo—之後' '#1.7=dropped/not needed'
 pck progress-state-then-text "text after the state, full-width punctuation too" "5 1 7"
+prog "$PF" '#1.1=  done: ok' '#1.2= todo'
+pck progress-state-after-blanks "blanks before the state" "1 1 2"
 prog "$PF" '#1.1=done-ish' '#1.2=doneness' '#1.3=done_1' '#1.4=done2' '#1.5=Done' '#1.6=not done' '#1.7=todos' '#1.8=dropped-out' '#1.9='
 pck progress-state-other-words "words that only begin with or contain a state" "0 0 0"
 prog "$PF" '#73.1=todo' 'decision=done' 'start=done' '#73=done' '#73.=done' '#73.a=done' '#73.2b=done' '.5=done' '#73 a.2=done' 'review #73.2=done' '#73.1=started'

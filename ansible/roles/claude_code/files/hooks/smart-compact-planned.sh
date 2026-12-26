@@ -716,54 +716,84 @@ __cheap_obs() {
   return 0
 }
 
-# Words of a tool_input text, one per line: split at quotes, blanks and
-# shell/JSON punctuation (JSON escapes split at the backslash).
-__WORD_DELIMS="\"' "$'\t\n'':=,;()<>|&`\\'
-__words() { printf '%s' "$1" | tr -s "$__WORD_DELIMS" '\n'; }
-__abs() { case "$1" in /*) printf '%s' "$1" ;; *) printf '%s/%s' "$CWD" "$1" ;; esac; }
-# __phys <path>: physical absolute path (its directory must exist), or nothing.
-__phys() {
-  local d
-  d="$(cd "$(dirname "$1")" 2>/dev/null && pwd -P)" || return 0
-  printf '%s/%s' "$d" "$(basename "$1")"
+# __LOG_CALLS: awk, a shell command on stdin: for each call `log.sh <file> ...` in it, the paths its file may be and
+# then an empty line. The path itself when it is written out; for a variable or $1, what the text sets that variable to,
+# else every progress file it names. problem-router puts log.sh and the file's full path in the text of one command, so
+# this is a match on that text, not a shell. Here-documents (a brief may quote such a call) and comment lines are left out.
+# shellcheck disable=SC2016
+__LOG_CALLS='
+  doc != "" { sub(/^\t+/, ""); if ($0 == doc) doc = ""; next }
+  /^[ \t]*#/ { next }
+  {
+    text = text $0 "\n"
+    gsub(/<<</, "")
+    if (match($0, /<<-?[ \t]*["\047\\]?[A-Za-z_][A-Za-z0-9_]*/)) {
+      doc = substr($0, RSTART, RLENGTH)
+      sub(/^<<-?[ \t]*["\047\\]?/, "", doc)
+    }
+  }
+  # the word x begins with, without its quotes
+  function word(x) {
+    if (match(x, /^("[^"]*"|\047[^\047]*\047)/)) return substr(x, 2, RLENGTH - 2)
+    if (!match(x, /^([^ \t\n;&|<>()"\047\\]|\\.)+/)) return ""
+    x = substr(x, 1, RLENGTH); gsub(/\\/, "", x)
+    return x
+  }
+  # the words of the text that follow <before> and name a progress file, one per line
+  function named(before,   r, v, out) {
+    for (r = text; match(r, before); ) {
+      r = substr(r, RSTART + RLENGTH); v = word(r)
+      if (v ~ /\.problem-router\/progress\/[^\/]*\.tsv$/) out = out v "\n"
+    }
+    return out
+  }
+  END {
+    text = "\n" text; gsub(/\\\n/, " ", text)
+    gsub(/[$](HOME|[{]HOME[}])\//, "~/", text)
+    gsub(/[$][A-Za-z_][A-Za-z0-9_]*/, "&}", text)   # ($S}: where a name ends, $L is not the start of $LOG)
+    # S=<...>/log.sh; bash "$S" ...: the variable stands for the script
+    for (r = text; match(r, /[ \t\n;&({][A-Za-z_][A-Za-z0-9_]*=("[^"\n]*|\047[^\047\n]*|[$][(][^)\n]*|[^ \t\n;&|"\047]*)log\.sh/); ) {
+      name = substr(r, RSTART + 1, index(substr(r, RSTART), "=") - 2)
+      r = substr(r, RSTART + RLENGTH)
+      gsub("[$][{]?" name "[}]", "/log.sh", text)
+    }
+    call = "([\n;&|(){}!]|(then|do|else)[ \t])[ \t]*([A-Za-z_][A-Za-z0-9_]*=[^ \t\n]*[ \t]+)*((bash|sh|zsh)[ \t]+(-[a-z]+[ \t]+)*)?" \
+      "([^ \t\n;&|()\"\047]*/|\"[^\"\n]*/|\047[^\047\n]*/)?log\\.sh[\"\047]?[ \t]+"
+    for (r = text; match(r, call); ) {
+      r = substr(r, RSTART + RLENGTH); arg = word(r)
+      if (arg ~ /[$][(]|`/) continue
+      if (arg !~ /[$]/) print arg
+      else {
+        name = arg; gsub(/[${}]/, "", name)
+        out = (name ~ /^[A-Za-z_][A-Za-z0-9_]*$/) ? named("[^A-Za-z0-9_]" name "=") : ""
+        printf "%s", (out != "") ? out : named("[ \t\n=(]")
+      }
+      print ""
+    }
+  }'
+
+# __progress_file <path>: the physical path, when that is an existing <...>/.problem-router/progress/<name>.tsv.
+__progress_file() {
+  local p="${1/#\~\//$HOME/}"
+  case "$p" in /*) ;; *) p="$CWD/$p" ;; esac
+  [ -f "$p" ] && p="$(readlink -f -- "$p" 2>/dev/null)" || return 0
+  case "${p%/*}:${p##*/}" in *$'\n'*) ;; */.problem-router/progress:?*.tsv) printf '%s' "$p" ;; esac
 }
 
-# __find_ledger <tool_input text>: the ledger this call names (physical absolute path), or nothing.
-__find_ledger() {
-  local words w prev='' plan='' root seen='' f
-  words="$(__words "$1")"
-  if [[ "$1" == *task-done* ]]; then
-    while IFS= read -r w; do
-      case "$prev" in task-done|*/task-done) plan="$w"; break ;; esac
-      prev="$w"
-    done <<< "$words"
-    [ -n "$plan" ] && plan="$(__phys "$(__abs "$plan")")"
-    if [ -n "$plan" ]; then
-      for root in "$(git -C "$CWD" rev-parse --show-toplevel 2>/dev/null)" \
-                  "$(git -C "$(dirname "$plan")" rev-parse --show-toplevel 2>/dev/null)"; do
-        [ -n "$root" ] && [ "$root" != "$seen" ] || continue
-        seen="$root"
-        for f in "$root"/.superpowers/sdd/*/progress.md; do
-          [ -f "$f" ] || continue
-          [ "$(__ledger_plan "$f")" = "$plan" ] && { __phys "$f"; return 0; }
-        done
-      done
-    fi
-  fi
-  if [[ "$1" == *progress.md* ]]; then
-    while IFS= read -r w; do
-      case "$w" in progress.md|*/progress.md) ;; *) continue ;; esac
-      f="$(__phys "$(__abs "$w")")"
-      [ -n "$f" ] && [ -f "$f" ] && __is_sdd_ledger "$f" && { printf '%s' "$f"; return 0; }
-    done <<< "$words"
-  fi
-  return 0
-}
-
-# __is_sdd_ledger <path>: true for superpowers' ledgers only; any other progress.md is the project's.
-__is_sdd_ledger() {
-  local d="${1%/progress.md}"
-  [[ "$d" == */.superpowers/sdd || "${d%/*}" == */.superpowers/sdd ]]
+# __find_progress <tool_input>: the progress file this call wrote with log.sh (the last such call's), or nothing.
+# Only a write names the session's file: one that reads another group's (tail, Read, a subagent's prompt) must not
+# take the session there. Among several paths a call may mean, the file the session is on wins, else the first.
+__find_progress() {
+  local cmd line file='' found=''
+  [[ "$1" == *log.sh* ]] || return 0
+  cmd="$(INPUT="$1"; __hook_field command)"
+  [[ "$cmd" == *log.sh* ]] || return 0
+  while IFS= read -r line; do
+    if [ -z "$line" ]; then found="${file:-$found}" file=''; continue; fi
+    line="$(__progress_file "$line")"
+    if [ -n "$line" ] && { [ -z "$file" ] || [ "$line" = "$SC_ledger" ]; }; then file="$line"; fi
+  done < <(printf '%s\n' "$cmd" | LC_ALL=C awk "$__LOG_CALLS")
+  printf '%s' "$found"
 }
 
 # __suppress_holds <key> <win> <resets>: 0 while the stored account and window still match `current`
@@ -810,7 +840,7 @@ __on_post_tool_use() {
     __unlock
   fi
 
-  ledger="$(__find_ledger "$TI")"
+  ledger="$(__find_progress "$TI")"
   if [ -n "$ledger" ] && [ "$ledger" != "$SC_ledger" ]; then
     __lock "$LOCK" || return 0
     __state_read "$SDIR"
@@ -825,8 +855,7 @@ __on_post_tool_use() {
   if [ -n "$ledger" ] && [ -r "$ledger" ]; then
     hist="$(__hist_of "$(dirname "$ledger")")"
     if [ "$hist" != /dev/null ]; then
-      done="$(__ledger_done "$ledger")"
-      case "$done" in ''|*[!0-9]*) done=0 ;; esac
+      read -r done _ <<< "$(__progress_counts "$ledger")"
       latest="$(__history_latest "$hist" "$ledger" | awk -F'\t' '{ print $3 }')"
       case "$latest" in *[!0-9]*) latest='' ;; esac
       if [ "$done" -ge 1 ] && { [ -z "$latest" ] || [ "$done" -gt "$latest" ]; } && [ "$done" -gt "$SC_ledger_done" ]; then
@@ -1574,15 +1603,15 @@ SDIR="$(__session_dir "$TPATH" "$(__hook_field session_id)")"
 [ -n "$SDIR" ] || exit 0
 LOCK="$SDIR/smart-compact-state.lock"
 
-# Fast path, before any lock: an idle standby with nothing queued and no
-# ledger in sight is the common tool call and costs no helper, cswap or git.
+# Fast path, before any lock: an idle standby with nothing queued, no log.sh and no
+# progress file in sight is the common tool call and costs no helper, cswap, awk or git.
 # standby has no timeout, so skipping __ttl_step is safe.
 TI=''
 if [ "$EVENT" = PostToolUse ]; then
   TI="$(__hook_field tool_input)"
   __state_read "$SDIR"
   if [ "$SC_phase" = standby ] && [ -z "$SC_pending_inject" ]; then
-    case "$TI" in *progress.md*|*task-done*) ;; *) exit 0 ;; esac
+    case "$TI" in *log.sh*|*.problem-router/progress/*) ;; *) exit 0 ;; esac
   fi
 fi
 

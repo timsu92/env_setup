@@ -877,19 +877,19 @@ __tf="$(__fmt_token_compact "$__t")"
 __emit '2;38;2;211;134;155' "$__uf/$__tf ($__p%)"
 
 # Last line, while the session's flow is running or its state names a readable
-# ledger. With a ledger: tasks left in the plan, how many more tasks the account
-# is expected to last, and the flow's phase (planned or forced). Without one
-# (no ledger, or an unreadable one): only the phase part (the phase and the flags
+# progress file. With one: units left (? while none is listed), how many more units
+# the account is expected to last, and the flow's phase (planned or forced). Without
+# one (none, or an unreadable one): only the phase part (the phase and the flags
 # after it), and nothing at all while the phase is standby. waiting has no label:
 # what it waits for is the Paused text's to say.
 # Reads the state and the board without a lock and never writes them.
-# The helper's current/accounts modes are asked for only with a ledger, so a
+# The helper's current/accounts modes are asked for only with a progress file, so a
 # session without one costs no extra cswap call.
 if [ -n "$__sc_sdir" ] && declare -F __state_read >/dev/null && declare -F __budget_units >/dev/null; then
   # The state and __sc_phase were read above, with the Paused text.
   __sc_label=""
   case "$__sc_phase" in ''|standby|waiting) ;; *) __sc_label="[$__sc_phase]" ;; esac
-  # The flags after the phase, the same with or without a ledger: pause (a
+  # The flags after the phase, the same with or without a progress file: pause (a
   # /smart-compact-pause not used yet: paused itself is the label), skip (this
   # window's /smart-compact-skip, only while it holds for the account and the
   # usage hint of now, __skip_holds) and suppressed go right after the label,
@@ -912,13 +912,8 @@ if [ -n "$__sc_sdir" ] && declare -F __state_read >/dev/null && declare -F __bud
   __sc_boxfail=""
   [ "$SC_inputbox_fail" != 1 ] || __sc_boxfail=" · input box check failed"
   if [ -n "$SC_progress" ] && [ -r "$SC_progress" ]; then
-    __sc_plan="$(__ledger_plan "$SC_progress")"
-    __sc_total="$(__plan_total "$__sc_plan")"
-    __sc_left="?"
-    if [ "$__sc_total" -gt 0 ]; then
-      __sc_left=$(( __sc_total - $(__ledger_done "$SC_progress") ))
-      [ "$__sc_left" -ge 0 ] || __sc_left=0
-    fi
+    read -r _ __sc_left __sc_units <<< "$(__progress_counts "$SC_progress")"
+    [ "$__sc_units" != 0 ] || __sc_left="?"
     __sc_hist="$(__project_dir "$(dirname "$SC_progress")" "$(__field 'transcript_path')")/smart-compact-unit-history"
     __sc_cur=""; __sc_acc=""
     if [ -x "$__HELPER_PATH" ]; then

@@ -1371,9 +1371,15 @@ done
 # TTL-expired stopped (suppress copied from armed_*), then a completion with budget 2
 seed 20 1; units 2
 set_state phase=stopped phase_at=$(( $(date +%s) - 81 )) armed_key=KEY1 armed_win=5h armed_resets=$R5
+send UserPromptSubmit --arg prompt "$PEER_MESSAGE"
 wrote
 st_all "ptu-ttl-stopped-suppressed" "phase=standby suppress=1 suppress_key=KEY1"
 no_stdout "ptu-ttl-stopped-quiet"
+# the message came in time, and only the turn it started went past the 80 s: the agent is at work, nothing expired
+seed 20 1; units 2
+set_state phase=stopped phase_at=$(( $(date +%s) - 81 )) armed_key=KEY1 armed_win=5h armed_resets=$R5
+wrote
+ck "ptu-stopped-long-turn" "armed 0 $PAUSE" "$(st phase) $(st suppress) $(ctx)"
 
 # armed, observation changed, backend gone -> standby + cancel
 units 2; seed 20 2; set_state phase=armed progress="$PRGP" armed_key=KEY1 armed_win=5h armed_resets=$R5 cheap_obs=old
@@ -1486,16 +1492,43 @@ st_all "stop-bg-null" "phase=armed"
 set_state phase=armed
 send Stop --argjson background_tasks '[]' --argjson session_crons '[]'
 st_all "stop-no-message" "phase=armed"
-# stopped + marker again: still stopped, phase_at refreshed; otherwise back to armed
+# stopped + marker again: still stopped, phase_at refreshed
 # (the old time comes from the clock now, not from NOW at the start of the file)
 OLD_AT=$(( $(date +%s) - 50 ))
 set_state phase=stopped phase_at=$OLD_AT
 stop "$MARK"
 ck "stop-stopped-marker" "stopped" "$(st phase)"
 [ "$(st phase_at)" -gt "$OLD_AT" ] && pass "stop-stopped-phase-at" ok || bad "stop-stopped-phase-at" "refreshed" "$(st phase_at)"
-set_state phase=stopped
+# ... and without the marker too: no tool call sent it back to armed, so the turn only answered what woke the agent
+OLD_AT=$(( $(date +%s) - 50 ))
+set_state phase=stopped phase_at=$OLD_AT
 stop "carry on"
-st_all "stop-stopped-no-marker" "phase=armed"
+st_all "stop-stopped-no-marker" "phase=stopped"
+[ "$(st phase_at)" -gt "$OLD_AT" ] && pass "stop-stopped-no-marker-phase-at" ok || bad "stop-stopped-no-marker-phase-at" "refreshed" "$(st phase_at)"
+set_state phase=stopped pause=1
+stop "carry on"
+st_all "stop-stopped-no-marker-pause-flag" "phase=paused pause=1"
+# ... unless something still runs, or it is not known: back to armed
+nq() { set_state phase=stopped; send Stop --arg last_assistant_message "carry on" "${@:2}"; st_all "stop-stopped-no-marker-$1" "phase=armed"; }
+nq bg-running --argjson background_tasks '[{"id":"a1","type":"subagent","status":"running"}]' --argjson session_crons '[]'
+nq cron --argjson background_tasks '[]' --argjson session_crons '[{"id":"c1"}]'
+nq bg-missing --argjson session_crons '[]'
+nq crons-missing --argjson background_tasks '[]'
+nq bg-null --argjson background_tasks null --argjson session_crons '[]'
+# another session's message wakes the agent after it stopped. With a tool call in the turn the marker is needed again
+for m in "$MARK" "noted"; do
+  set_state phase=stopped
+  send UserPromptSubmit --arg prompt "$PEER_MESSAGE"
+  read_any
+  stop "$m"
+  st_all "stop-woken-tool-call [$m]" "phase=$([ "$m" = "$MARK" ] && echo stopped || echo armed)"
+done
+# a turn longer than stopped's 80 s does not end the flow
+for m in "$MARK" "noted"; do
+  set_state phase=stopped phase_at=$(( $(date +%s) - 300 )) armed_key=ARMK
+  stop "$m"
+  ck "stop-woken-long-turn [$m]" "stopped 0 yes" "$(st phase) $(st suppress) $([ $(( $(date +%s) - $(st phase_at) )) -le 5 ] && echo yes || echo no)"
+done
 # armed with the pause flag: the agent stops as asked, and the flow pauses before its compact
 set_state phase=armed pause=1
 stop "$MARK"
@@ -1571,6 +1604,15 @@ rm -f "$RHIST"
 idle empty "2 1 0"
 ck "idle-budget-unknown-compact-sent" "$EXP_COMPACT" "$(sent)"
 seed 20
+# a message woke the agent 50 s after it stopped, and 100 s later it answered it without the marker: the idle_prompt
+# 60 s after that turn compacts
+OLD_AT=$(( $(date +%s) - 150 ))
+set_state phase=stopped phase_at=$OLD_AT; : > "$FAKE_LOG"
+stop "noted"
+sed -i "s/^phase_at=.*/phase_at=$(( $(st phase_at) - 60 ))/" "$SDIR/smart-compact-state"
+SEND_CWD="$R" send Notification --arg notification_type idle_prompt
+ck "idle-after-woken-text-turn" "$EXP_COMPACT" "$(sent)"
+st_all "idle-after-woken-text-turn-state" "phase=to-compact suppress=0"
 # with units left, 繼續 needs a budget above them
 for row in "6 6 compact" "6 7 continue" "0 4 compact" "0 5 continue"; do
   read -r l b want <<< "$row"

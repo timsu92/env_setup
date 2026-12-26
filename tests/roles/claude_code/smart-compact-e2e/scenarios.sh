@@ -654,9 +654,9 @@ s_nudge_send_hold_prompt() {
 # threshold, so it starts the forced flow, and still has to reach the model.
 # The peer runs without hooks: events.log then holds only this session's events, and past the threshold no gate
 # blocks the peer's own prompt.
-_report() {  # <name> <text>: the peer sends the text to the session of that name
-  ctl "$(jq -nc --arg to "$1" --arg m "$2" '{input_tokens: 210000, tool_when: "SENDREPORT", tool_name: "SendMessage",
-    tool_input: {to: $to, summary: "owner report", message: $m}}')"
+_report() {  # <name> <text> [<gate>]: the peer sends the text to the session of that name, once the gate file is there
+  ctl "$(jq -nc --arg to "$1" --arg m "$2" --arg g "${3:-}" '{input_tokens: 210000, tool_when: "SENDREPORT", tool_name: "SendMessage",
+    tool_input: {to: $to, summary: "owner report", message: $m}} + (if $g != "" then {tool_gate: $g} else {} end)')"
   PANE=peer submit "SENDREPORT please"
 }
 # _got_report <text>: a request to the model held another session's message with this text
@@ -695,6 +695,42 @@ s_nudge_peer_report() {
   e2e_wait 20 idle
   snap after
   ok "the forced flow compacted once more and switched once" test "$(compacts)/$(switched)" = 2/1
+}
+# The planned flow is put in stopped as the agent stops, and another session's message wakes the agent, which answers
+# in text without the marker. The answer takes longer than stopped's timeout (5 + 20 s). The flow still compacts at the
+# next idle_prompt and goes on.
+s_planned_peer_message() {
+  local f sid name n at
+  e2e_setup
+  jq '.messageIdleNotifThresholdMs = 5000' "$HOME/.claude.json" > "$E/c.json" && mv "$E/c.json" "$HOME/.claude.json"
+  e2e_launch
+  turn "warm up"
+  sid="$(events SessionStart .session_id | tail -n1 | tr -d '"')"
+  name="$(jq -r --arg s "$sid" 'select(.sessionId == $s) | .name' "$CL"/sessions/*.json)"
+  f="$(ls /tmp/claude-"$(id -u)"/*/*/smart-compact-state)"
+  printf '{"disableAllHooks":true}\n' > "$E/peer-settings.json"
+  PANE=peer E2E_ARGS="--settings $E/peer-settings.json" e2e_launch || { bad "$SCEN" "peer" "did not start"; return; }
+  # (the peer's SendMessage is held until the flow is in stopped)
+  _report "$name" "REPORT one is done" report.go
+  e2e_wait 20 test -e "$E/report.go.waiting" || bad "$SCEN" "peer" "did not get to its SendMessage"
+  turn "second"
+  sleep 1   # (the Stop hook of that turn is over before the state is written)
+  at="$(date +%s)"
+  { cat "$f"; printf '%s\n' phase=stopped kind=planned "phase_at=$at"; } > "$f.tmp" && mv "$f.tmp" "$f"
+  n="$(nevents Stop)"
+  ctl '{"delay": 27}'
+  touch "$E/report.go"
+  wait_event 50 Stop $((n + 1)) || bad "$SCEN" "Stop" "the message started no turn"
+  ctl '{}'
+  snap answered
+  ok "the message reached the model" _got_report "REPORT one is done"
+  ok "the answer took longer than stopped's timeout" test "$(_ms "$at" "$(_stop_ts)")" -gt 25000
+  ok "it had no marker and no tool call" test "$(events Stop .last_assistant_message | tail -n1)/$(nevents PostToolUse)" = '"ok"/0'
+  wait_event 40 PostCompact 1 || bad "$SCEN" "PostCompact" "none in 40 s"
+  ok "繼續 went out after the compact" e2e_wait 30 _cont_sent
+  e2e_wait 20 idle
+  snap after
+  ok "compacted once, no suppress" test "$(compacts) $(state | grep -c '^suppress=1$')" = "1 0"
 }
 # 繼續 after the compact past a draft in the box, the stash slot empty (#135): single line, paste, image
 s_continue_single_nostash() { _sd_setup busy d_single nostash; _sd_check nostash; }

@@ -267,6 +267,9 @@ __ttl_step() {
   __lock "$LOCK" || exit 0
   __state_read "$SDIR"
   seen="$SC_phase"
+  # (stopped's seconds are for the wait after a turn. A tool call or a Stop in it means that a message woke the agent,
+  # and that turn may outlast them)
+  case "$EVENT:$seen" in PostToolUse:stopped|Stop:stopped) __unlock; return 0 ;; esac
   if __phase_ttl_check "$(date +%s)"; then __state_write "$SDIR"; else seen=''; fi
   __unlock
   [ "$seen" = waiting ] || return 0
@@ -1040,8 +1043,10 @@ __trim() {
 }
 
 # The agent stopped with the marker last and nothing in the background: armed -> stopped (or paused
-# with the pause flag). Anything else sends stopped back to armed. The forced flow's stop request asks
-# for no marker, and it has already made the phase its own.
+# with the pause flag). stopped starts anew at every Stop with nothing in the background, marker or not: a tool call
+# that worked would have made it armed, so the turn only answered a message, and an agent that forgot the marker then
+# would keep the compact from ever coming. Anything else sends stopped back to armed. The forced flow's stop request
+# asks for no marker, and it has already made the phase its own.
 __on_stop() {
   local last quiet=0 ok=0
   last="$(__hook_field last_assistant_message | awk 'NF { l = $0 } END { print l }')"
@@ -1050,6 +1055,7 @@ __on_stop() {
   [ -n "$last" ] && [ "$quiet" = 1 ] && ok=1
   __lock "$LOCK" || return 0
   __state_read "$SDIR"
+  [ "$SC_phase:$quiet" != stopped:1 ] || ok=1
   if __planned_owns; then
     case "$SC_phase:$ok" in
       armed:1|stopped:1)

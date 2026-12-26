@@ -424,7 +424,7 @@ Ctrl+S 之後框沒有變空 (例如 2.1.336 在權限對話框開著時 Ctrl+S 
 entry hook 在 `UserPromptSubmit` 分派給兩個流程之前，先看這則 prompt 是不是控制端送出的輸入框草稿：
 
 - **記號之後第一則不是 handback 的 prompt 就是輸入框草稿**：把記號改名成 `smart-compact-send-taken` (兩個 hook 同時到時只有一個改名成功)，整份 payload (prompt 與 `attachments` 的圖檔路徑) 存成 session 目錄的 `smart-compact-draft-sent.<時間>.XXXXXX.json` (0600) 當備份，不自動打回，只在放回失敗時讓使用者找得到。兩個流程都不會看到這則 prompt，所以它不算使用者說話、不開回合，也不會被存成要重送的 prompt。不拿畫面讀到的文字跟 prompt 比對，因為控制端按下的 Enter 送出的一定是框裡的內容
-- **handback 一律放行，不拿走記號**：`<task-notification>` 與 `<agent-message` 開頭的 prompt 被擋下會被 Claude Code 直接丟掉
+- **handback 一律放行，不拿走記號**：handback (四種開頭見〈由 handback 觸發時不擋，只要求停下〉) 被擋下會被 Claude Code 直接丟掉
 - **等放行檔**：放行檔的內容跟記號一樣才算。控制端程序不在了、entry 收到 TERM 或 HUP，或者等滿 `SMART_COMPACT_SEND_WAIT_SEC` (120 秒，Claude Code 給 `UserPromptSubmit` 的 timeout 長得多，所以逾時由這裡決定) 時也一樣 block，輸入框草稿絕不送出。block 時給使用者看的理由是「smart compact 正在自動送出 /compact 或「繼續」，這段輸入框草稿沒有送給 model，已經原樣放回輸入框。」 (送 `/compact` 與送「繼續」共用這一句)。逾時時輸入框草稿可能跟還在框裡的暫存草稿接在一起，中間隔一個換行
 - **過期的記號**：沒有放行檔、控制端程序也不在，而且寫下超過 `SMART_COMPACT_SEND_WAIT_SEC` 的記號才算過期，直接刪掉，那則 prompt 照兩個流程的規則處理，所以 Enter 沒有變成 prompt 時留下的記號不會擋到很久以後真正要送的 prompt。例外是控制端在按下輸入框草稿的 Enter 之前，會先另外記下「這次要按 Enter 了」：控制端按完 Enter 之後、寫放行檔之前就被強制結束，而輸入框草稿的 hook 又晚到記號過期才啟動時，這則 prompt 可能就是輸入框草稿，所以照有放行檔的情況擋下，留下備份，並在 `smart-compact-restore.log` 記一行。這筆「已按 Enter」的記錄跟放行檔一樣，只在寫下後 `SMART_COMPACT_SEND_RELEASE_TTL_SEC` (10 分鐘) 內有效，超過就跟記號一起清掉。記錄還有效、記號也還沒被 hook 拿走時，同一個 pane 不開始新的送出 (照送不出去處理)，因為晚到的 hook 會拿走新的記號，新的輸入框草稿就沒有記號保護。有放行檔就表示控制端已經按過 Enter (放棄時也會寫)，所以在放行之後 `SMART_COMPACT_SEND_RELEASE_TTL_SEC` (10 分鐘) 內都擋下，因為輸入框草稿的 hook 可能被別的 `UserPromptSubmit` hook 往後推到控制端放棄之後。代價是 Enter 沒有變成 prompt 時 (或 Esc 之後 Claude Code 沒有再送)，這段時間內的下一則 prompt 會被擋一次 (放回框裡、有備份)，超過之後記號與放行檔一起清掉
 - **Esc**：hook 等待中使用者按 Esc，Claude Code 取消這個 hook (送 TERM，控制端的 hook 也一起被取消)，之後把同一則 prompt 再送一次 (e2e `send-draft-pause-esc`，2.1.346 實測，2.1.353 通過同一個情境)。所以收到 TERM 或 HUP 時 hook 把拿走的記號放回去再 block，再送的那一次一樣被當成輸入框草稿擋下，不會落到強制流程變成要重送的 prompt。Claude Code 會先取消控制端的 hook，幾毫秒後才取消草稿的 hook (2.1.353 的 debug log 相差 7 毫秒)，所以 hook 發現控制端不在之後，還會再等 `SMART_COMPACT_SEND_TERM_GRACE_SEC` (1 秒) 看自己會不會收到 TERM：收到就是 Esc，照上面把記號放回去；沒收到才當成控制端單獨死掉，直接 block、不留記號。沒有這段等待時，hook 一看到控制端不在就把記號丟掉，之後才到的 TERM 已經沒有記號可放回去，再送的那一次就會被強制流程存成要重送的 prompt，compact 之後送給 model。這時 phase 停在 `queued`。控制端已經暫停過的話，下一個事件看到它不在就回到 `standby`，沒暫停過的要等下一個 `Stop` 進入 `stopping`、再過 120 秒才回到 `standby`
@@ -536,7 +536,14 @@ compact 完、帳號可用之後，讀一次框 (框正在變的話，讀到連�
 
 ### 由 handback 觸發時不擋，只要求停下
 
-背景 subagent 的回報 (`<agent-message ` 開頭) 或背景 shell 的完成通知 (`<task-notification>` 開頭) 也會觸發主 agent 的 `UserPromptSubmit`。這種 prompt 不能擋，否則結果會遺失，所以強制流程只把 `SMART_COMPACT_STOP_TEXT` 當成 `UserPromptSubmit` 的 `additionalContext` 送出，並設 `interrupted=1`，之後跟主 agent 的 tool call 觸發一樣。
+handback 是 Claude Code 自己送給主 agent 的 prompt，一樣會觸發 `UserPromptSubmit`。兩個流程與 entry 都只看 prompt 的開頭來辨認 (`__is_handback`)，所以使用者在自己的 prompt 中間引用這些字，仍然算使用者說話：
+
+- **背景 subagent 的回報**：`<agent-message ` 開頭
+- **背景 shell 的完成通知**：`<task-notification>` 開頭
+- **別的 session 用 SendMessage 傳來的訊息**：`<cross-session-message ` 開頭。2.1.358 實測，session 閒著時立刻觸發，忙著時等手上的 tool 做完才觸發，兩種情況 hook 收到的 prompt 都直接從這個標籤開始，session 紀錄檔裡標籤前面的那一行說明不會出現
+- **自己傳出去的訊息後來怎麼了**：`[Cross-session delivery notice] ` 開頭，例如對方的 session 把訊息扣著等使用者同意
+
+這種 prompt 不能擋，否則內容會遺失：擋下別的 session 傳來的訊息時，Claude Code 不會把它放回輸入框，之後的回合 model 也看不到，而傳的那一邊只知道已經送出 (2.1.358 實測，以 exit 2 或 `decision: block` 擋都一樣)。所以強制流程只把 `SMART_COMPACT_STOP_TEXT` 當成 `UserPromptSubmit` 的 `additionalContext` 送出，並設 `interrupted=1`，之後跟主 agent 的 tool call 觸發一樣。
 
 ## 3. 計畫切換準備到一半時帳號到門檻，直接升級成強制切換
 
@@ -583,7 +590,7 @@ compact 完、帳號可用之後，讀一次框 (框正在變的話，讀到連�
 - **`continuing` 時說話**：使用者的 prompt 不是 `繼續` 本身，所以算接手，回到 `standby` 並設 suppress。接手分兩段：`UserPromptSubmit` 一進來、還沒問 helper 就先拿狀態檔的鎖，寫入 `standby`，suppress 暫時用 `armed_*` 的窗口，放鎖之後才問 helper 算出 budget 的窗口，再拿一次鎖換上去 (只在 phase 還是這次寫下的 `standby` 時換，helper 失敗或沒有 budget 就留著 `armed_*`)。而 `PostCompact` 打「繼續」之前與按 Enter 之前都在鎖底下確認 phase 還是自己的 `continuing`，所以使用者的 prompt 接手之後，「繼續」不會送出疊在它上面 (測試列 `pc-continuing-prompt-*`)。接手剛好落在「繼續」已經打進框、等框顯示它的那一段時，Enter 不按，「繼續」留在框裡。使用者自己打 `繼續` 也只在 `continuing` 時才會被當成系統的訊息
 - **使用者自己 `/compact`，或 Claude Code 的 auto-compact**：計畫流程在 `paused` 以外的非 `standby` phase 遇到 `PreCompact` 就接手 (`to-compact` 時的 `manual` compact 例外，見下面。這種接手不算使用者說話，`suppress_takeover=0`)，只有接手之後停在 `compacting` 時的手動 compact 例外，見下面〈接手之後在同一個窗口自己 `/compact`〉的 `PreCompact` 條件。`to-compact` 時的 `manual` compact 一律當成流程自己的 compact (不論是誰打的，compact 已經發生了，跟〈`to-compact` 時說話〉的理由一樣)，`auto` 的照樣接手。`paused` 時不論 `manual` 或 `auto` 都當成流程自己的 compact，照常切帳號但不送「繼續」(故事 20)。`standby` 時只有接手之後的手動 compact 例外 (見下一節)，其他的 (平常的手動 compact、auto-compact) 計畫流程只讓 `dirty` 加 1
 
-handback (`<agent-message `、`<task-notification>`) 不是使用者說話，計畫流程完全不理會，連 `dirty` 都不加。
+handback (四種開頭見故事 2〈由 handback 觸發時不擋，只要求停下〉) 不是使用者說話，計畫流程完全不理會，連 `dirty` 都不加。
 
 ### 接手之後在同一個窗口自己 `/compact`，compact 完照計畫切換問要不要換帳號
 
@@ -848,7 +855,7 @@ compact 後的 context 本來就還有約 83k 到 133k，context 不到 200000 �
 **登記板**：`session D sent` → `session D compacting` → `session D compacted`
 
 1. **誰送**：每個在等名單的 gate 每一圈 (15 秒) 都送一次 nudge，包括 `PostCompact` 裡等其他 session 的 gate、因為登記板而暫停的 `PreToolUse` gate (故事 10 的 C)，以及被擋住的 hook 裡的 gate。名單空的時候不送。強制切換開始的一輪，帶 `defer` 的那一步不送，所以要等到第一個不帶 `defer` 的 gate 開始等名單才有人送。另外，帳號可用的 gate 每 120 秒確認一次這一輪還要不要切 (故事 15，全機只有一個 gate 問)，`planned` 說 `switch` 時這個 gate 也照同樣的規則送一次 nudge。發起一輪的 session 被 unhold 之後 (故事 18)，可能沒有任何 gate 在等名單，閒置的 session 就靠這個 120 秒的確認才有人送
-2. **什麼時候送**：D compact 完會被擋到這一輪結束 (故事 14)，期間使用者打的字與別的 session 傳來的訊息都排著，所以不急的 D 要等名單上正在工作的 session 也開始 compact 了才送，以免 D 早早被擋住而別人還要做很久。cache 快冷掉的 D 等不了，馬上送：
+2. **什麼時候送**：D compact 完會被擋到這一輪結束 (故事 14)，期間使用者打的字與別的 session 傳來的訊息都排著，到 `PostCompact` 結束才送進 D (2.1.358 實測)，所以不急的 D 要等名單上正在工作的 session 也開始 compact 了才送，以免 D 早早被擋住而別人還要做很久。cache 快冷掉的 D 等不了，馬上送：
    - **cache 快冷掉的立刻送**：D 的 cache 剩下的時間不超過 TTL 的 18% (1 小時是 10.8 分鐘，`SMART_COMPACT_NUDGE_SOON_PCT`)，等待中的 gate 下一圈就送，不管別人在不在工作。依據是 Claude Code 的 idleCompaction 在 cache 剩 10% 時自己 compact (用量接近上限時跳過)，gate 120 秒一次的確認約佔 3.3%，再留約 5% 餘裕
    - **其餘的等正在工作的 session**：名單上每個 `status` 是 `busy` 的 session 在登記板上都已經是 `compacting` (不到 900 秒) 才送，`compacted`、`exempt`、`skipped` 的與在這個窗口下了 `/smart-compact-skip` 的本來就不在名單上 (點名就把它們排除了)。登記板上是 `sent` 或超過 900 秒的 `compacting` 都還算在工作。卡在對話框的 (`status` 是 `waiting`，故事 12)、phase 是 `paused` 的、`standby` 或 `armed` 而帶著 pause 旗標的 (故事 20) 不算在內，因為它們不會自己 compact，算進來的話閒置 session 只能等到 cache 快冷掉。送鍵的 gate 自己的 session 也照這個規則
    - **送鍵的 gate 自己的 session 也算**：名單從不列出自己，但自己是 `busy`、還需要 compact、登記板上沒有標記 (或只有 `sent`) 時一樣算在工作。等名單的 gate 都先把自己記成 `compacted` 或 `skipped`，所以只有帳號可用、正在工作的 session 做 120 秒確認時會碰到這種情況
@@ -869,7 +876,7 @@ compact 後的 context 本來就還有約 83k 到 133k，context 不到 200000 �
    - D 的 pane 停在 tmux 的 copy mode 時，D 的使用者可能正在捲動或框選，退出會把畫面跳回最底下，所以照強制流程的規則等使用者閒置 (〈hook 靠打字進輸入框來 compact 與送「繼續」〉)。還沒閒置的那一圈框算 `unsure`，不送任何鍵、不記 `sent` 也不記 `skipped`，這一輪照常等 D。閒置計時記在 D 自己的 session 目錄 (`smart-compact-copy-mode`)，所以下一圈不論是哪一個 gate 來看，都接著同一個計時。從使用者最後一次移動游標、捲動或框選起滿 `SMART_COMPACT_TMUX_COPY_MODE_IDLE_SEC` (120 秒) 之後的第一次看框，才送 `-X cancel` 退出，接著照上面的規則送。D 的使用者自己退出的話，下一圈就照常送。cache 快冷掉的 D 也一樣等，因為快冷掉的門檻 (1 小時的 TTL 是 10.8 分鐘) 遠比閒置時間長。看完框到送完鍵之間才進入 copy mode 時也不退出：Ctrl+S 之後等框變空的那一步，以及送出輸入框草稿的每一步，都照故事 2 的規則等 copy mode，最多 `SMART_COMPACT_SEND_COPY_MODE_MAX_SEC` (600 秒)。這些步驟都在下面說的脫離背景程序裡做，所以 gate 不會跟著等，佔住的 `sent` 過期後別的 gate 也因為背景程序還在而不會再送一次 (測試列 `nudge-copy-mode-*`、`nudge-stash-copy-mode-*`，e2e `nudge-copy-mode`)
    - 兩個等待中的 gate 同時挑到 D 時，第二個在鎖底下看到第一個的 `sent`，所以只送一次 (測試列 `nudge-two-waiters-one-send`)，框裡有輸入框草稿時 Ctrl+S 也只有一次 (測試列 `nudge-two-waiters-one-stash`)
 5. **D compact**：D 閒著，`/compact` 立刻執行。`PreCompact` 把 D 記成 `compacting`，D 的計畫流程如果在 `armed`，這時接手 (回到 `standby` 並設 suppress)。`PostCompact` 記 `compacted`，因為這不是 D 自己流程的 compact，D 被擋住直到這一輪結束 (故事 14)
-6. **這一輪結束，D 回到 `standby`，什麼都不送**：D 在 compact 之前就閒著，沒有做到一半的回合要接，所以跟之前一樣停在輸入框。之後使用者打的字，或別的 session 用 SendMessage 傳來的訊息，都照常讓它開始一個回合
+6. **這一輪結束，D 回到 `standby`，什麼都不送**：D 在 compact 之前就閒著，沒有做到一半的回合要接，所以跟之前一樣停在輸入框。之後使用者打的字，或別的 session 用 SendMessage 傳來的訊息 (故事 2〈由 handback 觸發時不擋，只要求停下〉)，都照常讓它開始一個回合
 
 **送了之後一直沒開始 compact**：`sent` 期間 D 仍在名單上。120 秒內沒變成 `compacting` 就視為鍵遺失，下一圈的 gate 重新看輸入框再送一次 (看到自己的文字只補 Enter)。
 

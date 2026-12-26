@@ -48,6 +48,8 @@ send UserPromptSubmit --arg prompt '<task-notification> bg done </task-notificat
 ck hook-handback-passes-keeps-mark "out=|mark|none" "out=$(out)|$([ -e "$MARK" ] && echo mark || echo no mark)|$([ -n "$(backups)" ] && echo backup || echo none)"
 send UserPromptSubmit --arg prompt '<agent-message from="x">hi</agent-message>'
 ck hook-agent-message-passes-keeps-mark "out=|mark" "out=$(out)|$([ -e "$MARK" ] && echo mark || echo no mark)"
+send UserPromptSubmit --arg prompt "$PEER_MESSAGE"
+ck hook-peer-message-passes-keeps-mark "out=|mark|none" "out=$(out)|$([ -e "$MARK" ] && echo mark || echo no mark)|$([ -n "$(backups)" ] && echo backup || echo none)"
 
 # once the mark is taken, the next prompt goes to the flows by their rules (queued: passes, ahead=1)
 reset; hw_state phase=queued; mark; cp "$MARK" "$RELEASE"
@@ -189,6 +191,11 @@ send UserPromptSubmit --arg prompt '<task-notification> bg done </task-notificat
 ck send-handback-follower-out "{\"hookSpecificOutput\":{\"hookEventName\":\"UserPromptSubmit\",\"additionalContext\":\"$STOP\"}}|keys=|box_wait=yes" "$(out)|keys=$(k1)|box_wait=$([ "$(hw box_wait_pid)" -gt 0 ] 2>/dev/null && echo yes || echo no)"
 for ((i = 0; i < 100; i++)); do [ "$(hw box_wait_pid)" = 0 ] && break; sleep 0.1; done; cc_settle
 ck send-handback-follower "keys=<CR> C-s /compact <CR> C-s box=fix the bug stash=my own stash sent= phase=queued" "keys=$(k1) box=$(cc_rows) stash=$(cc_stash) sent=$(cc_sent) phase=$(hw phase)"
+IDLE=1 sd 'fix the bug'
+send UserPromptSubmit --arg prompt "$PEER_MESSAGE"
+ck send-peer-follower-out "{\"hookSpecificOutput\":{\"hookEventName\":\"UserPromptSubmit\",\"additionalContext\":\"$STOP\"}}|keys=" "$(out)|keys=$(k1)"
+for ((i = 0; i < 100; i++)); do [ "$(hw box_wait_pid)" = 0 ] && break; sleep 0.1; done; cc_settle
+ck send-peer-follower "keys=<CR> C-s /compact <CR> C-s box=fix the bug stash=my own stash sent= phase=queued" "keys=$(k1) box=$(cc_rows) stash=$(cc_stash) sent=$(cc_sent) phase=$(hw phase)"
 
 sd 'line one' 'line two' 'line three'
 send PreToolUse --arg tool_name Bash; cc_settle

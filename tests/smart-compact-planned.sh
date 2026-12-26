@@ -4,6 +4,7 @@
 # PostToolUse, Stop, Notification, phase timeouts and __planned_takeover. Usage: smart-compact-planned.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib/isolation.sh"
 source "$TESTS_DIR/lib/rows.sh"
+source "$TESTS_DIR/lib/peer-prompts.sh"
 SRC="$TESTS_DIR/../ansible/roles/claude_code/files"
 T="$(mktemp -d)"
 # (#143) a key is followed by its CR only once the box shows what was typed: the fake tmux draws it
@@ -423,6 +424,20 @@ for ph in armed stopped; do
   st_all "task-notification-$ph" "phase=$ph dirty=3 skip=1 suppress=0"
 done
 no_stdout "task-notification-quiet"
+# Neither is another session's message, nor the notice about a message this one sent: the state is left as it was in
+# every phase (the user's own prompt pauses stopped, takes over the later ones and counts in dirty).
+for ph in standby armed stopped paused to-compact compacting waiting continuing; do
+  for m in "$PEER_MESSAGE" "$PEER_NOTICE"; do
+    set_state phase=$ph dirty=3 skip=1
+    want="$(cat "$SDIR/smart-compact-state")"
+    send UserPromptSubmit --arg prompt "$m"
+    ck "peer-$ph [${m:0:14}]" "$want|rc=0 out=" "$(cat "$SDIR/smart-compact-state")|rc=$RC out=$(cat "$T/out")"
+  done
+done
+# The user's prompt that only quotes one is the user speaking.
+set_state phase=stopped dirty=3
+send UserPromptSubmit --arg prompt "what is this? $PEER_MESSAGE"
+st_all "peer-quoted-by-user" "phase=paused dirty=4"
 
 # ---- PreCompact ----
 set_state phase=to-compact dirty=0

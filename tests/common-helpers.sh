@@ -487,6 +487,12 @@ out="$(STUB_ACCOUNTS="$(acct 4)" bash -c '. "$1"; __HELPER_PATH="$2"; __gate; ec
 hb() { bash -c '. "$1"; __is_handback "$2" && echo yes || echo no' _ "$T/smart-compact-common.sh" "$1"; }
 [ "$(hb '<agent-message from="a">x</agent-message>')/$(hb '<task-notification>x')/$(hb 'fix <agent-message ')/$(hb '')" = "yes/yes/no/no" ] \
   && pass is-handback "hand-back and shell notice only, at the start" || bad is-handback "yes/yes/no/no" ""
+source "$TESTS_DIR/lib/peer-prompts.sh"
+[ "$(hb "$PEER_MESSAGE")/$(hb "$PEER_NOTICE")" = "yes/yes" ] \
+  && pass is-handback-peer "another session's message and the notice about one sent" || bad is-handback-peer "yes/yes" "$(hb "$PEER_MESSAGE")/$(hb "$PEER_NOTICE")"
+got="$(hb "what is this: $PEER_MESSAGE")/$(hb "why did I get $PEER_NOTICE")/$(hb '<cross-session-messages> is a tag?')/$(hb '[Cross-session delivery] is broken')"
+[ "$got" = "no/no/no/no" ] \
+  && pass is-handback-peer-quoted "a prompt of the user's that only mentions them is the user's" || bad is-handback-peer-quoted "no/no/no/no" "$got"
 RULE="$(printf '─%.0s' 1 2 3 4 5 6 7 8 9 10)"
 printf 'old\n%s\n❯\xc2\xa0fix the  bug\n  in main.c\n%s\nstatus\n' "$RULE" "$RULE" > "$T/scr"
 txt="$(FAKE_SCREEN="$T/scr" bash -c '. "$1"; __mux_box_text S %1' _ "$T/smart-compact-common.sh")"

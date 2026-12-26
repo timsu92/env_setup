@@ -572,10 +572,14 @@ __proc_claude_alive() {
   [ -z "${SC_CLAUDE_START:-}" ] || [ "$(__proc_start "$__pid")" = "$SC_CLAUDE_START" ]
 }
 
-# __is_handback <prompt>: true for a prompt Claude Code submits itself (a background agent's hand-back,
-# a background shell's notice). Both flows use it, so they agree on which prompts are the user's.
+# __is_handback <prompt>: true for a prompt Claude Code submits itself: a background agent's hand-back, a
+# background shell's notice, a message another session sent with SendMessage, the notice about a message this
+# session sent. Blocked, such a prompt is lost: Claude Code does not put it back into the box. Both flows use it,
+# so they agree on which prompts are the user's. Only the start is looked at: the user may quote one.
 __is_handback() {
-  case "${1:-}" in '<agent-message '*|'<task-notification>'*) return 0 ;; esac
+  case "${1:-}" in
+    '<agent-message '*|'<task-notification>'*|'<cross-session-message '*|'[Cross-session delivery notice] '*) return 0 ;;
+  esac
   return 1
 }
 

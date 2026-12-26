@@ -1069,6 +1069,15 @@ bash -c '. "$1"; '"$wr" _ "$T/hooks/smart-compact-planned.sh" "$H" /l/n 2 & w2=$
 wait "$w1" "$w2"
 [ "$(wc -l < "$H")" = 40 ] && [ "$(awk -F'\t' 'NF==17' "$H" | wc -l)" = 40 ] && pass hist-concurrent "2 writers x 20 records -> 40 whole lines" || bad hist-concurrent "lines" "$(wc -l < "$H")"
 
+# floor <id> <threshold> <units left> <expected>
+floor() { local g; g="$(sc "__budget_floor '$2' '$3'")"; [ "$g" = "$4" ] && pass "$1" "$2 with ${3:-nothing} left -> $4" || bad "$1" "$2 with ${3:-nothing} left, expected '$4'" "$g"; }
+floor budget-floor-none-left 2 0 2
+floor budget-floor-fewer-left 4 3 4
+floor budget-floor-same 4 4 4
+floor budget-floor-more-left 4 6 6
+floor budget-floor-two-digits 4 12 12
+floor budget-floor-unknown 4 '' 4
+
 # ---- budget ----
 BD="$T/budget"; mkdir -p "$BD"; BH="$BD/smart-compact-unit-history"
 # hl <key> <c5> <c7>: one history line (17 fields), appended to $BH

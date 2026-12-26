@@ -616,7 +616,7 @@ for flow in planned forced; do
 done
 # ... also one that lacks only the newest function this library needs (an earlier version deployed on its own)
 for flow in planned forced; do
-  cp "$T/common-helpers.sh" "$T/common-helpers.sh.off"; sed -i 's/^__planned_box_wait_phase() {/__planned_box_wait_phase_gone() {/' "$T/common-helpers.sh"
+  cp "$T/common-helpers.sh" "$T/common-helpers.sh.off"; sed -i 's/^__budget_floor() {/__budget_floor_gone() {/' "$T/common-helpers.sh"
   printf '%s' '{"hook_event_name":"Stop","session_id":"s1"}' | "$BASH" "$T/hooks/smart-compact-$flow.sh" >"$T/out" 2>"$T/err"; rc=$?
   mv -f "$T/common-helpers.sh.off" "$T/common-helpers.sh"
   ck "older-common-helpers-newest-$flow" "rc=1 out= err=smart-compact: common-helpers.sh is older than smart-compact-common.sh" "rc=$rc out=$(cat "$T/out") err=$(cat "$T/err")"
@@ -861,6 +861,57 @@ wrote
 st_all "armed-stays-below" "phase=armed"
 ck "armed-stays-below-text" "$PAUSE" "$(ctx)"
 rm -f "$TP"
+
+# The thresholds count the units left: a stop at a budget of max(2, left) or under, a cancel above max(4, left).
+# work <done> <left>: the progress file with that many units done and left
+work() {
+  local i; local -a rows=()
+  if [ ! -f "$T/work-$1-$2.tsv" ]; then
+    for ((i = 1; i <= $1 + $2; i++)); do rows+=("#7.$i=todo"); done
+    for ((i = 1; i <= $1; i++)); do rows+=("#7.$i=done: ok"); done
+    prog "$T/work-$1-$2.tsv" "${rows[@]}"
+  fi
+  cp "$T/work-$1-$2.tsv" "$PRG"
+}
+# budget <n> [<done>]: seed, for a budget of <n>
+budget() { seed "$(awk -v n="$1" 'BEGIN { printf "%.3f", 47 / (n + 0.5) }')" "${@:2}"; }
+# finished <left> <budget> [<state>...]: a unit is completed, with that many left and that budget
+finished() {
+  work 2 "$1"; budget "$2" 1; set_state progress="$PRGP" progress_done=1 cheap_obs="$OBS_A" "${@:3}"
+  wrote
+}
+# said: the text the hook gave the agent, by name
+said() { case "$(ctx)" in "$PAUSE") echo pause ;; "$CANCEL") echo cancel ;; '') echo nothing ;; *) echo other ;; esac; }
+for row in "0 2 armed pause" "0 3 standby nothing" "1 2 armed pause" "2 3 standby nothing" "3 3 armed pause" \
+    "6 6 armed pause" "6 7 standby nothing" "6 1 armed pause" "12 9 armed pause"; do
+  read -r l b want text <<< "$row"
+  finished "$l" "$b"
+  ck "ptu-left-$l-budget-$b" "$want $text" "$(st phase) $(said)"
+done
+tp_put "$(tpa 1 199372 626)"
+finished 6 6
+ck "ptu-left-small-context" "standby nothing" "$(st phase) $(said)"
+rm -f "$TP"
+for row in "6 6 armed pause" "6 7 standby cancel" "0 4 armed nothing" "0 5 standby cancel" "3 4 armed nothing" "5 5 armed pause"; do
+  read -r l b want text <<< "$row"
+  finished "$l" "$b" phase=armed
+  ck "ptu-armed-left-$l-budget-$b" "$want $text" "$(st phase) $(said)"
+done
+# told to stop, and nothing done since: no later tool call takes it back, not even one that weighs the budget again
+finished 6 6; read_any
+ck "ptu-left-armed-next-call" "armed nothing" "$(st phase) $(said)"
+cfg b@x.com; read_any
+ck "ptu-left-armed-weighed-again" "armed nothing b@x.com-org1 $R5 $R7" "$(st phase) $(said) $(st cheap_obs)"
+cfg a@x.com
+# without a progress file that can be read: 2 and 4
+for row in "4 armed nothing" "5 standby cancel"; do
+  read -r b want text <<< "$row"
+  for f in "" "$T/gone/.problem-router/progress/own.tsv"; do
+    budget "$b" 2; set_state phase=armed progress="$f" cheap_obs=old
+    read_any
+    ck "ptu-armed-no-file-budget-$b [${f:+gone}]" "$want $text" "$(st phase) $(said)"
+  done
+done
 
 # standby + suppress
 seed 20 1; units 2
@@ -1485,6 +1536,18 @@ st_all "idle-budget-4-compact-state" "phase=to-compact"
 rm -f "$RHIST"
 idle empty "2 1 0"
 ck "idle-budget-unknown-compact-sent" "$EXP_COMPACT" "$(sent)"
+seed 20
+# with units left, 繼續 needs a budget above them
+for row in "6 6 compact" "6 7 continue" "0 4 compact" "0 5 continue"; do
+  read -r l b want <<< "$row"
+  work 2 "$l"; budget "$b" 2
+  idle empty "2 1 0" progress="$PRGP"
+  if [ "$want" = compact ]; then exp="$EXP_COMPACT"; else exp="$EXP_CONT"; fi
+  ck "idle-left-$l-budget-$b-$want" "$exp" "$(sent)"
+done
+budget 5 2
+idle empty "2 1 0" progress="$RP/.problem-router/progress/gone.tsv"
+ck "idle-no-file-budget-5-continue" "$EXP_CONT" "$(sent)"
 seed 20
 # a draft: the user is busy, the flow pauses before its compact (no suppress, no inputbox_fail)
 idle draft "7 1 0" inputbox_fail=0
@@ -2996,6 +3059,13 @@ seed 6
 rcmd phase=standby $FLAGS
 st_all "resume-cmd-standby-budget" "phase=standby $CLEARED"
 ck "resume-cmd-standby-budget-block" "rc=0 $(blk "$RS_STANDBY")" "rc=$RC $(outj)"
+# with units left it stops at a budget that is enough for no more than them
+for row in "6 6 stopped" "6 7 standby" "0 2 stopped" "0 3 standby"; do
+  read -r l b want <<< "$row"
+  work 2 "$l"; budget "$b" 2
+  rcmd phase=standby progress="$PRGP" $FLAGS
+  st_all "resume-cmd-left-$l-budget-$b" "phase=$want $CLEARED"
+done
 seed 20
 tp_put "$(tpa 1 199372 626)"
 rcmd phase=standby $FLAGS

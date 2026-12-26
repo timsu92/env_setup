@@ -501,6 +501,12 @@ __progress_counts() {
     }'
 }
 
+# __budget_floor <units> <units left>: a threshold for the budget: <units>, or the units left when they are more, so
+# that a budget at the threshold still lasts for the work at hand.
+__budget_floor() {
+  if [ "${2:-0}" -gt "$1" ]; then printf '%s' "$2"; else printf '%s' "$1"; fi
+}
+
 # __budget_units <hist> <current_line> <accounts_text>: "<n> <win>" (the smaller window, 5h on a
 # tie) or "unknown -", no trailing newline. Read-only. <current_line> is the helper's `current` line,
 # <accounts_text> its `accounts` output.

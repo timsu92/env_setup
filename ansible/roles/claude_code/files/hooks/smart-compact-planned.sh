@@ -480,6 +480,7 @@ __on_skip_cmd() {
 # __resume_preread: __on_resume_cmd's reading before the lock: the phase seen and, for a standby, the
 # helper, the budget and whether a completion now would arm.
 __resume_preread() {
+  local arm_at warn_at
   ready=0 pobs='' acc='' budget='' n='' bwin='' key='' r5='' r7='' backend='' hist=''
   __cheap_obs nohelper
   pobs="$OBS"   # (__obs_now alone, before the helper and the budget: what the lock compares against)
@@ -497,7 +498,8 @@ __resume_preread() {
       read -r _ key _ r5 _ r7 _ <<< "$CUR" ;;
     esac
     case "$n" in ''|*[!0-9]*) n='' ;; esac
-    if [ -n "$n" ] && [ "$n" -le "$SMART_COMPACT_ARM_UNITS" ] && [ -n "$backend" ] && __context_ready "$TPATH"; then
+    __thresholds
+    if [ -n "$n" ] && [ "$n" -le "$arm_at" ] && [ -n "$backend" ] && __context_ready "$TPATH"; then
       ready=1
       [ -n "$OBS" ] || __cheap_obs
     fi
@@ -852,6 +854,15 @@ __stored_suppress_holds() {
   fi
 }
 
+# __thresholds: arm_at and warn_at (the caller's) for the units left in the session's progress file: the agent is told
+# to stop at a budget of arm_at or less, and goes on without a compact above warn_at. Reads the state the caller just
+# read into SC_*.
+__thresholds() {
+  local left
+  read -r _ left _ <<< "$(__progress_counts "$SC_progress")"
+  arm_at="$(__budget_floor "$SMART_COMPACT_ARM_UNITS" "$left")" warn_at="$(__budget_floor "$SMART_COMPACT_WARN_UNITS" "$left")"
+}
+
 # __units_due <progress file>: counts it into done, and sets record=1 when the history has another count to get,
 # completion=1 too when a unit was completed: the done count grew past the history and past progress_done, so one the
 # history skipped is not evaluated again on every call. A lower count (a unit sent back, a recreated file) is a new
@@ -872,7 +883,7 @@ __units_due() {
 
 __on_post_tool_use() {
   local sub=0 pend='' mention=0 progress hist='' done record=0 completion=0 d0 res sw
-  local seen changed=0 acc budget n bwin backend key r5 r7 tol='' text='' kind='' ready
+  local seen changed=0 acc budget n bwin backend key r5 r7 tol='' text='' kind='' ready arm_at warn_at
   [ -n "$(__hook_field agent_id)" ] && sub=1
   __state_read "$SDIR"
   # The agent called a tool after it stopped: it is working again.
@@ -956,13 +967,14 @@ __on_post_tool_use() {
     case "$CUR" in error:*|'') budget='unknown -' ;; *) budget="$(__budget_units "$hist" "$CUR" "$acc")" ;; esac
     n="${budget%% *}" bwin="${budget#* }"
     case "$n" in ''|*[!0-9]*) n='' ;; esac
+    __thresholds
     key='' r5='' r7=''
     case "$CUR" in error:*|'') ;; *) read -r _ key _ r5 _ r7 _ _ _ tol _ <<< "$CUR" ;; esac
     backend="$(__mux_backend)"
     # Arming needs SMART_COMPACT_MIN_CONTEXT, asked before the lock (no transcript read under it) and only
     # when the budget would arm. A context that shrank does not cancel armed.
     ready=1
-    if [ "$seen" = standby ] && [ -n "$n" ] && [ "$n" -le "$SMART_COMPACT_ARM_UNITS" ] && [ -n "$backend" ]; then
+    if [ "$seen" = standby ] && [ -n "$n" ] && [ "$n" -le "$arm_at" ] && [ -n "$backend" ]; then
       __context_ready "$TPATH" || ready=0
     fi
     __lock "$LOCK" || return 0
@@ -973,7 +985,7 @@ __on_post_tool_use() {
       if [ "$SC_suppress" = 1 ] && ! __stored_suppress_holds; then
         __suppress_clear
       fi
-      if [ "$SC_suppress" = 0 ] && [ "$SC_skip" = 0 ] && [ -n "$n" ] && [ "$n" -le "$SMART_COMPACT_ARM_UNITS" ] && [ -n "$backend" ] && [ "$ready" = 1 ]; then
+      if [ "$SC_suppress" = 0 ] && [ "$SC_skip" = 0 ] && [ -n "$n" ] && [ "$n" -le "$arm_at" ] && [ -n "$backend" ] && [ "$ready" = 1 ]; then
         __phase_set armed
         SC_armed_key="$key" SC_armed_win="$bwin"
         if [ "$bwin" = 7d ]; then SC_armed_resets="$r7"; else SC_armed_resets="$r5"; fi
@@ -983,10 +995,10 @@ __on_post_tool_use() {
       [ "$sub" = 1 ] && [ -n "$kind" ] && SC_pending_inject="$kind"
       __state_write "$SDIR"
     elif [ "$SC_phase" = armed ] && [ "$seen" = armed ] && __planned_owns; then
-      if [ -z "$backend" ] || { [ -n "$n" ] && [ "$n" -gt "$SMART_COMPACT_WARN_UNITS" ]; }; then
+      if [ -z "$backend" ] || { [ -n "$n" ] && [ "$n" -gt "$warn_at" ]; }; then
         __phase_set standby
         kind=cancel
-      elif [ -n "$n" ] && [ "$n" -le "$SMART_COMPACT_ARM_UNITS" ]; then
+      elif [ -n "$n" ] && [ "$n" -le "$arm_at" ]; then
         # Still armed: follow the account and window the budget is now counted on.
         SC_armed_key="$key" SC_armed_win="$bwin"
         if [ "$bwin" = 7d ]; then SC_armed_resets="$r7"; else SC_armed_resets="$r5"; fi
@@ -1118,7 +1130,7 @@ __on_notification() {
 # takeover). rc 3, with nothing changed: the user is in tmux's copy mode and not idle in it for
 # SMART_COMPACT_TMUX_COPY_MODE_IDLE_SEC yet (once idle, the look leaves it).
 __planned_idle_go() {
-  local box acc='' budget n next text
+  local box acc='' budget n next text arm_at warn_at
   local -a PLANNED_BW=("$@")
   __get_cur
   [ -x "$__HELPER_PATH" ] && acc="$(__planned_ask accounts 2>/dev/null)"
@@ -1128,6 +1140,7 @@ __planned_idle_go() {
     *) budget="$(__budget_units "$(__hist_path)" "$CUR" "$acc")"; n="${budget%% *}" ;;
   esac
   case "$n" in ''|*[!0-9]*) n='' ;; esac
+  __thresholds
   box="$(__planned_look "$@")"
   case "$box" in
     copy) return 3 ;;
@@ -1135,7 +1148,7 @@ __planned_idle_go() {
     draft|queued) __planned_pause stopped || true; return 0 ;;
     *) __planned_takeover stopped 1 || true; return 0 ;;
   esac
-  if [ -n "$n" ] && [ "$n" -gt "$SMART_COMPACT_WARN_UNITS" ]; then
+  if [ -n "$n" ] && [ "$n" -gt "$warn_at" ]; then
     next=continuing text="$SMART_COMPACT_CONTINUE_TEXT"
   else
     next=to-compact text="/compact $SMART_COMPACT_PLANNED_COMPACT_TEXT"

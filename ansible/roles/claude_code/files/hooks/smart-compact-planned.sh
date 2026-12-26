@@ -762,14 +762,15 @@ __LOG_CALLS='
     # $X and ${X} both as $X}, so that $L is not the start of $LOG
     gsub(/[$][A-Za-z_][A-Za-z0-9_]*/, "&}", text); gsub(/[$][{]/, "$", text)
     # S=<...>/log.sh; bash "$S" ...: the variable stands for the script
-    for (r = text; match(r, /[ \t\n;&({][A-Za-z_][A-Za-z0-9_]*=("[^"\n]*|\047[^\047\n]*|[$][(][^)\n]*|[^ \t\n;&|"\047]*)log\.sh/); ) {
+    for (r = text; match(r, /[ \t\n;&({][A-Za-z_][A-Za-z0-9_]*=("[^"\n]*"|\047[^\047\n]*\047)?("[^"\n]*|\047[^\047\n]*|[$][(][^)\n]*|[^ \t\n;&|"\047]*)log\.sh/); ) {
       name = substr(r, RSTART + 1, index(substr(r, RSTART), "=") - 2)
       r = substr(r, RSTART + RLENGTH)
       gsub("[$]" name "[}]", "/log.sh", text)
     }
     V["HOME"] = ENVIRON["HOME"]; V["PWD"] = ENVIRON["SC_CWD"]
     first = "([\n;&|(){!]|(then|do|else)[ \t])[ \t]*"
-    call = first "([A-Za-z_][A-Za-z0-9_]*=[^ \t\n;&|]*[ \t]+)*((bash|sh)[ \t]+(-[a-z]+[ \t]+)*)?" \
+    call = first "(([A-Za-z_][A-Za-z0-9_]*=[^ \t\n;&|]*|if|elif|while|until|time|timeout[ \t]+[^ \t\n;&|]+|command|env|exec|nohup|rtk[ \t]+proxy)[ \t]+)*" \
+      "(([^ \t\n;&|()\"\047=]*/)?(bash|sh|zsh)[ \t]+(-[a-z]+[ \t]+)*)?(\"[^\"\n;&|=]*\"|\047[^\047\n;&|=]*\047)?" \
       "([^ \t\n;&|()\"\047=]*/|\"[^\"\n;&|=]*/|\047[^\047\n;&|=]*/)?log\\.sh[\"\047]?[ \t]+"
     for (r = text; match(r, "[^A-Za-z0-9_.$/-][A-Za-z_][A-Za-z0-9_]*=|" first "cd[ \t]+|" call); ) {
       x = substr(r, RSTART, RLENGTH); r = substr(r, RSTART + RLENGTH); v = value(word(r))
@@ -798,22 +799,23 @@ __progress_file() {
   case "${p%/*}:${p##*/}" in */.problem-router/progress:?*.tsv) printf '%s' "$p" ;; esac
 }
 
-# __find_progress <tool_input>: the progress file this call wrote with log.sh (the last such call's), or nothing when
-# the command does not tell it; 1 when there is no such call. Only a write names the session's file: one that reads
-# another group's (tail, Read, a subagent's prompt) must not take the session there. Among several paths a call may
-# mean, the file the session is on wins, else the first.
+# __find_progress <tool_input>: the progress file this Bash command writes with log.sh (its last such call's), or
+# nothing when the command does not tell it; 1 when it has no log.sh in it. Only a write names the session's file: a
+# command that reads another group's (tail, a brief) must not take the session there. Among several files a call may
+# mean, none is guessed.
 __find_progress() {
-  local cmd line file='' found='' rc=1
+  local cmd line path first='' file='' found=''
   [[ "$1" == *log.sh* ]] || return 1
   cmd="$(INPUT="$1"; __hook_field command)"
   [[ "$cmd" == *log.sh* ]] || return 1
   while IFS= read -r line; do
-    if [ -z "$line" ]; then found="${file:-$found}" file='' rc=0; continue; fi
-    line="$(__progress_file "$line")"
-    if [ -n "$line" ] && { [ -z "$file" ] || [ "$line" = "$SC_progress" ]; }; then file="$line"; fi
+    if [ -z "$line" ]; then found="${file:-$found}" file='' first=''; continue; fi
+    path="$(__progress_file "$line")"
+    # (a path that is no file counts as another one: it may be where the write went)
+    line="${path:-$line}"
+    if [ -z "$first" ]; then first="$line" file="$path"; elif [ "$line" != "$first" ]; then file=''; fi
   done < <(printf '%s\n' "$cmd" | SC_CWD="$CWD" LC_ALL=C awk "$__LOG_CALLS")
   printf '%s' "$found"
-  return "$rc"
 }
 
 # __suppress_holds <key> <win> <resets>: 0 while the stored account and window still match `current`
@@ -852,7 +854,7 @@ __units_due() {
 }
 
 __on_post_tool_use() {
-  local sub=0 pend='' called=0 progress hist='' done record=0 completion=0 d0 res sw
+  local sub=0 pend='' mention=0 progress hist='' done record=0 completion=0 d0 res sw
   local seen changed=0 acc budget n bwin backend key r5 r7 tol='' text='' kind='' ready
   [ -n "$(__hook_field agent_id)" ] && sub=1
   __state_read "$SDIR"
@@ -877,7 +879,7 @@ __on_post_tool_use() {
     __unlock
   fi
 
-  progress="$(__find_progress "$TI")" && called=1
+  progress="$(__find_progress "$TI")" && mention=1
   if [ -n "$progress" ] && [ "$progress" != "$SC_progress" ]; then
     __lock "$LOCK" || return 0
     __state_read "$SDIR"
@@ -887,8 +889,9 @@ __on_post_tool_use() {
   fi
   [ -n "$progress" ] || progress="$SC_progress"
 
-  # Only a log.sh call counts the units: a read of the file, our own too, completes nothing.
-  if [ "$called" = 1 ] && [ -n "$progress" ] && [ -r "$progress" ]; then
+  # The file the session is on is counted whenever the command has log.sh in it, also when the call is spelled in a way
+  # __LOG_CALLS does not see: a session that always writes that way would never record a unit. A read completes nothing.
+  if [ "$mention" = 1 ] && [ -n "$progress" ] && [ -r "$progress" ]; then
     hist="$(__hist_of "$(dirname "$progress")")"
     [ "$hist" = /dev/null ] || __units_due "$progress"
   fi
@@ -927,8 +930,8 @@ __on_post_tool_use() {
     __get_cur
     acc=''
     [ -x "$__HELPER_PATH" ] && acc="$("$__HELPER_PATH" accounts 2>/dev/null)"
-    # no progress file, or its project is unknown: the cwd's
     [ -n "$hist" ] || [ ! -r "$SC_progress" ] || hist="$(__hist_path)"
+    # no progress file, or its project is unknown: the cwd's
     case "$hist" in ''|/dev/null) hist="$(__hist_of "$CWD")" ;; esac
     case "$CUR" in error:*|'') budget='unknown -' ;; *) budget="$(__budget_units "$hist" "$CUR" "$acc")" ;; esac
     n="${budget%% *}" bwin="${budget#* }"

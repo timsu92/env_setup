@@ -951,13 +951,27 @@ found "find-script-found" "S=\"\$(ls -d /nowhere/*/scripts/log.sh | head -n 1)\"
 found "find-script-found-unquoted" "S=\$(find /nowhere -name log.sh | head -n 1); LOG=OURS; bash \$S \$LOG $ROW"
 found "find-function" "log() { bash $LOG_SH \"\$LOG\" \"\$@\"; }; LOG=OURS; log $ROW; log $ROW"
 found "find-function-multiline" "$(printf 'S=%s\nlog()\n{\n  if [ -n "$1" ]; then { bash "$S" "$LOG" "$@"; }; fi\n}\nLOG=OURS\nlog %s\n' "$LOG_SH" "$ROW")"
-found "find-function-path-argument" "log() { local f=\"\$1\"; shift; bash $LOG_SH \"\$f\" \"\$@\"; }; log OURS $ROW; tail $OTHER"
+found "find-function-path-argument" "log() { local f=\"\$1\"; shift; bash $LOG_SH \"\$f\" \"\$@\"; }; log OURS $ROW; tail OURS"
+found "find-function-directory-argument" "log() { bash $LOG_SH \"\$1\" a b c d done; }; MAIN='$R'; log \"\$MAIN/.problem-router/progress/own.tsv\""
 found "find-function-all-arguments" "function log { bash $LOG_SH \"\$@\"; }; log OURS $ROW"
-found "find-function-variable-reused" "log() { bash $LOG_SH \"\$LOG\" \"\$@\"; }; LOG=OURS; log $ROW; LOG=$OTHER; tail -n 3 \"\$LOG\""
+# two files the call may be writing: not guessed (on ours, it stays there: read-and-write below)
+two_files=("argument|log() { local f=\"\$1\"; shift; bash $LOG_SH \"\$f\" \"\$@\"; }; log '$PRG' $ROW; tail $OTHER"
+  "argument-after|tail $OTHER; log() { bash $LOG_SH \"\$1\" a b c d done; }; log '$PRG'"
+  "loop-after|tail $OTHER; for f in '$PRG'; do bash $LOG_SH \"\$f\" $ROW; done"
+  "variable-reused|log() { bash $LOG_SH \"\$LOG\" \"\$@\"; }; LOG='$PRG'; log $ROW; LOG=$OTHER; tail -n 3 \"\$LOG\""
+  "variable-reused-after|log() { bash $LOG_SH \"\$LOG\" \"\$@\"; }; LOG=$OTHER; tail -n 3 \"\$LOG\"; LOG='$PRG'; log $ROW")
+for f in "${two_files[@]}"; do found "find-two-files-ignored [${f%%|*}]" "${f#*|}" ""; done
+found "find-two-files-ignored [unknown]" "tail $OTHER; log() { bash $LOG_SH \"\$1\" a b c d done; }; log \"\$(cat where)/.problem-router/progress/own.tsv\"" ""
 found "find-loop-variable" "for f in OURS; do bash $LOG_SH \"\$f\" $ROW; done"
 found "find-loop-variable-copied" "for f in OURS; do P=\$f; bash $LOG_SH \"\$P\" $ROW; done"
 found "find-loop" "for i in 1 2; do bash $LOG_SH OURS \"#9.\$i\" a b c 'done: \"ok\"' >/dev/null 2>&1; done"
 found "find-sh-with-options" "sh -e -u $LOG_SH OURS $ROW"
+found "find-script-quoted-directory" "P='${LOG_SH%/*}'; bash \"\$P\"/log.sh OURS $ROW"
+found "find-script-variable-quoted-directory" "P='${LOG_SH%/*}'; L=\"\$P\"/log.sh; bash \"\$L\" OURS $ROW"
+for w in if 'if !' elif while until time 'timeout 10' command env 'env A=b' 'A=b timeout 10' exec nohup 'rtk proxy' 'time timeout 10'; do
+  found "find-after-word [$w]" "true; $w bash $LOG_SH OURS $ROW"
+done
+for w in /bin/bash zsh '/usr/bin/zsh -f' /bin/sh; do found "find-shell [$w]" "$w $LOG_SH OURS $ROW"; done
 found "find-if-and-continuation" "$(printf 'if true; then bash %s \\\n  OURS \\\n  %s; fi' "$LOG_SH" "$ROW")"
 found "find-bash-c" "bash -c 'LOG=OURS; bash $LOG_SH \"\$LOG\" a b c d done'"
 found "find-text-with-shell-characters" "bash $LOG_SH OURS '#9.1' \"ran \`x\` (all; of > them)\" \"it's # fine\" 'a \"b' done"
@@ -1064,7 +1078,7 @@ no_stdout "read-armed-quiet"
 units 2; units 4 "$OTHER"; seed 20 1; set_state phase=standby progress="$PRGP" progress_done=1
 ptu Bash "$(cmd_json "bash $LOG_SH '$PRG' $ROW; tail -n 5 '$OTHER'")"
 ck "read-and-write" "armed $PRGP 2 0" "$(st phase) $(st progress) $(hlast "$PRGP" 3) $(hl "$OTHERP")"
-for f in "${own_forms[@]}" "environment|bash $LOG_SH \"\$GROUP_LOG\" $WR"; do
+for f in "${own_forms[@]}" "${two_files[@]}" "environment|bash $LOG_SH \"\$GROUP_LOG\" $WR"; do
   units 2; units 4 "$OTHER"; seed 20 1; set_state phase=standby progress="$PRGP" progress_done=1
   ptu Bash "$(cmd_json "${f#*|}")"
   ck "read-and-write-${f%%|*}" "armed $PRGP 2 0" "$(st phase) $(st progress) $(hlast "$PRGP" 3) $(hl "$OTHERP")"
@@ -1076,12 +1090,21 @@ units 2; seed 20 1; set_state phase=standby progress="$PRGP" progress_done=1
 ptu Bash "$(cmd_json "bash $LOG_SH \"\$(cat where)\" $ROW")"
 ck "unknown-write-recounts-ours" "armed 2" "$(st phase) $(hlast "$PRGP" 3)"
 # our own file with a unit done that no call of ours has recorded (a background log.sh): reading it records nothing and
-# says nothing, in standby and in armed, and the next write records it
+# says nothing, in standby and in armed, and the next command with log.sh in it records it, a call by its looks or not
 for ph in standby armed; do
-  for c in tail 'grep -c log.sh' Read; do
+  for c in "xargs -a words bash $LOG_SH" 'bash "$(cat where)/log.sh"' 'grep -c log.sh'; do
     units 2; seed 20 1; set_state phase=$ph progress="$PRGP" progress_done=1 cheap_obs="$OBS_A"
-    if [ "$c" = Read ]; then ptu Read "$(jq -cn --arg f "$PRG" '{file_path: $f}')"; else ptu Bash "$(cmd_json "$c '$PRG'")"; fi
-    ck "read-ours-not-counted [$ph $c]" "$ph 1 1 out=" "$(st phase) $(hlast "$PRGP" 3) $(st progress_done) out=$(cat "$T/out")"
+    ptu Bash "$(cmd_json "$c '$PRG'")"
+    ck "mention-ours-counted [$ph ${c%% *}]" "armed 2 2 $PAUSE" "$(st phase) $(hlast "$PRGP" 3) $(st progress_done) $(ctx)"
+  done
+  for c in tail Read "Read $LOG_SH"; do
+    units 2; seed 20 1; set_state phase=$ph progress="$PRGP" progress_done=1 cheap_obs="$OBS_A"
+    case "$c" in
+      Read) ptu Read "$(jq -cn --arg f "$PRG" '{file_path: $f}')" ;;
+      Read*) ptu Read "$(jq -cn --arg f "$LOG_SH" '{file_path: $f}')" ;;
+      *) ptu Bash "$(cmd_json "$c '$PRG'")" ;;
+    esac
+    ck "read-ours-not-counted [$ph ${c%/*}]" "$ph 1 1 out=" "$(st phase) $(hlast "$PRGP" 3) $(st progress_done) out=$(cat "$T/out")"
   done
   wrote
   ck "read-ours-then-write [$ph]" "armed 2 2" "$(st phase) $(hlast "$PRGP" 3) $(st progress_done)"

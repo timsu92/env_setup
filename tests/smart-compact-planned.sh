@@ -922,10 +922,10 @@ rm -rf "$SDIR2"
 
 # ---- which file a command writes ----
 # found <row> <command> [<file, default ours>]: the file the session is on after that Bash call, none before it.
-# OURS in the command stands for our file; the cwd is $FOUND_CWD, or the repo.
+# OURS in the command stands for our file; the cwd is $FOUND_CWD, or the repo. $FOUND_ON: a file it is on before.
 units 1; units 4 "$OTHER"
 found() {
-  rm -f "$RHIST"; set_state phase=standby
+  rm -f "$RHIST"; set_state phase=standby progress="${FOUND_ON:-}"
   SEND_CWD="${FOUND_CWD:-$R}" send PostToolUse --arg tool_name Bash --argjson tool_input "$(jq -cn --arg c "${2//OURS/$PRG}" '{command: $c}')"
   ck "$1" "${3-$PRGP}" "$(st progress)"
 }
@@ -970,6 +970,7 @@ two_files=("argument|log() { local f=\"\$1\"; shift; bash $LOG_SH \"\$f\" \"\$@\
   "variable-reused-after|log() { bash $LOG_SH \"\$LOG\" \"\$@\"; }; LOG=$OTHER; tail -n 3 \"\$LOG\"; LOG='$PRG'; log $ROW")
 for f in "${two_files[@]}"; do found "find-two-files-ignored [${f%%|*}]" "${f#*|}" ""; done
 found "find-two-files-ignored [unknown]" "tail $OTHER; log() { bash $LOG_SH \"\$1\" a b c d done; }; log \"\$(cat where)/.problem-router/progress/own.tsv\"" ""
+FOUND_ON=/gone/.problem-router/progress/own.tsv found "find-function-argument-ours-gone" "log() { bash $LOG_SH \"\$1\" a b c d done; }; log OURS"
 found "find-loop-variable" "for f in OURS; do bash $LOG_SH \"\$f\" $ROW; done"
 found "find-loop-variable-copied" "for f in OURS; do P=\$f; bash $LOG_SH \"\$P\" $ROW; done"
 found "find-loop" "for i in 1 2; do bash $LOG_SH OURS \"#9.\$i\" a b c 'done: \"ok\"' >/dev/null 2>&1; done"
@@ -1086,7 +1087,12 @@ no_stdout "read-armed-quiet"
 units 2; units 4 "$OTHER"; seed 20 1; set_state phase=standby progress="$PRGP" progress_done=1
 ptu Bash "$(cmd_json "bash $LOG_SH '$PRG' $ROW; tail -n 5 '$OTHER'")"
 ck "read-and-write" "armed $PRGP 2 0" "$(st phase) $(st progress) $(hlast "$PRGP" 3) $(hl "$OTHERP")"
-for f in "${own_forms[@]}" "${two_files[@]}" "environment|bash $LOG_SH \"\$GROUP_LOG\" $WR"; do
+# $1 and the variable of a `for` never take a session off its file: what they stand for may not be in the command, and
+# the other group's file is then the only one it names
+W="tail -n 5 '$OTHER'; w() { bash $LOG_SH \"\$1\" a b c d done; }"
+for f in "${own_forms[@]}" "${two_files[@]}" "environment|bash $LOG_SH \"\$GROUP_LOG\" $WR" \
+    "argument-unknown|$W; LOG=\$(cat where); w \"\$LOG\"" "argument-environment|$W; w \"\$GROUP_LOG\"" \
+    "loop-unknown|tail -n 5 '$OTHER'; for f in \"\$GROUP_LOG\"; do bash $LOG_SH \"\$f\" $ROW; done"; do
   units 2; units 4 "$OTHER"; seed 20 1; set_state phase=standby progress="$PRGP" progress_done=1
   ptu Bash "$(cmd_json "${f#*|}")"
   ck "read-and-write-${f%%|*}" "armed $PRGP 2 0" "$(st phase) $(st progress) $(hlast "$PRGP" 3) $(hl "$OTHERP")"

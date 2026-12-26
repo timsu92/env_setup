@@ -730,7 +730,8 @@ __cheap_obs() {
 # __LOG_CALLS: awk, a shell command on stdin, the cwd in SC_CWD: for each call `log.sh <file> ...` in it, the paths its
 # file may be and then an empty line. The path itself, with the variable it begins with put in; for a variable set only
 # after the call (a function's body), all it is set to; for $1, $@ and the X of "for X in", every progress file the text
-# names. None for any other variable the text does not set: a file it names may be another group's, only read here.
+# names, unless the session is on one (SC_ON=1); for any other variable the text does not set, none: a file the text
+# names may be another group's, only read here.
 # A match on the text, not a shell. Here-documents (a brief may quote such a call) and comment lines are left out.
 # shellcheck disable=SC2016
 __LOG_CALLS='
@@ -795,7 +796,10 @@ __LOG_CALLS='
       if (file[i] ~ /^[$][A-Za-z0-9_@*]+[}]?$/) {
         name = file[i]; gsub(/[$}]/, "", name)
         if (name in set) v = set[name]
-        else v = (name !~ /^[A-Za-z_]/ || text ~ ("[^A-Za-z0-9_]for[ \t]+" name "[ \t]+in[ \t]")) ? named() : ""
+        else {
+          v = (name !~ /^[A-Za-z_]/ || text ~ ("[^A-Za-z0-9_]for[ \t]+" name "[ \t]+in[ \t]"))
+          v = (v && !ENVIRON["SC_ON"]) ? named() : ""
+        }
       }
       m = split(v, part, "\n")
       for (j = 1; j <= m; j++) if (part[j] != "") print (part[j] ~ /^[\/~]/ ? "" : dir[i] "/") part[j]
@@ -815,17 +819,18 @@ __progress_file() {
 # command that reads another group's (tail, a brief) must not take the session there. Among several files a call may
 # mean, none is guessed.
 __find_progress() {
-  local cmd line path first='' file='' found=''
+  local cmd line path on='' first='' file='' found=''
   [[ "$1" == *log.sh* ]] || return 1
   cmd="$(INPUT="$1"; __hook_field command)"
   [[ "$cmd" == *log.sh* ]] || return 1
+  [ -r "$SC_progress" ] && on=1
   while IFS= read -r line; do
     if [ -z "$line" ]; then found="${file:-$found}" file='' first=''; continue; fi
     path="$(__progress_file "$line")"
     # (a path that is no file counts as another one: it may be where the write went)
     line="${path:-$line}"
     if [ -z "$first" ]; then first="$line" file="$path"; elif [ "$line" != "$first" ]; then file=''; fi
-  done < <(printf '%s\n' "$cmd" | SC_CWD="$CWD" LC_ALL=C awk "$__LOG_CALLS")
+  done < <(printf '%s\n' "$cmd" | SC_CWD="$CWD" SC_ON="$on" LC_ALL=C awk "$__LOG_CALLS")
   printf '%s' "$found"
 }
 

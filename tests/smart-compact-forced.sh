@@ -555,8 +555,8 @@ reset; hw_state phase=waiting pc_pid=$CLEAN_PID;  ck "own-wait-forced-aborts" "r
 reset; ic_state phase=compacting;                 ck "own-wait-not-waiting" "rc=1" "$(wa)"
 
 # ---- the forced flow's writes keep the planned flow's fields, and leave its phases alone ----
-PL_KEYS="dirty skip suppress suppress_key suppress_win suppress_resets progress progress_done armed_key armed_win armed_resets cheap_obs inputbox_fail"
-PL_FIX="dirty=5 skip=1 suppress=1 suppress_key=KA suppress_win=5h suppress_resets=111 progress=/x/own.tsv progress_done=2 armed_key=KA armed_win=5h armed_resets=111 cheap_obs=KA-1-2 inputbox_fail=1"
+PL_KEYS="dirty skip suppress suppress_key suppress_win suppress_resets progress progress_done progress_left armed_key armed_win armed_resets cheap_obs inputbox_fail"
+PL_FIX="dirty=5 skip=1 suppress=1 suppress_key=KA suppress_win=5h suppress_resets=111 progress=/x/own.tsv progress_done=2 progress_left=3 armed_key=KA armed_win=5h armed_resets=111 cheap_obs=KA-1-2 inputbox_fail=1"
 plsnap() { local k out=''; for k in $PL_KEYS; do out+="$k=$(ic "$k") "; done; printf '%s' "$out"; }
 reset; hw_state phase=queued $PL_FIX; before="$(plsnap)"
 send Stop

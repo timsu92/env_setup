@@ -313,7 +313,7 @@ __on_session_start() {
     SC_pause=0
     __skip_clear
     __suppress_clear
-    SC_progress='' SC_progress_done=0
+    SC_progress='' SC_progress_done=0 SC_progress_left=0
     changed=1
   fi
   [ "$changed" = 0 ] || __state_write "$SDIR"
@@ -863,15 +863,15 @@ __thresholds() {
   arm_at="$(__budget_floor "$SMART_COMPACT_ARM_UNITS" "$left")" warn_at="$(__budget_floor "$SMART_COMPACT_WARN_UNITS" "$left")"
 }
 
-# __units_due <progress file>: counts it into done, and sets record=1 when the history has another count to get,
+# __units_due <progress file>: counts it into done and left, and sets record=1 when the history has another count to get,
 # completion=1 too when a unit was completed: the done count grew past the history and past progress_done, so one the
 # history skipped is not evaluated again on every call. A lower count (a unit sent back, a recreated file) is a new
-# baseline, once. Both are 0 otherwise. Reads the state the caller just read into SC_*; done, record, completion and
-# hist are the caller's.
+# baseline, once. Both are 0 otherwise. Reads the state the caller just read into SC_*; done, left, record,
+# completion and hist are the caller's.
 __units_due() {
   local latest
   record=0 completion=0
-  read -r done _ <<< "$(__progress_counts "$1")"
+  read -r done left _ <<< "$(__progress_counts "$1")"
   latest="$(__history_latest "$hist" "$1" | awk -F'\t' '{ print $3 }')"
   case "$latest" in *[!0-9]*) latest='' ;; esac
   if [ "$done" -ge 1 ] && { [ -z "$latest" ] || [ "$done" -gt "$latest" ]; } && [ "$done" -gt "$SC_progress_done" ]; then
@@ -882,7 +882,7 @@ __units_due() {
 }
 
 __on_post_tool_use() {
-  local sub=0 pend='' mention=0 progress hist='' done record=0 completion=0 d0 res sw
+  local sub=0 pend='' mention=0 progress hist='' done left='' record=0 completion=0 weigh=0 d0 res sw
   local seen changed=0 acc budget n bwin backend key r5 r7 tol='' text='' kind='' ready arm_at warn_at
   [ -n "$(__hook_field agent_id)" ] && sub=1
   __state_read "$SDIR"
@@ -911,7 +911,7 @@ __on_post_tool_use() {
   if [ -n "$progress" ] && [ "$progress" != "$SC_progress" ]; then
     __lock "$LOCK" || return 0
     __state_read "$SDIR"
-    SC_progress="$progress" SC_progress_done=0
+    SC_progress="$progress" SC_progress_done=0 SC_progress_left=0
     __state_write "$SDIR"
     __unlock
   fi
@@ -938,7 +938,7 @@ __on_post_tool_use() {
     res="$(__history_record "$hist" "$progress" "$done" "$CUR" "$d0" "$sw" 1)"
     if [ "$res" = moved ]; then
       # (progress_done stays: a unit sent back meanwhile must count when it is done again)
-      completion=0
+      completion=0 left=''
     elif __lock "$LOCK"; then
       __state_read "$SDIR"
       # Only what this record carried: a prompt meanwhile stays counted.
@@ -949,15 +949,25 @@ __on_post_tool_use() {
     fi
   fi
 
+  # Units listed, sent back or dropped move the thresholds, so the budget is weighed then too. A ticket just listed
+  # cannot wait for its first completion: by then a subagent may be at it, and the agent only stops once it did them all.
+  if [ -n "$left" ] && [ "$left" != "$SC_progress_left" ] && __lock "$LOCK"; then
+    __state_read "$SDIR"
+    [ "$SC_progress" != "$progress" ] || SC_progress_left="$left"
+    __state_write "$SDIR"
+    __unlock
+    weigh=1
+  fi
+
   # A subagent's call cannot carry text to the controller, so its text is queued in pending_inject.
   __state_read "$SDIR"
   seen="$SC_phase"
   if [ "$seen" = standby ] || [ "$seen" = armed ]; then
-    # Built only where it is used: arming on a completion, or armed.
-    [ "$sub" = 0 ] && { [ "$seen" = armed ] || [ "$completion" = 1 ]; } && __cheap_obs
+    # Built only where it is used: when this call may arm, or armed.
+    [ "$sub" = 0 ] && { [ "$seen" = armed ] || [ "$completion" = 1 ] || [ "$weigh" = 1 ]; } && __cheap_obs
     [ "$sub" = 0 ] && [ "$seen" = armed ] && [ -n "$OBS" ] && [ "$OBS" != "$SC_cheap_obs" ] && changed=1
   fi
-  if [ "$completion" = 1 ] || [ "$changed" = 1 ]; then
+  if [ "$completion" = 1 ] || [ "$changed" = 1 ] || [ "$weigh" = 1 ]; then
     __get_cur
     acc=''
     [ -x "$__HELPER_PATH" ] && acc="$("$__HELPER_PATH" accounts 2>/dev/null)"

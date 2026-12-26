@@ -139,9 +139,9 @@ done
 set_state phase=standby skip=1 skip_key=K skip_win=5h skip_resets=9
 send SessionStart --arg source startup
 st_all "ss-skip-only-cleared" "phase=standby skip=0 skip_key= skip_win= skip_resets=0"
-set_state phase=standby pending_inject=cancel progress_done=3
+set_state phase=standby pending_inject=cancel progress_done=3 progress_left=2
 send SessionStart --arg source resume
-st_all "ss-pending-cleared" "phase=standby pending_inject= progress_done=0"
+st_all "ss-pending-cleared" "phase=standby pending_inject= progress_done=0 progress_left=0"
 set_state phase=armed suppress=1 skip=1 progress=x dirty=1
 send SessionStart --arg source compact
 st_all "ss-compact-unchanged" "phase=armed suppress=1 skip=1 progress=x dirty=1"
@@ -621,10 +621,9 @@ for flow in planned forced; do
   mv -f "$T/common-helpers.sh.off" "$T/common-helpers.sh"
   ck "older-common-helpers-newest-$flow" "rc=1 out= err=smart-compact: common-helpers.sh is older than smart-compact-common.sh" "rc=$rc out=$(cat "$T/out") err=$(cat "$T/err")"
 done
-# ... and one whose state has only the fields before the newest ones (progress, progress_done, last_record_progress):
-# the hook would neither read nor write them back
+# ... and one whose state lacks only the newest field (progress_left): the hook would neither read nor write it back
 for flow in planned forced; do
-  cp "$T/common-helpers.sh" "$T/common-helpers.sh.off"; sed -i 's/ progress progress_done last_record_progress / /; s/ progress_done / /' "$T/common-helpers.sh"
+  cp "$T/common-helpers.sh" "$T/common-helpers.sh.off"; sed -i 's/ progress_left / /' "$T/common-helpers.sh"
   printf '%s' '{"hook_event_name":"Stop","session_id":"s1"}' | "$BASH" "$T/hooks/smart-compact-$flow.sh" >"$T/out" 2>"$T/err"; rc=$?
   mv -f "$T/common-helpers.sh.off" "$T/common-helpers.sh"
   ck "older-common-helpers-state-field-$flow" "rc=1 out= err=smart-compact: common-helpers.sh is older than smart-compact-common.sh" "rc=$rc out=$(cat "$T/out") err=$(cat "$T/err")"
@@ -903,6 +902,38 @@ ck "ptu-left-armed-next-call" "armed nothing" "$(st phase) $(said)"
 cfg b@x.com; read_any
 ck "ptu-left-armed-weighed-again" "armed nothing b@x.com-org1 $R5 $R7" "$(st phase) $(said) $(st cheap_obs)"
 cfg a@x.com
+# Units listed, sent back or dropped move the thresholds, so the budget is weighed then too.
+# relisted <left before> <left now> <budget> [<state>...]: no unit is completed, but the number left changes
+relisted() {
+  work 2 "$2"; budget "$3" 2; set_state progress="$PRGP" progress_done=2 progress_left="$1" cheap_obs="$OBS_A" "${@:4}"
+  wrote
+}
+for row in "0 6 6 armed pause" "0 6 7 standby nothing" "5 6 6 armed pause" "0 1 3 standby nothing"; do
+  read -r was l b want text <<< "$row"
+  relisted "$was" "$l" "$b"
+  ck "ptu-listed-$was-to-$l-budget-$b" "$want $text $l" "$(st phase) $(said) $(st progress_left)"
+done
+: > "$FAKE_LOG"; wrote
+ck "ptu-listed-weighed-once" "standby" "$(st phase)$(cat "$FAKE_LOG")"
+relisted 0 6 6 cheap_obs=
+ck "ptu-listed-obs" "$OBS_A" "$(st cheap_obs)"
+tp_put "$(tpa 1 199372 626)"
+relisted 0 6 6
+ck "ptu-listed-small-context" "standby nothing" "$(st phase) $(said)"
+rm -f "$TP"
+work 2 6; budget 6 2; set_state progress="$PRGP" progress_done=2
+wrote "$PRG" --arg agent_id ag1
+ck "ptu-listed-by-subagent" "armed pause nothing" "$(st phase) $(st pending_inject) $(said)"
+relisted 6 8 6 phase=armed
+ck "ptu-listed-while-armed" "armed nothing" "$(st phase) $(said)"
+relisted 6 4 5 phase=armed
+ck "ptu-dropped-while-armed" "standby cancel" "$(st phase) $(said)"
+# (another file's units are not this one's)
+work 2 6; cp "$PRG" "$R/.problem-router/progress/other.tsv"; budget 6 2
+set_state progress="$RP/.problem-router/progress/other.tsv" progress_done=2 progress_left=6
+wrote
+ck "ptu-listed-other-file" "armed $PRGP 6" "$(st phase) $(st progress) $(st progress_left)"
+rm -f "$R/.problem-router/progress/other.tsv"
 # without a progress file that can be read: 2 and 4
 for row in "4 armed nothing" "5 standby cancel"; do
   read -r b want text <<< "$row"
@@ -1083,14 +1114,17 @@ rm -rf "$R/.problem-router/progress/deeper" "$R/my.problem-router" "$R/progress"
 # ---- reading a file is not writing it ----
 # The other group's file has more units done than any history line, and the budget is 2: taken for a completion it
 # would be recorded and arm.
-# reads <row> <tool> <tool_input json> [<the file a session on none is on after it>]
+# reads <row> <tool> <tool_input json> [<the file a session on none is on after it>]: that session has units left all at
+# once, so it is told to stop, but nothing is recorded there either
 reads() {
-  local own sum
+  local own sum want
   for own in "$PRGP" ""; do
     units 2; units 4 "$OTHER"; seed 20 2; sum="$(cksum < "$RHIST")"
-    set_state phase=standby progress="$own" progress_done="$([ -n "$own" ] && echo 2 || echo 0)"
+    set_state phase=standby progress="$own" progress_done="$([ -n "$own" ] && echo 2 || echo 0)" progress_left="$([ -n "$own" ] && echo 2 || echo 0)"
+    want="phase=standby progress=$own history=same out="
+    [ -n "$own" ] || [ -z "${4:-}" ] || want="phase=armed progress=$4 history=same out=$(jq -cn --arg t "$PAUSE" '{hookSpecificOutput: {hookEventName: "PostToolUse", additionalContext: $t}}')"
     ptu "$2" "$3"
-    ck "$1 [${own:+with our file}]" "phase=standby progress=${own:-${4:-}} history=same out=" \
+    ck "$1 [${own:+with our file}]" "$want" \
       "phase=$(st phase) progress=$(st progress) history=$([ "$(cksum < "$RHIST")" = "$sum" ] && echo same || echo changed) out=$(cat "$T/out")"
   done
 }
@@ -1274,7 +1308,7 @@ ck "ptu-one-at-the-lock-twice" "ran 2 2 2" "$([ -d "$T/second-ran" ] && echo ran
 # a unit sent back while its completion is on the way: nothing completed, so nothing is recorded or said, and it
 # counts when it is done again
 for w in helper lock; do
-  units 2; seed 20 1; set_state phase=standby progress="$PRGP" progress_done=1
+  units 2; seed 20 1; set_state phase=standby progress="$PRGP" progress_done=1 progress_left=3
   second "bash $LOG_SH '$PRG' '#9.2' a b c todo"
   if [ $w = helper ]; then STUB_SIDE="$IN_HELPER" wrote; else PATH="$T/histbin:$PATH" wrote; fi
   ck "ptu-sent-back [$w]" "ran standby 1 1 out=" "$([ -d "$T/second-ran" ] && echo ran) $(st phase) $(hlast "$PRGP" 3) $(st progress_done) out=$(cat "$T/out")"
@@ -1287,7 +1321,7 @@ seed - 1; units 2; set_state phase=standby
 wrote
 wrote
 ck "ptu-seen-twice" "1" "$(awk -F'\t' -v l="$PRGP" '$2 == l && $3 == 2' "$RHIST" | wc -l | tr -d ' ')"
-seed 20 2; units 1; set_state phase=standby
+seed 20 2; units 1; set_state phase=standby progress="$PRGP" progress_left=3
 wrote
 ck "ptu-recreated-baseline" "1 - -" "$(hlast "$PRGP" 3) $(hlast "$PRGP" 10) $(hlast "$PRGP" 11)"
 st_all "ptu-recreated-no-arm" "phase=standby"
@@ -1305,7 +1339,7 @@ plog "$PRG" '#9.2' 'done: again'
 wrote
 ck "ptu-sent-back-done-again" "3 2 6 2" "$(hl "$PRGP") $(hlast "$PRGP" 3) $(hlast "$PRGP" 10) $(st progress_done)"
 printf 'usage KEY1 50 %s 20 %s 97 99 120 3\n' $R5 $R7 > "$T/current"
-units 2; seed 20 2; set_state phase=standby progress="$PRGP" progress_done=2
+units 2; seed 20 2; set_state phase=standby progress="$PRGP" progress_done=2 progress_left=2
 plog "$PRG" start 'done reading'; plog "$PRG" decision done; plog "$PRG" '#10.1' todo; plog "$PRG" '#9.4' 'dropped: not needed'
 wrote
 ck "ptu-other-rows-no-completion" "standby 1 2" "$(st phase) $(hl "$PRGP") $(st progress_done)"
@@ -1403,7 +1437,7 @@ wrote
 ck "ptu-file-change-resets-done" "2 2" "$(hlast "$PRGP" 3) $(st progress_done)"
 # standby without a completion never builds the observation (no helper fallback)
 mv "$CLAUDE_CONFIG_DIR/.claude.json" "$T/cfg.bak"
-units 2; seed - 2; set_state phase=standby progress="$PRGP" progress_done=2; : > "$FAKE_LOG"
+units 2; seed - 2; set_state phase=standby progress="$PRGP" progress_done=2 progress_left=2; : > "$FAKE_LOG"
 wrote
 ck "ptu-standby-no-obs" "" "$(cat "$FAKE_LOG")"
 mv "$T/cfg.bak" "$CLAUDE_CONFIG_DIR/.claude.json"

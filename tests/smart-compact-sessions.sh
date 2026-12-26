@@ -261,7 +261,7 @@ D_EXEMPT='已豁免，這次切帳號前不會等它'
 D_SKIPPED='這次切帳號前不會等它'
 D_WAITING_ROUND='已 compact，等大家好了一起切帳號'
 D_WAITING='已 compact，等可以用的帳號'
-D_ARMED='這個 task 做完會 compact 並切帳號'
+D_ARMED='手上的工作做完後會 compact 並切帳號'
 D_STANDBY='正常運作'
 # srow <pid> <procStart> <status> <sessionId> <cwd> <name> <nameSource> [extra json members, leading comma]
 srow() {

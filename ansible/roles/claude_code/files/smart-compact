@@ -218,7 +218,7 @@ __sc_explain() {
     exempt) printf '90 已豁免，這次切帳號前不會等它'; return ;;
     skipped) printf '90 這次切帳號前不會等它'; return ;;
   esac
-  if [ "$ph" = armed ] && [ "$pause" != 1 ]; then printf '32 這個 task 做完會 compact 並切帳號'; return; fi
+  if [ "$ph" = armed ] && [ "$pause" != 1 ]; then printf '32 手上的工作做完後會 compact 並切帳號'; return; fi
   printf '32 正常運作'
 }
 

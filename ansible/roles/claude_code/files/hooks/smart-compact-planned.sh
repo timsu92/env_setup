@@ -23,13 +23,13 @@ SMART_COMPACT_MARKER='[[STOP_FOR_COMPACT]]'
 SMART_COMPACT_HISTORY_PER_ACCOUNT=20
 
 # Texts, single-quoted: they contain backticks and CJK.
-SMART_COMPACT_PAUSE_TEXT='目前用量接近上限，系統會在這個 task 結束後壓縮對話並切換帳號。請把當前 task 做完，不要開始下一個 task，如果當前 task 已經完成，就直接停下。如果有需要使用者決定或確認的事項，請先記著並等使用者詢問時提問，不要等待回答。完成後，在最後一則訊息的最後一行單獨寫上 `[[STOP_FOR_COMPACT]]`，然後停止，不要再呼叫工具。系統預期停止時沒有任何的 subagent、shell、timer、monitor、`/loop`執行中，因此如果有需要在 compact 後使用的請先讓他跑完，或是先讓系統 compact 後再重新執行。'
-SMART_COMPACT_PLANNED_COMPACT_TEXT='使用者目前不在場，不知道上次查看之後發生了什麼事。摘要請保留這幾個 task 過程中發現的事、完成了什麼與結果如何，以及每一個還在等使用者回答的問題，讓使用者回來問的時候答得出來。compact 之後不用先回報，依摘要接著做下一個 task。'
+SMART_COMPACT_PAUSE_TEXT='目前用量接近上限，系統會在你停下之後壓縮對話並切換帳號。請等正在跑的 subagent 與背景指令做完，自己做到一半的單位先做完，單位列到一半就先列完，不要再派新的 subagent，也不要開始下一個單位。沒有東西在跑、手上也沒有做到一半的事，就直接停下。如果有需要使用者決定或確認的事項，請先記著並等使用者詢問時提問，不要等待回答。完成後，在最後一則訊息的最後一行單獨寫上 `[[STOP_FOR_COMPACT]]`，然後停止，不要再呼叫工具。停下之後如果又被別的 session 的訊息或 subagent 的回報叫醒，處理完一樣在最後一行寫上 `[[STOP_FOR_COMPACT]]` 再停下。系統預期停止時沒有任何的 subagent、shell、timer、monitor、`/loop`執行中，因此如果有需要在 compact 後使用的請先讓他跑完，或是先讓系統 compact 後再重新執行。'
+SMART_COMPACT_PLANNED_COMPACT_TEXT='使用者目前不在場，不知道上次查看之後發生了什麼事。摘要請保留這幾個單位過程中發現的事、完成了什麼與結果如何，以及每一個還在等使用者回答的問題，讓使用者回來問的時候答得出來。compact 之後先讀進度檔，再依摘要接著做，不用先回報。'
 SMART_COMPACT_CANCEL_TEXT='用量已經恢復，不需要停下了。請忽略先前的暫停要求，繼續正常工作，不用寫 [[STOP_FOR_COMPACT]]。'
 
 # What /smart-compact-pause answers (the block reason, shown to the user only), by where the flow is.
 SMART_COMPACT_PAUSE_REPLY_STANDBY='smart compact：下一次計畫切換會暫停在 compact 之前'
-SMART_COMPACT_PAUSE_REPLY_ARMED='smart compact：agent 做完這個 task 停下後會暫停，不會自動 compact'
+SMART_COMPACT_PAUSE_REPLY_ARMED='smart compact：agent 做完手上的工作停下後會暫停，不會自動 compact'
 SMART_COMPACT_PAUSE_REPLY_PAUSED='smart compact：已暫停在 compact 之前，自己 /compact 時照常切帳號'
 SMART_COMPACT_PAUSE_REPLY_LATER='smart compact：這次 compact 照常進行，下一次計畫切換會暫停在 compact 之前'
 
@@ -41,7 +41,7 @@ SMART_COMPACT_SKIP_REPLY_TAKEOVER='smart compact：這個窗口不再計畫切�
 
 # What /smart-compact-resume answers, by where it leaves the flow.
 SMART_COMPACT_RESUME_REPLY_STOPPED='smart compact：已恢復，接下來一段時間沒有打字就會自動 compact'
-SMART_COMPACT_RESUME_REPLY_ARMED='smart compact：已取消暫停，agent 做完這個 task 停下後會自動 compact'
+SMART_COMPACT_RESUME_REPLY_ARMED='smart compact：已取消暫停，agent 做完手上的工作停下後會自動 compact'
 SMART_COMPACT_RESUME_REPLY_STANDBY='smart compact：已清掉暫停、skip 與 suppress，下一次計畫切換照常進行'
 SMART_COMPACT_RESUME_REPLY_LATER='smart compact：已清掉暫停、skip 與 suppress，這次的流程照常進行'
 

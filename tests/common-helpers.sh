@@ -71,7 +71,7 @@ iso_guard "$T/scrstub:$PATH" "$T/scrstub"
 export SCR_LOG="$T/scr.log"; : > "$SCR_LOG"
 
 # ---- sourcing the library ----
-out="$(bash -c 'set -u; . "$1"; declare -F __field >/dev/null && echo has_field; echo "${SMART_COMPACT_WARN_TASKS}/${SMART_COMPACT_ARM_TASKS}/${SMART_COMPACT_MARKER}/${SMART_COMPACT_RATE_SAMPLES}/${SMART_COMPACT_HISTORY_PER_ACCOUNT}/${SMART_COMPACT_SENT_TTL_SEC}/${SMART_COMPACT_COMPACT_TTL_SEC}/${SMART_COMPACT_STOPPED_TTL_SEC}/${SMART_COMPACT_CONTINUE_TEXT}"' _ "$T/hooks/smart-compact-planned.sh" 2>&1)"
+out="$(bash -c 'set -u; . "$1"; declare -F __field >/dev/null && echo has_field; echo "${SMART_COMPACT_WARN_UNITS}/${SMART_COMPACT_ARM_UNITS}/${SMART_COMPACT_MARKER}/${SMART_COMPACT_RATE_SAMPLES}/${SMART_COMPACT_HISTORY_PER_ACCOUNT}/${SMART_COMPACT_SENT_TTL_SEC}/${SMART_COMPACT_COMPACT_TTL_SEC}/${SMART_COMPACT_STOPPED_TTL_SEC}/${SMART_COMPACT_CONTINUE_TEXT}"' _ "$T/hooks/smart-compact-planned.sh" 2>&1)"
 [ "$out" = '4/2/[[STOP_FOR_COMPACT]]/5/20/120/900/80/繼續' ] && pass source "set -u: no __field, constants defined, no output" || bad source "constants" "$out"
 src_out="$(bash -c 'set -u; . "$1"' _ "$T/smart-compact-common.sh" 2>&1 </dev/null)"
 [ -z "$src_out" ] && pass source-quiet "sourcing prints nothing" || bad source-quiet "output" "$src_out"
@@ -564,9 +564,9 @@ seq_set ok
   && pass stamp-no-transcript "no transcript_path -> nothing written" || bad stamp-no-transcript "wrote" "$(find "$SC_TMP_BASE" -name 'turn_*')"
 
 # ---- state file ----
-KEYS="phase kind phase_at skip skip_key skip_win skip_resets pause user_compact suppress suppress_key suppress_win suppress_resets suppress_takeover dirty ledger ledger_done last_record_ledger armed_key armed_win armed_resets cheap_obs inputbox_fail pending_inject stop_pending interrupted pc_pid pc_start held ahead box_wait_pid box_wait_start not_resent mux"
+KEYS="phase kind phase_at skip skip_key skip_win skip_resets pause user_compact suppress suppress_key suppress_win suppress_resets suppress_takeover dirty progress progress_done last_record_progress armed_key armed_win armed_resets cheap_obs inputbox_fail pending_inject stop_pending interrupted pc_pid pc_start held ahead box_wait_pid box_wait_start not_resent mux"
 DUMP='for k in '"$KEYS"'; do n=SC_$k; printf "%s=%s\n" "$k" "${!n}"; done'
-DEFAULTS="$(printf '%s\n' phase=standby kind= phase_at=0 skip=0 skip_key= skip_win= skip_resets=0 pause=0 user_compact=0 suppress=0 suppress_key= suppress_win= suppress_resets=0 suppress_takeover=0 dirty=0 ledger= ledger_done=0 last_record_ledger= armed_key= armed_win= armed_resets=0 cheap_obs= inputbox_fail=0 pending_inject= stop_pending=0 interrupted=0 pc_pid=0 pc_start=0 held=0 ahead=0 box_wait_pid=0 box_wait_start=0 not_resent=0 mux=)"
+DEFAULTS="$(printf '%s\n' phase=standby kind= phase_at=0 skip=0 skip_key= skip_win= skip_resets=0 pause=0 user_compact=0 suppress=0 suppress_key= suppress_win= suppress_resets=0 suppress_takeover=0 dirty=0 progress= progress_done=0 last_record_progress= armed_key= armed_win= armed_resets=0 cheap_obs= inputbox_fail=0 pending_inject= stop_pending=0 interrupted=0 pc_pid=0 pc_start=0 held=0 ahead=0 box_wait_pid=0 box_wait_start=0 not_resent=0 mux=)"
 # sc '<script>': the script runs in a fresh bash with the library sourced under set -u
 sc() { bash -c 'set -u; . "$1"; shift; eval "$1"' _ "$T/hooks/smart-compact-planned.sh" "$1"; }
 
@@ -576,16 +576,16 @@ out="$(sc "SC_phase=armed SC_dirty=7 SC_cheap_obs=old; __state_read '$T/sess/mis
 out="$(sc "__state_read ''; $DUMP" 2>&1)"
 [ "$out" = "$DEFAULTS" ] && pass state-no-dir "empty session dir -> defaults" || bad state-no-dir "got" "$out"
 
-sc "SC_phase=to-compact SC_phase_at=1700000000 SC_skip=1 SC_skip_key=kk1 SC_skip_win=7d SC_skip_resets=1700000700 SC_pause=1 SC_user_compact=1 SC_suppress=1 SC_suppress_key=sk SC_suppress_win=5h SC_suppress_resets=1700000500 SC_suppress_takeover=1 SC_dirty=3 SC_ledger=/a/b/ledger.md SC_ledger_done=4 SC_last_record_ledger=/a/c/progress.md SC_armed_key=ak SC_armed_win=7d SC_armed_resets=1700009999 SC_cheap_obs='3 4  5=x' SC_inputbox_fail=2 SC_pending_inject='繼續 now' SC_kind=forced SC_stop_pending=1 SC_interrupted=1 SC_pc_pid=4242 SC_pc_start=987654 SC_held=1 SC_ahead=1 SC_box_wait_pid=777 SC_box_wait_start=888 SC_not_resent=1 SC_mux='tmux /s/sock %3'; __state_write '$SD'"
+sc "SC_phase=to-compact SC_phase_at=1700000000 SC_skip=1 SC_skip_key=kk1 SC_skip_win=7d SC_skip_resets=1700000700 SC_pause=1 SC_user_compact=1 SC_suppress=1 SC_suppress_key=sk SC_suppress_win=5h SC_suppress_resets=1700000500 SC_suppress_takeover=1 SC_dirty=3 SC_progress=/a/b/ledger.md SC_progress_done=4 SC_last_record_progress=/a/c/progress.md SC_armed_key=ak SC_armed_win=7d SC_armed_resets=1700009999 SC_cheap_obs='3 4  5=x' SC_inputbox_fail=2 SC_pending_inject='繼續 now' SC_kind=forced SC_stop_pending=1 SC_interrupted=1 SC_pc_pid=4242 SC_pc_start=987654 SC_held=1 SC_ahead=1 SC_box_wait_pid=777 SC_box_wait_start=888 SC_not_resent=1 SC_mux='tmux /s/sock %3'; __state_write '$SD'"
 [ -f "$SD/smart-compact-state" ] && [ "$(ls -A "$SD" | wc -l)" = 1 ] && pass state-write "mkdir -p, one file, no temp left behind" || bad state-write "dir" "$(ls -A "$SD" 2>&1)"
-want="$(printf '%s\n' phase=to-compact kind=forced phase_at=1700000000 skip=1 skip_key=kk1 skip_win=7d skip_resets=1700000700 pause=1 user_compact=1 suppress=1 suppress_key=sk suppress_win=5h suppress_resets=1700000500 suppress_takeover=1 dirty=3 ledger=/a/b/ledger.md ledger_done=4 last_record_ledger=/a/c/progress.md armed_key=ak armed_win=7d armed_resets=1700009999 'cheap_obs=3 4  5=x' inputbox_fail=2 'pending_inject=繼續 now' stop_pending=1 interrupted=1 pc_pid=4242 pc_start=987654 held=1 ahead=1 box_wait_pid=777 box_wait_start=888 not_resent=1 'mux=tmux /s/sock %3')"
+want="$(printf '%s\n' phase=to-compact kind=forced phase_at=1700000000 skip=1 skip_key=kk1 skip_win=7d skip_resets=1700000700 pause=1 user_compact=1 suppress=1 suppress_key=sk suppress_win=5h suppress_resets=1700000500 suppress_takeover=1 dirty=3 progress=/a/b/ledger.md progress_done=4 last_record_progress=/a/c/progress.md armed_key=ak armed_win=7d armed_resets=1700009999 'cheap_obs=3 4  5=x' inputbox_fail=2 'pending_inject=繼續 now' stop_pending=1 interrupted=1 pc_pid=4242 pc_start=987654 held=1 ahead=1 box_wait_pid=777 box_wait_start=888 not_resent=1 'mux=tmux /s/sock %3')"
 [ "$(sc "__state_read '$SD'; $DUMP")" = "$want" ] && pass state-roundtrip "every key survives write -> read (spaces, '=' and CJK in values)" || bad state-roundtrip "got" "$(sc "__state_read '$SD'; $DUMP")"
 [ "$(cat "$SD/smart-compact-state")" = "$want" ] && pass state-format "plain key=value lines" || bad state-format "file" "$(cat "$SD/smart-compact-state")"
 
 mkdir -p "$T/g"
-printf 'phase=bogus\n\nphase_at\n=x\nskip=1\ndirty=abc\nsuppress_key=kk\nunknown=zz\nsuppress_resets=-5\nlinewithout\nledger_done=x1\narmed_win=7d\ncheap_obs=a=b c\narme' > "$T/g/smart-compact-state"
+printf 'phase=bogus\n\nphase_at\n=x\nskip=1\ndirty=abc\nsuppress_key=kk\nunknown=zz\nsuppress_resets=-5\nlinewithout\nprogress_done=x1\narmed_win=7d\ncheap_obs=a=b c\narme' > "$T/g/smart-compact-state"
 out="$(sc "__state_read '$T/g'; $DUMP" 2>&1)"
-want="$(printf '%s\n' phase=standby kind= phase_at=0 skip=1 skip_key= skip_win= skip_resets=0 pause=0 user_compact=0 suppress=0 suppress_key=kk suppress_win= suppress_resets=0 suppress_takeover=0 dirty=0 ledger= ledger_done=0 last_record_ledger= armed_key= armed_win=7d armed_resets=0 'cheap_obs=a=b c' inputbox_fail=0 pending_inject= stop_pending=0 interrupted=0 pc_pid=0 pc_start=0 held=0 ahead=0 box_wait_pid=0 box_wait_start=0 not_resent=0 mux=)"
+want="$(printf '%s\n' phase=standby kind= phase_at=0 skip=1 skip_key= skip_win= skip_resets=0 pause=0 user_compact=0 suppress=0 suppress_key=kk suppress_win= suppress_resets=0 suppress_takeover=0 dirty=0 progress= progress_done=0 last_record_progress= armed_key= armed_win=7d armed_resets=0 'cheap_obs=a=b c' inputbox_fail=0 pending_inject= stop_pending=0 interrupted=0 pc_pid=0 pc_start=0 held=0 ahead=0 box_wait_pid=0 box_wait_start=0 not_resent=0 mux=)"
 [ "$out" = "$want" ] && pass state-garbage "bogus phase, '=x', no-'=', non-numbers, unknown key, truncated tail -> defaults, rest kept, no output" || bad state-garbage "got" "$out"
 : > "$T/g/smart-compact-state"
 [ "$(sc "__state_read '$T/g'; $DUMP" 2>&1)" = "$DEFAULTS" ] && pass state-empty "empty file -> defaults" || bad state-empty "got" "$(sc "__state_read '$T/g'; $DUMP" 2>&1)"
@@ -977,7 +977,7 @@ out="$(sc "__ledger_plan '$WL'")"
 rm -rf "$RP/.superpowers/sdd/w/docs" "$RP/.superpowers/sdd/w/docs-p.txt"
 
 # ---- history ----
-HD="$T/hist"; H="$HD/smart-compact-history"
+HD="$T/hist"; H="$HD/smart-compact-unit-history"
 R5=1800000000 R7=1900000000
 # rec <ledger> <done> <p5> <r5> <p7> <r7> [key=k1] [dirty=0] [tag=usage]; prints the function's answer
 rec() { sc "__history_record '$H' '$1' '$2' '${9:-usage} ${7:-k1} $3 $4 $5 $6 97 99 120 3' '${8:-0}'"; }
@@ -1080,16 +1080,16 @@ out="$(rec $A 9 50 $R5 50 $R7 k1 0 none)"
 [ "$(sc "__history_latest '$H' '$A'" | cut -f3)" = 5 ] && pass skip-latest "skipped record is not the latest" || bad skip-latest "got" ""
 
 # pruning per account
-P=/l/p; H0="$H"; H="$HD/prune/smart-compact-history"
+P=/l/p; H0="$H"; H="$HD/prune/smart-compact-unit-history"
 for i in $(seq 25); do rec $P $i 10 $R5 10 $R7 >/dev/null; done
 rec /l/q 1 10 $R5 10 $R7 k2 >/dev/null
 n1="$(awk -F'\t' '$4=="k1"' "$H" | wc -l)"; n2="$(awk -F'\t' '$4=="k2"' "$H" | wc -l)"
 [ "$n1" = 20 ] && [ "$n2" = 1 ] && pass prune "25 k1 + 1 k2 -> 20 k1 lines and the k2 line" || bad prune "counts" "k1=$n1 k2=$n2"
 [ "$(awk -F'\t' '$4=="k1"{print $3}' "$H" | head -1)" = 6 ] && [ "$(awk -F'\t' '$4=="k1"{print $3}' "$H" | tail -1)" = 25 ] && pass prune-newest "the newest 20 are kept (done 6..25)" || bad prune-newest "range" "$(awk -F'\t' '$4=="k1"{print $3}' "$H" | tr '\n' ' ')"
-[ -z "$(ls "$HD/prune" | grep -v '^smart-compact-history')" ] && [ "$(ls "$HD/prune" | wc -l)" = 2 ] && pass prune-clean "history file and lock only, no temp left" || bad prune-clean "dir" "$(ls "$HD/prune")"
+[ -z "$(ls "$HD/prune" | grep -v '^smart-compact-unit-history')" ] && [ "$(ls "$HD/prune" | wc -l)" = 2 ] && pass prune-clean "history file and lock only, no temp left" || bad prune-clean "dir" "$(ls "$HD/prune")"
 
 # two ledgers interleaving
-H="$HD/inter/smart-compact-history"
+H="$HD/inter/smart-compact-unit-history"
 rec /l/x 1 10 $R5 10 $R7 >/dev/null
 rec /l/y 1 50 $R5 50 $R7 >/dev/null
 rec /l/x 2 12 $R5 12 $R7 >/dev/null
@@ -1100,7 +1100,7 @@ rec /l/y 3 58 $R5 56 $R7 >/dev/null
 [ "$(sc "__history_latest '$H' /l/x" | cut -f3)" = 2 ] && [ -z "$(sc "__history_latest '$H' /l/z")" ] && pass hist-latest-ledger "latest per ledger; unknown ledger -> empty" || bad hist-latest-ledger "got" ""
 
 # concurrent writers keep every line
-H="$HD/conc/smart-compact-history"
+H="$HD/conc/smart-compact-unit-history"
 wr='for i in $(seq 20); do __history_record "$2" "$3" "$i" "usage k$4 $i 1800000000 $i 1900000000 97 99 120 3" 0 >/dev/null; done'
 bash -c '. "$1"; '"$wr" _ "$T/hooks/smart-compact-planned.sh" "$H" /l/m 1 & w1=$!
 bash -c '. "$1"; '"$wr" _ "$T/hooks/smart-compact-planned.sh" "$H" /l/n 2 & w2=$!
@@ -1108,11 +1108,11 @@ wait "$w1" "$w2"
 [ "$(wc -l < "$H")" = 40 ] && [ "$(awk -F'\t' 'NF==17' "$H" | wc -l)" = 40 ] && pass hist-concurrent "2 writers x 20 records -> 40 whole lines" || bad hist-concurrent "lines" "$(wc -l < "$H")"
 
 # ---- budget ----
-BD="$T/budget"; mkdir -p "$BD"; BH="$BD/smart-compact-history"
+BD="$T/budget"; mkdir -p "$BD"; BH="$BD/smart-compact-unit-history"
 # hl <key> <c5> <c7>: one history line (17 fields), appended to $BH
 hl() { printf '1\t/l/x\t1\t%s\t0\t0\t0\t0\t0\t%s\t%s\t0\t0\t0\t0\t0\t0\n' "$1" "$2" "$3" >> "$BH"; }
-# bud <current_line> [accounts_text]: __budget_tasks on $BH
-bud() { sc "__budget_tasks '$BH' '$1' '$2'"; }
+# bud <current_line> [accounts_text]: __budget_units on $BH
+bud() { sc "__budget_units '$BH' '$1' '$2'"; }
 TH='97 99 120 3'
 : > "$BH"
 for c in 1 1 1 1 1 3; do hl k1 "$c" -; done
@@ -1127,7 +1127,7 @@ out="$(bud "usage k1 99 $R5 10 $R7 $TH")"
 [ "$out" = "0 5h" ] && pass bud-floor0 "p5 above the threshold never goes below 0" || bad bud-floor0 "got" "$out"
 out="$(bud "usage k1 90 $R5 10 $R7 $TH")"
 [ "$out" = "5 5h" ] && pass bud-5h-smaller "5h 5, 7d 178 -> the smaller window" || bad bud-5h-smaller "got" "$out"
-out="$(sc "__budget_tasks '$BH' 'usage k1 90 $R5 98 $R7 $TH' ''" | wc -c)"
+out="$(sc "__budget_units '$BH' 'usage k1 90 $R5 98 $R7 $TH' ''" | wc -c)"
 [ "$out" = 4 ] && pass bud-no-newline "'2 7d' without a trailing newline" || bad bud-no-newline "bytes" "$out"
 
 # conversion from other keys

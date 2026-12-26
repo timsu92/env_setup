@@ -847,8 +847,8 @@ EOC
 EOF
 CPC_PRE="source '$T/dirty-pre'" cpc nohint 'fix the bug'
 ck cont-user-prompt-meanwhile "keys= box=fix the bug note=1" "keys=$(k1) box=$(cc_rows) note=$(grep -c 'a prompt went in meanwhile' "$RLOG")"
-# a ledger record lowers dirty while the follower waits (no prompt): 繼續 still goes out once the dialog is gone
-cat > "$T/ledger-pre" <<EOF
+# a recorded unit lowers dirty while the follower waits (no prompt): 繼續 still goes out once the dialog is gone
+cat > "$T/unit-pre" <<EOF
 dialog_at_follower 5
 cat >> '$CC/on-capture' <<'EOC'
 n=\$(cat '$CC/dl' 2>/dev/null); f='$SDIR/smart-compact-state'
@@ -856,11 +856,11 @@ n=\$(cat '$CC/dl' 2>/dev/null); f='$SDIR/smart-compact-state'
 true
 EOC
 EOF
-CPC_STATE="interrupted=1 dirty=5" CPC_PRE="source '$T/ledger-pre'" cpc nohint 'fix the bug'
-ck cont-ledger-record-meanwhile "keys=C-s 繼續 <CR> box=fix the bug note=0" "keys=$(k1) box=$(cc_rows) note=$(grep -c 'a prompt went in meanwhile' "$RLOG")"
-# a ledger record lowers dirty (5 to 2), then a prompt of the user's raises it (to 3, still under 5): that prompt is
+CPC_STATE="interrupted=1 dirty=5" CPC_PRE="source '$T/unit-pre'" cpc nohint 'fix the bug'
+ck cont-unit-record-meanwhile "keys=C-s 繼續 <CR> box=fix the bug note=0" "keys=$(k1) box=$(cc_rows) note=$(grep -c 'a prompt went in meanwhile' "$RLOG")"
+# a recorded unit lowers dirty (5 to 2), then a prompt of the user's raises it (to 3, still under 5): that prompt is
 # seen, so 繼續 does not go out
-cat > "$T/ledger-up-pre" <<EOF
+cat > "$T/unit-up-pre" <<EOF
 dialog_at_follower 8
 cat >> '$CC/on-capture' <<'EOC'
 n=\$(cat '$CC/dl' 2>/dev/null); f='$SDIR/smart-compact-state'
@@ -869,8 +869,8 @@ n=\$(cat '$CC/dl' 2>/dev/null); f='$SDIR/smart-compact-state'
 true
 EOC
 EOF
-CPC_STATE="interrupted=1 dirty=5" CPC_PRE="source '$T/ledger-up-pre'" cpc nohint 'fix the bug'
-ck cont-ledger-then-prompt "keys= box=fix the bug note=1" "keys=$(k1) box=$(cc_rows) note=$(grep -c 'a prompt went in meanwhile' "$RLOG")"
+CPC_STATE="interrupted=1 dirty=5" CPC_PRE="source '$T/unit-up-pre'" cpc nohint 'fix the bug'
+ck cont-unit-then-prompt "keys= box=fix the bug note=1" "keys=$(k1) box=$(cc_rows) note=$(grep -c 'a prompt went in meanwhile' "$RLOG")"
 # a send that pauses (the draft's hook starts 2 s late, so the mark is not taken within a second) shows in
 # box_wait_pid, back to 0 once it goes on
 reset; cc_reset 'fix the bug'; echo "$HINT" > "$CC/hint"; echo 'my own stash' > "$CC/stash"; echo 2 > "$CC/hook-delay"

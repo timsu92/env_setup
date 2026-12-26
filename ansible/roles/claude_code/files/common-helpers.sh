@@ -4,7 +4,7 @@
 # `set -u`.
 
 # ---- constants the statusline reads too (the rest: smart-compact-common.sh) ----
-SMART_COMPACT_WARN_TASKS=4
+SMART_COMPACT_WARN_UNITS=4
 SMART_COMPACT_RATE_SAMPLES=5
 SMART_COMPACT_SENT_TTL_SEC=120
 SMART_COMPACT_COMPACT_TTL_SEC=900
@@ -69,8 +69,8 @@ __repo_key() {
   printf '%s' "$common" | sed 's/[^A-Za-z0-9]/-/g'
 }
 
-# __project_dir <ledger_dir> <transcript_path>: <base>/<repo key of the
-# ledger's directory>, or <base>/<translated path> when that is not in a git
+# __project_dir <progress file's dir> <transcript_path>: <base>/<repo key of
+# that directory>, or <base>/<translated path> when that is not in a git
 # repo. Empty when neither is known.
 __project_dir() {
   local key
@@ -95,15 +95,15 @@ __json_parser() {
 # <session dir>/smart-compact-state, key=value lines read into SC_<key> (the fields are in
 # docs/smart-compact.md). Readers take no lock: every write is a temp file plus mv.
 
-__SC_STATE_KEYS="phase kind phase_at skip skip_key skip_win skip_resets pause user_compact suppress suppress_key suppress_win suppress_resets suppress_takeover dirty ledger ledger_done last_record_ledger armed_key armed_win armed_resets cheap_obs inputbox_fail pending_inject stop_pending interrupted pc_pid pc_start held ahead box_wait_pid box_wait_start not_resent mux"
-__SC_STATE_NUMERIC=" phase_at skip skip_resets pause user_compact suppress suppress_resets suppress_takeover dirty ledger_done armed_resets inputbox_fail stop_pending interrupted pc_pid pc_start held ahead box_wait_pid box_wait_start not_resent "
+__SC_STATE_KEYS="phase kind phase_at skip skip_key skip_win skip_resets pause user_compact suppress suppress_key suppress_win suppress_resets suppress_takeover dirty progress progress_done last_record_progress armed_key armed_win armed_resets cheap_obs inputbox_fail pending_inject stop_pending interrupted pc_pid pc_start held ahead box_wait_pid box_wait_start not_resent mux"
+__SC_STATE_NUMERIC=" phase_at skip skip_resets pause user_compact suppress suppress_resets suppress_takeover dirty progress_done armed_resets inputbox_fail stop_pending interrupted pc_pid pc_start held ahead box_wait_pid box_wait_start not_resent "
 
 # Sets every SC_<key>, with defaults for anything missing or malformed. Parsed line by line,
 # never sourced: values may hold spaces and are not trusted.
 __state_read() {
   local __k __line __v
   SC_phase=standby SC_kind='' SC_phase_at=0 SC_skip=0 SC_skip_key='' SC_skip_win='' SC_skip_resets=0 SC_pause=0 SC_user_compact=0 SC_suppress=0 SC_suppress_key='' SC_suppress_win=''
-  SC_suppress_resets=0 SC_suppress_takeover=0 SC_dirty=0 SC_ledger='' SC_ledger_done=0 SC_last_record_ledger='' SC_armed_key='' SC_armed_win='' SC_armed_resets=0
+  SC_suppress_resets=0 SC_suppress_takeover=0 SC_dirty=0 SC_progress='' SC_progress_done=0 SC_last_record_progress='' SC_armed_key='' SC_armed_win='' SC_armed_resets=0
   SC_cheap_obs='' SC_inputbox_fail=0 SC_pending_inject='' SC_stop_pending=0 SC_interrupted=0 SC_pc_pid=0 SC_pc_start=0 SC_held=0 SC_ahead=0 SC_box_wait_pid=0 SC_box_wait_start=0 SC_not_resent=0 SC_mux=''
   [ -n "${1:-}" ] && [ -r "$1/smart-compact-state" ] || return 0
   while IFS= read -r __line || [ -n "$__line" ]; do
@@ -547,10 +547,10 @@ __ledger_plan() {
   return 0
 }
 
-# __budget_tasks <hist> <current_line> <accounts_text>: "<n> <win>" (the smaller window, 5h on a
+# __budget_units <hist> <current_line> <accounts_text>: "<n> <win>" (the smaller window, 5h on a
 # tie) or "unknown -", no trailing newline. Read-only. <current_line> is the helper's `current` line,
 # <accounts_text> its `accounts` output.
-__budget_tasks() {
+__budget_units() {
   local __hist="$1" __cur="${2:-}" __acc="${3:-}"
   local __tag __key __p5 __r5 __p7 __r7 __thr5 __thr7 __rest
   read -r __tag __key __p5 __r5 __p7 __r7 __thr5 __thr7 __rest <<< "$__cur"

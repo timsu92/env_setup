@@ -885,7 +885,7 @@ __emit '2;38;2;211;134;155' "$__uf/$__tf ($__p%)"
 # Reads the state and the board without a lock and never writes them.
 # The helper's current/accounts modes are asked for only with a ledger, so a
 # session without one costs no extra cswap call.
-if [ -n "$__sc_sdir" ] && declare -F __state_read >/dev/null && declare -F __budget_tasks >/dev/null; then
+if [ -n "$__sc_sdir" ] && declare -F __state_read >/dev/null && declare -F __budget_units >/dev/null; then
   # The state and __sc_phase were read above, with the Paused text.
   __sc_label=""
   case "$__sc_phase" in ''|standby|waiting) ;; *) __sc_label="[$__sc_phase]" ;; esac
@@ -911,26 +911,26 @@ if [ -n "$__sc_sdir" ] && declare -F __state_read >/dev/null && declare -F __bud
   fi
   __sc_boxfail=""
   [ "$SC_inputbox_fail" != 1 ] || __sc_boxfail=" · input box check failed"
-  if [ -n "$SC_ledger" ] && [ -r "$SC_ledger" ]; then
-    __sc_plan="$(__ledger_plan "$SC_ledger")"
+  if [ -n "$SC_progress" ] && [ -r "$SC_progress" ]; then
+    __sc_plan="$(__ledger_plan "$SC_progress")"
     __sc_total="$(__plan_total "$__sc_plan")"
     __sc_left="?"
     if [ "$__sc_total" -gt 0 ]; then
-      __sc_left=$(( __sc_total - $(__ledger_done "$SC_ledger") ))
+      __sc_left=$(( __sc_total - $(__ledger_done "$SC_progress") ))
       [ "$__sc_left" -ge 0 ] || __sc_left=0
     fi
-    __sc_hist="$(__project_dir "$(dirname "$SC_ledger")" "$(__field 'transcript_path')")/smart-compact-history"
+    __sc_hist="$(__project_dir "$(dirname "$SC_progress")" "$(__field 'transcript_path')")/smart-compact-unit-history"
     __sc_cur=""; __sc_acc=""
     if [ -x "$__HELPER_PATH" ]; then
       __sc_cur="$("$__HELPER_PATH" current)"
       __sc_acc="$("$__HELPER_PATH" accounts)"
     fi
-    read -r __sc_n _ <<< "$(__budget_tasks "$__sc_hist" "${__sc_cur%%$'\n'*}" "$__sc_acc")"
+    read -r __sc_n _ <<< "$(__budget_units "$__sc_hist" "${__sc_cur%%$'\n'*}" "$__sc_acc")"
     __sc_text="📋 $__sc_left left · budget "
     __sc_warn=0
     case "$__sc_n" in
       ''|*[!0-9]*) __sc_text+="?" ;;
-      *) __sc_text+="$__sc_n"; [ "$__sc_n" -le "${SMART_COMPACT_WARN_TASKS:-4}" ] && __sc_warn=1 ;;
+      *) __sc_text+="$__sc_n"; [ "$__sc_n" -le "${SMART_COMPACT_WARN_UNITS:-4}" ] && __sc_warn=1 ;;
     esac
     [ -z "$__sc_label" ] || __sc_text+=" $__sc_label"
     __sc_text+="$__sc_flags"

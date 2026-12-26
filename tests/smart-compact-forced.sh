@@ -7,6 +7,7 @@
 # same file). Usage: smart-compact-forced.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib/isolation.sh"
 source "$TESTS_DIR/lib/rows.sh"
+source "$TESTS_DIR/lib/progress.sh"
 SRC="$TESTS_DIR/../ansible/roles/claude_code/files"
 T="$(mktemp -d)"
 # (#143) a key is followed by its CR only once the box shows what was typed: the fake tmux draws it
@@ -370,7 +371,7 @@ snap() { local k out=''; for k in $UP_ALL; do out+="$k=$(ic "$k") "; done; print
 for ph in armed stopped; do
   for kind in main sub prompt; do
     reset; box empty "2 1 0"; seq_set "switch 2" "switch 2" "switch 2"
-    ic_state phase=$ph phase_at=$((NOW - 50)) $UP_FIX cheap_obs="KA 1 2" skip=1 dirty=3 ledger=/x/progress.md
+    ic_state phase=$ph phase_at=$((NOW - 50)) $UP_FIX cheap_obs="KA 1 2" skip=1 dirty=3 progress=/x/own.tsv
     before="$(snap)"
     case "$kind" in
       main) FAKE_FAIL_SEND_KEYS=1 send PreToolUse --arg tool_name Bash ;;
@@ -395,7 +396,7 @@ ck "up-sendfail-paused-direct" "cswap switch 2" "$(switched)"
 # upgraded (every field as it was, like after a failed /compact) and the switch is direct
 for ph in armed stopped; do
   reset; box empty "2 1 0"; seq_set "switch 2" "switch 2" "switch 2"
-  ic_state phase=$ph phase_at=$((NOW - 50)) $UP_FIX cheap_obs="KA 1 2" skip=1 dirty=3 ledger=/x/progress.md
+  ic_state phase=$ph phase_at=$((NOW - 50)) $UP_FIX cheap_obs="KA 1 2" skip=1 dirty=3 progress=/x/own.tsv
   mkdir -p "$(dirname "$TP")"; tpa 0 1000 0 > "$TP"
   before="$(snap)"
   send PreToolUse --arg tool_name Bash
@@ -485,7 +486,7 @@ done
 
 # ---- a phase of the forced flow, seen by the planned flow ----
 # queued: the planned flow reads standby: no takeover (no helper call), no TTL, no phase change.
-# What it does on these events anyway (dirty, the ledger, ledger_done) is written next to the
+# What it does on these events anyway (dirty, progress, progress_done) is written next to the
 # forced flow's phase, kind and fields, which stay as they were.
 OWN_FIX="stop_pending=1 interrupted=0 pc_pid=0 dirty=2 suppress=1 suppress_key=KA suppress_win=5h suppress_resets=111 armed_key=KA armed_win=5h armed_resets=111"
 OWN_KEYS="phase kind phase_at stop_pending interrupted pc_pid suppress suppress_key suppress_win suppress_resets armed_key armed_win armed_resets pending_inject skip"
@@ -502,13 +503,12 @@ reset; hw_state phase=queued phase_at=$((NOW - 5)) $OWN_FIX
 send UserPromptSubmit --arg prompt "hello"
 ck "own-prompt-entry-out" "$(ctx UserPromptSubmit)" "$(out)"
 hw_all "own-prompt-entry-state" "phase=queued kind=forced stop_pending=0 interrupted=1 dirty=3 suppress=1 suppress_key=KA"
-# a task completed (the ledger is named and its done count recorded) while the forced flow owns the phase
-LD="$T/ledger/.superpowers/sdd/ws"; mkdir -p "$LD"
-printf '# SDD ledger\nTask 1: complete\n' > "$LD/progress.md"
-LDP="$(cd "$LD" && pwd -P)/progress.md"
+# a unit completed (its progress file is written and its done count recorded) while the forced flow owns the phase
+PRG="$T/group/.problem-router/progress/own.tsv"; prog "$PRG" '#1.1=done'
+PRGP="$(cd "$(dirname "$PRG")" && pwd -P)/own.tsv"
 reset; hw_state phase=stopping phase_at=$((NOW - 5)) $OWN_FIX; before="$(osnap)"
-flow planned PostToolUse --arg tool_name Bash --argjson tool_input "{\"command\":\"cat $LDP\"}"
-ck "own-ptu-recorded" "ledger=$LDP ledger_done=1" "ledger=$(ic ledger) ledger_done=$(ic ledger_done)"
+flow planned PostToolUse --arg tool_name Bash --argjson tool_input "{\"command\":\"bash $LOG_SH $PRG '#1.1' a b c done\"}"
+ck "own-ptu-recorded" "progress=$PRGP progress_done=1" "progress=$(ic progress) progress_done=$(ic progress_done)"
 ck "own-ptu-kept" "$before" "$(osnap)"
 ck "own-ptu-quiet" "" "$(cat "$T/out-planned")"
 # TTL: a forced phase far past the planned flow's timeouts is not expired by the planned flow
@@ -545,8 +545,8 @@ reset; hw_state phase=waiting pc_pid=$CLEAN_PID;  ck "own-wait-forced-aborts" "r
 reset; ic_state phase=compacting;                 ck "own-wait-not-waiting" "rc=1" "$(wa)"
 
 # ---- the forced flow's writes keep the planned flow's fields, and leave its phases alone ----
-PL_KEYS="dirty skip suppress suppress_key suppress_win suppress_resets ledger ledger_done armed_key armed_win armed_resets cheap_obs inputbox_fail"
-PL_FIX="dirty=5 skip=1 suppress=1 suppress_key=KA suppress_win=5h suppress_resets=111 ledger=/x/progress.md ledger_done=2 armed_key=KA armed_win=5h armed_resets=111 cheap_obs=KA-1-2 inputbox_fail=1"
+PL_KEYS="dirty skip suppress suppress_key suppress_win suppress_resets progress progress_done armed_key armed_win armed_resets cheap_obs inputbox_fail"
+PL_FIX="dirty=5 skip=1 suppress=1 suppress_key=KA suppress_win=5h suppress_resets=111 progress=/x/own.tsv progress_done=2 armed_key=KA armed_win=5h armed_resets=111 cheap_obs=KA-1-2 inputbox_fail=1"
 plsnap() { local k out=''; for k in $PL_KEYS; do out+="$k=$(ic "$k") "; done; printf '%s' "$out"; }
 reset; hw_state phase=queued $PL_FIX; before="$(plsnap)"
 send Stop

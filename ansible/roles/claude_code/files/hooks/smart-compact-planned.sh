@@ -18,7 +18,7 @@ LIB="$(dirname "${BASH_SOURCE[0]}")/../smart-compact-common.sh"
 . "$LIB" || { [ "${BASH_SOURCE[0]}" = "$0" ] || return 1; exit 1; }
 
 # ---- constants and texts only this flow uses (the shared ones are in smart-compact-common.sh) ----
-SMART_COMPACT_ARM_TASKS=2
+SMART_COMPACT_ARM_UNITS=2
 SMART_COMPACT_MARKER='[[STOP_FOR_COMPACT]]'
 SMART_COMPACT_HISTORY_PER_ACCOUNT=20
 
@@ -60,19 +60,19 @@ __suppress_clear() {
 }
 
 # ---- history ----
-# __history_latest <hist> <ledger>: the newest history line for that ledger, or empty.
+# __history_latest <hist> <progress file>: the newest history line for that file, or empty.
 __history_latest() {
   [ -r "${1:-}" ] || return 0
-  SC_LEDGER="${2:-}" awk -F'\t' '$2 == ENVIRON["SC_LEDGER"] { l = $0 } END { if (l != "") print l }' "$1"
+  SC_FILE="${2:-}" awk -F'\t' '$2 == ENVIRON["SC_FILE"] { l = $0 } END { if (l != "") print l }' "$1"
 }
 
-# __history_record <hist> <ledger> <done> <current_line> <dirty> [<switched>]: appends one line
-#   ts ledger done key p5 r5 p7 r7 dirty c5 c7 b5done b5pct b5r b7done b7pct b7r
+# __history_record <hist> <progress file> <done> <current_line> <dirty> [<switched>]: appends one line
+#   ts file done key p5 r5 p7 r7 dirty c5 c7 b5done b5pct b5r b7done b7pct b7r
 # and keeps the newest SMART_COMPACT_HISTORY_PER_ACCOUNT lines of that key. A <dirty> above 0 or a
 # <switched> of 1 rebases both windows. Prints `skipped`, `counted` or `baseline`. c5/c7 are '-' when
 # the entry yields no number; b* is the baseline the entry carries.
 __history_record() {
-  local __hist="$1" __ledger="$2" __done="$3" __cur="$4" __dirty="${5:-0}" __switched="${6:-0}"
+  local __hist="$1" __file="$2" __done="$3" __cur="$4" __dirty="${5:-0}" __switched="${6:-0}"
   local __tag __key __p5 __r5 __p7 __r7 __thr5 __thr7 __buf __tol __rest
   local __prev __out __status __line __tmp='' __tmp2=''
   read -r __tag __key __p5 __r5 __p7 __r7 __thr5 __thr7 __buf __tol __rest <<< "$__cur"
@@ -80,9 +80,9 @@ __history_record() {
     printf skipped
     return 0
   fi
-  __lock "$(dirname "$__hist")/smart-compact-history.lock" || return 1
-  __prev="$(__history_latest "$__hist" "$__ledger")"
-  __out="$(SC_PREV="$__prev" SC_LEDGER="$__ledger" awk -v ts="$(date +%s)" -v done="$__done" -v key="$__key" \
+  __lock "$(dirname "$__hist")/smart-compact-unit-history.lock" || return 1
+  __prev="$(__history_latest "$__hist" "$__file")"
+  __out="$(SC_PREV="$__prev" SC_FILE="$__file" awk -v ts="$(date +%s)" -v done="$__done" -v key="$__key" \
     -v p5="$__p5" -v r5="$__r5" -v p7="$__p7" -v r7="$__r7" -v dirty="$__dirty" -v switched="$__switched" -v tol="$__tol" '
     # Sets OC (consumption or "-") and returns 1 when the window is rebased
     # onto this entry, 0 when the previous baseline is carried.
@@ -103,7 +103,7 @@ __history_record() {
       rb5 = calc(p5, r5, P[12] + 0, P[13] + 0, P[14] + 0); c5 = OC
       rb7 = calc(p7, r7, P[15] + 0, P[16] + 0, P[17] + 0); c7 = OC
       print ((c5 != "-" || c7 != "-") ? "counted" : "baseline")
-      print ts, ENVIRON["SC_LEDGER"], done, key, p5, r5, p7, r7, dirty + 0, c5, c7, \
+      print ts, ENVIRON["SC_FILE"], done, key, p5, r5, p7, r7, dirty + 0, c5, c7, \
         rb5 ? done : P[12], rb5 ? p5 : P[13], rb5 ? r5 : P[14], \
         rb7 ? done : P[15], rb7 ? p7 : P[16], rb7 ? r7 : P[17]
     }')"
@@ -149,13 +149,13 @@ __typeback_save() {
 __hist_of() {
   local pdir
   pdir="$(__project_dir "$1" "$TPATH")"
-  if [ -n "$pdir" ]; then printf '%s/smart-compact-history' "$pdir"; else printf /dev/null; fi
+  if [ -n "$pdir" ]; then printf '%s/smart-compact-unit-history' "$pdir"; else printf /dev/null; fi
 }
 
-# __hist_path: __hist_of the stored ledger's directory, else of the cwd. Reads the state the caller
+# __hist_path: __hist_of the stored progress file's directory, else of the cwd. Reads the state the caller
 # just read into SC_*.
 __hist_path() {
-  if [ -n "$SC_ledger" ]; then __hist_of "$(dirname "$SC_ledger")"; else __hist_of "$CWD"; fi
+  if [ -n "$SC_progress" ]; then __hist_of "$(dirname "$SC_progress")"; else __hist_of "$CWD"; fi
 }
 
 # Signal deferral (only PostCompact installs the trap): a signal between __cs_lock and __cs_unlock only
@@ -189,7 +189,7 @@ __takeover_window() {
   [ -x "$__HELPER_PATH" ] && acc="$(__planned_ask accounts 2>/dev/null)"
   case "$CUR" in error:*|'') return 0 ;; esac
   __state_read "$SDIR"
-  budget="$(__budget_tasks "$(__hist_path)" "$CUR" "$acc")"
+  budget="$(__budget_units "$(__hist_path)" "$CUR" "$acc")"
   bwin="${budget#* }"
   # `current` is: tag key p5 r5 p7 r7 ...
   read -r _ key _ r5 _ r7 _ <<< "$CUR"
@@ -296,13 +296,13 @@ __on_session_start() {
   __lock "$LOCK" || return 0
   __state_read "$SDIR"
   if [ "$SC_mux" != "$mux" ]; then SC_mux="$mux"; changed=1; fi
-  if [ "$new" = 1 ] && { [ "$SC_phase" != standby ] || [ "$SC_skip" != 0 ] || [ -n "$SC_skip_key" ] || [ "$SC_suppress" != 0 ] || [ -n "$SC_ledger" ] \
-     || [ -n "$SC_pending_inject" ] || [ "$SC_ledger_done" != 0 ] || [ "$SC_pause" != 0 ]; }; then
+  if [ "$new" = 1 ] && { [ "$SC_phase" != standby ] || [ "$SC_skip" != 0 ] || [ -n "$SC_skip_key" ] || [ "$SC_suppress" != 0 ] || [ -n "$SC_progress" ] \
+     || [ -n "$SC_pending_inject" ] || [ "$SC_progress_done" != 0 ] || [ "$SC_pause" != 0 ]; }; then
     __phase_set standby
     SC_pause=0
     __skip_clear
     __suppress_clear
-    SC_ledger='' SC_ledger_done=0
+    SC_progress='' SC_progress_done=0
     changed=1
   fi
   [ "$changed" = 0 ] || __state_write "$SDIR"
@@ -481,12 +481,12 @@ __resume_preread() {
     case "$CUR" in error:*|'') ;; *)
       [ -x "$__HELPER_PATH" ] && acc="$("$__HELPER_PATH" accounts 2>/dev/null)"
       hist="$(__hist_path)"
-      budget="$(__budget_tasks "$hist" "$CUR" "$acc")"
+      budget="$(__budget_units "$hist" "$CUR" "$acc")"
       n="${budget%% *}" bwin="${budget#* }"
       read -r _ key _ r5 _ r7 _ <<< "$CUR" ;;
     esac
     case "$n" in ''|*[!0-9]*) n='' ;; esac
-    if [ -n "$n" ] && [ "$n" -le "$SMART_COMPACT_ARM_TASKS" ] && [ -n "$backend" ] && __context_ready "$TPATH"; then
+    if [ -n "$n" ] && [ "$n" -le "$SMART_COMPACT_ARM_UNITS" ] && [ -n "$backend" ] && __context_ready "$TPATH"; then
       ready=1
       [ -n "$OBS" ] || __cheap_obs
     fi
@@ -688,7 +688,7 @@ __on_precompact() {
   fi
 }
 
-# ---- PostToolUse: task completions, arming and cancelling ----
+# ---- PostToolUse: unit completions, arming and cancelling ----
 
 # __get_cur: the helper's `current` line into CUR, asked once per run.
 CUR='' CUR_ASKED=0
@@ -791,7 +791,7 @@ __find_progress() {
   while IFS= read -r line; do
     if [ -z "$line" ]; then found="${file:-$found}" file=''; continue; fi
     line="$(__progress_file "$line")"
-    if [ -n "$line" ] && { [ -z "$file" ] || [ "$line" = "$SC_ledger" ]; }; then file="$line"; fi
+    if [ -n "$line" ] && { [ -z "$file" ] || [ "$line" = "$SC_progress" ]; }; then file="$line"; fi
   done < <(printf '%s\n' "$cmd" | LC_ALL=C awk "$__LOG_CALLS")
   printf '%s' "$found"
 }
@@ -815,7 +815,7 @@ __stored_suppress_holds() {
 }
 
 __on_post_tool_use() {
-  local sub=0 pend='' ledger hist='' done latest record=0 completion=0 d0 res sw
+  local sub=0 pend='' progress hist='' done latest record=0 completion=0 d0 res sw
   local seen changed=0 acc budget n bwin backend key r5 r7 tol='' text='' kind='' ready
   [ -n "$(__hook_field agent_id)" ] && sub=1
   __state_read "$SDIR"
@@ -840,27 +840,28 @@ __on_post_tool_use() {
     __unlock
   fi
 
-  ledger="$(__find_progress "$TI")"
-  if [ -n "$ledger" ] && [ "$ledger" != "$SC_ledger" ]; then
+  progress="$(__find_progress "$TI")"
+  if [ -n "$progress" ] && [ "$progress" != "$SC_progress" ]; then
     __lock "$LOCK" || return 0
     __state_read "$SDIR"
-    SC_ledger="$ledger" SC_ledger_done=0
+    SC_progress="$progress" SC_progress_done=0
     __state_write "$SDIR"
     __unlock
   fi
-  [ -n "$ledger" ] || ledger="$SC_ledger"
+  [ -n "$progress" ] || progress="$SC_progress"
 
-  # A completion: the done count grew past the history and past ledger_done, so one the history skipped
-  # is not evaluated again on every call. A lower count (a recreated ledger) is a new baseline, once.
-  if [ -n "$ledger" ] && [ -r "$ledger" ]; then
-    hist="$(__hist_of "$(dirname "$ledger")")"
+  # A completion: the done count grew past the history and past progress_done, so one the history skipped
+  # is not evaluated again on every call. A lower count (a unit sent back, a recreated file) is a new
+  # baseline, once.
+  if [ -n "$progress" ] && [ -r "$progress" ]; then
+    hist="$(__hist_of "$(dirname "$progress")")"
     if [ "$hist" != /dev/null ]; then
-      read -r done _ <<< "$(__progress_counts "$ledger")"
-      latest="$(__history_latest "$hist" "$ledger" | awk -F'\t' '{ print $3 }')"
+      read -r done _ <<< "$(__progress_counts "$progress")"
+      latest="$(__history_latest "$hist" "$progress" | awk -F'\t' '{ print $3 }')"
       case "$latest" in *[!0-9]*) latest='' ;; esac
-      if [ "$done" -ge 1 ] && { [ -z "$latest" ] || [ "$done" -gt "$latest" ]; } && [ "$done" -gt "$SC_ledger_done" ]; then
+      if [ "$done" -ge 1 ] && { [ -z "$latest" ] || [ "$done" -gt "$latest" ]; } && [ "$done" -gt "$SC_progress_done" ]; then
         completion=1 record=1
-      elif [ -n "$latest" ] && [ "$done" -lt "$latest" ] && [ "$done" != "$SC_ledger_done" ]; then
+      elif [ -n "$latest" ] && [ "$done" -lt "$latest" ] && [ "$done" != "$SC_progress_done" ]; then
         record=1
       fi
     fi
@@ -869,16 +870,16 @@ __on_post_tool_use() {
     __get_cur
     __state_read "$SDIR"
     d0="$SC_dirty"
-    # This session's last completion was in another ledger: the usage since includes the other ticket's
-    # work, so this entry is a baseline.
+    # This session's last completion was in another progress file: the usage since includes the other
+    # group's work, so this entry is a baseline.
     sw=0
-    [ -n "$SC_last_record_ledger" ] && [ "$SC_last_record_ledger" != "$ledger" ] && sw=1
-    res="$(__history_record "$hist" "$ledger" "$done" "$CUR" "$d0" "$sw")"
+    [ -n "$SC_last_record_progress" ] && [ "$SC_last_record_progress" != "$progress" ] && sw=1
+    res="$(__history_record "$hist" "$progress" "$done" "$CUR" "$d0" "$sw")"
     if __lock "$LOCK"; then
       __state_read "$SDIR"
       # Only what this record carried: a prompt meanwhile stays counted.
-      case "$res" in baseline|counted) SC_dirty=$(( SC_dirty > d0 ? SC_dirty - d0 : 0 )) SC_last_record_ledger="$ledger" ;; esac
-      [ "$SC_ledger" = "$ledger" ] && SC_ledger_done="$done"
+      case "$res" in baseline|counted) SC_dirty=$(( SC_dirty > d0 ? SC_dirty - d0 : 0 )) SC_last_record_progress="$progress" ;; esac
+      [ "$SC_progress" = "$progress" ] && SC_progress_done="$done"
       __state_write "$SDIR"
       __unlock
     fi
@@ -896,9 +897,9 @@ __on_post_tool_use() {
     __get_cur
     acc=''
     [ -x "$__HELPER_PATH" ] && acc="$("$__HELPER_PATH" accounts 2>/dev/null)"
-    # no ledger, or its project is unknown: the cwd's
+    # no progress file, or its project is unknown: the cwd's
     case "$hist" in ''|/dev/null) hist="$(__hist_of "$CWD")" ;; esac
-    case "$CUR" in error:*|'') budget='unknown -' ;; *) budget="$(__budget_tasks "$hist" "$CUR" "$acc")" ;; esac
+    case "$CUR" in error:*|'') budget='unknown -' ;; *) budget="$(__budget_units "$hist" "$CUR" "$acc")" ;; esac
     n="${budget%% *}" bwin="${budget#* }"
     case "$n" in ''|*[!0-9]*) n='' ;; esac
     key='' r5='' r7=''
@@ -907,7 +908,7 @@ __on_post_tool_use() {
     # Arming needs SMART_COMPACT_MIN_CONTEXT, asked before the lock (no transcript read under it) and only
     # when the budget would arm. A context that shrank does not cancel armed.
     ready=1
-    if [ "$seen" = standby ] && [ -n "$n" ] && [ "$n" -le "$SMART_COMPACT_ARM_TASKS" ] && [ -n "$backend" ]; then
+    if [ "$seen" = standby ] && [ -n "$n" ] && [ "$n" -le "$SMART_COMPACT_ARM_UNITS" ] && [ -n "$backend" ]; then
       __context_ready "$TPATH" || ready=0
     fi
     __lock "$LOCK" || return 0
@@ -918,7 +919,7 @@ __on_post_tool_use() {
       if [ "$SC_suppress" = 1 ] && ! __stored_suppress_holds; then
         __suppress_clear
       fi
-      if [ "$SC_suppress" = 0 ] && [ "$SC_skip" = 0 ] && [ -n "$n" ] && [ "$n" -le "$SMART_COMPACT_ARM_TASKS" ] && [ -n "$backend" ] && [ "$ready" = 1 ]; then
+      if [ "$SC_suppress" = 0 ] && [ "$SC_skip" = 0 ] && [ -n "$n" ] && [ "$n" -le "$SMART_COMPACT_ARM_UNITS" ] && [ -n "$backend" ] && [ "$ready" = 1 ]; then
         __phase_set armed
         SC_armed_key="$key" SC_armed_win="$bwin"
         if [ "$bwin" = 7d ]; then SC_armed_resets="$r7"; else SC_armed_resets="$r5"; fi
@@ -928,10 +929,10 @@ __on_post_tool_use() {
       [ "$sub" = 1 ] && [ -n "$kind" ] && SC_pending_inject="$kind"
       __state_write "$SDIR"
     elif [ "$SC_phase" = armed ] && [ "$seen" = armed ] && __planned_owns; then
-      if [ -z "$backend" ] || { [ -n "$n" ] && [ "$n" -gt "$SMART_COMPACT_WARN_TASKS" ]; }; then
+      if [ -z "$backend" ] || { [ -n "$n" ] && [ "$n" -gt "$SMART_COMPACT_WARN_UNITS" ]; }; then
         __phase_set standby
         kind=cancel
-      elif [ -n "$n" ] && [ "$n" -le "$SMART_COMPACT_ARM_TASKS" ]; then
+      elif [ -n "$n" ] && [ "$n" -le "$SMART_COMPACT_ARM_UNITS" ]; then
         # Still armed: follow the account and window the budget is now counted on.
         SC_armed_key="$key" SC_armed_win="$bwin"
         if [ "$bwin" = 7d ]; then SC_armed_resets="$r7"; else SC_armed_resets="$r5"; fi
@@ -1070,7 +1071,7 @@ __planned_idle_go() {
   n=''
   case "$CUR" in
     error:*|'') ;;
-    *) budget="$(__budget_tasks "$(__hist_path)" "$CUR" "$acc")"; n="${budget%% *}" ;;
+    *) budget="$(__budget_units "$(__hist_path)" "$CUR" "$acc")"; n="${budget%% *}" ;;
   esac
   case "$n" in ''|*[!0-9]*) n='' ;; esac
   box="$(__planned_look "$@")"
@@ -1080,7 +1081,7 @@ __planned_idle_go() {
     draft|queued) __planned_pause stopped || true; return 0 ;;
     *) __planned_takeover stopped 1 || true; return 0 ;;
   esac
-  if [ -n "$n" ] && [ "$n" -gt "$SMART_COMPACT_WARN_TASKS" ]; then
+  if [ -n "$n" ] && [ "$n" -gt "$SMART_COMPACT_WARN_UNITS" ]; then
     next=continuing text="$SMART_COMPACT_CONTINUE_TEXT"
   else
     next=to-compact text="/compact $SMART_COMPACT_PLANNED_COMPACT_TEXT"

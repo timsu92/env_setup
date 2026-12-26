@@ -98,7 +98,7 @@ spec B 寫的是「兩支 hook 合併成一支、一個狀態機」，程式碼�
   - **寫的一方要配合的事**：`log.sh` 的檔名與進度檔的完整路徑要出現在同一個指令裡，路徑寫成變數時也要在同一個指令裡指定，不能只靠環境變數。先 `cd` 到寫死的絕對路徑，再用相對路徑或 `$PWD` 也認得出來。路徑或 `cd` 的目的地裡有 `$(…)` 算出來的部分時認不出來
   - **不是寫入卻會被當成寫入的例外**：引號裡的文字，有一行剛好是 `log.sh` 的寫法 (例如 `gh issue comment --body "…"` 的內文)，或 `(`、`;`、`&`、`|` 後面剛好是 `log.sh` 的寫法 (例如 `git commit -m 'docs; bash …/log.sh …'`，單行也算) 時，會被當成寫入，所以這種內容要放在 here-document 或檔案裡，再用 `--body-file` 之類的選項帶進去
   - **只認這個位置**：連結解開之後剛好是 `…/.problem-router/progress/<名稱>.tsv` 才算，別的資料夾裡的 TSV 不算
-- **歷史**：每個 repo 一個 `/tmp/claude-<uid>/<repo key>/smart-compact-unit-history`，每完成一個單位記一行用量，每個帳號留最新 20 行。兩次紀錄之間的百分比增加量除以完成的單位數，就是每個單位的消耗。中間有使用者說話或 compact (`dirty`)、換了帳號、窗口 reset、換了進度檔，或做完的數量變少 (單位退回重做、進度檔重建) 時，這一行只當新的基準
+- **歷史**：每個 repo 一個 `/tmp/claude-<uid>/<repo key>/smart-compact-unit-history`，每完成一個單位記一行用量，每個帳號留最新 20 行。兩次紀錄之間的百分比增加量除以完成的單位數，就是每個單位的消耗。中間有使用者說話或 compact (`dirty`)、換了帳號、窗口 reset、換了進度檔，或做完的數量變少 (單位退回重做、進度檔重建) 時，這一行只當新的基準。寫入前在歷史的鎖裡再數一次，數量已經變了或已經有人記過就不寫，由讓它改變的那次寫入自己的 hook 記，所以兩個 subagent 幾乎同時完成時，較小的數不會最後才寫進去
 - **預算**：取最近 5 筆消耗的平均，算出到 gate 門檻之前還能做幾個單位，兩個窗口取較小的。目前帳號沒有紀錄時，借用其他帳號的紀錄並依方案倍數換算，再沒有就是未知 (`?`)
 - **方案倍數**：helper 從 cswap 每個帳號的設定檔讀 `oauthAccount` 的 tier，換算成相對 Pro 的 5 小時與 7 天倍數。先看 `seatTier`：`team_standard` 兩個窗口都是 1.25，`team_tier_1` (Team Premium) 兩個窗口都是 6.25。其他 `seatTier` 不認得就往下讀 `userRateLimitTier` (`default_claude_max_5x` 是 5、`default_claude_max_20x` 是 20)，再讀 `organizationRateLimitTier` (`default_claude_ai` 是 1，max 的兩種同上)，都不認得就是未知 (例如只有 `default_raven`)。Team 的 7 天倍數是估計值，因為帳號 5 的歷史紀錄 5 小時對 7 天約 1 : 6.1，使用者觀察約 1 : 4.9，而且缺 Pro 的對照
 
@@ -674,7 +674,7 @@ spec #92 只說 skip 記下這個窗口，沒說算不出窗口時怎麼辦，�
 
 - **能偵測單位完成、能進入 `armed`**：subagent 用 `log.sh` 寫進度檔時，它的 `PostToolUse` 一樣會找出進度檔、記錄歷史、算預算，預算 ≤ 2 時一樣進入 `armed`。但 subagent 的 tool call 沒辦法把文字帶給主 agent，所以暫停指示存成 `pending_inject=pause`，等主 agent 下一次 `PostToolUse` 時，phase 仍是 `armed` 才送出。取消指示也一樣存成 `cancel`，送出時 phase 必須是 `standby`，不符合就丟掉
 - **不做帳號變化的重新評估**：`armed` 期間「帳號或 reset 變了就重算」只在主 agent 的 tool call 上做
-- **會把 `stopped` 退回 `armed`**：`stopped` 時任何 `PostToolUse` 都退回 `armed`，不分主 agent 或 subagent。實際上很少發生，因為進入 `stopped` 要求 `background_tasks` 是空的
+- **會把 `stopped` 退回 `armed`**：`stopped` 時任何 `PostToolUse` 都退回 `armed`，不分主 agent 或 subagent。那次的指令提到 `log.sh` 時，同一次就接著數完成的單位。實際上很少發生，因為進入 `stopped` 要求 `background_tasks` 是空的
 - **不能讓流程進入 `stopped`**：標記只從 `Stop` 的 `last_assistant_message` 檢查，subagent 在最後一則訊息寫 `[[STOP_FOR_COMPACT]]` 也沒有作用。而且只要有背景 subagent 在跑，主 agent 的 `Stop` 就因為 `background_tasks` 不是空的而不會進入 `stopped`，所以暫停指示要求 agent 先等它們跑完
 
 ### 在強制流程裡 subagent 能啟動流程，停下指示留給主 agent

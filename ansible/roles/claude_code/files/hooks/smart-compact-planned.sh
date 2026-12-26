@@ -66,15 +66,17 @@ __history_latest() {
   SC_FILE="${2:-}" awk -F'\t' '$2 == ENVIRON["SC_FILE"] { l = $0 } END { if (l != "") print l }' "$1"
 }
 
-# __history_record <hist> <progress file> <done> <current_line> <dirty> [<switched>]: appends one line
+# __history_record <hist> <progress file> <done> <current_line> <dirty> [<switched>] [<live>]: appends one line
 #   ts file done key p5 r5 p7 r7 dirty c5 c7 b5done b5pct b5r b7done b7pct b7r
 # and keeps the newest SMART_COMPACT_HISTORY_PER_ACCOUNT lines of that key. A <dirty> above 0 or a
 # <switched> of 1 rebases both windows. Prints `skipped`, `counted` or `baseline`. c5/c7 are '-' when
-# the entry yields no number; b* is the baseline the entry carries.
+# the entry yields no number; b* is the baseline the entry carries. With <live> 1 it writes nothing and prints
+# `moved` when, under the lock, the file no longer counts <done> or the history already has it: another call
+# changed or recorded it, and its own hook goes on from there.
 __history_record() {
-  local __hist="$1" __file="$2" __done="$3" __cur="$4" __dirty="${5:-0}" __switched="${6:-0}"
+  local __hist="$1" __file="$2" __done="$3" __cur="$4" __dirty="${5:-0}" __switched="${6:-0}" __live="${7:-0}"
   local __tag __key __p5 __r5 __p7 __r7 __thr5 __thr7 __buf __tol __rest
-  local __prev __out __status __line __tmp='' __tmp2=''
+  local __prev __now __had __out __status __line __tmp='' __tmp2=''
   read -r __tag __key __p5 __r5 __p7 __r7 __thr5 __thr7 __buf __tol __rest <<< "$__cur"
   if [ "$__tag" != usage ] || [ -z "$__key" ] || [ "$__key" = - ] || [ -z "$__tol" ]; then
     printf skipped
@@ -82,6 +84,15 @@ __history_record() {
   fi
   __lock "$(dirname "$__hist")/smart-compact-unit-history.lock" || return 1
   __prev="$(__history_latest "$__hist" "$__file")"
+  if [ "$__live" = 1 ]; then
+    read -r __now _ <<< "$(__progress_counts "$__file")"
+    IFS=$'\t' read -r _ _ __had _ <<< "$__prev"
+    if [ "$__now" != "$__done" ] || [ "$__had" = "$__done" ]; then
+      __unlock
+      printf moved
+      return 0
+    fi
+  fi
   __out="$(SC_PREV="$__prev" SC_FILE="$__file" awk -v ts="$(date +%s)" -v done="$__done" -v key="$__key" \
     -v p5="$__p5" -v r5="$__r5" -v p7="$__p7" -v r7="$__r7" -v dirty="$__dirty" -v switched="$__switched" -v tol="$__tol" '
     # Sets OC (consumption or "-") and returns 1 when the window is rebased
@@ -839,10 +850,11 @@ __stored_suppress_holds() {
 # __units_due <progress file>: counts it into done, and sets record=1 when the history has another count to get,
 # completion=1 too when a unit was completed: the done count grew past the history and past progress_done, so one the
 # history skipped is not evaluated again on every call. A lower count (a unit sent back, a recreated file) is a new
-# baseline, once. Reads the state the caller just read into SC_*; done, record, completion and hist are the caller's.
+# baseline, once. Both are 0 otherwise. Reads the state the caller just read into SC_*; done, record, completion and
+# hist are the caller's.
 __units_due() {
   local latest
-  record=0
+  record=0 completion=0
   read -r done _ <<< "$(__progress_counts "$1")"
   latest="$(__history_latest "$hist" "$1" | awk -F'\t' '{ print $3 }')"
   case "$latest" in *[!0-9]*) latest='' ;; esac
@@ -864,7 +876,7 @@ __on_post_tool_use() {
     __state_read "$SDIR"
     if [ "$SC_phase" = stopped ] && __planned_owns; then __phase_set armed; __state_write "$SDIR"; fi
     __unlock
-    return 0
+    case "$TI" in *log.sh*) ;; *) return 0 ;; esac
   fi
   # A text queued by a subagent call reaches the main agent now, if it still fits.
   if [ "$sub" = 0 ] && [ -n "$SC_pending_inject" ]; then
@@ -907,8 +919,11 @@ __on_post_tool_use() {
     # group's work, so this entry is a baseline.
     sw=0
     [ -n "$SC_last_record_progress" ] && [ "$SC_last_record_progress" != "$progress" ] && sw=1
-    res="$(__history_record "$hist" "$progress" "$done" "$CUR" "$d0" "$sw")"
-    if __lock "$LOCK"; then
+    res="$(__history_record "$hist" "$progress" "$done" "$CUR" "$d0" "$sw" 1)"
+    if [ "$res" = moved ]; then
+      # (progress_done stays: a unit sent back meanwhile must count when it is done again)
+      completion=0
+    elif __lock "$LOCK"; then
       __state_read "$SDIR"
       # Only what this record carried: a prompt meanwhile stays counted.
       case "$res" in baseline|counted) SC_dirty=$(( SC_dirty > d0 ? SC_dirty - d0 : 0 )) SC_last_record_progress="$progress" ;; esac

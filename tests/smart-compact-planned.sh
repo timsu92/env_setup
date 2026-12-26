@@ -715,6 +715,14 @@ no_stdout "ptu-stopped-quiet"
 set_state phase=stopped
 read_any --arg agent_id ag1
 st_all "ptu-stopped-armed-subagent" "phase=armed"
+# the unit written by the call that wakes it counts at once, and the agent is told again to stop
+units 2; seed 20 1; set_state phase=stopped progress="$PRGP" progress_done=1
+wrote
+ck "ptu-stopped-write" "armed 2 2 $PAUSE" "$(st phase) $(hlast "$PRGP" 3) $(st progress_done) $(ctx)"
+# (a call without log.sh only wakes it: the budget, high again here, is the next call's)
+units 2; seed 6 1; set_state phase=stopped progress="$PRGP" progress_done=1
+read_any
+ck "ptu-stopped-read" "armed 1 1 out=" "$(st phase) $(hlast "$PRGP" 3) $(st progress_done) out=$(cat "$T/out")"
 
 # a file with no unit done counts nothing; the first completion is a baseline
 rm -f "$RHIST"; units 0
@@ -1165,20 +1173,57 @@ units 1; rm -f "$RHIST"; set_state phase=standby
 SEND_CWD="$T/repo2" send PostToolUse --arg tool_name Bash --argjson tool_input "$(cmd_json "bash $LOG_SH '$PRG' $ROW")"
 ck "ptu-history-in-the-files-repo" "$PRGP 1 absent" "$(st progress) $(hl "$PRGP") $([ -e "$R2HIST" ] && echo present || echo absent)"
 
+# second <command>: a subagent's Bash call for "$T/second.sh" to run once, its hook included, in the middle of another hook
+second() {
+  jq -cn --arg tp "$TP" --arg cwd "$R" --arg c "$1" \
+    '{session_id: "sess1", transcript_path: $tp, cwd: $cwd, hook_event_name: "PostToolUse", agent_id: "ag2", tool_name: "Bash", tool_input: {command: $c}}' > "$T/second.json"
+  rm -rf "$T/second-ran"
+}
+cat > "$T/second.sh" <<SECOND
+mkdir "$T/second-ran" 2>/dev/null || exit 0
+{ bash -c "\$(jq -r .tool_input.command "$T/second.json")"; STUB_SIDE= "$T/hooks/smart-compact.sh" < "$T/second.json"; } >/dev/null 2>&1
+SECOND
+IN_HELPER="[ \"\$1\" = current ] && bash '$T/second.sh'; true"
+# (first on PATH: the second call runs when the hook is about to take the history's lock)
+mkdir -p "$T/histbin"
+printf '#!/bin/bash\ncase "$(readlink "/proc/self/fd/$1" 2>/dev/null)" in *unit-history.lock) bash "%s" ;; esac\nexec "%s" "$@"\n' \
+  "$T/second.sh" "$(command -v flock)" > "$T/histbin/flock"
+chmod +x "$T/histbin/flock"
+
 # two subagents of one session finish a unit each: while the first one's helper answers, the second writes its unit
 # and records both (56 %). The first records nothing older over it, so the next unit (59 %) cost 3, not 1.5
 units 1; seed - 1; set_state phase=standby progress="$PRGP" progress_done=1
 plog "$PRG" '#9.2' done
 printf 'usage KEY1 56 %s 20 %s 97 99 120 3\n' $R5 $R7 > "$T/current"
-jq -cn --arg tp "$TP" --arg cwd "$R" --arg c "bash $LOG_SH '$PRG' '#9.3' a b c done" \
-  '{session_id: "sess1", transcript_path: $tp, cwd: $cwd, hook_event_name: "PostToolUse", agent_id: "ag2", tool_name: "Bash", tool_input: {command: $c}}' > "$T/second.json"
-STUB_SIDE="[ \"\$1\" = current ] && mkdir '$T/second' 2>/dev/null && { bash '$LOG_SH' '$PRG' '#9.3' a b c done; STUB_SIDE= '$T/hooks/smart-compact.sh' < '$T/second.json'; } >/dev/null 2>&1; true" \
-  wrote "$PRG" --arg agent_id ag1
+second "bash $LOG_SH '$PRG' '#9.3' a b c done"
+STUB_SIDE="$IN_HELPER" wrote "$PRG" --arg agent_id ag1
 ck "ptu-two-at-once" "2 3 3" "$(hl "$PRGP") $(hlast "$PRGP" 3) $(st progress_done)"
 printf 'usage KEY1 59 %s 20 %s 97 99 120 3\n' $R5 $R7 > "$T/current"
 plog "$PRG" '#9.4' done; wrote
 ck "ptu-two-at-once-next" "4 3" "$(hlast "$PRGP" 3) $(hlast "$PRGP" 10)"
 printf 'usage KEY1 50 %s 20 %s 97 99 120 3\n' $R5 $R7 > "$T/current"
+
+# the same, with the second one's call between the first one's last count and the history's lock
+units 1; seed - 1; set_state phase=standby progress="$PRGP" progress_done=1
+plog "$PRG" '#9.2' done
+second "bash $LOG_SH '$PRG' '#9.3' a b c done"
+PATH="$T/histbin:$PATH" wrote "$PRG" --arg agent_id ag1
+ck "ptu-two-at-the-lock" "ran 2 3 3" "$([ -d "$T/second-ran" ] && echo ran) $(hl "$PRGP") $(hlast "$PRGP" 3) $(st progress_done)"
+# and a second one that finished nothing, but counted the first one's unit
+units 2; seed - 1; set_state phase=standby progress="$PRGP" progress_done=1
+second "grep -c log.sh '$PRG'"
+PATH="$T/histbin:$PATH" wrote "$PRG" --arg agent_id ag1
+ck "ptu-one-at-the-lock-twice" "ran 2 2 2" "$([ -d "$T/second-ran" ] && echo ran) $(hl "$PRGP") $(hlast "$PRGP" 3) $(st progress_done)"
+# a unit sent back while its completion is on the way: nothing completed, so nothing is recorded or said, and it
+# counts when it is done again
+for w in helper lock; do
+  units 2; seed 20 1; set_state phase=standby progress="$PRGP" progress_done=1
+  second "bash $LOG_SH '$PRG' '#9.2' a b c todo"
+  if [ $w = helper ]; then STUB_SIDE="$IN_HELPER" wrote; else PATH="$T/histbin:$PATH" wrote; fi
+  ck "ptu-sent-back [$w]" "ran standby 1 1 out=" "$([ -d "$T/second-ran" ] && echo ran) $(st phase) $(hlast "$PRGP" 3) $(st progress_done) out=$(cat "$T/out")"
+  plog "$PRG" '#9.2' done; wrote
+  ck "ptu-sent-back-done-again [$w]" "armed 2 2 $PAUSE" "$(st phase) $(hlast "$PRGP" 3) $(st progress_done) $(ctx)"
+done
 
 # one completion seen twice is recorded once; a lower count (a recreated file) is a baseline
 seed - 1; units 2; set_state phase=standby

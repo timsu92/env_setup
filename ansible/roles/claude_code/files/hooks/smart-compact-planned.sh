@@ -834,8 +834,25 @@ __stored_suppress_holds() {
   fi
 }
 
+# __units_due <progress file>: counts it into done, and sets record=1 when the history has another count to get,
+# completion=1 too when a unit was completed: the done count grew past the history and past progress_done, so one the
+# history skipped is not evaluated again on every call. A lower count (a unit sent back, a recreated file) is a new
+# baseline, once. Reads the state the caller just read into SC_*; done, record, completion and hist are the caller's.
+__units_due() {
+  local latest
+  record=0
+  read -r done _ <<< "$(__progress_counts "$1")"
+  latest="$(__history_latest "$hist" "$1" | awk -F'\t' '{ print $3 }')"
+  case "$latest" in *[!0-9]*) latest='' ;; esac
+  if [ "$done" -ge 1 ] && { [ -z "$latest" ] || [ "$done" -gt "$latest" ]; } && [ "$done" -gt "$SC_progress_done" ]; then
+    completion=1 record=1
+  elif [ -n "$latest" ] && [ "$done" -lt "$latest" ] && [ "$done" != "$SC_progress_done" ]; then
+    record=1
+  fi
+}
+
 __on_post_tool_use() {
-  local sub=0 pend='' progress hist='' done latest record=0 completion=0 d0 res sw
+  local sub=0 pend='' called=0 progress hist='' done record=0 completion=0 d0 res sw
   local seen changed=0 acc budget n bwin backend key r5 r7 tol='' text='' kind='' ready
   [ -n "$(__hook_field agent_id)" ] && sub=1
   __state_read "$SDIR"
@@ -860,7 +877,7 @@ __on_post_tool_use() {
     __unlock
   fi
 
-  progress="$(__find_progress "$TI")"
+  progress="$(__find_progress "$TI")" && called=1
   if [ -n "$progress" ] && [ "$progress" != "$SC_progress" ]; then
     __lock "$LOCK" || return 0
     __state_read "$SDIR"
@@ -870,25 +887,18 @@ __on_post_tool_use() {
   fi
   [ -n "$progress" ] || progress="$SC_progress"
 
-  # A completion: the done count grew past the history and past progress_done, so one the history skipped
-  # is not evaluated again on every call. A lower count (a unit sent back, a recreated file) is a new
-  # baseline, once.
-  if [ -n "$progress" ] && [ -r "$progress" ]; then
+  # Only a log.sh call counts the units: a read of the file, our own too, completes nothing.
+  if [ "$called" = 1 ] && [ -n "$progress" ] && [ -r "$progress" ]; then
     hist="$(__hist_of "$(dirname "$progress")")"
-    if [ "$hist" != /dev/null ]; then
-      read -r done _ <<< "$(__progress_counts "$progress")"
-      latest="$(__history_latest "$hist" "$progress" | awk -F'\t' '{ print $3 }')"
-      case "$latest" in *[!0-9]*) latest='' ;; esac
-      if [ "$done" -ge 1 ] && { [ -z "$latest" ] || [ "$done" -gt "$latest" ]; } && [ "$done" -gt "$SC_progress_done" ]; then
-        completion=1 record=1
-      elif [ -n "$latest" ] && [ "$done" -lt "$latest" ] && [ "$done" != "$SC_progress_done" ]; then
-        record=1
-      fi
-    fi
+    [ "$hist" = /dev/null ] || __units_due "$progress"
   fi
   if [ "$record" = 1 ]; then
     __get_cur
     __state_read "$SDIR"
+    # (counted again: another subagent's unit may have been recorded while the helper answered)
+    __units_due "$progress"
+  fi
+  if [ "$record" = 1 ]; then
     d0="$SC_dirty"
     # This session's last completion was in another progress file: the usage since includes the other
     # group's work, so this entry is a baseline.
@@ -918,6 +928,7 @@ __on_post_tool_use() {
     acc=''
     [ -x "$__HELPER_PATH" ] && acc="$("$__HELPER_PATH" accounts 2>/dev/null)"
     # no progress file, or its project is unknown: the cwd's
+    [ -n "$hist" ] || [ ! -r "$SC_progress" ] || hist="$(__hist_path)"
     case "$hist" in ''|/dev/null) hist="$(__hist_of "$CWD")" ;; esac
     case "$CUR" in error:*|'') budget='unknown -' ;; *) budget="$(__budget_units "$hist" "$CUR" "$acc")" ;; esac
     n="${budget%% *}" bwin="${budget#* }"
@@ -1624,15 +1635,15 @@ SDIR="$(__session_dir "$TPATH" "$(__hook_field session_id)")"
 [ -n "$SDIR" ] || exit 0
 LOCK="$SDIR/smart-compact-state.lock"
 
-# Fast path, before any lock: an idle standby with nothing queued, no log.sh and no
-# progress file in sight is the common tool call and costs no helper, cswap, awk or git.
+# Fast path, before any lock: an idle standby with nothing queued and no log.sh in
+# sight is the common tool call and costs no helper, cswap, awk or git.
 # standby has no timeout, so skipping __ttl_step is safe.
 TI=''
 if [ "$EVENT" = PostToolUse ]; then
   TI="$(__hook_field tool_input)"
   __state_read "$SDIR"
   if [ "$SC_phase" = standby ] && [ -z "$SC_pending_inject" ]; then
-    case "$TI" in *log.sh*|*.problem-router/progress/*) ;; *) exit 0 ;; esac
+    case "$TI" in *log.sh*) ;; *) exit 0 ;; esac
   fi
 fi
 

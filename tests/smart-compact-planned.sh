@@ -1060,14 +1060,31 @@ ck "ours-before-the-first-named" "armed $PRGP 2 0" "$(st phase) $(st progress) $
 units 2; seed 20 1; set_state phase=standby progress="$PRGP" progress_done=1
 ptu Bash "$(cmd_json "bash $LOG_SH \"\$(cat where)\" $ROW")"
 ck "unknown-write-recounts-ours" "armed 2" "$(st phase) $(hlast "$PRGP" 3)"
-units 2; seed 20 1; set_state phase=standby progress="$PRGP" progress_done=1
-ptu Bash "$(cmd_json "tail -n 3 '$PRG'")"
-ck "read-ours-recounts" "armed 2" "$(st phase) $(hlast "$PRGP" 3)"
+# our own file with a unit done that no call of ours has recorded (a background log.sh): reading it records nothing and
+# says nothing, in standby and in armed, and the next write records it
+for ph in standby armed; do
+  for c in tail 'grep -c log.sh' Read; do
+    units 2; seed 20 1; set_state phase=$ph progress="$PRGP" progress_done=1 cheap_obs="$OBS_A"
+    if [ "$c" = Read ]; then ptu Read "$(jq -cn --arg f "$PRG" '{file_path: $f}')"; else ptu Bash "$(cmd_json "$c '$PRG'")"; fi
+    ck "read-ours-not-counted [$ph $c]" "$ph 1 1 out=" "$(st phase) $(hlast "$PRGP" 3) $(st progress_done) out=$(cat "$T/out")"
+  done
+  wrote
+  ck "read-ours-then-write [$ph]" "armed 2 2" "$(st phase) $(hlast "$PRGP" 3) $(st progress_done)"
+  ck "read-ours-then-write-text [$ph]" "$PAUSE" "$(ctx)"
+done
+# armed and the account changed: a read still evaluates the budget anew, from the history of our file's repo (the cwd is
+# another one), and records nothing
+units 2; seed 6 1; set_state phase=armed progress="$PRGP" progress_done=1 cheap_obs="$OBS_A"
+cfg b@x.com
+SEND_CWD="$T/cwd" send PostToolUse --arg tool_name Bash --argjson tool_input "$(cmd_json "tail -n 3 '$PRG'")"
+ck "read-ours-armed-account-changed" "standby 1 1" "$(st phase) $(hlast "$PRGP" 3) $(st progress_done)"
+ck "read-ours-armed-account-changed-text" "$CANCEL" "$(ctx)"
+cfg a@x.com
 rm -f "$OTHER"
 
 # the planned flow alone, so the programs the forced one runs are not seen
 mkdir -p "$T/shim"
-for c in awk git readlink cat; do
+for c in awk git readlink cat jq; do
   printf '#!/bin/sh\necho %s >> "%s"\nexec "%s" "$@"\n' "$c" "$T/shim.log" "$(command -v "$c")" > "$T/shim/$c"
 done
 chmod +x "$T/shim/"*
@@ -1079,9 +1096,12 @@ planned_only() {
 }
 units 2; seed 20 2; set_state phase=standby progress="$PRGP" progress_done=2
 planned_only "ls -la; grep -rn progress . | head"
-ck "ptu-fast-no-programs" "cat" "$(sort -u "$T/shim.log" | paste -sd' ')"   # (cat: the hook's own reading of stdin)
+ck "ptu-fast-no-programs" "cat jq" "$(sort -u "$T/shim.log" | paste -sd' ')"   # (the hook's own reading of stdin)
+fast="$(paste -sd' ' "$T/shim.log")"
+planned_only "tail -n 3 '$PRG'"
+ck "ptu-fast-reading-no-programs" "$fast" "$(paste -sd' ' "$T/shim.log")"
 planned_only "bash $LOG_SH '$PRG' $ROW"
-ck "ptu-fast-programs-seen" "awk cat git readlink" "$(sort -u "$T/shim.log" | paste -sd' ')"
+ck "ptu-fast-programs-seen" "awk cat git jq readlink" "$(sort -u "$T/shim.log" | paste -sd' ')"
 
 # Claude working in a linked worktree (Claude Code puts them under .claude/worktrees/): the progress file stays in
 # the main checkout, and its history is the repo's.
@@ -1100,6 +1120,21 @@ set_state phase=standby
 SEND_CWD="$WT" send PostToolUse --arg tool_name Bash --argjson tool_input "$(cmd_json "bash $LOG_SH docs/own.tsv $ROW")"
 ck "ptu-worktree-foreign-ignored" "" "$(st progress)"
 git -C "$R" worktree remove --force "$WT"; git -C "$R" branch -q -D wt
+
+# two subagents of one session finish a unit each: while the first one's helper answers, the second writes its unit
+# and records both (56 %). The first records nothing older over it, so the next unit (59 %) cost 3, not 1.5
+units 1; seed - 1; set_state phase=standby progress="$PRGP" progress_done=1
+plog "$PRG" '#9.2' done
+printf 'usage KEY1 56 %s 20 %s 97 99 120 3\n' $R5 $R7 > "$T/current"
+jq -cn --arg tp "$TP" --arg cwd "$R" --arg c "bash $LOG_SH '$PRG' '#9.3' a b c done" \
+  '{session_id: "sess1", transcript_path: $tp, cwd: $cwd, hook_event_name: "PostToolUse", agent_id: "ag2", tool_name: "Bash", tool_input: {command: $c}}' > "$T/second.json"
+STUB_SIDE="[ \"\$1\" = current ] && mkdir '$T/second' 2>/dev/null && { bash '$LOG_SH' '$PRG' '#9.3' a b c done; STUB_SIDE= '$T/hooks/smart-compact.sh' < '$T/second.json'; } >/dev/null 2>&1; true" \
+  wrote "$PRG" --arg agent_id ag1
+ck "ptu-two-at-once" "2 3 3" "$(hl "$PRGP") $(hlast "$PRGP" 3) $(st progress_done)"
+printf 'usage KEY1 59 %s 20 %s 97 99 120 3\n' $R5 $R7 > "$T/current"
+plog "$PRG" '#9.4' done; wrote
+ck "ptu-two-at-once-next" "4 3" "$(hlast "$PRGP" 3) $(hlast "$PRGP" 10)"
+printf 'usage KEY1 50 %s 20 %s 97 99 120 3\n' $R5 $R7 > "$T/current"
 
 # one completion seen twice is recorded once; a lower count (a recreated file) is a baseline
 seed - 1; units 2; set_state phase=standby
@@ -1211,7 +1246,7 @@ for cl in "lastgood 0 50 $R5 20 $R7" "error:cswap_failed"; do
   wrote
   ck "ptu-skipped-once-done [${cl%% *}]" "1 2" "$(hl "$PRGP") $(st progress_done)"
   : > "$FAKE_LOG"
-  read_any
+  read_any; wrote
   ck "ptu-skipped-once-no-helper [${cl%% *}]" "" "$(cat "$FAKE_LOG")"
 done
 printf 'usage KEY1 50 %s 20 %s 97 99 120 3\n' $R5 $R7 > "$T/current"

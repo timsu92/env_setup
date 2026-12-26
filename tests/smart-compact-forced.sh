@@ -366,7 +366,7 @@ send PreToolUse --arg tool_name Bash
 hw_all "up-standby-keeps-suppress" "phase=queued kind=forced suppress=1 suppress_key=K0 suppress_win=7d suppress_resets=9"
 # /compact cannot be typed: no compact is coming, so everything the upgrade wrote is put back
 # (the phase, its time, suppress*, pending_inject, the planned flow's other fields) and the switch is direct
-UP_ALL="phase kind phase_at skip suppress suppress_key suppress_win suppress_resets dirty armed_key armed_win armed_resets cheap_obs pending_inject stop_pending interrupted pc_pid ledger"
+UP_ALL="phase kind phase_at skip suppress suppress_key suppress_win suppress_resets dirty armed_key armed_win armed_resets cheap_obs pending_inject stop_pending interrupted pc_pid progress"
 snap() { local k out=''; for k in $UP_ALL; do out+="$k=$(ic "$k") "; done; printf '%s' "$out"; }
 for ph in armed stopped; do
   for kind in main sub prompt; do

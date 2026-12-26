@@ -230,7 +230,7 @@ send UserPromptSubmit --arg prompt "繼續"
 st_all "continue-typed-while-armed" "phase=armed suppress=0"
 
 # ---- other prompt takeover ----
-# armed is the exception: the user talking does not cancel the flow, the next completed task
+# armed is the exception: the user talking does not cancel the flow, the next completed unit
 # injects the pause text again (the forced flow upgrades armed itself when its gate says so)
 set_state phase=armed skip=1 pending_inject=x dirty=2 armed_key=K armed_win=5h armed_resets=123
 send UserPromptSubmit --arg prompt "do something else"
@@ -738,7 +738,7 @@ ck "ptu-no-backend-recorded" "2" "$(hlast "$PRGP" 3)"
 # tpa <in> <cache_read> <cache_create>: one assistant record; tp_put <records...>: TP holds them
 tpa() { printf '{"type":"assistant","isSidechain":false,"message":{"model":"claude-fake","role":"assistant","usage":{"input_tokens":%s,"cache_read_input_tokens":%s,"cache_creation_input_tokens":%s,"output_tokens":5}}}' "$1" "$2" "$3"; }
 tp_put() { mkdir -p "$(dirname "$TP")"; printf '%s\n' "$@" > "$TP"; }
-# arm-below-threshold: budget 2 and a completed task, but 199999 tokens -> stays standby, nothing said
+# arm-below-threshold: budget 2 and a completed unit, but 199999 tokens -> stays standby, nothing said
 seed 20 1; units 2
 set_state phase=standby
 tp_put "$(tpa 1 199372 626)"
@@ -2096,8 +2096,8 @@ unset FAKE_ON_CAPTURE
 FAKE_SCREEN="$T/screen-empty" FAKE_CURSOR="2 1 0"
 
 # b4-loop-guard: a planned compact that came back with `stay` and sent 繼續, then the next completed
-# task with the budget still at 2. The context is now 120000 (after the boundary), so the flow stays in
-# standby instead of arming and compacting once per task.
+# unit with the budget still at 2. The context is now 120000 (after the boundary), so the flow stays in
+# standby instead of arming and compacting once per unit.
 pchist 20; pc_cur $R5
 printf '1 KEY1 1 1 50 %s 20 %s 1 1\n2 KEY2 0 1 10 %s 20 %s 1 1\n' $R5 $R7 $R5 $R7 > "$T/accounts"
 echo stay > "$T/planned"

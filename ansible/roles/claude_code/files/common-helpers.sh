@@ -501,52 +501,6 @@ __progress_counts() {
     }'
 }
 
-# ---- ledger and budget ----
-
-# __ledger_done <ledger>: distinct N in "Task N: complete" lines (a rerun of task-done adds a line).
-# 0 when unreadable.
-__ledger_done() {
-  [ -r "${1:-}" ] || { printf 0; return 0; }
-  awk '/^Task [0-9]+: complete/ { split($0, a, /[: ]+/); seen[a[2] + 0] = 1 }
-       END { n = 0; for (k in seen) n++; printf "%d", n }' "$1"
-}
-
-# __plan_total <plan>: the number of "### Task N:" headings; 0 when the
-# plan is unreadable.
-__plan_total() {
-  [ -r "${1:-}" ] || { printf 0; return 0; }
-  awk '/^### Task [0-9]+:/ { n++ } END { printf "%d", n }' "$1"
-}
-
-# __ledger_plan <ledger>: the plan's physical absolute path, or empty. From the plan-path file next to
-# the ledger (superpowers' sdd-workspace), else the ledger's first line "# SDD ledger — plan: <path>".
-# A relative path is tried against the ledger's repo root, then the ledger's directory.
-__ledger_plan() {
-  local __dir __root __cand __rel __base
-  [ -n "${1:-}" ] || return 0
-  __dir="$(dirname "$1")"
-  __root="$(git -C "$__dir" rev-parse --show-toplevel 2>/dev/null)" || __root=''
-  for __rel in \
-    "$( [ -r "$__dir/plan-path" ] && head -n 1 "$__dir/plan-path" | tr -d '\r' )" \
-    "$( [ -r "$1" ] && head -n 1 "$1" | tr -d '\r' | sed -n 's/^# SDD ledger — plan: //p' )"
-  do
-    [ -n "$__rel" ] || continue
-    case "$__rel" in
-      /*) __cand="$__rel"; [ -f "$__cand" ] || continue ;;
-      *)
-        if [ -n "$__root" ] && [ -f "$__root/$__rel" ]; then __cand="$__root/$__rel"
-        elif [ -f "$__dir/$__rel" ]; then __cand="$__dir/$__rel"
-        else continue
-        fi ;;
-    esac
-    __base="$(basename "$__cand")"
-    __dir="$(cd "$(dirname "$__cand")" 2>/dev/null && pwd -P)" || continue
-    printf '%s/%s' "$__dir" "$__base"
-    return 0
-  done
-  return 0
-}
-
 # __budget_units <hist> <current_line> <accounts_text>: "<n> <win>" (the smaller window, 5h on a
 # tie) or "unknown -", no trailing newline. Read-only. <current_line> is the helper's `current` line,
 # <accounts_text> its `accounts` output.

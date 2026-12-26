@@ -7,6 +7,7 @@
 # same file). Usage: smart-compact-forced.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib/isolation.sh"
 source "$TESTS_DIR/lib/rows.sh"
+source "$TESTS_DIR/lib/peer-prompts.sh"
 SRC="$TESTS_DIR/../ansible/roles/claude_code/files"
 T="$(mktemp -d)"
 # (#143) a key is followed by its CR only once the box shows what was typed: the fake tmux draws it
@@ -182,6 +183,12 @@ reset; box empty "2 1 0"; seq_set "switch 2"
 send UserPromptSubmit --arg prompt '<task-notification>shell done</task-notification>'
 ck "handback-out" "$(ctx UserPromptSubmit)" "$(out)"
 hw_all "handback-state" "phase=queued interrupted=1"
+for m in "$PEER_MESSAGE" "$PEER_NOTICE"; do
+  reset; box empty "2 1 0"; seq_set "switch 2"
+  send UserPromptSubmit --arg prompt "$m"
+  ck "peer-start [${m:0:14}]" "$(ctx UserPromptSubmit)|$EXP_COMPACT|no prompt kept" "$(out)|$(keys)|$([ -e "$SDIR/smart-compact-prompt" ] && echo "prompt kept" || echo "no prompt kept")"
+  hw_all "peer-start-state [${m:0:14}]" "phase=queued interrupted=1"
+done
 
 # ---- falling back to the direct switch ----
 # The first gate call only names account 2 (the flow is refused, nothing is
@@ -231,6 +238,9 @@ for ph in to-compact compacting; do
   send UserPromptSubmit --arg prompt '<task-notification>shell done</task-notification>'
   ic_pass "ic-$ph-handback" "$ph"
   [ -f "$SDIR/turn_start" ] && pass "ic-$ph-handback-stamp" "turn_start" || bad "ic-$ph-handback-stamp" "turn_start" "missing"
+  reset; box empty "2 1 0"; seq_set "switch 2" "switch 2" "switch 2"; ic_state phase=$ph
+  send UserPromptSubmit --arg prompt "$PEER_MESSAGE"
+  ic_pass "ic-$ph-peer" "$ph"
 done
 reset; box empty "2 1 0"; seq_set "switch 2" "switch 2" "switch 2"; ic_state phase=to-compact
 send PreToolUse --arg tool_name Bash

@@ -3,6 +3,7 @@
 # the fakes' environment and the helpers below; the caller ends with `exit $fail`.
 source "$(dirname "${BASH_SOURCE[0]}")/isolation.sh"
 source "$TESTS_DIR/lib/rows.sh"
+source "$TESTS_DIR/lib/peer-prompts.sh"
 SRC="$TESTS_DIR/../ansible/roles/claude_code/files"
 T="$(mktemp -d)"
 env -i sleep 3600 & CLEAN_PID=$!

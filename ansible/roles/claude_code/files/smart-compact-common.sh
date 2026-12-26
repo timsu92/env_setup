@@ -71,8 +71,9 @@ SMART_COMPACT_CONTINUE_TEXT='繼續'
 SMART_COMPACT_DRAFT_BLOCK_REASON='smart compact 正在自動送出 /compact 或「繼續」，這段輸入框草稿沒有送給 model，已經原樣放回輸入框。'
 
 # Not the planned flow's text, which says the user is away and to go on: the user may well be at
-# this idle session, and nothing is typed into it after this compact.
-SMART_COMPACT_NUDGE_COMPACT_TEXT='這次 compact 是因為這台機器要切換帳號，趁這個 session 的 cache 還熱先壓縮，不是使用者要求的。摘要請保留目前做到哪裡、完成了什麼，以及每一個還在等使用者回答的問題。compact 之後不要開始新的工作，等使用者的下一個指令。'
+# this idle session, and nothing is typed into it after this compact. Nor does it say to wait for the
+# user: a message from another session has to be acted on right after this compact.
+SMART_COMPACT_NUDGE_COMPACT_TEXT='這次 compact 是因為這台機器要切換帳號，趁這個 session 的 cache 還熱先壓縮，不是使用者要求的。摘要請保留目前做到哪裡、完成了什麼，以及每一個還在等使用者回答的問題。'
 
 # ---- context size ----
 # __context_ready <transcript_path>: 0 when the main conversation's context (input, cache read and
@@ -571,10 +572,14 @@ __proc_claude_alive() {
   [ -z "${SC_CLAUDE_START:-}" ] || [ "$(__proc_start "$__pid")" = "$SC_CLAUDE_START" ]
 }
 
-# __is_handback <prompt>: true for a prompt Claude Code submits itself (a background agent's hand-back,
-# a background shell's notice). Both flows use it, so they agree on which prompts are the user's.
+# __is_handback <prompt>: true for a prompt Claude Code submits itself: a background agent's hand-back, a
+# background shell's notice, a message another session sent with SendMessage, the notice about a message this
+# session sent. Blocked, such a prompt is lost: Claude Code does not put it back into the box. Both flows use it,
+# so they agree on which prompts are the user's. Only the start is looked at: the user may quote one.
 __is_handback() {
-  case "${1:-}" in '<agent-message '*|'<task-notification>'*) return 0 ;; esac
+  case "${1:-}" in
+    '<agent-message '*|'<task-notification>'*|'<cross-session-message '*|'[Cross-session delivery notice] '*) return 0 ;;
+  esac
   return 1
 }
 

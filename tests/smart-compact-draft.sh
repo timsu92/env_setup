@@ -511,6 +511,10 @@ cc_reset; hold_on
 send UserPromptSubmit --arg prompt '<task-notification> done'
 ck hold-handback-not-blocked "out= kept=" "out=$(out) kept=$(cat "$SDIR/smart-compact-prompt" 2>/dev/null)"
 hold_off
+cc_reset; hold_on
+send UserPromptSubmit --arg prompt "$PEER_MESSAGE"
+ck hold-peer-not-blocked "out= kept=" "out=$(out) kept=$(cat "$SDIR/smart-compact-prompt" 2>/dev/null)"
+hold_off
 # unhold (SIGTERM to the held hook): the hold ends and nothing is sent, the prompt stays where Claude Code put it
 cc_reset; hold_on
 send UserPromptSubmit --arg prompt 'fix the bug'
@@ -576,6 +580,11 @@ send UserPromptSubmit --arg prompt '<task-notification> done'
 ck own-wait-handback-not-blocked "out= kept= interrupted=1" "out=$(out) kept=$(cat "$SDIR/smart-compact-prompt" 2>/dev/null) interrupted=$(hw interrupted)"
 hold_off
 ck own-wait-handback-continue "keys=繼續${NL}<CR>" "keys=$(keys)"
+cc_reset; own_on
+send UserPromptSubmit --arg prompt "$PEER_MESSAGE"
+ck own-wait-peer-not-blocked "out= kept= interrupted=1" "out=$(out) kept=$(cat "$SDIR/smart-compact-prompt" 2>/dev/null) interrupted=$(hw interrupted)"
+hold_off
+ck own-wait-peer-continue "keys=繼續${NL}<CR>" "keys=$(keys)"
 # (review focus) a TERM ends the wait (unhold): nothing sent, the prompt file gone, the prompt stays in the box
 cc_reset; own_on
 send UserPromptSubmit --arg prompt 'fix the bug'

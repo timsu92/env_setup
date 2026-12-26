@@ -1127,7 +1127,12 @@ __forced_continue_draft() {
     [ "$rc" = 0 ] && break
     if [ "$rc" = 1 ] && [ "$BOX_LOOK_WHY" != unsure ]; then
       __forced_cont_pause 0
-      __forced_note "繼續 not sent (input box: $([ "$BOX_LOOK_WHY" = slash ] && echo 'a draft that starts with /' || echo "$BOX_LOOK_WHY"))"
+      case "$BOX_LOOK_WHY" in
+        slash) f='a draft that starts with /' ;;
+        handback) f='a draft that starts like a prompt Claude Code submits itself' ;;
+        *) f="$BOX_LOOK_WHY" ;;
+      esac
+      __forced_note "繼續 not sent (input box: $f)"
       return 0
     fi
     if [ "$(date +%s)" -ge "$end" ] || ! __forced_cont_standby; then

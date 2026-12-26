@@ -507,6 +507,8 @@ nr_state; send UserPromptSubmit --arg prompt 'next thing'
 ck not-resent-cleared-by-prompt "0" "$(hw not_resent)"
 nr_state; send UserPromptSubmit --arg prompt '<task-notification> bg done </task-notification>'
 ck not-resent-kept-by-handback "1" "$(hw not_resent)"
+nr_state; send UserPromptSubmit --arg prompt "$PEER_MESSAGE"
+ck not-resent-kept-by-peer "1" "$(hw not_resent)"
 nr_state; send PreCompact --arg trigger manual
 ck not-resent-cleared-by-precompact "0" "$(hw not_resent)"
 nr_state; send PreToolUse --arg tool_name Bash

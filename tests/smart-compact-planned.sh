@@ -5,6 +5,7 @@
 source "$(dirname "${BASH_SOURCE[0]}")/lib/isolation.sh"
 source "$TESTS_DIR/lib/rows.sh"
 source "$TESTS_DIR/lib/progress.sh"
+source "$TESTS_DIR/lib/peer-prompts.sh"
 SRC="$TESTS_DIR/../ansible/roles/claude_code/files"
 T="$(mktemp -d)"
 # (#143) a key is followed by its CR only once the box shows what was typed: the fake tmux draws it
@@ -424,6 +425,17 @@ for ph in armed stopped; do
   st_all "task-notification-$ph" "phase=$ph dirty=3 skip=1 suppress=0"
 done
 no_stdout "task-notification-quiet"
+for ph in standby armed stopped paused to-compact compacting waiting continuing; do
+  for m in "$PEER_MESSAGE" "$PEER_NOTICE"; do
+    set_state phase=$ph dirty=3 skip=1
+    want="$(cat "$SDIR/smart-compact-state")"
+    send UserPromptSubmit --arg prompt "$m"
+    ck "peer-$ph [${m:0:14}]" "$want|rc=0 out=" "$(cat "$SDIR/smart-compact-state")|rc=$RC out=$(cat "$T/out")"
+  done
+done
+set_state phase=stopped dirty=3
+send UserPromptSubmit --arg prompt "what is this? $PEER_MESSAGE"
+st_all "peer-quoted-by-user" "phase=paused dirty=4"
 
 # ---- PreCompact ----
 set_state phase=to-compact dirty=0
@@ -1401,6 +1413,11 @@ seed 20
 idle draft "7 1 0" inputbox_fail=0
 ck "idle-draft-nothing-sent" "" "$(sent)"
 st_all "idle-draft-paused" "phase=paused kind=planned suppress=0 inputbox_fail=0"
+for d in "${HANDBACK_DRAFTS[@]}"; do
+  printf '  draft stashed · ctrl+s to restore\n%s\n❯%s%s\n%s\n' "$RULE" "$NB" "$d" "$RULE" > "$T/screen-handback"
+  idle handback "7 2 0"
+  ck "idle-handback-draft [${d:0:14}]" "sent= phase=paused" "sent=$(sent) phase=$(st phase)"
+done
 # a queued message (#101) is the user speaking too: paused, nothing sent (the box was read fine)
 printf '%s\n%s\n%s\n❯%sPress up to edit queued messages\n%s\n' '❯ during-hook' '  ⎿  Queued · ctrl+x ctrl+s to send now' "$RULE" "$NB" "$RULE" > "$T/screen-queued"
 idle queued "2 3 0" inputbox_fail=0

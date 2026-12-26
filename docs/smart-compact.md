@@ -876,7 +876,7 @@ compact 後的 context 本來就還有約 83k 到 133k，context 不到 200000 �
    - D 的 pane 停在 tmux 的 copy mode 時，D 的使用者可能正在捲動或框選，退出會把畫面跳回最底下，所以照強制流程的規則等使用者閒置 (〈hook 靠打字進輸入框來 compact 與送「繼續」〉)。還沒閒置的那一圈框算 `unsure`，不送任何鍵、不記 `sent` 也不記 `skipped`，這一輪照常等 D。閒置計時記在 D 自己的 session 目錄 (`smart-compact-copy-mode`)，所以下一圈不論是哪一個 gate 來看，都接著同一個計時。從使用者最後一次移動游標、捲動或框選起滿 `SMART_COMPACT_TMUX_COPY_MODE_IDLE_SEC` (120 秒) 之後的第一次看框，才送 `-X cancel` 退出，接著照上面的規則送。D 的使用者自己退出的話，下一圈就照常送。cache 快冷掉的 D 也一樣等，因為快冷掉的門檻 (1 小時的 TTL 是 10.8 分鐘) 遠比閒置時間長。看完框到送完鍵之間才進入 copy mode 時也不退出：Ctrl+S 之後等框變空的那一步，以及送出輸入框草稿的每一步，都照故事 2 的規則等 copy mode，最多 `SMART_COMPACT_SEND_COPY_MODE_MAX_SEC` (600 秒)。這些步驟都在下面說的脫離背景程序裡做，所以 gate 不會跟著等，佔住的 `sent` 過期後別的 gate 也因為背景程序還在而不會再送一次 (測試列 `nudge-copy-mode-*`、`nudge-stash-copy-mode-*`，e2e `nudge-copy-mode`)
    - 兩個等待中的 gate 同時挑到 D 時，第二個在鎖底下看到第一個的 `sent`，所以只送一次 (測試列 `nudge-two-waiters-one-send`)，框裡有輸入框草稿時 Ctrl+S 也只有一次 (測試列 `nudge-two-waiters-one-stash`)
 5. **D compact**：D 閒著，`/compact` 立刻執行。`PreCompact` 把 D 記成 `compacting`，D 的計畫流程如果在 `armed`，這時接手 (回到 `standby` 並設 suppress)。`PostCompact` 記 `compacted`，因為這不是 D 自己流程的 compact，D 被擋住直到這一輪結束 (故事 14)
-6. **這一輪結束，D 回到 `standby`，什麼都不送**：D 在 compact 之前就閒著，沒有做到一半的回合要接，所以跟之前一樣停在輸入框。之後使用者打的字，或別的 session 用 SendMessage 傳來的訊息 (故事 2〈由 handback 觸發時不擋，只要求停下〉)，都照常讓它開始一個回合
+6. **這一輪結束，D 回到 `standby`，什麼都不送**：D 在 compact 之前就閒著，沒有做到一半的回合要接，所以跟之前一樣停在輸入框。之後使用者打的字，或別的 session 用 SendMessage 傳來的訊息 (故事 2〈由 handback 觸發時不擋，只要求停下〉)，都照常讓它開始一個回合 (e2e `nudge-peer-report`)
 
 **送了之後一直沒開始 compact**：`sent` 期間 D 仍在名單上。120 秒內沒變成 `compacting` 就視為鍵遺失，下一圈的 gate 重新看輸入框再送一次 (看到自己的文字只補 Enter)。
 

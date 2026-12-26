@@ -621,6 +621,54 @@ s_nudge_send_hold_prompt() {
   ok "the stash never reached the model" bash -c '! grep -qF "STASH saved" "$1"' _ "$E/requests.log"
   ok "the draft never reached the model" bash -c '! grep -qF "DRAFT " "$1"' _ "$E/requests.log"
 }
+# an idle session that waits for other sessions' reports gets a nudge's compact, then another real Claude Code session
+# sends it one with SendMessage: it starts a turn by itself (the test presses no key in it), and the compact's
+# instructions held nothing that tells it to stop. The second report comes with the account over the threshold, so it
+# starts the forced flow, and still has to reach the model.
+# The peer runs without hooks: events.log then holds only this session's events, and past the threshold no gate
+# blocks the peer's own prompt.
+_report() {  # <text>: the peer sends it
+  ctl "$(jq -nc --arg to "$1" --arg m "$2" '{input_tokens: 210000, tool_when: "SENDREPORT", tool_name: "SendMessage",
+    tool_input: {to: $to, summary: "owner report", message: $m}}')"
+  PANE=peer submit "SENDREPORT please"
+}
+# _got_report <text>: a request to the model held another session's message with this text
+_got_report() { grep -Eq "<cross-session-message [^>]*>.{1,4}$1" "$E/requests.log"; }
+_dirty() { state | sed -n 's/^dirty=//p'; }
+s_nudge_peer_report() {
+  local sid name d n
+  e2e_setup; e2e_launch
+  big_context
+  sid="$(events SessionStart .session_id | tail -n1 | tr -d '"')"
+  name="$(jq -r --arg s "$sid" 'select(.sessionId == $s) | .name' "$CL"/sessions/*.json)"
+  printf '{"disableAllHooks":true}\n' > "$E/peer-settings.json"
+  PANE=peer E2E_ARGS="--settings $E/peer-settings.json" e2e_launch || { bad "$SCEN" "peer" "did not start"; return; }
+  printf 'started %s\n' "$(date +%s)" > "$(_board)"
+  _nudge
+  wait_event 60 PostCompact 1 || bad "$SCEN" "PostCompact" "none in 60 s"
+  _round_clear
+  e2e_wait 20 idle || bad "$SCEN" "idle" "box did not settle"
+  e2e_wait 20 _state_has '^phase=standby$' || bad "$SCEN" "standby" "$(state | grep ^phase=)"
+  ok "the nudge compacted it once" test "$(compacts)" = 1
+  ok "the compact's instructions say why and what to keep" grep -Eq '這次 compact 是因為這台機器要切換帳號.*每一個還在等使用者回答的問題' <(grep 'TEXT ONLY' "$E/requests.log")
+  ok "the compact's instructions do not tell it to stop" bash -c '! grep "TEXT ONLY" "$1" | grep -Eq "不要開始|等使用者的下一個指令"' _ "$E/requests.log"
+  d="$(_dirty)" n="$(nevents Stop)"
+  _report "$name" "REPORT one is done"
+  ok "the report started a turn by itself" wait_event 20 Stop $((n + 1))
+  snap report-one
+  ok "the model got the report" _got_report "REPORT one is done"
+  ok "the hook got it with the tag first" test "$(events UserPromptSubmit .prompt | tail -n1 | cut -c1-24)" = '"<cross-session-message '
+  eq "the planned flow did not take it as the user speaking" "$d" "$(_dirty)"
+  e2e_wait 20 idle
+  threshold
+  _report "$name" "REPORT two is done"
+  wait_event 40 PostCompact 2 || bad "$SCEN" "second PostCompact" "none in 40 s"
+  ok "over the threshold the report still reached the model" _got_report "REPORT two is done"
+  ok "繼續 went out after the forced compact" e2e_wait 30 _cont_sent
+  e2e_wait 20 idle
+  snap after
+  ok "the forced flow compacted once more and switched once" test "$(compacts)/$(switched)" = 2/1
+}
 # 繼續 after the compact past a draft in the box, the stash slot empty (#135): single line, paste, image
 s_continue_single_nostash() { _sd_setup busy d_single nostash; _sd_check nostash; }
 s_continue_paste_nostash() { _sd_setup busy d_paste nostash; _sd_check nostash; }

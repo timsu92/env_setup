@@ -525,7 +525,7 @@ for arg in "" "x" "12a"; do
 done
 ck nearly-cold-pct 18 "$(icx 'printf %s "$SMART_COMPACT_NUDGE_SOON_PCT"')" "the threshold is 18 percent"
 
-ck nudge-text "這次 compact 是因為這台機器要切換帳號，趁這個 session 的 cache 還熱先壓縮，不是使用者要求的。摘要請保留目前做到哪裡、完成了什麼，以及每一個還在等使用者回答的問題。compact 之後不要開始新的工作，等使用者的下一個指令。" "$NTXT" "the text __round_nudge types is the one the ticket gives"
+ck nudge-text "這次 compact 是因為這台機器要切換帳號，趁這個 session 的 cache 還熱先壓縮，不是使用者要求的。摘要請保留目前做到哪裡、完成了什麼，以及每一個還在等使用者回答的問題。" "$NTXT" "the text __round_nudge types: why the compact happens and what the summary keeps, nothing that tells the session to stop afterwards"
 
 nfresh; board "started $NOW"
 nudge "$NOW"
@@ -896,6 +896,17 @@ ck nudge-half-sent-resubmitted "0|1|1|session sidB sent $NOW" "$(sent %5)|$(crs)
 mdraft "/compact $NTXT but with something else after it"
 mnudge "$NOW"
 ck nudge-other-draft-stashed "C-s|/compact|<CR>|session sidB sent <t>" "$(k5 | tr '\n' '|')$(bsbt)" "a different draft in sidB's box (it only starts like the nudge): no lone CR, it is stashed like any other draft and the nudge goes in"
+# (a /compact the user typed is a draft like any other, bare or with a text of its own: only the nudge's goes out)
+for own in '/compact' '/compact 保留測試結果' '/compact 這次 compact 是因為這台機器要切換帳號'; do
+  mdraft "$own"
+  mnudge "$NOW"
+  ck "nudge-own-compact-stashed-${own#/compact}" "C-s|/compact|<CR>|session sidB sent <t>|/compact $NTXT|<CR>|$own" "$(k5 | tr '\n' '|')$(bsbt)|$(paste -sd'|' "$CC/submitted")|$(cc_stash)" \
+    "sidB's box holds the user's own '$own': stashed, never submitted, only the nudge's /compact goes out"
+  msend "$own"
+  mnudge "$NOW"; nsend_done
+  ck "nudge-own-compact-stash-taken-${own#/compact}" "|started $NOW|yes|$own|" "$(k5 | tr '\n' '|')|$(bd)|$(in_waiting "$NOW")|$(cc_rows)|$(cat "$CC/submitted" 2>/dev/null)" \
+    "the user's own '$own' under a stash hint: no key at all, no mark, the box as it was"
+done
 nfresh; board "started $NOW" "session sidB sent $((NOW - 30))"; half_sent "/compact $NTXT"
 nudge "$NOW"
 ck nudge-half-sent-fresh "0|session sidB sent $((NOW - 30))" "$(keys5)|$(bsb)" "the half-sent nudge is there but sent is 30 s old: no CR yet"

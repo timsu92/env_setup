@@ -848,7 +848,7 @@ compact 後的 context 本來就還有約 83k 到 133k，context 不到 200000 �
 **登記板**：`session D sent` → `session D compacting` → `session D compacted`
 
 1. **誰送**：每個在等名單的 gate 每一圈 (15 秒) 都送一次 nudge，包括 `PostCompact` 裡等其他 session 的 gate、因為登記板而暫停的 `PreToolUse` gate (故事 10 的 C)，以及被擋住的 hook 裡的 gate。名單空的時候不送。強制切換開始的一輪，帶 `defer` 的那一步不送，所以要等到第一個不帶 `defer` 的 gate 開始等名單才有人送。另外，帳號可用的 gate 每 120 秒確認一次這一輪還要不要切 (故事 15，全機只有一個 gate 問)，`planned` 說 `switch` 時這個 gate 也照同樣的規則送一次 nudge。發起一輪的 session 被 unhold 之後 (故事 18)，可能沒有任何 gate 在等名單，閒置的 session 就靠這個 120 秒的確認才有人送
-2. **什麼時候送**：送了之後 D 會停著等使用者回來，所以不急的 D 要等名單上正在工作的 session 也開始 compact 了才送，以免 D 早早停下而別人還要做很久。cache 快冷掉的 D 等不了，馬上送：
+2. **什麼時候送**：D compact 完會被擋到這一輪結束 (故事 14)，期間使用者打的字與別的 session 傳來的訊息都排著，所以不急的 D 要等名單上正在工作的 session 也開始 compact 了才送，以免 D 早早被擋住而別人還要做很久。cache 快冷掉的 D 等不了，馬上送：
    - **cache 快冷掉的立刻送**：D 的 cache 剩下的時間不超過 TTL 的 18% (1 小時是 10.8 分鐘，`SMART_COMPACT_NUDGE_SOON_PCT`)，等待中的 gate 下一圈就送，不管別人在不在工作。依據是 Claude Code 的 idleCompaction 在 cache 剩 10% 時自己 compact (用量接近上限時跳過)，gate 120 秒一次的確認約佔 3.3%，再留約 5% 餘裕
    - **其餘的等正在工作的 session**：名單上每個 `status` 是 `busy` 的 session 在登記板上都已經是 `compacting` (不到 900 秒) 才送，`compacted`、`exempt`、`skipped` 的與在這個窗口下了 `/smart-compact-skip` 的本來就不在名單上 (點名就把它們排除了)。登記板上是 `sent` 或超過 900 秒的 `compacting` 都還算在工作。卡在對話框的 (`status` 是 `waiting`，故事 12)、phase 是 `paused` 的、`standby` 或 `armed` 而帶著 pause 旗標的 (故事 20) 不算在內，因為它們不會自己 compact，算進來的話閒置 session 只能等到 cache 快冷掉。送鍵的 gate 自己的 session 也照這個規則
    - **送鍵的 gate 自己的 session 也算**：名單從不列出自己，但自己是 `busy`、還需要 compact、登記板上沒有標記 (或只有 `sent`) 時一樣算在工作。等名單的 gate 都先把自己記成 `compacted` 或 `skipped`，所以只有帳號可用、正在工作的 session 做 120 秒確認時會碰到這種情況
@@ -863,13 +863,13 @@ compact 後的 context 本來就還有約 83k 到 133k，context 不到 200000 �
    - 它沒有在這個窗口下 `/smart-compact-skip` (故事 4)。挑完到送鍵之間它才下 skip 的話，送鍵前在機器鎖底下再看一次，就不送也不記 (測試列 `nudge-skip-after-pick`)
    - cache 快冷掉，或沒有正在工作的 session 擋著 (見步驟 2)
 4. **一個一個看輸入框再送**：每個候選先在鎖外檢查輸入框，再拿機器鎖重讀登記板，確認還沒人送，然後：
-   - 框是 `empty` 或 `placeholder` 時，打入 `/compact ` 加 `SMART_COMPACT_NUDGE_COMPACT_TEXT`，等框顯示出整段文字才按 Enter (見〈打完字，等框顯示出那段文字才按 Enter〉，nudge 在登記板的鎖裡打字，所以只等 3 秒)，Enter 送出了才記 `session D sent`。3 秒內框沒顯示出來就不按 Enter 也不記，下一圈看到框裡正好是這段文字時只補 Enter。這段摘要指示說明這次 compact 是因為機器要切帳號、不是使用者要求的，並要求 compact 之後不要開始新工作，等使用者的下一個指令
+   - 框是 `empty` 或 `placeholder` 時，打入 `/compact ` 加 `SMART_COMPACT_NUDGE_COMPACT_TEXT`，等框顯示出整段文字才按 Enter (見〈打完字，等框顯示出那段文字才按 Enter〉，nudge 在登記板的鎖裡打字，所以只等 3 秒)，Enter 送出了才記 `session D sent`。3 秒內框沒顯示出來就不按 Enter 也不記，下一圈看到框裡正好是這段文字時只補 Enter。這段摘要指示說明這次 compact 是因為機器要切帳號、不是使用者要求的，並要求摘要保留做到哪裡與每一個還在等使用者回答的問題。它不叫 D 停下來等使用者，因為 D 可能在等別的 session 回報，照著等的話，compact 之後收到回報也不會處理
    - 框是 `draft` 時照下面〈框裡有輸入框草稿時，暫存位空著就用 Ctrl+S，被占用就送出輸入框草稿，這一輪照常等它〉先在鎖底下記 `sent` 佔住，再把輸入框草稿移開或送出、送 `/compact`，這一輪照常等它。例外是框裡的文字剛好是這段 nudge (去掉空白後相同)，代表上次文字送到了而 Enter 沒送到，這時只補送 Enter 並記 `sent`
    - 框是 `dialog` (對話框開著)、`queued` (上方有排隊的訊息) 或 `unsure` (例如找不到框) 時什麼都不做也不記，下一圈再看
    - D 的 pane 停在 tmux 的 copy mode 時，D 的使用者可能正在捲動或框選，退出會把畫面跳回最底下，所以照強制流程的規則等使用者閒置 (〈hook 靠打字進輸入框來 compact 與送「繼續」〉)。還沒閒置的那一圈框算 `unsure`，不送任何鍵、不記 `sent` 也不記 `skipped`，這一輪照常等 D。閒置計時記在 D 自己的 session 目錄 (`smart-compact-copy-mode`)，所以下一圈不論是哪一個 gate 來看，都接著同一個計時。從使用者最後一次移動游標、捲動或框選起滿 `SMART_COMPACT_TMUX_COPY_MODE_IDLE_SEC` (120 秒) 之後的第一次看框，才送 `-X cancel` 退出，接著照上面的規則送。D 的使用者自己退出的話，下一圈就照常送。cache 快冷掉的 D 也一樣等，因為快冷掉的門檻 (1 小時的 TTL 是 10.8 分鐘) 遠比閒置時間長。看完框到送完鍵之間才進入 copy mode 時也不退出：Ctrl+S 之後等框變空的那一步，以及送出輸入框草稿的每一步，都照故事 2 的規則等 copy mode，最多 `SMART_COMPACT_SEND_COPY_MODE_MAX_SEC` (600 秒)。這些步驟都在下面說的脫離背景程序裡做，所以 gate 不會跟著等，佔住的 `sent` 過期後別的 gate 也因為背景程序還在而不會再送一次 (測試列 `nudge-copy-mode-*`、`nudge-stash-copy-mode-*`，e2e `nudge-copy-mode`)
    - 兩個等待中的 gate 同時挑到 D 時，第二個在鎖底下看到第一個的 `sent`，所以只送一次 (測試列 `nudge-two-waiters-one-send`)，框裡有輸入框草稿時 Ctrl+S 也只有一次 (測試列 `nudge-two-waiters-one-stash`)
 5. **D compact**：D 閒著，`/compact` 立刻執行。`PreCompact` 把 D 記成 `compacting`，D 的計畫流程如果在 `armed`，這時接手 (回到 `standby` 並設 suppress)。`PostCompact` 記 `compacted`，因為這不是 D 自己流程的 compact，D 被擋住直到這一輪結束 (故事 14)
-6. **這一輪結束，D 回到 `standby`，什麼都不送**：D 的 agent 照 compact 的指示停著，等使用者回來
+6. **這一輪結束，D 回到 `standby`，什麼都不送**：D 在 compact 之前就閒著，沒有做到一半的回合要接，所以跟之前一樣停在輸入框。之後使用者打的字，或別的 session 用 SendMessage 傳來的訊息，都照常讓它開始一個回合
 
 **送了之後一直沒開始 compact**：`sent` 期間 D 仍在名單上。120 秒內沒變成 `compacting` 就視為鍵遺失，下一圈的 gate 重新看輸入框再送一次 (看到自己的文字只補 Enter)。
 
@@ -903,7 +903,7 @@ D 的框裡有使用者打到一半的字時，送鍵的 gate 看框的方式跟
 - **輸入框草稿送出了而 `/compact` 沒有** (例如使用者在打字而控制端放棄)：送出的輸入框草稿一樣被擋下放回，`sent` 留著當作退避，120 秒後才再試
 - **鍵送不出去，或送出輸入框草稿的流程一個鍵都沒按**：把原本那一行放回去，下一圈再試
 
-**用 Ctrl+S 移開的輸入框草稿回來後只比對**：截下的行存進 D 自己 session 目錄的 `smart-compact-draft`，多記一行這一輪的代號與時間。D 的 `PostCompact` 只認得有這一行的檔案，登記板已經是另一輪，或時間已經超過 900 秒 (送了之後 D 一直沒有 compact) 時當成過期的，一樣用掉、交給背景程序照上面的規則看框，說明多一行它來自較早一輪，因為新規則下唯一會按的鍵是空框的 Ctrl+S，對不相干的框也不會蓋掉東西，沒有這一行的是強制流程自己的檔案，不去動它。D compact 完，`PostCompact` 被擋到這一輪結束 (步驟 5)，結束之後 Claude Code 才把它放回框裡，所以 D 的 `PostCompact` 結束前照故事 2 開一個背景程序，等它回來再比對，說明寫進 `smart-compact-restore.log`。不按 Enter，也不送「繼續」，因為 D 的 agent 本來就照 compact 的指示停著。這一輪在 D compact 之前就結束時沒有擋，一樣在回來後比對。檔案裡的 mode 不是 `stash` 時不比對。部署前的版本留下的 `retype`、`retype-pending` 檔 (輸入框草稿被清出框外) 也不打回，但說明裡寫出它記下的備份 (`saved=`)，沒有備份而有原文 (`text=`) 時先存一份再寫出路徑
+**用 Ctrl+S 移開的輸入框草稿回來後只比對**：截下的行存進 D 自己 session 目錄的 `smart-compact-draft`，多記一行這一輪的代號與時間。D 的 `PostCompact` 只認得有這一行的檔案，登記板已經是另一輪，或時間已經超過 900 秒 (送了之後 D 一直沒有 compact) 時當成過期的，一樣用掉、交給背景程序照上面的規則看框，說明多一行它來自較早一輪，因為新規則下唯一會按的鍵是空框的 Ctrl+S，對不相干的框也不會蓋掉東西，沒有這一行的是強制流程自己的檔案，不去動它。D compact 完，`PostCompact` 被擋到這一輪結束 (步驟 5)，結束之後 Claude Code 才把它放回框裡，所以 D 的 `PostCompact` 結束前照故事 2 開一個背景程序，等它回來再比對，說明寫進 `smart-compact-restore.log`。不按 Enter，也不送「繼續」，因為 D 在 compact 之前就閒著，沒有做到一半的回合要接。這一輪在 D compact 之前就結束時沒有擋，一樣在回來後比對。檔案裡的 mode 不是 `stash` 時不比對。部署前的版本留下的 `retype`、`retype-pending` 檔 (輸入框草稿被清出框外) 也不打回，但說明裡寫出它記下的備份 (`saved=`)，沒有備份而有原文 (`text=`) 時先存一份再寫出路徑
 
 **有輸入框草稿的 session 之後自己 compact**：用 Ctrl+S 移不開輸入框草稿而記成 `skipped` 的 session，`skipped` 只代表這一輪不等它。它之後自己 compact 時，`PreCompact` 會把 `skipped` 改成 `compacting`，這一輪又會等它 compact 完。
 
@@ -959,7 +959,7 @@ suppress 不會讓 session 離開名單，`/smart-compact-skip` 會 (故事 9)�
 - **不屬於任何流程的 compact**：使用者的 `/compact`、Claude Code 的 auto-compact、別的 session 送的 `/compact`，到 `PostCompact` 時 phase 是 `standby`。強制流程把 phase 改成 `waiting`、`kind=forced`、`held=1`，`pc_pid` 寫自己，然後擋住
 - **計畫流程在 `armed`、`stopped`、`continuing` 時的外來 compact 也被擋住**：`PreCompact` 一定比 `PostCompact` 先到，計畫流程在 `PreCompact` 就接手 (回到 `standby` 並設 suppress)，所以到 `PostCompact` 時 phase 已經是 `standby`，照上一條擋住，放開時保留 suppress
 - **被擋住的 hook 也替這一輪做決定**：在等名單的 gate 可能都不在了 (例如故事 9 的 A 被使用者打斷而結束 `PostCompact`)，名單清空後總要有人切換。所以擋到一輪結束的等待第一次與之後每 120 秒先以 planned 模式呼叫 gate (`planned` 說 `switch` 就加入這一輪、等名單、切換)，登記板還在就再呼叫一般的 gate (帳號用完就加入強制的一輪，帳號可用就照全機的節流問 `planned`，`stay` 就結束這一輪)。helper 出錯不算結束，繼續擋 (測試列 `hold-last-participant-switches`)
-- **這一輪結束時**：自己流程的 compact 照故事 1、2 送後續的鍵。不屬於流程的 compact 回到 `standby`，不送「繼續」，只送回擋住期間被擋下的 prompt (見下面〈使用者對被擋住的 session 說話〉)。spec C 假設 auto-compact 那個回合在 hook 結束後由 Claude Code 自己接著做 (沒有實測)，另外兩種等使用者的下一句話
+- **這一輪結束時**：自己流程的 compact 照故事 1、2 送後續的鍵。不屬於流程的 compact 回到 `standby`，不送「繼續」，只送回擋住期間被擋下的 prompt (見下面〈使用者對被擋住的 session 說話〉)。spec C 假設 auto-compact 那個回合在 hook 結束後由 Claude Code 自己接著做 (沒有實測)，另外兩種停在輸入框，等下一則 prompt
 - **其他結束擋住的方式**：`smart-compact unhold` (故事 18)、kill 那個 `PostCompact` hook、claude 本身結束、`SessionStart`。這幾種都不送任何鍵
 - **沒有登記板時**：不擋也不改 phase，跟 spec C 之前一樣，只處理 nudge 用 Ctrl+S 移開的輸入框草稿 (回來後比對，故事 11)
 - **接手之後的手動 compact**：`PreCompact` 時登記板已經存在，計畫流程就不把它當成自己的 compact，phase 維持 `standby`，照上面「不屬於任何流程的 compact」擋住 (故事 4 的〈接手之後在同一個窗口自己 `/compact`…〉)

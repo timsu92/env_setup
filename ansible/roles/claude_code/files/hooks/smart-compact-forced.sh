@@ -1119,7 +1119,7 @@ __forced_continue_draft() {
   while :; do
     __proc_claude_alive || { __forced_cont_pause 0; __forced_note "claude is gone, nothing typed"; return 0; }
     # (a prompt of the user's bumps dirty over the last look: it went in while this looked again, so the session goes on
-    # without 繼續; a ledger record lowers it, which is no prompt)
+    # without 繼續; a recorded unit lowers it, which is no prompt)
     __state_read "$SDIR"
     if [ "${SC_dirty:-0}" -gt "${dirty:-0}" ] 2>/dev/null; then __forced_cont_pause 0; __forced_note "繼續 not sent (a prompt went in meanwhile)"; return 0; fi
     dirty="$SC_dirty"

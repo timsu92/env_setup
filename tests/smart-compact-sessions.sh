@@ -683,10 +683,10 @@ ck field-reads-key "waiting|4242" "$(ic __session_field sidF1 phase)|$(ic __sess
 ck field-default "standby|0" "$(ic __session_field sidF2 phase)|$(ic __session_field sidF2 pc_pid)" "a transcript but no state file: the defaults (standby, 0)"
 ck field-no-transcript "" "$(ic __session_field sidNone phase)" "a session with no transcript: nothing"
 ck field-empty-args "|" "$(ic __session_field '' phase)|$(ic __session_field sidF1 '')" "an empty sessionId or key: nothing"
-OWN="$(bash -c 'set -u; SMART_COMPACT_HELPERS="$1" . "$3"; SC_phase=armed; SC_pc_pid=7; SC_ledger=/l
+OWN="$(bash -c 'set -u; SMART_COMPACT_HELPERS="$1" . "$3"; SC_phase=armed; SC_pc_pid=7; SC_progress=/l
   __session_field sidF1 phase > "$2"
-  echo "$(cat "$2")|$SC_phase|$SC_pc_pid|$SC_ledger"' _ "$T/smart-compact-common.sh" "$T/field-out" "$SRC/smart-compact")"
-ck field-keeps-callers-state "waiting|armed|7|/l" "$OWN" "the caller's own SC_phase, SC_pc_pid and SC_ledger are unchanged after the call"
+  echo "$(cat "$2")|$SC_phase|$SC_pc_pid|$SC_progress"' _ "$T/smart-compact-common.sh" "$T/field-out" "$SRC/smart-compact")"
+ck field-keeps-callers-state "waiting|armed|7|/l" "$OWN" "the caller's own SC_phase, SC_pc_pid and SC_progress are unchanged after the call"
 
 # the command line
 fresh; live; P1=$LP; live; P2=$LP
@@ -1028,10 +1028,10 @@ ck mux-other-session "tmux /s %7" "$(ic __session_mux "$TP1" sidM1)" "the mux re
 ck mux-none-recorded "" "$(ic __session_mux "$T/projects/-x/sidM2.jsonl" sidM2)" "a session with no state file -> empty"
 ck mux-empty-transcript "" "$(ic __session_mux '' sidM1)" "an empty transcript path -> empty"
 ck mux-empty-session-id "" "$(ic __session_mux "$TP1" '')" "an empty sessionId -> empty"
-OWN="$(bash -c 'set -u; . "$1"; SC_phase=armed; SC_mux="screen mine"; SC_skip=1; SC_ledger=/l
+OWN="$(bash -c 'set -u; . "$1"; SC_phase=armed; SC_mux="screen mine"; SC_skip=1; SC_progress=/l
   __session_mux "$2" sidM1 > "$3"
-  echo "$(cat "$3")|$SC_phase|$SC_mux|$SC_skip|$SC_ledger"' _ "$T/smart-compact-common.sh" "$TP1" "$T/mux-out")"
-ck mux-keeps-callers-state "tmux /s %7|armed|screen mine|1|/l" "$OWN" "the caller's SC_phase, SC_mux, SC_skip and SC_ledger are unchanged after the call"
+  echo "$(cat "$3")|$SC_phase|$SC_mux|$SC_skip|$SC_progress"' _ "$T/smart-compact-common.sh" "$TP1" "$T/mux-out")"
+ck mux-keeps-callers-state "tmux /s %7|armed|screen mine|1|/l" "$OWN" "the caller's SC_phase, SC_mux, SC_skip and SC_progress are unchanged after the call"
 
 # __session_roll <pid> <sessionId> <status> <now>: transcript, context, hot_until, mux, need; tab separated, - for an empty one
 NOW2=$(date +%s)

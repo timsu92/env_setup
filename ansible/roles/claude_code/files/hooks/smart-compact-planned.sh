@@ -18,7 +18,7 @@ LIB="$(dirname "${BASH_SOURCE[0]}")/../smart-compact-common.sh"
 . "$LIB" || { [ "${BASH_SOURCE[0]}" = "$0" ] || return 1; exit 1; }
 
 # ---- constants and texts only this flow uses (the shared ones are in smart-compact-common.sh) ----
-SMART_COMPACT_ARM_TASKS=2
+SMART_COMPACT_ARM_UNITS=2
 SMART_COMPACT_MARKER='[[STOP_FOR_COMPACT]]'
 SMART_COMPACT_HISTORY_PER_ACCOUNT=20
 
@@ -60,29 +60,40 @@ __suppress_clear() {
 }
 
 # ---- history ----
-# __history_latest <hist> <ledger>: the newest history line for that ledger, or empty.
+# __history_latest <hist> <progress file>: the newest history line for that file, or empty.
 __history_latest() {
   [ -r "${1:-}" ] || return 0
-  SC_LEDGER="${2:-}" awk -F'\t' '$2 == ENVIRON["SC_LEDGER"] { l = $0 } END { if (l != "") print l }' "$1"
+  SC_FILE="${2:-}" awk -F'\t' '$2 == ENVIRON["SC_FILE"] { l = $0 } END { if (l != "") print l }' "$1"
 }
 
-# __history_record <hist> <ledger> <done> <current_line> <dirty> [<switched>]: appends one line
-#   ts ledger done key p5 r5 p7 r7 dirty c5 c7 b5done b5pct b5r b7done b7pct b7r
+# __history_record <hist> <progress file> <done> <current_line> <dirty> [<switched>] [<live>]: appends one line
+#   ts file done key p5 r5 p7 r7 dirty c5 c7 b5done b5pct b5r b7done b7pct b7r
 # and keeps the newest SMART_COMPACT_HISTORY_PER_ACCOUNT lines of that key. A <dirty> above 0 or a
 # <switched> of 1 rebases both windows. Prints `skipped`, `counted` or `baseline`. c5/c7 are '-' when
-# the entry yields no number; b* is the baseline the entry carries.
+# the entry yields no number; b* is the baseline the entry carries. With <live> 1 it writes nothing and prints
+# `moved` when, under the lock, the file no longer counts <done> or the history already has it: another call
+# changed or recorded it, and its own hook goes on from there.
 __history_record() {
-  local __hist="$1" __ledger="$2" __done="$3" __cur="$4" __dirty="${5:-0}" __switched="${6:-0}"
+  local __hist="$1" __file="$2" __done="$3" __cur="$4" __dirty="${5:-0}" __switched="${6:-0}" __live="${7:-0}"
   local __tag __key __p5 __r5 __p7 __r7 __thr5 __thr7 __buf __tol __rest
-  local __prev __out __status __line __tmp='' __tmp2=''
+  local __prev __now __had __out __status __line __tmp='' __tmp2=''
   read -r __tag __key __p5 __r5 __p7 __r7 __thr5 __thr7 __buf __tol __rest <<< "$__cur"
   if [ "$__tag" != usage ] || [ -z "$__key" ] || [ "$__key" = - ] || [ -z "$__tol" ]; then
     printf skipped
     return 0
   fi
-  __lock "$(dirname "$__hist")/smart-compact-history.lock" || return 1
-  __prev="$(__history_latest "$__hist" "$__ledger")"
-  __out="$(SC_PREV="$__prev" SC_LEDGER="$__ledger" awk -v ts="$(date +%s)" -v done="$__done" -v key="$__key" \
+  __lock "$(dirname "$__hist")/smart-compact-unit-history.lock" || return 1
+  __prev="$(__history_latest "$__hist" "$__file")"
+  if [ "$__live" = 1 ]; then
+    read -r __now _ <<< "$(__progress_counts "$__file")"
+    IFS=$'\t' read -r _ _ __had _ <<< "$__prev"
+    if [ "$__now" != "$__done" ] || [ "$__had" = "$__done" ]; then
+      __unlock
+      printf moved
+      return 0
+    fi
+  fi
+  __out="$(SC_PREV="$__prev" SC_FILE="$__file" awk -v ts="$(date +%s)" -v done="$__done" -v key="$__key" \
     -v p5="$__p5" -v r5="$__r5" -v p7="$__p7" -v r7="$__r7" -v dirty="$__dirty" -v switched="$__switched" -v tol="$__tol" '
     # Sets OC (consumption or "-") and returns 1 when the window is rebased
     # onto this entry, 0 when the previous baseline is carried.
@@ -103,7 +114,7 @@ __history_record() {
       rb5 = calc(p5, r5, P[12] + 0, P[13] + 0, P[14] + 0); c5 = OC
       rb7 = calc(p7, r7, P[15] + 0, P[16] + 0, P[17] + 0); c7 = OC
       print ((c5 != "-" || c7 != "-") ? "counted" : "baseline")
-      print ts, ENVIRON["SC_LEDGER"], done, key, p5, r5, p7, r7, dirty + 0, c5, c7, \
+      print ts, ENVIRON["SC_FILE"], done, key, p5, r5, p7, r7, dirty + 0, c5, c7, \
         rb5 ? done : P[12], rb5 ? p5 : P[13], rb5 ? r5 : P[14], \
         rb7 ? done : P[15], rb7 ? p7 : P[16], rb7 ? r7 : P[17]
     }')"
@@ -149,13 +160,13 @@ __typeback_save() {
 __hist_of() {
   local pdir
   pdir="$(__project_dir "$1" "$TPATH")"
-  if [ -n "$pdir" ]; then printf '%s/smart-compact-history' "$pdir"; else printf /dev/null; fi
+  if [ -n "$pdir" ]; then printf '%s/smart-compact-unit-history' "$pdir"; else printf /dev/null; fi
 }
 
-# __hist_path: __hist_of the stored ledger's directory, else of the cwd. Reads the state the caller
+# __hist_path: __hist_of the stored progress file's directory, else of the cwd. Reads the state the caller
 # just read into SC_*.
 __hist_path() {
-  if [ -n "$SC_ledger" ]; then __hist_of "$(dirname "$SC_ledger")"; else __hist_of "$CWD"; fi
+  if [ -n "$SC_progress" ]; then __hist_of "$(dirname "$SC_progress")"; else __hist_of "$CWD"; fi
 }
 
 # Signal deferral (only PostCompact installs the trap): a signal between __cs_lock and __cs_unlock only
@@ -189,7 +200,7 @@ __takeover_window() {
   [ -x "$__HELPER_PATH" ] && acc="$(__planned_ask accounts 2>/dev/null)"
   case "$CUR" in error:*|'') return 0 ;; esac
   __state_read "$SDIR"
-  budget="$(__budget_tasks "$(__hist_path)" "$CUR" "$acc")"
+  budget="$(__budget_units "$(__hist_path)" "$CUR" "$acc")"
   bwin="${budget#* }"
   # `current` is: tag key p5 r5 p7 r7 ...
   read -r _ key _ r5 _ r7 _ <<< "$CUR"
@@ -296,13 +307,13 @@ __on_session_start() {
   __lock "$LOCK" || return 0
   __state_read "$SDIR"
   if [ "$SC_mux" != "$mux" ]; then SC_mux="$mux"; changed=1; fi
-  if [ "$new" = 1 ] && { [ "$SC_phase" != standby ] || [ "$SC_skip" != 0 ] || [ -n "$SC_skip_key" ] || [ "$SC_suppress" != 0 ] || [ -n "$SC_ledger" ] \
-     || [ -n "$SC_pending_inject" ] || [ "$SC_ledger_done" != 0 ] || [ "$SC_pause" != 0 ]; }; then
+  if [ "$new" = 1 ] && { [ "$SC_phase" != standby ] || [ "$SC_skip" != 0 ] || [ -n "$SC_skip_key" ] || [ "$SC_suppress" != 0 ] || [ -n "$SC_progress" ] \
+     || [ -n "$SC_pending_inject" ] || [ "$SC_progress_done" != 0 ] || [ "$SC_pause" != 0 ]; }; then
     __phase_set standby
     SC_pause=0
     __skip_clear
     __suppress_clear
-    SC_ledger='' SC_ledger_done=0
+    SC_progress='' SC_progress_done=0
     changed=1
   fi
   [ "$changed" = 0 ] || __state_write "$SDIR"
@@ -481,12 +492,12 @@ __resume_preread() {
     case "$CUR" in error:*|'') ;; *)
       [ -x "$__HELPER_PATH" ] && acc="$("$__HELPER_PATH" accounts 2>/dev/null)"
       hist="$(__hist_path)"
-      budget="$(__budget_tasks "$hist" "$CUR" "$acc")"
+      budget="$(__budget_units "$hist" "$CUR" "$acc")"
       n="${budget%% *}" bwin="${budget#* }"
       read -r _ key _ r5 _ r7 _ <<< "$CUR" ;;
     esac
     case "$n" in ''|*[!0-9]*) n='' ;; esac
-    if [ -n "$n" ] && [ "$n" -le "$SMART_COMPACT_ARM_TASKS" ] && [ -n "$backend" ] && __context_ready "$TPATH"; then
+    if [ -n "$n" ] && [ "$n" -le "$SMART_COMPACT_ARM_UNITS" ] && [ -n "$backend" ] && __context_ready "$TPATH"; then
       ready=1
       [ -n "$OBS" ] || __cheap_obs
     fi
@@ -688,7 +699,7 @@ __on_precompact() {
   fi
 }
 
-# ---- PostToolUse: task completions, arming and cancelling ----
+# ---- PostToolUse: unit completions, arming and cancelling ----
 
 # __get_cur: the helper's `current` line into CUR, asked once per run.
 CUR='' CUR_ASKED=0
@@ -716,54 +727,111 @@ __cheap_obs() {
   return 0
 }
 
-# Words of a tool_input text, one per line: split at quotes, blanks and
-# shell/JSON punctuation (JSON escapes split at the backslash).
-__WORD_DELIMS="\"' "$'\t\n'':=,;()<>|&`\\'
-__words() { printf '%s' "$1" | tr -s "$__WORD_DELIMS" '\n'; }
-__abs() { case "$1" in /*) printf '%s' "$1" ;; *) printf '%s/%s' "$CWD" "$1" ;; esac; }
-# __phys <path>: physical absolute path (its directory must exist), or nothing.
-__phys() {
-  local d
-  d="$(cd "$(dirname "$1")" 2>/dev/null && pwd -P)" || return 0
-  printf '%s/%s' "$d" "$(basename "$1")"
+# __LOG_CALLS: awk, a shell command on stdin, the cwd in SC_CWD: for each call `log.sh <file> ...` in it, the paths its
+# file may be and then an empty line. The path itself, with the variable it begins with put in; for a variable set only
+# after the call (a function's body), all it is set to; for $1, $@ and the X of "for X in", every progress file the text
+# names, unless the session is on one (SC_ON=1); for any other variable the text does not set, none: a file the text
+# names may be another group's, only read here.
+# A match on the text, not a shell. Here-documents (a brief may quote such a call) and comment lines are left out.
+# shellcheck disable=SC2016
+__LOG_CALLS='
+  { line[NR] = $0 }
+  # the word x begins with, without its quotes ("$DIR"/x.tsv is one word)
+  function word(x,   v) {
+    if (match(x, /^("[^"]*"|\047[^\047]*\047)/)) { v = substr(x, 2, RLENGTH - 2); x = substr(x, RLENGTH + 1) }
+    if (!match(x, /^([^ \t\n;&|<>()"\047\\]|\\.)+/)) return v
+    x = substr(x, 1, RLENGTH); gsub(/\\/, "", x)
+    return v x
+  }
+  # x with the variable it begins with put in, as far as the text has set it
+  function value(x,   name) {
+    if (!match(x, /^[$][A-Za-z_][A-Za-z0-9_]*[}]/)) return x
+    name = substr(x, 2, RLENGTH - 2)
+    return (name in V) ? V[name] substr(x, RLENGTH + 1) : x
+  }
+  # every progress file the text names, one per line
+  function named(   r, v, out) {
+    for (r = text; match(r, /[ \t\n=(]/); ) {
+      r = substr(r, RSTART + 1); v = value(word(r))
+      if (v ~ /\.problem-router\/progress\/[^\/]*\.tsv$/) out = out v "\n"
+    }
+    return out
+  }
+  END {
+    for (i = 1; i <= NR; i++) {
+      if (line[i] ~ /^[ \t]*#/) continue
+      text = text "\n" line[i]; l = line[i]; gsub(/<<</, "", l)
+      while (match(l, /<<-?[ \t]*/)) {
+        tabs = substr(l, RSTART + 2, 1) == "-"; l = substr(l, RSTART + RLENGTH); doc = word(l)
+        # (without a line that ends it, this is a shift or a text about here-documents)
+        for (j = i + 1; j <= NR && doc != ""; j++) {
+          x = line[j]; if (tabs) sub(/^\t+/, "", x)
+          if (x == doc) { i = j; break }
+        }
+      }
+    }
+    text = text "\n"; gsub(/\\\n/, " ", text)
+    # $X and ${X} both as $X}, so that $L is not the start of $LOG
+    gsub(/[$][A-Za-z_][A-Za-z0-9_]*/, "&}", text); gsub(/[$][{]/, "$", text)
+    # S=<...>/log.sh; bash "$S" ...: the variable stands for the script
+    for (r = text; match(r, /[ \t\n;&({][A-Za-z_][A-Za-z0-9_]*=("[^"\n]*"|\047[^\047\n]*\047)?("[^"\n]*|\047[^\047\n]*|[$][(][^)\n]*|[^ \t\n;&|"\047]*)log\.sh/); ) {
+      name = substr(r, RSTART + 1, index(substr(r, RSTART), "=") - 2)
+      r = substr(r, RSTART + RLENGTH)
+      gsub("[$]" name "[}]", "/log.sh", text)
+    }
+    V["HOME"] = ENVIRON["HOME"]; V["PWD"] = ENVIRON["SC_CWD"]
+    first = "([\n;&|(){!]|(then|do|else)[ \t])[ \t]*"
+    call = first "(([A-Za-z_][A-Za-z0-9_]*=[^ \t\n;&|]*|if|elif|while|until|time|timeout[ \t]+[^ \t\n;&|]+|command|env|exec|nohup|rtk[ \t]+proxy)[ \t]+)*" \
+      "(([^ \t\n;&|()\"\047=]*/)?(bash|sh|zsh)[ \t]+(-[a-z]+[ \t]+)*)?(\"[^\"\n;&|=]*\"|\047[^\047\n;&|=]*\047)?" \
+      "([^ \t\n;&|()\"\047=]*/|\"[^\"\n;&|=]*/|\047[^\047\n;&|=]*/)?log\\.sh[\"\047]?[ \t]+"
+    for (r = text; match(r, "[^A-Za-z0-9_.$/-][A-Za-z_][A-Za-z0-9_]*=|" first "cd[ \t]+|" call); ) {
+      x = substr(r, RSTART, RLENGTH); r = substr(r, RSTART + RLENGTH); v = value(word(r))
+      if (x ~ /=$/) { name = substr(x, 2, length(x) - 2); V[name] = v; set[name] = set[name] v "\n" }
+      else if (x !~ /cd[ \t]+$/) { file[++n] = v; dir[n] = V["PWD"] }
+      else if (v ~ /^[\/~$]/) V["PWD"] = cd = v
+      else if (cd != "") V["PWD"] = cd = cd "/" v   # (without one before it, the cwd may already have followed)
+    }
+    for (i = 1; i <= n; i++) {
+      v = value(file[i])
+      if (file[i] ~ /^[$][A-Za-z0-9_@*]+[}]?$/) {
+        name = file[i]; gsub(/[$}]/, "", name)
+        if (name in set) v = set[name]
+        else {
+          v = (name !~ /^[A-Za-z_]/ || text ~ ("[^A-Za-z0-9_]for[ \t]+" name "[ \t]+in[ \t]"))
+          v = (v && !ENVIRON["SC_ON"]) ? named() : ""
+        }
+      }
+      m = split(v, part, "\n")
+      for (j = 1; j <= m; j++) if (part[j] != "") print (part[j] ~ /^[\/~]/ ? "" : dir[i] "/") part[j]
+      print ""
+    }
+  }'
+
+# __progress_file <path>: the physical path, when that is an existing <...>/.problem-router/progress/<name>.tsv.
+__progress_file() {
+  local p="${1/#\~\//$HOME/}"
+  [ -f "$p" ] && p="$(readlink -f -- "$p" 2>/dev/null)" || return 0
+  case "${p%/*}:${p##*/}" in */.problem-router/progress:?*.tsv) printf '%s' "$p" ;; esac
 }
 
-# __find_ledger <tool_input text>: the ledger this call names (physical absolute path), or nothing.
-__find_ledger() {
-  local words w prev='' plan='' root seen='' f
-  words="$(__words "$1")"
-  if [[ "$1" == *task-done* ]]; then
-    while IFS= read -r w; do
-      case "$prev" in task-done|*/task-done) plan="$w"; break ;; esac
-      prev="$w"
-    done <<< "$words"
-    [ -n "$plan" ] && plan="$(__phys "$(__abs "$plan")")"
-    if [ -n "$plan" ]; then
-      for root in "$(git -C "$CWD" rev-parse --show-toplevel 2>/dev/null)" \
-                  "$(git -C "$(dirname "$plan")" rev-parse --show-toplevel 2>/dev/null)"; do
-        [ -n "$root" ] && [ "$root" != "$seen" ] || continue
-        seen="$root"
-        for f in "$root"/.superpowers/sdd/*/progress.md; do
-          [ -f "$f" ] || continue
-          [ "$(__ledger_plan "$f")" = "$plan" ] && { __phys "$f"; return 0; }
-        done
-      done
-    fi
-  fi
-  if [[ "$1" == *progress.md* ]]; then
-    while IFS= read -r w; do
-      case "$w" in progress.md|*/progress.md) ;; *) continue ;; esac
-      f="$(__phys "$(__abs "$w")")"
-      [ -n "$f" ] && [ -f "$f" ] && __is_sdd_ledger "$f" && { printf '%s' "$f"; return 0; }
-    done <<< "$words"
-  fi
-  return 0
-}
-
-# __is_sdd_ledger <path>: true for superpowers' ledgers only; any other progress.md is the project's.
-__is_sdd_ledger() {
-  local d="${1%/progress.md}"
-  [[ "$d" == */.superpowers/sdd || "${d%/*}" == */.superpowers/sdd ]]
+# __find_progress <tool_input>: the progress file this Bash command writes with log.sh (its last such call's), or
+# nothing when the command does not tell it; 1 when it has no log.sh in it. Only a write names the session's file: a
+# command that reads another group's (tail, a brief) must not take the session there. Among several files a call may
+# mean, none is guessed.
+__find_progress() {
+  local cmd line path on='' first='' file='' found=''
+  [[ "$1" == *log.sh* ]] || return 1
+  cmd="$(INPUT="$1"; __hook_field command)"
+  [[ "$cmd" == *log.sh* ]] || return 1
+  [ -r "$SC_progress" ] && on=1
+  while IFS= read -r line; do
+    if [ -z "$line" ]; then found="${file:-$found}" file='' first=''; continue; fi
+    path="$(__progress_file "$line")"
+    # (a path that is no file counts as another one: it may be where the write went)
+    line="${path:-$line}"
+    if [ -z "$first" ]; then first="$line" file="$path"; elif [ "$line" != "$first" ]; then file=''; fi
+  done < <(printf '%s\n' "$cmd" | SC_CWD="$CWD" SC_ON="$on" LC_ALL=C awk "$__LOG_CALLS")
+  printf '%s' "$found"
 }
 
 # __suppress_holds <key> <win> <resets>: 0 while the stored account and window still match `current`
@@ -784,8 +852,26 @@ __stored_suppress_holds() {
   fi
 }
 
+# __units_due <progress file>: counts it into done, and sets record=1 when the history has another count to get,
+# completion=1 too when a unit was completed: the done count grew past the history and past progress_done, so one the
+# history skipped is not evaluated again on every call. A lower count (a unit sent back, a recreated file) is a new
+# baseline, once. Both are 0 otherwise. Reads the state the caller just read into SC_*; done, record, completion and
+# hist are the caller's.
+__units_due() {
+  local latest
+  record=0 completion=0
+  read -r done _ <<< "$(__progress_counts "$1")"
+  latest="$(__history_latest "$hist" "$1" | awk -F'\t' '{ print $3 }')"
+  case "$latest" in *[!0-9]*) latest='' ;; esac
+  if [ "$done" -ge 1 ] && { [ -z "$latest" ] || [ "$done" -gt "$latest" ]; } && [ "$done" -gt "$SC_progress_done" ]; then
+    completion=1 record=1
+  elif [ -n "$latest" ] && [ "$done" -lt "$latest" ] && [ "$done" != "$SC_progress_done" ]; then
+    record=1
+  fi
+}
+
 __on_post_tool_use() {
-  local sub=0 pend='' ledger hist='' done latest record=0 completion=0 d0 res sw
+  local sub=0 pend='' mention=0 progress hist='' done record=0 completion=0 d0 res sw
   local seen changed=0 acc budget n bwin backend key r5 r7 tol='' text='' kind='' ready
   [ -n "$(__hook_field agent_id)" ] && sub=1
   __state_read "$SDIR"
@@ -795,7 +881,7 @@ __on_post_tool_use() {
     __state_read "$SDIR"
     if [ "$SC_phase" = stopped ] && __planned_owns; then __phase_set armed; __state_write "$SDIR"; fi
     __unlock
-    return 0
+    case "$TI" in *log.sh*) ;; *) return 0 ;; esac
   fi
   # A text queued by a subagent call reaches the main agent now, if it still fits.
   if [ "$sub" = 0 ] && [ -n "$SC_pending_inject" ]; then
@@ -810,46 +896,43 @@ __on_post_tool_use() {
     __unlock
   fi
 
-  ledger="$(__find_ledger "$TI")"
-  if [ -n "$ledger" ] && [ "$ledger" != "$SC_ledger" ]; then
+  progress="$(__find_progress "$TI")" && mention=1
+  if [ -n "$progress" ] && [ "$progress" != "$SC_progress" ]; then
     __lock "$LOCK" || return 0
     __state_read "$SDIR"
-    SC_ledger="$ledger" SC_ledger_done=0
+    SC_progress="$progress" SC_progress_done=0
     __state_write "$SDIR"
     __unlock
   fi
-  [ -n "$ledger" ] || ledger="$SC_ledger"
+  [ -n "$progress" ] || progress="$SC_progress"
 
-  # A completion: the done count grew past the history and past ledger_done, so one the history skipped
-  # is not evaluated again on every call. A lower count (a recreated ledger) is a new baseline, once.
-  if [ -n "$ledger" ] && [ -r "$ledger" ]; then
-    hist="$(__hist_of "$(dirname "$ledger")")"
-    if [ "$hist" != /dev/null ]; then
-      done="$(__ledger_done "$ledger")"
-      case "$done" in ''|*[!0-9]*) done=0 ;; esac
-      latest="$(__history_latest "$hist" "$ledger" | awk -F'\t' '{ print $3 }')"
-      case "$latest" in *[!0-9]*) latest='' ;; esac
-      if [ "$done" -ge 1 ] && { [ -z "$latest" ] || [ "$done" -gt "$latest" ]; } && [ "$done" -gt "$SC_ledger_done" ]; then
-        completion=1 record=1
-      elif [ -n "$latest" ] && [ "$done" -lt "$latest" ] && [ "$done" != "$SC_ledger_done" ]; then
-        record=1
-      fi
-    fi
+  # The file the session is on is counted whenever the command has log.sh in it, also when the call is spelled in a way
+  # __LOG_CALLS does not see: a session that always writes that way would never record a unit. A read completes nothing.
+  if [ "$mention" = 1 ] && [ -n "$progress" ] && [ -r "$progress" ]; then
+    hist="$(__hist_of "$(dirname "$progress")")"
+    [ "$hist" = /dev/null ] || __units_due "$progress"
   fi
   if [ "$record" = 1 ]; then
     __get_cur
     __state_read "$SDIR"
+    # (counted again: another subagent's unit may have been recorded while the helper answered)
+    __units_due "$progress"
+  fi
+  if [ "$record" = 1 ]; then
     d0="$SC_dirty"
-    # This session's last completion was in another ledger: the usage since includes the other ticket's
-    # work, so this entry is a baseline.
+    # This session's last completion was in another progress file: the usage since includes the other
+    # group's work, so this entry is a baseline.
     sw=0
-    [ -n "$SC_last_record_ledger" ] && [ "$SC_last_record_ledger" != "$ledger" ] && sw=1
-    res="$(__history_record "$hist" "$ledger" "$done" "$CUR" "$d0" "$sw")"
-    if __lock "$LOCK"; then
+    [ -n "$SC_last_record_progress" ] && [ "$SC_last_record_progress" != "$progress" ] && sw=1
+    res="$(__history_record "$hist" "$progress" "$done" "$CUR" "$d0" "$sw" 1)"
+    if [ "$res" = moved ]; then
+      # (progress_done stays: a unit sent back meanwhile must count when it is done again)
+      completion=0
+    elif __lock "$LOCK"; then
       __state_read "$SDIR"
       # Only what this record carried: a prompt meanwhile stays counted.
-      case "$res" in baseline|counted) SC_dirty=$(( SC_dirty > d0 ? SC_dirty - d0 : 0 )) SC_last_record_ledger="$ledger" ;; esac
-      [ "$SC_ledger" = "$ledger" ] && SC_ledger_done="$done"
+      case "$res" in baseline|counted) SC_dirty=$(( SC_dirty > d0 ? SC_dirty - d0 : 0 )) SC_last_record_progress="$progress" ;; esac
+      [ "$SC_progress" = "$progress" ] && SC_progress_done="$done"
       __state_write "$SDIR"
       __unlock
     fi
@@ -867,9 +950,10 @@ __on_post_tool_use() {
     __get_cur
     acc=''
     [ -x "$__HELPER_PATH" ] && acc="$("$__HELPER_PATH" accounts 2>/dev/null)"
-    # no ledger, or its project is unknown: the cwd's
+    [ -n "$hist" ] || [ ! -r "$SC_progress" ] || hist="$(__hist_path)"
+    # no progress file, or its project is unknown: the cwd's
     case "$hist" in ''|/dev/null) hist="$(__hist_of "$CWD")" ;; esac
-    case "$CUR" in error:*|'') budget='unknown -' ;; *) budget="$(__budget_tasks "$hist" "$CUR" "$acc")" ;; esac
+    case "$CUR" in error:*|'') budget='unknown -' ;; *) budget="$(__budget_units "$hist" "$CUR" "$acc")" ;; esac
     n="${budget%% *}" bwin="${budget#* }"
     case "$n" in ''|*[!0-9]*) n='' ;; esac
     key='' r5='' r7=''
@@ -878,7 +962,7 @@ __on_post_tool_use() {
     # Arming needs SMART_COMPACT_MIN_CONTEXT, asked before the lock (no transcript read under it) and only
     # when the budget would arm. A context that shrank does not cancel armed.
     ready=1
-    if [ "$seen" = standby ] && [ -n "$n" ] && [ "$n" -le "$SMART_COMPACT_ARM_TASKS" ] && [ -n "$backend" ]; then
+    if [ "$seen" = standby ] && [ -n "$n" ] && [ "$n" -le "$SMART_COMPACT_ARM_UNITS" ] && [ -n "$backend" ]; then
       __context_ready "$TPATH" || ready=0
     fi
     __lock "$LOCK" || return 0
@@ -889,7 +973,7 @@ __on_post_tool_use() {
       if [ "$SC_suppress" = 1 ] && ! __stored_suppress_holds; then
         __suppress_clear
       fi
-      if [ "$SC_suppress" = 0 ] && [ "$SC_skip" = 0 ] && [ -n "$n" ] && [ "$n" -le "$SMART_COMPACT_ARM_TASKS" ] && [ -n "$backend" ] && [ "$ready" = 1 ]; then
+      if [ "$SC_suppress" = 0 ] && [ "$SC_skip" = 0 ] && [ -n "$n" ] && [ "$n" -le "$SMART_COMPACT_ARM_UNITS" ] && [ -n "$backend" ] && [ "$ready" = 1 ]; then
         __phase_set armed
         SC_armed_key="$key" SC_armed_win="$bwin"
         if [ "$bwin" = 7d ]; then SC_armed_resets="$r7"; else SC_armed_resets="$r5"; fi
@@ -899,10 +983,10 @@ __on_post_tool_use() {
       [ "$sub" = 1 ] && [ -n "$kind" ] && SC_pending_inject="$kind"
       __state_write "$SDIR"
     elif [ "$SC_phase" = armed ] && [ "$seen" = armed ] && __planned_owns; then
-      if [ -z "$backend" ] || { [ -n "$n" ] && [ "$n" -gt "$SMART_COMPACT_WARN_TASKS" ]; }; then
+      if [ -z "$backend" ] || { [ -n "$n" ] && [ "$n" -gt "$SMART_COMPACT_WARN_UNITS" ]; }; then
         __phase_set standby
         kind=cancel
-      elif [ -n "$n" ] && [ "$n" -le "$SMART_COMPACT_ARM_TASKS" ]; then
+      elif [ -n "$n" ] && [ "$n" -le "$SMART_COMPACT_ARM_UNITS" ]; then
         # Still armed: follow the account and window the budget is now counted on.
         SC_armed_key="$key" SC_armed_win="$bwin"
         if [ "$bwin" = 7d ]; then SC_armed_resets="$r7"; else SC_armed_resets="$r5"; fi
@@ -1041,7 +1125,7 @@ __planned_idle_go() {
   n=''
   case "$CUR" in
     error:*|'') ;;
-    *) budget="$(__budget_tasks "$(__hist_path)" "$CUR" "$acc")"; n="${budget%% *}" ;;
+    *) budget="$(__budget_units "$(__hist_path)" "$CUR" "$acc")"; n="${budget%% *}" ;;
   esac
   case "$n" in ''|*[!0-9]*) n='' ;; esac
   box="$(__planned_look "$@")"
@@ -1051,7 +1135,7 @@ __planned_idle_go() {
     draft|queued) __planned_pause stopped || true; return 0 ;;
     *) __planned_takeover stopped 1 || true; return 0 ;;
   esac
-  if [ -n "$n" ] && [ "$n" -gt "$SMART_COMPACT_WARN_TASKS" ]; then
+  if [ -n "$n" ] && [ "$n" -gt "$SMART_COMPACT_WARN_UNITS" ]; then
     next=continuing text="$SMART_COMPACT_CONTINUE_TEXT"
   else
     next=to-compact text="/compact $SMART_COMPACT_PLANNED_COMPACT_TEXT"
@@ -1574,15 +1658,15 @@ SDIR="$(__session_dir "$TPATH" "$(__hook_field session_id)")"
 [ -n "$SDIR" ] || exit 0
 LOCK="$SDIR/smart-compact-state.lock"
 
-# Fast path, before any lock: an idle standby with nothing queued and no
-# ledger in sight is the common tool call and costs no helper, cswap or git.
+# Fast path, before any lock: an idle standby with nothing queued and no log.sh in
+# sight is the common tool call and costs no helper, cswap, awk or git.
 # standby has no timeout, so skipping __ttl_step is safe.
 TI=''
 if [ "$EVENT" = PostToolUse ]; then
   TI="$(__hook_field tool_input)"
   __state_read "$SDIR"
   if [ "$SC_phase" = standby ] && [ -z "$SC_pending_inject" ]; then
-    case "$TI" in *progress.md*|*task-done*) ;; *) exit 0 ;; esac
+    case "$TI" in *log.sh*) ;; *) exit 0 ;; esac
   fi
 fi
 

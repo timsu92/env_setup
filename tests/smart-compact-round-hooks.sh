@@ -1177,7 +1177,7 @@ ck race-resume-paused-during-nudge-idle "1|to-compact" "$(bcompacts)|$(bfield ph
 nfresh; board "started $NOW"
 R5B=$((NOW + 9000)) R7B=$((NOW + 90000))
 export STUB_CURRENT_LINE="usage KEY1 50 $R5B 20 $R7B 97 99 120 3"
-printf '1\tL\t1\tKEY1\t10\t%s\t10\t%s\t0\t20\t-\t1\t10\t%s\t1\t10\t%s\n' $R5B $R7B $R5B $R7B > "$SC_TMP_BASE/-x/smart-compact-history"
+printf '1\tL\t1\tKEY1\t10\t%s\t10\t%s\t0\t20\t-\t1\t10\t%s\t1\t10\t%s\n' $R5B $R7B $R5B $R7B > "$SC_TMP_BASE/-x/smart-compact-unit-history"
 once_inject "$RESUME_B"
 FAKE_ON_CAPTURE="$T/inject" nudge "$NOW"
 unset STUB_CURRENT_LINE

@@ -141,6 +141,25 @@ render
 line3_is "budget 9: text" '📋 2 left · budget 9'
 has "$RAW" "$WARN_SGR" && bad "budget 9: no warning colour" "SGR present" || ok "budget 9: no warning colour"
 
+# 5b. More units left than SMART_COMPACT_WARN_UNITS: warned at a budget of that many (a budget of <n> is 30/(n + 0.5) a
+# unit: 67 % of the 97 are used), with the colour and, with no tmux, the note.
+WORK="$T/group/.problem-router/progress/work.tsv"
+warned() {  # <left> <budget> <yes|no>
+  local rows=('#5.1=done') i sgr=no note=no
+  for ((i = 2; i <= $1 + 1; i++)); do rows+=("#5.$i=todo"); done
+  prog "$WORK" "${rows[@]}"
+  new_session; state phase=standby "progress=$WORK"; hist "$(awk -v n="$2" 'BEGIN { printf "%.3f", 30 / (n + 0.5) }')"
+  render
+  ! has "$RAW" "$WARN_SGR" || sgr=yes
+  ! has "$LINE3" ' · no auto-compact: no tmux' || note=yes
+  [ "${LINE3%% · no auto*}|$sgr$note" = "📋 $1 left · budget $2|$3$3" ] && ok "$1 left, budget $2: warned $3" || bad "$1 left, budget $2: warned $3" "$LINE3|$sgr$note"
+}
+warned 6 6 yes
+warned 6 7 no
+warned 12 9 yes
+warned 0 4 yes
+warned 0 5 no
+
 # 6. The units left.
 left() {
   local name="$1" want="$2"; shift 2

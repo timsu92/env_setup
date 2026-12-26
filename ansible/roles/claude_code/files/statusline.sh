@@ -913,6 +913,7 @@ if [ -n "$__sc_sdir" ] && declare -F __state_read >/dev/null && declare -F __bud
   [ "$SC_inputbox_fail" != 1 ] || __sc_boxfail=" · input box check failed"
   if [ -n "$SC_progress" ] && [ -r "$SC_progress" ]; then
     read -r _ __sc_left __sc_units <<< "$(__progress_counts "$SC_progress")"
+    __sc_warn_at="$(__budget_floor "$SMART_COMPACT_WARN_UNITS" "$__sc_left")"
     [ "$__sc_units" != 0 ] || __sc_left="?"
     __sc_hist="$(__project_dir "$(dirname "$SC_progress")" "$(__field 'transcript_path')")/smart-compact-unit-history"
     __sc_cur=""; __sc_acc=""
@@ -925,7 +926,7 @@ if [ -n "$__sc_sdir" ] && declare -F __state_read >/dev/null && declare -F __bud
     __sc_warn=0
     case "$__sc_n" in
       ''|*[!0-9]*) __sc_text+="?" ;;
-      *) __sc_text+="$__sc_n"; [ "$__sc_n" -le "${SMART_COMPACT_WARN_UNITS:-4}" ] && __sc_warn=1 ;;
+      *) __sc_text+="$__sc_n"; [ "$__sc_n" -le "$__sc_warn_at" ] && __sc_warn=1 ;;
     esac
     [ -z "$__sc_label" ] || __sc_text+=" $__sc_label"
     __sc_text+="$__sc_flags"

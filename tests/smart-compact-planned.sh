@@ -779,8 +779,8 @@ send UserPromptSubmit --arg prompt "hello"
 st_all "ptu-old-files-dirty" "phase=standby dirty=5 skip=0"
 ck "ptu-old-files-untouched" "$old_sum" "$(cksum < "$OLD_ST") $(cksum < "$OLD_HIST")"
 rm -f "$OLD_ST" "$OLD_HIST"
-# the history of when a whole task was recorded (smart-compact-history) is neither read nor written: its large numbers
-# do not lower the budget (7 here, 0 with them), and with nothing else there the budget is unknown, not 2
+# smart-compact-history counts whole tasks, not units, so it is neither read nor written: reading it would arm both
+# rows (budget 0, then 2)
 OLD_HIST="$(dirname "$RHIST")/smart-compact-history"
 seed 6 1; units 2; set_state phase=standby
 for i in 1 2 3 4 5; do printf '%s\t/old/own.tsv\t%s\tKEY1\t10\t1\t10\t1\t0\t99\t99\t0\t0\t0\t0\t0\t0\n' $i $i; done > "$OLD_HIST"
@@ -880,8 +880,7 @@ wrote
 st_all "ptu-suppress-cleared-no-arm" "phase=standby suppress=0 suppress_key="
 no_stdout "ptu-suppress-cleared-no-arm-quiet"
 
-# two progress files of one repo are counted apart: the other one's first write is a baseline, its second a line
-# of its own, and our file's line stays the only one
+# two progress files of one repo are counted apart
 OTHER="$R/.problem-router/progress/other.tsv"; OTHERP="$RP/.problem-router/progress/other.tsv"
 units 1 "$OTHER"
 seed - 3; set_state phase=standby
@@ -890,7 +889,6 @@ units 2 "$OTHER"
 wrote "$OTHER"
 ck "ptu-other-file" "2 2 1" "$(hl "$OTHERP") $(hlast "$OTHERP" 3) $(hl "$PRGP")"
 ck "ptu-other-file-stored" "$OTHERP" "$(st progress)"
-# two sessions of one repo, each on its own file: each keeps its file and its count
 SDIR2="$SC_TMP_BASE/-tmp-proj/sess2"; rm -rf "$SDIR2"
 units 2; units 4 "$OTHER"; seed - 1; set_state phase=standby
 wrote
@@ -945,7 +943,6 @@ found "find-before-reading-another" "bash $LOG_SH OURS $ROW; tail -n 5 $OTHER"
 found "find-after-reading-another" "tail -n 5 $OTHER && bash $LOG_SH OURS $ROW"
 found "find-last-write" "bash $LOG_SH $OTHER $ROW; bash $LOG_SH OURS $ROW"
 found "find-next-to-another-log" "bash $LOG_SH OURS $ROW; bash $LOG_SH '$R/docs/decisions.tsv' $ROW"
-# blanks and CJK in the path, quoted, escaped, in a variable, and read without jq
 SP="$T/a b/專案"; mkdir -p "$SP/.problem-router/progress"; SPF="$SP/.problem-router/progress/第 一組.tsv"
 units 1 "$SPF"; SPP="$(cd "$SP" && pwd -P)/.problem-router/progress/第 一組.tsv"
 found "find-blanks-single-quoted" "bash $LOG_SH '$SPF' $ROW" "$SPP"
@@ -957,12 +954,10 @@ jq -cn --arg tp "$TP" --arg cwd "$R" --arg c "bash $LOG_SH '$SPF' $ROW" \
   '{session_id: "sess1", transcript_path: $tp, cwd: $cwd, hook_event_name: "PostToolUse", tool_name: "Bash", tool_input: {command: $c}}' \
   | PATH="$T/nojq" "$T/nojq/bash" "$T/hooks/smart-compact.sh" >"$T/out" 2>"$T/err"
 ck "find-blanks-without-jq" "$SPP" "$(st progress)"
-# through links: ~ to a linked repo, and a link to the file itself, both end at the physical path
 ln -s "$RP" "$HOME/repo"; ln -s "$PRGP" "$R/docs/link.tsv"
 found "find-home" "LOG=~/repo/.problem-router/progress/own.tsv; bash $LOG_SH \"\$LOG\" $ROW"
 found "find-linked-file" "bash $LOG_SH docs/link.tsv $ROW"
 
-# only <...>/.problem-router/progress/<name>.tsv is a progress file
 mkdir -p "$R/.problem-router/progress/deeper" "$R/my.problem-router/progress" "$R/progress"
 for f in docs/own.tsv progress/own.tsv .problem-router/own.tsv .problem-router/progress/deeper/own.tsv \
     .problem-router/progress/own.tsv.bak .problem-router/progress/.tsv my.problem-router/progress/own.tsv; do
@@ -979,7 +974,7 @@ rm -rf "$R/.problem-router/progress/deeper" "$R/my.problem-router" "$R/progress"
 
 # ---- reading a file is not writing it ----
 # The other group's file has more units done than any history line, and the budget is 2: taken for a completion it
-# would be recorded and arm. Each row runs with our file at its recorded count, and with no file of our own.
+# would be recorded and arm.
 # reads <row> <tool> <tool_input json>
 reads() {
   local own sum
@@ -1006,21 +1001,17 @@ reads "read-unknown-directory" Bash "$(cmd_json "ROOT=\"\$(git rev-parse --show-
 reads "read-agent-prompt" Agent "$(jq -cn --arg p "$(printf 'log each unit with:\nbash %s %s a b c d done' "$LOG_SH" "$OTHER")" '{description: "do it", prompt: $p}')"
 reads "read-brief-written" Write "$(jq -cn --arg p "bash $LOG_SH $OTHER '#8.1' a b c done" '{file_path: "/tmp/brief.md", content: $p}')"
 reads "read-file-edited" Edit "$(jq -cn --arg f "$OTHER" '{file_path: $f, old_string: "x", new_string: "y"}')"
-# the same while armed: no second pause text
 units 2; units 4 "$OTHER"; seed 20 2
 set_state phase=armed progress="$PRGP" progress_done=2 cheap_obs="$OBS_A"
 ptu Bash "$(cmd_json "tail -n 5 '$OTHER'")"
 st_all "read-armed" "phase=armed progress=$PRGP"
 no_stdout "read-armed-quiet"
-# writing ours and reading theirs in one command completes ours only
 units 2; units 4 "$OTHER"; seed 20 1; set_state phase=standby progress="$PRGP" progress_done=1
 ptu Bash "$(cmd_json "bash $LOG_SH '$PRG' $ROW; tail -n 5 '$OTHER'")"
 ck "read-and-write" "armed $PRGP 2 0" "$(st phase) $(st progress) $(hlast "$PRGP" 3) $(hl "$OTHERP")"
-# several paths a call may mean ($1): the file the session is on wins
 units 2; units 4 "$OTHER"; seed 20 1; set_state phase=standby progress="$PRGP" progress_done=1
 ptu Bash "$(cmd_json "log() { bash $LOG_SH \"\$1\" \"\$2\" a b c d; }; tail -n 5 '$OTHER'; log '$PRG' '#9.2'")"
 ck "ours-before-the-first-named" "armed $PRGP 2 0" "$(st phase) $(st progress) $(hlast "$PRGP" 3) $(hl "$OTHERP")"
-# our own file is counted again when a log.sh call's file cannot be told from the command, and when it is read
 units 2; seed 20 1; set_state phase=standby progress="$PRGP" progress_done=1
 ptu Bash "$(cmd_json "bash $LOG_SH \"\$(cat where)\" $ROW")"
 ck "unknown-write-recounts-ours" "armed 2" "$(st phase) $(hlast "$PRGP" 3)"
@@ -1029,8 +1020,7 @@ ptu Bash "$(cmd_json "tail -n 3 '$PRG'")"
 ck "read-ours-recounts" "armed 2" "$(st phase) $(hlast "$PRGP" 3)"
 rm -f "$OTHER"
 
-# an idle standby's ordinary call runs none of the programs that find and count (the planned flow alone, so the
-# forced one's are not seen); a log.sh call does
+# the planned flow alone, so the programs the forced one runs are not seen
 mkdir -p "$T/shim"
 for c in awk git readlink cat; do
   printf '#!/bin/sh\necho %s >> "%s"\nexec "%s" "$@"\n' "$c" "$T/shim.log" "$(command -v "$c")" > "$T/shim/$c"
@@ -1077,8 +1067,7 @@ ck "ptu-recreated-baseline" "1 - -" "$(hlast "$PRGP" 3) $(hlast "$PRGP" 10) $(hl
 st_all "ptu-recreated-no-arm" "phase=standby"
 no_stdout "ptu-recreated-quiet"
 
-# a unit sent back for rework: the lower count is a baseline recorded once, and doing the unit again is a completion
-# measured from there (the pct goes from 50 to 56 in between)
+# a unit sent back for rework, then done again: the 6 is the pct since the lower count (50 to 56)
 units 2; seed - 2; set_state phase=standby progress="$PRGP" progress_done=2
 plog "$PRG" '#9.2' 'todo: review sent it back'
 wrote; wrote
@@ -1090,8 +1079,6 @@ plog "$PRG" '#9.2' 'done: again'
 wrote
 ck "ptu-sent-back-done-again" "3 2 6 2" "$(hl "$PRGP") $(hlast "$PRGP" 3) $(hlast "$PRGP" 10) $(st progress_done)"
 printf 'usage KEY1 50 %s 20 %s 97 99 120 3\n' $R5 $R7 > "$T/current"
-# rows that are no unit's completion leave the count, the history and the budget alone: a start row, a decision,
-# units listed for the next ticket, a dropped one
 units 2; seed 20 2; set_state phase=standby progress="$PRGP" progress_done=2
 plog "$PRG" start 'done reading'; plog "$PRG" decision done; plog "$PRG" '#10.1' todo; plog "$PRG" '#9.4' 'dropped: not needed'
 wrote

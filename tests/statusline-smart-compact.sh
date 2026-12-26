@@ -124,7 +124,7 @@ render
 line3_is "unreadable progress file: phase only" '[armed]'
 [ "$(grep -c '^current$\|^accounts$' <<<"$CALLS")" = 0 ] && ok "unreadable progress file: no helper call" || bad "unreadable progress file: helper calls" "$CALLS"
 
-# 4. 2 of 4 done, budget 4 (SMART_COMPACT_WARN_UNITS) -> warning colour; phase standby is not shown.
+# 4. 2 units left, budget 4 (SMART_COMPACT_WARN_UNITS) -> warning colour; phase standby is not shown.
 new_session; state phase=standby "progress=$PRG"; hist 7.0
 BACKEND_ENV="TMUX=$T/sock,1,0 TMUX_PANE=%1" render; BACKEND_ENV=''
 line3_is "budget 4: text" '📋 2 left · budget 4'
@@ -141,8 +141,7 @@ render
 line3_is "budget 9: text" '📋 2 left · budget 9'
 has "$RAW" "$WARN_SGR" && bad "budget 9: no warning colour" "SGR present" || ok "budget 9: no warning colour"
 
-# 6. The units left: `?` while none is listed yet (a start row and a decision are no units), 0 once every one is done
-# or dropped, and one sent back is left again.
+# 6. The units left.
 left() {
   local name="$1" want="$2"; shift 2
   prog "$T/group/.problem-router/progress/left.tsv" "$@"
@@ -154,7 +153,6 @@ left "no unit listed: ? left" '?' 'decision=done'
 left "all done: 0 left" 0 '#1.1=todo' '#1.2=todo' '#1.1=done' '#1.2=done'
 left "all dropped: 0 left" 0 '#1.1=todo' '#1.1=dropped'
 left "sent back: left again" 2 '#1.1=todo' '#1.2=todo' '#1.1=done' '#1.1=todo: review sent it back'
-# two sessions of one project, each with its own file
 new_session; state phase=standby "progress=$PRG"; hist 5.5; render; FIRST="$LINE3"
 new_session; state phase=standby "progress=$T/group/.problem-router/progress/third.tsv"; hist 5.5
 prog "$T/group/.problem-router/progress/third.tsv" '#2.1=todo' '#2.2=todo' '#2.3=todo'; render

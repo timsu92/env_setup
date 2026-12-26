@@ -718,8 +718,8 @@ __cheap_obs() {
 
 # __LOG_CALLS: awk, a shell command on stdin: for each call `log.sh <file> ...` in it, the paths its file may be and
 # then an empty line. The path itself when it is written out; for a variable or $1, what the text sets that variable to,
-# else every progress file it names. problem-router puts log.sh and the file's full path in the text of one command, so
-# this is a match on that text, not a shell. Here-documents (a brief may quote such a call) and comment lines are left out.
+# else every progress file it names. A match on the text, not a shell: log.sh and the path must be in the same command.
+# Here-documents (a brief may quote such a call) and comment lines are left out.
 # shellcheck disable=SC2016
 __LOG_CALLS='
   doc != "" { sub(/^\t+/, ""); if ($0 == doc) doc = ""; next }

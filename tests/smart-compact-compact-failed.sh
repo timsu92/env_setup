@@ -28,7 +28,13 @@ if [ "${1:-}" = accounts ]; then
   printf '1 k1 %s 1 0 0 0 0 - -\n2 k2 %s 1 0 0 0 0 - -\n' "$a1" "$a2"
   exit 0
 fi
-if { [ -z "${1:-}" ] || [ "$1" = --exclude ]; } && [ -s "$STUB_SEQ" ]; then
+if [ "${1:-}" = current ]; then
+  printf 'usage k1 40 1111 20 2222 95 98 120 3\n'
+  exit 0
+fi
+if { [ -z "${1:-}" ] || [ "$1" = --exclude ]; } && [ -n "${STUB_OK_ONCE_SWITCHED:-}" ] && grep -q '^cswap switch 2' "$FAKE_LOG"; then
+  printf 'ok'
+elif { [ -z "${1:-}" ] || [ "$1" = --exclude ]; } && [ -s "$STUB_SEQ" ]; then
   head -n1 "$STUB_SEQ"; sed -i 1d "$STUB_SEQ"
 else
   printf 'ok'
@@ -36,6 +42,7 @@ fi
 STUB
 chmod +x "$T/hwap-helper.sh"
 export STUB_SEQ="$T/seq"
+export HWAP_HINT_DIR="$T/hints"
 seq_set() { printf '%s\n' "$@" > "$STUB_SEQ"; }
 
 TP="$T/projects/-tmp-proj/sess1.jsonl"
@@ -55,7 +62,7 @@ state_file() {  # <kind-for-a-phase> key=value...
   mkdir -p "$SDIR"
   { printf 'phase=%s\n' "$ph"; [ "$ph" = standby ] || printf 'kind=%s\n' "$kind"; printf '%s\n' "${lines[@]}"; } > "$SDIR/smart-compact-state"
 }
-reset() { rm -rf "$SDIR" "$T/unset"; mkdir -p "$SDIR"; : > "$FAKE_LOG"; : > "$STUB_SEQ"; : > "$TP"; rm -f "$BOARD" "$BOARD.lock"; }
+reset() { rm -rf "$SDIR" "$T/hints"; mkdir -p "$SDIR"; : > "$FAKE_LOG"; : > "$STUB_SEQ"; : > "$TP"; rm -f "$BOARD" "$BOARD.lock"; }
 ic() { sed -n "s/^$1=//p" "$SDIR/smart-compact-state" 2>/dev/null | tail -n1; }
 # send <event> [jq --arg pairs]: runs the hook; RC, stdout in $T/out, stderr in $T/err. timeout: a row
 # whose hook would wait for good fails instead of hanging the suite.
@@ -66,10 +73,12 @@ send() {
     | timeout 30 "$T/hooks/smart-compact.sh" >"$T/out" 2>"$T/err"
   RC=$?
 }
-# the record Claude Code writes when a /compact failed (2.1.358)
+LIMIT_TEXT="You've hit your 5-hour limit · resets 10:30am (UTC)"
+# the record Claude Code writes when a /compact failed (2.1.358); ERR_TEXT: what it says after "compaction: "
 err_record() {
-  jq -nc '{type: "system", subtype: "local_command", content: "<local-command-stderr>Error during compaction: You\u0027ve hit your 5-hour limit · resets 10:30am (UTC)</local-command-stderr>", level: "info"}' >> "$TP"
+  jq -nc --arg t "${ERR_TEXT:-$LIMIT_TEXT}" '{type: "system", subtype: "local_command", content: ("<local-command-stderr>Error during compaction: " + $t + "</local-command-stderr>"), level: "info"}' >> "$TP"
 }
+hint() { cat "$T/hints/usage-k1" 2>/dev/null || printf none; }
 precompact() { send PreCompact --arg trigger manual --arg prompt_id "${1:-p1}"; }
 stopfail() { send StopFailure --arg prompt_id "${1:-p1}" --arg agent_id c1 --arg error rate_limit; }
 compact_fails() { precompact p1; err_record; stopfail p1; }
@@ -181,6 +190,43 @@ ck auto-main-only "$NOTHING compacting" "$(quiet) $(ic phase)" "the turn failed 
 reset; state_file forced phase=queued interrupted=1; seq_set "switch 2" "switch 2"
 precompact_auto; stopfail p1; mainfail p2
 ck auto-later-turn "$NOTHING compacting" "$(quiet) $(ic phase)" "a later turn failing is not that compact failing"
+
+# ---- the usage limit refused the summary: the account is used up, whatever cswap last read ----
+reset; state_file planned phase=to-compact; seq_set "switch 2" "switch 2"
+compact_fails
+ck spent-5h "100 1111 20 2222" "$(hint)" "planned: the 5-hour window is told to the helper as full"
+
+reset; state_file planned phase=to-compact; seq_set "switch 2" "switch 2"
+ERR_TEXT="You've hit your weekly limit · resets Jan 3 (UTC)" compact_fails
+ck spent-7d "40 1111 100 2222" "$(hint)" "a weekly limit fills the 7-day window"
+
+reset; state_file planned phase=to-compact; seq_set "switch 2" "switch 2"
+ERR_TEXT="API Error: 500 Internal server error" compact_fails
+ck spent-not-limit none "$(hint)" "another error says nothing about the account's usage"
+
+reset; state_file '' phase=idle
+compact_fails
+ck spent-own-compact none "$(hint)" "outside a switch nothing is written"
+
+# ---- every session's compact fails ----
+reset; state_file forced phase=queued interrupted=1; seq_set "switch 2" "switch 2" "switch 2" "switch 2"
+TP2="${TP%/*}/sess2.jsonl" SDIR1="$SDIR"
+: > "$TP2"
+SDIR="${SDIR1%/*}/sess2"; rm -rf "$SDIR"; state_file forced phase=queued interrupted=1; SDIR2="$SDIR"; SDIR="$SDIR1"
+printf 'started %s\nsession sess1 compacting %s\nsession sess2 compacting %s\n' "$(date +%s)" "$(date +%s)" "$(date +%s)" > "$BOARD"
+fail_session() {  # <session id> <transcript>
+  local ev
+  for ev in PreCompact record StopFailure; do
+    if [ "$ev" = record ]; then TP="$2" err_record; continue; fi
+    jq -n --arg ev "$ev" --arg tp "$2" --arg sid "$1" \
+      '{session_id: $sid, transcript_path: $tp, cwd: "/tmp", hook_event_name: $ev, prompt_id: "p1", trigger: "manual"} + (if $ev == "StopFailure" then {agent_id: "c1", error: "rate_limit"} else {} end)' \
+      | STUB_OK_ONCE_SWITCHED=1 SMART_COMPACT_ROUND_POLL_SEC=0.2 timeout 40 "$T/hooks/smart-compact.sh" >/dev/null 2>&1
+  done
+}
+fail_session sess1 "$TP" & A=$!; fail_session sess2 "$TP2" & B=$!; KILLS+=("$A" "$B")
+wait "$A" "$B"
+ck all-fail-one-switch "1 standby standby" "$(switches) $(ic phase) $(SDIR="$SDIR2" ic phase)" "both compacts failed: one switch, both flows over"
+rm -rf "$SDIR2"
 
 # ---- the planned flow ----
 reset; state_file planned phase=to-compact; seq_set "switch 2" "switch 2"

@@ -563,25 +563,28 @@ __compact_begin() {
 
 __compact_end() { rm -f "$1/smart-compact-compacting" 2>/dev/null; return 0; }
 
-# __compact_error_since <transcript> <bytes>: 0 when a failed compact's record was written after <bytes>.
+# __compact_error_since <transcript> <bytes>: what the last failed compact's record written after <bytes> says; 1 without one.
 __compact_error_since() {
   local lines py mark='<local-command-stderr>Error during compaction:'
   lines="$(tail -c +"$(( $2 + 1 ))" "$1" 2>/dev/null | grep -F "$mark")"
   [ -n "$lines" ] || return 1
   if command -v jq >/dev/null 2>&1; then
-    printf '%s\n' "$lines" | jq -Rne --arg m "$mark" '[inputs | fromjson? | select(.type == "system" and .subtype == "local_command" and ((.content | tostring) | startswith($m)))] | length > 0' >/dev/null 2>&1
+    printf '%s\n' "$lines" | jq -Rner --arg m "$mark" '[inputs | fromjson? | select(.type == "system" and .subtype == "local_command" and ((.content | tostring) | startswith($m))) | .content | gsub("\n"; " ")] | last // empty' 2>/dev/null
   else
     py="$(__json_parser)" || return 1
     printf '%s\n' "$lines" | SC_MARK="$mark" "$py" -c '
 import json, os, sys
+found = None
 for l in sys.stdin:
     try:
         d = json.loads(l)
     except ValueError:
         continue
     if d.get("type") == "system" and d.get("subtype") == "local_command" and str(d.get("content", "")).startswith(os.environ["SC_MARK"]):
-        sys.exit(0)
-sys.exit(1)' 2>/dev/null
+        found = str(d["content"]).replace("\n", " ")
+if found is None:
+    sys.exit(1)
+sys.stdout.buffer.write((found + "\n").encode("utf-8"))' 2>/dev/null
   fi
 }
 
@@ -591,12 +594,13 @@ __compact_claim() {
   rm -f "$1.$BASHPID"
 }
 
-# __compact_failed <session dir> <prompt_id> <transcript> <agent_id> <abort_fn>: on a StopFailure, the summarizing agent's
+# __compact_await_failure <session dir> <prompt_id> <transcript> <agent_id> <abort_fn>: on a StopFailure, the summarizing agent's
 # (agent_id) or the turn's own (none). 0, once per compact, when the compact of <prompt_id> is known to have failed; 1
 # otherwise (another prompt's, it ended or another began, not the event that decides, abort_fn, or it is
-# SMART_COMPACT_COMPACT_TTL_SEC old).
-__compact_failed() {
-  local f="$1/smart-compact-compacting" id='' off='' trigger='' seen='' cur end n
+# SMART_COMPACT_COMPACT_TTL_SEC old). Sets __COMPACT_SPENT to the usage window (5 or 7) the record says is used up.
+__compact_await_failure() {
+  local f="$1/smart-compact-compacting" id='' off='' trigger='' seen='' cur end n msg
+  __COMPACT_SPENT=
   { read -r id off trigger _ < "$f"; } 2>/dev/null
   [ -n "$2" ] && [ "$id" = "$2" ] || return 1
   if [ "$trigger" = auto ]; then
@@ -620,7 +624,13 @@ __compact_failed() {
     cur=''
     { read -r cur _ < "$f"; } 2>/dev/null
     [ "$cur" = "$id" ] || return 1
-    __compact_error_since "$3" "$off" && break
+    if msg="$(__compact_error_since "$3" "$off")"; then
+      case "$msg" in
+        *'hit your'*week*limit*|*'hit your'*7-day*limit*) __COMPACT_SPENT=7 ;;
+        *'hit your'*limit*) __COMPACT_SPENT=5 ;;
+      esac
+      break
+    fi
     [ "$(date +%s)" -lt "$end" ] && ! "$5" || return 1
     sleep 0.2
   done

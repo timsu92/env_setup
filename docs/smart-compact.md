@@ -26,7 +26,7 @@ smart compact 靠打字進 Claude Code 的輸入框來 compact，所以常常要
 - **強制流程**：`hooks/smart-compact-forced.sh`
 - **函式庫**：`common-helpers.sh` 與四個 `smart-compact-*.sh`，見下一節
 - **helper**：`hwap-helper.sh`，唯一判斷「哪個帳號能用」的地方，只讀 `cswap list --json`，從不切換。gate 問它的預設模式 (回 `ok`、`switch <n>`、`wait <resume> <reset>`、`unmanaged` 或 `error:*`)，計畫流程問 `current` (目前帳號的用量與門檻)、`accounts` (每個帳號一行，方案到期的帳號跟預設模式一樣算不可用)、`planned` (compact 後要不要換到明顯更好的帳號)，有切換失敗的帳號要寫出來時，statusline 在原本那次呼叫加上 `--emails`，`smart-compact status` 問 `emails` (都是每個帳號的編號與 email)
-- **用量 hint 檔**：`/tmp/claude-<uid>/usage-<帳號>`，statusline 在 turn 進行中把 Claude Code 自己的用量寫進去，補 cswap 輪詢的落差。只寫 reset 時間跟 cswap 對得上的窗口，目前帳號的 `usageStatus` 不是 ok (例如 token 過期) 時改跟 cswap 的 last good 比對，而且只認還沒 reset 的窗口 (#72)，所以剛切帳號時前一個帳號的凍結數字因為 reset 不同而不會寫成新帳號的 hint。代價是 last good 之後才開始的新窗口在非 ok 時寫不進去，gate 這時照 last good 放行
+- **用量 hint 檔**：`/tmp/claude-<uid>/usage-<帳號>`，statusline 在 turn 進行中把 Claude Code 自己的用量寫進去，補 cswap 輪詢的落差。只寫 reset 時間跟 cswap 對得上的窗口，目前帳號的 `usageStatus` 不是 ok (例如 token 過期) 時改跟 cswap 的 last good 比對，而且只認還沒 reset 的窗口 (#72)，所以剛切帳號時前一個帳號的凍結數字因為 reset 不同而不會寫成新帳號的 hint。`/compact` 因用量上限失敗時，切換中的流程也會寫它 (故事 7)。代價是 last good 之後才開始的新窗口在非 ok 時寫不進去，gate 這時照 last good 放行
 - **註冊的事件**：`PreToolUse`、`PostToolUse`、`UserPromptSubmit`、`Stop`、`Notification`、`PreCompact`、`PostCompact`、`StopFailure`、`SessionStart`，其中 `PreToolUse`、`UserPromptSubmit`、`PostCompact`、`StopFailure` 的 timeout 是 691200 秒 (約 8 天)，因為它們可能要等帳號 reset。`SubagentStart`、`SubagentStop` 沒有註冊 (見 `tasks/smart-compact.yml`)
 
 spec B 寫的是「兩支 hook 合併成一支、一個狀態機」，程式碼實際上是一個 entry 加兩個平行的流程程序，共用一個狀態檔與一把鎖。
@@ -281,7 +281,7 @@ role 部署 `~/.local/bin/claude-tmux`、zsh 片段 `65-claude-tmux.zsh` (`alias
     - `compacting`：它的 `PreCompact` 寫的，誰發起的 compact 都算
     - `compacted`：它的 `PostCompact` 寫的，這一輪不再等它
     - `exempt`：使用者豁免了它
-    - `skipped`：它這一輪不參與，不等它。gate 沒辦法替自己的 session 開始強制 compact 時把自己標成這個 (故事 10)，替別人送 `/compact` 時用 Ctrl+S 移不開對方的輸入框草稿 (按了之後框沒有變空) 也標成這個 (故事 11)。compact 失敗的 session 兩個流程都標成這個 (故事 7)。強制流程發現自己的 compact 失敗 (`compacting` 時主 agent 又跑了 tool) 時也把自己標成這個，免得這一輪等它的 `compacting` 900 秒。已經是 `compacting`、`compacted` 的不會被改成 `skipped`
+    - `skipped`：它這一輪不參與，不等它。gate 沒辦法替自己的 session 開始強制 compact 時把自己標成這個 (故事 10)，替別人送 `/compact` 時用 Ctrl+S 移不開對方的輸入框草稿 (按了之後框沒有變空) 也標成這個 (故事 11)。compact 失敗的 session 兩個流程都標成這個 (故事 7)。強制流程發現自己的 compact 失敗 (`compacting` 時主 agent 又跑了 tool) 時也把自己標成這個，免得這一輪等它的 `compacting` 900 秒。已經是 `compacting`、`compacted` 的不會被 gate 或 nudge 改成 `skipped`，compact 失敗是例外，因為那次 compact 已經結束
 - **機器鎖**：`smart-compact-round.lock` 上的 `flock`，只在讀寫登記板的那一下拿著，process 死掉時 kernel 自動釋放。helper、點名、`cswap`、sleep 都在鎖外，也從不跟 session 的狀態鎖同時拿
 - **切換權**：名單空了的 gate 在鎖底下寫 `switching`。只有在登記板還是它點名時那個 `gen`、沒有別人拿著不到 120 秒的切換權、也沒有別的 session 在 900 秒內標成 `compacting` 時才拿得到。同一個 session 的兩個 gate 行程 (例如 subagent 的 `PreToolUse` 與 `PostCompact`) 是兩個持有者
 - **結束標記**：`/tmp/claude-<uid>/smart-compact-round.ended`，每刪一份登記板就換一個新值 (寫法跟 `gen` 一樣)，讓 gate 認出它等答案的期間有一輪結束了 (見故事的〈舊答案不會開新的一輪〉)
@@ -709,11 +709,13 @@ compact 失敗之後，這一輪就不再管這個 session 的 compact，跟 con
 
 - 登記板記 `skipped`，其他 session 不等它，也不再送 `/compact` 給它
 - 照原本的規則切帳號 (沒有帳號能用就等)，切完不補 compact
+- `/compact` 的錯誤寫著撞到用量上限 (`You've hit your … limit`) 時，目前的帳號就是用完了，不管 cswap 上次讀到多少。切換中的流程在問 helper 之前，把那個窗口以 100% 寫進用量 hint 檔 (週上限寫 7 天窗口，其他寫 5 小時窗口)，helper 就回 `switch` 或 `wait`。計畫切換是在到門檻之前 compact 的，摘要請求本身就可能把用量推到滿而 cswap 還沒讀到，少了這一步會沒切帳號就叫 session 接著做
+- 其他錯誤 (例如伺服器 500) 不寫 hint 檔，切不切照原本的規則
 - 本來 compact 完要送「繼續」的 session，改送 `SMART_COMPACT_FAILED_TEXT`：「compact 失敗了，系統已經直接切換帳號。先前要你停下、等 compact 的指示已經失效，請從剛才停下的地方接著做。」停下指示與「compact 之後系統會叫你繼續」還留在對話裡，只送「繼續」收不回它
 - 被別的 session 代送 `/compact` 的閒置 session 什麼都不送。使用者自己的 `/compact` 失敗而沒有在切帳號時什麼都不做
 - 計畫流程在 `paused` 時 (故事 20) 只切帳號，由使用者自己接著做
 
-判斷失敗要看兩樣東西，以下行為在 Claude Code 2.1.358 接假 API 實測：
+怎麼判斷這次 compact 真的失敗了，根據的是下面這些行為，都在 Claude Code 2.1.358 接假 API 實測過：
 
 - `PreCompact` 時把這次的 `prompt_id`、transcript 大小與 `trigger` 記在 session 目錄的 `smart-compact-compacting`，`PostCompact` 刪掉它
 - 做摘要的 agent 失敗時會發出 `StopFailure`，帶 `agent_id` 而沒有 `agent_type` (一般 subagent 兩個都帶，主回合兩個都不帶)，`prompt_id` 跟 `PreCompact` 的相同
@@ -1231,7 +1233,7 @@ pid   專案      Claude                     context  cache     smart compact   
 ### entry hook 先攔下 smart compact 送出的輸入框草稿，其他事件分派給兩個流程，再合併輸出與結束碼
 
 - **送出的輸入框草稿**：`UserPromptSubmit` 時 entry 先看是不是 smart compact 按 Enter 送出的輸入框草稿 (記號之後第一則不是 handback 的 prompt，見故事 2〈送出輸入框草稿分七步，每一步先看框再按下一個鍵〉的 hook 端)。是的話 entry 自己擋著等控制端放行，然後 block，兩個流程都不啟動，因為這則 prompt 不屬於任何一個流程
-- **分派**：`PreToolUse` 只跑強制流程 (計畫流程跑的話每個 tool call 都要拿它的鎖)，`Notification` 只跑計畫流程，其他事件兩個都跑，包括讀不出事件名稱的輸入 (例如 `{}`)
+- **分派**：`PreToolUse` 只跑強制流程 (計畫流程跑的話每個 tool call 都要拿它的鎖)，`Notification` 只跑計畫流程，其他事件兩個都跑，包括讀不出事件名稱的輸入 (例如 `{}`)。分派之前 entry 在 `PreCompact` 與 `PostCompact` 記下或清掉進行中的 compact，而 `StopFailure` 只有在那次 compact 確定失敗時才分派，其他的直接以 0 結束 (故事 7〈compact 失敗時不再等它…〉)
 - **stdout**：只有一個流程印東西時原樣印出。兩個都印出帶 `hookSpecificOutput.additionalContext` 的 JSON 時合併成一個物件，強制流程的在前、中間隔一個空行，因為兩者衝突時生效的是強制流程的停下指示。其他組合只印強制流程的，並在 stderr 印 `smart-compact: dropped planned output`，因為 block 不能被稀釋。實際上兩個流程不會一起 block，計畫流程只擋自己的三個指令，而這時強制流程什麼都不印
 - **結束碼**：強制流程不是 0 就用它的，否則用計畫流程的。每個流程的結束碼來自它寫的 rc 檔 (`SMART_COMPACT_RC_FILE`)，沒有 rc 檔或內容不是數字時才用 `wait` 的值，因為訊號剛好在流程以非 0 結束的那一刻到達時，`wait` 可能回報 0。被 SIGKILL 或沒有 trap 的訊號殺掉的流程不寫 rc 檔。兩個流程的 `exit` 因此是覆寫過的函式，新加的 `exit` 也會自動寫 rc 檔
 - **timeout**：兩個流程共用這個事件註冊時的 timeout，所以計畫流程的 `PostToolUse` 超過 60 秒時，會連強制流程的輸出一起被丟掉

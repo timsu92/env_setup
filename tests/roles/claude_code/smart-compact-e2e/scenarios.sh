@@ -1431,11 +1431,14 @@ s_compact_limit_forced() {
   eq "the account was switched once" 1 "$(switched)"
 }
 
+# (cswap still shows the account far under the threshold: the planned flow compacts before it, and cswap's numbers lag)
 s_compact_limit_planned() {
   local f
-  e2e_setup; e2e_launch
-  big_context "\"compact_error\":\"$LIMIT_ERR\""
-  threshold
+  e2e_setup
+  # (an account without an email has no hint file name, so the helper would read none for it)
+  jq '.accounts[0].email = "one@e2e.test" | .accounts[1].email = "two@e2e.test"' "$E/cswap.json" > "$E/c.json" && mv "$E/c.json" "$E/cswap.json"
+  e2e_launch
+  big_context "\"compact_error\":\"You've hit your 5-hour limit\""
   # (a planned flow waiting for its compact: a /compact typed then counts as its own)
   f="$(ls /tmp/claude-"$(id -u)"/*/*/smart-compact-state)"
   { cat "$f"; printf '%s\n' phase=to-compact kind=planned "phase_at=$(date +%s)"; } > "$f.tmp" && mv "$f.tmp" "$f"

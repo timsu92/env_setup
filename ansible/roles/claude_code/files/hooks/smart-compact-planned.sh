@@ -1485,6 +1485,7 @@ __on_post_compact() {
   SC_pc_start="$(__proc_start $$)"; SC_pc_start="${SC_pc_start:-0}"
   __state_write "$SDIR"
   __cs_unlock
+  [ -z "${SMART_COMPACT_SPENT:-}" ] || __compact_mark_spent "$SMART_COMPACT_SPENT"
   __pick_switch || true
   __planned_wait_abort || return 0
   __gate __planned_wait_abort '' PC_FAILED; rc=$?

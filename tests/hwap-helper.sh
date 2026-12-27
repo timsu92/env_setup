@@ -33,13 +33,13 @@ check() { # label a5 a7 b5 b7 expected-regex
   done
 }
 
-check "96/98"        96 98 0 0  'ok'
-check "97/0"         97 0  0 0  'switch [0-9]+'
-check "0/98"         0  98 0 0  'ok'
-check "0/99"         0  99 0 0  'switch [0-9]+'
-check "98/98"        98 98 0 0  'switch [0-9]+'
-check "96/99"        96 99 0 0  'switch [0-9]+'
-check "all 97/0"     97 0  97 0 'wait .*'
+check "94/97"        94 97 0 0  'ok'
+check "95/0"         95 0  0 0  'switch [0-9]+'
+check "0/97"         0  97 0 0  'ok'
+check "0/98"         0  98 0 0  'switch [0-9]+'
+check "95/98"        95 98 0 0  'switch [0-9]+'
+check "94/98"        94 98 0 0  'switch [0-9]+'
+check "all 95/0"     95 0  95 0 'wait .*'
 
 # ---- hint files (HWAP_HINT_DIR is the helper's test seam for the hint directory) ----
 RS="$(date -u -d '+3 hours' +%FT%T).972282+00:00"
@@ -61,7 +61,7 @@ hrun() { # label accounts-json expected-regex [extra-args]
   done
 }
 sethint() { mkdir -p "$HD"; printf '%s\n' "$2" > "$HD/usage-$1-personal"; }
-ACT="$(hacct 2 true $EA 95 0),$(hacct 1 false $EB 0 0)"
+ACT="$(hacct 2 true $EA 93 0),$(hacct 1 false $EB 0 0)"
 
 rm -rf "$HD"
 hrun "no hint directory at all"          "$ACT" 'ok'
@@ -71,7 +71,7 @@ ln -s "$T/nonexistent" "$HD/usage-$EA-personal"
 hrun "dangling hint file is skipped"     "$ACT" 'ok'
 rm -f "$HD/usage-$EA-personal"
 sethint $EA "98 $ES 0 $ES"
-hrun "matching hint raises 95 to 98 -> switch" "$ACT" 'switch 1'
+hrun "matching hint raises 93 to 98 -> switch" "$ACT" 'switch 1'
 sethint $EA "98 $((ES+3)) 0 $ES"
 hrun "hint reset 3 s off still applies"  "$ACT" 'switch 1'
 sethint $EA "98 $((ES-3)) 0 $ES"
@@ -91,13 +91,13 @@ hrun "7d hint high but 7d reset mismatched" "$ACT" 'ok'
 sethint $EA "98 0 0 $ES"
 hrun "hint reset 0 is ignored"           "$ACT" 'ok'
 sethint $EA "98 $ES 0 $ES"
-hrun "cswap has no 5h resetsAt: ignored" "$(hacct 2 true $EA 95 0 ok 1),$(hacct 1 false $EB 0 0)" 'ok'
-hrun "hint of another account is ignored" "$(hacct 2 true hwaptest-other@example.invalid 95 0),$(hacct 1 false $EB 0 0)" 'ok'
-hrun "active not ok: a hint with a reset is its usage -> switch" "$(hacct 2 true $EA 95 0 token_expired),$(hacct 1 false $EB 0 0)" 'switch 1'
+hrun "cswap has no 5h resetsAt: ignored" "$(hacct 2 true $EA 93 0 ok 1),$(hacct 1 false $EB 0 0)" 'ok'
+hrun "hint of another account is ignored" "$(hacct 2 true hwaptest-other@example.invalid 93 0),$(hacct 1 false $EB 0 0)" 'ok'
+hrun "active not ok: a hint with a reset is its usage -> switch" "$(hacct 2 true $EA 93 0 token_expired),$(hacct 1 false $EB 0 0)" 'switch 1'
 sethint $EB "98 $ES 0 $ES"
 sethint $EA "98 $ES 0 $ES"
-hrun "alternate made unusable by its hint is not chosen" "$(hacct 2 true $EA 95 0),$(hacct 1 false $EB 0 0),$(hacct 3 false hwaptest-c@example.invalid 10 0)" 'switch 3'
-hrun "hint raises everyone: wait"        "$(hacct 2 true $EA 95 0),$(hacct 1 false $EB 0 0)" 'wait [0-9]+ [0-9]+'
+hrun "alternate made unusable by its hint is not chosen" "$(hacct 2 true $EA 93 0),$(hacct 1 false $EB 0 0),$(hacct 3 false hwaptest-c@example.invalid 10 0)" 'switch 3'
+hrun "hint raises everyone: wait"        "$(hacct 2 true $EA 93 0),$(hacct 1 false $EB 0 0)" 'wait [0-9]+ [0-9]+'
 rm -f "$HD/usage-$EB-personal"
 # A hint only covers cswap's lag: one written before cswap's last fetch (here 30 s
 # ago) is older than what cswap knows, so it must not raise cswap's pct. A reset
@@ -120,7 +120,7 @@ done
 sethint $EA "098 $ES 0 $ES"
 hrun "leading zero pct is skipped, not an error" "$ACT" 'ok'
 sethint $EA "98 $ES 0 $ES"
-hrun "line 2 shows cswap's raw numbers, not the hint" "$ACT" "switch 1.usage 30 95(\.0)? $ES 0(\.0)? $ES $EA-personal 0 0" "--with-usage"
+hrun "line 2 shows cswap's raw numbers, not the hint" "$ACT" "switch 1.usage 30 93(\.0)? $ES 0(\.0)? $ES $EA-personal 0 0" "--with-usage"
 tok="$(HWAP_HINT_DIR="$HD" STUB_JSON="$T/in.json" PATH="$T/stub:$PATH" "$(command -v bash)" "$HELPER")"
 len="$(HWAP_HINT_DIR="$HD" STUB_JSON="$T/in.json" PATH="$T/stub:$PATH" "$(command -v bash)" "$HELPER" | wc -c)"
 if [ "$tok" != ok ] && [ "$len" -eq "${#tok}" ] && [[ "$tok" != *$'\n'* ]]; then echo "PASS default output with a hint present: one token ($tok), no newline"

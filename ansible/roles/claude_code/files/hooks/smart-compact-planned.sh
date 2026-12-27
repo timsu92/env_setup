@@ -254,12 +254,12 @@ __planned_pause() {
   return 0
 }
 
-# Every event first expires an overdue phase, so the handlers below never see one, except an overdue stopped on
-# PostToolUse and Stop. A waiting that expired lost its PostCompact, whose gate can no longer leave the round: that
-# is done here, only for the `compacted` line that gate left. A round just made may have no line yet and would read
-# as empty, and the forced flow's PreCompact of this same event may already have marked the session compacting. On a
-# PreCompact the line is turned into that mark instead of taken off, whichever flow runs first: taken off, it could
-# let a gate holding the right to switch go ahead before the forced flow marks the compact.
+# Every event first expires an overdue phase, so the handlers below never see one, except, in a turn a message
+# started, an overdue stopped on PostToolUse and Stop. A waiting that expired lost its PostCompact, whose gate can no
+# longer leave the round: that is done here, only for the `compacted` line that gate left. A round just made may have
+# no line yet and would read as empty, and the forced flow's PreCompact of this same event may already have marked the
+# session compacting. On a PreCompact the line is turned into that mark instead of taken off, whichever flow runs
+# first: taken off, it could let a gate holding the right to switch go ahead before the forced flow marks the compact.
 __ttl_step() {
   # shellcheck disable=SC2086  # the board fields, split on purpose (__RB_VARS)
   local $__RB_VARS

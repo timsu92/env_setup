@@ -731,7 +731,8 @@ ck "ptu-stopped-subagent-told-later" "armed out=$PAUSE" "$(st phase) $(st pendin
 units 2; seed 20 1; set_state phase=stopped progress="$PRGP" progress_done=1
 wrote
 ck "ptu-stopped-write" "armed 2 2 $PAUSE" "$(st phase) $(hlast "$PRGP" 3) $(st progress_done) $(ctx)"
-# (a call without log.sh only wakes it: the budget, high again here, is the next call's)
+# (a call without log.sh only sets it back to armed and tells the agent again to stop: the budget, high again here, is
+# the next call's)
 units 2; seed 6 1; set_state phase=stopped progress="$PRGP" progress_done=1
 read_any
 ck "ptu-stopped-read" "armed 1 1 $PAUSE" "$(st phase) $(hlast "$PRGP" 3) $(st progress_done) $(ctx)"

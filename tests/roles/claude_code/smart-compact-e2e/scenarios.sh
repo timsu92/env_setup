@@ -696,9 +696,8 @@ s_nudge_peer_report() {
   snap after
   ok "the forced flow compacted once more and switched once" test "$(compacts)/$(switched)" = 2/1
 }
-# The planned flow is put in stopped as the agent stops, and another session's message wakes the agent, which answers
-# in text without the marker. The answer takes longer than stopped's timeout (5 + 20 s). The flow still compacts at the
-# next idle_prompt and goes on.
+# Another session's message wakes the agent while the planned flow is in stopped, and it answers in text without the
+# marker, which takes longer than stopped's timeout (5 + 20 s). The flow still compacts at the next idle_prompt.
 s_planned_peer_message() {
   local f sid name n at
   e2e_setup

@@ -254,12 +254,12 @@ __planned_pause() {
   return 0
 }
 
-# Every event first expires an overdue phase, so the handlers below never see one. A waiting that expired
-# lost its PostCompact, whose gate can no longer leave the round: that is done here, only for the
-# `compacted` line that gate left. A round just made may have no line yet and would read as empty, and the
-# forced flow's PreCompact of this same event may already have marked the session compacting. On a
-# PreCompact the line is turned into that mark instead of taken off, whichever flow runs first: taken off,
-# it could let a gate holding the right to switch go ahead before the forced flow marks the compact.
+# Every event first expires an overdue phase, so the handlers below never see one, except an overdue stopped on
+# PostToolUse and Stop. A waiting that expired lost its PostCompact, whose gate can no longer leave the round: that
+# is done here, only for the `compacted` line that gate left. A round just made may have no line yet and would read
+# as empty, and the forced flow's PreCompact of this same event may already have marked the session compacting. On a
+# PreCompact the line is turned into that mark instead of taken off, whichever flow runs first: taken off, it could
+# let a gate holding the right to switch go ahead before the forced flow marks the compact.
 __ttl_step() {
   # shellcheck disable=SC2086  # the board fields, split on purpose (__RB_VARS)
   local $__RB_VARS
@@ -1043,10 +1043,10 @@ __trim() {
 }
 
 # The agent stopped with the marker last and nothing in the background: armed -> stopped (or paused
-# with the pause flag). stopped starts anew at every Stop with nothing in the background, marker or not: a tool call
-# that worked would have made it armed, so the turn only answered a message, and an agent that forgot the marker then
-# would keep the compact from ever coming. Anything else sends stopped back to armed. The forced flow's stop request
-# asks for no marker, and it has already made the phase its own.
+# with the pause flag). In stopped the marker is not needed: a tool call that worked would have made it armed, so the
+# turn only answered a message, and a forgotten marker would keep the compact from ever coming. Something in the
+# background sends stopped back to armed. The forced flow's stop request asks for no marker, and it has already made
+# the phase its own.
 __on_stop() {
   local last quiet=0 ok=0
   last="$(__hook_field last_assistant_message | awk 'NF { l = $0 } END { print l }')"

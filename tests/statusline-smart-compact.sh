@@ -141,8 +141,8 @@ render
 line3_is "budget 9: text" '📋 2 left · budget 9'
 has "$RAW" "$WARN_SGR" && bad "budget 9: no warning colour" "SGR present" || ok "budget 9: no warning colour"
 
-# 5b. More units left than SMART_COMPACT_WARN_UNITS: warned at a budget of that many (a budget of <n> is 30/(n + 0.5) a
-# unit: 67 % of the 97 are used), with the colour and, with no tmux, the note.
+# 5b. More units left than SMART_COMPACT_WARN_UNITS: warned at a budget of that many or less. (67 % of the 97 are used,
+# so 30/(n + 0.5) % a unit makes a budget of <n>.)
 WORK="$T/group/.problem-router/progress/work.tsv"
 warned() {  # <left> <budget> <yes|no>
   local rows=('#5.1=done') i sgr=no note=no

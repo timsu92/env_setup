@@ -879,7 +879,6 @@ finished() {
   work 2 "$1"; budget "$2" 1; set_state progress="$PRGP" progress_done=1 cheap_obs="$OBS_A" "${@:3}"
   wrote
 }
-# said: the text the hook gave the agent, by name
 said() { case "$(ctx)" in "$PAUSE") echo pause ;; "$CANCEL") echo cancel ;; '') echo nothing ;; *) echo other ;; esac; }
 for row in "0 2 armed pause" "0 3 standby nothing" "1 2 armed pause" "2 3 standby nothing" "3 3 armed pause" \
     "6 6 armed pause" "6 7 standby nothing" "6 1 armed pause" "12 9 armed pause"; do
@@ -896,13 +895,13 @@ for row in "6 6 armed pause" "6 7 standby cancel" "0 4 armed nothing" "0 5 stand
   finished "$l" "$b" phase=armed
   ck "ptu-armed-left-$l-budget-$b" "$want $text" "$(st phase) $(said)"
 done
-# told to stop, and nothing done since: no later tool call takes it back, not even one that weighs the budget again
+# told to stop, and the budget and the units left stay the same: neither the next tool call nor weighing them again
+# (the account changed) cancels or repeats it
 finished 6 6; read_any
 ck "ptu-left-armed-next-call" "armed nothing" "$(st phase) $(said)"
 cfg b@x.com; read_any
 ck "ptu-left-armed-weighed-again" "armed nothing b@x.com-org1 $R5 $R7" "$(st phase) $(said) $(st cheap_obs)"
 cfg a@x.com
-# Units listed, sent back or dropped move the thresholds, so the budget is weighed then too.
 # relisted <left before> <left now> <budget> [<state>...]: no unit is completed, but the number left changes
 relisted() {
   work 2 "$2"; budget "$3" 2; set_state progress="$PRGP" progress_done=2 progress_left="$1" cheap_obs="$OBS_A" "${@:4}"
@@ -928,13 +927,12 @@ relisted 6 8 6 phase=armed
 ck "ptu-listed-while-armed" "armed nothing" "$(st phase) $(said)"
 relisted 6 4 5 phase=armed
 ck "ptu-dropped-while-armed" "standby cancel" "$(st phase) $(said)"
-# (another file's units are not this one's)
+# (both files have 6 units left: moving to another file still weighs the budget)
 work 2 6; cp "$PRG" "$R/.problem-router/progress/other.tsv"; budget 6 2
 set_state progress="$RP/.problem-router/progress/other.tsv" progress_done=2 progress_left=6
 wrote
 ck "ptu-listed-other-file" "armed $PRGP 6" "$(st phase) $(st progress) $(st progress_left)"
 rm -f "$R/.problem-router/progress/other.tsv"
-# without a progress file that can be read: 2 and 4
 for row in "4 armed nothing" "5 standby cancel"; do
   read -r b want text <<< "$row"
   for f in "" "$T/gone/.problem-router/progress/own.tsv"; do
@@ -1114,8 +1112,8 @@ rm -rf "$R/.problem-router/progress/deeper" "$R/my.problem-router" "$R/progress"
 # ---- reading a file is not writing it ----
 # The other group's file has more units done than any history line, and the budget is 2: taken for a completion it
 # would be recorded and arm.
-# reads <row> <tool> <tool_input json> [<the file a session on none is on after it>]: that session has units left all at
-# once, so it is told to stop, but nothing is recorded there either
+# reads <row> <tool> <tool_input json> [<the file a session on none is on after it>]: moving to that file gives the
+# session units left, so it is told to stop, but nothing is recorded there either
 reads() {
   local own sum want
   for own in "$PRGP" ""; do
@@ -1368,14 +1366,15 @@ for last in other same none; do
     "$(hlast "$PRGP" 10) $(hlast "$PRGP" 9) $(st last_record_progress) $(st dirty)"
 done
 
-# TTL-expired stopped (suppress copied from armed_*), then a completion with budget 2
+# stopped expires at a message's prompt (suppress copied from armed_*; a tool call alone would not expire it), then a
+# completion with budget 2
 seed 20 1; units 2
 set_state phase=stopped phase_at=$(( $(date +%s) - 81 )) armed_key=KEY1 armed_win=5h armed_resets=$R5
 send UserPromptSubmit --arg prompt "$PEER_MESSAGE"
 wrote
 st_all "ptu-ttl-stopped-suppressed" "phase=standby suppress=1 suppress_key=KEY1"
 no_stdout "ptu-ttl-stopped-quiet"
-# the message came in time, and only the turn it started went past the 80 s: the agent is at work, nothing expired
+# the message came in time, and only the turn it started went past the 80 s: nothing expires
 seed 20 1; units 2
 set_state phase=stopped phase_at=$(( $(date +%s) - 81 )) armed_key=KEY1 armed_win=5h armed_resets=$R5
 wrote
@@ -1441,7 +1440,7 @@ units 2; seed - 1
 set_state phase=standby progress=/elsewhere/own.tsv progress_done=5
 wrote
 ck "ptu-file-change-resets-done" "2 2" "$(hlast "$PRGP" 3) $(st progress_done)"
-# standby without a completion never builds the observation (no helper fallback)
+# standby with no completion and the same units left never builds the observation (no helper fallback)
 mv "$CLAUDE_CONFIG_DIR/.claude.json" "$T/cfg.bak"
 units 2; seed - 2; set_state phase=standby progress="$PRGP" progress_done=2 progress_left=2; : > "$FAKE_LOG"
 wrote
@@ -1515,7 +1514,7 @@ nq cron --argjson background_tasks '[]' --argjson session_crons '[{"id":"c1"}]'
 nq bg-missing --argjson session_crons '[]'
 nq crons-missing --argjson background_tasks '[]'
 nq bg-null --argjson background_tasks null --argjson session_crons '[]'
-# another session's message wakes the agent after it stopped. With a tool call in the turn the marker is needed again
+# with a tool call in the turn a message started, the marker is needed again
 for m in "$MARK" "noted"; do
   set_state phase=stopped
   send UserPromptSubmit --arg prompt "$PEER_MESSAGE"
@@ -1604,8 +1603,7 @@ rm -f "$RHIST"
 idle empty "2 1 0"
 ck "idle-budget-unknown-compact-sent" "$EXP_COMPACT" "$(sent)"
 seed 20
-# a message woke the agent 50 s after it stopped, and 100 s later it answered it without the marker: the idle_prompt
-# 60 s after that turn compacts
+# a turn without the marker ends 150 s after the agent first stopped: the idle_prompt 60 s after that turn compacts
 OLD_AT=$(( $(date +%s) - 150 ))
 set_state phase=stopped phase_at=$OLD_AT; : > "$FAKE_LOG"
 stop "noted"
@@ -1613,7 +1611,6 @@ sed -i "s/^phase_at=.*/phase_at=$(( $(st phase_at) - 60 ))/" "$SDIR/smart-compac
 SEND_CWD="$R" send Notification --arg notification_type idle_prompt
 ck "idle-after-woken-text-turn" "$EXP_COMPACT" "$(sent)"
 st_all "idle-after-woken-text-turn-state" "phase=to-compact suppress=0"
-# with units left, 繼續 needs a budget above them
 for row in "6 6 compact" "6 7 continue" "0 4 compact" "0 5 continue"; do
   read -r l b want <<< "$row"
   work 2 "$l"; budget "$b" 2
@@ -3135,7 +3132,6 @@ seed 6
 rcmd phase=standby $FLAGS
 st_all "resume-cmd-standby-budget" "phase=standby $CLEARED"
 ck "resume-cmd-standby-budget-block" "rc=0 $(blk "$RS_STANDBY")" "rc=$RC $(outj)"
-# with units left it stops at a budget that is enough for no more than them
 for row in "6 6 stopped" "6 7 standby" "0 2 stopped" "0 3 standby"; do
   read -r l b want <<< "$row"
   work 2 "$l"; budget "$b" 2

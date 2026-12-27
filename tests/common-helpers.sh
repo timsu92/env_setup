@@ -81,15 +81,12 @@ for v in PAUSE PLANNED_COMPACT CANCEL; do
 done
 pause="$(bash -c '. "$1"; printf %s "$SMART_COMPACT_PAUSE_TEXT"' _ "$T/hooks/smart-compact-planned.sh")"
 case "$pause" in *'`[[STOP_FOR_COMPACT]]`'*'`/loop`執行中'*) pass text-pause-ticks "backticks kept verbatim" ;; *) bad text-pause-ticks "ticks" "$pause" ;; esac
-# the units of a ticket are a subagent's: the agent waits for it, starts nothing new, and writes the marker again after
-# a message woke it
 case "$pause" in *'等正在跑的 subagent 與背景指令做完'*'做到一半的單位先做完'*'列到一半就先列完'*'不要再派新的'*'不要開始下一個單位'*'`[[STOP_FOR_COMPACT]]`'*'叫醒'*'`[[STOP_FOR_COMPACT]]`'*) pass text-pause-units "wait, nothing new, the marker, the marker after a wake-up" ;; *) bad text-pause-units "wait, nothing new, the marker, the marker after a wake-up" "$pause" ;; esac
 ctext="$(bash -c '. "$1"; printf %s "$SMART_COMPACT_PLANNED_COMPACT_TEXT"' _ "$T/hooks/smart-compact-planned.sh")"
 case "$ctext" in *'先讀進度檔，再依摘要接著做，不用先回報。') pass text-compact-progress "the progress file first, then the summary" ;; *) bad text-compact-progress "the progress file first, then the summary" "$ctext" ;; esac
 [ "$(bash -c '. "$1"; printf %s "$__HELPER_PATH"' _ "$T/smart-compact-common.sh")" = "$T/hwap-helper.sh" ] \
   && pass helper-path "default __HELPER_PATH sits next to the library" || bad helper-path "default" ""
 
-# GLOSSARY.md: what the budget and the stop count is a unit, not a task
 g="$(bash -c '. "$1"; for v in ${!SMART_COMPACT_*}; do printf "%s=%s\n" "$v" "${!v}"; done' _ "$T/hooks/smart-compact-planned.sh" | grep -E '^SMART_COMPACT_[A-Z_]*(TEXT|REPLY)' | grep -w -e task -e '^$')"
 [ -z "$g" ] && pass text-no-task "no text calls a unit a task" || bad text-no-task "no text calls a unit a task" "$g"
 

@@ -104,11 +104,12 @@ set_state() {
 # st <key>: value of a state key ('' when absent), the last line wins like in the reader
 st() { sed -n "s/^$1=//p" "$SDIR/smart-compact-state" 2>/dev/null | tail -n1; }
 # send <json fields as jq --arg pairs>: runs the hook; sets RC; stdout/stderr in $T/out, $T/err.
-# cwd is $SEND_CWD when set, else $T/cwd.
+# cwd is $SEND_CWD when set, else $T/cwd. Every event is of the turn TURN (its prompt_id).
+TURN=0a1b2c3d-0001-4000-8000-00000000aaaa OTHER_TURN=0a1b2c3d-0002-4000-8000-00000000bbbb
 send() {
   local ev="$1"; shift
-  jq -n --arg ev "$ev" --arg tp "$TP" --arg cwd "${SEND_CWD:-$T/cwd}" "$@" \
-    '{session_id: "sess1", transcript_path: $tp, cwd: $cwd, hook_event_name: $ev} + ($ARGS.named | del(.ev, .tp, .cwd))' \
+  jq -n --arg ev "$ev" --arg tp "$TP" --arg cwd "${SEND_CWD:-$T/cwd}" --arg turn "$TURN" "$@" \
+    '{session_id: "sess1", transcript_path: $tp, cwd: $cwd, hook_event_name: $ev, prompt_id: $turn} + ($ARGS.named | del(.ev, .tp, .cwd, .turn))' \
     | "$T/hooks/smart-compact.sh" >"$T/out" 2>"$T/err"
   RC=$?
 }
@@ -425,7 +426,7 @@ for ph in armed stopped; do
   set_state phase=$ph dirty=3 skip=1
   send UserPromptSubmit --arg prompt $'<task-notification>\n<task-id>b1</task-id>\n<status>failed</status>\n</task-notification>'
   st_all "task-notification-$ph" "phase=$ph dirty=3 skip=1 suppress=0"
-  ck "task-notification-$ph-woken" "$([ $ph = stopped ] && echo 1 || echo 0)" "$(st woken | grep . || echo 0)"
+  ck "task-notification-$ph-woken" "$([ $ph = stopped ] && echo "$TURN")" "$(st woken)"
 done
 no_stdout "task-notification-quiet"
 for ph in standby armed stopped paused to-compact compacting waiting continuing; do
@@ -434,8 +435,8 @@ for ph in standby armed stopped paused to-compact compacting waiting continuing;
     if [ $ph = stopped ]; then
       # (all fields written first, as a hook does, so that only woken may differ)
       bash -c '. "$1"; __state_read "$2"; __state_write "$2"' _ "$T/smart-compact-common.sh" "$SDIR"
-      want="$(sed 's/^woken=0$/woken=1/' "$SDIR/smart-compact-state")"
-      ck "peer-stopped-not-yet [${m:0:14}]" "0" "$(st woken)"
+      want="$(sed "s/^woken=\$/woken=$TURN/" "$SDIR/smart-compact-state")"
+      ck "peer-stopped-not-yet [${m:0:14}]" "woken=" "$(grep ^woken= "$SDIR/smart-compact-state")"
     else want="$(cat "$SDIR/smart-compact-state")"; fi
     send UserPromptSubmit --arg prompt "$m"
     ck "peer-$ph [${m:0:14}]" "$want|rc=0 out=" "$(cat "$SDIR/smart-compact-state")|rc=$RC out=$(cat "$T/out")"
@@ -1410,6 +1411,12 @@ seed 20 1; units 2
 woken armed_key=KEY1 armed_win=5h armed_resets=$R5; aged 81
 wrote
 ck "ptu-stopped-long-turn" "armed 0 $PAUSE" "$(st phase) $(st suppress) $(ctx)"
+# ... but a later turn's tool call is not that turn: the user interrupted it with Esc, which runs no hook
+seed 20 1; units 2
+woken armed_key=KEY1 armed_win=5h armed_resets=$R5; aged 81
+TURN=$OTHER_TURN wrote
+st_all "ptu-stopped-esc-timed-out" "phase=standby suppress=1 suppress_key=KEY1"
+no_stdout "ptu-stopped-esc-timed-out-quiet"
 
 # armed, observation changed, backend gone -> standby + cancel
 units 2; seed 20 2; set_state phase=armed progress="$PRGP" armed_key=KEY1 armed_win=5h armed_resets=$R5 cheap_obs=old
@@ -1546,6 +1553,21 @@ for m in "$MARK" "carry on"; do
   stop "$m"
   st_all "stop-bang-timed-out [$m]" "phase=standby suppress=1 suppress_key=ARMK"
 done
+# ... nor does the turn of a `!` command after one that a message started and the user interrupted with Esc
+woken
+TURN=$OTHER_TURN stop "carry on"
+st_all "stop-esc-bang-no-marker" "phase=armed suppress=0"
+woken armed_key=ARMK; aged 81
+TURN=$OTHER_TURN stop "carry on"
+st_all "stop-esc-bang-timed-out" "phase=standby suppress=1 suppress_key=ARMK"
+# an input without a usable prompt_id says nothing about the turn: the marker is needed
+for id in null '""' 7 true '{"a":1}' '"two words of an id"' '"0a1b2c3d-0001-4000\nphase=standby"'; do
+  set_state phase=stopped
+  send UserPromptSubmit --arg prompt "$PEER_MESSAGE" --argjson prompt_id "$id"
+  ck "peer-bad-prompt-id [$id]" "stopped woken=" "$(st phase) $(grep ^woken= "$SDIR/smart-compact-state")"
+  stop "carry on" --argjson prompt_id "$id"
+  st_all "stop-bad-prompt-id [$id]" "phase=armed"
+done
 woken pause=1
 stop "carry on"
 st_all "stop-stopped-no-marker-pause-flag" "phase=paused pause=1"
@@ -1569,7 +1591,7 @@ for m in "$MARK" "noted"; do
     woken
     send UserPromptSubmit --arg prompt "$p"
     stop "$m"
-    st_all "stop-woken-user [$p] [$m]" "phase=$ph woken=0 pending_inject="
+    st_all "stop-woken-user [$p] [$m]" "phase=$ph woken= pending_inject="
   done
 done
 # a turn longer than stopped's 80 s does not end the flow
@@ -1612,7 +1634,7 @@ set_state phase=standby pending_inject=cancel
 stop "$MARK"
 send UserPromptSubmit --arg prompt "$PEER_MESSAGE"
 stop "noted"
-st_all "stop-cancel-queued-woken" "phase=stopped woken=0 pending_inject="
+st_all "stop-cancel-queued-woken" "phase=stopped woken= pending_inject="
 set_state phase=standby pending_inject=cancel pause=1
 stop "$MARK"
 st_all "stop-cancel-queued-pause-flag" "phase=paused kind=planned pause=1 pending_inject="
@@ -1637,6 +1659,14 @@ set_state phase=armed
 printf '%s' "{\"session_id\":\"sess1\",\"transcript_path\":\"$TP\",\"cwd\":\"$T/cwd\",\"hook_event_name\":\"Stop\",\"last_assistant_message\":\"OK\\n$MARK\",\"background_tasks\":[],\"session_crons\":[]}" \
   | PATH="$T/nojq" "$T/nojq/bash" "$T/hooks/smart-compact.sh" >"$T/out" 2>"$T/err"
 st_all "stop-nojq" "phase=stopped"
+# no jq: the prompt_id comes from the Python fallback
+set_state phase=stopped
+nojq() { jq -cn --arg tp "$TP" --arg cwd "$T/cwd" --arg id "$TURN" "{session_id: \"sess1\", transcript_path: \$tp, cwd: \$cwd, prompt_id: \$id} + $1" \
+  | PATH="$T/nojq" "$T/nojq/bash" "$T/hooks/smart-compact.sh" >"$T/out" 2>"$T/err"; }
+nojq "{hook_event_name: \"UserPromptSubmit\", prompt: $(jq -Rs . <<< "$PEER_MESSAGE")}"
+st_all "peer-nojq" "phase=stopped woken=$TURN"
+nojq '{hook_event_name: "Stop", last_assistant_message: "noted", background_tasks: [], session_crons: []}'
+st_all "stop-nojq-woken" "phase=stopped woken="
 
 # ---- Notification ----
 export TMUX="$T/sock,1,0" TMUX_PANE=%3

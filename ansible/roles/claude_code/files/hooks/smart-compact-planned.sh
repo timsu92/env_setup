@@ -254,6 +254,18 @@ __planned_pause() {
   return 0
 }
 
+# __turn_id: this event's prompt_id, the same in every event of a turn; nothing when it is missing or does not look
+# like an id: a value that every turn has would make each of them the message's.
+__turn_id() {
+  local id
+  id="$(__hook_field prompt_id)"
+  case "$id" in *[!A-Za-z0-9_-]*) ;; ????????????????*) printf '%s' "$id" ;; esac
+}
+
+# __woken_turn: on SC_* read, 0 when this event is of the turn that a message in stopped started. A note that a message
+# came would not do: Esc ends that turn without a hook, and the next one may be the user's `!` command.
+__woken_turn() { [ -n "$SC_woken" ] && [ "$SC_woken" = "$(__turn_id)" ]; }
+
 # Every event first expires an overdue phase, so the handlers below never see one, except, in a turn a message
 # started, an overdue stopped on PostToolUse and Stop. A waiting that expired lost its PostCompact, whose gate can no
 # longer leave the round: that is done here, only for the `compacted` line that gate left. A round just made may have
@@ -269,7 +281,7 @@ __ttl_step() {
   seen="$SC_phase"
   # (stopped's seconds are for the wait after a turn, and the turn a message started may outlast them. Any other turn is
   # the user's `!` command, which must not bring back a stopped that is over)
-  case "$EVENT:$seen:$SC_woken" in PostToolUse:stopped:1|Stop:stopped:1) __unlock; return 0 ;; esac
+  case "$EVENT:$seen" in PostToolUse:stopped|Stop:stopped) if __woken_turn; then __unlock; return 0; fi ;; esac
   if __phase_ttl_check "$(date +%s)"; then __state_write "$SDIR"; else seen=''; fi
   __unlock
   [ "$seen" = waiting ] || return 0
@@ -586,7 +598,7 @@ __on_prompt() {
     __state_read "$SDIR"
     if [ "$SC_phase" = stopped ] && __lock "$LOCK"; then
       __state_read "$SDIR"
-      if [ "$SC_phase" = stopped ] && __planned_owns; then SC_woken=1; __state_write "$SDIR"; fi
+      if [ "$SC_phase" = stopped ] && __planned_owns; then SC_woken="$(__turn_id)"; __state_write "$SDIR"; fi
       __unlock
     fi
     return 0
@@ -1059,7 +1071,7 @@ __trim() {
 }
 
 # The agent stopped with the marker last and nothing in the background: armed -> stopped (or paused
-# with the pause flag). In stopped the marker is not needed once a message came (woken): a tool call that worked would
+# with the pause flag). In stopped the marker is not needed in the turn a message started: a tool call that worked would
 # have made it armed, so the turn only answered that message, and a forgotten marker would keep the compact from ever
 # coming. Otherwise stopped goes back to armed. The forced flow's stop request asks for no marker, and it has already
 # made the phase its own.
@@ -1071,7 +1083,7 @@ __on_stop() {
   [ -n "$last" ] && [ "$quiet" = 1 ] && ok=1
   __lock "$LOCK" || return 0
   __state_read "$SDIR"
-  [ "$SC_phase:$quiet:$SC_woken" != stopped:1:1 ] || ok=1
+  if [ "$SC_phase:$quiet" = stopped:1 ] && __woken_turn; then ok=1; fi
   from="$SC_phase"
   # A cancel still queued has not reached the agent, which stopped as it was told: that counts as a stop in armed, so
   # that its idle_prompt compacts or sends 繼續. (After the user's skip nothing may compact.)

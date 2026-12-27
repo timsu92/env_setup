@@ -755,6 +755,29 @@ s_planned_bang() {
   snap after
   ok "not compacted, waiting for the agent to stop again" test "$(compacts) $(nevents PreCompact) $(state | grep -cx phase=armed)" = "0 0 1"
 }
+# The user stops the turn that a message started with Esc, which runs no hook, and then runs a `!` command: that is
+# another turn, with the user there, and the next idle_prompt compacts nothing.
+s_planned_esc_bang() {
+  local f n i
+  _planned_peer || return
+  { cat "$f"; printf '%s\n' phase=stopped kind=planned "phase_at=$(date +%s)"; } > "$f.tmp" && mv "$f.tmp" "$f"
+  n="$(nevents UserPromptSubmit)"
+  ctl '{"delay": 20}'
+  touch "$E/report.go"
+  wait_event 20 UserPromptSubmit $((n + 1)) || bad "$SCEN" "message" "did not start a turn"
+  sleep 2
+  n="$(nevents Stop)" i="$(_idles)"
+  key Escape
+  e2e_wait 10 idle || bad "$SCEN" "Esc" "the turn went on"
+  ctl '{}'
+  ok "Esc ran no Stop, and the flow is still in stopped" test "$(nevents Stop) $(state | grep -cx phase=stopped)" = "$n 1"
+  key '!'; sleep 0.3; lit "echo hello"; sleep 0.3; key Enter
+  wait_event 20 Stop $((n + 1)) || bad "$SCEN" "Stop" "the command started no turn"
+  e2e_wait 20 _at_least_idles $((i + 1)) || bad "$SCEN" "idle_prompt" "none after the command"
+  sleep 3
+  snap after
+  ok "not compacted, waiting for the agent to stop again" test "$(compacts) $(nevents PreCompact) $(state | grep -cx phase=armed)" = "0 0 1"
+}
 # The budget rose while the agent waited, so a cancel is still queued when the report wakes it. It stops as it was told,
 # with no tool call to bring it the cancel: idle_prompt sends 繼續.
 s_planned_cancel_queued() {

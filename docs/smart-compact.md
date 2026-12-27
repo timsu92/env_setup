@@ -7,7 +7,7 @@
 一個 session 從進入準備階段到回到待命的過程叫做**流程**，流程有兩種：
 
 - **計畫切換**：依預算 (目前帳號還能做幾個 task) 預先安排。等 agent 做完手上的 task 自己停下，使用者離開約 60 秒後才送 `/compact`，使用者可以中途暫停 (`/smart-compact-pause`，或在 agent 停下之後說話)、接手或取消
-- **強制切換**：帳號用量已經到 gate 的門檻 (5 小時窗口 97%、7 天窗口 99%)，而且有別的帳號可以切。agent 在下一個 tool 事件就被要求停下，使用者不能取消
+- **強制切換**：帳號用量已經到 gate 的門檻 (5 小時窗口 95%、7 天窗口 98%)，而且有別的帳號可以切。agent 在下一個 tool 事件就被要求停下，使用者不能取消
 
 兩種流程共用後半段 (compact、挑帳號、等帳號可用、送「繼續」)。帳號全部用完又沒有帳號可切時，同一支 hook 也負責暫停 agent，直到有帳號可用，這叫 **gate**。
 
@@ -346,7 +346,7 @@ compact 後的 context 大約還有 83k 到 133k (system prompt、tool 定義、
 
 ## 2. 帳號在 task 做到一半時到門檻，強制切換在下一個 tool 事件就停下
 
-情境是主 agent 正在工作，目前帳號的 5 小時窗口到了 97% (或 7 天窗口到了 99%)，而有別的帳號可以用。
+情境是主 agent 正在工作，目前帳號的 5 小時窗口到了 95% (或 7 天窗口到了 98%)，而有別的帳號可以用。
 
 **phase 變化**：`standby` → `queued` → `stopping` → `compacting` → `waiting` → `standby`
 
@@ -810,7 +810,7 @@ compact 後的 context 本來就還有約 83k 到 133k，context 不到 200000 �
 
 ## 10. 帳號到門檻時開始的一輪，其他正在工作的 session 在下一個 tool 事件被拉進來
 
-情境是 A、B 都在 tmux 裡工作，context 都超過 200000。C 也在工作，但 context 只有 100000。帳號 1 的 5 小時窗口到了 97%，helper 對每個 session 都回 `switch 2`。
+情境是 A、B 都在 tmux 裡工作，context 都超過 200000。C 也在工作，但 context 只有 100000。帳號 1 的 5 小時窗口到了 95%，helper 對每個 session 都回 `switch 2`。
 
 **A、B 的 phase 變化**：各自 `standby` → `queued` → `stopping` → `compacting` → `waiting` (先等對方，再等帳號) → `standby`
 
@@ -1266,7 +1266,7 @@ pid   專案      Claude                     context  cache     smart compact   
 | `CSWAP_ADD_TIMEOUT_SEC`、`CSWAP_SWITCH_TIMEOUT_SEC` | 30 | `cswap add`、`cswap switch` 的時間上限 | `smart-compact-common.sh` |
 | `CSWAP_KILL_AFTER_SEC` | 5 | 上面兩者忽略 TERM 時再等多久強制結束 | `smart-compact-common.sh` |
 | `CSWAP_ADD_RETRY_SEC` | 600 | `cswap add` 失敗後多久內不再嘗試 | `smart-compact-common.sh` |
-| `RATE_LIMIT_GATE_PCT_5H`、`RATE_LIMIT_GATE_PCT_7D` | 97、99 | 窗口算用完的百分比，也是預算計算的終點 | `hwap-helper.sh` |
+| `RATE_LIMIT_GATE_PCT_5H`、`RATE_LIMIT_GATE_PCT_7D` | 95、98 | 窗口算用完的百分比，也是預算計算的終點 | `hwap-helper.sh` |
 | `RATE_LIMIT_RESUME_BUFFER_SEC` | 120 | reset 之後再多等多久才算恢復 | `hwap-helper.sh` |
 | `RATE_LIMIT_UNKNOWN_RESET_RECHECK_SEC` | 300 | 不知道何時 reset 時多久重問一次 | `hwap-helper.sh` |
 | `RATE_LIMIT_HINT_TOLERANCE_SEC` | 3 | 兩個 reset 時間差多少以內算同一個窗口 (suppress 是否成立也用它) | `hwap-helper.sh` |

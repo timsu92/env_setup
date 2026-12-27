@@ -19,7 +19,7 @@ R5="$(iso '+3 hours')"; R7="$(iso '+3 days')"; R5P="$(iso '-1 hour')"
 E5="$(epoch "$R5")"; E7="$(epoch "$R7")"; E5P="$(epoch "$R5P")"
 EM="modes@example.invalid"; K="$EM-personal"
 HD="$T/hints"
-TAIL="97 99 120 3"
+TAIL="95 98 120 3"
 
 paths() { if [ "$1" = jq ]; then printf '%s' "$PATH"; else printf '%s' "$T/nojq"; fi; }
 sethint() { mkdir -p "$HD"; printf '%s\n' "$2" > "$HD/usage-$1"; }
@@ -156,15 +156,15 @@ for mode in jq python; do
 "1 $KA 0 1 40 $E5 20 $E7 - -
 2 $KB 1 1 1 $E5 2 $E7 - -"
 
-  accts $mode "alt over 97 on 5h before reset+buffer: usable 0" \
+  accts $mode "alt over 95 on 5h before reset+buffer: usable 0" \
     "$(ac 1 $EA false ok false 98.0 "$R5" 20.0 "$R7"),$A2" \
 "1 $KA 0 0 98 $E5 20 $E7 - -
 2 $KB 1 1 1 $E5 2 $E7 - -"
-  accts $mode "alt over 99 on 7d before reset+buffer: usable 0" \
+  accts $mode "alt over 98 on 7d before reset+buffer: usable 0" \
     "$(ac 1 $EA false ok false 40.0 "$R5" 99.0 "$R7"),$A2" \
 "1 $KA 0 0 40 $E5 99 $E7 - -
 2 $KB 1 1 1 $E5 2 $E7 - -"
-  accts $mode "alt over 97 but its reset+buffer is past: usable 1, pct 0" \
+  accts $mode "alt over 95 but its reset+buffer is past: usable 1, pct 0" \
     "$(ac 1 $EA false ok false 98.0 "$R5P" 20.0 "$R7"),$A2" \
 "1 $KA 0 1 0 $E5P 20 $E7 - -
 2 $KB 1 1 1 $E5 2 $E7 - -"

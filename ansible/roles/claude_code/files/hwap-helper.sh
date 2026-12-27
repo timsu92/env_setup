@@ -251,8 +251,8 @@ emit() {
 }
 
 # A rate-limit window at or above its percentage counts as "exhausted".
-RATE_LIMIT_GATE_PCT_5H=97
-RATE_LIMIT_GATE_PCT_7D=99
+RATE_LIMIT_GATE_PCT_5H=95
+RATE_LIMIT_GATE_PCT_7D=98
 
 # Extra seconds to treat a window as exhausted after its resetsAt, so we don't
 # resume the instant the reset lands (usage data may lag behind the reset).

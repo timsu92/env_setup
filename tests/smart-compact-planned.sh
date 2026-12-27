@@ -716,41 +716,69 @@ ck "ptu-fast-no-lock" "absent" "$([ -e "$SDIR/smart-compact-state.lock" ] && ech
 no_stdout "ptu-fast-quiet"
 
 # stopped + any tool call -> armed (also from a subagent)
-set_state phase=stopped
+woken
 read_any
 st_all "ptu-stopped-armed" "phase=armed"
 ck "ptu-stopped-told-again" "$PAUSE" "$(ctx)"
 read_any
 no_stdout "ptu-stopped-told-once"
-set_state phase=stopped
+woken
 read_any --arg agent_id ag1
 st_all "ptu-stopped-armed-subagent" "phase=armed pending_inject=pause"
 no_stdout "ptu-stopped-subagent-quiet"
 read_any
 ck "ptu-stopped-subagent-told-later" "armed out=$PAUSE" "$(st phase) $(st pending_inject)out=$(ctx)"
 # the unit written by the call that wakes it counts at once, and the agent is told again to stop
-units 2; seed 20 1; set_state phase=stopped progress="$PRGP" progress_done=1
+units 2; seed 20 1; woken progress="$PRGP" progress_done=1
 wrote
 ck "ptu-stopped-write" "armed 2 2 $PAUSE" "$(st phase) $(hlast "$PRGP" 3) $(st progress_done) $(ctx)"
-# (a call without log.sh only sets it back to armed and tells the agent again to stop: the budget, high again here, is
-# the next call's)
-units 2; seed 6 1; set_state phase=stopped progress="$PRGP" progress_done=1
+# (a call without log.sh records nothing, but the budget, high again here, is weighed all the same)
+units 2; seed 6 1; woken progress="$PRGP" progress_done=1
 read_any
-ck "ptu-stopped-read" "armed 1 1 $PAUSE" "$(st phase) $(hlast "$PRGP" 3) $(st progress_done) $(ctx)"
-units 2; seed 6 1; set_state phase=stopped progress="$PRGP" progress_done=1
+ck "ptu-stopped-read" "standby 1 1 $CANCEL" "$(st phase) $(hlast "$PRGP" 3) $(st progress_done) $(ctx)"
+units 2; seed 6 1; woken progress="$PRGP" progress_done=1
 wrote
 ck "ptu-stopped-write-cancels" "standby 2 $CANCEL" "$(st phase) $(st progress_done) $(ctx)"
 # (a budget of 3, between the two thresholds: the unit alone says nothing)
-units 2; seed 13.4 1; set_state phase=stopped progress="$PRGP" progress_done=1
+units 2; seed 13.4 1; woken progress="$PRGP" progress_done=1
 wrote
 ck "ptu-stopped-write-between" "armed 2 $PAUSE" "$(st phase) $(st progress_done) $(ctx)"
 for row in "20 armed $PAUSE" "13.4 armed $PAUSE" "6 standby $CANCEL"; do
   read -r cost ph want <<< "$row"
-  units 2; seed $cost 1; set_state phase=stopped progress="$PRGP" progress_done=1
+  units 2; seed $cost 1; woken progress="$PRGP" progress_done=1
   wrote "$PRG" --arg agent_id ag1
   o="$(cat "$T/out")"
   read_any
   ck "ptu-stopped-write-subagent-$cost" "$ph 2 out= $want" "$(st phase) $(st progress_done) out=$o $(ctx)"
+done
+# every way a tool call leaves stopped: the turn (a message's, or a `!` command's with the user there), the agent, a call
+# that completes a unit or not, and the budget (above both thresholds, between them, at the lower one, unknown)
+for turn in message bang; do for who in main sub; do for call in read log; do for b in 7 3 2 unknown; do
+  units 2; case $b in 7) seed 6 1 ;; 3) seed 13.4 1 ;; 2) seed 20 1 ;; *) rm -f "$RHIST" ;; esac
+  if [ $turn = message ]; then woken progress="$PRGP" progress_done=1; else set_state phase=stopped progress="$PRGP" progress_done=1; fi
+  by=(); [ $who = main ] || by=(--arg agent_id ag1)
+  if [ $call = read ]; then read_any "${by[@]}"; else wrote "$PRG" "${by[@]}"; fi
+  o="$(ctx)"
+  if [ $who = sub ]; then o="${o:+(to the subagent) }"; read_any; o+="$(ctx)"; fi
+  case "$turn:$call:$b" in
+    *:7) want="standby $CANCEL" ;;
+    message:*|*:log:2) want="armed $PAUSE" ;;
+    *) want="armed " ;;
+  esac
+  ck "ptu-leave-$turn-$who-$call-$b" "$want" "$(st phase) $o"
+done; done; done; done
+# (Esc ended the message's turn: a call in the next one is not in it)
+units 2; seed 20 1; woken progress="$PRGP" progress_done=1
+TURN=$OTHER_TURN read_any
+ck "ptu-leave-esc" "armed " "$(st phase) $(ctx)"
+# while the helper answers, another call of the turn left stopped (and told the agent), or the user spoke
+for row in "armed read armed" "armed log armed $PAUSE" "paused read paused" "paused log paused"; do
+  read -r ph call want <<< "$row"
+  units 2; seed 20 1; woken progress="$PRGP" progress_done=1
+  export STUB_SIDE='[ "$1" = current ] && printf "phase='$ph'\nkind=planned\nwoken=\n" >> "'"$SDIR"'/smart-compact-state"; true'
+  if [ $call = read ]; then read_any; else wrote; fi
+  unset STUB_SIDE
+  ck "ptu-leave-meanwhile-$ph-$call" "$want" "$(st phase)$([ ! -s "$T/out" ] || printf ' %s' "$(ctx)")"
 done
 
 # a file with no unit done counts nothing; the first completion is a baseline
@@ -1624,10 +1652,12 @@ for ph in standby waiting to-compact compacting continuing; do
 done
 # standby with the cancel still queued: the agent has not heard it, so its stop counts as one in armed
 OLD_AT=$(( $(date +%s) - 50 ))
+seed 20
 set_state phase=standby phase_at=$OLD_AT pending_inject=cancel
 stop "$MARK"
 st_all "stop-cancel-queued" "phase=stopped kind=planned pending_inject= suppress=0"
 [ "$(st phase_at)" -gt "$OLD_AT" ] && pass "stop-cancel-queued-phase-at" ok || bad "stop-cancel-queued-phase-at" "refreshed" "$(st phase_at)"
+send UserPromptSubmit --arg prompt "$PEER_MESSAGE"
 read_any
 ck "stop-cancel-queued-not-sent" "armed $PAUSE" "$(st phase) $(ctx)"
 set_state phase=standby pending_inject=cancel

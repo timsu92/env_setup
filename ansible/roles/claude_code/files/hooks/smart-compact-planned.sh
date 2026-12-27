@@ -906,25 +906,9 @@ __units_due() {
 
 __on_post_tool_use() {
   local sub=0 pend='' mention=0 progress hist='' done left='' record=0 completion=0 weigh=0 d0 res sw
-  local seen changed=0 acc budget n bwin backend key r5 r7 tol='' text='' kind='' ready arm_at warn_at
+  local seen changed=0 acc budget n bwin backend key r5 r7 tol='' text='' kind='' again=0 ready arm_at warn_at
   [ -n "$(__hook_field agent_id)" ] && sub=1
   __state_read "$SDIR"
-  # The agent called a tool after it stopped: it is working again. It is told again to stop, since a turn that ends
-  # without the marker now stays in armed.
-  if [ "$SC_phase" = stopped ]; then
-    __lock "$LOCK" || return 0
-    __state_read "$SDIR"
-    if [ "$SC_phase" = stopped ] && __planned_owns; then
-      __phase_set armed
-      if [ "$sub" = 1 ]; then SC_pending_inject=pause; else pend="$SMART_COMPACT_PAUSE_TEXT"; fi
-      __state_write "$SDIR"
-    fi
-    __unlock
-    case "$TI" in
-      *log.sh*) ;;
-      *) [ -z "$pend" ] || __emit_context PostToolUse "$pend"; return 0 ;;
-    esac
-  fi
   # A text queued by a subagent call reaches the main agent now, if it still fits.
   if [ "$sub" = 0 ] && [ -n "$SC_pending_inject" ]; then
     __lock "$LOCK" || return 0
@@ -993,7 +977,9 @@ __on_post_tool_use() {
   # A subagent's call cannot carry text to the controller, so its text is queued in pending_inject.
   __state_read "$SDIR"
   seen="$SC_phase"
-  if [ "$seen" = standby ] || [ "$seen" = armed ]; then
+  # (the agent works again after it stopped)
+  [ "$seen" != stopped ] || weigh=1
+  if [ "$seen" = standby ] || [ "$seen" = armed ] || [ "$seen" = stopped ]; then
     # Built only where it is used: when this call may arm, or armed.
     [ "$sub" = 0 ] && { [ "$seen" = armed ] || [ "$completion" = 1 ] || [ "$weigh" = 1 ]; } && __cheap_obs
     [ "$sub" = 0 ] && [ "$seen" = armed ] && [ -n "$OBS" ] && [ "$OBS" != "$SC_cheap_obs" ] && changed=1
@@ -1035,15 +1021,24 @@ __on_post_tool_use() {
       fi
       [ "$sub" = 1 ] && [ -n "$kind" ] && SC_pending_inject="$kind"
       __state_write "$SDIR"
-    elif [ "$SC_phase" = armed ] && [ "$seen" = armed ] && __planned_owns; then
+    elif [[ "$seen:$SC_phase" =~ ^(armed:armed|stopped:stopped|stopped:armed)$ ]] && __planned_owns; then
+      # Back in armed, a turn that ends without the marker stays there, so the agent is told again to stop. Not in the
+      # turn of the user's `!` command: they are there, and the marker it would then write leads to a compact.
+      if [ "$SC_phase" = stopped ]; then
+        if __woken_turn; then again=1; fi
+        __phase_set armed
+      fi
       if [ -z "$backend" ] || { [ -n "$n" ] && [ "$n" -gt "$warn_at" ]; }; then
         __phase_set standby
         kind=cancel
-      elif [ -n "$n" ] && [ "$n" -le "$arm_at" ]; then
-        # Still armed: follow the account and window the budget is now counted on.
-        SC_armed_key="$key" SC_armed_win="$bwin"
-        if [ "$bwin" = 7d ]; then SC_armed_resets="$r7"; else SC_armed_resets="$r5"; fi
-        [ "$completion" = 1 ] && kind=pause
+      else
+        if [ -n "$n" ] && [ "$n" -le "$arm_at" ]; then
+          # Still armed: follow the account and window the budget is now counted on.
+          SC_armed_key="$key" SC_armed_win="$bwin"
+          if [ "$bwin" = 7d ]; then SC_armed_resets="$r7"; else SC_armed_resets="$r5"; fi
+          [ "$completion" = 0 ] || again=1
+        fi
+        [ "$again" = 0 ] || kind=pause
       fi
       [ "$sub" = 0 ] && [ -n "$OBS" ] && SC_cheap_obs="$OBS"
       [ "$sub" = 1 ] && [ -n "$kind" ] && SC_pending_inject="$kind"

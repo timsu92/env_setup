@@ -245,7 +245,7 @@ __forced_start() {
   local kind="$1" backend tmp rc queued=0 unsure=0 fpid n_flags
   local BOX_QUEUED_OK=1
   local -a bw
-  local o_phase o_kind o_at o_sup o_skey o_swin o_sres o_pend o_sp o_int o_pc o_pause
+  local o_phase o_kind o_at o_sup o_skey o_swin o_sres o_pend o_woken o_sp o_int o_pc o_pause
   [ -n "$SDIR" ] || return 1
   __context_ready "$(__hook_field transcript_path)" || return 1
   backend="$(__mux_backend)"
@@ -272,7 +272,7 @@ __forced_start() {
   __state_read "$SDIR"
   if __forced_owns; then __unlock; return 2; fi
   case "$SC_phase" in standby|armed|stopped|paused) ;; *) __unlock; return 1 ;; esac
-  o_phase="$SC_phase" o_kind="$SC_kind" o_at="$SC_phase_at" o_pend="$SC_pending_inject"
+  o_phase="$SC_phase" o_kind="$SC_kind" o_at="$SC_phase_at" o_pend="$SC_pending_inject" o_woken="$SC_woken"
   o_pause="$SC_pause"
   o_sup="$SC_suppress" o_skey="$SC_suppress_key" o_swin="$SC_suppress_win" o_sres="$SC_suppress_resets"
   o_sp="$SC_stop_pending" o_int="$SC_interrupted" o_pc="$SC_pc_pid"
@@ -371,7 +371,7 @@ __forced_undo() {
   if [ "$SC_kind" = forced ] && { { [ -z "${1:-}" ] && [ "$SC_phase" = queued ]; } \
       || { [ "${1:-}" = - ] && { [ "$SC_box_wait_pid" = 0 ] || [ "$SC_box_wait_pid" = $$ ]; } && { [ "$SC_phase" = queued ] || [ "$SC_phase" = stopping ]; }; } \
       || { [ -n "${1:-}" ] && [ "${1:-}" != - ] && [ "$SC_box_wait_pid" = "$1" ] && { [ "$SC_phase" = queued ] || [ "$SC_phase" = stopping ]; }; }; }; then
-    SC_phase="$o_phase" SC_kind="$o_kind" SC_phase_at="$o_at" SC_pending_inject="$o_pend"
+    SC_phase="$o_phase" SC_kind="$o_kind" SC_phase_at="$o_at" SC_pending_inject="$o_pend" SC_woken="$o_woken"
     if [ "$SC_pause|$SC_suppress|$SC_suppress_key|$SC_suppress_win|$SC_suppress_resets" = "$n_flags" ]; then
       SC_pause="$o_pause"
       SC_suppress="$o_sup" SC_suppress_key="$o_skey" SC_suppress_win="$o_swin" SC_suppress_resets="$o_sres"

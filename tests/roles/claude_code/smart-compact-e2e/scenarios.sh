@@ -696,10 +696,10 @@ s_nudge_peer_report() {
   snap after
   ok "the forced flow compacted once more and switched once" test "$(compacts)/$(switched)" = 2/1
 }
-# Another session's message wakes the agent while the planned flow is in stopped, and it answers in text without the
-# marker, which takes longer than stopped's timeout (5 + 20 s). The flow still compacts at the next idle_prompt.
-s_planned_peer_message() {
-  local f sid name n at
+# _planned_peer: idle_prompt comes 5 s after a turn; a peer holds its report until $E/report.go is there; the session
+# has just ended a turn. Sets f, the state file.
+_planned_peer() {
+  local sid name
   e2e_setup
   jq '.messageIdleNotifThresholdMs = 5000' "$HOME/.claude.json" > "$E/c.json" && mv "$E/c.json" "$HOME/.claude.json"
   e2e_launch
@@ -708,12 +708,17 @@ s_planned_peer_message() {
   name="$(jq -r --arg s "$sid" 'select(.sessionId == $s) | .name' "$CL"/sessions/*.json)"
   f="$(ls /tmp/claude-"$(id -u)"/*/*/smart-compact-state)"
   printf '{"disableAllHooks":true}\n' > "$E/peer-settings.json"
-  PANE=peer E2E_ARGS="--settings $E/peer-settings.json" e2e_launch || { bad "$SCEN" "peer" "did not start"; return; }
-  # (the peer's SendMessage is held until the flow is in stopped)
+  PANE=peer E2E_ARGS="--settings $E/peer-settings.json" e2e_launch || { bad "$SCEN" "peer" "did not start"; return 1; }
   _report "$name" "REPORT one is done" report.go
   e2e_wait 20 test -e "$E/report.go.waiting" || bad "$SCEN" "peer" "did not get to its SendMessage"
   turn "second"
   sleep 1   # (the Stop hook of that turn is over before the state is written)
+}
+# Another session's message wakes the agent while the planned flow is in stopped, and it answers in text without the
+# marker, which takes longer than stopped's timeout (5 + 20 s). The flow still compacts at the next idle_prompt.
+s_planned_peer_message() {
+  local f n at
+  _planned_peer || return
   at="$(date +%s)"
   { cat "$f"; printf '%s\n' phase=stopped kind=planned "phase_at=$at"; } > "$f.tmp" && mv "$f.tmp" "$f"
   n="$(nevents Stop)"
@@ -730,6 +735,26 @@ s_planned_peer_message() {
   e2e_wait 20 idle
   snap after
   ok "compacted once, no suppress" test "$(compacts) $(state | grep -c '^suppress=1$')" = "1 0"
+}
+# The user runs a `!` command in stopped: Claude Code answers it with no UserPromptSubmit. They are there, so the next
+# idle_prompt compacts nothing.
+s_planned_bang() {
+  local f n i
+  e2e_setup
+  jq '.messageIdleNotifThresholdMs = 5000' "$HOME/.claude.json" > "$E/c.json" && mv "$E/c.json" "$HOME/.claude.json"
+  e2e_launch
+  turn "warm up"
+  f="$(ls /tmp/claude-"$(id -u)"/*/*/smart-compact-state)"
+  sleep 1   # (the Stop hook of that turn is over before the state is written)
+  n="$(nevents Stop)" i="$(_idles)"
+  { cat "$f"; printf '%s\n' phase=stopped kind=planned "phase_at=$(date +%s)"; } > "$f.tmp" && mv "$f.tmp" "$f"
+  key '!'; sleep 0.3; lit "echo hello"; sleep 0.3; key Enter
+  wait_event 20 Stop $((n + 1)) || bad "$SCEN" "Stop" "the command started no turn"
+  ok "no UserPromptSubmit came with it" test "$(nevents UserPromptSubmit)" = 1
+  e2e_wait 20 _at_least_idles $((i + 1)) || bad "$SCEN" "idle_prompt" "none after the command"
+  sleep 3
+  snap after
+  ok "not compacted, waiting for the agent to stop again" test "$(compacts) $(nevents PreCompact) $(state | grep -cx phase=armed)" = "0 0 1"
 }
 # 繼續 after the compact past a draft in the box, the stash slot empty (#135): single line, paste, image
 s_continue_single_nostash() { _sd_setup busy d_single nostash; _sd_check nostash; }

@@ -121,6 +121,10 @@ st_all() {
   ck "$name" "$exp " "$got"
 }
 no_stdout() { ck "$1" "rc=0 out=" "rc=$RC out=$(cat "$T/out")"; }
+# woken [<state>...]: stopped, and then another session's message starts a turn
+woken() { set_state phase=stopped "$@"; send UserPromptSubmit --arg prompt "$PEER_MESSAGE"; }
+# aged <seconds>: the phase began that long ago
+aged() { sed -i "s/^phase_at=.*/phase_at=$(( $(date +%s) - $1 ))/" "$SDIR/smart-compact-state"; }
 
 printf 'usage KEY1 50 %s 20 %s 97 99 120 3\n' $((NOW + 9000)) $((NOW + 90000)) > "$T/current"
 : > "$T/accounts"
@@ -423,12 +427,18 @@ for ph in armed stopped; do
   set_state phase=$ph dirty=3 skip=1
   send UserPromptSubmit --arg prompt $'<task-notification>\n<task-id>b1</task-id>\n<status>failed</status>\n</task-notification>'
   st_all "task-notification-$ph" "phase=$ph dirty=3 skip=1 suppress=0"
+  ck "task-notification-$ph-woken" "$([ $ph = stopped ] && echo 1 || echo 0)" "$(st woken | grep . || echo 0)"
 done
 no_stdout "task-notification-quiet"
 for ph in standby armed stopped paused to-compact compacting waiting continuing; do
   for m in "$PEER_MESSAGE" "$PEER_NOTICE"; do
     set_state phase=$ph dirty=3 skip=1
-    want="$(cat "$SDIR/smart-compact-state")"
+    if [ $ph = stopped ]; then
+      # (every field there, as a hook writes them, so that only the one it sets differs)
+      bash -c '. "$1"; __state_read "$2"; __state_write "$2"' _ "$T/smart-compact-common.sh" "$SDIR"
+      want="$(sed 's/^woken=0$/woken=1/' "$SDIR/smart-compact-state")"
+      ck "peer-stopped-not-yet [${m:0:14}]" "0" "$(st woken)"
+    else want="$(cat "$SDIR/smart-compact-state")"; fi
     send UserPromptSubmit --arg prompt "$m"
     ck "peer-$ph [${m:0:14}]" "$want|rc=0 out=" "$(cat "$SDIR/smart-compact-state")|rc=$RC out=$(cat "$T/out")"
   done
@@ -621,9 +631,9 @@ for flow in planned forced; do
   mv -f "$T/common-helpers.sh.off" "$T/common-helpers.sh"
   ck "older-common-helpers-newest-$flow" "rc=1 out= err=smart-compact: common-helpers.sh is older than smart-compact-common.sh" "rc=$rc out=$(cat "$T/out") err=$(cat "$T/err")"
 done
-# ... and one whose state lacks only the newest field (progress_left): the hook would neither read nor write it back
+# ... and one whose state lacks only the newest field (woken): the hook would neither read nor write it back
 for flow in planned forced; do
-  cp "$T/common-helpers.sh" "$T/common-helpers.sh.off"; sed -i 's/ progress_left / /' "$T/common-helpers.sh"
+  cp "$T/common-helpers.sh" "$T/common-helpers.sh.off"; sed -i 's/ woken / /' "$T/common-helpers.sh"
   printf '%s' '{"hook_event_name":"Stop","session_id":"s1"}' | "$BASH" "$T/hooks/smart-compact-$flow.sh" >"$T/out" 2>"$T/err"; rc=$?
   mv -f "$T/common-helpers.sh.off" "$T/common-helpers.sh"
   ck "older-common-helpers-state-field-$flow" "rc=1 out= err=smart-compact: common-helpers.sh is older than smart-compact-common.sh" "rc=$rc out=$(cat "$T/out") err=$(cat "$T/err")"
@@ -1366,17 +1376,19 @@ for last in other same none; do
     "$(hlast "$PRGP" 10) $(hlast "$PRGP" 9) $(st last_record_progress) $(st dirty)"
 done
 
-# stopped expires at a message's prompt (suppress copied from armed_*; a tool call alone would not expire it), then a
-# completion with budget 2
-seed 20 1; units 2
-set_state phase=stopped phase_at=$(( $(date +%s) - 81 )) armed_key=KEY1 armed_win=5h armed_resets=$R5
-send UserPromptSubmit --arg prompt "$PEER_MESSAGE"
-wrote
-st_all "ptu-ttl-stopped-suppressed" "phase=standby suppress=1 suppress_key=KEY1"
-no_stdout "ptu-ttl-stopped-quiet"
+# stopped expires (suppress copied from armed_*) at the message that comes too late, or at a tool call that no message
+# started (the user's `!` command did), then a completion with budget 2
+for by in message call; do
+  seed 20 1; units 2
+  set_state phase=stopped phase_at=$(( $(date +%s) - 81 )) armed_key=KEY1 armed_win=5h armed_resets=$R5
+  [ $by = call ] || send UserPromptSubmit --arg prompt "$PEER_MESSAGE"
+  wrote
+  st_all "ptu-ttl-stopped-suppressed-$by" "phase=standby suppress=1 suppress_key=KEY1"
+  no_stdout "ptu-ttl-stopped-quiet-$by"
+done
 # the message came in time, and only the turn it started went past the 80 s: nothing expires
 seed 20 1; units 2
-set_state phase=stopped phase_at=$(( $(date +%s) - 81 )) armed_key=KEY1 armed_win=5h armed_resets=$R5
+woken armed_key=KEY1 armed_win=5h armed_resets=$R5; aged 81
 wrote
 ck "ptu-stopped-long-turn" "armed 0 $PAUSE" "$(st phase) $(st suppress) $(ctx)"
 
@@ -1498,17 +1510,29 @@ set_state phase=stopped phase_at=$OLD_AT
 stop "$MARK"
 ck "stop-stopped-marker" "stopped" "$(st phase)"
 [ "$(st phase_at)" -gt "$OLD_AT" ] && pass "stop-stopped-phase-at" ok || bad "stop-stopped-phase-at" "refreshed" "$(st phase_at)"
-# ... and without the marker too: no tool call sent it back to armed, so the turn only answered what woke the agent
-OLD_AT=$(( $(date +%s) - 50 ))
-set_state phase=stopped phase_at=$OLD_AT
+# ... and without the marker too after a message: no tool call sent it back to armed, so the turn only answered that
+woken; aged 50; OLD_AT="$(st phase_at)"
 stop "carry on"
 st_all "stop-stopped-no-marker" "phase=stopped"
 [ "$(st phase_at)" -gt "$OLD_AT" ] && pass "stop-stopped-no-marker-phase-at" ok || bad "stop-stopped-no-marker-phase-at" "refreshed" "$(st phase_at)"
-set_state phase=stopped pause=1
+# (that message counts for its own turn only)
+stop "carry on"
+st_all "stop-stopped-no-marker-next-turn" "phase=armed"
+# a turn that no message started: the user ran a `!` command, which has no UserPromptSubmit. The marker is needed, and
+# the timeout holds
+set_state phase=stopped
+stop "carry on"
+st_all "stop-bang-no-marker" "phase=armed suppress=0"
+for m in "$MARK" "carry on"; do
+  set_state phase=stopped phase_at=$(( $(date +%s) - 81 )) armed_key=ARMK
+  stop "$m"
+  st_all "stop-bang-timed-out [$m]" "phase=standby suppress=1 suppress_key=ARMK"
+done
+woken pause=1
 stop "carry on"
 st_all "stop-stopped-no-marker-pause-flag" "phase=paused pause=1"
 # ... unless something still runs, or it is not known: back to armed
-nq() { set_state phase=stopped; send Stop --arg last_assistant_message "carry on" "${@:2}"; st_all "stop-stopped-no-marker-$1" "phase=armed"; }
+nq() { woken; send Stop --arg last_assistant_message "carry on" "${@:2}"; st_all "stop-stopped-no-marker-$1" "phase=armed"; }
 nq bg-running --argjson background_tasks '[{"id":"a1","type":"subagent","status":"running"}]' --argjson session_crons '[]'
 nq cron --argjson background_tasks '[]' --argjson session_crons '[{"id":"c1"}]'
 nq bg-missing --argjson session_crons '[]'
@@ -1516,15 +1540,24 @@ nq crons-missing --argjson background_tasks '[]'
 nq bg-null --argjson background_tasks null --argjson session_crons '[]'
 # with a tool call in the turn a message started, the marker is needed again
 for m in "$MARK" "noted"; do
-  set_state phase=stopped
-  send UserPromptSubmit --arg prompt "$PEER_MESSAGE"
+  woken
   read_any
   stop "$m"
   st_all "stop-woken-tool-call [$m]" "phase=$([ "$m" = "$MARK" ] && echo stopped || echo armed)"
 done
+# the user speaks in the turn a message started: their word holds when it ends, with the marker or without
+for m in "$MARK" "noted"; do
+  for row in "hello paused" "/smart-compact-pause paused" "/smart-compact-skip standby"; do
+    read -r p ph <<< "$row"
+    woken
+    send UserPromptSubmit --arg prompt "$p"
+    stop "$m"
+    st_all "stop-woken-user [$p] [$m]" "phase=$ph woken=0 pending_inject="
+  done
+done
 # a turn longer than stopped's 80 s does not end the flow
 for m in "$MARK" "noted"; do
-  set_state phase=stopped phase_at=$(( $(date +%s) - 300 )) armed_key=ARMK
+  woken armed_key=ARMK; aged 300
   stop "$m"
   ck "stop-woken-long-turn [$m]" "stopped 0 yes" "$(st phase) $(st suppress) $([ $(( $(date +%s) - $(st phase_at) )) -le 5 ] && echo yes || echo no)"
 done
@@ -1604,13 +1637,17 @@ idle empty "2 1 0"
 ck "idle-budget-unknown-compact-sent" "$EXP_COMPACT" "$(sent)"
 seed 20
 # a turn without the marker ends 150 s after the agent first stopped: the idle_prompt 60 s after that turn compacts
-OLD_AT=$(( $(date +%s) - 150 ))
-set_state phase=stopped phase_at=$OLD_AT; : > "$FAKE_LOG"
+idle_after() { aged 60; : > "$FAKE_LOG"; SEND_CWD="$R" send Notification --arg notification_type idle_prompt; }
+woken; aged 150
 stop "noted"
-sed -i "s/^phase_at=.*/phase_at=$(( $(st phase_at) - 60 ))/" "$SDIR/smart-compact-state"
-SEND_CWD="$R" send Notification --arg notification_type idle_prompt
+idle_after
 ck "idle-after-woken-text-turn" "$EXP_COMPACT" "$(sent)"
 st_all "idle-after-woken-text-turn-state" "phase=to-compact suppress=0"
+# the user's `!` command instead of the message: they are there, nothing is compacted
+set_state phase=stopped
+stop "noted"
+idle_after
+ck "idle-after-bang" "armed keys=" "$(st phase) keys=$(sent)"
 for row in "6 6 compact" "6 7 continue" "0 4 compact" "0 5 continue"; do
   read -r l b want <<< "$row"
   work 2 "$l"; budget "$b" 2

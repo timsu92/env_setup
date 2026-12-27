@@ -376,12 +376,12 @@ send PreToolUse --arg tool_name Bash
 hw_all "up-standby-keeps-suppress" "phase=queued kind=forced suppress=1 suppress_key=K0 suppress_win=7d suppress_resets=9"
 # /compact cannot be typed: no compact is coming, so everything the upgrade wrote is put back
 # (the phase, its time, suppress*, pending_inject, the planned flow's other fields) and the switch is direct
-UP_ALL="phase kind phase_at skip suppress suppress_key suppress_win suppress_resets dirty armed_key armed_win armed_resets cheap_obs pending_inject stop_pending interrupted pc_pid progress"
+UP_ALL="phase kind phase_at skip suppress suppress_key suppress_win suppress_resets dirty armed_key armed_win armed_resets cheap_obs pending_inject woken stop_pending interrupted pc_pid progress"
 snap() { local k out=''; for k in $UP_ALL; do out+="$k=$(ic "$k") "; done; printf '%s' "$out"; }
 for ph in armed stopped; do
   for kind in main sub prompt; do
     reset; box empty "2 1 0"; seq_set "switch 2" "switch 2" "switch 2"
-    ic_state phase=$ph phase_at=$((NOW - 50)) $UP_FIX cheap_obs="KA 1 2" skip=1 dirty=3 progress=/x/own.tsv
+    ic_state phase=$ph phase_at=$((NOW - 50)) $UP_FIX cheap_obs="KA 1 2" skip=1 dirty=3 progress=/x/own.tsv woken=1
     before="$(snap)"
     case "$kind" in
       main) FAKE_FAIL_SEND_KEYS=1 send PreToolUse --arg tool_name Bash ;;
@@ -397,7 +397,7 @@ for ph in armed stopped; do
 done
 # /compact cannot be typed from paused: everything is put back, the flag too
 reset; box empty "2 1 0"; seq_set "switch 2" "switch 2" "switch 2"
-ic_state phase=paused pause=1 phase_at=$((NOW - 50)) $UP_FIX cheap_obs="KA 1 2" dirty=3
+ic_state phase=paused pause=1 phase_at=$((NOW - 50)) $UP_FIX cheap_obs="KA 1 2" dirty=3 woken=0
 before="$(snap) pause=$(ic pause)"
 FAKE_FAIL_SEND_KEYS=1 send PreToolUse --arg tool_name Bash
 ck "up-sendfail-paused-restored" "$before" "$(snap) pause=$(ic pause)"
@@ -555,8 +555,8 @@ reset; hw_state phase=waiting pc_pid=$CLEAN_PID;  ck "own-wait-forced-aborts" "r
 reset; ic_state phase=compacting;                 ck "own-wait-not-waiting" "rc=1" "$(wa)"
 
 # ---- the forced flow's writes keep the planned flow's fields, and leave its phases alone ----
-PL_KEYS="dirty skip suppress suppress_key suppress_win suppress_resets progress progress_done progress_left armed_key armed_win armed_resets cheap_obs inputbox_fail"
-PL_FIX="dirty=5 skip=1 suppress=1 suppress_key=KA suppress_win=5h suppress_resets=111 progress=/x/own.tsv progress_done=2 progress_left=3 armed_key=KA armed_win=5h armed_resets=111 cheap_obs=KA-1-2 inputbox_fail=1"
+PL_KEYS="dirty skip suppress suppress_key suppress_win suppress_resets progress progress_done progress_left armed_key armed_win armed_resets cheap_obs inputbox_fail woken"
+PL_FIX="dirty=5 skip=1 suppress=1 suppress_key=KA suppress_win=5h suppress_resets=111 progress=/x/own.tsv progress_done=2 progress_left=3 armed_key=KA armed_win=5h armed_resets=111 cheap_obs=KA-1-2 inputbox_fail=1 woken=1"
 plsnap() { local k out=''; for k in $PL_KEYS; do out+="$k=$(ic "$k") "; done; printf '%s' "$out"; }
 reset; hw_state phase=queued $PL_FIX; before="$(plsnap)"
 send Stop

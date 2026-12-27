@@ -1437,6 +1437,7 @@ s_compact_limit_planned() {
   e2e_setup
   # (an account without an email has no hint file name, so the helper would read none for it)
   jq '.accounts[0].email = "one@e2e.test" | .accounts[1].email = "two@e2e.test"' "$E/cswap.json" > "$E/c.json" && mv "$E/c.json" "$E/cswap.json"
+  jq '.oauthAccount = {emailAddress: "one@e2e.test"}' "$HOME/.claude.json" > "$E/c.json" && mv "$E/c.json" "$HOME/.claude.json"
   e2e_launch
   big_context "\"compact_error\":\"You've hit your 5-hour limit\""
   # (a planned flow waiting for its compact: a /compact typed then counts as its own)

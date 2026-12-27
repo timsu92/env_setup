@@ -29,7 +29,7 @@ if [ "${1:-}" = accounts ]; then
   exit 0
 fi
 if [ "${1:-}" = current ]; then
-  printf 'usage k1 40 1111 20 2222 95 98 120 3\n'
+  printf 'usage %s 40 1111 20 2222 95 98 120 3\n' "$(cat "$CUR_KEY_FILE")"
   exit 0
 fi
 if { [ -z "${1:-}" ] || [ "$1" = --exclude ]; } && [ -n "${STUB_OK_ONCE_SWITCHED:-}" ] && grep -q '^cswap switch 2' "$FAKE_LOG"; then
@@ -43,6 +43,13 @@ STUB
 chmod +x "$T/hwap-helper.sh"
 export STUB_SEQ="$T/seq"
 export HWAP_HINT_DIR="$T/hints"
+export CUR_KEY_FILE="$T/cur-key" CLAUDE_CONFIG_DIR="$T/config"
+mkdir -p "$CLAUDE_CONFIG_DIR"
+# login <name>: the account ~/.claude.json and the helper's `current` both name
+login() {
+  jq -n --arg e "$1@x.test" '{oauthAccount: {emailAddress: $e}}' > "$CLAUDE_CONFIG_DIR/.claude.json"
+  printf '%s@x.test-personal' "$1" > "$CUR_KEY_FILE"
+}
 seq_set() { printf '%s\n' "$@" > "$STUB_SEQ"; }
 
 TP="$T/projects/-tmp-proj/sess1.jsonl"
@@ -62,7 +69,7 @@ state_file() {  # <kind-for-a-phase> key=value...
   mkdir -p "$SDIR"
   { printf 'phase=%s\n' "$ph"; [ "$ph" = standby ] || printf 'kind=%s\n' "$kind"; printf '%s\n' "${lines[@]}"; } > "$SDIR/smart-compact-state"
 }
-reset() { rm -rf "$SDIR" "$T/hints"; mkdir -p "$SDIR"; : > "$FAKE_LOG"; : > "$STUB_SEQ"; : > "$TP"; rm -f "$BOARD" "$BOARD.lock"; }
+reset() { login one; rm -rf "$SDIR" "$T/hints"; mkdir -p "$SDIR"; : > "$FAKE_LOG"; : > "$STUB_SEQ"; : > "$TP"; rm -f "$BOARD" "$BOARD.lock"; }
 ic() { sed -n "s/^$1=//p" "$SDIR/smart-compact-state" 2>/dev/null | tail -n1; }
 # send <event> [jq --arg pairs]: runs the hook; RC, stdout in $T/out, stderr in $T/err. timeout: a row
 # whose hook would wait for good fails instead of hanging the suite.
@@ -78,7 +85,7 @@ LIMIT_TEXT="You've hit your 5-hour limit · resets 10:30am (UTC)"
 err_record() {
   jq -nc --arg t "${ERR_TEXT:-$LIMIT_TEXT}" '{type: "system", subtype: "local_command", content: ("<local-command-stderr>Error during compaction: " + $t + "</local-command-stderr>"), level: "info"}' >> "$TP"
 }
-hint() { cat "$T/hints/usage-k1" 2>/dev/null || printf none; }
+hint() { cat "$T/hints/usage-${1:-one}@x.test-personal" 2>/dev/null || printf none; }
 precompact() { send PreCompact --arg trigger manual --arg prompt_id "${1:-p1}"; }
 stopfail() { send StopFailure --arg prompt_id "${1:-p1}" --arg agent_id c1 --arg error rate_limit; }
 compact_fails() { precompact p1; err_record; stopfail p1; }
@@ -207,6 +214,11 @@ ck spent-not-limit none "$(hint)" "another error says nothing about the account'
 reset; state_file '' phase=idle
 compact_fails
 ck spent-own-compact none "$(hint)" "outside a switch nothing is written"
+
+# (another session switched before this failure was handled: the account in use now is not the one that was refused)
+reset; state_file planned phase=to-compact; seq_set "switch 2" "switch 2"
+precompact p1; err_record; login two; stopfail p1
+ck spent-switched-already "none none" "$(hint one) $(hint two)" "the account that is in use by then is not marked as used up"
 
 # ---- every session's compact fails ----
 reset; state_file forced phase=queued interrupted=1; seq_set "switch 2" "switch 2" "switch 2" "switch 2"

@@ -94,7 +94,7 @@ EVENT="$(__hook_field hook_event_name)"
 # The compact in progress, remembered from its PreCompact. StopFailure is for the flows only when that compact failed
 # (__compact_await_failure). A subagent's has an agent_type, unlike the one of the agent that summarizes.
 __compact_wait_over() { [ -n "$SIG_PENDING" ] || ! __proc_claude_alive; }
-export SMART_COMPACT_SPENT=''   # the usage window the failed compact's error says is used up, for the flows
+export SMART_COMPACT_SPENT=''   # "<5|7> <account key>" the failed compact's error says is used up, for the flows
 case "$EVENT" in
   PreCompact|PostCompact)
     if [ -z "$(__hook_field agent_id)" ]; then

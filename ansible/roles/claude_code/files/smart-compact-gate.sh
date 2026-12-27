@@ -4,14 +4,15 @@
 # Next to this file, so a moved ~/.claude keeps working. Callers and tests may override it.
 __HELPER_PATH="$(dirname "${BASH_SOURCE[0]}")/hwap-helper.sh"
 
-# __compact_mark_spent <5|7>: the usage limit refused this session's compact, so that window of the account in use is
-# full, whatever cswap last read. Said the way statusline.sh says it, in the hint file the helper reads.
+# __compact_mark_spent <5|7> <account key>: the usage limit refused this session's compact, so that window of the account
+# is full, whatever cswap last read. Said the way statusline.sh says it, in the hint file the helper reads. Nothing when
+# another account is in use by now: someone switched already.
 __compact_mark_spent() {
   local tag='' key='' p5 r5 p7 r7 dir tmp
   [ -x "$__HELPER_PATH" ] || return 0
   read -r tag key p5 r5 p7 r7 _ <<<"$("$__HELPER_PATH" current 2>/dev/null)"
   case "$tag" in usage|lastgood) ;; *) return 0 ;; esac
-  [ "$key" != - ] && [[ "$key" =~ ^[A-Za-z0-9._@+-]+$ ]] || return 0
+  [ "$key" != - ] && [ "$key" = "${2:-}" ] && [[ "$key" =~ ^[A-Za-z0-9._@+-]+$ ]] || return 0
   if [ "$1" = 7 ]; then p7=100; else p5=100; fi
   dir="${HWAP_HINT_DIR:-/tmp/claude-$(id -u)}"
   mkdir -p "$dir" 2>/dev/null && tmp="$(mktemp "$dir/.usage-tmp.XXXXXX" 2>/dev/null)" || return 0

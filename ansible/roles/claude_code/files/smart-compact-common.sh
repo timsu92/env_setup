@@ -551,13 +551,16 @@ __rc_file_setup() {
 # No PostCompact comes then, only a StopFailure from the agent that summarizes. That alone is no proof: after some errors
 # (a context too long) the compaction tries again and can still succeed. The proof is, for a /compact, the local_command
 # record Claude Code writes once it gave up. An automatic one writes none: its proof is that the turn failed as well.
-# SDIR/smart-compact-compacting holds "<prompt_id> <transcript bytes> <trigger> [failed]".
+# SDIR/smart-compact-compacting holds "<prompt_id> <transcript bytes> <trigger> <account key|-> [failed]", the account
+# being the one in use when the compact began, so the one a refused summary request came from.
 
 # __compact_begin <session dir> <prompt_id> <transcript> <trigger>: what a failure of this compact is told by.
 __compact_begin() {
-  local size
+  local size key
   size="$(wc -c < "$3" 2>/dev/null)" || size=0
-  mkdir -p "$1" 2>/dev/null && printf '%s %s %s\n' "$2" "$(( size ))" "${4:-manual}" > "$1/smart-compact-compacting" 2>/dev/null
+  key="$(__obs_key)"
+  mkdir -p "$1" 2>/dev/null \
+    && printf '%s %s %s %s\n' "$2" "$(( size ))" "${4:-manual}" "${key:--}" > "$1/smart-compact-compacting" 2>/dev/null
   return 0
 }
 
@@ -597,20 +600,21 @@ __compact_claim() {
 # __compact_await_failure <session dir> <prompt_id> <transcript> <agent_id> <abort_fn>: on a StopFailure, the summarizing agent's
 # (agent_id) or the turn's own (none). 0, once per compact, when the compact of <prompt_id> is known to have failed; 1
 # otherwise (another prompt's, it ended or another began, not the event that decides, abort_fn, or it is
-# SMART_COMPACT_COMPACT_TTL_SEC old). Sets __COMPACT_SPENT to the usage window (5 or 7) the record says is used up.
+# SMART_COMPACT_COMPACT_TTL_SEC old). Sets __COMPACT_SPENT to "<5|7> <account key>" when the record says that window of
+# the account is used up.
 __compact_await_failure() {
-  local f="$1/smart-compact-compacting" id='' off='' trigger='' seen='' cur end n msg
+  local f="$1/smart-compact-compacting" id='' off='' trigger='' key='' seen='' cur end n msg
   __COMPACT_SPENT=
-  { read -r id off trigger _ < "$f"; } 2>/dev/null
+  { read -r id off trigger key _ < "$f"; } 2>/dev/null
   [ -n "$2" ] && [ "$id" = "$2" ] || return 1
   if [ "$trigger" = auto ]; then
     if [ -n "$4" ]; then
-      printf '%s %s auto failed\n' "$id" "$off" > "$f" 2>/dev/null
+      printf '%s %s auto %s failed\n' "$id" "$off" "${key:--}" > "$f" 2>/dev/null
       return 1
     fi
     # (the two hooks run at once: give the agent's a moment to leave its note)
     for n in 1 2 3 4 5 6 7 8 9 10; do
-      { read -r _ _ _ seen < "$f"; } 2>/dev/null
+      { read -r _ _ _ _ seen < "$f"; } 2>/dev/null
       [ "$seen" != failed ] || break
       sleep 0.2
     done
@@ -626,8 +630,8 @@ __compact_await_failure() {
     [ "$cur" = "$id" ] || return 1
     if msg="$(__compact_error_since "$3" "$off")"; then
       case "$msg" in
-        *'hit your'*week*limit*|*'hit your'*7-day*limit*) __COMPACT_SPENT=7 ;;
-        *'hit your'*limit*) __COMPACT_SPENT=5 ;;
+        *'hit your'*week*limit*|*'hit your'*7-day*limit*) __COMPACT_SPENT="7 $key" ;;
+        *'hit your'*limit*) __COMPACT_SPENT="5 $key" ;;
       esac
       break
     fi

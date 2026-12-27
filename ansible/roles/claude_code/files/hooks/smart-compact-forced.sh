@@ -1659,7 +1659,7 @@ __on_compact_failed() {
 __forced_after_compact() {
   local rc backend
   local -a bw
-  [ -z "${SMART_COMPACT_SPENT:-}" ] || __compact_mark_spent "$SMART_COMPACT_SPENT"
+  [ -z "${SMART_COMPACT_SPENT:-}" ] || __compact_mark_spent $SMART_COMPACT_SPENT
   trap __forced_on_signal TERM HUP
   __ON_SIGNALS_RELEASED=__forced_cs_leave
   __forced_cs_lock || return 0

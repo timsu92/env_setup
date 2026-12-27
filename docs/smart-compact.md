@@ -709,7 +709,7 @@ compact 失敗之後，這一輪就不再管這個 session 的 compact，跟 con
 
 - 登記板記 `skipped`，其他 session 不等它，也不再送 `/compact` 給它
 - 照原本的規則切帳號 (沒有帳號能用就等)，切完不補 compact
-- `/compact` 的錯誤寫著撞到用量上限 (`You've hit your … limit`) 時，目前的帳號就是用完了，不管 cswap 上次讀到多少。切換中的流程在問 helper 之前，把那個窗口以 100% 寫進用量 hint 檔 (週上限寫 7 天窗口，其他寫 5 小時窗口)，helper 就回 `switch` 或 `wait`。計畫切換是在到門檻之前 compact 的，摘要請求本身就可能把用量推到滿而 cswap 還沒讀到，少了這一步會沒切帳號就叫 session 接著做
+- `/compact` 的錯誤寫著撞到用量上限 (`You've hit your … limit`) 時，目前的帳號就是用完了，不管 cswap 上次讀到多少。切換中的流程在問 helper 之前，把那個窗口以 100% 寫進用量 hint 檔 (週上限寫 7 天窗口，其他寫 5 小時窗口)，helper 就回 `switch` 或 `wait`。寫的是送出摘要請求的那個帳號，也就是 `PreCompact` 時從 `~/.claude.json` 記下的那一個。處理失敗時登入的已經是別的帳號就什麼都不寫，因為別人已經切過了，而把新帳號標成用完會讓它再被切走。計畫切換是在到門檻之前 compact 的，摘要請求本身就可能把用量推到滿而 cswap 還沒讀到，少了這一步會沒切帳號就叫 session 接著做
 - 其他錯誤 (例如伺服器 500) 不寫 hint 檔，切不切照原本的規則
 - 本來 compact 完要送「繼續」的 session，改送 `SMART_COMPACT_FAILED_TEXT`：「compact 失敗了，系統已經直接切換帳號。先前要你停下、等 compact 的指示已經失效，請從剛才停下的地方接著做。」停下指示與「compact 之後系統會叫你繼續」還留在對話裡，只送「繼續」收不回它
 - 被別的 session 代送 `/compact` 的閒置 session 什麼都不送。使用者自己的 `/compact` 失敗而沒有在切帳號時什麼都不做
@@ -717,7 +717,7 @@ compact 失敗之後，這一輪就不再管這個 session 的 compact，跟 con
 
 怎麼判斷這次 compact 真的失敗了，根據的是下面這些行為，都在 Claude Code 2.1.358 接假 API 實測過：
 
-- `PreCompact` 時把這次的 `prompt_id`、transcript 大小與 `trigger` 記在 session 目錄的 `smart-compact-compacting`，`PostCompact` 刪掉它
+- `PreCompact` 時把這次的 `prompt_id`、transcript 大小、`trigger` 與登入中的帳號記在 session 目錄的 `smart-compact-compacting`，`PostCompact` 刪掉它
 - 做摘要的 agent 失敗時會發出 `StopFailure`，帶 `agent_id` 而沒有 `agent_type` (一般 subagent 兩個都帶，主回合兩個都不帶)，`prompt_id` 跟 `PreCompact` 的相同
 - 只看這個事件不夠，因為 context 太長時第一次摘要失敗也會發出它，Claude Code 丟掉最舊的訊息重試之後又成功。所以 `/compact` 要等到 transcript 在那之後出現 `Error during compaction:` 的紀錄才算失敗。hook 執行時這筆紀錄不一定寫好了，entry hook 就在裡面等，`PostCompact` 先到就結束，最多等 900 秒
 - 自動 compact 不寫這筆紀錄，改看主回合：摘要 agent 的 `StopFailure` 之後，同一個 `prompt_id` 的主回合也發出 `StopFailure` 才算失敗。只有摘要失敗而主請求成功時，回合照常做完，不處理

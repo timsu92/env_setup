@@ -75,7 +75,7 @@ spec B 寫的是「兩支 hook 合併成一支、一個狀態機」，程式碼�
 - **armed_key、armed_win、armed_resets**：進入 `armed` 時記下的帳號、預算依據的窗口與它的 reset 時間，之後設 suppress 時常從這裡複製
 - **progress、progress_done、progress_left、last_record_progress**：這個 session 在看哪一份進度檔、已經數過幾個做完的單位、上次看到還剩幾個，以及上一筆用量紀錄屬於哪一份進度檔
 - **dirty**：使用者送出的 prompt 與 compact 的次數，讓下一筆用量紀錄重新當成基準
-- **pending_inject**：subagent 的 tool call 觸發的注入 (`pause` 或 `cancel`)，留給主 agent 下一次 `PostToolUse` 帶出
+- **pending_inject**：subagent 的 tool call 觸發的注入 (`pause` 或 `cancel`)，留給主 agent 下一次 `PostToolUse` 帶出。`cancel` 還沒帶出時主 agent 就照原本的指示停下的話，那次停下算成 `stopped` (故事 1 步驟 5)
 - **woken**：`stopped` 之後收到過別的 session 的訊息或 subagent 的回報，所以接著的回合是它叫醒的。只有它是 1 時，那個回合才不用寫標記也維持 `stopped`，也才不檢查逾時 (故事 1 步驟 5、故事 7)。每次改 phase 都清成 0，回合結束時重新進入 `stopped` 也算
 - **stop_pending、interrupted**：強制流程專用。`stop_pending=1` 表示停下指示還沒送到主 agent，`interrupted=1` 表示主 agent 確實被打斷了 (compact 後要送「繼續」)。`waiting` 時使用者送出的 prompt 被擋下保存時改回 0，因為那則 prompt 取代「繼續」(故事 4)
 - **ahead**：強制流程專用。`ahead=1` 表示流程啟動時框上方已經有使用者排隊的訊息 (或 `queued` 時使用者又送出了訊息)，`/compact` 排在它後面，所以下一個 `Stop` 只是那則訊息之前的回合結束，phase 留在 `queued` (故事 2 的〈有排隊的訊息時照常排 `/compact`〉)
@@ -350,6 +350,8 @@ phase `waiting` 有兩種，第二行的 Paused 文字就是分辨的方法：
 3. **預算 ≤ max(2, 剩餘的數量)，進入 `armed`**：某個單位完成時，或 `log.sh` 讓剩餘的數量變了時 (`PostToolUse`)，如果預算不超過 2 (`SMART_COMPACT_ARM_UNITS`) 與剩餘的數量之中比較大的那個 (例如剩餘 6 個、預算 6 個)、找得到 tmux、suppress 不成立、這個窗口沒有下過 `/smart-compact-skip`，而且 context 已經達到 200000 token (故事 6)，phase 變成 `armed`，記下 `armed_key`/`armed_win`/`armed_resets`。這個 `PostToolUse` 印出 `additionalContext`，內容是 `SMART_COMPACT_PAUSE_TEXT`，也就是「目前用量接近上限…請等正在跑的 subagent 與背景指令做完，自己做到一半的單位先做完…不要再派新的 subagent，也不要開始下一個單位…完成後，在最後一則訊息的最後一行單獨寫上 `[[STOP_FOR_COMPACT]]`，然後停止」，並要求停下之後又被叫醒時，處理完一樣寫上標記再停下，以及停下時不要留著 subagent、shell、timer、monitor、`/loop`。第三行顯示 `[armed]`。不擋下任何東西。剩餘的數量變了也要算，是因為 owner 會先列出一張 ticket 的全部單位，再交給一個 subagent 一次做完。只在完成單位時才算的話，預算 6 個而剛列出 8 個時不會叫停，等 subagent 做完第一個才發現不夠，而 owner 要等它 8 個都做完才停得下來
 4. **`armed` 期間持續重新評估**：之後每完成一個單位，預算仍不超過叫停的門檻就再注入一次暫停指示，因為使用者的 prompt 或 compact 可能讓 agent 忘了。主 agent 的每個 tool call 也會用不呼叫 cswap 的方式 (`~/.claude.json` 的帳號加上 statusline 寫的用量 hint 檔，讀不到 hint 時才問 helper 的 `current`) 看帳號或窗口的 reset 有沒有變，有變就重新算預算，剩餘的數量變了時也一樣。預算超過取消的門檻，也就是 4 與剩餘的數量之中比較大的那個 (例如窗口 reset 了，或剩下的單位決定不做)，或 tmux 不見了，就回到 `standby` 並注入 `SMART_COMPACT_CANCEL_TEXT`，也就是「用量已經恢復，不需要停下了…」。取消的門檻不會比叫停的低，所以剛叫停而剩餘的數量沒變，或叫停之後又列出新的單位時，都不會因此取消。剩餘不到 4 個時兩個門檻不同，預算落在中間 (例如剩餘 1 個而預算是 3 或 4) 就維持 `armed` 但不再注入
 5. **agent 停下，`armed` → `stopped`**：`Stop` 事件時，`last_assistant_message` 最後一個非空行去掉空白後等於 `[[STOP_FOR_COMPACT]]`，而且 `background_tasks` 與 `session_crons` 都是 `[]`，phase 變成 `stopped`，第三行顯示 `[stopped]`，有 pause 旗標時改成進入 `paused` (故事 20)。少了標記或還有背景工作，就維持 `armed`。
+
+   取消的指示還沒送到，agent 就照原本的指示停下時，也算成 `stopped`。subagent 的 tool call 算出要取消時，流程馬上回到 `standby`，而取消的指示要等主 agent 下一次呼叫 tool 才帶得出去。主 agent 被 subagent 的回報叫醒後，可能只回一句話、寫上標記就停，這時它在等系統叫它繼續，而 `standby` 什麼都不會送，工作就停在那裡。所以 `standby` 還存著 `cancel` 時，有標記又沒有背景工作的 `Stop` 一樣進入 `stopped` (有 pause 旗標時進入 `paused`)，存著的取消丟掉，由步驟 6 用當下的預算決定打「繼續」還是 `/compact` (e2e 情境 `planned-cancel-queued`)。使用者下過 `/smart-compact-skip` 時不這樣算，因為這個窗口不 compact
 
    `stopped` 之後 agent 可能又開始一個回合。被別的 session 的訊息或 subagent 的回報叫醒時，看它做了什麼：
    - **呼叫了 tool** (`PostToolUse`)：退回 `armed`，因為它又在做事了。這一回合結束時要再寫一次標記，才會再進入 `stopped`，所以同一個 `PostToolUse` 再注入一次暫停指示，免得它忘了寫。這次 tool call 也完成了單位時只注入一次，算出來要取消時注入的是取消的指示。退回是 subagent 的 tool call 造成的話，暫停指示存成 `pending_inject=pause`，等主 agent 下一次 tool call 帶出

@@ -1064,7 +1064,7 @@ __trim() {
 # coming. Something in the background sends stopped back to armed. The forced flow's stop request asks for no marker,
 # and it has already made the phase its own.
 __on_stop() {
-  local last quiet=0 ok=0
+  local last quiet=0 ok=0 from
   last="$(__hook_field last_assistant_message | awk 'NF { l = $0 } END { print l }')"
   [ "$(__trim "$last")" = "$SMART_COMPACT_MARKER" ] || last=''
   [ "$(__trim "$(__hook_field background_tasks)")" = '[]' ] && [ "$(__trim "$(__hook_field session_crons)")" = '[]' ] && quiet=1
@@ -1072,8 +1072,12 @@ __on_stop() {
   __lock "$LOCK" || return 0
   __state_read "$SDIR"
   [ "$SC_phase:$quiet:$SC_woken" != stopped:1:1 ] || ok=1
+  from="$SC_phase"
+  # A cancel still queued has not reached the agent, which stopped as it was told and waits to be sent on: stopped too,
+  # so that its idle_prompt does that. (After the user's skip nothing may compact.)
+  [ "$from:$SC_pending_inject:$SC_skip" != standby:cancel:0 ] || from=armed
   if __planned_owns; then
-    case "$SC_phase:$ok" in
+    case "$from:$ok" in
       armed:1|stopped:1)
         if [ "$SC_pause" = 1 ]; then __phase_set paused; else __phase_set stopped; fi
         __state_write "$SDIR" ;;

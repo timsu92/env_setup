@@ -1606,6 +1606,42 @@ for ph in standby waiting to-compact compacting continuing; do
   stop "$MARK"
   st_all "stop-$ph-unchanged" "phase=$ph"
 done
+# standby with the cancel still queued: the agent was told to stop, did, and has not heard that it need not. That is
+# stopped, and the cancel is not sent later
+OLD_AT=$(( $(date +%s) - 50 ))
+set_state phase=standby phase_at=$OLD_AT pending_inject=cancel
+stop "$MARK"
+st_all "stop-cancel-queued" "phase=stopped kind=planned pending_inject= suppress=0"
+[ "$(st phase_at)" -gt "$OLD_AT" ] && pass "stop-cancel-queued-phase-at" ok || bad "stop-cancel-queued-phase-at" "refreshed" "$(st phase_at)"
+read_any
+ck "stop-cancel-queued-not-sent" "armed $PAUSE" "$(st phase) $(ctx)"
+# (a message after that stop is answered like in any other stopped)
+set_state phase=standby pending_inject=cancel
+stop "$MARK"
+send UserPromptSubmit --arg prompt "$PEER_MESSAGE"
+stop "noted"
+st_all "stop-cancel-queued-woken" "phase=stopped woken=0 pending_inject="
+set_state phase=standby pending_inject=cancel pause=1
+stop "$MARK"
+st_all "stop-cancel-queued-pause-flag" "phase=paused kind=planned pause=1 pending_inject="
+# ... not without the marker, with something in the background, or after the user's skip: the cancel stays queued
+set_state phase=standby pending_inject=cancel
+stop "carry on"
+st_all "stop-cancel-queued-no-marker" "phase=standby pending_inject=cancel"
+set_state phase=standby pending_inject=cancel
+send Stop --arg last_assistant_message "$MARK" --argjson background_tasks '[{"id":"a1"}]' --argjson session_crons '[]'
+st_all "stop-cancel-queued-not-quiet" "phase=standby pending_inject=cancel"
+set_state phase=standby pending_inject=cancel skip=1
+stop "$MARK"
+st_all "stop-cancel-queued-skip" "phase=standby pending_inject=cancel skip=1"
+# (the skip itself queues that cancel when it ends armed. Taken back with a resume, the next such stop counts)
+set_state phase=armed kind=planned
+send UserPromptSubmit --arg prompt "/smart-compact-skip"
+stop "$MARK"
+ck "stop-after-skip" "standby cancel 1" "$(st phase) $(st pending_inject) $(st skip)"
+send UserPromptSubmit --arg prompt "/smart-compact-resume"
+stop "$MARK"
+ck "stop-after-skip-and-resume" "stopped 0" "$(st phase) $(st pending_inject)$(st skip)"
 set_state phase=armed
 printf '%s' "{\"session_id\":\"sess1\",\"transcript_path\":\"$TP\",\"cwd\":\"$T/cwd\",\"hook_event_name\":\"Stop\",\"last_assistant_message\":\"OK\\n$MARK\",\"background_tasks\":[],\"session_crons\":[]}" \
   | PATH="$T/nojq" "$T/nojq/bash" "$T/hooks/smart-compact.sh" >"$T/out" 2>"$T/err"
@@ -1671,6 +1707,38 @@ set_state phase=stopped
 stop "noted"
 idle_after
 ck "idle-after-bang" "armed keys=" "$(st phase) keys=$(sent)"
+# a background subagent does 8 units with a budget of 9. The first costs more than the others: the agent is told to
+# stop, which is taken back while it waits, and it stops as told without another tool call. What the budget is by then
+# decides whether it compacts or goes on
+at() { printf 'usage KEY1 %s %s 20 %s 97 99 120 3\n' "$1" $R5 $R7 > "$T/current"; }
+tp_put "$(tpa 2 199372 626)"
+for row in "continue 50 5.2" "compact 61 4"; do
+  read -r want used avg <<< "$row"
+  rm -f "$RHIST"; seed $avg; at $used
+  set_state phase=standby
+  prog "$PRG" '#7.1=todo' '#7.2=todo' '#7.3=todo' '#7.4=todo' '#7.5=todo' '#7.6=todo' '#7.7=todo' '#7.8=todo'
+  wrote
+  ck "walk-$want-listed" "standby 8 out=" "$(st phase) $(st progress_left) out=$(cat "$T/out")"
+  i=0
+  for cost in 6 3 2 3 3 3 3 3; do
+    i=$((i + 1)) used=$((used + cost)); at $used
+    plog "$PRG" "#7.$i" done
+    wrote "$PRG" --arg agent_id ag1
+    case $i in
+      1) ck "walk-$want-told" "armed pause" "$(st phase) $(st pending_inject)"
+         read_any
+         ck "walk-$want-told-text" "$PAUSE" "$(ctx)" ;;
+      2) ck "walk-$want-taken-back" "standby cancel" "$(st phase) $(st pending_inject)" ;;
+    esac
+  done
+  ck "walk-$want-done" "standby cancel 0" "$(st phase) $(st pending_inject) $(st progress_left)"
+  send UserPromptSubmit --arg prompt $'<agent-message from="abc">\n[Subagent hand-back] done'
+  stop "$MARK"
+  idle_after
+  if [ $want = compact ]; then exp="$EXP_COMPACT"; else exp="$EXP_CONT"; fi
+  ck "walk-$want-sent" "$exp" "$(sent)"
+done
+at 50; seed 20
 for row in "6 6 compact" "6 7 continue" "0 4 compact" "0 5 continue"; do
   read -r l b want <<< "$row"
   work 2 "$l"; budget "$b" 2

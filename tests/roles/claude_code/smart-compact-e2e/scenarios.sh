@@ -756,6 +756,28 @@ s_planned_bang() {
   snap after
   ok "not compacted, waiting for the agent to stop again" test "$(compacts) $(nevents PreCompact) $(state | grep -cx phase=armed)" = "0 0 1"
 }
+# The budget rose while the agent waited for its subagent: the flow is in standby, and the cancel waits for the agent's
+# next tool call. The report wakes the agent, which stops as it was told before, without one: idle_prompt sends 繼續.
+s_planned_cancel_queued() {
+  local f n key
+  _planned_peer || return
+  # (5 % a unit at 10 % used: a budget of 17. An account without an email has no key, and no budget)
+  jq '.accounts |= map(.email = "account\(.number)@example.com")' "$E/cswap.json" > "$E/c.json" && mv "$E/c.json" "$E/cswap.json"
+  key="$(source "$E/env.sh"; "$CL/hwap-helper.sh" current | cut -d' ' -f2)"
+  printf '1\tL\t1\t%s\t10\t0\t10\t0\t0\t5\t-\t1\t10\t0\t1\t10\t0\n' "$key" > "$(dirname "$(dirname "$f")")/smart-compact-unit-history"
+  { cat "$f"; printf '%s\n' phase=standby kind= pending_inject=cancel; } > "$f.tmp" && mv "$f.tmp" "$f"
+  n="$(nevents Stop)"
+  ctl '{"text": "[[STOP_FOR_COMPACT]]"}'
+  touch "$E/report.go"
+  wait_event 50 Stop $((n + 1)) || bad "$SCEN" "Stop" "the message started no turn"
+  ctl '{}'
+  ok "the message reached the model" _got_report "REPORT one is done"
+  ok "the answer was the marker, with no tool call" test "$(events Stop .last_assistant_message | tail -n1)/$(nevents PostToolUse)" = '"[[STOP_FOR_COMPACT]]"/0'
+  ok "繼續 went out" e2e_wait 30 _cont_sent
+  e2e_wait 20 idle
+  snap after
+  ok "not compacted, the flow is over, no cancel left" test "$(compacts) $(state | grep -cx -e phase=standby -e pending_inject= -e suppress=0)" = "0 3"
+}
 # 繼續 after the compact past a draft in the box, the stash slot empty (#135): single line, paste, image
 s_continue_single_nostash() { _sd_setup busy d_single nostash; _sd_check nostash; }
 s_continue_paste_nostash() { _sd_setup busy d_paste nostash; _sd_check nostash; }

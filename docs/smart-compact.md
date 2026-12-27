@@ -352,7 +352,7 @@ phase `waiting` 有兩種，第二行的 Paused 文字就是分辨的方法：
 5. **agent 停下，`armed` → `stopped`**：`Stop` 事件時，`last_assistant_message` 最後一個非空行去掉空白後等於 `[[STOP_FOR_COMPACT]]`，而且 `background_tasks` 與 `session_crons` 都是 `[]`，phase 變成 `stopped`，第三行顯示 `[stopped]`，有 pause 旗標時改成進入 `paused` (故事 20)。少了標記或還有背景工作，就維持 `armed`。
 
    `stopped` 之後 agent 可能又開始一個回合。被別的 session 的訊息或 subagent 的回報叫醒時，看它做了什麼：
-   - **呼叫了 tool** (`PostToolUse`)：退回 `armed`，因為它又在做事了。這一回合結束時要再寫一次標記，才會再進入 `stopped`
+   - **呼叫了 tool** (`PostToolUse`)：退回 `armed`，因為它又在做事了。這一回合結束時要再寫一次標記，才會再進入 `stopped`，所以同一個 `PostToolUse` 再注入一次暫停指示，免得它忘了寫。這次 tool call 也完成了單位時只注入一次，算出來要取消時注入的是取消的指示。退回是 subagent 的 tool call 造成的話，暫停指示存成 `pending_inject=pause`，等主 agent 下一次 tool call 帶出
    - **只回了文字**：回合結束時沒有背景工作就維持 `stopped` (有 pause 旗標時進入 `paused`)，有沒有標記都一樣，因為 agent 已經停下過一次，手上沒有做到一半的工作。少寫一次標記就退回 `armed` 的話，手上沒有單位的 owner 不會再收到暫停指示，工作就停在那裡，直到帳號到門檻 (e2e 情境 `planned-peer-message`)。還有背景工作，或 `Stop` 的輸入裡沒有這兩個欄位時，照舊退回 `armed`
    - **等待從這個回合結束重新算**：`/compact` 延到這之後使用者約 60 秒沒打字才送，所以訊息每隔不到 60 秒就來一則的話會一直往後延，延到帳號到門檻就由強制切換接手。回合本身跑超過 `stopped` 的逾時也不會讓流程放手 (故事 7)
    - **tool call 全部失敗的回合算成只回了文字**：Claude Code 不替失敗的 tool call 觸發 `PostToolUse` (2.1.358 實測)

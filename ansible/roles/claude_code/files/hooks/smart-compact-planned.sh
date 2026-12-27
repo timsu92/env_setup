@@ -897,13 +897,21 @@ __on_post_tool_use() {
   local seen changed=0 acc budget n bwin backend key r5 r7 tol='' text='' kind='' ready arm_at warn_at
   [ -n "$(__hook_field agent_id)" ] && sub=1
   __state_read "$SDIR"
-  # The agent called a tool after it stopped: it is working again.
+  # The agent called a tool after it stopped: it is working again. It is told again to stop, since a turn that ends
+  # without the marker now stays in armed.
   if [ "$SC_phase" = stopped ]; then
     __lock "$LOCK" || return 0
     __state_read "$SDIR"
-    if [ "$SC_phase" = stopped ] && __planned_owns; then __phase_set armed; __state_write "$SDIR"; fi
+    if [ "$SC_phase" = stopped ] && __planned_owns; then
+      __phase_set armed
+      if [ "$sub" = 1 ]; then SC_pending_inject=pause; else pend="$SMART_COMPACT_PAUSE_TEXT"; fi
+      __state_write "$SDIR"
+    fi
     __unlock
-    case "$TI" in *log.sh*) ;; *) return 0 ;; esac
+    case "$TI" in
+      *log.sh*) ;;
+      *) [ -z "$pend" ] || __emit_context PostToolUse "$pend"; return 0 ;;
+    esac
   fi
   # A text queued by a subagent call reaches the main agent now, if it still fits.
   if [ "$sub" = 0 ] && [ -n "$SC_pending_inject" ]; then

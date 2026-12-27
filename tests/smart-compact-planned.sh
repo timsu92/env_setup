@@ -720,10 +720,16 @@ no_stdout "ptu-fast-quiet"
 set_state phase=stopped
 read_any
 st_all "ptu-stopped-armed" "phase=armed"
-no_stdout "ptu-stopped-quiet"
+# ... and the agent is told again to stop, once
+ck "ptu-stopped-told-again" "$PAUSE" "$(ctx)"
+read_any
+no_stdout "ptu-stopped-told-once"
 set_state phase=stopped
 read_any --arg agent_id ag1
-st_all "ptu-stopped-armed-subagent" "phase=armed"
+st_all "ptu-stopped-armed-subagent" "phase=armed pending_inject=pause"
+no_stdout "ptu-stopped-subagent-quiet"
+read_any
+ck "ptu-stopped-subagent-told-later" "armed out=$PAUSE" "$(st phase) $(st pending_inject)out=$(ctx)"
 # the unit written by the call that wakes it counts at once, and the agent is told again to stop
 units 2; seed 20 1; set_state phase=stopped progress="$PRGP" progress_done=1
 wrote
@@ -731,7 +737,24 @@ ck "ptu-stopped-write" "armed 2 2 $PAUSE" "$(st phase) $(hlast "$PRGP" 3) $(st p
 # (a call without log.sh only wakes it: the budget, high again here, is the next call's)
 units 2; seed 6 1; set_state phase=stopped progress="$PRGP" progress_done=1
 read_any
-ck "ptu-stopped-read" "armed 1 1 out=" "$(st phase) $(hlast "$PRGP" 3) $(st progress_done) out=$(cat "$T/out")"
+ck "ptu-stopped-read" "armed 1 1 $PAUSE" "$(st phase) $(hlast "$PRGP" 3) $(st progress_done) $(ctx)"
+# ... and when that unit's budget is high again, it is told to go on, not to stop
+units 2; seed 6 1; set_state phase=stopped progress="$PRGP" progress_done=1
+wrote
+ck "ptu-stopped-write-cancels" "standby 2 $CANCEL" "$(st phase) $(st progress_done) $(ctx)"
+# ... also a budget between the two thresholds, where the unit alone says nothing, is told to stop
+units 2; seed 13.4 1; set_state phase=stopped progress="$PRGP" progress_done=1
+wrote
+ck "ptu-stopped-write-between" "armed 2 $PAUSE" "$(st phase) $(st progress_done) $(ctx)"
+# ... by a subagent: the main agent hears the one text that still holds
+for row in "20 armed $PAUSE" "13.4 armed $PAUSE" "6 standby $CANCEL"; do
+  read -r cost ph want <<< "$row"
+  units 2; seed $cost 1; set_state phase=stopped progress="$PRGP" progress_done=1
+  wrote "$PRG" --arg agent_id ag1
+  o="$(cat "$T/out")"
+  read_any
+  ck "ptu-stopped-write-subagent-$cost" "$ph 2 out= $want" "$(st phase) $(st progress_done) out=$o $(ctx)"
+done
 
 # a file with no unit done counts nothing; the first completion is a baseline
 rm -f "$RHIST"; units 0

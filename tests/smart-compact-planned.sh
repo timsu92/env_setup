@@ -771,14 +771,15 @@ done; done; done; done
 units 2; seed 20 1; woken progress="$PRGP" progress_done=1
 TURN=$OTHER_TURN read_any
 ck "ptu-leave-esc" "armed " "$(st phase) $(ctx)"
-# while the helper answers, another call of the turn left stopped (and told the agent), or the user spoke
-for row in "armed read armed" "armed log armed $PAUSE" "paused read paused" "paused log paused"; do
-  read -r ph call want <<< "$row"
-  units 2; seed 20 1; woken progress="$PRGP" progress_done=1
-  export STUB_SIDE='[ "$1" = current ] && printf "phase='$ph'\nkind=planned\nwoken=\n" >> "'"$SDIR"'/smart-compact-state"; true'
+# between this call's look at the phase and its lock, another call of the turn left stopped (and told the agent), or the
+# user spoke. (`accounts` is asked only there; with log.sh, `current` is asked before)
+for row in "armed read 20 armed" "armed log 20 armed $PAUSE" "armed read 6 standby $CANCEL" "paused read 6 paused" "paused log 6 paused"; do
+  read -r ph call cost want <<< "$row"
+  units 2; seed $cost 1; woken progress="$PRGP" progress_done=1
+  export STUB_SIDE='[ "$1" = accounts ] && printf "phase='$ph'\nkind=planned\nwoken=\n" >> "'"$SDIR"'/smart-compact-state"; true'
   if [ $call = read ]; then read_any; else wrote; fi
   unset STUB_SIDE
-  ck "ptu-leave-meanwhile-$ph-$call" "$want" "$(st phase)$([ ! -s "$T/out" ] || printf ' %s' "$(ctx)")"
+  ck "ptu-leave-meanwhile-$ph-$call-$cost" "$want" "$(st phase)$([ ! -s "$T/out" ] || printf ' %s' "$(ctx)")"
 done
 
 # a file with no unit done counts nothing; the first completion is a baseline

@@ -696,8 +696,8 @@ s_nudge_peer_report() {
   snap after
   ok "the forced flow compacted once more and switched once" test "$(compacts)/$(switched)" = 2/1
 }
-# _planned_peer: idle_prompt comes 5 s after a turn; a peer holds its report until $E/report.go is there; the session
-# has just ended a turn. Sets f, the state file.
+# _planned_peer: a session that has just ended a turn, and a peer that sends it a report once $E/report.go is there.
+# Sets f, the session's state file.
 _planned_peer() {
   local sid name
   e2e_setup
@@ -736,8 +736,7 @@ s_planned_peer_message() {
   snap after
   ok "compacted once, no suppress" test "$(compacts) $(state | grep -c '^suppress=1$')" = "1 0"
 }
-# The user runs a `!` command in stopped: Claude Code answers it with no UserPromptSubmit. They are there, so the next
-# idle_prompt compacts nothing.
+# A `!` command starts a turn with no UserPromptSubmit, and the user is there: the next idle_prompt compacts nothing.
 s_planned_bang() {
   local f n i
   e2e_setup
@@ -756,8 +755,8 @@ s_planned_bang() {
   snap after
   ok "not compacted, waiting for the agent to stop again" test "$(compacts) $(nevents PreCompact) $(state | grep -cx phase=armed)" = "0 0 1"
 }
-# The budget rose while the agent waited for its subagent: the flow is in standby, and the cancel waits for the agent's
-# next tool call. The report wakes the agent, which stops as it was told before, without one: idle_prompt sends 繼續.
+# The budget rose while the agent waited, so a cancel is still queued when the report wakes it. It stops as it was told,
+# with no tool call to bring it the cancel: idle_prompt sends 繼續.
 s_planned_cancel_queued() {
   local f n key
   _planned_peer || return

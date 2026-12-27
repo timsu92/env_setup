@@ -121,9 +121,7 @@ st_all() {
   ck "$name" "$exp " "$got"
 }
 no_stdout() { ck "$1" "rc=0 out=" "rc=$RC out=$(cat "$T/out")"; }
-# woken [<state>...]: stopped, and then another session's message starts a turn
 woken() { set_state phase=stopped "$@"; send UserPromptSubmit --arg prompt "$PEER_MESSAGE"; }
-# aged <seconds>: the phase began that long ago
 aged() { sed -i "s/^phase_at=.*/phase_at=$(( $(date +%s) - $1 ))/" "$SDIR/smart-compact-state"; }
 
 printf 'usage KEY1 50 %s 20 %s 97 99 120 3\n' $((NOW + 9000)) $((NOW + 90000)) > "$T/current"
@@ -434,7 +432,7 @@ for ph in standby armed stopped paused to-compact compacting waiting continuing;
   for m in "$PEER_MESSAGE" "$PEER_NOTICE"; do
     set_state phase=$ph dirty=3 skip=1
     if [ $ph = stopped ]; then
-      # (every field there, as a hook writes them, so that only the one it sets differs)
+      # (all fields written first, as a hook does, so that only woken may differ)
       bash -c '. "$1"; __state_read "$2"; __state_write "$2"' _ "$T/smart-compact-common.sh" "$SDIR"
       want="$(sed 's/^woken=0$/woken=1/' "$SDIR/smart-compact-state")"
       ck "peer-stopped-not-yet [${m:0:14}]" "0" "$(st woken)"
@@ -720,7 +718,6 @@ no_stdout "ptu-fast-quiet"
 set_state phase=stopped
 read_any
 st_all "ptu-stopped-armed" "phase=armed"
-# ... and the agent is told again to stop, once
 ck "ptu-stopped-told-again" "$PAUSE" "$(ctx)"
 read_any
 no_stdout "ptu-stopped-told-once"
@@ -738,15 +735,13 @@ ck "ptu-stopped-write" "armed 2 2 $PAUSE" "$(st phase) $(hlast "$PRGP" 3) $(st p
 units 2; seed 6 1; set_state phase=stopped progress="$PRGP" progress_done=1
 read_any
 ck "ptu-stopped-read" "armed 1 1 $PAUSE" "$(st phase) $(hlast "$PRGP" 3) $(st progress_done) $(ctx)"
-# ... and when that unit's budget is high again, it is told to go on, not to stop
 units 2; seed 6 1; set_state phase=stopped progress="$PRGP" progress_done=1
 wrote
 ck "ptu-stopped-write-cancels" "standby 2 $CANCEL" "$(st phase) $(st progress_done) $(ctx)"
-# ... also a budget between the two thresholds, where the unit alone says nothing, is told to stop
+# (a budget of 3, between the two thresholds: the unit alone says nothing)
 units 2; seed 13.4 1; set_state phase=stopped progress="$PRGP" progress_done=1
 wrote
 ck "ptu-stopped-write-between" "armed 2 $PAUSE" "$(st phase) $(st progress_done) $(ctx)"
-# ... by a subagent: the main agent hears the one text that still holds
 for row in "20 armed $PAUSE" "13.4 armed $PAUSE" "6 standby $CANCEL"; do
   read -r cost ph want <<< "$row"
   units 2; seed $cost 1; set_state phase=stopped progress="$PRGP" progress_done=1
@@ -1399,8 +1394,8 @@ for last in other same none; do
     "$(hlast "$PRGP" 10) $(hlast "$PRGP" 9) $(st last_record_progress) $(st dirty)"
 done
 
-# stopped expires (suppress copied from armed_*) at the message that comes too late, or at a tool call that no message
-# started (the user's `!` command did), then a completion with budget 2
+# an overdue stopped expires, at a late message or at a tool call that no message started, and its suppress keeps a
+# budget of 2 from arming
 for by in message call; do
   seed 20 1; units 2
   set_state phase=stopped phase_at=$(( $(date +%s) - 81 )) armed_key=KEY1 armed_win=5h armed_resets=$R5
@@ -1533,7 +1528,7 @@ set_state phase=stopped phase_at=$OLD_AT
 stop "$MARK"
 ck "stop-stopped-marker" "stopped" "$(st phase)"
 [ "$(st phase_at)" -gt "$OLD_AT" ] && pass "stop-stopped-phase-at" ok || bad "stop-stopped-phase-at" "refreshed" "$(st phase_at)"
-# ... and without the marker too after a message: no tool call sent it back to armed, so the turn only answered that
+# ... and after a message without the marker too
 woken; aged 50; OLD_AT="$(st phase_at)"
 stop "carry on"
 st_all "stop-stopped-no-marker" "phase=stopped"
@@ -1541,8 +1536,7 @@ st_all "stop-stopped-no-marker" "phase=stopped"
 # (that message counts for its own turn only)
 stop "carry on"
 st_all "stop-stopped-no-marker-next-turn" "phase=armed"
-# a turn that no message started: the user ran a `!` command, which has no UserPromptSubmit. The marker is needed, and
-# the timeout holds
+# the user's `!` command starts a turn with no UserPromptSubmit
 set_state phase=stopped
 stop "carry on"
 st_all "stop-bang-no-marker" "phase=armed suppress=0"
@@ -1568,7 +1562,6 @@ for m in "$MARK" "noted"; do
   stop "$m"
   st_all "stop-woken-tool-call [$m]" "phase=$([ "$m" = "$MARK" ] && echo stopped || echo armed)"
 done
-# the user speaks in the turn a message started: their word holds when it ends, with the marker or without
 for m in "$MARK" "noted"; do
   for row in "hello paused" "/smart-compact-pause paused" "/smart-compact-skip standby"; do
     read -r p ph <<< "$row"
@@ -1606,8 +1599,7 @@ for ph in standby waiting to-compact compacting continuing; do
   stop "$MARK"
   st_all "stop-$ph-unchanged" "phase=$ph"
 done
-# standby with the cancel still queued: the agent was told to stop, did, and has not heard that it need not. That is
-# stopped, and the cancel is not sent later
+# standby with the cancel still queued: the agent has not heard it, so its stop counts as one in armed
 OLD_AT=$(( $(date +%s) - 50 ))
 set_state phase=standby phase_at=$OLD_AT pending_inject=cancel
 stop "$MARK"
@@ -1615,7 +1607,6 @@ st_all "stop-cancel-queued" "phase=stopped kind=planned pending_inject= suppress
 [ "$(st phase_at)" -gt "$OLD_AT" ] && pass "stop-cancel-queued-phase-at" ok || bad "stop-cancel-queued-phase-at" "refreshed" "$(st phase_at)"
 read_any
 ck "stop-cancel-queued-not-sent" "armed $PAUSE" "$(st phase) $(ctx)"
-# (a message after that stop is answered like in any other stopped)
 set_state phase=standby pending_inject=cancel
 stop "$MARK"
 send UserPromptSubmit --arg prompt "$PEER_MESSAGE"
@@ -1624,7 +1615,6 @@ st_all "stop-cancel-queued-woken" "phase=stopped woken=0 pending_inject="
 set_state phase=standby pending_inject=cancel pause=1
 stop "$MARK"
 st_all "stop-cancel-queued-pause-flag" "phase=paused kind=planned pause=1 pending_inject="
-# ... not without the marker, with something in the background, or after the user's skip: the cancel stays queued
 set_state phase=standby pending_inject=cancel
 stop "carry on"
 st_all "stop-cancel-queued-no-marker" "phase=standby pending_inject=cancel"
@@ -1634,7 +1624,7 @@ st_all "stop-cancel-queued-not-quiet" "phase=standby pending_inject=cancel"
 set_state phase=standby pending_inject=cancel skip=1
 stop "$MARK"
 st_all "stop-cancel-queued-skip" "phase=standby pending_inject=cancel skip=1"
-# (the skip itself queues that cancel when it ends armed. Taken back with a resume, the next such stop counts)
+# (the skip queues a cancel itself when it ends armed)
 set_state phase=armed kind=planned
 send UserPromptSubmit --arg prompt "/smart-compact-skip"
 stop "$MARK"
@@ -1702,14 +1692,12 @@ stop "noted"
 idle_after
 ck "idle-after-woken-text-turn" "$EXP_COMPACT" "$(sent)"
 st_all "idle-after-woken-text-turn-state" "phase=to-compact suppress=0"
-# the user's `!` command instead of the message: they are there, nothing is compacted
 set_state phase=stopped
 stop "noted"
 idle_after
 ck "idle-after-bang" "armed keys=" "$(st phase) keys=$(sent)"
-# a background subagent does 8 units with a budget of 9. The first costs more than the others: the agent is told to
-# stop, which is taken back while it waits, and it stops as told without another tool call. What the budget is by then
-# decides whether it compacts or goes on
+# a subagent does 8 units with a budget of 9. The first costs more than the average, so the agent is told to stop. That
+# is taken back while it waits for the subagent, and it stops as told without another tool call
 at() { printf 'usage KEY1 %s %s 20 %s 97 99 120 3\n' "$1" $R5 $R7 > "$T/current"; }
 tp_put "$(tpa 2 199372 626)"
 for row in "continue 50 5.2" "compact 61 4"; do

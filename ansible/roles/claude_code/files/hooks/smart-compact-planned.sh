@@ -267,7 +267,7 @@ __ttl_step() {
   __lock "$LOCK" || exit 0
   __state_read "$SDIR"
   seen="$SC_phase"
-  # (stopped's seconds are for the wait after a turn. The turn a message started may outlast them. A turn without one is
+  # (stopped's seconds are for the wait after a turn, and the turn a message started may outlast them. Any other turn is
   # the user's `!` command, which must not bring back a stopped that is over)
   case "$EVENT:$seen:$SC_woken" in PostToolUse:stopped:1|Stop:stopped:1) __unlock; return 0 ;; esac
   if __phase_ttl_check "$(date +%s)"; then __state_write "$SDIR"; else seen=''; fi
@@ -1061,8 +1061,8 @@ __trim() {
 # The agent stopped with the marker last and nothing in the background: armed -> stopped (or paused
 # with the pause flag). In stopped the marker is not needed once a message came (woken): a tool call that worked would
 # have made it armed, so the turn only answered that message, and a forgotten marker would keep the compact from ever
-# coming. Something in the background sends stopped back to armed. The forced flow's stop request asks for no marker,
-# and it has already made the phase its own.
+# coming. Otherwise stopped goes back to armed. The forced flow's stop request asks for no marker, and it has already
+# made the phase its own.
 __on_stop() {
   local last quiet=0 ok=0 from
   last="$(__hook_field last_assistant_message | awk 'NF { l = $0 } END { print l }')"
@@ -1073,8 +1073,8 @@ __on_stop() {
   __state_read "$SDIR"
   [ "$SC_phase:$quiet:$SC_woken" != stopped:1:1 ] || ok=1
   from="$SC_phase"
-  # A cancel still queued has not reached the agent, which stopped as it was told and waits to be sent on: stopped too,
-  # so that its idle_prompt does that. (After the user's skip nothing may compact.)
+  # A cancel still queued has not reached the agent, which stopped as it was told: that counts as a stop in armed, so
+  # that its idle_prompt compacts or sends 繼續. (After the user's skip nothing may compact.)
   [ "$from:$SC_pending_inject:$SC_skip" != standby:cancel:0 ] || from=armed
   if __planned_owns; then
     case "$from:$ok" in

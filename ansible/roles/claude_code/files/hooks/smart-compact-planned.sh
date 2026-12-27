@@ -1006,9 +1006,9 @@ __on_post_tool_use() {
     fi
     __lock "$LOCK" || return 0
     __state_read "$SDIR"
+    # The skip: no arming while it holds; once the account or windows changed it is dropped.
+    if [ "$SC_skip" = 1 ] && ! __skip_holds "$key" "$r5" "$r7" "$tol"; then __skip_clear; fi
     if [ "$SC_phase" = standby ] && [ "$seen" = standby ] && __planned_owns; then
-      # The skip: no arming while it holds; once the account or windows changed it is dropped.
-      if [ "$SC_skip" = 1 ] && ! __skip_holds "$key" "$r5" "$r7" "$tol"; then __skip_clear; fi
       if [ "$SC_suppress" = 1 ] && ! __stored_suppress_holds; then
         __suppress_clear
       fi
@@ -1028,7 +1028,7 @@ __on_post_tool_use() {
         if __woken_turn; then again=1; fi
         __phase_set armed
       fi
-      if [ -z "$backend" ] || { [ -n "$n" ] && [ "$n" -gt "$warn_at" ]; }; then
+      if [ -z "$backend" ] || [ "$SC_skip" = 1 ] || { [ -n "$n" ] && [ "$n" -gt "$warn_at" ]; }; then
         __phase_set standby
         kind=cancel
       else
@@ -1081,14 +1081,17 @@ __on_stop() {
   if [ "$SC_phase:$quiet" = stopped:1 ] && __woken_turn; then ok=1; fi
   from="$SC_phase"
   # A cancel still queued has not reached the agent, which stopped as it was told: that counts as a stop in armed, so
-  # that its idle_prompt compacts or sends 繼續. (After the user's skip nothing may compact.)
-  [ "$from:$SC_pending_inject:$SC_skip" != standby:cancel:0 ] || from=armed
+  # that its idle_prompt compacts or sends 繼續.
+  [ "$from:$SC_pending_inject" != standby:cancel ] || from=armed
   if __planned_owns; then
     case "$from:$ok" in
       armed:1|stopped:1)
         if [ "$SC_pause" = 1 ]; then __phase_set paused; else __phase_set stopped; fi
         __state_write "$SDIR" ;;
-      stopped:0) __phase_set armed; __state_write "$SDIR" ;;
+      stopped:0)
+        # (with the user's skip on, a stopped came from a queued cancel that was dropped)
+        if [ "$SC_skip" = 1 ]; then __phase_set standby; SC_pending_inject=cancel; else __phase_set armed; fi
+        __state_write "$SDIR" ;;
     esac
   fi
   __unlock
@@ -1149,7 +1152,7 @@ __planned_follower_owns() {
   [ "$SC_box_wait_pid" = "$BASHPID" ] && [ "$SC_phase_at" = "$PLANNED_FOLLOW_AT" ]
 }
 
-# idle_prompt while stopped: /compact, or 繼續 when the budget has room again. The box is checked last,
+# idle_prompt while stopped: /compact, or 繼續 when the budget has room again or the skip holds. The box is checked last,
 # right before the lock, so nothing slow sits between the check and the keys. A user reading the pane in
 # tmux's copy mode is waited for by a follower (__planned_copy_follow).
 __on_notification() {
@@ -1173,14 +1176,15 @@ __on_notification() {
 # takeover). rc 3, with nothing changed: the user is in tmux's copy mode and not idle in it for
 # SMART_COMPACT_TMUX_COPY_MODE_IDLE_SEC yet (once idle, the look leaves it).
 __planned_idle_go() {
-  local box acc='' budget n next text arm_at warn_at
+  local box acc='' budget n next text arm_at warn_at key='' r5='' r7='' tol=''
   local -a PLANNED_BW=("$@")
   __get_cur
   [ -x "$__HELPER_PATH" ] && acc="$(__planned_ask accounts 2>/dev/null)"
   n=''
   case "$CUR" in
     error:*|'') ;;
-    *) budget="$(__budget_units "$(__hist_path)" "$CUR" "$acc")"; n="${budget%% *}" ;;
+    *) budget="$(__budget_units "$(__hist_path)" "$CUR" "$acc")"; n="${budget%% *}"
+       read -r _ key _ r5 _ r7 _ _ _ tol _ <<< "$CUR" ;;
   esac
   case "$n" in ''|*[!0-9]*) n='' ;; esac
   __thresholds
@@ -1191,11 +1195,6 @@ __planned_idle_go() {
     draft|queued) __planned_pause stopped || true; return 0 ;;
     *) __planned_takeover stopped 1 || true; return 0 ;;
   esac
-  if [ -n "$n" ] && [ "$n" -gt "$warn_at" ]; then
-    next=continuing text="$SMART_COMPACT_CONTINUE_TEXT"
-  else
-    next=to-compact text="/compact $SMART_COMPACT_PLANNED_COMPACT_TEXT"
-  fi
   __lock "$LOCK" || return 0
   __state_read "$SDIR"
   # A check that answered empty/placeholder resets inputbox_fail in this write
@@ -1209,6 +1208,13 @@ __planned_idle_go() {
     __state_write "$SDIR"
     __unlock
     return 0
+  fi
+  # While the user's skip holds nothing may compact, whatever the budget is.
+  if [ "$SC_skip" = 1 ] && ! __skip_holds "$key" "$r5" "$r7" "$tol"; then __skip_clear; fi
+  if [ "$SC_skip" = 1 ] || { [ -n "$n" ] && [ "$n" -gt "$warn_at" ]; }; then
+    next=continuing text="$SMART_COMPACT_CONTINUE_TEXT"
+  else
+    next=to-compact text="/compact $SMART_COMPACT_PLANNED_COMPACT_TEXT"
   fi
   # (leaving stopped also ends a follower's wait: box_wait_pid back to 0, __phase_set)
   __phase_set "$next"

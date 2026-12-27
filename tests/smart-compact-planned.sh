@@ -767,6 +767,20 @@ for turn in message bang; do for who in main sub; do for call in read log; do fo
   esac
   ck "ptu-leave-$turn-$who-$call-$b" "$want" "$(st phase) $o"
 done; done; done; done
+# ... while the user's skip holds it is told to go on in any turn, since nothing compacts; a skip of another account is over
+SKIP_ON="skip=1 skip_key=KEY1 skip_win=5h skip_resets=$R5" SKIP_OVER="skip=1 skip_key=KEY0 skip_win=5h skip_resets=$R5"
+for turn in message bang; do for who in main sub; do for call in read log; do
+  units 2; seed 20 1
+  if [ $turn = message ]; then woken progress="$PRGP" progress_done=1 $SKIP_ON; else set_state phase=stopped progress="$PRGP" progress_done=1 $SKIP_ON; fi
+  by=(); [ $who = main ] || by=(--arg agent_id ag1)
+  if [ $call = read ]; then read_any "${by[@]}"; else wrote "$PRG" "${by[@]}"; fi
+  o="$(ctx)"
+  if [ $who = sub ]; then o="${o:+(to the subagent) }"; read_any; o+="$(ctx)"; fi
+  ck "ptu-leave-skip-$turn-$who-$call" "standby 1 $CANCEL" "$(st phase) $(st skip) $o"
+done; done; done
+units 2; seed 20 1; woken progress="$PRGP" progress_done=1 $SKIP_OVER
+read_any
+ck "ptu-leave-skip-over" "armed 0 $PAUSE" "$(st phase) $(st skip) $(ctx)"
 # (Esc ended the message's turn: a call in the next one is not in it)
 units 2; seed 20 1; woken progress="$PRGP" progress_done=1
 TURN=$OTHER_TURN read_any
@@ -1677,12 +1691,19 @@ send Stop --arg last_assistant_message "$MARK" --argjson background_tasks '[{"id
 st_all "stop-cancel-queued-not-quiet" "phase=standby pending_inject=cancel"
 set_state phase=standby pending_inject=cancel skip=1
 stop "$MARK"
-st_all "stop-cancel-queued-skip" "phase=standby pending_inject=cancel skip=1"
+st_all "stop-cancel-queued-skip" "phase=stopped pending_inject= skip=1"
+# a stopped that ends without the marker while a skip is on: the cancel is queued again, nobody told the agent it is off
+set_state phase=stopped skip=1
+stop "carry on"
+st_all "stop-skip-bang-no-marker" "phase=standby pending_inject=cancel skip=1 suppress=0"
+woken skip=1
+send Stop --arg last_assistant_message "$MARK" --argjson background_tasks '[{"id":"a1"}]' --argjson session_crons '[]'
+st_all "stop-skip-not-quiet" "phase=standby pending_inject=cancel skip=1 suppress=0"
 # (the skip queues a cancel itself when it ends armed)
 set_state phase=armed kind=planned
 send UserPromptSubmit --arg prompt "/smart-compact-skip"
 stop "$MARK"
-ck "stop-after-skip" "standby cancel 1" "$(st phase) $(st pending_inject) $(st skip)"
+ck "stop-after-skip" "stopped  1" "$(st phase) $(st pending_inject) $(st skip)"
 send UserPromptSubmit --arg prompt "/smart-compact-resume"
 stop "$MARK"
 ck "stop-after-skip-and-resume" "stopped 0" "$(st phase) $(st pending_inject)$(st skip)"
@@ -1796,6 +1817,32 @@ for row in "6 6 compact" "6 7 continue" "0 4 compact" "0 5 continue"; do
   if [ "$want" = compact ]; then exp="$EXP_COMPACT"; else exp="$EXP_CONT"; fi
   ck "idle-left-$l-budget-$b-$want" "$exp" "$(sent)"
 done
+# the user's skip: 繼續 at any budget, also when the usage cannot be read; one of another account or window is over
+for row in "20 on CONT 1" "6 on CONT 1" "20 over COMPACT 0" "6 over CONT 0" "20 reset COMPACT 0" "20 nokey CONT 1" "20 error CONT 1" "20 none CONT 1"; do
+  read -r cost s want left <<< "$row"
+  seed $cost; sk="$SKIP_ON"
+  case $s in
+    over) sk="$SKIP_OVER" ;;
+    reset) sk="skip=1 skip_key=KEY1 skip_win=5h skip_resets=$((R5 - 18000))" ;;
+    nokey) sk="skip=1" ;;
+    error) printf 'error:cswap\n' > "$T/current" ;;
+    none) printf 'none - 0 0 0 0\n' > "$T/current" ;;
+  esac
+  idle empty "2 1 0" $sk
+  at 50
+  if [ $want = CONT ]; then exp="continuing $EXP_CONT"; else exp="to-compact $EXP_COMPACT"; fi
+  ck "idle-skip-$s-$cost" "$exp $left" "$(st phase) $(sent) $(st skip)"
+done
+seed 20
+# told to stop, then the user skips and leaves: the report wakes the agent, which stops as told and is sent on
+set_state phase=armed kind=planned
+SEND_CWD="$R" send UserPromptSubmit --arg prompt "/smart-compact-skip"
+send UserPromptSubmit --arg prompt $'<agent-message from="abc">\n[Subagent hand-back] done'
+stop "$MARK"
+idle_after
+ck "walk-skip-sent" "continuing $EXP_CONT" "$(st phase) $(sent)"
+SEND_CWD="$R" send UserPromptSubmit --arg prompt 繼續
+st_all "walk-skip-over" "phase=standby skip=1 suppress=0 pending_inject="
 budget 5 2
 idle empty "2 1 0" progress="$RP/.problem-router/progress/gone.tsv"
 ck "idle-no-file-budget-5-continue" "$EXP_CONT" "$(sent)"

@@ -778,16 +778,19 @@ s_planned_esc_bang() {
   snap after
   ok "not compacted, waiting for the agent to stop again" test "$(compacts) $(nevents PreCompact) $(state | grep -cx phase=armed)" = "0 0 1"
 }
-# The budget rose while the agent waited, so a cancel is still queued when the report wakes it. It stops as it was told,
-# with no tool call to bring it the cancel: idle_prompt sends 繼續.
-s_planned_cancel_queued() {
-  local f n key
-  _planned_peer || return
-  # (5 % a unit at 10 % used: a budget of 17. An account without an email has no key, and no budget)
+# _unit_cost <percent>: what one unit took of the 5-hour window, for the budget at the 10 % used. (An account without an
+# email has no key, and no budget.)
+_unit_cost() {
+  local key
   jq '.accounts |= map(.email = "account\(.number)@example.com")' "$E/cswap.json" > "$E/c.json" && mv "$E/c.json" "$E/cswap.json"
   key="$(source "$E/env.sh"; "$CL/hwap-helper.sh" current | cut -d' ' -f2)"
-  printf '1\tL\t1\t%s\t10\t0\t10\t0\t0\t5\t-\t1\t10\t0\t1\t10\t0\n' "$key" > "$(dirname "$(dirname "$f")")/smart-compact-unit-history"
-  { cat "$f"; printf '%s\n' phase=standby kind= pending_inject=cancel; } > "$f.tmp" && mv "$f.tmp" "$f"
+  printf '1\tL\t1\t%s\t10\t0\t10\t0\t0\t%s\t-\t1\t10\t0\t1\t10\t0\n' "$key" "$1" > "$(dirname "$(dirname "$f")")/smart-compact-unit-history"
+}
+# _stop_before_cancel: a cancel is queued when the report wakes the agent. It stops as it was told, with no tool call to
+# bring it the cancel, and idle_prompt sends 繼續.
+_stop_before_cancel() {
+  local n
+  ok "standby with the cancel queued" test "$(state | grep -cx -e phase=standby -e pending_inject=cancel)" = 2
   n="$(nevents Stop)"
   ctl '{"text": "[[STOP_FOR_COMPACT]]"}'
   touch "$E/report.go"
@@ -799,6 +802,25 @@ s_planned_cancel_queued() {
   e2e_wait 20 idle
   snap after
   ok "not compacted, the flow is over, no cancel left" test "$(compacts) $(state | grep -cx -e phase=standby -e pending_inject= -e suppress=0)" = "0 3"
+}
+# the budget rose while the agent waited: 17 units
+s_planned_cancel_queued() {
+  local f
+  _planned_peer || return
+  _unit_cost 5
+  { grep -vx -e 'phase=.*' -e 'pending_inject=.*' "$f"; printf '%s\n' phase=standby kind= pending_inject=cancel; } > "$f.tmp" && mv "$f.tmp" "$f"
+  _stop_before_cancel
+}
+# the user skipped while the agent waited: a budget of 2 would compact, the skip does not let it
+s_planned_skip_queued() {
+  local f
+  _planned_peer || return
+  _unit_cost 40
+  { cat "$f"; printf '%s\n' phase=armed kind=planned; } > "$f.tmp" && mv "$f.tmp" "$f"
+  submit "/smart-compact-skip"
+  e2e_wait 10 _state_has '^skip=1$' || bad "$SCEN" "skip" "not taken"
+  _stop_before_cancel
+  ok "the skip is still on" _state_has '^skip=1$'
 }
 # 繼續 after the compact past a draft in the box, the stash slot empty (#135): single line, paste, image
 s_continue_single_nostash() { _sd_setup busy d_single nostash; _sd_check nostash; }

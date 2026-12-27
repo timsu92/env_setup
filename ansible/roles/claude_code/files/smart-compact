@@ -194,7 +194,9 @@ __sc_explain() {
     if [ "$status" = waiting ]; then printf '33 有對話框，其他 session 會等它處理完'; return; fi
   fi
   case "$ph" in
-    stopped) printf '34 agent 停下了，閒置一陣子後 compact'; return ;;
+    stopped)
+      if [ "$skip" = 1 ]; then printf '34 agent 停下了，閒置一陣子後送「繼續」'; else printf '34 agent 停下了，閒置一陣子後 compact'; fi
+      return ;;
     to-compact|compacting|queued|stopping) printf '34 正在 compact'; return ;;
     continuing) printf '34 已 compact，正在送「繼續」'; return ;;
   esac

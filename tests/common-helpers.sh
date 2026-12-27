@@ -91,7 +91,9 @@ case "$ctext" in *'先讀進度檔，再依摘要接著做，不用先回報。'
 [ "$(bash -c '. "$1"; printf %s "$__HELPER_PATH"' _ "$T/smart-compact-common.sh")" = "$T/hwap-helper.sh" ] \
   && pass helper-path "default __HELPER_PATH sits next to the library" || bad helper-path "default" ""
 
-g="$(bash -c '. "$1"; for v in ${!SMART_COMPACT_*}; do printf "%s=%s\n" "$v" "${!v}"; done' _ "$T/hooks/smart-compact-planned.sh" | grep -E '^SMART_COMPACT_[A-Z_]*(TEXT|REPLY)' | grep -w -e task -e '^$')"
+texts="$(bash -c '. "$1"; for v in ${!SMART_COMPACT_*}; do printf "%s=%s\n" "$v" "${!v}"; done' _ "$T/hooks/smart-compact-planned.sh" | grep -E '^SMART_COMPACT_[A-Z_]*(TEXT|REPLY)')"
+g="$(grep -w task <<<"$texts")"
+case "$texts" in *SMART_COMPACT_PAUSE_TEXT=*) ;; *) g="no text was read" ;; esac
 [ -z "$g" ] && pass text-no-task "no text calls a unit a task" || bad text-no-task "no text calls a unit a task" "$g"
 
 # ---- __gate ----

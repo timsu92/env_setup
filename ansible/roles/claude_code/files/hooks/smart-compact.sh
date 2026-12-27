@@ -91,6 +91,26 @@ PYEOF
 
 INPUT="$(cat "$TMP/in")"
 EVENT="$(__hook_field hook_event_name)"
+# The compact in progress, remembered from its PreCompact. StopFailure is for the flows only when that compact failed
+# (__compact_failed). A subagent's has an agent_type, unlike the one of the agent that summarizes.
+__compact_wait_over() { [ -n "$SIG_PENDING" ] || ! __proc_claude_alive; }
+case "$EVENT" in
+  PreCompact|PostCompact)
+    if [ -z "$(__hook_field agent_id)" ]; then
+      CDIR="$(__session_dir "$(__hook_field transcript_path)" "$(__hook_field session_id)")"
+      if [ -z "$CDIR" ]; then :
+      elif [ "$EVENT" = PreCompact ]; then
+        __compact_begin "$CDIR" "$(__hook_field prompt_id)" "$(__hook_field transcript_path)" "$(__hook_field trigger)"
+      else __compact_end "$CDIR"
+      fi
+    fi ;;
+  StopFailure)
+    [ -z "$(__hook_field agent_type)" ] || exit 0
+    CDIR="$(__session_dir "$(__hook_field transcript_path)" "$(__hook_field session_id)")"
+    [ -n "$CDIR" ] && __compact_failed "$CDIR" "$(__hook_field prompt_id)" "$(__hook_field transcript_path)" \
+      "$(__hook_field agent_id)" __compact_wait_over || exit 0 ;;
+esac
+
 RUN_PLANNED=1 RUN_FORCED=1
 case "$EVENT" in
   PreToolUse) RUN_PLANNED=0 ;;

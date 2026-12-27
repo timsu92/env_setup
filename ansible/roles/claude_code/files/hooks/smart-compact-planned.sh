@@ -572,7 +572,7 @@ __on_prompt() {
     skip) __on_skip_cmd "$prompt"; return 0 ;;
     resume) __on_resume_cmd "$prompt"; return 0 ;;
   esac
-  if [ "$prompt" = "$SMART_COMPACT_CONTINUE_TEXT" ]; then
+  if [ "$prompt" = "$SMART_COMPACT_CONTINUE_TEXT" ] || [ "$prompt" = "$SMART_COMPACT_FAILED_TEXT" ]; then
     kind=continue
   fi
   # The forced flow's 繼續 and resubmitted prompt arrive in standby, where they only bump dirty. The
@@ -1595,5 +1595,7 @@ case "$EVENT" in
   Stop) __on_stop ;;
   Notification) __on_notification ;;
   PostCompact) __on_post_compact ;;
+  # (the compact failed: the same switch, with a text that takes the stop request back)
+  StopFailure) SMART_COMPACT_CONTINUE_TEXT="$SMART_COMPACT_FAILED_TEXT"; __on_post_compact ;;
 esac
 exit 0

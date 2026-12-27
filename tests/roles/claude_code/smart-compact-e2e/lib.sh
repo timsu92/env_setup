@@ -51,7 +51,7 @@ fi
 exit 0
 SPY
   chmod +x "$E/spy.sh"
-  bash "$SRC/install_hooks.bash" "$E/spy.sh" UserPromptSubmit PreToolUse PostToolUse Stop Notification PreCompact PostCompact SessionStart >/dev/null
+  bash "$SRC/install_hooks.bash" "$E/spy.sh" UserPromptSubmit PreToolUse PostToolUse Stop StopFailure Notification PreCompact PostCompact SessionStart >/dev/null
   jq '.permissions = {"defaultMode": "default", "allow": ["Bash"]}' "$CL/settings.json" > "$E/s.json" && mv "$E/s.json" "$CL/settings.json"
   # A fake cswap: `list --json` prints $E/cswap.json, `switch N` makes N the active account.
   cat > "$E/bin/cswap" <<'CSWAP'

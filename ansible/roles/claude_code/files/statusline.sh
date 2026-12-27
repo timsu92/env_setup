@@ -938,7 +938,7 @@ if [ -n "$__sc_sdir" ] && declare -F __state_read >/dev/null && declare -F __bud
     __sc_warn=0
     __sc_text=""
     # (standby shows nothing, except a pause flag waiting for the next planned switch, the
-    # window's skip, which lives in standby, and the follower that sends 繼續 waiting for the box)
+    # window's skip, and the follower that sends 繼續 waiting for the box)
     if [ "$__sc_phase" != standby ] || [ "$SC_pause" = 1 ] || [ "$__sc_skip" = 1 ] || [ -n "$__sc_boxwait" ]; then
       __sc_text="$__sc_label$__sc_flags$__sc_boxwait$__sc_boxfail"
       __sc_text="${__sc_text# }"; __sc_text="${__sc_text#· }"

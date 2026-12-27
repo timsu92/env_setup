@@ -715,7 +715,7 @@ ck "ptu-fast-no-calls" "" "$(cat "$FAKE_LOG")"
 ck "ptu-fast-no-lock" "absent" "$([ -e "$SDIR/smart-compact-state.lock" ] && echo present || echo absent)"
 no_stdout "ptu-fast-quiet"
 
-# stopped + any tool call -> armed (also from a subagent)
+# stopped + any tool call -> armed, unless the budget is high again or the user's skip holds (also from a subagent)
 woken
 read_any
 st_all "ptu-stopped-armed" "phase=armed"
@@ -751,8 +751,7 @@ for row in "20 armed $PAUSE" "13.4 armed $PAUSE" "6 standby $CANCEL"; do
   read_any
   ck "ptu-stopped-write-subagent-$cost" "$ph 2 out= $want" "$(st phase) $(st progress_done) out=$o $(ctx)"
 done
-# every way a tool call leaves stopped: the turn (a message's, or a `!` command's with the user there), the agent, a call
-# that completes a unit or not, and the budget (above both thresholds, between them, at the lower one, unknown)
+# every way a tool call leaves stopped (the budgets: above both thresholds, between them, at the lower one, unknown)
 for turn in message bang; do for who in main sub; do for call in read log; do for b in 7 3 2 unknown; do
   units 2; case $b in 7) seed 6 1 ;; 3) seed 13.4 1 ;; 2) seed 20 1 ;; *) rm -f "$RHIST" ;; esac
   if [ $turn = message ]; then woken progress="$PRGP" progress_done=1; else set_state phase=stopped progress="$PRGP" progress_done=1; fi
@@ -767,7 +766,7 @@ for turn in message bang; do for who in main sub; do for call in read log; do fo
   esac
   ck "ptu-leave-$turn-$who-$call-$b" "$want" "$(st phase) $o"
 done; done; done; done
-# ... while the user's skip holds it is told to go on in any turn, since nothing compacts; a skip of another account is over
+# ... under the user's skip (SKIP_OVER is one of another account, so it no longer holds)
 SKIP_ON="skip=1 skip_key=KEY1 skip_win=5h skip_resets=$R5" SKIP_OVER="skip=1 skip_key=KEY0 skip_win=5h skip_resets=$R5"
 for turn in message bang; do for who in main sub; do for call in read log; do
   units 2; seed 20 1
@@ -781,7 +780,7 @@ done; done; done
 units 2; seed 20 1; woken progress="$PRGP" progress_done=1 $SKIP_OVER
 read_any
 ck "ptu-leave-skip-over" "armed 0 $PAUSE" "$(st phase) $(st skip) $(ctx)"
-# (Esc ended the message's turn: a call in the next one is not in it)
+# (Esc runs no hook when it ends a turn: OTHER_TURN is the one after it)
 units 2; seed 20 1; woken progress="$PRGP" progress_done=1
 TURN=$OTHER_TURN read_any
 ck "ptu-leave-esc" "armed " "$(st phase) $(ctx)"
@@ -1454,7 +1453,6 @@ seed 20 1; units 2
 woken armed_key=KEY1 armed_win=5h armed_resets=$R5; aged 81
 wrote
 ck "ptu-stopped-long-turn" "armed 0 $PAUSE" "$(st phase) $(st suppress) $(ctx)"
-# ... but a later turn's tool call is not that turn: the user interrupted it with Esc, which runs no hook
 seed 20 1; units 2
 woken armed_key=KEY1 armed_win=5h armed_resets=$R5; aged 81
 TURN=$OTHER_TURN wrote
@@ -1584,7 +1582,7 @@ woken; aged 50; OLD_AT="$(st phase_at)"
 stop "carry on"
 st_all "stop-stopped-no-marker" "phase=stopped"
 [ "$(st phase_at)" -gt "$OLD_AT" ] && pass "stop-stopped-no-marker-phase-at" ok || bad "stop-stopped-no-marker-phase-at" "refreshed" "$(st phase_at)"
-# (that message counts for its own turn only)
+# (that message counts for one Stop only)
 stop "carry on"
 st_all "stop-stopped-no-marker-next-turn" "phase=armed"
 # the user's `!` command starts a turn with no UserPromptSubmit
@@ -1596,14 +1594,12 @@ for m in "$MARK" "carry on"; do
   stop "$m"
   st_all "stop-bang-timed-out [$m]" "phase=standby suppress=1 suppress_key=ARMK"
 done
-# ... nor does the turn of a `!` command after one that a message started and the user interrupted with Esc
 woken
 TURN=$OTHER_TURN stop "carry on"
 st_all "stop-esc-bang-no-marker" "phase=armed suppress=0"
 woken armed_key=ARMK; aged 81
 TURN=$OTHER_TURN stop "carry on"
 st_all "stop-esc-bang-timed-out" "phase=standby suppress=1 suppress_key=ARMK"
-# an input without a usable prompt_id says nothing about the turn: the marker is needed
 for id in null '""' 7 true '{"a":1}' '"two words of an id"' '"0a1b2c3d-0001-4000\nphase=standby"'; do
   set_state phase=stopped
   send UserPromptSubmit --arg prompt "$PEER_MESSAGE" --argjson prompt_id "$id"
@@ -1692,7 +1688,6 @@ st_all "stop-cancel-queued-not-quiet" "phase=standby pending_inject=cancel"
 set_state phase=standby pending_inject=cancel skip=1
 stop "$MARK"
 st_all "stop-cancel-queued-skip" "phase=stopped pending_inject= skip=1"
-# a stopped that ends without the marker while a skip is on: the cancel is queued again, nobody told the agent it is off
 set_state phase=stopped skip=1
 stop "carry on"
 st_all "stop-skip-bang-no-marker" "phase=standby pending_inject=cancel skip=1 suppress=0"
@@ -1711,7 +1706,6 @@ set_state phase=armed
 printf '%s' "{\"session_id\":\"sess1\",\"transcript_path\":\"$TP\",\"cwd\":\"$T/cwd\",\"hook_event_name\":\"Stop\",\"last_assistant_message\":\"OK\\n$MARK\",\"background_tasks\":[],\"session_crons\":[]}" \
   | PATH="$T/nojq" "$T/nojq/bash" "$T/hooks/smart-compact.sh" >"$T/out" 2>"$T/err"
 st_all "stop-nojq" "phase=stopped"
-# no jq: the prompt_id comes from the Python fallback
 set_state phase=stopped
 nojq() { jq -cn --arg tp "$TP" --arg cwd "$T/cwd" --arg id "$TURN" "{session_id: \"sess1\", transcript_path: \$tp, cwd: \$cwd, prompt_id: \$id} + $1" \
   | PATH="$T/nojq" "$T/nojq/bash" "$T/hooks/smart-compact.sh" >"$T/out" 2>"$T/err"; }
@@ -1817,7 +1811,7 @@ for row in "6 6 compact" "6 7 continue" "0 4 compact" "0 5 continue"; do
   if [ "$want" = compact ]; then exp="$EXP_COMPACT"; else exp="$EXP_CONT"; fi
   ck "idle-left-$l-budget-$b-$want" "$exp" "$(sent)"
 done
-# the user's skip: 繼續 at any budget, also when the usage cannot be read; one of another account or window is over
+# under the user's skip 繼續 goes out at any budget, also when the usage cannot be read
 for row in "20 on CONT 1" "6 on CONT 1" "20 over COMPACT 0" "6 over CONT 0" "20 reset COMPACT 0" "20 nokey CONT 1" "20 error CONT 1" "20 none CONT 1"; do
   read -r cost s want left <<< "$row"
   seed $cost; sk="$SKIP_ON"
@@ -1834,7 +1828,7 @@ for row in "20 on CONT 1" "6 on CONT 1" "20 over COMPACT 0" "6 over CONT 0" "20 
   ck "idle-skip-$s-$cost" "$exp $left" "$(st phase) $(sent) $(st skip)"
 done
 seed 20
-# told to stop, then the user skips and leaves: the report wakes the agent, which stops as told and is sent on
+# the user skips while the agent waits for a subagent, and leaves
 set_state phase=armed kind=planned
 SEND_CWD="$R" send UserPromptSubmit --arg prompt "/smart-compact-skip"
 send UserPromptSubmit --arg prompt $'<agent-message from="abc">\n[Subagent hand-back] done'

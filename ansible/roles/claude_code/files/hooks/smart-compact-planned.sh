@@ -262,8 +262,8 @@ __turn_id() {
   case "$id" in *[!A-Za-z0-9_-]*) ;; ????????????????*) printf '%s' "$id" ;; esac
 }
 
-# __woken_turn: on SC_* read, 0 when this event is of the turn that a message in stopped started. A note that a message
-# came would not do: Esc ends that turn without a hook, and the next one may be the user's `!` command.
+# __woken_turn: on SC_* read, 0 when this event is of the turn that a message in stopped started. Told by the id, since
+# Esc ends that turn without a hook and the next one may be the user's `!` command.
 __woken_turn() { [ -n "$SC_woken" ] && [ "$SC_woken" = "$(__turn_id)" ]; }
 
 # Every event first expires an overdue phase, so the handlers below never see one, except, in a turn a message
@@ -1006,7 +1006,7 @@ __on_post_tool_use() {
     fi
     __lock "$LOCK" || return 0
     __state_read "$SDIR"
-    # The skip: no arming while it holds; once the account or windows changed it is dropped.
+    # The skip: while it holds nothing arms or stays armed; once the account or windows changed it is dropped.
     if [ "$SC_skip" = 1 ] && ! __skip_holds "$key" "$r5" "$r7" "$tol"; then __skip_clear; fi
     if [ "$SC_phase" = standby ] && [ "$seen" = standby ] && __planned_owns; then
       if [ "$SC_suppress" = 1 ] && ! __stored_suppress_holds; then
@@ -1022,8 +1022,8 @@ __on_post_tool_use() {
       [ "$sub" = 1 ] && [ -n "$kind" ] && SC_pending_inject="$kind"
       __state_write "$SDIR"
     elif [[ "$seen:$SC_phase" =~ ^(armed:armed|stopped:stopped|stopped:armed)$ ]] && __planned_owns; then
-      # Back in armed, a turn that ends without the marker stays there, so the agent is told again to stop. Not in the
-      # turn of the user's `!` command: they are there, and the marker it would then write leads to a compact.
+      # A turn that ends without the marker stays in armed, so the agent is told again to stop, but not in the turn of
+      # the user's `!` command: the marker it would then write brings a compact while they are there.
       if [ "$SC_phase" = stopped ]; then
         if __woken_turn; then again=1; fi
         __phase_set armed
@@ -1067,9 +1067,9 @@ __trim() {
 
 # The agent stopped with the marker last and nothing in the background: armed -> stopped (or paused
 # with the pause flag). In stopped the marker is not needed in the turn a message started: a tool call that worked would
-# have made it armed, so the turn only answered that message, and a forgotten marker would keep the compact from ever
-# coming. Otherwise stopped goes back to armed. The forced flow's stop request asks for no marker, and it has already
-# made the phase its own.
+# have left stopped, so the turn only answered that message, and a forgotten marker would keep the compact from ever
+# coming. Otherwise stopped goes back to armed, or to standby under the user's skip. The forced flow's stop request asks
+# for no marker, and it has already made the phase its own.
 __on_stop() {
   local last quiet=0 ok=0 from
   last="$(__hook_field last_assistant_message | awk 'NF { l = $0 } END { print l }')"
@@ -1089,7 +1089,7 @@ __on_stop() {
         if [ "$SC_pause" = 1 ]; then __phase_set paused; else __phase_set stopped; fi
         __state_write "$SDIR" ;;
       stopped:0)
-        # (with the user's skip on, a stopped came from a queued cancel that was dropped)
+        # (under the user's skip this stopped came from a queued cancel, which the agent still has not heard)
         if [ "$SC_skip" = 1 ]; then __phase_set standby; SC_pending_inject=cancel; else __phase_set armed; fi
         __state_write "$SDIR" ;;
     esac
@@ -1209,7 +1209,6 @@ __planned_idle_go() {
     __unlock
     return 0
   fi
-  # While the user's skip holds nothing may compact, whatever the budget is.
   if [ "$SC_skip" = 1 ] && ! __skip_holds "$key" "$r5" "$r7" "$tol"; then __skip_clear; fi
   if [ "$SC_skip" = 1 ] || { [ -n "$n" ] && [ "$n" -gt "$warn_at" ]; }; then
     next=continuing text="$SMART_COMPACT_CONTINUE_TEXT"

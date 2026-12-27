@@ -101,7 +101,7 @@ done
 new_session; state phase=standby suppress=1 inputbox_fail=1
 render
 [ "$(printf '%s\n' "$TXT" | wc -l)" = 2 ] && ok "no progress file: standby with flags prints nothing" || bad "no progress file: standby with flags prints nothing" "$TXT"
-# the window's skip (/smart-compact-skip, #98) lives in standby: it is shown there, with the other flags
+# the window's skip (/smart-compact-skip, #98) is shown in standby too, with the other flags
 new_session; state phase=standby skip=1 suppress=1 inputbox_fail=1
 render; line3_is "no progress file: standby with a skip" 'skip suppressed · input box check failed'
 # only while it holds for the account the statusline reads and its usage hint (nothing known holds)

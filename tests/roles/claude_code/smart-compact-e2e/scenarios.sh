@@ -755,8 +755,8 @@ s_planned_bang() {
   snap after
   ok "not compacted, waiting for the agent to stop again" test "$(compacts) $(nevents PreCompact) $(state | grep -cx phase=armed)" = "0 0 1"
 }
-# The user stops the turn that a message started with Esc, which runs no hook, and then runs a `!` command: that is
-# another turn, with the user there, and the next idle_prompt compacts nothing.
+# Esc runs no hook when it ends the turn a message started, and the user's `!` command after it is another turn: the
+# next idle_prompt compacts nothing.
 s_planned_esc_bang() {
   local f n i
   _planned_peer || return
@@ -811,7 +811,7 @@ s_planned_cancel_queued() {
   { grep -vx -e 'phase=.*' -e 'pending_inject=.*' "$f"; printf '%s\n' phase=standby kind= pending_inject=cancel; } > "$f.tmp" && mv "$f.tmp" "$f"
   _stop_before_cancel
 }
-# the user skipped while the agent waited: a budget of 2 would compact, the skip does not let it
+# the user skipped while the agent waited: without the skip a budget of 2 would compact
 s_planned_skip_queued() {
   local f
   _planned_peer || return

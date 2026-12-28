@@ -26,6 +26,9 @@ claude_code_marketplaces:
     url: https://github.com/NYCU-WinLab/marketplace.git
     private: true
     auto_update: true
+  - name: prismantis
+    url: https://github.com/NahumLitvin/prismantis.git
+    auto_update: true
 
 # "<plugin>@<marketplace>" strings, passed as-is to `claude plugin install`.
 claude_code_plugins:
@@ -56,6 +59,51 @@ claude_code_plugins:
   - life@winlab
   - media@winlab
   - docs@winlab
+  - prismantis@prismantis
+
+# Written to pluginConfigs in settings.json only where an option is missing, so
+# a change made on a machine (`/prismantis setup`) survives the next run.
+claude_code_plugin_options:
+  prismantis@prismantis:
+    theme: everforest
+    promptStyle: framed
+    replyStyle: auto
+    tableStyle: box
+    codeStyle: framed
+    toolOutput: full
+    diffStyle: bar
+    toolStyle: tree-dim
+    headingStyle: banner
+    tableLayout: classic
+    taskStyle: ticks
+    listMarker: dash
+    copyButtonStyle: hover
+    bubbleLabels: "off"
+    promptAlign: right
+    promptWidth: fit
+    promptTextAlign: left
+    clock: 24h
+    clockPosition: below
+    pieStyle: bars
+    statusMatrix: summary
+    testMatrix: report
+    benchTable: color
+    schemaTable: full
+    compareTable: pick
+    apiTable: verbs
+    kvTable: "off"
+    groupTable: full
+    heatTable: "off"
+    treeTable: "off"
+    pivotTable: "off"
+    desktopColors: "off"
+    backdrop: "off"
+    flowStyle: boxes
+    planStyle: card
+    scriptStyle: frame
+    shellEdits: list
+    proseStyle: "off"
+    thinkingStyle: summary
 
 claude_code_dir: "{{ setup_user_home }}/.claude"
 claude_code_hook_dir: "{{ claude_code_dir }}/hooks"

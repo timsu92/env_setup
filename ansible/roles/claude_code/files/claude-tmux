@@ -13,6 +13,11 @@
 # Ending in `exec tmux attach` makes the job the shell sees stopped the tmux client itself.
 emulate -R zsh
 
+# Ensure the configured cswap pin is available when launching Claude Code.
+if (( $+commands[cswap] )); then
+  cswap pin --ensure </dev/null >/dev/null 2>&1 &!
+fi
+
 # screen_nearer: true when the nearest ancestor named screen or SCREEN comes before any named tmux*.
 screen_nearer() {
   local p=$$ s c i

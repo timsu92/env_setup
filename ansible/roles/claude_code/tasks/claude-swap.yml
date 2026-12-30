@@ -1,18 +1,11 @@
 ---
-- name: Check uv's tool directory
+- name: Install claude-swap with pin support
   ansible.builtin.command:
-    cmd: ~/.local/bin/uv tool dir
+    cmd: ~/.local/bin/uv tool install 'claude-swap[pin]>=1.9.0'
   become: true
   become_user: "{{ setup_user }}"
-  register: claude_code_uv_tool_dir
-  changed_when: false
-
-- name: Install claude-swap
-  ansible.builtin.command:
-    cmd: ~/.local/bin/uv tool install claude-swap
-    creates: "{{ claude_code_uv_tool_dir.stdout }}/claude-swap"
-  become: true
-  become_user: "{{ setup_user }}"
+  register: claude_code_swap_install
+  changed_when: "'is already installed' not in claude_code_swap_install.stderr"
 
 # claude-swap has no completion of its own and its argparse parsers aren't
 # reachable from outside (shtab/argcomplete have nothing to hook), so this file

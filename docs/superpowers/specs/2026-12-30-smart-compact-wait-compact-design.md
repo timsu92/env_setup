@@ -84,6 +84,7 @@ compact 指示沿用強制流程的文字。閒置的 session 其實沒有被打
 | --- | --- | --- |
 | 自己主 agent 的 `PreToolUse` hook 在等 | 自己的主 agent hook | 要 |
 | 自己的 `UserPromptSubmit` hook 在等，而且那則訊息就是這個回合的開頭 | 自己 | 改成擋下訊息並保存 (現有做法) |
+| `UserPromptSubmit` hook 在等的是背景 shell 或 subagent 的完成通知 | 自己 | 停回合。通知不能擋，停回合後它會帶到 compact 之後的下一個請求 |
 | 只有 subagent 的 hook 在等，主回合閒著 | 自己的 subagent hook | 不用 |
 | 主回合閒著，沒有任何 hook 在等 (含只剩背景 subagent) | 別的 session | 不用 |
 | 主回合正在跑工具或回覆，而且沒有自己的 hook 擋住它 | 先不送，之後自然進 hook 或變閒置 | 不打斷 |
@@ -126,6 +127,7 @@ gate 原本從不拒絕工具呼叫，這裡是唯一例外。
 | 有工具呼叫被拒絕，沒有排隊訊息 | 中斷說明，取代「繼續」 |
 | 有排隊訊息 | 訊息自己送出，不送「繼續」，中斷說明用 `additionalContext` 掛在訊息上 |
 | 回合開頭的訊息被擋下保存 | 照現有做法送回，有工具呼叫被拒絕時掛上中斷說明 |
+| 完成通知開頭的回合被停下 | 「繼續」 |
 | 只有 subagent 觸發，或別的 session 代送 | 什麼都不送 |
 
 中斷說明的內容：剛剛被拒絕的工具呼叫不是使用者拒絕的，是系統為了在 cache 過期前 compact 而中斷的，它沒有執行，需要的話重新執行，從剛才停下的地方接著做。掛在排隊訊息上時多一句：做完這則訊息後接著做原本的工作。
@@ -201,6 +203,7 @@ compact 失敗時走現有的失敗流程 (切帳號或等帳號，之後送 com
 - 按 Up 把多則排隊訊息照順序合併，30 行的貼上內容完整送出
 - 停著的訊息 hook 放行後就是一般排隊訊息
 - `UserPromptSubmit` 的 `additionalContext` 出現在 compact 之後的第一個請求
+- 背景 shell 完成通知的 hook 停回合時，通知沒有遺失，出現在 compact 之後的下一個請求 (subagent 回報沒有另外測)
 
 這些是用假的 hook 單獨測 Claude Code 的行為，還沒有接上 smart compact 的 gate。
 
@@ -217,3 +220,15 @@ compact 失敗時走現有的失敗流程 (切帳號或等帳號，之後送 com
 ### 收尾
 
 PR 要同時寫 `Closes` 這份 spec 的 issue 與 `Closes #162`。#153 改的是計畫流程，跟這份 spec 會改到同一批文件與測試，後 merge 的一邊解衝突。
+
+## Tickets
+
+一次做一張，照下表順序。五張都會改到同一批強制流程、gate、設計文件與 e2e，所以排成一條線，不並行。
+
+| ticket | 做什麼 | blocked by |
+| --- | --- | --- |
+| #164 | 停在回合開頭的 session compact，建立「該不該 compact」的判斷 | 無 |
+| #165 | 停在工具呼叫的主 agent 停回合並 compact | #164 |
+| #166 | 排隊訊息在 compact 之後才送出 | #165 |
+| #167 | 只剩 subagent 在等時由它的 hook 送 `/compact` | #166 |
+| #168 | 替快冷掉的其他 session 送 `/compact` | #167 |

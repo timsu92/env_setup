@@ -1200,14 +1200,14 @@ chmod +x "$T/histbin/flock"
 # and records both (56 %). The first records nothing older over it, so the next unit (59 %) cost 3, not 1.5
 units 1; seed - 1; set_state phase=standby progress="$PRGP" progress_done=1
 plog "$PRG" '#9.2' done
-printf 'usage KEY1 56 %s 20 %s 97 99 120 3\n' $R5 $R7 > "$T/current"
+printf 'usage KEY1 56 %s 20 %s 95 98 120 3\n' $R5 $R7 > "$T/current"
 second "bash $LOG_SH '$PRG' '#9.3' a b c done"
 STUB_SIDE="$IN_HELPER" wrote "$PRG" --arg agent_id ag1
 ck "ptu-two-at-once" "2 3 3" "$(hl "$PRGP") $(hlast "$PRGP" 3) $(st progress_done)"
-printf 'usage KEY1 59 %s 20 %s 97 99 120 3\n' $R5 $R7 > "$T/current"
+printf 'usage KEY1 59 %s 20 %s 95 98 120 3\n' $R5 $R7 > "$T/current"
 plog "$PRG" '#9.4' done; wrote
 ck "ptu-two-at-once-next" "4 3" "$(hlast "$PRGP" 3) $(hlast "$PRGP" 10)"
-printf 'usage KEY1 50 %s 20 %s 97 99 120 3\n' $R5 $R7 > "$T/current"
+printf 'usage KEY1 50 %s 20 %s 95 98 120 3\n' $R5 $R7 > "$T/current"
 
 # the same, with the second one's call between the first one's last count and the history's lock
 units 1; seed - 1; set_state phase=standby progress="$PRGP" progress_done=1
@@ -1249,11 +1249,11 @@ wrote; wrote
 ck "ptu-sent-back-once" "2 1 - 1" "$(hl "$PRGP") $(hlast "$PRGP" 3) $(hlast "$PRGP" 10) $(st progress_done)"
 st_all "ptu-sent-back-no-arm" "phase=standby"
 no_stdout "ptu-sent-back-quiet"
-printf 'usage KEY1 56 %s 20 %s 97 99 120 3\n' $R5 $R7 > "$T/current"
+printf 'usage KEY1 56 %s 20 %s 95 98 120 3\n' $R5 $R7 > "$T/current"
 plog "$PRG" '#9.2' 'done: again'
 wrote
 ck "ptu-sent-back-done-again" "3 2 6 2" "$(hl "$PRGP") $(hlast "$PRGP" 3) $(hlast "$PRGP" 10) $(st progress_done)"
-printf 'usage KEY1 50 %s 20 %s 97 99 120 3\n' $R5 $R7 > "$T/current"
+printf 'usage KEY1 50 %s 20 %s 95 98 120 3\n' $R5 $R7 > "$T/current"
 units 2; seed 20 2; set_state phase=standby progress="$PRGP" progress_done=2
 plog "$PRG" start 'done reading'; plog "$PRG" decision done; plog "$PRG" '#10.1' todo; plog "$PRG" '#9.4' 'dropped: not needed'
 wrote

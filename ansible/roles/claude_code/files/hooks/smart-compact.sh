@@ -6,8 +6,8 @@
 # on UserPromptSubmit, and one flow's `exit` must not cut the other short.
 # A flow's exit code comes from the rc file it writes (SMART_COMPACT_RC_FILE), because a TERM/HUP
 # that comes in the moment a flow exits non-zero can make `wait` report 0 for it.
-# Only bash builtins and cat, mktemp, rm, jq/python3 are used here, besides what sourcing the library runs
-# and the wait for the draft (__send_draft_hook).
+# Only bash builtins and cat, mktemp, rm, jq/python3 are used here, besides what sourcing the library runs, the wait
+# for the draft (__send_draft_hook) and what remembers and waits for a compact (__compact_*).
 set -u
 
 # Signals first, so none is lost while the input is still being read: until the flows exist a
@@ -91,6 +91,29 @@ PYEOF
 
 INPUT="$(cat "$TMP/in")"
 EVENT="$(__hook_field hook_event_name)"
+# The compact in progress, remembered from its PreCompact. StopFailure is for the flows only when that compact failed
+# (__compact_await_failure). A subagent's has an agent_type, unlike the one of the agent that summarizes.
+__compact_wait_over() { [ -n "$SIG_PENDING" ] || ! __proc_claude_alive; }
+export SMART_COMPACT_SPENT=''   # "<5|7> <account key>" the failed compact's error says is used up, for the flows
+case "$EVENT" in
+  PreCompact|PostCompact)
+    if [ -z "$(__hook_field agent_id)" ]; then
+      CDIR="$(__session_dir "$(__hook_field transcript_path)" "$(__hook_field session_id)")"
+      if [ -z "$CDIR" ]; then :
+      elif [ "$EVENT" = PreCompact ]; then
+        __compact_begin "$CDIR" "$(__hook_field prompt_id)" "$(__hook_field transcript_path)" "$(__hook_field trigger)"
+      else __compact_end "$CDIR"
+      fi
+    fi ;;
+  StopFailure)
+    [ -z "$(__hook_field agent_type)" ] || exit 0
+    CDIR="$(__session_dir "$(__hook_field transcript_path)" "$(__hook_field session_id)")"
+    # (a signal that ended the wait falls through to the exit 143 below)
+    [ -n "$CDIR" ] && __compact_await_failure "$CDIR" "$(__hook_field prompt_id)" "$(__hook_field transcript_path)" \
+      "$(__hook_field agent_id)" __compact_wait_over || [ -n "$SIG_PENDING" ] || exit 0
+    SMART_COMPACT_SPENT="${__COMPACT_SPENT:-}" ;;
+esac
+
 RUN_PLANNED=1 RUN_FORCED=1
 case "$EVENT" in
   PreToolUse) RUN_PLANNED=0 ;;

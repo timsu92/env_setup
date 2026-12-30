@@ -12,6 +12,8 @@ object per line ({"ts", "path", "body"}). <dir>/ctl.json is re-read on every req
   result_gate  hold the tool_result reply until this file appears in <dir>
   delay        seconds before a main-loop answer (used by the launcher tests)
   compact_delay seconds before the summary
+  compact_error a compact request answers 429 with this message (the usage limit), not retried
+  ptl_times    the first N compact requests answer 400 prompt is too long (Claude Code retries with less)
   input_tokens the usage's input_tokens (default 50): what the hooks read as context size
 A compact request (Claude Code's summary prompt) always gets a short <summary>.
 """
@@ -49,9 +51,11 @@ class H(BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass
 
-    def _json(self, obj, code=200):
+    def _json(self, obj, code=200, headers=()):
         data = json.dumps(obj).encode()
         self.send_response(code)
+        for k, v in headers:
+            self.send_header(k, v)
         self.send_header("content-type", "application/json")
         self.send_header("content-length", str(len(data)))
         self.end_headers()
@@ -87,6 +91,18 @@ class H(BaseHTTPRequestHandler):
         main_loop = bool(body.get("tools"))
         plain = any(not t.lstrip().startswith("<") for t in texts)
         want_tool = "tool_when" in c and (c["tool_when"] == "" or c["tool_when"] in last_text)
+        if is_compact and c.get("ptl_times"):
+            count = os.path.join(DIR, "ptl.count")
+            n = int(open(count).read()) if os.path.exists(count) else 0
+            if n < int(c["ptl_times"]):
+                with open(count, "w") as f:
+                    f.write(str(n + 1))
+                return self._json({"type": "error", "error": {"type": "invalid_request_error",
+                                   "message": "prompt is too long: 250000 tokens > 200000 maximum"}}, 400)
+        if is_compact and c.get("compact_error"):
+            time.sleep(float(c.get("compact_delay", 0)))
+            return self._json({"type": "error", "error": {"type": "rate_limit_error", "message": c["compact_error"]}},
+                              429, [("x-should-retry", "false")])
         if is_compact:
             content = [{"type": "text", "text": "<analysis>e2e</analysis>\n<summary>e2e summary.</summary>"}]
             stop = "end_turn"

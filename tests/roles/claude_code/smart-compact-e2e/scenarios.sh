@@ -1618,6 +1618,67 @@ s_probe_two_images() {
   pass "$SCEN" "measured"
 }
 
+# ---- the compact itself runs into the usage limit (#159): switch without it, and send the session on ----
+LIMIT_ERR="This request would exceed your account's rate limit."
+_resume_sent() { turns | grep -qF 'compact 失敗了'; }
+s_compact_limit_forced() {
+  e2e_setup; e2e_launch
+  big_context "\"tool_when\":\"RUNTOOL\",\"tool_cmd\":\"sleep 2\",\"tool_gate\":\"tool.go\",\"compact_error\":\"$LIMIT_ERR\""
+  start_gated_turn
+  threshold; release_tool
+  ok "the session is sent on after the failed compact" e2e_wait 60 _resume_sent
+  e2e_wait 15 idle
+  eq "the failed /compact was not sent again" 1 "$(compacts)"
+  eq "the account was switched once" 1 "$(switched)"
+}
+
+# (cswap still shows the account far under the threshold: the planned flow compacts before it, and cswap's numbers lag)
+s_compact_limit_planned() {
+  local f
+  e2e_setup
+  # (an account without an email has no hint file name, so the helper would read none for it)
+  jq '.accounts[0].email = "one@e2e.test" | .accounts[1].email = "two@e2e.test"' "$E/cswap.json" > "$E/c.json" && mv "$E/c.json" "$E/cswap.json"
+  jq '.oauthAccount = {emailAddress: "one@e2e.test"}' "$HOME/.claude.json" > "$E/c.json" && mv "$E/c.json" "$HOME/.claude.json"
+  e2e_launch
+  big_context "\"compact_error\":\"You've hit your 5-hour limit\""
+  # (a planned flow waiting for its compact: a /compact typed then counts as its own)
+  f="$(ls /tmp/claude-"$(id -u)"/*/*/smart-compact-state)"
+  { cat "$f"; printf '%s\n' phase=to-compact kind=planned "phase_at=$(date +%s)"; } > "$f.tmp" && mv "$f.tmp" "$f"
+  submit "/compact"
+  ok "the session is sent on after the failed compact" e2e_wait 60 _resume_sent
+  e2e_wait 15 idle
+  eq "the failed /compact was not sent again" 1 "$(compacts)"
+  eq "the account was switched once" 1 "$(switched)"
+}
+_board_skipped() { grep -Eq "^session $1 skipped " "$(_board)"; }
+s_compact_limit_nudged() {
+  local sid
+  e2e_setup; e2e_launch
+  big_context "\"compact_error\":\"$LIMIT_ERR\""
+  sid="$(events SessionStart .session_id | tail -n1 | tr -d '"')"
+  printf 'started %s\n' "$(date +%s)" > "$(_board)"
+  _nudge
+  ok "the board skips the session whose nudged /compact failed" e2e_wait 60 _board_skipped "$sid"
+  _nudge
+  sleep 3
+  eq "it was not sent /compact again" 1 "$(compacts)"
+  ok "it was not sent on: nobody had told it to stop" bash -c '! grep -qF "compact 失敗了" "$1"' _ "$E/requests.log"
+}
+# (a StopFailure is not yet a failed compact: a context too long is compacted again with less, and succeeds)
+s_compact_retry_succeeds() {
+  e2e_setup; e2e_launch
+  big_context
+  turn "more one"; turn "more two"; e2e_wait 15 idle
+  ctl '{"input_tokens":210000,"tool_when":"RUNTOOL","tool_cmd":"sleep 2","tool_gate":"tool.go","ptl_times":1}'
+  start_gated_turn
+  threshold; release_tool
+  ok "繼續 goes out once the retry has compacted" e2e_wait 60 _cont_sent
+  e2e_wait 15 idle
+  ok "the first attempt did send a StopFailure" test "$(nevents StopFailure)" -ge 1
+  ok "nothing was taken for a failed compact" bash -c '! grep -qF "compact 失敗了" "$1"' _ "$E/requests.log"
+  eq "the account was switched once" 1 "$(switched)"
+}
+
 case "$SCEN" in
   list) declare -F | sed -n 's/^declare -f s_//p' | tr _ - ;;
   '') echo "usage: scenarios.sh <name>|list" >&2; exit 2 ;;

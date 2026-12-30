@@ -1355,14 +1355,14 @@ chmod +x "$T/histbin/flock"
 # and records both (56 %). The first records nothing older over it, so the next unit (59 %) cost 3, not 1.5
 units 1; seed - 1; set_state phase=standby progress="$PRGP" progress_done=1
 plog "$PRG" '#9.2' done
-printf 'usage KEY1 56 %s 20 %s 97 99 120 3\n' $R5 $R7 > "$T/current"
+printf 'usage KEY1 56 %s 20 %s 95 98 120 3\n' $R5 $R7 > "$T/current"
 second "bash $LOG_SH '$PRG' '#9.3' a b c done"
 STUB_SIDE="$IN_HELPER" wrote "$PRG" --arg agent_id ag1
 ck "ptu-two-at-once" "2 3 3" "$(hl "$PRGP") $(hlast "$PRGP" 3) $(st progress_done)"
-printf 'usage KEY1 59 %s 20 %s 97 99 120 3\n' $R5 $R7 > "$T/current"
+printf 'usage KEY1 59 %s 20 %s 95 98 120 3\n' $R5 $R7 > "$T/current"
 plog "$PRG" '#9.4' done; wrote
 ck "ptu-two-at-once-next" "4 3" "$(hlast "$PRGP" 3) $(hlast "$PRGP" 10)"
-printf 'usage KEY1 50 %s 20 %s 97 99 120 3\n' $R5 $R7 > "$T/current"
+printf 'usage KEY1 50 %s 20 %s 95 98 120 3\n' $R5 $R7 > "$T/current"
 
 # the same, with the second one's call between the first one's last count and the history's lock
 units 1; seed - 1; set_state phase=standby progress="$PRGP" progress_done=1
@@ -1404,11 +1404,11 @@ wrote; wrote
 ck "ptu-sent-back-once" "2 1 - 1" "$(hl "$PRGP") $(hlast "$PRGP" 3) $(hlast "$PRGP" 10) $(st progress_done)"
 st_all "ptu-sent-back-no-arm" "phase=standby"
 no_stdout "ptu-sent-back-quiet"
-printf 'usage KEY1 56 %s 20 %s 97 99 120 3\n' $R5 $R7 > "$T/current"
+printf 'usage KEY1 56 %s 20 %s 95 98 120 3\n' $R5 $R7 > "$T/current"
 plog "$PRG" '#9.2' 'done: again'
 wrote
 ck "ptu-sent-back-done-again" "3 2 6 2" "$(hl "$PRGP") $(hlast "$PRGP" 3) $(hlast "$PRGP" 10) $(st progress_done)"
-printf 'usage KEY1 50 %s 20 %s 97 99 120 3\n' $R5 $R7 > "$T/current"
+printf 'usage KEY1 50 %s 20 %s 95 98 120 3\n' $R5 $R7 > "$T/current"
 units 2; seed 20 2; set_state phase=standby progress="$PRGP" progress_done=2 progress_left=2
 plog "$PRG" start 'done reading'; plog "$PRG" decision done; plog "$PRG" '#10.1' todo; plog "$PRG" '#9.4' 'dropped: not needed'
 wrote
@@ -1775,9 +1775,9 @@ idle_after
 ck "idle-after-bang" "armed keys=" "$(st phase) keys=$(sent)"
 # a subagent does 8 units with a budget of 9. The first costs more than the average, so the agent is told to stop. That
 # is taken back while it waits for the subagent, and it stops as told without another tool call
-at() { printf 'usage KEY1 %s %s 20 %s 97 99 120 3\n' "$1" $R5 $R7 > "$T/current"; }
+at() { printf 'usage KEY1 %s %s 20 %s 95 98 120 3\n' "$1" $R5 $R7 > "$T/current"; }
 tp_put "$(tpa 2 199372 626)"
-for row in "continue 50 5.2" "compact 61 4"; do
+for row in "continue 48 5.2" "compact 59 4"; do
   read -r want used avg <<< "$row"
   rm -f "$RHIST"; seed $avg; at $used
   set_state phase=standby
@@ -1803,7 +1803,7 @@ for row in "continue 50 5.2" "compact 61 4"; do
   if [ $want = compact ]; then exp="$EXP_COMPACT"; else exp="$EXP_CONT"; fi
   ck "walk-$want-sent" "$exp" "$(sent)"
 done
-at 50; seed 20
+at 48; seed 20
 for row in "6 6 compact" "6 7 continue" "0 4 compact" "0 5 continue"; do
   read -r l b want <<< "$row"
   work 2 "$l"; budget "$b" 2
@@ -1823,7 +1823,7 @@ for row in "20 on CONT 1" "6 on CONT 1" "20 over COMPACT 0" "6 over CONT 0" "20 
     none) printf 'none - 0 0 0 0\n' > "$T/current" ;;
   esac
   idle empty "2 1 0" $sk
-  at 50
+  at 48
   if [ $want = CONT ]; then exp="continuing $EXP_CONT"; else exp="to-compact $EXP_COMPACT"; fi
   ck "idle-skip-$s-$cost" "$exp $left" "$(st phase) $(sent) $(st skip)"
 done

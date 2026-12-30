@@ -712,7 +712,7 @@ __forced_wait_ok() {
 
 # __forced_note <text>: one line for the user. In PostCompact it is the hook's
 # stderr; in the follower, stderr is $SDIR/smart-compact-restore.log.
-__forced_note() { echo "smart-compact: account switched after compact; $1" >&2; }
+__forced_note() { echo "smart-compact: account switched after ${FORCED_AFTER_WHAT:-compact}; $1" >&2; }
 
 # __forced_copy_wait <backend words...>: in a follower, when the box reads unsure because the user works in tmux's
 # copy mode (__box_copy_waiting): looked at every SMART_COMPACT_BOX_POLL_SEC (box_wait_pid this process meanwhile,
@@ -1644,11 +1644,27 @@ __forced_prompt_hook_wait() {
 
 # A compact of this flow waits for the round and a usable account, then resumes; any other is held.
 __on_post_compact() {
-  local rc backend
-  local -a bw
   __round_mark "$SMART_COMPACT_SELF" compacted "$(date +%s)"   # before anything waits (see __on_precompact)
   __forced_step
   if [ "$FORCED_phase" != compacting ]; then __forced_hold_foreign; return 0; fi
+  __forced_after_compact
+}
+
+# A compact that failed (the entry lets only that StopFailure through): this session is not compacted this round, so
+# nobody waits for it or sends it /compact again. This flow's own goes on as after the compact, with
+# SMART_COMPACT_FAILED_TEXT in 繼續's place; any other session only gets a nudge's stashed draft back.
+__on_compact_failed() {
+  __round_mark "$SMART_COMPACT_SELF" skipped "$(date +%s)"
+  __forced_step
+  if [ "$FORCED_phase" != compacting ]; then __forced_foreign_draft; return 0; fi
+  SMART_COMPACT_CONTINUE_TEXT="$SMART_COMPACT_FAILED_TEXT" FORCED_AFTER_WHAT='the compact failed'
+  __forced_after_compact
+}
+
+__forced_after_compact() {
+  local rc backend
+  local -a bw
+  [ -z "${SMART_COMPACT_SPENT:-}" ] || __compact_mark_spent $SMART_COMPACT_SPENT
   trap __forced_on_signal TERM HUP
   __ON_SIGNALS_RELEASED=__forced_cs_leave
   __forced_cs_lock || return 0
@@ -1731,6 +1747,7 @@ case "$EVENT" in
   Stop) __on_stop ;;
   PreCompact) __on_precompact ;;
   PostCompact) __on_post_compact ;;
+  StopFailure) __on_compact_failed ;;
   SessionStart) __on_session_start ;;
 esac
 

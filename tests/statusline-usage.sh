@@ -331,7 +331,7 @@ EOF2
     HWAP_HINT_DIR="$HD" STUB_JSON="$1" PATH="$p" "$BASH_BIN" "$T/deploy/hwap-helper.sh"
   }
   hcheck() { [ "$2" = 1 ] && check $mode "$1" 1 || check $mode "$1" 0 "$3"; }
-  hjson 95 $E5 10 $E7 > "$T/h-ok.json"
+  hjson 93 $E5 10 $E7 > "$T/h-ok.json"
 
   rm -rf "$HD"
   render $mode 41 51 running "$T/h-ok.json"
@@ -425,12 +425,12 @@ EOF2
 
   # end to end: what the statusline wrote lifts the hook's answer
   rm -rf "$HD"
-  hcheck "e2e: without hint cswap's 95 is ok" "$([ "$(hhelper "$T/h-ok.json")" = ok ] && echo 1)" "$(hhelper "$T/h-ok.json")"
+  hcheck "e2e: without hint cswap's 93 is ok" "$([ "$(hhelper "$T/h-ok.json")" = ok ] && echo 1)" "$(hhelper "$T/h-ok.json")"
   render $mode 98 10 running "$T/h-ok.json"
   hcheck "e2e: with the written hint the helper says switch 2" "$([ "$(hhelper "$T/h-ok.json")" = "switch 2" ] && echo 1)" "$(hhelper "$T/h-ok.json")"
   # A's stdin (reset E5) while cswap's active is B (reset differs by 100 s): nothing written, B's answer unchanged
   rm -rf "$HD"
-  hjson 95 $((E5+100)) 10 $((E7+100)) ok hwaptest-b@example.invalid > "$T/h-b.json"
+  hjson 93 $((E5+100)) 10 $((E7+100)) ok hwaptest-b@example.invalid > "$T/h-b.json"
   render $mode 98 10 running "$T/h-b.json"
   hcheck "e2e: stdin of the previous account is not written for B" "$([ -z "$(ls "$HD" 2>/dev/null | grep '^usage-')" ] && [ "$(hhelper "$T/h-b.json")" = ok ] && echo 1)" "files='$(ls "$HD" 2>&1)'"
 done

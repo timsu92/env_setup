@@ -133,7 +133,7 @@
     cmd: >-
       install_hooks.bash {{ claude_code_hook_dir }}/smart-compact.sh
       PreToolUse:691200 PostToolUse UserPromptSubmit:691200 Stop Notification
-      PreCompact PostCompact:691200 SessionStart
+      PreCompact PostCompact:691200 StopFailure:691200 SessionStart
   become: true
   become_user: "{{ setup_user }}"
   register: claude_code_smart_compact_hooks_install

@@ -2383,6 +2383,9 @@ s_planned_from_empty() {
   eq "who marked the units done" "main main sub sub sub" "$(_writers 7.1 7.2 7.3 7.4 7.5)"
   ok "the same subagent did the unit after the switch" test -n "$(_agent_of ' 7.4 did ')" -a "$(_agent_of ' 7.4 did ')" = "$(_agent_of ' 7.5 did ')"
   eq "it was told to stop once, not again after the switch" 1 "$(_times JOBALPHA "$sub")"
+  # (the requests that hold 繼續 as a turn of its own are the ones after the switch)
+  eq "after the switch the main agent is told neither to stop nor that the stop is off" "0 0" \
+    "$(_heard main '"繼續"' "$pause") $(_heard main '"繼續"' "$(H SMART_COMPACT_CANCEL_TEXT)")"
   eq "in all, compacted once, switched once and went on once" "1 1 1" \
     "$(compacts) $(grep -c ' cswap switch ' "$E/cswap.log") $(turns | grep -c '"繼續"')"
   eq "one line of history for each finished unit" 5 "$(cat /tmp/claude-"$(id -u)"/*/smart-compact-unit-history | wc -l)"

@@ -441,9 +441,15 @@ PYEOF
   fi
 }
 __account_segment() {
-  # Prints the active account's alias if set, else its email, or empty if no
-  # account is logged in.
-  local email
+  # Prints the alias of the account requests use if set, else its email, or empty
+  # if no account is logged in.
+  local email req acct_alias=""
+  # (rc 1 unless an account is pinned; .claude.json's account is the one then)
+  if declare -F __request_account >/dev/null && req="$(__request_account)"; then
+    { IFS= read -r _; IFS= read -r email; IFS= read -r acct_alias; } <<< "$req"
+    printf '%s' "${acct_alias:-$email}"
+    return
+  fi
   email="$(__oauth_email)"
   [ -n "$email" ] || { printf ''; return; }
   local xdg_data seq_json
@@ -454,7 +460,6 @@ __account_segment() {
   fi
   seq_json="$xdg_data/claude-swap/sequence.json"
   if command -v jq >/dev/null 2>&1; then
-    local acct_alias=""
     if [ -f "$seq_json" ]; then
       acct_alias="$(jq -r --arg e "$email" '(.accounts // {}) | to_entries[] | select(.value.email == $e) | .value.alias // empty' "$seq_json" 2>/dev/null | head -n1)"
     fi

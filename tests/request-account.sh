@@ -119,4 +119,32 @@ for stale in with without; do
   done
 done
 
+# ---- the statusline's account name ----
+mkdir -p "$T/sl" "$T/sl-alone"
+cp "$SRC/statusline.sh" "$SRC/common-helpers.sh" "$T/sl/"
+cp "$SRC/statusline.sh" "$T/sl-alone/"
+# sl <mode> [<dir>]: the statusline's output without colours
+sl() {
+  printf '{"model":{"display_name":"test"},"workspace":{"current_dir":"/tmp"},"context_window":{"total_input_tokens":1000,"context_window_size":10000}}' \
+    | STATUSLINE_COLS=200 PATH="$(paths "$1")" "$BASH_BIN" "$T/${2:-sl}/statusline.sh" 2>"$T/sl.err" | sed 's/\x1b\[[0-9;]*m//g'
+}
+# sl_row <label> <name shown> <name not shown> <what> [<dir>]
+sl_row() {
+  local mode got
+  for mode in jq python; do
+    got="$(sl "$mode" "${5:-sl}")"
+    if grep -qF -- "$2" <<< "$got" && ! grep -qF -- "$3" <<< "$got" && grep -qF '1k/10k' <<< "$got" && [ ! -s "$T/sl.err" ]; then
+      pass "$mode" "$1: $4"
+    else bad "$mode" "$1: $4" "got '$got' $(cat "$T/sl.err")"; fi
+  done
+}
+for b in sed awk tr cut head git tput; do ln -s "$(command -v "$b")" "$T/nojq/$b"; done
+
+world; sl_row sl-pinned dos uno "pinned: the request account's alias"
+world; roster 3; sl_row sl-no-alias two@example.com -personal "pinned: its email when it has no alias, not the other account's of that email"
+world; rm -r "$DATA/pin-proxy"; sl_row sl-unpinned uno dos "nothing pinned: the alias found by .claude.json's email, as before"
+world; unpinned_record; rm "$DATA/settings.json"; sl_row sl-cleared uno dos "after cswap pin --clear: .claude.json again"
+world; printf '{nope' > "$DATA/sequence.json"; sl_row sl-broken one@example.com dos "a broken sequence.json: .claude.json's email"
+world; sl_row sl-alone uno dos "no common-helpers.sh: .claude.json's account, the rest still drawn" sl-alone
+
 exit $fail

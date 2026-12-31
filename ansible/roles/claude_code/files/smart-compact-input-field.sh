@@ -1081,14 +1081,11 @@ __box_look() {
 }
 
 # __box_unsendable <backend words...>: whether Enter must not go out on the draft. 0: it must not, why in
-# BOX_UNSENDABLE: slash (its text without spaces and newlines starts with /, which Enter would run as a
-# command, and a built-in one never reaches UserPromptSubmit) or handback (it starts like a prompt Claude Code
-# submits itself, which the hook lets through, so the draft would reach the model). 1: it may be sent. 2: cannot
-# tell. A draft taller than the box whose first row is scrolled out (`↑ N more`) is read by moving the cursor to
-# its first row, exactly as many Up as the counts say (an Up more on the first row can recall the history), then
-# back where it was. Only a screen that held still for 0.3 s is moved in; the move counts only when the box then
-# shows no `↑` and the same total, and the draft must be as before once the cursor is back; anything else, or the
-# pane's lock taken, is cannot tell. Claude Code has no key that jumps to the start
+# BOX_UNSENDABLE: slash (it starts with /, spaces and newlines aside, so Enter would run a command) or handback (it
+# starts like a prompt Claude Code submits itself, which the hook lets through to the model). 1: it may be sent.
+# 2: cannot tell. A first row scrolled out (`↑ N more`) is read by moving the cursor there and back, exactly as many Up
+# as the counts say (one more on the first row can recall the history); a screen that does not hold still, a move that
+# does not check out or the pane's lock taken is cannot tell. Claude Code has no key that jumps to the start
 # (docs/superpowers/spikes/2026-12-20-input-jump-to-start.md).
 SMART_COMPACT_SLASH_MARK_SEC="${SMART_COMPACT_SLASH_MARK_SEC:-60}"
 __box_unsendable() {

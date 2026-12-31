@@ -271,12 +271,11 @@ __turn_id() {
 # Esc ends that turn without a hook and the next one may be the user's `!` command.
 __woken_turn() { [ -n "$SC_woken" ] && [ "$SC_woken" = "$(__turn_id)" ]; }
 
-# Every event first expires an overdue phase, so the handlers below never see one, except, in a turn a message
-# started, an overdue stopped on PostToolUse and Stop. A waiting that expired lost its PostCompact, whose gate can no
-# longer leave the round: that is done here, only for the `compacted` line that gate left. A round just made may have
-# no line yet and would read as empty, and the forced flow's PreCompact of this same event may already have marked the
-# session compacting. On a PreCompact the line is turned into that mark instead of taken off, whichever flow runs
-# first: taken off, it could let a gate holding the right to switch go ahead before the forced flow marks the compact.
+# Every event first expires an overdue phase, so the handlers below never see one, except an overdue stopped on
+# PostToolUse and Stop in a turn a message started. A waiting that expired lost its PostCompact, so the round is left
+# here, but only when its line says `compacted` (a new round may have no line yet, and the forced flow may already have
+# marked this session compacting). On a PreCompact that line is turned into the compacting mark instead, in whichever
+# order the two flows run, so that no gate switches before the compact is marked.
 __ttl_step() {
   # shellcheck disable=SC2086  # the board fields, split on purpose (__RB_VARS)
   local $__RB_VARS
@@ -777,11 +776,10 @@ __cheap_obs() {
 
 # __LOG_CALLS: awk, a shell command on stdin, the cwd in SC_CWD: for each call `log.sh <file> ...` in it, the paths its
 # file may be, then a tab and what the call marks done (logged() below) unless that is nothing, then an empty line.
-# The path itself, with the variable it begins with put in; for a variable set only after the call (a function's body),
-# all it is set to; for $1, $@ and the X of "for X in", every progress file the text names, unless the session is on one
-# (SC_ON=1); for any other variable the text does not set, none: a file the text names may be another group's, only read
-# here.
-# A match on the text, not a shell. Here-documents (a brief may quote such a call) and comment lines are left out.
+# A path is taken with its leading variable put in: all it is set to when set only after the call; for $1, $@ or the X
+# of "for X in", every progress file the text names unless SC_ON=1; none for any other unset variable (the text may name
+# another group's file, so it is not guessed). A match on the text, not a shell: here-documents and comment lines are
+# left out.
 # shellcheck disable=SC2016
 __LOG_CALLS='
   { line[NR] = $0 }
@@ -1126,16 +1124,12 @@ __trim() {
   printf '%s' "${t%"${t##*[![:space:]]}"}"
 }
 
-# The agent stopped with the marker last and nothing in the background: armed -> stopped (or paused
-# with the pause flag). In stopped the marker is not needed in the turn a message started: a tool call that worked would
-# have left stopped, so the turn only answered that message, and a forgotten marker would keep the compact from ever
-# coming. Otherwise stopped goes back to armed. The forced flow's stop request asks for no marker, and it has already
-# made the phase its own.
-# With the marker the agent stops because it was told to, so a cancel it has not heard of yet sends it on in the same
-# turn, also with something in the background, which no compact threatens now. The cancel is taken off the state first,
-# so that this happens once (stop_hook_active cannot tell: another plugin's Stop hook sets it too).
-# marker_up is when the agent last stopped as it was told, gone once a turn ends otherwise: a skip that waited behind
-# the turn comes right after it (__skip_at_work in the entry).
+# The agent stopped with the marker last and nothing in the background: armed -> stopped (or paused with the pause
+# flag). From stopped, a turn that a message started needs no marker (a tool call that worked would have left stopped).
+# Any other stop that does not meet this takes stopped back to armed.
+# With the marker, a cancel not heard of yet sends the agent on in the same turn, whatever runs in the background. It is
+# taken off the state first, so this happens once (other plugins' Stop hooks set stop_hook_active too).
+# marker_up is when the agent last stopped as it was told, empty once a turn ends otherwise (__skip_at_work).
 __on_stop() {
   local last quiet=0 ok=0 told=0 up='' write=0
   last="$(__hook_field last_assistant_message | awk 'NF { l = $0 } END { print l }')"

@@ -951,13 +951,29 @@ s_planned_skip_midturn_woken() {
 s_planned_skip_midturn_plugin() {
   local f n
   _turn_session || return
-  _plugin "sleep 2"
+  _plugin "sleep 0.3"
   n="$(nevents Stop)"
   _answers 6:marker "0:tool:echo linted" 0:marker "0:tool:echo went on" "0:text:all done"
   submit "work"; _queue "/smart-compact-skip"
   wait_event 30 Stop $((n + 1))
   _goes_on $((n + 1))
   ok "the plugin's reason reached the model too" req_has "PLUGIN: run the linter"
+}
+# (longer than the entry waits for: the command counts as sent to an idle agent)
+s_planned_skip_midturn_slow_plugin() {
+  local f n i
+  _turn_session || return
+  _plugin "sleep 3"
+  n="$(nevents Stop)"; i="$(_idles)"
+  _answers 6:marker "0:tool:echo linted" 0:marker "0:text:all done"
+  submit "work"; _queue "/smart-compact-skip"
+  e2e_wait 40 _state_has '^skip=1$' || bad "$SCEN" "skip" "not taken"
+  e2e_wait 20 _at_least_idles $((i + 1)) || bad "$SCEN" "idle_prompt" "none after the command"
+  sleep 2
+  snap after
+  ok "the agent stays stopped" test "$(nevents Stop) $(_last_stop) $(_last_prompt)" = "$((n + 2)) $MARK true /smart-compact-skip"
+  ok "it was not told of a cancel" _not_told
+  ok "not compacted, no 繼續, the flow is over, no cancel left" _flow_over
 }
 # (two background shells end around the skip: Claude Code runs both notices first, as one turn)
 s_planned_skip_midturn_notices() {

@@ -669,13 +669,14 @@ spec #92 只說 skip 記下這個窗口，沒說算不出窗口時怎麼辦，�
 agent 收到停下的指示之後，使用者下 `/smart-compact-skip` 都不會 compact，但是 agent 接下來做什麼，看下指令的當下它在不在做事：
 
 - **還在做事**：agent 照原本的指示停下之後，馬上收到「compact 已經取消」，開始下一個回合接著做。被別的 session 的訊息或 subagent 的回報叫醒、正在處理的回合也算
-- **已經停下、閒著**：agent 停在那裡等使用者開口，流程不送「繼續」，因為使用者這時在鍵盤前，要不要接著做由他說
+- **已經停下、閒著**：agent 停在那裡等使用者開口，流程不送「繼續」，因為停下之後才下 skip 的使用者，通常正在想下一步要做什麼，agent 不該自己動起來
 
-回合進行中送出的 slash command，Claude Code 先排隊，等回合結束才觸發它的 `UserPromptSubmit`，所以兩種 skip 都在 `Stop` 之後才到，差別在隔多久。做事時下的在 `Stop` 的 hook 都結束之後約 0.1 秒就到，停下之後才下的要等使用者看到 agent 停下再打完指令。所以計畫流程在 agent 寫標記停下時記下時刻 (`marker_up`)，skip 到的時候 phase 還是 `armed`、`stopped` 或 `paused`，而且離那個時刻不超過 `SMART_COMPACT_SKIP_AT_WORK_SEC` (5 秒)，就當成做事時下的。
+回合進行中送出的 slash command，Claude Code 先排隊，等回合結束才觸發它的 `UserPromptSubmit`，所以兩種 skip 都在 `Stop` 之後才到，差別在隔多久。做事時下的在 `Stop` 的 hook 都結束之後約 0.1 秒就到，停下之後才下的要等使用者看到 agent 停下再打完指令。所以計畫流程在 agent 寫標記停下時記下時刻 (`marker_up`)，skip 到的時候 phase 還是 `armed`、`stopped` 或 `paused`，而且離那個時刻不超過 `SMART_COMPACT_SKIP_AT_WORK_SEC` (1 秒)，就當成做事時下的。
 
 這時 skip 照上面的規則記下，但是不 block。這則 prompt 放行，帶著 `SMART_COMPACT_CANCEL_TEXT`，agent 就從這裡開始新的回合。模型看到的只有指令本身與這段文字，因為 skill 沒有內文，而指令後面多打的文字跟著指令一起送到，不打回框裡。使用者看到的是 `UserPromptSubmit says:` 加上原本的一行說明。取消跟著這則 prompt 送出，所以不留給下一次 tool call，而這則 prompt 跑一個回合，所以 `dirty` 加 1 (e2e 情境 `planned-skip-midturn`、`planned-skip-midturn-tool`、`planned-skip-midturn-woken`)：
 
-- **5 秒怎麼來的**：從 `Stop` 到 skip 的間隔，等於最慢的那個 `Stop` hook 跑多久，再加約 0.1 秒 (2.1.358 實測，CPU 只剩 0.2 顆時約 0.5 秒)。所以別的 plugin 的 `Stop` hook 跑超過 5 秒時，做事時下的 skip 會被當成停下之後才下的，也就是不 compact，但是 agent 停在那裡等使用者開口。反過來，agent 停下後 5 秒內就打完的 skip 會讓它接著做 (e2e 情境 `planned-skip-midturn-plugin` 的 hook 跑 2 秒)
+- **1 秒怎麼來的**：從 `Stop` 到 skip 的間隔，等於最慢的那個 `Stop` hook 跑多久，再加約 0.1 秒 (2.1.358 實測，CPU 只剩 0.2 顆時約 0.5 秒)，而看到 agent 停下才開始打指令的人，1 秒內打不完。指令早就打在框裡，停下後 1 秒內才按 Enter 的話，仍會讓 agent 接著做
+- **別的 plugin 的 `Stop` hook 拖超過 1 秒時，做事時下的 skip 會被當成停下之後才下的**：一樣不 compact，但是 agent 停在那裡，使用者說「繼續」它才接著做。界線不為了這種 hook 放寬，因為放寬之後，停下才下的 skip 就會讓 agent 自己動起來 (hook 跑 0.3 秒與 3 秒的 e2e 情境是 `planned-skip-midturn-plugin`、`planned-skip-midturn-slow-plugin`)
 - **最近一次停下沒有標記時照舊 block**：agent 不是照指示停下，例如在問使用者問題，所以讓它停。流程還在 `armed` 時，取消的指示留到下一次 tool call 或有標記的停止才送
 - **排在前面的先跑**：skip 前面還排著背景通知或使用者的 prompt 時，Claude Code 先跑那些回合，skip 看的是最後那個回合有沒有寫標記停下 (e2e 情境 `planned-skip-midturn-notices`)
 - **按 Up 收回的 skip 沒有執行過**：所以 agent 照常停下。之後再送出就算停下之後才下的 (e2e 情境 `planned-skip-midturn-up`)
@@ -1320,7 +1321,7 @@ pid   專案      Claude                     context  cache     smart compact   
 | `SMART_COMPACT_COMPACT_TTL_SEC` | 900 | 兩種流程 `compacting` 的逾時，也是登記板上的 `compacting` 一律要等、擋住切換權的上限，超過之後閒置的 session 可以再被送 `/compact` | `common-helpers.sh` |
 | `SMART_COMPACT_IDLE_GRACE_SEC` | 20 | `stopped` 的逾時是 `messageIdleNotifThresholdMs` 加上這麼多秒 | `common-helpers.sh` |
 | `SMART_COMPACT_STOPPED_TTL_SEC` | 80 | 讀不到 `messageIdleNotifThresholdMs` 時 `stopped` 的逾時，也就是預設的 60 秒加 20 秒 | `common-helpers.sh` |
-| `SMART_COMPACT_SKIP_AT_WORK_SEC` | 5 | agent 寫標記停下之後這麼多秒內執行的 `/smart-compact-skip`，算成它還在做事時下的 (故事 4) | `hooks/smart-compact.sh` |
+| `SMART_COMPACT_SKIP_AT_WORK_SEC` | 1 | agent 寫標記停下之後這麼多秒內執行的 `/smart-compact-skip`，算成它還在做事時下的 (故事 4) | `hooks/smart-compact.sh` |
 | `SMART_COMPACT_STOPPING_TTL_SEC` | 120 | `stopping` 的逾時 | `common-helpers.sh` |
 | `SMART_COMPACT_ROUND_POLL_SEC` | 15 | 在等名單的 gate 與被擋住的 hook 多久看一次登記板與點名。statusline 的名單檔超過它的 2 倍加 5 秒沒更新就不算 | `common-helpers.sh` |
 | `SMART_COMPACT_ROUND_ASK_SEC` | 120 | 名單不空時在等的 gate 多久重問 helper，也是全機問 `planned` 確認一輪還需不需要、被擋住的 hook 替一輪做決定的間隔 | `smart-compact-common.sh` |

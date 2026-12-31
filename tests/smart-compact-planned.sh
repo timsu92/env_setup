@@ -1811,8 +1811,8 @@ sent_on "at-work-woken" "$S_STOPPED"
 set_state phase=armed kind=planned; stop "$MARK"
 send SessionStart --arg source resume; skip_cmd
 not_sent "at-work-resumed" "$S_STANDBY"
-# up to 5.00 s after the stop, also across a whole second
-for row in "5000.99 5005.99 sent_on" "5000.00 5005.01 not_sent"; do
+# up to 1.00 s after the stop, also across a whole second
+for row in "5000.99 5001.99 sent_on" "5000.00 5001.01 not_sent"; do
   read -r at now want <<< "$row"
   set_state phase=armed kind=planned; FAKE_UPTIME=$at stop "$MARK"; FAKE_UPTIME=$now skip_cmd
   "$want" "at-work [$at $now]" "$S_STOPPED"
@@ -1827,7 +1827,7 @@ read -r to _ < /proc/uptime
 ck "at-work-marker-up-now" "yes" "$(awk -v a="$from" -v m="$(st marker_up)" -v b="$to" 'BEGIN { print (m ~ /^[0-9]+\.[0-9][0-9]$/ && a + 0 <= m + 0 && m + 0 <= b + 0) ? "yes" : a " " m " " b }')"
 SMART_COMPACT_SKIP_AT_WORK_SEC=60 CLOCK=70 PATH="$T/clock:$PATH" skip_cmd; sent_on "at-work-clock-forward" "$S_STOPPED"
 set_state phase=armed kind=planned; stop "$MARK"; sleep 2.2
-SMART_COMPACT_SKIP_AT_WORK_SEC=1 CLOCK=-2 PATH="$T/clock:$PATH" skip_cmd; not_sent "at-work-clock-back" "$S_STOPPED"
+CLOCK=-2 PATH="$T/clock:$PATH" skip_cmd; not_sent "at-work-clock-back" "$S_STOPPED"
 export FAKE_UPTIME=5000.00
 # (after a reboot the uptime starts again; the others are not a time as __uptime prints it)
 for v in 6000.00 5000 5000.0 09.99 1x ''; do

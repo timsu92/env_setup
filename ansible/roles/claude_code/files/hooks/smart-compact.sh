@@ -137,8 +137,9 @@ fi
 
 # __skip_at_work <session dir>: 0 when a /smart-compact-skip that comes now was sent while the agent was at work. Claude
 # Code runs a command sent during a turn only once that turn is over, but then at once (0.1 s, plus what the slowest Stop
-# hook of any plugin takes). A user who sees the agent stop and then types one needs longer than this.
-SMART_COMPACT_SKIP_AT_WORK_SEC="${SMART_COMPACT_SKIP_AT_WORK_SEC:-5}"
+# hook of any plugin takes). Not to be raised for a slow hook: whoever types a skip after the agent has stopped is
+# usually thinking about what comes next, and the agent must not go on by itself then.
+SMART_COMPACT_SKIP_AT_WORK_SEC="${SMART_COMPACT_SKIP_AT_WORK_SEC:-1}"
 __skip_at_work() {
   local now since t
   __state_read "$1"

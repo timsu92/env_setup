@@ -3,6 +3,9 @@
 # Rows are `PASS [scenario] what` / `FAIL [scenario] what -> got`, measurements `NOTE [scenario] …`.
 source /repo/tests/roles/claude_code/smart-compact-e2e/lib.sh
 source /repo/tests/roles/claude_code/smart-compact-e2e/pin-lib.sh
+# LOG_SH, the real log.sh that writes every progress file here
+TESTS_DIR=/repo/tests
+source "$TESTS_DIR/lib/progress.sh"
 SCEN="${1:-}"
 L_REPO=/repo/ansible/roles/claude_code/files
 
@@ -1990,11 +1993,11 @@ s_compact_retry_succeeds() {
 }
 
 # ---- planned flow with subagents that do units ----
-# _progress <unit>...: a progress file that lists these units, written with pstack's log.sh. Sets PRG and LOG_SH.
+# _progress <unit>...: a progress file that lists these units, written with pstack's log.sh. Sets PRG.
 _progress() {
   local u
   mkdir -p "$HOME/work/.problem-router/progress"
-  PRG="$HOME/work/.problem-router/progress/e2e.tsv" LOG_SH=/repo/tests/fixtures/pstack-0.15.51/log.sh
+  PRG="$HOME/work/.problem-router/progress/e2e.tsv"
   for u in "$@"; do bash "$LOG_SH" "$PRG" "$u" listed why evidence todo; done
 }
 # one answer of the fake model each: _text <text> [<delay>], _cmd <command> [<delay>]; _done <unit> [<delay>]: the
@@ -2070,7 +2073,7 @@ _role_statusline() {
 # The /compact text has to fit the input box of an 80x24 window that also shows the role's statusline, with its line
 # for the units: Enter is pressed only once the box shows all of it.
 s_planned_small_window() {
-  local f PRG LOG_SH
+  local f PRG
   SUB_STATUSLINE=1 SUB_WIDTH=80 SUB_HEIGHT=24 _sub_session 7.1 7.2 || return
   _script "$(_list "$(_done 7.1 1)" "$(_text "$MARK")" "$(_text 'all done')")" '{}'
   submit "start the work"
@@ -2080,7 +2083,7 @@ s_planned_small_window() {
   eq "compacted once, switched once" "1 1" "$(compacts) $(switched)"
 }
 s_forced_small_window() {
-  local PRG LOG_SH
+  local PRG
   e2e_setup
   _role_statusline
   e2e_launch tmux 80 24 || return
@@ -2100,7 +2103,7 @@ s_forced_small_window() {
 # The subagent is told to stop between two units; the main agent that only waits for it is told by the report that wakes
 # it, stops, is compacted, and sends the same subagent on.
 s_planned_sub_pause() {
-  local f PRG LOG_SH sub pause
+  local f PRG sub pause
   _sub_session 7.1 7.2 || return
   sub="$(H SMART_COMPACT_SUBAGENT_PAUSE_TEXT)" pause="$(H SMART_COMPACT_PAUSE_TEXT)"
   _script "$(_list "$(_starts worker-a 'SUBJOB JOBALPHA: do the units 7.1 and 7.2')" "$(_text waiting)" \
@@ -2125,7 +2128,7 @@ s_planned_sub_pause() {
 }
 # The report comes while the main agent is still writing its answer.
 s_planned_sub_pause_busy_main() {
-  local f PRG LOG_SH sub pause
+  local f PRG sub pause
   _sub_session 7.1 7.2 || return
   sub="$(H SMART_COMPACT_SUBAGENT_PAUSE_TEXT)" pause="$(H SMART_COMPACT_PAUSE_TEXT)"
   _script "$(_list "$(_starts worker-a 'SUBJOB JOBALPHA: do the units 7.1 and 7.2')" "$(_text waiting 8)" \
@@ -2142,7 +2145,7 @@ s_planned_sub_pause_busy_main() {
 }
 # Two subagents finish a unit at about the same time and each is told; one that only reads the progress file is not.
 s_planned_sub_pause_two() {
-  local f PRG LOG_SH sub
+  local f PRG sub
   _sub_session 7.1 7.2 8.1 8.2 || return
   sub="$(H SMART_COMPACT_SUBAGENT_PAUSE_TEXT)"
   _script "$(_list "$(_starts worker-a 'SUBJOB JOBALPHA: do the units 7.1 and 7.2')" \
@@ -2166,7 +2169,7 @@ s_planned_sub_pause_two() {
 }
 # The user skips after the subagent was told: the main agent gets the cancel with the report and sends the same one on.
 s_planned_sub_skip() {
-  local f PRG LOG_SH sub cancel
+  local f PRG sub cancel
   _sub_session 7.1 7.2 || return
   sub="$(H SMART_COMPACT_SUBAGENT_PAUSE_TEXT)" cancel="$(H SMART_COMPACT_CANCEL_TEXT)"
   _script "$(_list "$(_starts worker-a 'SUBJOB JOBALPHA: do the units 7.1 and 7.2')" "$(_text waiting)" \
@@ -2298,7 +2301,7 @@ else:
 PY
 }
 s_planned_from_empty() {
-  local PRG LOG_SH sub pause list
+  local PRG sub pause list
   e2e_setup
   _role_statusline
   # (a render that is still running at the next refresh is cancelled: on a slow machine the line would never be drawn)
@@ -2307,7 +2310,7 @@ s_planned_from_empty() {
   # (the screen of stopped has to be read before idle_prompt moves the flow on)
   jq '.messageIdleNotifThresholdMs = 10000' "$HOME/.claude.json" > "$E/c.json" && mv "$E/c.json" "$HOME/.claude.json"
   e2e_launch tmux 100 40 || return
-  PRG="$HOME/work/.problem-router/progress/e2e.tsv" LOG_SH=/repo/tests/fixtures/pstack-0.15.51/log.sh
+  PRG="$HOME/work/.problem-router/progress/e2e.tsv"
   sub="$(H SMART_COMPACT_SUBAGENT_PAUSE_TEXT)" pause="$(H SMART_COMPACT_PAUSE_TEXT)"
   list="$(printf "bash $LOG_SH $PRG 7.%s listed why evidence todo; " 1 2 3 4 5 6)"
   eq "it starts with no progress file and no history" 0 "$(ls "$PRG" /tmp/claude-"$(id -u)"/*/smart-compact-unit-history 2>/dev/null | wc -l)"

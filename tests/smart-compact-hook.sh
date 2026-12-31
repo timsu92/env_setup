@@ -100,6 +100,7 @@ ck "stdin-planned-absent" "absent" "$([ -e "$FAKE/stdin-planned" ] && echo prese
 # stdout: the flows' text is what the entry prints
 CTX_F='{"hookSpecificOutput":{"hookEventName":"PostToolUse","additionalContext":"FORCED TEXT 停下"}}'
 CTX_P='{"hookSpecificOutput":{"hookEventName":"PostToolUse","additionalContext":"PLANNED TEXT 暫停"}}'
+DROP='smart-compact: dropped planned output'
 MERGED='{"hookSpecificOutput":{"hookEventName":"PostToolUse","additionalContext":"FORCED TEXT 停下\n\nPLANNED TEXT 暫停"}}'
 PTU="$(evj PostToolUse)"
 
@@ -115,11 +116,12 @@ ck "merge-both-quiet" "rc=0 err=" "rc=$RC err=$(cat "$T/err")"
 FAKE_FORCED_OUT='{"hookSpecificOutput":{"hookEventName":"PostToolUse","additionalContext":"F"},"extra":1}'$'\n' \
   FAKE_PLANNED_OUT='{"hookSpecificOutput":{"hookEventName":"PostToolUse","additionalContext":"P"},"other":2}'$'\n' run "$PTU"
 same_bytes "merge-forced-is-base" '{"hookSpecificOutput":{"hookEventName":"PostToolUse","additionalContext":"F\n\nP"},"extra":1}'$'\n'
-# both flows answer the message that wakes the main agent: the forced stop first, the planned text after it
+# both flows answer the message that wakes the main agent: only the forced stop goes out
 FAKE_FORCED_OUT='{"hookSpecificOutput":{"hookEventName":"UserPromptSubmit","additionalContext":"FORCED"}}'$'\n' \
   FAKE_PLANNED_OUT='{"hookSpecificOutput":{"hookEventName":"UserPromptSubmit","additionalContext":"PLANNED"}}'$'\n' \
   run '{"hook_event_name":"UserPromptSubmit","session_id":"s1","prompt":"<agent-message from=\"a\">done</agent-message>"}'
-same_bytes "merge-handback" '{"hookSpecificOutput":{"hookEventName":"UserPromptSubmit","additionalContext":"FORCED\n\nPLANNED"}}'$'\n'
+same_bytes "merge-handback" '{"hookSpecificOutput":{"hookEventName":"UserPromptSubmit","additionalContext":"FORCED"}}'$'\n'
+ck "merge-handback-drop-note" "1" "$(grep -cx "$DROP" "$T/err")"
 # a text with quotes and a backslash survives the merge
 FAKE_FORCED_OUT='{"hookSpecificOutput":{"hookEventName":"PostToolUse","additionalContext":"a \"q\" \\ b"}}'$'\n' \
   FAKE_PLANNED_OUT='{"hookSpecificOutput":{"hookEventName":"PostToolUse","additionalContext":"c"}}'$'\n' run "$PTU"
@@ -139,7 +141,6 @@ FAKE_PLANNED_OUT="$ODD_P" FAKE_FORCED_OUT="$ODD_F" run "$(evj PreToolUse)"; same
 
 # both print but they cannot be merged: forced only, planned dropped with one note, a block stays whole
 BLOCK='{"decision":"block","reason":"blocked 原因"}'
-DROP='smart-compact: dropped planned output'
 FAKE_FORCED_OUT="$BLOCK"$'\n' FAKE_PLANNED_OUT="$CTX_P"$'\n' run "$(evj UserPromptSubmit)"
 same_bytes "drop-forced-block" "$BLOCK"$'\n'
 ck "drop-forced-block-note" "1" "$(grep -cx "$DROP" "$T/err")"
@@ -382,14 +383,29 @@ rsend() { evreal "$1" | "$REALENTRY" >"$T/out" 2>"$T/err"; RC=$?; }
 
 # 1. one PostToolUse where the forced flow owns the phase and a stale pause text is still queued: both flows run, but the
 # planned flow reads the phase as standby, so only the forced stop request goes out, in one JSON, and the stale text is
-# dropped. (No two-text merge happens with real flows any more: the forced flow's start clears the planned flow's
-# pending_inject, so the merge of two texts is pinned with stand-in flows in part 1. This is the stale-inject case.)
+# dropped. (Real flows do not print two texts at a PostToolUse, since the forced flow's start clears pending_inject, so
+# the merge of two texts is pinned with stand-in flows in part 1.)
 reset; hw_state phase=queued stop_pending=1 pending_inject=pause
 rsend PostToolUse
 same_bytes "real-forced-stale-inject-bytes" "$(ctx_json "$STOP")"$'\n'
 ck "real-forced-stale-inject-one-document" "1" "$(jq -s length "$T/out")"
 ck "real-forced-stale-inject-flows-both-ran" "phase=queued kind=forced stop_pending=0 interrupted=1 pending_inject=" "phase=$(ic phase) kind=$(ic kind) stop_pending=$(hw stop_pending) interrupted=$(hw interrupted) pending_inject=$(ic pending_inject)"
 ck "real-forced-stale-inject-rc" "0" "$RC"
+# the report that wakes the main agent arrives with the account at its threshold: the planned flow takes its queued text
+# before the forced flow, which asks the gate first, starts. Only the stop request goes out.
+RULE="$(printf '─%.0s' 1 2 3 4 5 6 7 8 9 10)" NB=$'\xc2\xa0'
+printf '%s\n❯%s\n%s\n' "$RULE" "$NB" "$RULE" > "$T/screen-empty"
+evreal UserPromptSubmit | jq '.prompt = "<agent-message from=\"w\">done</agent-message>" | del(.tool_name, .trigger)' > "$T/report.json"
+for row in "cancel standby" "pause armed"; do
+  read -r queued ph <<< "$row"
+  reset; ic_state phase=$ph pending_inject=$queued
+  export STUB_GATE='sleep 1; printf "switch 2"'
+  : > "$T/typed"
+  FAKE_SCREEN="$T/screen-empty" FAKE_CURSOR="2 1 0" FAKE_ECHO_TYPED="$T/typed" "$REALENTRY" < "$T/report.json" > "$T/out" 2> "$T/err"; RC=$?
+  unset STUB_GATE
+  same_bytes "real-handback-stop-over-$queued-bytes" "$(printf '{"hookSpecificOutput":{"hookEventName":"UserPromptSubmit","additionalContext":"%s"}}' "$STOP")"$'\n'
+  ck "real-handback-stop-over-$queued" "rc=0 phase=queued kind=forced pending_inject= dropped=1" "rc=$RC phase=$(ic phase) kind=$(ic kind) pending_inject=$(ic pending_inject) dropped=$(grep -cx "$DROP" "$T/err")"
+done
 # one side only: that side's text alone
 reset; hw_state phase=queued stop_pending=1
 rsend PostToolUse;  same_bytes "real-forced-only-bytes" "$(ctx_json "$STOP")"$'\n'

@@ -203,8 +203,9 @@ if [ "$EVENT" = Stop ] && [ -s "$TMP/out-planned" ]; then
 fi
 
 if [ -s "$TMP/out-planned" ] && [ -s "$TMP/out-forced" ]; then
-  # (a skip at work: the planned flow's cancel tells the agent to go on, past the stop the forced flow asks for)
-  if [ "$SMART_COMPACT_SKIP_AT_WORK" = 0 ] && __context_json "$TMP/out-forced" && __context_json "$TMP/out-planned" \
+  # (on UserPromptSubmit the forced flow asks the agent to stop, and what the planned flow says there, a pause or a
+  # cancel, tells it to go on)
+  if [ "$EVENT" != UserPromptSubmit ] && __context_json "$TMP/out-forced" && __context_json "$TMP/out-planned" \
      && __merge "$TMP/out-forced" "$TMP/out-planned" > "$TMP/out-merged" && [ -s "$TMP/out-merged" ]; then
     cat "$TMP/out-merged"
   else

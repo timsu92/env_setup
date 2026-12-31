@@ -21,7 +21,7 @@ smart compact 靠打字進 Claude Code 的輸入框來 compact，所以常常要
 
 ### 只有一支 entry hook 註冊，它平行跑兩個流程，帳號能不能用只問 helper
 
-- **entry hook**：`hooks/smart-compact.sh`，是 `settings.json` 裡唯一註冊的 script。它把同一份 stdin 交給兩個流程 script 平行執行，`PreToolUse` 只跑強制流程，`Notification` 只跑計畫流程，其他事件兩個都跑。兩邊都印出 `additionalContext` 時合併成一個 JSON (強制的在前)。`UserPromptSubmit` 時先看這則 prompt 是不是流程替使用者送出的輸入框草稿 (見故事 2 的〈送出輸入框草稿分七步，每一步先看框再按下一個鍵〉)，是的話由 entry hook 自己擋下，兩個流程都不跑
+- **entry hook**：`hooks/smart-compact.sh`，是 `settings.json` 裡唯一註冊的 script。它把同一份 stdin 交給兩個流程 script 平行執行，`PreToolUse` 只跑強制流程，`Notification` 只跑計畫流程，其他事件兩個都跑。兩邊都印出 `additionalContext` 時合併成一個 JSON (強制的在前)，只有 `UserPromptSubmit` 只印強制流程的。`UserPromptSubmit` 時先看這則 prompt 是不是流程替使用者送出的輸入框草稿 (見故事 2 的〈送出輸入框草稿分七步，每一步先看框再按下一個鍵〉)，是的話由 entry hook 自己擋下，兩個流程都不跑
 - **計畫流程**：`hooks/smart-compact-planned.sh`
 - **強制流程**：`hooks/smart-compact-forced.sh`
 - **函式庫**：`common-helpers.sh` 與四個 `smart-compact-*.sh`，見下一節
@@ -628,7 +628,7 @@ handback 是 Claude Code 自己送給主 agent 的 prompt，一樣會觸發 `Use
 - **`continuing` 時說話**：使用者的 prompt 不是 `繼續` 本身，所以算接手，回到 `standby` 並設 suppress。接手分兩段：`UserPromptSubmit` 一進來、還沒問 helper 就先拿狀態檔的鎖，寫入 `standby`，suppress 暫時用 `armed_*` 的窗口，放鎖之後才問 helper 算出 budget 的窗口，再拿一次鎖換上去 (只在 phase 還是這次寫下的 `standby` 時換，helper 失敗或沒有 budget 就留著 `armed_*`)。而 `PostCompact` 打「繼續」之前與按 Enter 之前都在鎖底下確認 phase 還是自己的 `continuing`，所以使用者的 prompt 接手之後，「繼續」不會送出疊在它上面 (測試列 `pc-continuing-prompt-*`)。接手剛好落在「繼續」已經打進框、等框顯示它的那一段時，Enter 不按，「繼續」留在框裡。使用者自己打 `繼續` 也只在 `continuing` 時才會被當成系統的訊息
 - **使用者自己 `/compact`，或 Claude Code 的 auto-compact**：計畫流程在 `paused` 以外的非 `standby` phase 遇到 `PreCompact` 就接手 (`to-compact` 時的 `manual` compact 例外，見下面。這種接手不算使用者說話，`suppress_takeover=0`)，只有接手之後停在 `compacting` 時的手動 compact 例外，見下面〈接手之後在同一個窗口自己 `/compact`〉的 `PreCompact` 條件。`to-compact` 時的 `manual` compact 一律當成流程自己的 compact (不論是誰打的，compact 已經發生了，跟〈`to-compact` 時說話〉的理由一樣)，`auto` 的照樣接手。`paused` 時不論 `manual` 或 `auto` 都當成流程自己的 compact，照常切帳號但不送「繼續」(故事 20)。`standby` 時只有接手之後的手動 compact 例外 (見下一節)，其他的 (平常的手動 compact、auto-compact) 計畫流程只讓 `dirty` 加 1
 
-handback (四種開頭見故事 2〈由 handback 觸發時不擋，只要求停下〉) 不是使用者說話，計畫流程收到時不改 phase，連 `dirty` 都不加，只做兩件事：`stopped` 時記下它叫醒的回合 (`woken`)，以及把 `pending_inject` 排著的暫停或取消指示當成這次 `UserPromptSubmit` 的 `additionalContext` 帶給主 agent。第二件事是因為主 agent 在等 subagent 時沒有 tool call，回報是它唯一收得到指示的時機。2.1.358 實測，回報在主 agent 還在寫回答時到達的話，回合結束後才觸發這次 `UserPromptSubmit`，一樣帶得到 (e2e 情境 `planned-sub-pause-busy-main`)。強制流程同一時間帶停下指示時，entry 把兩段合併 (〈entry hook 先攔下…〉)。已經停下的 agent 被它叫醒之後，流程看那個回合做了什麼，見故事 1 步驟 6。
+handback (四種開頭見故事 2〈由 handback 觸發時不擋，只要求停下〉) 不是使用者說話，計畫流程收到時不改 phase，連 `dirty` 都不加，只做兩件事：`stopped` 時記下它叫醒的回合 (`woken`)，以及把 `pending_inject` 排著的暫停或取消指示當成這次 `UserPromptSubmit` 的 `additionalContext` 帶給主 agent。第二件事是因為主 agent 在等 subagent 時沒有 tool call，回報是它唯一收得到指示的時機。2.1.358 實測，回報在主 agent 還在寫回答時到達的話，回合結束後才觸發這次 `UserPromptSubmit`，一樣帶得到 (e2e 情境 `planned-sub-pause-busy-main`)。同一個 `UserPromptSubmit` 強制流程也有輸出時，這段指示不送出 (〈entry hook 先攔下…〉)。已經停下的 agent 被它叫醒之後，流程看那個回合做了什麼，見故事 1 步驟 6。
 
 ### 接手之後在同一個窗口自己 `/compact`，compact 完照計畫切換問要不要換帳號
 
@@ -1303,7 +1303,7 @@ pid   專案      Claude                     context  cache     smart compact   
 
 - **送出的輸入框草稿**：`UserPromptSubmit` 時 entry 先看是不是 smart compact 按 Enter 送出的輸入框草稿 (記號之後第一則不是 handback 的 prompt，見故事 2〈送出輸入框草稿分七步，每一步先看框再按下一個鍵〉的 hook 端)。是的話 entry 自己擋著等控制端放行，然後 block，兩個流程都不啟動，因為這則 prompt 不屬於任何一個流程
 - **分派**：`PreToolUse` 只跑強制流程 (計畫流程跑的話每個 tool call 都要拿它的鎖)，`Notification` 只跑計畫流程，其他事件兩個都跑，包括讀不出事件名稱的輸入 (例如 `{}`)。分派之前 entry 在 `PreCompact` 與 `PostCompact` 記下或清掉進行中的 compact，而 `StopFailure` 只有在那次 compact 確定失敗時才分派，其他的直接以 0 結束 (故事 7〈compact 失敗時不再等它…〉)
-- **stdout**：只有一個流程印東西時原樣印出。兩個都印出帶 `hookSpecificOutput.additionalContext` 的 JSON 時合併成一個物件，強制流程的在前、中間隔一個空行，因為兩者衝突時生效的是強制流程的停下指示。其他組合只印強制流程的，並在 stderr 印 `smart-compact: dropped planned output`，因為 block 不能被稀釋。實際上兩個流程不會一起 block，計畫流程只擋自己的三個指令，而這時強制流程什麼都不印。agent 還在做事時下的 skip 是合併的例外，兩個流程都有輸出時只印強制流程的，因為計畫流程那段叫 agent 接著做，跟停下指示相反
+- **stdout**：只有一個流程印東西時原樣印出。兩個都印出帶 `hookSpecificOutput.additionalContext` 的 JSON 時合併成一個物件，強制流程的在前、中間隔一個空行，因為兩者衝突時生效的是強制流程的停下指示。`UserPromptSubmit` 時不合併，兩個流程都有輸出時只印強制流程的，因為這時強制流程是要 agent 立刻停下或擋下這則 prompt，而計畫流程印的暫停指示要它做完手上的事才停，取消指示叫它接著做 (agent 還在做事時下的 skip 就是取消指示)。其他組合也只印強制流程的，因為 block 不能被稀釋，實際上兩個流程不會一起 block，計畫流程只擋自己的三個指令，而這時強制流程什麼都不印。丟掉計畫流程的輸出時，在 stderr 印 `smart-compact: dropped planned output`
 - **`Stop` 時計畫流程有輸出就刪掉 `turn_stop`**：計畫流程只有在要 agent 接著做時才對 `Stop` 印東西 (故事 1 步驟 6)，而平行跑的強制流程已經把這個時間當成回合結束寫進 `turn_stop`，留著的話 agent 還在做事，statusline 卻顯示回合已經結束
 - **結束碼**：強制流程不是 0 就用它的，否則用計畫流程的。每個流程的結束碼來自它寫的 rc 檔 (`SMART_COMPACT_RC_FILE`)，沒有 rc 檔或內容不是數字時才用 `wait` 的值，因為訊號剛好在流程以非 0 結束的那一刻到達時，`wait` 可能回報 0。被 SIGKILL 或沒有 trap 的訊號殺掉的流程不寫 rc 檔。兩個流程的 `exit` 因此是覆寫過的函式，新加的 `exit` 也會自動寫 rc 檔
 - **timeout**：兩個流程共用這個事件註冊時的 timeout，所以計畫流程的 `PostToolUse` 超過 60 秒時，會連強制流程的輸出一起被丟掉

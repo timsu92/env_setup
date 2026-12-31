@@ -27,6 +27,7 @@ SMART_COMPACT_HISTORY_PER_ACCOUNT=20
 
 # Texts, single-quoted: they contain backticks and CJK.
 SMART_COMPACT_PAUSE_TEXT='目前用量接近上限，系統會在你停下之後壓縮對話並切換帳號。請等正在跑的 subagent 與背景指令做完，自己做到一半的單位先做完，單位列到一半就先列完，不要再派新的 subagent，也不要開始下一個單位。沒有東西在跑、手上也沒有做到一半的事，就直接停下。如果有需要使用者決定或確認的事項，請先記著並等使用者詢問時提問，不要等待回答。完成後，在最後一則訊息的最後一行單獨寫上 `[[STOP_FOR_COMPACT]]`，然後停止，不要再呼叫工具。停下之後如果又被別的 session 的訊息或 subagent 的回報叫醒，處理完一樣在最後一行寫上 `[[STOP_FOR_COMPACT]]` 再停下，直到系統壓縮對話或叫你繼續為止。系統預期停止時沒有任何的 subagent、shell、timer、monitor、`/loop`執行中，因此如果有需要在 compact 後使用的請先讓他跑完，或是先讓系統 compact 後再重新執行。'
+SMART_COMPACT_SUBAGENT_PAUSE_TEXT='目前用量接近上限，系統會壓縮主對話並切換帳號。你剛才那個單位已經記下做完，不要開始下一個單位，也不要再派 subagent。請停下並回報做到哪裡、還剩哪些單位、有沒有沒 commit 的改動 (不需要為了停下而 commit)。回報裡寫明這次停下是系統要求的暫停，壓縮完之後由主 agent 用 `SendMessage` 叫同一個 subagent (也就是你) 接著做。'
 SMART_COMPACT_PLANNED_COMPACT_TEXT='使用者目前不在場，不知道上次查看之後發生了什麼事。摘要請保留這幾個單位過程中發現的事、完成了什麼與結果如何、還在背景執行的 subagent 與 shell，以及每一個還在等使用者回答的問題，讓使用者回來問的時候答得出來。compact 之後先讀進度檔，再依摘要接著做，不用先回報。'
 SMART_COMPACT_CANCEL_TEXT='這次的 compact 已經取消，不需要停下了。請忽略先前的暫停要求，接著做原本的工作，不用寫 [[STOP_FOR_COMPACT]]。'
 
@@ -598,15 +599,30 @@ __on_resume_cmd() {
   return 0
 }
 
+# __pending_take: on SC_* read under the lock, drops the text a subagent call queued for the main agent. PEND = that
+# text when it still fits the phase.
+__pending_take() {
+  PEND=''
+  case "$SC_pending_inject:$SC_phase" in
+    pause:armed) PEND="$SMART_COMPACT_PAUSE_TEXT" ;;
+    cancel:standby) PEND="$SMART_COMPACT_CANCEL_TEXT" ;;
+  esac
+  SC_pending_inject=''
+}
+
 __on_prompt() {
-  local prompt kind=other seen released=0 cont=0 w_at w_key w_win w_res
+  local prompt kind=other seen released=0 cont=0 w_at w_key w_win w_res PEND=
   prompt="$(__hook_field prompt)"
   if __is_handback "$prompt"; then
     __state_read "$SDIR"
-    if [ "$SC_phase" = stopped ] && __lock "$LOCK"; then
+    # (a main agent that waits for its subagents makes no tool call, so the queued text goes with what wakes it)
+    if { [ "$SC_phase" = stopped ] || [ -n "$SC_pending_inject" ]; } && __lock "$LOCK"; then
       __state_read "$SDIR"
-      if [ "$SC_phase" = stopped ] && __planned_owns; then SC_woken="$(__turn_id)"; __state_write "$SDIR"; fi
+      if [ "$SC_phase" = stopped ] && __planned_owns; then SC_woken="$(__turn_id)"; fi
+      __pending_take
+      __state_write "$SDIR"
       __unlock
+      [ -z "$PEND" ] || __emit_context UserPromptSubmit "$PEND"
     fi
     return 0
   fi
@@ -781,6 +797,31 @@ __LOG_CALLS='
     name = substr(x, 2, RLENGTH - 2)
     return (name in V) ? V[name] substr(x, RLENGTH + 1) : x
   }
+  # the next word of the command in REST into A, without its quotes; 0 when the command has no more
+  function arg(   seg) {
+    sub(/^[ \t]+/, "", REST)
+    A = ""
+    if (REST == "" || REST ~ /^([\n;&|<>()#]|[0-9]+[<>])/) return 0
+    while (match(REST, /^("([^"\\]|\\.)*"|\047[^\047]*\047|([^ \t\n;&|<>()"\047\\]|\\.)+)/)) {
+      seg = substr(REST, 1, RLENGTH); REST = substr(REST, RLENGTH + 1)
+      if (seg ~ /^["\047]/) seg = substr(seg, 2, length(seg) - 2)
+      A = A seg
+    }
+    return 1
+  }
+  # what the call with its file in REST marks done: "done <id>", "done" when the unit is in a variable, "?" when the
+  # text does not tell, "" for nothing
+  function logged(   i, unit, res) {
+    for (i = 1; i <= 6; i++) { if (!arg()) return "?"; if (i == 2) unit = A }
+    res = A
+    # (a seventh word: the words were not told apart right, as with quotes inside $(...))
+    if (arg()) return "?"
+    if (unit !~ /[$`]/ && unit !~ /^[^ \047][^ ]*\.[0-9]+$/) return ""
+    sub(/^ +/, "", res)
+    if (res ~ /^[$`]/) return "?"
+    if (res !~ /^done/ || substr(res, 5) ~ /^-?[A-Za-z0-9_]/) return ""
+    return unit ~ /[$`]/ ? "done" : "done " unit
+  }
   # every progress file the text names, one per line
   function named(   r, v, out) {
     for (r = text; match(r, /[ \t\n=(]/); ) {
@@ -819,7 +860,7 @@ __LOG_CALLS='
     for (r = text; match(r, "[^A-Za-z0-9_.$/-][A-Za-z_][A-Za-z0-9_]*=|" first "cd[ \t]+|" call); ) {
       x = substr(r, RSTART, RLENGTH); r = substr(r, RSTART + RLENGTH); v = value(word(r))
       if (x ~ /=$/) { name = substr(x, 2, length(x) - 2); V[name] = v; set[name] = set[name] v "\n" }
-      else if (x !~ /cd[ \t]+$/) { file[++n] = v; dir[n] = V["PWD"] }
+      else if (x !~ /cd[ \t]+$/) { file[++n] = v; dir[n] = V["PWD"]; after[n] = r }
       else if (v ~ /^[\/~$]/) V["PWD"] = cd = v
       else if (cd != "") V["PWD"] = cd = cd "/" v   # (without one before it, the cwd may already have followed)
     }
@@ -835,6 +876,8 @@ __LOG_CALLS='
       }
       m = split(v, part, "\n")
       for (j = 1; j <= m; j++) if (part[j] != "") print (part[j] ~ /^[\/~]/ ? "" : dir[i] "/") part[j]
+      REST = after[i]; w = logged()
+      if (w != "") print "\t" w
       print ""
     }
   }'
@@ -846,24 +889,40 @@ __progress_file() {
   case "${p%/*}:${p##*/}" in */.problem-router/progress:?*.tsv) printf '%s' "$p" ;; esac
 }
 
-# __find_progress <tool_input>: the progress file this Bash command writes with log.sh (its last such call's), or
-# nothing when the command does not tell it; 1 when it has no log.sh in it. Only a write names the session's file: a
+# __find_progress <tool_input>: FOUND = the progress file this Bash command writes with log.sh (its last such call's),
+# or nothing when the command does not tell it; 1 when it has no log.sh in it. LOGGED holds what each call it read marks
+# done, a line each as __LOG_CALLS says it. Only a write names the session's file: a
 # command that reads another group's (tail, a brief) must not take the session there. Among several files a call may
 # mean, none is guessed.
 __find_progress() {
-  local cmd line path on='' first='' file='' found=''
+  local cmd line path on='' first='' file=''
+  FOUND='' LOGGED=''
   [[ "$1" == *log.sh* ]] || return 1
   cmd="$(INPUT="$1"; __hook_field command)"
   [[ "$cmd" == *log.sh* ]] || return 1
   [ -r "$SC_progress" ] && on=1
   while IFS= read -r line; do
-    if [ -z "$line" ]; then found="${file:-$found}" file='' first=''; continue; fi
+    if [ -z "$line" ]; then FOUND="${file:-$FOUND}" file='' first=''; continue; fi
+    case "$line" in $'\t'*) LOGGED+="${line#?}"$'\n'; continue ;; esac
     path="$(__progress_file "$line")"
     # (a path that is no file counts as another one: it may be where the write went)
     line="${path:-$line}"
     if [ -z "$first" ]; then first="$line" file="$path"; elif [ "$line" != "$first" ]; then file=''; fi
   done < <(printf '%s\n' "$cmd" | SC_CWD="$CWD" SC_ON="$on" LC_ALL=C awk "$__LOG_CALLS")
-  printf '%s' "$found"
+}
+
+# __marked_done <progress file>: what the command read by __find_progress did to that file: 0 it marked a unit done,
+# 1 it did not, 2 its text does not tell.
+__marked_done() {
+  local w rest=1
+  while IFS= read -r w; do
+    case "$w" in
+      done) return 0 ;;
+      'done '*) [[ "$(__progress_counts "$1" "${w#done }")" != *new ]] || return 0 ;;
+      '?') rest=2 ;;
+    esac
+  done <<< "$LOGGED"
+  return "$rest"
 }
 
 # __suppress_holds <key> <win> <resets>: 0 while the stored account and window still match `current`
@@ -903,24 +962,21 @@ __units_due() {
 }
 
 __on_post_tool_use() {
-  local sub=0 pend='' mention=0 progress hist='' done record=0 completion=0 weigh=0 d0 res sw
-  local seen changed=0 acc budget n bwin backend key r5 r7 tol='' text='' kind='' again=0 ready
+  local sub=0 PEND='' mention=0 progress hist='' done record=0 completion=0 weigh=0 d0 res sw first=0 own=0 tell=0
+  local seen changed=0 acc budget n bwin backend key r5 r7 tol='' text='' kind='' again=0 ready FOUND='' LOGGED=
   [ -n "$(__hook_field agent_id)" ] && sub=1
   __state_read "$SDIR"
   # A text queued by a subagent call reaches the main agent now, if it still fits.
   if [ "$sub" = 0 ] && [ -n "$SC_pending_inject" ]; then
     __lock "$LOCK" || return 0
     __state_read "$SDIR"
-    case "$SC_pending_inject:$SC_phase" in
-      pause:armed) pend="$SMART_COMPACT_PAUSE_TEXT" ;;
-      cancel:standby) pend="$SMART_COMPACT_CANCEL_TEXT" ;;
-    esac
-    SC_pending_inject=''
+    __pending_take
     __state_write "$SDIR"
     __unlock
   fi
 
-  progress="$(__find_progress "$TI")" && mention=1
+  __find_progress "$TI" && mention=1
+  progress="$FOUND"
   if [ -n "$progress" ] && [ "$progress" != "$SC_progress" ]; then
     __lock "$LOCK" || return 0
     __state_read "$SDIR"
@@ -935,6 +991,13 @@ __on_post_tool_use() {
   if [ "$mention" = 1 ] && [ -n "$progress" ] && [ -r "$progress" ]; then
     hist="$(__hist_of "$(dirname "$progress")")"
     [ "$hist" = /dev/null ] || __units_due "$progress"
+    first="$completion"
+    # A subagent is told itself right after it marked a unit done. The counts cannot say whose unit it was: another
+    # call may have recorded it already, or this one may only write next to it.
+    if [ "$sub" = 1 ]; then
+      __marked_done "$progress"
+      case $? in 0) own=1 ;; 2) own="$first" ;; esac
+    fi
   fi
   if [ "$record" = 1 ]; then
     __get_cur
@@ -962,11 +1025,12 @@ __on_post_tool_use() {
     fi
   fi
 
-  # A subagent's call cannot carry text to the controller, so its text is queued in pending_inject.
+  # A subagent's call cannot carry text to the main agent, so that text is queued in pending_inject.
   __state_read "$SDIR"
   seen="$SC_phase"
   # (the agent works again after it stopped)
   [ "$seen" != stopped ] || weigh=1
+  [ "$own" = 0 ] || case "$seen" in standby|armed|stopped) weigh=1 ;; esac
   if [ "$seen" = standby ] || [ "$seen" = armed ] || [ "$seen" = stopped ]; then
     # Built only where it is used: when this call may arm, or armed.
     [ "$sub" = 0 ] && { [ "$seen" = armed ] || [ "$completion" = 1 ] || [ "$weigh" = 1 ]; } && __cheap_obs
@@ -1031,13 +1095,17 @@ __on_post_tool_use() {
       [ "$sub" = 1 ] && [ -n "$kind" ] && SC_pending_inject="$kind"
       __state_write "$SDIR"
     fi
+    if [ "$own" = 1 ] && [ "$SC_phase" = armed ] && __planned_owns; then tell=1; fi
     __unlock
   fi
-  [ "$sub" = 1 ] && return 0
+  if [ "$sub" = 1 ]; then
+    [ "$tell" = 0 ] || __emit_context PostToolUse "$SMART_COMPACT_SUBAGENT_PAUSE_TEXT"
+    return 0
+  fi
   case "$kind" in
     pause) text="$SMART_COMPACT_PAUSE_TEXT" ;;
     cancel) text="$SMART_COMPACT_CANCEL_TEXT" ;;
-    *) text="$pend" ;;
+    *) text="$PEND" ;;
   esac
   [ -n "$text" ] && __emit_context PostToolUse "$text"
   return 0

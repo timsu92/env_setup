@@ -676,6 +676,7 @@ R5=$((NOW + 9000)) R7=$((NOW + 90000))
 printf 'usage KEY1 50 %s 20 %s 97 99 120 3\n' $R5 $R7 > "$T/current"
 PAUSE="$(bash -c '. "$1"; printf %s "$SMART_COMPACT_PAUSE_TEXT"' _ "$T/hooks/smart-compact-planned.sh")"
 CANCEL="$(bash -c '. "$1"; printf %s "$SMART_COMPACT_CANCEL_TEXT"' _ "$T/hooks/smart-compact-planned.sh")"
+SUB_PAUSE="$(txt SMART_COMPACT_SUBAGENT_PAUSE_TEXT)"
 # units <n> [<file>]: the progress file with four units listed and the first <n> of them done (made once per <n>)
 units() {
   local n="$1" i; local -a rows=('#9.1=todo' '#9.2=todo' '#9.3=todo' '#9.4=todo')
@@ -750,9 +751,10 @@ for row in "20 armed $PAUSE" "13.4 armed $PAUSE" "6 standby $CANCEL"; do
   read -r cost ph want <<< "$row"
   units 2; seed $cost 1; woken progress="$PRGP" progress_done=1
   wrote "$PRG" --arg agent_id ag1
-  o="$(cat "$T/out")"
+  o="$(ctx)"
   read_any
-  ck "ptu-stopped-write-subagent-$cost" "$ph 2 out= $want" "$(st phase) $(st progress_done) out=$o $(ctx)"
+  told=''; [ $ph != armed ] || told="$SUB_PAUSE"
+  ck "ptu-stopped-write-subagent-$cost" "$ph 2 out=$told $want" "$(st phase) $(st progress_done) out=$o $(ctx)"
 done
 # every way a tool call leaves stopped (the budgets: above both thresholds, twice between them, at the lower one, unknown)
 for turn in message bang; do for who in main sub; do for call in read log; do for b in 7 3 2 1 unknown; do
@@ -767,6 +769,7 @@ for turn in message bang; do for who in main sub; do for call in read log; do fo
     message:*|*:log:1) want="armed $PAUSE" ;;
     *) want="armed " ;;
   esac
+  case "$who:$call:$b" in sub:log:7) ;; sub:log:*) want="armed (to the subagent) ${want#armed }" ;; esac
   ck "ptu-leave-$turn-$who-$call-$b" "$want" "$(st phase) $o"
 done; done; done; done
 for turn in message bang; do for who in main sub; do for call in read log; do
@@ -1360,7 +1363,7 @@ second() {
 }
 cat > "$T/second.sh" <<SECOND
 mkdir "$T/second-ran" 2>/dev/null || exit 0
-{ bash -c "\$(jq -r .tool_input.command "$T/second.json")"; STUB_SIDE= "$T/hooks/smart-compact.sh" < "$T/second.json"; } >/dev/null 2>&1
+{ bash -c "\$(jq -r .tool_input.command "$T/second.json")"; STUB_SIDE= "$T/hooks/smart-compact.sh" < "$T/second.json" > "$T/second.out"; } >/dev/null 2>&1
 SECOND
 IN_HELPER="[ \"\$1\" = current ] && bash '$T/second.sh'; true"
 # (first on PATH: the second call runs when the hook is about to take the history's lock)
@@ -1486,7 +1489,7 @@ ck "ptu-backend-gone-text" "$CANCEL" "$(ctx)"
 # subagent calls: completions count, nothing printed, injection queued for the main agent
 seed 40 1; units 2; set_state phase=standby progress="$PRGP"
 wrote "$PRG" --arg agent_id ag1
-no_stdout "ptu-sub-quiet"
+ck "ptu-sub-told" "$SUB_PAUSE" "$(ctx)"
 st_all "ptu-sub-armed" "phase=armed pending_inject=pause cheap_obs="
 ck "ptu-sub-recorded" "2" "$(hlast "$PRGP" 3)"
 read_any
@@ -1515,6 +1518,149 @@ set_state phase=standby pending_inject=pause
 read_any
 no_stdout "ptu-pending-dropped"
 st_all "ptu-pending-dropped-cleared" "phase=standby pending_inject="
+# A subagent that finishes a unit while the flow is armed is told itself; the main agent is waiting for it.
+# call <command> [jq args]: a subagent's Bash call, its log.sh rows already written
+call() { ptu Bash "$(cmd_json "$1")" --arg agent_id ag1 "${@:2}"; }
+# row <unit> <result>: the command that appends this row
+row() { printf "bash %s '%s' '%s' 'a step' 'a reason' 'tests/run' '%s'" "$LOG_SH" "$PRG" "$1" "$2"; }
+# logged <unit> <result>: a subagent appends that row and its PostToolUse follows
+logged() { plog "$PRG" "$1" "$2"; call "$(row "$1" "$2")"; }
+# at_work [<phase>] [<c5>] [<done>]: <done> units done and recorded, on that phase and budget (13.4: 3, between the
+# thresholds; 40: 1; 6: 7; 20: 2)
+at_work() {
+  units "${3:-1}"; seed "${2:-13.4}" "${3:-1}"
+  set_state phase="${1:-armed}" progress="$PRGP" progress_done="${3:-1}" armed_key=KEY1 armed_win=5h armed_resets=$R5 cheap_obs="$OBS_A"
+  : > "$FAKE_LOG"
+}
+told() { ck "$1" "$2 $3" "$(st phase) $(ctx)"; }
+at_work
+logged '#9.2' 'done: ok'
+told sub-told-between armed "$SUB_PAUSE"
+ck "sub-told-between-event" "PostToolUse" "$(jq -r .hookSpecificOutput.hookEventName "$T/out")"
+st_all "sub-told-between-main-told-before" "pending_inject="
+at_work armed 40
+logged '#9.2' 'done: ok'
+told sub-told-at-the-threshold armed "$SUB_PAUSE"
+st_all "sub-told-at-the-threshold-main" "pending_inject=pause"
+at_work; rm -f "$RHIST"
+logged '#9.2' 'done: ok'
+told sub-told-budget-unknown armed "$SUB_PAUSE"
+at_work stopped
+logged '#9.2' 'done: ok'
+told sub-told-main-stopped armed "$SUB_PAUSE"
+at_work armed 6
+logged '#9.2' 'done: ok'
+told sub-budget-recovered standby ""
+at_work standby 20
+logged '#9.2' 'done: ok'
+told sub-not-armed-budget-2 standby ""
+at_work standby 40
+tp_put "$(tpa 1 199372 626)"
+logged '#9.2' 'done: ok'
+told sub-small-context standby ""
+rm -f "$TP"
+at_work standby 40; set_state skip=1 skip_key=KEY1 skip_win=5h skip_resets=$R5
+logged '#9.2' 'done: ok'
+told sub-skipped standby ""
+at_work paused
+logged '#9.2' 'done: ok'
+told sub-paused paused ""
+at_work
+plog "$PRG" '#9.2' done
+ptu Bash "$(cmd_json "$(row '#9.2' done)")"
+told main-unit-no-subagent-text armed ""
+
+# Only the call that marked a unit done is told. Each row here also has #9.2 done and not yet recorded, as when
+# another subagent has just written it: the counts alone would tell these calls too
+unrecorded() { at_work "$@"; plog "$PRG" '#9.2' done; }
+unrecorded; logged '#9.3' todo
+told sub-todo-row armed ""
+unrecorded; logged '#9.3' 'dropped: not needed'
+told sub-dropped-row armed ""
+unrecorded; plog "$PRG" start started; call "$(row start started)"
+told sub-start-row armed ""
+unrecorded; logged review 'done: no findings'
+told sub-decision-row armed ""
+unrecorded; logged '#9.1' 'done: again'
+told sub-done-logged-again armed ""
+unrecorded; call "false && $(row '#9.7' done) || true"
+told sub-done-never-written armed ""
+unrecorded; read_any --arg agent_id ag1
+told sub-read armed ""
+unrecorded; call "tail -n 3 '$PRG'"
+told sub-tail armed ""
+unrecorded; call "cat '$LOG_SH' '$PRG'"
+told sub-reads-log-sh armed ""
+unrecorded; logged '#9.3' 'done-ish'
+told sub-other-word armed ""
+# ... and the call that did is told when the counts show nothing new, another call having recorded its unit
+recorded() { at_work armed 13.4 2; }
+recorded; call "$(row '#9.2' 'done: ok')"
+told sub-recorded-by-another armed "$SUB_PAUSE"
+recorded; call "$(row '#9.2' 'done: ok') 2>&1 | tail -n 1"
+told sub-redirected armed "$SUB_PAUSE"
+recorded; call "cd '$R' && $(row '#9.2' done); echo logged"
+told sub-then-more armed "$SUB_PAUSE"
+recorded; call "$(row '#9.2' done) && $(row '#9.3' todo)"
+told sub-done-and-todo armed "$SUB_PAUSE"
+recorded; call "for i in 2; do bash $LOG_SH '$PRG' \"#9.\$i\" a b c done; done"
+told sub-unit-in-variable armed "$SUB_PAUSE"
+recorded; call "bash $LOG_SH '$PRG' '#9.2' 'say \"hi\"; (twice)' \"it's | fine\" \\
+  'ran \`tests/run\`' 'done: ok'"
+told sub-quoted-cells armed "$SUB_PAUSE"
+recorded; call "bash $LOG_SH '$PRG' '#9.3' a b c \"\$r\""
+told sub-result-in-variable-nothing-new armed ""
+# a result the text does not tell: told by the counts
+for form in "\"\$r\"" "\"\$(cat <<'CELL'
+done: ok
+CELL
+)\""; do
+  unrecorded; call "r=done; bash $LOG_SH '$PRG' '#9.2' a b c $form"
+  told "sub-result-unsure [${form:0:4}]" armed "$SUB_PAUSE"
+done
+unrecorded; call "note() { bash $LOG_SH '$PRG' \"\$@\"; }; note '#9.2' a b c done"
+told sub-wrapped-call armed "$SUB_PAUSE"
+unrecorded; call "bash $LOG_SH '$PRG' '#9.2' \"\$(echo \"a b\")\" b c done"
+told sub-nested-quotes armed "$SUB_PAUSE"
+
+# two subagents finishing a unit at almost the same moment are both told: the second runs while the first one's
+# helper answers, or between its last count and the history's lock
+second_ctx() { jq -r '.hookSpecificOutput.additionalContext // empty' "$T/second.out" 2>/dev/null; }
+for phase in armed standby; do for w in helper lock; do
+  at_work $phase $([ $phase = armed ] && echo 13.4 || echo 40)
+  rm -f "$T/second.out"; plog "$PRG" '#9.2' done
+  second "bash $LOG_SH '$PRG' '#9.3' a b c done"
+  if [ $w = helper ]; then STUB_SIDE="$IN_HELPER" call "$(row '#9.2' done)"; else PATH="$T/histbin:$PATH" call "$(row '#9.2' done)"; fi
+  ck "sub-two-$phase [$w]" "ran armed $SUB_PAUSE|$SUB_PAUSE" "$([ -d "$T/second-ran" ] && echo ran) $(st phase) $(ctx)|$(second_ctx)"
+done; done
+at_work
+rm -f "$T/second.out"; plog "$PRG" '#9.2' done
+second "grep -c log.sh '$PRG'"
+PATH="$T/histbin:$PATH" call "$(row '#9.2' done)"
+ck "sub-two-one-only-reads" "ran $SUB_PAUSE|" "$([ -d "$T/second-ran" ] && echo ran) $(ctx)|$(second_ctx)"
+
+# The main agent waiting for its subagents makes no tool call: what wakes it carries the queued text, once
+NOTIFY='<task-notification><task-id>ag1</task-id></task-notification>'
+AGENT_MSG=$'<agent-message from="ag1">\n[Subagent hand-back] stopped after #9.2'
+for m in "$PEER_MESSAGE" "$PEER_NOTICE" "$NOTIFY" "$AGENT_MSG"; do
+  at_work standby 40; logged '#9.2' 'done: ok'
+  send UserPromptSubmit --arg prompt "$m"
+  ck "handback-pause [${m:0:14}]" "UserPromptSubmit $PAUSE|" "$(jq -r .hookSpecificOutput.hookEventName "$T/out") $(ctx)|$(st pending_inject)"
+  read_any
+  ck "handback-pause-once [${m:0:14}]" "armed " "$(st phase) $(ctx)"
+done
+at_work armed 6; logged '#9.2' 'done: ok'
+send UserPromptSubmit --arg prompt "$AGENT_MSG"
+ck "handback-cancel" "standby $CANCEL|" "$(st phase) $(ctx)|$(st pending_inject)"
+send UserPromptSubmit --arg prompt "$AGENT_MSG"
+no_stdout "handback-cancel-once"
+set_state phase=armed progress="$PRGP" pending_inject=cancel
+send UserPromptSubmit --arg prompt "$AGENT_MSG"
+no_stdout "handback-unfit-quiet"
+st_all "handback-unfit-dropped" "phase=armed pending_inject="
+at_work; send UserPromptSubmit --arg prompt "$AGENT_MSG"
+no_stdout "handback-nothing-queued"
+
 # no jq: the account key comes from the Python fallback
 units 2; seed 9 2; set_state phase=armed progress="$PRGP" cheap_obs=old
 printf '%s' "{\"session_id\":\"sess1\",\"transcript_path\":\"$TP\",\"cwd\":\"$R\",\"hook_event_name\":\"PostToolUse\",\"tool_name\":\"Read\",\"tool_input\":{\"file_path\":\"/etc/hostname\"}}" \
@@ -1982,10 +2128,11 @@ for row in "continue 48 5.2 6 3 2 3 3 3 3 3" "compact 59 4 6 3 2 3 3 3 3 3" "che
   [ $want != cheap ] || inj=cancel told="$CANCEL"
   ck "walk-$want-done" "standby $inj" "$(st phase) $(st pending_inject)"
   send UserPromptSubmit --arg prompt $'<agent-message from="abc">\n[Subagent hand-back] done'
+  ck "walk-$want-handback" "$told" "$(ctx)"
   stop "$MARK"
   o="$(ctx)"
   idle_after
-  ck "walk-$want-sent" "standby $told keys=" "$(st phase) $o keys=$(sent)"
+  ck "walk-$want-sent" "standby  keys=" "$(st phase) $o keys=$(sent)"
 done
 at 48; seed 40
 for row in "6 6 continue" "6 7 continue" "0 4 compact" "0 5 continue" "8 4 compact" "8 5 continue"; do
@@ -2016,10 +2163,11 @@ seed 40
 set_state phase=armed kind=planned
 SEND_CWD="$R" send UserPromptSubmit --arg prompt "/smart-compact-skip"
 send UserPromptSubmit --arg prompt $'<agent-message from="abc">\n[Subagent hand-back] done'
+ck "walk-skip-handback" "$CANCEL" "$(ctx)"
 stop "$MARK"
 o="$(ctx)"
 idle_after
-ck "walk-skip-sent" "standby $CANCEL keys=" "$(st phase) $o keys=$(sent)"
+ck "walk-skip-sent" "standby  keys=" "$(st phase) $o keys=$(sent)"
 SEND_CWD="$R" send UserPromptSubmit --arg prompt 繼續
 st_all "walk-skip-over" "phase=standby skip=1 suppress=0 pending_inject="
 budget 5 2

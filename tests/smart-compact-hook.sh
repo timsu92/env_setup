@@ -115,6 +115,11 @@ ck "merge-both-quiet" "rc=0 err=" "rc=$RC err=$(cat "$T/err")"
 FAKE_FORCED_OUT='{"hookSpecificOutput":{"hookEventName":"PostToolUse","additionalContext":"F"},"extra":1}'$'\n' \
   FAKE_PLANNED_OUT='{"hookSpecificOutput":{"hookEventName":"PostToolUse","additionalContext":"P"},"other":2}'$'\n' run "$PTU"
 same_bytes "merge-forced-is-base" '{"hookSpecificOutput":{"hookEventName":"PostToolUse","additionalContext":"F\n\nP"},"extra":1}'$'\n'
+# both flows answer the message that wakes the main agent: the forced stop first, the planned text after it
+FAKE_FORCED_OUT='{"hookSpecificOutput":{"hookEventName":"UserPromptSubmit","additionalContext":"FORCED"}}'$'\n' \
+  FAKE_PLANNED_OUT='{"hookSpecificOutput":{"hookEventName":"UserPromptSubmit","additionalContext":"PLANNED"}}'$'\n' \
+  run '{"hook_event_name":"UserPromptSubmit","session_id":"s1","prompt":"<agent-message from=\"a\">done</agent-message>"}'
+same_bytes "merge-handback" '{"hookSpecificOutput":{"hookEventName":"UserPromptSubmit","additionalContext":"FORCED\n\nPLANNED"}}'$'\n'
 # a text with quotes and a backslash survives the merge
 FAKE_FORCED_OUT='{"hookSpecificOutput":{"hookEventName":"PostToolUse","additionalContext":"a \"q\" \\ b"}}'$'\n' \
   FAKE_PLANNED_OUT='{"hookSpecificOutput":{"hookEventName":"PostToolUse","additionalContext":"c"}}'$'\n' run "$PTU"

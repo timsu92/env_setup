@@ -71,23 +71,40 @@ iso_guard "$T/scrstub:$PATH" "$T/scrstub"
 export SCR_LOG="$T/scr.log"; : > "$SCR_LOG"
 
 # ---- sourcing the library ----
-out="$(bash -c 'set -u; . "$1"; declare -F __field >/dev/null && echo has_field; echo "${SMART_COMPACT_WARN_UNITS}/${SMART_COMPACT_ARM_UNITS}/${SMART_COMPACT_MARKER}/${SMART_COMPACT_RATE_SAMPLES}/${SMART_COMPACT_HISTORY_PER_ACCOUNT}/${SMART_COMPACT_SENT_TTL_SEC}/${SMART_COMPACT_COMPACT_TTL_SEC}/${SMART_COMPACT_STOPPED_TTL_SEC}/${SMART_COMPACT_CONTINUE_TEXT}"' _ "$T/hooks/smart-compact-planned.sh" 2>&1)"
-[ "$out" = '4/2/[[STOP_FOR_COMPACT]]/5/20/120/900/80/繼續' ] && pass source "set -u: no __field, constants defined, no output" || bad source "constants" "$out"
+out="$(bash -c 'set -u; . "$1"; declare -F __field >/dev/null && echo has_field; echo "${SMART_COMPACT_WARN_UNITS}/${SMART_COMPACT_ARM_UNITS}/${SMART_COMPACT_CANCEL_UNITS}/${SMART_COMPACT_MARKER}/${SMART_COMPACT_RATE_SAMPLES}/${SMART_COMPACT_HISTORY_PER_ACCOUNT}/${SMART_COMPACT_SENT_TTL_SEC}/${SMART_COMPACT_COMPACT_TTL_SEC}/${SMART_COMPACT_STOPPED_TTL_SEC}/${SMART_COMPACT_CONTINUE_TEXT}"' _ "$T/hooks/smart-compact-planned.sh" 2>&1)"
+[ "$out" = '2/1/4/[[STOP_FOR_COMPACT]]/5/20/120/900/80/繼續' ] && pass source "set -u: no __field, constants defined, no output" || bad source "constants" "$out"
 src_out="$(bash -c 'set -u; . "$1"' _ "$T/smart-compact-common.sh" 2>&1 </dev/null)"
 [ -z "$src_out" ] && pass source-quiet "sourcing prints nothing" || bad source-quiet "output" "$src_out"
-for v in PAUSE PLANNED_COMPACT CANCEL; do
+for v in PAUSE SUBAGENT_PAUSE PLANNED_COMPACT CANCEL; do
   txt="$(bash -c '. "$1"; n=SMART_COMPACT_'$v'_TEXT; printf %s "${!n}"' _ "$T/hooks/smart-compact-planned.sh")"
   [ -n "$txt" ] && pass "text-$v" "defined ($(printf %s "$txt" | wc -c) bytes)" || bad "text-$v" "empty" ""
 done
 pause="$(bash -c '. "$1"; printf %s "$SMART_COMPACT_PAUSE_TEXT"' _ "$T/hooks/smart-compact-planned.sh")"
 case "$pause" in *'`[[STOP_FOR_COMPACT]]`'*'`/loop`執行中'*) pass text-pause-ticks "backticks kept verbatim" ;; *) bad text-pause-ticks "ticks" "$pause" ;; esac
 case "$pause" in *'等正在跑的 subagent 與背景指令做完'*'做到一半的單位先做完'*'列到一半就先列完'*'不要再派新的'*'不要開始下一個單位'*'`[[STOP_FOR_COMPACT]]`'*'叫醒'*'`[[STOP_FOR_COMPACT]]`'*'直到系統壓縮對話或叫你繼續為止。'*) pass text-pause-units "wait, nothing new, the marker, the marker after a wake-up" ;; *) bad text-pause-units "wait, nothing new, the marker, the marker after a wake-up" "$pause" ;; esac
+case "$pause" in *'不要開始下一個單位'*'單位之間收到停下的指示'*'先不要叫它接著做'*'壓縮完'*'不用停下了'*'叫你繼續'*'`SendMessage`'*'同一個 subagent'*'`[[STOP_FOR_COMPACT]]`'*) pass text-pause-subagent "a subagent that stopped is resumed only later, the same one" ;; *) bad text-pause-subagent "a subagent that stopped is resumed only later, the same one" "$pause" ;; esac
+sub="$(bash -c '. "$1"; printf %s "$SMART_COMPACT_SUBAGENT_PAUSE_TEXT"' _ "$T/hooks/smart-compact-planned.sh")"
+case "$sub" in *'不要開始下一個單位'*'不要再派 subagent'*'做到哪裡'*'還剩哪些單位'*'沒 commit 的改動'*'不需要為了停下而 commit'*'暫停'*'`SendMessage`'*'同一個 subagent'*) pass text-subagent-stop "stop between units, report, resumed by the same id" ;; *) bad text-subagent-stop "stop between units, report, resumed by the same id" "$sub" ;; esac
+# (the marker only counts in the main agent's message)
+case "$sub" in *STOP_FOR_COMPACT*) bad text-subagent-no-marker "no marker asked of a subagent" "$sub" ;; *) pass text-subagent-no-marker "no marker asked of a subagent" ;; esac
+cancel="$(bash -c '. "$1"; printf %s "$SMART_COMPACT_CANCEL_TEXT"' _ "$T/hooks/smart-compact-planned.sh")"
+case "$cancel" in *'不需要停下了'*'即使你沒收到過暫停要求'*'subagent'*'`SendMessage`'*'同一個接著做'*'之後才回報停下的也一樣'*) pass text-cancel-subagent "stopped subagents are resumed, also without a pause ever heard" ;; *) bad text-cancel-subagent "stopped subagents are resumed, also without a pause ever heard" "$cancel" ;; esac
 ctext="$(bash -c '. "$1"; printf %s "$SMART_COMPACT_PLANNED_COMPACT_TEXT"' _ "$T/hooks/smart-compact-planned.sh")"
+case "$ctext" in *'待接續的 subagent'*'名稱或 id'*'停在哪'*'剩哪些單位'*'待接續的用 SendMessage 叫同一個'*) pass text-compact-stopped "the summary keeps which subagent stopped and where" ;; *) bad text-compact-stopped "the summary keeps which subagent stopped and where" "$ctext" ;; esac
 forced="$(bash -c '. "$1"; printf %s "$SMART_COMPACT_FORCED_COMPACT_TEXT"' _ "$T/hooks/smart-compact-forced.sh")"
-for w in planned:"$ctext" forced:"$forced"; do
-  case "$w" in *'還在背景執行的 subagent 與 shell'*'每一個還在等使用者回答的問題'*) pass "text-compact-background-${w%%:*}" "background work is kept in the summary" ;; *) bad "text-compact-background-${w%%:*}" "background work is kept in the summary" "$w" ;; esac
+case "$forced" in *'待接續的 subagent'*'名稱或 id'*'停在哪'*'剩哪些單位'*'待接續的用 SendMessage 叫同一個'*) pass text-compact-stopped-forced "a forced compact over a planned stop keeps the subagent too" ;; *) bad text-compact-stopped-forced "a forced compact over a planned stop keeps the subagent too" "$forced" ;; esac
+case "$ctext" in *'使用者不在，回來會問'*'發現與結果'*'還在跑的 subagent/shell'*'使用者回的問題'*) pass text-compact-background-planned "results, background work and open questions are kept in the summary" ;; *) bad text-compact-background-planned "results, background work and open questions are kept in the summary" "$ctext" ;; esac
+case "$forced" in *'做到哪、下一步'*'在跑的 subagent/shell'*'使用者回答的問題'*) pass text-compact-background-forced "the work at hand, background work and open questions are kept in the summary" ;; *) bad text-compact-background-forced "the work at hand, background work and open questions are kept in the summary" "$forced" ;; esac
+case "$ctext" in *'compact 後先讀進度檔再接著做'*'不用先回報。') pass text-compact-progress "the progress file first, then on with the work" ;; *) bad text-compact-progress "the progress file first, then on with the work" "$ctext" ;; esac
+# The /compact texts of the planned and the forced flow are typed into Claude Code's input box, and Enter is pressed only
+# while the box shows all of the text: one the box cannot hold is never sent. At these widths in terminal columns both
+# fit an 80x24 window with the role's statusline; measure that again before raising them.
+cols() { python3 -c 'import sys, unicodedata; print(sum(1 + (unicodedata.east_asian_width(c) in "WF") for c in sys.argv[1]))' "$1"; }
+for w in "planned 219 $ctext" "forced 195 $forced"; do
+  read -r name max text <<< "$w"
+  n="$(cols "$text")"
+  [ "$n" -ge 1 ] && [ "$n" -le "$max" ] && pass "text-compact-width-$name" "$n columns, at most $max" || bad "text-compact-width-$name" "at most $max columns" "$n"
 done
-case "$ctext" in *'先讀進度檔，再依摘要接著做，不用先回報。') pass text-compact-progress "the progress file first, then the summary" ;; *) bad text-compact-progress "the progress file first, then the summary" "$ctext" ;; esac
 [ "$(bash -c '. "$1"; printf %s "$__HELPER_PATH"' _ "$T/smart-compact-common.sh")" = "$T/hwap-helper.sh" ] \
   && pass helper-path "default __HELPER_PATH sits next to the library" || bad helper-path "default" ""
 
@@ -582,9 +599,9 @@ seq_set ok
   && pass stamp-no-transcript "no transcript_path -> nothing written" || bad stamp-no-transcript "wrote" "$(find "$SC_TMP_BASE" -name 'turn_*')"
 
 # ---- state file ----
-KEYS="phase kind phase_at skip skip_key skip_win skip_resets pause user_compact suppress suppress_key suppress_win suppress_resets suppress_takeover dirty progress progress_done progress_left last_record_progress armed_key armed_win armed_resets cheap_obs inputbox_fail pending_inject woken marker_up stop_pending interrupted pc_pid pc_start held ahead box_wait_pid box_wait_start not_resent mux"
+KEYS="phase kind phase_at skip skip_key skip_win skip_resets pause user_compact suppress suppress_key suppress_win suppress_resets suppress_takeover dirty progress progress_done last_record_progress armed_key armed_win armed_resets cheap_obs inputbox_fail pending_inject woken marker_up stop_pending interrupted pc_pid pc_start held ahead box_wait_pid box_wait_start not_resent mux"
 DUMP='for k in '"$KEYS"'; do n=SC_$k; printf "%s=%s\n" "$k" "${!n}"; done'
-DEFAULTS="$(printf '%s\n' phase=standby kind= phase_at=0 skip=0 skip_key= skip_win= skip_resets=0 pause=0 user_compact=0 suppress=0 suppress_key= suppress_win= suppress_resets=0 suppress_takeover=0 dirty=0 progress= progress_done=0 progress_left=0 last_record_progress= armed_key= armed_win= armed_resets=0 cheap_obs= inputbox_fail=0 pending_inject= woken= marker_up= stop_pending=0 interrupted=0 pc_pid=0 pc_start=0 held=0 ahead=0 box_wait_pid=0 box_wait_start=0 not_resent=0 mux=)"
+DEFAULTS="$(printf '%s\n' phase=standby kind= phase_at=0 skip=0 skip_key= skip_win= skip_resets=0 pause=0 user_compact=0 suppress=0 suppress_key= suppress_win= suppress_resets=0 suppress_takeover=0 dirty=0 progress= progress_done=0 last_record_progress= armed_key= armed_win= armed_resets=0 cheap_obs= inputbox_fail=0 pending_inject= woken= marker_up= stop_pending=0 interrupted=0 pc_pid=0 pc_start=0 held=0 ahead=0 box_wait_pid=0 box_wait_start=0 not_resent=0 mux=)"
 # sc '<script>': the script runs in a fresh bash with the library sourced under set -u
 sc() { bash -c 'set -u; . "$1"; shift; eval "$1"' _ "$T/hooks/smart-compact-planned.sh" "$1"; }
 
@@ -594,16 +611,16 @@ out="$(sc "SC_phase=armed SC_dirty=7 SC_cheap_obs=old; __state_read '$T/sess/mis
 out="$(sc "__state_read ''; $DUMP" 2>&1)"
 [ "$out" = "$DEFAULTS" ] && pass state-no-dir "empty session dir -> defaults" || bad state-no-dir "got" "$out"
 
-sc "SC_phase=to-compact SC_phase_at=1700000000 SC_skip=1 SC_skip_key=kk1 SC_skip_win=7d SC_skip_resets=1700000700 SC_pause=1 SC_user_compact=1 SC_suppress=1 SC_suppress_key=sk SC_suppress_win=5h SC_suppress_resets=1700000500 SC_suppress_takeover=1 SC_dirty=3 SC_progress=/a/b/own.tsv SC_progress_done=4 SC_progress_left=6 SC_last_record_progress=/a/c/other.tsv SC_armed_key=ak SC_armed_win=7d SC_armed_resets=1700009999 SC_cheap_obs='3 4  5=x' SC_inputbox_fail=2 SC_pending_inject='繼續 now' SC_woken=0a1b-2c SC_marker_up=5461.07 SC_kind=forced SC_stop_pending=1 SC_interrupted=1 SC_pc_pid=4242 SC_pc_start=987654 SC_held=1 SC_ahead=1 SC_box_wait_pid=777 SC_box_wait_start=888 SC_not_resent=1 SC_mux='tmux /s/sock %3'; __state_write '$SD'"
+sc "SC_phase=to-compact SC_phase_at=1700000000 SC_skip=1 SC_skip_key=kk1 SC_skip_win=7d SC_skip_resets=1700000700 SC_pause=1 SC_user_compact=1 SC_suppress=1 SC_suppress_key=sk SC_suppress_win=5h SC_suppress_resets=1700000500 SC_suppress_takeover=1 SC_dirty=3 SC_progress=/a/b/own.tsv SC_progress_done=4 SC_last_record_progress=/a/c/other.tsv SC_armed_key=ak SC_armed_win=7d SC_armed_resets=1700009999 SC_cheap_obs='3 4  5=x' SC_inputbox_fail=2 SC_pending_inject='繼續 now' SC_woken=0a1b-2c SC_marker_up=5461.07 SC_kind=forced SC_stop_pending=1 SC_interrupted=1 SC_pc_pid=4242 SC_pc_start=987654 SC_held=1 SC_ahead=1 SC_box_wait_pid=777 SC_box_wait_start=888 SC_not_resent=1 SC_mux='tmux /s/sock %3'; __state_write '$SD'"
 [ -f "$SD/smart-compact-state" ] && [ "$(ls -A "$SD" | wc -l)" = 1 ] && pass state-write "mkdir -p, one file, no temp left behind" || bad state-write "dir" "$(ls -A "$SD" 2>&1)"
-want="$(printf '%s\n' phase=to-compact kind=forced phase_at=1700000000 skip=1 skip_key=kk1 skip_win=7d skip_resets=1700000700 pause=1 user_compact=1 suppress=1 suppress_key=sk suppress_win=5h suppress_resets=1700000500 suppress_takeover=1 dirty=3 progress=/a/b/own.tsv progress_done=4 progress_left=6 last_record_progress=/a/c/other.tsv armed_key=ak armed_win=7d armed_resets=1700009999 'cheap_obs=3 4  5=x' inputbox_fail=2 'pending_inject=繼續 now' woken=0a1b-2c marker_up=5461.07 stop_pending=1 interrupted=1 pc_pid=4242 pc_start=987654 held=1 ahead=1 box_wait_pid=777 box_wait_start=888 not_resent=1 'mux=tmux /s/sock %3')"
+want="$(printf '%s\n' phase=to-compact kind=forced phase_at=1700000000 skip=1 skip_key=kk1 skip_win=7d skip_resets=1700000700 pause=1 user_compact=1 suppress=1 suppress_key=sk suppress_win=5h suppress_resets=1700000500 suppress_takeover=1 dirty=3 progress=/a/b/own.tsv progress_done=4 last_record_progress=/a/c/other.tsv armed_key=ak armed_win=7d armed_resets=1700009999 'cheap_obs=3 4  5=x' inputbox_fail=2 'pending_inject=繼續 now' woken=0a1b-2c marker_up=5461.07 stop_pending=1 interrupted=1 pc_pid=4242 pc_start=987654 held=1 ahead=1 box_wait_pid=777 box_wait_start=888 not_resent=1 'mux=tmux /s/sock %3')"
 [ "$(sc "__state_read '$SD'; $DUMP")" = "$want" ] && pass state-roundtrip "every key survives write -> read (spaces, '=' and CJK in values)" || bad state-roundtrip "got" "$(sc "__state_read '$SD'; $DUMP")"
 [ "$(cat "$SD/smart-compact-state")" = "$want" ] && pass state-format "plain key=value lines" || bad state-format "file" "$(cat "$SD/smart-compact-state")"
 
 mkdir -p "$T/g"
 printf 'phase=bogus\n\nphase_at\n=x\nskip=1\ndirty=abc\nsuppress_key=kk\nunknown=zz\nsuppress_resets=-5\nlinewithout\nprogress_done=x1\narmed_win=7d\ncheap_obs=a=b c\narme' > "$T/g/smart-compact-state"
 out="$(sc "__state_read '$T/g'; $DUMP" 2>&1)"
-want="$(printf '%s\n' phase=standby kind= phase_at=0 skip=1 skip_key= skip_win= skip_resets=0 pause=0 user_compact=0 suppress=0 suppress_key=kk suppress_win= suppress_resets=0 suppress_takeover=0 dirty=0 progress= progress_done=0 progress_left=0 last_record_progress= armed_key= armed_win=7d armed_resets=0 'cheap_obs=a=b c' inputbox_fail=0 pending_inject= woken= marker_up= stop_pending=0 interrupted=0 pc_pid=0 pc_start=0 held=0 ahead=0 box_wait_pid=0 box_wait_start=0 not_resent=0 mux=)"
+want="$(printf '%s\n' phase=standby kind= phase_at=0 skip=1 skip_key= skip_win= skip_resets=0 pause=0 user_compact=0 suppress=0 suppress_key=kk suppress_win= suppress_resets=0 suppress_takeover=0 dirty=0 progress= progress_done=0 last_record_progress= armed_key= armed_win=7d armed_resets=0 'cheap_obs=a=b c' inputbox_fail=0 pending_inject= woken= marker_up= stop_pending=0 interrupted=0 pc_pid=0 pc_start=0 held=0 ahead=0 box_wait_pid=0 box_wait_start=0 not_resent=0 mux=)"
 [ "$out" = "$want" ] && pass state-garbage "bogus phase, '=x', no-'=', non-numbers, unknown key, truncated tail -> defaults, rest kept, no output" || bad state-garbage "got" "$out"
 : > "$T/g/smart-compact-state"
 [ "$(sc "__state_read '$T/g'; $DUMP" 2>&1)" = "$DEFAULTS" ] && pass state-empty "empty file -> defaults" || bad state-empty "got" "$(sc "__state_read '$T/g'; $DUMP" 2>&1)"
@@ -910,6 +927,9 @@ prog "$PF" '#73.1=todo' '#73.2=todo' '#73.1=dropped' '#73.2=dropped'
 pck progress-all-dropped "every unit dropped" "0 0 2"
 prog "$PF" '#73.1=done' '#74.1=todo' '#74.10=todo' 'agent-skills#75.3=todo' '#74.1=done'
 pck progress-tickets "ids of several tickets, 74.1 and 74.10 apart" "2 2 4"
+prog "$PF" '7.1=todo' '7.10=done' '7.1=done' '7.10=done'
+g="$(sc "__progress_counts '$PF' 7.1")"
+[ "$g" = "2 0 2 new" ] && pass progress-ids-as-text "7.10 is not the unit 7.1" || bad progress-ids-as-text "2 0 2 new" "$g"
 prog "$PF" '#1.1=done：全綠' '#1.2=done, all green' '#1.3=done (3 files)' '#1.4=done。' '#1.5=done - ok' '#1.6=todo—之後' '#1.7=dropped/not needed'
 pck progress-state-then-text "text after the state, full-width punctuation too" "5 1 7"
 prog "$PF" '#1.1=  done: ok' '#1.2= todo'
@@ -1080,15 +1100,6 @@ bash -c '. "$1"; '"$wr" _ "$T/hooks/smart-compact-planned.sh" "$H" /l/m 1 & w1=$
 bash -c '. "$1"; '"$wr" _ "$T/hooks/smart-compact-planned.sh" "$H" /l/n 2 & w2=$!
 wait "$w1" "$w2"
 [ "$(wc -l < "$H")" = 40 ] && [ "$(awk -F'\t' 'NF==17' "$H" | wc -l)" = 40 ] && pass hist-concurrent "2 writers x 20 records -> 40 whole lines" || bad hist-concurrent "lines" "$(wc -l < "$H")"
-
-# floor <id> <threshold> <units left> <expected>
-floor() { local g; g="$(sc "__budget_floor '$2' '$3'")"; [ "$g" = "$4" ] && pass "$1" "$2 with ${3:-nothing} left -> $4" || bad "$1" "$2 with ${3:-nothing} left, expected '$4'" "$g"; }
-floor budget-floor-none-left 2 0 2
-floor budget-floor-fewer-left 4 3 4
-floor budget-floor-same 4 4 4
-floor budget-floor-more-left 4 6 6
-floor budget-floor-two-digits 4 12 12
-floor budget-floor-unknown 4 '' 4
 
 # ---- budget ----
 BD="$T/budget"; mkdir -p "$BD"; BH="$BD/smart-compact-unit-history"

@@ -854,6 +854,130 @@ s_planned_skip_queued() {
   _stop_before_cancel
   ok "the skip is still on" _state_has '^skip=1$'
 }
+# ---- /smart-compact-skip sent while a turn runs: Claude Code runs it only once the turn is over ----
+# _turn_session: a session told to stop (armed) whose idle_prompt comes 5 s after a turn; sets f, its state file
+_turn_session() {
+  e2e_setup
+  jq '.messageIdleNotifThresholdMs = 5000' "$HOME/.claude.json" > "$E/c.json" && mv "$E/c.json" "$HOME/.claude.json"
+  e2e_launch || return 1
+  ctl "{\"input_tokens\":${TOKENS:-50}}"
+  turn "warm up"
+  sleep 1   # (the Stop hook of that turn is over before the state is written)
+  f="$(ls /tmp/claude-"$(id -u)"/*/*/smart-compact-state)"
+  _armed
+}
+_queue() { sleep 1.5; for c in "$@"; do submit "$c"; sleep 0.5; done; }
+s_planned_skip_midturn() {
+  local f n
+  _turn_session || return
+  n="$(nevents Stop)"
+  _answers 6:marker "2:tool:echo went on" "0:text:all done"
+  submit "work"; _queue "/smart-compact-skip"
+  ok "the command waits: no hook has seen it" test "$(state | grep -cx -e phase=armed -e skip=0)/$(events UserPromptSubmit .prompt | tail -n1)" = '2/"work"'
+  wait_event 20 Stop $((n + 1)); sleep 1
+  ok "the statusline's stamps say that the turn goes on" test ! -e "$(dirname "$f")/turn_stop"
+  _sent_on "$n"
+  ok "the command ran after the turn, and the skip is on" test "$(events UserPromptSubmit .prompt | tail -n1) $(state | grep -cx skip=1)" = '"/smart-compact-skip" 1'
+}
+# (tool calls before the marker; a prompt behind and one before the command, which go to the running turn)
+s_planned_skip_midturn_tool() {
+  local f n
+  _turn_session || return
+  n="$(nevents Stop)"
+  _answers "0:tool:sleep 5" "3:marker" "0:tool:echo went on" "0:text:all done"
+  submit "work"; _queue "look at the docs" "/smart-compact-skip" "and at the tests"
+  _sent_on "$n"
+  ok "the skip is on" _state_has '^skip=1$'
+}
+# in the turn that another session's message started
+s_planned_skip_midturn_woken() {
+  local f n
+  _planned_peer || return
+  { cat "$f"; printf '%s\n' phase=stopped kind=planned "phase_at=$(date +%s)"; } > "$f.tmp" && mv "$f.tmp" "$f"
+  n="$(nevents Stop)"
+  _answers 7:marker "0:tool:echo went on" "0:text:all done"
+  touch "$E/report.go"
+  e2e_wait 20 _state_has '^woken=.' || bad "$SCEN" "message" "did not wake the agent"
+  _queue "/smart-compact-skip"
+  _sent_on "$n"
+}
+# another plugin's Stop hook blocks the same stop
+s_planned_skip_midturn_plugin() {
+  local f n
+  _turn_session || return
+  cat > "$E/plugin.sh" <<'P'
+#!/bin/bash
+[ "$(jq -r .stop_hook_active)" = true ] || echo '{"decision":"block","reason":"PLUGIN: run the linter"}'
+P
+  chmod +x "$E/plugin.sh"; bash "$SRC/install_hooks.bash" "$E/plugin.sh" Stop >/dev/null
+  n="$(nevents Stop)"
+  _answers 6:marker "0:tool:echo went on" "0:text:all done"
+  submit "work"; _queue "/smart-compact-skip"
+  _sent_on "$n"
+  ok "the plugin's reason reached the model too" req_has "PLUGIN: run the linter"
+}
+# taken back into the box with Up, or taken back by a resume behind it: the agent stops
+s_planned_skip_midturn_up() {
+  local f n
+  _turn_session || return
+  n="$(nevents Stop)"
+  _answers 6:marker "0:text:all done"
+  submit "work"; _queue "/smart-compact-skip"
+  key Up; wait_ui box_is "/smart-compact-skip"
+  wait_event 20 Stop $((n + 1)); sleep 2
+  snap stopped
+  ok "the agent stopped" test "$(nevents Stop) $(state | grep -cxE 'phase=(stopped|paused)')" = "$((n + 1)) 1"
+  ok "it was not told of a cancel" _not_told
+}
+s_planned_skip_midturn_resume() {
+  local f n TOKENS=210000
+  _turn_session || return
+  _unit_cost 40
+  n="$(nevents Stop)"
+  _answers 6:marker "0:text:all done"
+  submit "work"; _queue "/smart-compact-skip" "/smart-compact-resume"
+  wait_event 40 PostCompact 1 || bad "$SCEN" "PostCompact" "none in 40 s"
+  ok "繼續 went out after the compact" e2e_wait 30 _cont_sent
+  ok "the agent was not told of a cancel" _not_told
+}
+# a claude that was killed leaves its queue in the transcript that --resume goes on with
+s_planned_skip_resumed() {
+  local f n sid pid
+  E2E_NO_EXEC=1 _turn_session || return
+  sid="$(events SessionStart .session_id | tail -n1 | tr -d '"')"
+  _answers 30:marker
+  submit "work"; _queue "/smart-compact-skip" "and the tests"
+  pid="$(jq -r --arg s "$sid" 'select(.sessionId == $s) | .pid' "$CL"/sessions/*.json)"
+  kill -KILL "$pid"; sleep 1; tmux kill-session -t "$PANE" 2>/dev/null; sleep 1
+  E2E_ARGS="--resume $sid" e2e_launch || return
+  wait_event 20 SessionStart 2 || bad "$SCEN" "SessionStart" "none after --resume"
+  ok "the records of the killed claude are in the transcript it goes on with" test \
+    "$(events SessionStart .source | tail -n1) $(grep -c '"operation":"enqueue"' "$(events SessionStart .transcript_path | tail -n1 | tr -d '"')")" = '"resume" 2'
+  sleep 2; _armed   # (the flow's own SessionStart hook, which resets the state, is over)
+  n="$(nevents Stop)"
+  _answers 5:marker "0:text:all done"
+  submit "work again"; _queue "and the docs"
+  wait_event 20 Stop $((n + 2)) || bad "$SCEN" "Stop" "the queued prompt had no turn"
+  ok "that skip is not taken for one that waits now" _not_told
+  n="$(nevents Stop)"
+  _armed
+  _answers 6:marker "0:tool:echo went on" "0:text:all done"
+  submit "once more"; _queue "/smart-compact-skip"
+  _sent_on "$n"
+}
+# the forced flow has started: it compacts, whatever waits
+s_planned_skip_midturn_forced() {
+  local f TOKENS=210000
+  _turn_session || return
+  _answers "0:tool:sleep 4" "0:tool:echo over the threshold" 3:marker "0:text:all done"
+  submit "work"; _queue "/smart-compact-skip"
+  threshold
+  wait_event 60 PostCompact 1 || bad "$SCEN" "PostCompact" "none in 60 s"
+  ok "繼續 went out after the compact" e2e_wait 30 _cont_sent
+  e2e_wait 20 idle
+  ok "compacted and switched once" test "$(compacts)/$(switched)" = 1/1
+  ok "the agent was not told of a cancel" _not_told
+}
 # 繼續 after the compact past a draft in the box, the stash slot empty (#135): single line, paste, image
 s_continue_single_nostash() { _sd_setup busy d_single nostash; _sd_check nostash; }
 s_continue_paste_nostash() { _sd_setup busy d_paste nostash; _sd_check nostash; }

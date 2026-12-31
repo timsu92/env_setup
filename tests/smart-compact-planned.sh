@@ -149,6 +149,8 @@ set_state phase=armed suppress=1 skip=1 progress=x dirty=1
 send SessionStart --arg source compact
 st_all "ss-compact-unchanged" "phase=armed suppress=1 skip=1 progress=x dirty=1"
 notice() { ck "$1" "rc=0 out=$2" "rc=$RC out=$(cat "$T/out")"; }
+rm -rf "$SDIR"; send SessionStart --arg source startup
+ck "ss-queue-from-new-transcript" 0 "$(cat "$SDIR/smart-compact-queue-from")"
 set_state phase=standby
 TERM_PROGRAM=vscode send SessionStart --arg source startup
 notice "ss-notice-vscode" '{"systemMessage":"smart-compact: disabled (VS Code terminal)"}'
@@ -639,7 +641,7 @@ for flow in planned forced; do
 done
 # no jq: the Python fallback reads the same fields
 mkdir -p "$T/nojq"
-for b in bash dirname basename cat date mktemp mv rm mkdir flock sed awk head id python3 tr git cp sleep readlink; do
+for b in bash dirname basename cat date mktemp mv rm mkdir flock sed awk head id python3 tr git cp sleep readlink tail wc grep; do
   p="$(command -v "$b")" && ln -sf "$p" "$T/nojq/$b"
 done
 ln -sf "$TESTS_DIR/fakes/tmux" "$T/nojq/tmux"; ln -sf "$TESTS_DIR/fakes/cswap" "$T/nojq/cswap"
@@ -1736,6 +1738,123 @@ stop "$MARK"; one="$([ -e "$SDIR/turn_stop" ] && echo stamped || echo none)"
 stop "$MARK"
 ck "stop-told-turn-stop" "none stamped" "$one $([ -e "$SDIR/turn_stop" ] && echo stamped || echo none)"
 
+# ---- a skip that still waits behind the turn (Claude Code's queue records in the transcript) ----
+mv "$TP" "$T/tp.bak"
+qrec() { jq -cn --arg o "$1" --arg c "${2-}" --argjson has "$([ $# -gt 1 ] && echo true || echo false)" '{type: "queue-operation", operation: $o, timestamp: "2026-12-30T23:03:37.982Z", sessionId: "sess1"} + (if $has then {content: $c} else {} end)' >> "$TP"; }
+# q <word>...: records in short: +x the prompt x is queued, - the next one leaves, =x the prompt x is taken back into
+# the box, ~x it goes to the running turn; s, r, p are the commands skip, resume and pause
+q() {
+  local w c
+  for w in "$@"; do
+    case "${w#?}" in s) c=/smart-compact-skip ;; r) c=/smart-compact-resume ;; p) c=/smart-compact-pause ;; *) c="${w#?}" ;; esac
+    case "$w" in +*) qrec enqueue "$c" ;; -) qrec dequeue ;; =*) qrec popAll "$c" ;; '~'*) qrec remove "$c" ;; esac
+  done
+}
+# begun [<record>...]: a session resumed on a transcript that holds these records already
+begun() { tp_put "$(tpa 2 199372 626)"; q "$@"; set_state phase=standby; send SessionStart --arg source resume; }
+now() { printf '%s\n' "phase_at=$(date +%s)" "$@" >> "$SDIR/smart-compact-state"; }
+seed 20
+Q_ON="phase=standby kind= skip=1 skip_key=KEY1 skip_win=5h skip_resets=$R5 pause=0 suppress=0 pending_inject="
+for ph in armed stopped paused; do
+  begun; now phase=$ph kind=planned pause=1; q +s
+  SEND_CWD="$R" stop "$MARK"
+  told "queued-skip-$ph-told"
+  st_all "queued-skip-$ph" "$Q_ON"
+  SEND_CWD="$R" stop "$MARK"
+  no_stdout "queued-skip-$ph-told-once"
+done
+# ... then the command itself runs
+q -; SEND_CWD="$R" send UserPromptSubmit --arg prompt "/smart-compact-skip"
+st_all "queued-skip-then-runs" "$Q_ON"
+SEND_CWD="$R" stop "$MARK"
+no_stdout "queued-skip-then-runs-quiet"
+# in the turn that a message in stopped started
+begun; now phase=stopped kind=planned
+send UserPromptSubmit --arg prompt "$PEER_MESSAGE"; q +s
+stop "$MARK"
+told "queued-skip-woken-told"
+begun; now phase=stopped kind=planned
+send UserPromptSubmit --arg prompt "$PEER_MESSAGE"; q +s
+stop "noted"
+ck "queued-skip-woken-no-marker" "stopped 0 out=" "$(st phase) $(st skip) out=$(cat "$T/out")"
+begun; now phase=armed kind=planned; q +s
+stop "which one do you want?"
+ck "queued-skip-no-marker" "armed 0 out=" "$(st phase) $(st skip) out=$(cat "$T/out")"
+begun; now phase=armed kind=planned; q +s
+send Stop --arg last_assistant_message "$MARK" --argjson background_tasks '[{"id":"a1"}]' --argjson session_crons '[]'
+told "queued-skip-not-quiet-told"
+# the forced flow's, and phases in which nobody told the agent to stop
+for row in "queued forced stopping" "stopping forced stopping" "standby planned standby" "to-compact planned to-compact"; do
+  read -r ph kind want <<< "$row"
+  begun; now phase=$ph kind=$kind; q +s
+  stop "$MARK"
+  ck "queued-skip-$kind-$ph" "$want 0 out=" "$(st phase) $(st skip) out=$(cat "$T/out")"
+done
+# what counts as waiting: told or stopped, then the records
+while read -r want recs; do
+  begun; now phase=armed kind=planned; q $recs
+  stop "$MARK"
+  if [ $want = told ]; then exp="standby 1 out=$SENT_ON"; else exp="stopped 0 out="; fi
+  ck "queue [$recs]" "$exp" "$(st phase) $(st skip) out=$(cat "$T/out")"
+done <<'ROWS'
+stopped
+stopped +x
+stopped +p
+told +x +s
+told +s +x
+told +x +s -
+told +x +s ~x
+told +x +y +s ~y -
+stopped +s -
+stopped +x +s - -
+stopped +s =s
+stopped +s ~s
+stopped +x +s +y =x =s =y
+told +x +s =x =s +s
+told +n =z +s
+stopped +s +r
+stopped +s +x +r
+told +r +s
+told +s +r +s
+told +s +r =r
+told +p +s
+told +s +p
+stopped +/smart-compact-skipx
+ROWS
+begun; now phase=armed kind=planned; qrec enqueue "/smart-compact-skip  then run the tests"
+stop "$MARK"; told "queue-skip-with-text"
+begun; now phase=armed kind=planned; qrec enqueue "how does /smart-compact-skip work"; qrec enqueue $'look\n/smart-compact-skip'
+stop "$MARK"; st_all "queue-skip-not-first" "phase=stopped skip=0"
+# the records a claude that was killed left behind are not this one's, nor do they shift what leaves the queue
+for row in "stopped +s:" "stopped +s,+x:+y,-" "told +s,+x:+s" "stopped +s,+x:+s,-" "told +x:+s" "stopped +x:+s,-"; do
+  read -r want recs <<< "$row"
+  begun $(tr ',' ' ' <<< "${recs%%:*}"); now phase=armed kind=planned; q $(tr ',' ' ' <<< "${recs#*:}")
+  stop "$MARK"
+  ck "queue-resumed [$recs]" "$want" "$([ "$(ctx)" = "$CANCEL" ] && echo told || st phase)"
+done
+# a compact is the same claude, and so is its queue; a fork or a /clear has a transcript of its own
+for row in "compact told" "fork stopped" "clear stopped" "startup stopped"; do
+  read -r src want <<< "$row"
+  begun; q +s; send SessionStart --arg source $src; now phase=armed kind=planned
+  stop "$MARK"
+  ck "queue-session-start-$src" "$want" "$([ "$(ctx)" = "$CANCEL" ] && echo told || st phase)"
+done
+rm -f "$TP"; set_state phase=standby; send SessionStart --arg source startup; now phase=armed kind=planned; q +s
+stop "$MARK"; told "queue-new-transcript"
+# what cannot be read is no queue: the flow stops as without it
+OTHER_TYPE='{"type":"note","about":"queue-operation","operation":"enqueue","content":"/smart-compact-skip"}'
+unread() { stop "$MARK"; ck "queue-unread-$1" "stopped 0 rc=0 out= err=" "$(st phase) $(st skip) rc=$RC out=$(cat "$T/out") err=$(cat "$T/err")"; }
+begun; now phase=armed kind=planned; q +s; qrec shuffle x; unread unknown-operation
+begun; now phase=armed kind=planned; q +s; rm -f "$SDIR/smart-compact-queue-from"; unread no-start
+begun; now phase=armed kind=planned; q +s; echo 1x > "$SDIR/smart-compact-queue-from"; unread bad-start
+begun; now phase=armed kind=planned; q +s; echo 099999999 > "$SDIR/smart-compact-queue-from"; unread start-past-the-end
+begun; now phase=armed kind=planned; q +s; rm -f "$TP"; unread no-transcript
+begun; now phase=armed kind=planned; rm -f "$TP"; mkdir "$TP"; unread transcript-is-a-directory; rmdir "$TP"
+begun; now phase=armed kind=planned; printf '%s\n' '{"type":"queue-operation","operation":"enqueue","content":[{"type":"text","text":"/smart-compact-skip"}]}' '["queue-operation"]' "$OTHER_TYPE" '{"type":"user","message":{"content":"{\"type\":\"queue-operation\",\"operation\":\"enqueue\",\"content\":\"/smart-compact-skip\"}"}}' >> "$TP"; unread other-shapes
+# (such a line, or one cut in half as while Claude Code writes it, does not hide the others)
+odd_lines() { printf '["queue-operation"]\n{"type":"queue-operation","operation":"enq' >> "$TP"; }
+begun; now phase=armed kind=planned; q +s; odd_lines
+stop "$MARK"; told "queue-odd-lines"
 set_state phase=armed
 printf '%s' "{\"session_id\":\"sess1\",\"transcript_path\":\"$TP\",\"cwd\":\"$T/cwd\",\"hook_event_name\":\"Stop\",\"last_assistant_message\":\"OK\\n$MARK\",\"background_tasks\":[],\"session_crons\":[]}" \
   | PATH="$T/nojq" "$T/nojq/bash" "$T/hooks/smart-compact.sh" >"$T/out" 2>"$T/err"
@@ -1747,6 +1866,22 @@ nojq "{hook_event_name: \"UserPromptSubmit\", prompt: $(jq -Rs . <<< "$PEER_MESS
 st_all "peer-nojq" "phase=stopped woken=$TURN"
 nojq '{hook_event_name: "Stop", last_assistant_message: "noted", background_tasks: [], session_crons: []}'
 st_all "stop-nojq-woken" "phase=stopped woken="
+for row in "told +x +s" "told +x +y +s ~y -" "stopped +s =s" "stopped +s ~s" "stopped +s +r" "told +r +s" "stopped +s -"; do
+  read -r want recs <<< "$row"
+  begun +s; now phase=armed kind=planned; q $recs
+  nojq "{hook_event_name: \"Stop\", last_assistant_message: \"$MARK\", background_tasks: [], session_crons: []}"
+  ck "queue-nojq [$recs]" "$want" "$([ "$(ctx)" = "$CANCEL" ] && echo told || st phase)"
+done
+begun; now phase=armed kind=planned; q +s; odd_lines
+nojq "{hook_event_name: \"Stop\", last_assistant_message: \"$MARK\", background_tasks: [], session_crons: []}"
+told "queue-nojq-odd-lines"
+for recs in unknown-operation other-type; do
+  begun; now phase=armed kind=planned
+  if [ "$recs" = other-type ]; then printf '%s\n' "$OTHER_TYPE" '["queue-operation"]' >> "$TP"; else q +s; qrec shuffle x; fi
+  nojq "{hook_event_name: \"Stop\", last_assistant_message: \"$MARK\", background_tasks: [], session_crons: []}"
+  st_all "queue-nojq-unread-$recs" "phase=stopped skip=0"
+done
+mv -f "$T/tp.bak" "$TP"
 
 # ---- Notification ----
 export TMUX="$T/sock,1,0" TMUX_PANE=%3

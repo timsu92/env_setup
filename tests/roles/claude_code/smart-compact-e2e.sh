@@ -29,7 +29,10 @@ done
 [[ "$JOBS" =~ ^[1-9][0-9]*$ ]] || { echo "Invalid worker count" >&2; exit 2; }
 command -v docker >/dev/null || { echo "smart-compact-e2e.sh needs docker" >&2; exit 2; }
 # (with the Dockerfile's cswap version: another checkout without it must not retag this image)
-IMAGE="smart-compact-e2e:$CC_VERSION-cswap1.9.0"
+CSWAP_VERSION="$(sed -n 's/^ARG CSWAP_VERSION=//p' "$HERE/smart-compact-e2e/Dockerfile")"
+[[ "$CSWAP_VERSION" =~ ^[0-9]+(\.[0-9]+)*$ ]] \
+  || { echo "no 'ARG CSWAP_VERSION=<version>' line in $HERE/smart-compact-e2e/Dockerfile (the image names need it)" >&2; exit 2; }
+IMAGE="smart-compact-e2e:$CC_VERSION-cswap$CSWAP_VERSION"
 WORK="$(mktemp -d)"
 RUN="sce2e-$$"
 cleanup() {

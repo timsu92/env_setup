@@ -1480,6 +1480,11 @@ s_compact_retry_succeeds() {
 }
 
 # ---- an account pinned: account 1 pinned, requests on account 2, real cswap ----
+# (the refusal cswap records is enough to switch away, so only this shows that the hook knows the request account)
+_same_key() {
+  eq "the hook's account key is cswap's for the request account" \
+    "$(bash "$CL/hwap-helper.sh" current | cut -d' ' -f2)" "$(bash -c '. "$1"; __obs_key' _ "$CL/common-helpers.sh")"
+}
 # the compact is refused because only account 2's <window> is used up
 _pin_compact() {
   pin_setup || { bad "$SCEN" "setup" "pin_setup failed"; return; }
@@ -1488,6 +1493,7 @@ _pin_compact() {
   eq "requests are on account 2" 2 "$(last_acct 200)"
   ok "the statusline names account 2" grep -q two@example.com <(statusline_text)
   ok "and not the pinned one" bash -c '! grep -q one@example.com <<< "$1"' _ "$(statusline_text)"
+  _same_key
   pin_wall 2 "$1"
   pin_planned_compact
   ok "the session is sent on after the failed compact" e2e_wait 60 _resume_sent
@@ -1518,6 +1524,7 @@ s_pin_compact_both() {
   ok "account 1's compact was refused" e2e_wait 30 _compact_failed
   cswap switch 2 >/dev/null
   turn "on two"
+  _same_key
   pin_wall 2 five_hour
   pin_planned_compact
   r1="$(pin_reset 1 seven_day)"

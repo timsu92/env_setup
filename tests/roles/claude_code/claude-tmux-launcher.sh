@@ -29,8 +29,11 @@ while [ $# -gt 0 ]; do
 done
 [ "${#WANT[@]}" -gt 0 ] || WANT=(zsh-user zsh-plain bash both args forced screen screen-default)
 command -v docker >/dev/null || { echo "claude-tmux-launcher.sh needs docker" >&2; exit 2; }
+CSWAP_VERSION="$(sed -n 's/^ARG CSWAP_VERSION=//p' "$HERE/smart-compact-e2e/Dockerfile")"
+[[ "$CSWAP_VERSION" =~ ^[0-9]+(\.[0-9]+)*$ ]] \
+  || { echo "no 'ARG CSWAP_VERSION=<version>' line in $HERE/smart-compact-e2e/Dockerfile (the image names need it)" >&2; exit 2; }
 # (BASE is the image smart-compact-e2e.sh builds: keep the two names the same)
-BASE="smart-compact-e2e:$CC_VERSION-cswap1.9.0" IMAGE="claude-tmux-launcher:$CC_VERSION-cswap1.9.0"
+BASE="smart-compact-e2e:$CC_VERSION-cswap$CSWAP_VERSION" IMAGE="claude-tmux-launcher:$CC_VERSION-cswap$CSWAP_VERSION"
 WORK="$(mktemp -d)"
 RUN="ctl-$$"
 cleanup() {

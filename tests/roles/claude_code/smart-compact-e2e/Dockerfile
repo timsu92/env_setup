@@ -8,8 +8,10 @@ RUN apt-get update -qq \
  && apt-get install -y -qq curl ca-certificates tmux screen python3 jq procps locales git less openssl python3-venv >/dev/null \
  && locale-gen en_US.UTF-8 >/dev/null
 # The real cswap and its pin proxy, for the pin scenarios only: not on PATH, the others run a fake cswap.
+# smart-compact-e2e.sh and claude-tmux-launcher.sh read CSWAP_VERSION from this line for the image names.
+ARG CSWAP_VERSION=1.9.0
 RUN python3 -m venv /opt/cswap \
- && /opt/cswap/bin/pip install -q --no-cache-dir 'claude-swap[pin]==1.9.0' 'cswap-pin==0.1.457'
+ && /opt/cswap/bin/pip install -q --no-cache-dir "claude-swap[pin]==$CSWAP_VERSION" 'cswap-pin==0.1.457'
 # The certificate's hosts must match the --add-host list in smart-compact-e2e.sh
 RUN mkdir -p /srv/pki && cd /srv/pki \
  && openssl req -x509 -newkey rsa:2048 -nodes -days 3650 -subj "/CN=smart compact e2e root" -keyout ca.key -out ca.pem \

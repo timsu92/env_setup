@@ -427,14 +427,13 @@ skip_at_work() {
   local up; read -r up _ < /proc/uptime
   ic_state phase=stopped marker_up="${up%%.*}" $UP_FIX skip=0 dirty=3; send UserPromptSubmit --arg prompt "/smart-compact-skip"
 }
-# ... with a compact to come it is told to stop, not to go on as well, and 繼續 comes after the compact, not the skip
+# ... with a compact to come it is told to stop only, and the skip is not sent again after the compact
 reset; box empty "2 1 0"; seq_set "switch 2"; skip_at_work
 ck "skip-at-work-compact-out" "rc=0 $(ctx UserPromptSubmit)" "rc=$RC $(out)"
 ck "skip-at-work-compact-keys" "$EXP_COMPACT" "$(keys)"
 hw_all "skip-at-work-compact-state" "phase=queued kind=forced interrupted=1 stop_pending=0 skip=1"
 ck "skip-at-work-compact-not-kept" "none" "$([ -e "$SDIR/smart-compact-prompt" ] && echo kept || echo none)"
 [ -f "$SDIR/turn_start" ] && pass "skip-at-work-compact-stamp" "turn_start" || bad "skip-at-work-compact-stamp" "turn_start" "missing"
-# ... with a direct switch (the context is small, or /compact cannot be typed) it goes on
 for why in small-context sendfail; do
   reset; box empty "2 1 0"; seq_set "switch 2" "switch 2" "switch 2"
   if [ $why = sendfail ]; then FAKE_FAIL_SEND_KEYS=1 skip_at_work
@@ -443,7 +442,6 @@ for why in small-context sendfail; do
   ck "skip-at-work-$why-out" "rc=0 $CANCEL" "rc=$RC $(jq -r .hookSpecificOutput.additionalContext "$T/out")"
   hw_all "skip-at-work-$why-state" "phase=standby kind= skip=1 dirty=4"
 done
-# (the other two commands are blocked then as ever: no gate, no turn)
 for c in pause resume; do
   reset; box empty "2 1 0"; seq_set "switch 2"
   read -r up _ < /proc/uptime; ic_state phase=stopped marker_up="${up%%.*}" $UP_FIX skip=0

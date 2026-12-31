@@ -1741,7 +1741,6 @@ ck "stop-told-turn-stop" "none stamped" "$one $([ -e "$SDIR/turn_stop" ] && echo
 # ---- a skip sent while the agent was at work: it comes right after that turn's Stop ----
 S_STANDBY="$(txt SMART_COMPACT_SKIP_REPLY)" S_ARMED="$(txt SMART_COMPACT_SKIP_REPLY_ARMED)" S_STOPPED="$(txt SMART_COMPACT_SKIP_REPLY_STOPPED)"
 up() { local s; read -r s _ < /proc/uptime; printf '%s' "${s%%.*}"; }
-# marker_ago <seconds>: the agent stopped with the marker that long ago
 marker_ago() { sed -i "s/^marker_up=.*/marker_up=$(( $(up) - $1 ))/" "$SDIR/smart-compact-state"; }
 skip_cmd() { SEND_CWD="$R" send UserPromptSubmit --arg prompt "/smart-compact-skip"; }
 # sent_on / not_sent <name> <reply>: the command went to the agent with the cancel, or was blocked as when idle
@@ -1769,7 +1768,7 @@ stopped [] S_STOPPED phase=stopped
 paused [] S_STOPPED phase=paused pause=1
 ROWS
 # the events from the stop on. M: a stop with the marker, N: one without, n: another session's message, x: the user's
-# prompt, s, r, p: skip, resume, pause. What the skips did (+ sent on, - blocked), then the phase and skip at the end
+# prompt, s, r, p: skip, resume, pause. What the skips did (+ sent on, - blocked), then phase, skip and pending_inject
 while IFS='|' read -r evs want; do
   set_state phase=armed kind=planned; got=''
   for e in $evs; do
@@ -1807,18 +1806,17 @@ ROWS
 set_state phase=stopped kind=planned
 send UserPromptSubmit --arg prompt "$PEER_MESSAGE"; stop "$MARK"; skip_cmd
 sent_on "at-work-woken" "$S_STOPPED"
-# a claude that was killed with a skip in its queue: after --resume that skip is gone, and the stop before is no reason
+# after --resume the stop before it no longer counts
 set_state phase=armed kind=planned; stop "$MARK"
 send SessionStart --arg source resume; skip_cmd
 not_sent "at-work-resumed" "$S_STANDBY"
-# the seconds on both sides
 for row in "3 sent_on" "6 not_sent"; do
   read -r ago want <<< "$row"
   set_state phase=armed kind=planned; stop "$MARK"; marker_ago "$ago"; skip_cmd
   "$want" "at-work-${ago}s" "$S_STOPPED"
   st_all "at-work-${ago}s-state" "$SKIP_ON"
 done
-# they are not the clock's, which may be set in between
+# the seconds are not the clock's, which may be set in between
 mkdir -p "$T/clock"; printf '#!/bin/bash\n[ "$*" = +%%s ] || exec %s "$@"\necho $(( $(%s +%%s) + CLOCK ))\n' "$(command -v date)" "$(command -v date)" > "$T/clock/date"; chmod +x "$T/clock/date"
 set_state phase=armed kind=planned; stop "$MARK"
 CLOCK=30 PATH="$T/clock:$PATH" skip_cmd; sent_on "at-work-clock-forward" "$S_STOPPED"
@@ -1830,7 +1828,7 @@ for v in $(( $(up) + 1000 )) 1x ''; do
   not_sent "at-work-marker-up [${v:0:2}]" "$S_STOPPED"
   ck "at-work-marker-up-err [${v:0:2}]" "" "$(cat "$T/err")"
 done
-# only a stop that the planned flow asked for counts
+# only a stop in armed, stopped or paused counts
 for row in "queued forced stopping" "stopping forced stopping" "standby planned standby" "to-compact planned standby"; do
   read -r ph kind want <<< "$row"
   set_state phase=$ph kind=$kind; stop "$MARK"
@@ -1849,7 +1847,6 @@ st_all "at-work-not-first-word" "phase=paused skip=0"
 set_state phase=armed kind=planned; stop "$MARK"
 send UserPromptSubmit --arg prompt "/smart-compact-skipx"
 no_stdout "at-work-other-word-quiet"
-# an ordinary stop writes nothing
 rm -rf "$SDIR"; stop "done"
 ck "stop-no-state-file" "none" "$([ -e "$SDIR/smart-compact-state" ] && echo written || echo none)"
 set_state phase=armed
@@ -3672,7 +3669,7 @@ st_all "resume-cmd-blank-rest" "phase=stopped kind=planned $CLEARED"
 ck "resume-cmd-blank-rest-block" "rc=0 $(blk "$RS_STOPPED")" "rc=$RC $(outj)"
 unset FAKE_SCREEN FAKE_CURSOR
 
-# ---- /smart-compact-skip: handled by the hook and blocked, for the rest of the window (#98) ----
+# ---- /smart-compact-skip: handled by the hook and blocked (one sent at work is above), for the rest of the window (#98) ----
 S_TAKEOVER="$(txt SMART_COMPACT_SKIP_REPLY_TAKEOVER)"
 ck "skip-replies-one-line" "4 0 4" "$(for r in "$S_STANDBY" "$S_ARMED" "$S_STOPPED" "$S_TAKEOVER"; do [ -n "$r" ] && echo x; done | wc -l | tr -d ' ') $(printf '%s' "$S_STANDBY$S_ARMED$S_STOPPED$S_TAKEOVER" | tr -cd '\n' | wc -c | tr -d ' ') $(printf '%s\n' "$S_STANDBY" "$S_ARMED" "$S_STOPPED" "$S_TAKEOVER" | sort -u | wc -l | tr -d ' ')"
 cfg a@x.com

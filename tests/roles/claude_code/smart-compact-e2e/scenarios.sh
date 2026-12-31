@@ -862,7 +862,6 @@ P
 }
 _settings_read() { grep -c 'Settings changed from userSettings' "$E/debug.txt"; }
 _settings_read_since() { [ "$(_settings_read)" -gt "$1" ]; }
-# (another plugin's hook blocks the very stop that is answered with the cancel)
 s_planned_cancel_queued_plugin() {
   local f
   _planned_peer || return
@@ -948,7 +947,7 @@ s_planned_skip_midturn_woken() {
   _queue "/smart-compact-skip"
   _goes_on "$n"
 }
-# (its Stop hook is slow, too: the command runs only after it)
+# (the command runs only after the slowest Stop hook)
 s_planned_skip_midturn_plugin() {
   local f n
   _turn_session || return
@@ -999,7 +998,7 @@ s_planned_skip_midturn_resume() {
   ok "the agent went on first" test "$(_told && echo told) $(events PostToolUse .tool_input.command)" = 'told "echo went on"'
   ok "繼續 went out after the compact" e2e_wait 30 _cont_sent
 }
-# (a killed claude's queue is not restored, though its records are in the transcript that --resume goes on with)
+# (--resume does not restore a killed claude's queue)
 s_planned_skip_resumed() {
   local f n sid pid
   E2E_NO_EXEC=1 _turn_session || return
@@ -1022,7 +1021,7 @@ s_planned_skip_resumed() {
   submit "once more"; _queue "/smart-compact-skip"
   _goes_on "$n"
 }
-# (a subagent's own shell ends while it works: that notice waits in the queue ahead of the user's prompts, for the subagent)
+# (a subagent's own shell ends while it works: its notice waits in the queue, ahead of the user's prompts)
 s_planned_skip_done_then_resume() {
   local f n
   _turn_session || return
@@ -1046,7 +1045,6 @@ s_planned_skip_done_then_resume() {
   ok "the agent stopped as it was told" test "$(nevents Stop) $(_last_stop) $(state | grep -x -e phase=stopped)" = "$((n + 1)) $MARK false phase=stopped"
   ok "nobody told it of a cancel" _not_told
 }
-# (the turn in which the agent goes on ends in the next 5-hour window)
 s_planned_skip_midturn_window() {
   local f n was
   _reset_in() { jq --arg r "$(date -u -d "$1" +%FT%TZ)" '.accounts[0].usage.fiveHour.resetsAt = $r' "$E/cswap.json" > "$E/c.json" && mv "$E/c.json" "$E/cswap.json"; }

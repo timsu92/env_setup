@@ -33,7 +33,8 @@ SMART_COMPACT_PAUSE_REPLY_ARMED='smart compact：agent 做完手上的工作停�
 SMART_COMPACT_PAUSE_REPLY_PAUSED='smart compact：已暫停在 compact 之前，自己 /compact 時照常切帳號'
 SMART_COMPACT_PAUSE_REPLY_LATER='smart compact：這次 compact 照常進行，下一次計畫切換會暫停在 compact 之前'
 
-# What /smart-compact-skip answers (the block reason, shown to the user only), by where the flow is.
+# What /smart-compact-skip answers (the block reason, or a note when it goes to the agent; shown to the user only), by
+# where the flow is.
 SMART_COMPACT_SKIP_REPLY='smart compact：這個窗口不再計畫切換，這次切帳號也不等這個 session，強制切換照舊'
 SMART_COMPACT_SKIP_REPLY_ARMED='smart compact：暫停取消了，agent 不會停下來 compact，這個窗口不再計畫切換'
 SMART_COMPACT_SKIP_REPLY_STOPPED='smart compact：這次的 compact 取消了，這個窗口不再計畫切換，這次切帳號也不等這個 session'
@@ -1078,8 +1079,8 @@ __trim() {
 # With the marker the agent stops because it was told to, so a cancel it has not heard of yet sends it on in the same
 # turn, also with something in the background, which no compact threatens now. The cancel is taken off the state first,
 # so that this happens once (stop_hook_active cannot tell: another plugin's Stop hook sets it too).
-# marker_up is when the agent last stopped as it was told, gone with any other stop: a skip that waited behind the turn
-# comes right after it (__skip_at_work in the entry).
+# marker_up is when the agent last stopped as it was told, gone once a turn ends otherwise: a skip that waited behind
+# the turn comes right after it (__skip_at_work in the entry).
 __on_stop() {
   local last quiet=0 ok=0 told=0 up='' write=0
   last="$(__hook_field last_assistant_message | awk 'NF { l = $0 } END { print l }')"

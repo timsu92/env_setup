@@ -19,7 +19,7 @@ LIB="$(dirname "${BASH_SOURCE[0]}")/../smart-compact-common.sh"
 
 # ---- constants and texts only this flow uses (the shared ones are in smart-compact-common.sh) ----
 # The thresholds of the budget, in units: the agent is told to stop at ARM or less, and goes on without a compact above
-# CANCEL. A subagent stops between two units, so the units left do not move them.
+# CANCEL.
 SMART_COMPACT_ARM_UNITS=1
 SMART_COMPACT_CANCEL_UNITS=4
 SMART_COMPACT_MARKER='[[STOP_FOR_COMPACT]]'
@@ -599,7 +599,7 @@ __on_resume_cmd() {
   return 0
 }
 
-# __pending_take: on SC_* read under the lock, drops the text a subagent call queued for the main agent. PEND = that
+# __pending_take: on SC_* read under the lock, drops the text queued for the main agent (pending_inject). PEND = that
 # text when it still fits the phase.
 __pending_take() {
   PEND=''
@@ -776,10 +776,11 @@ __cheap_obs() {
 }
 
 # __LOG_CALLS: awk, a shell command on stdin, the cwd in SC_CWD: for each call `log.sh <file> ...` in it, the paths its
-# file may be and then an empty line. The path itself, with the variable it begins with put in; for a variable set only
-# after the call (a function's body), all it is set to; for $1, $@ and the X of "for X in", every progress file the text
-# names, unless the session is on one (SC_ON=1); for any other variable the text does not set, none: a file the text
-# names may be another group's, only read here.
+# file may be, then a tab and what the call marks done (logged() below) unless that is nothing, then an empty line.
+# The path itself, with the variable it begins with put in; for a variable set only after the call (a function's body),
+# all it is set to; for $1, $@ and the X of "for X in", every progress file the text names, unless the session is on one
+# (SC_ON=1); for any other variable the text does not set, none: a file the text names may be another group's, only read
+# here.
 # A match on the text, not a shell. Here-documents (a brief may quote such a call) and comment lines are left out.
 # shellcheck disable=SC2016
 __LOG_CALLS='
@@ -948,11 +949,11 @@ __stored_suppress_holds() {
   fi
 }
 
-# __units_due <progress file>: counts it into done and left, and sets record=1 when the history has another count to get,
-# completion=1 too when a unit was completed: the done count grew past the history and past progress_done, so one the
-# history skipped is not evaluated again on every call. A lower count (a unit sent back, a recreated file) is a new
-# baseline, once. Both are 0 otherwise. Reads the state the caller just read into SC_*; done, record,
-# completion and hist are the caller's.
+# __units_due <progress file>: counts its done units into done, and sets record=1 when the history has another count to
+# get, completion=1 too when a unit was completed: the done count grew past the history and past progress_done, so one
+# the history skipped is not evaluated again on every call. A lower count (a unit sent back, a recreated file) is a new
+# baseline, once. Both are 0 otherwise. Reads the state the caller just read into SC_*; done, record, completion and
+# hist are the caller's.
 __units_due() {
   local latest
   record=0 completion=0
@@ -971,7 +972,6 @@ __on_post_tool_use() {
   local seen changed=0 acc budget n bwin backend key r5 r7 tol='' text='' kind='' again=0 ready FOUND='' LOGGED=
   [ -n "$(__hook_field agent_id)" ] && sub=1
   __state_read "$SDIR"
-  # A text queued by a subagent call reaches the main agent now, if it still fits.
   if [ "$sub" = 0 ] && [ -n "$SC_pending_inject" ]; then
     __lock "$LOCK" || return 0
     __state_read "$SDIR"

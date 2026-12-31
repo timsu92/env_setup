@@ -131,7 +131,7 @@ line3_is "budget 4: text" '📋 2 left · budget 4'
 has "$RAW" "$WARN_SGR" && bad "budget 4: no warning colour" "SGR present" || ok "budget 4: no warning colour"
 [ "$(grep -c '^current$' <<<"$CALLS")" = 1 ] && [ "$(grep -c '^accounts$' <<<"$CALLS")" = 1 ] && ok "progress file: one current and one accounts call" || bad "helper calls" "$CALLS"
 
-# 5. Budget 5, just above the warning line, and budget 9: not the warning colour.
+# 5. Budget 5 and budget 9: not the warning colour.
 new_session; state phase=standby "progress=$PRG"; hist 5.5
 render
 line3_is "budget 5: text" '📋 2 left · budget 5'

@@ -626,7 +626,7 @@ for flow in planned forced; do
   mv -f "$T/common-helpers.sh.off" "$T/common-helpers.sh"
   ck "older-common-helpers-$flow" "rc=1 out= err=smart-compact: common-helpers.sh is older than smart-compact-common.sh" "rc=$rc out=$(cat "$T/out") err=$(cat "$T/err")"
 done
-# ... also one that lacks only the newest function this library needs (an earlier version deployed on its own)
+# ... also one that lacks only the function that is checked (an earlier version deployed on its own)
 for flow in planned forced; do
   cp "$T/common-helpers.sh" "$T/common-helpers.sh.off"; sed -i 's/^__progress_counts() {/__progress_counts_gone() {/' "$T/common-helpers.sh"
   printf '%s' '{"hook_event_name":"Stop","session_id":"s1"}' | "$BASH" "$T/hooks/smart-compact-$flow.sh" >"$T/out" 2>"$T/err"; rc=$?
@@ -873,7 +873,7 @@ st_all "ptu-old-files-dirty" "phase=standby dirty=5 skip=0"
 ck "ptu-old-files-untouched" "$old_sum" "$(cksum < "$OLD_ST") $(cksum < "$OLD_HIST")"
 rm -f "$OLD_ST" "$OLD_HIST"
 # smart-compact-history counts whole tasks, not units, so it is neither read nor written: reading it would arm both
-# rows (budget 0, then 2)
+# rows (budget 0, then 1)
 OLD_HIST="$(dirname "$RHIST")/smart-compact-history"
 seed 6 1; units 2; set_state phase=standby
 for i in 1 2 3 4 5; do printf '%s\t/old/own.tsv\t%s\tKEY1\t10\t1\t10\t1\t0\t99\t99\t0\t0\t0\t0\t0\t0\n' $i $i; done > "$OLD_HIST"
@@ -973,19 +973,20 @@ for row in "6 6 standby cancel" "6 7 standby cancel" "0 4 armed nothing" "0 5 st
   finished "$l" "$b" phase=armed
   ck "ptu-armed-left-$l-budget-$b" "$want $text" "$(st phase) $(said)"
 done
-# told to stop, and the budget stays the same: neither the next tool call nor weighing it again (the account changed)
-# cancels or repeats it
+# never told to stop: neither the next tool call nor another account changes anything
 finished 6 6; read_any
 ck "ptu-left-armed-next-call" "standby nothing" "$(st phase) $(said)"
 cfg b@x.com; read_any
 ck "ptu-left-armed-weighed-again" "standby nothing $OBS_A" "$(st phase) $(said) $(st cheap_obs)"
 cfg a@x.com
+# told to stop, and the budget stays the same: neither the next tool call nor weighing it again (the account changed)
+# cancels or repeats it
 finished 6 1; read_any
 ck "ptu-told-next-call" "armed nothing" "$(st phase) $(said)"
 cfg b@x.com; read_any
 ck "ptu-told-weighed-again" "armed nothing b@x.com-org1 $R5 $R7" "$(st phase) $(said) $(st cheap_obs)"
 cfg a@x.com
-# relisted <left before> <left now> <budget> [<state>...]: no unit is completed, but the number left changes
+# relisted <left before> <left now> <budget> [<state>...]: a log.sh call that completes no unit; <left before> only names the row
 relisted() {
   work 2 "$2"; budget "$3" 2; set_state progress="$PRGP" progress_done=2 cheap_obs="$OBS_A" "${@:4}"
   : > "$FAKE_LOG"; wrote
@@ -1486,7 +1487,7 @@ TMUX_PANE='' read_any
 st_all "ptu-backend-gone" "phase=standby suppress=0"
 ck "ptu-backend-gone-text" "$CANCEL" "$(ctx)"
 
-# subagent calls: completions count, nothing printed, injection queued for the main agent
+# subagent calls: completions count, the subagent is told to stop, and the main agent's text is queued
 seed 40 1; units 2; set_state phase=standby progress="$PRGP"
 wrote "$PRG" --arg agent_id ag1
 ck "ptu-sub-told" "$SUB_PAUSE" "$(ctx)"
@@ -1691,7 +1692,7 @@ units 2; seed - 1
 set_state phase=standby progress=/elsewhere/own.tsv progress_done=5
 wrote
 ck "ptu-file-change-resets-done" "2 2" "$(hlast "$PRGP" 3) $(st progress_done)"
-# standby with no completion and the same units left never builds the observation (no helper fallback)
+# standby with no completion never builds the observation (no helper fallback)
 mv "$CLAUDE_CONFIG_DIR/.claude.json" "$T/cfg.bak"
 units 2; seed - 2; set_state phase=standby progress="$PRGP" progress_done=2; : > "$FAKE_LOG"
 wrote
@@ -2107,9 +2108,10 @@ set_state phase=stopped
 stop "noted"
 idle_after
 ck "idle-after-bang" "armed keys=" "$(st phase) keys=$(sent)"
-# a subagent does 8 units with a budget of 9 (the listed units play no part):
-# continue and compact: every unit costs about the average, so the budget stays above the arm threshold
-# cheap: the second (the first is only the baseline) costs far more than the rest, so the agent is told to stop, and
+# a subagent does 8 units with a budget of 9:
+# continue, compact: every unit costs about the average, so the agent is never told to stop. The budget at the end (7 and
+# 3) is above and below what would compact a stopped agent, and nothing is sent in either
+# cheap: the second unit (the first is only the baseline) costs far more than the rest, so the agent is told to stop, and
 # that is taken back while it waits for the subagent, once the average is down again
 at() { printf 'usage KEY1 %s %s 20 %s 95 98 120 3\n' "$1" $R5 $R7 > "$T/current"; }
 tp_put "$(tpa 2 199372 626)"
@@ -2962,7 +2964,7 @@ unset FAKE_ON_CAPTURE
 FAKE_SCREEN="$T/screen-empty" FAKE_CURSOR="2 1 0"
 
 # b4-loop-guard: a planned compact that came back with `stay` and sent 繼續, then the next completed
-# unit with the budget still at 2. The context is now 120000 (after the boundary), so the flow stays in
+# unit with a budget of 1. The context is now 120000 (after the boundary), so the flow stays in
 # standby instead of arming and compacting once per unit.
 pchist 20; pc_cur $R5
 printf '1 KEY1 1 1 50 %s 20 %s 1 1\n2 KEY2 0 1 10 %s 20 %s 1 1\n' $R5 $R7 $R5 $R7 > "$T/accounts"
@@ -3644,7 +3646,7 @@ ck "pause-cmd-text-old-typer-yields" "second|" "$(cat "$SDIR/smart-compact-typeb
 kill "$EPID"; wait "$EPID" 2>/dev/null
 
 # ---- /smart-compact-resume: handled by the hook and blocked; clears pause, skip and suppress, then
-# recomputes from the phase (paused -> stopped, standby with budget <= 2 and a big enough context ->
+# recomputes from the phase (paused -> stopped, standby with budget <= 1 and a big enough context ->
 # stopped). The block is followed by idle_prompt as usual (spike on 2.1.346), so nothing is typed.
 RS_STOPPED="$(txt SMART_COMPACT_RESUME_REPLY_STOPPED)" RS_ARMED="$(txt SMART_COMPACT_RESUME_REPLY_ARMED)"
 RS_STANDBY="$(txt SMART_COMPACT_RESUME_REPLY_STANDBY)" RS_LATER="$(txt SMART_COMPACT_RESUME_REPLY_LATER)"
@@ -3819,7 +3821,7 @@ typer_gone
 st_all "resume-cmd-text-standby-changed-under-lock" "phase=standby $CLEARED"
 ck "resume-cmd-text-standby-changed-under-lock-block" "rc=0 $(blk "$RS_STANDBY")" "rc=$RC $(outj)"
 cfg a@x.com
-# paused whose account changed, with a budget over 2 on the new account: still a paused, which would go on as
+# paused whose account changed, with a budget too high to stop on the new account: still a paused, which would go on as
 # stopped, so the text makes the resume do nothing
 seed 6; cfg b@x.com
 RCMD='/smart-compact-resume then the docs' rcmd phase=paused kind=planned cheap_obs="$OBS_A" armed_key=OLD $FLAGS
@@ -3861,7 +3863,7 @@ ck "skip-replies-one-line" "4 0 4" "$(for r in "$S_STANDBY" "$S_ARMED" "$S_STOPP
 cfg a@x.com
 export FAKE_SCREEN="$T/screen-empty" FAKE_CURSOR="2 1 0"
 printf 'usage KEY1 50 %s 20 %s 97 99 120 3\n' $R5 $R7 > "$T/current"
-seed 40   # budget (97-50)/20 = 2 on the 5h window of KEY1
+seed 40   # budget (97-50)/40 = 1 on the 5h window of KEY1
 # scmd <state...>: /smart-compact-skip from that state, through the entry (both flows run)
 scmd() { PCMD="${SCMD:-/smart-compact-skip}" pcmd "$@"; }
 SKIP_WIN="skip=1 skip_key=KEY1 skip_win=5h skip_resets=$R5"

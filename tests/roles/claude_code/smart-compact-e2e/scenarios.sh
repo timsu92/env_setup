@@ -2,6 +2,7 @@
 # (or `list`). Each one starts from a fresh container, so a scenario sets up everything itself.
 # Rows are `PASS [scenario] what` / `FAIL [scenario] what -> got`, measurements `NOTE [scenario] …`.
 source /repo/tests/roles/claude_code/smart-compact-e2e/lib.sh
+source /repo/tests/roles/claude_code/smart-compact-e2e/pin-lib.sh
 SCEN="${1:-}"
 L_REPO=/repo/ansible/roles/claude_code/files
 
@@ -2184,6 +2185,61 @@ s_planned_sub_skip() {
   eq "it never got a pause request" 0 "$(_heard main "$(H SMART_COMPACT_PAUSE_TEXT)")"
   ok "the same subagent did the next unit" test -n "$(_agent_of ' 7.1 ')" -a "$(_agent_of ' 7.1 ')" = "$(_agent_of ' 7.2 ')"
   eq "not told to stop again, not compacted, not switched" "1 0 0" "$(_times JOBALPHA "$sub") $(compacts) $(switched)"
+}
+
+# ---- an account pinned: account 1 pinned, requests on account 2, real cswap ----
+# (the refusal cswap records is enough to switch away, so only this shows that the hook knows the request account)
+_same_key() {
+  eq "the hook's account key is cswap's for the request account" \
+    "$(bash "$CL/hwap-helper.sh" current | cut -d' ' -f2)" "$(bash -c '. "$1"; __obs_key' _ "$CL/common-helpers.sh")"
+}
+# the compact is refused because only account 2's <window> is used up
+_pin_compact() {
+  pin_setup || { bad "$SCEN" "setup" "pin_setup failed"; return; }
+  e2e_launch; turn "hello"
+  eq ".claude.json names the pinned account" one@example.com "$(jq -r .oauthAccount.emailAddress "$HOME/.claude.json")"
+  eq "requests are on account 2" 2 "$(last_acct 200)"
+  ok "the statusline names account 2" grep -q two@example.com <(statusline_text)
+  ok "and not the pinned one" bash -c '! grep -q one@example.com <<< "$1"' _ "$(statusline_text)"
+  _same_key
+  pin_wall 2 "$1"
+  pin_planned_compact
+  ok "the session is sent on after the failed compact" e2e_wait 60 _resume_sent
+  e2e_wait 15 idle
+  eq "the refused compact was account 2's" 2 "$(last_acct 429)"
+  eq "switched to account 1" 1 "$(request_account)"
+  eq "which the session goes on with" 1 "$(last_acct 200)"
+  eq "no hint marks the pinned account" "" "$(hint_of one)"
+}
+s_pin_compact_5h() {
+  _pin_compact five_hour
+  # after the pin is cleared .claude.json is read again, even if cswap's roster says otherwise
+  cswap pin --clear >/dev/null
+  jq '.oauthAccount.emailAddress = "own@example.com"' "$HOME/.claude.json" > "$E/c.json" && mv "$E/c.json" "$HOME/.claude.json"
+  ok "cleared: the statusline names .claude.json's account" grep -q own@example.com <(statusline_text)
+}
+s_pin_compact_7d() { _pin_compact seven_day; }
+# Both used up: account 1's weekly window resets first, so the proxy words account 2's refused 5-hour compact
+# as a weekly one, with a made-up reset time.
+s_pin_compact_both() {
+  local r1
+  pin_win 1 7200 3600; pin_win 2 10800 259200
+  pin_setup || { bad "$SCEN" "setup" "pin_setup failed"; return; }
+  cswap switch 1 >/dev/null
+  e2e_launch; turn "hello"
+  pin_wall 1 seven_day
+  submit "/compact"
+  ok "account 1's compact was refused" e2e_wait 30 _compact_failed
+  cswap switch 2 >/dev/null
+  turn "on two"
+  _same_key
+  pin_wall 2 five_hour
+  pin_planned_compact
+  r1="$(pin_reset 1 seven_day)"
+  ok "nothing is usable: the gate holds" e2e_wait 60 test -s /tmp/claude-"$(id -u)"/hwap-hold-until
+  eq "until account 1's real reset, the earliest" "$((r1 + 120))" "$(cat /tmp/claude-"$(id -u)"/hwap-hold-until)"
+  ok "the error text names the other account's window" grep -q 'weekly limit' <<< "$(compact_error)"
+  eq "and no hint marks a window of account 2 full" "" "$(hint_of two | grep -w 100)"
 }
 
 case "$SCEN" in

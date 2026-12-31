@@ -2,7 +2,7 @@
 # Tests the `claude` launcher: the alias from 65-claude-tmux.zsh and the claude-tmux script it
 # points at, with a stub tmux and a stub claude on PATH, so nothing reaches a real session.
 # ---- isolation header: a test must never reach the real session or account ----
-unset TMUX TMUX_PANE STY WINDOW CLAUDECODE CLAUDE_LAUNCHER_ASSUME_TTY TERM_PROGRAM COLORTERM
+unset TMUX TMUX_PANE STY WINDOW CLAUDECODE CLAUDE_LAUNCHER_ASSUME_TTY TERM_PROGRAM COLORTERM PIN_LOG
 TESTS_DIR="${0:A:h}"
 ISO="$(mktemp -d)"
 mkdir -p "$ISO/home" "$ISO/stub/real"
@@ -32,7 +32,14 @@ for a in "$@"; do
 done
 exit 0
 STUB
-chmod +x "$ISO/stub/real/claude-real" "$ISO/stub/tmux"
+# The background repair can finish after the launcher returns, so log it separately.
+cat > "$ISO/stub/cswap" <<'STUB'
+#!/bin/sh
+if [ -n "${PIN_LOG:-}" ]; then
+  printf '%s\n' "$*" >> "$PIN_LOG"
+fi
+STUB
+chmod +x "$ISO/stub/real/claude-real" "$ISO/stub/tmux" "$ISO/stub/cswap"
 ln -s "$ISO/stub/real/claude-real" "$ISO/stub/claude"
 FILES_DIR="${TESTS_DIR:h}/ansible/roles/claude_code/files"
 export PATH="$ISO/stub:$TESTS_DIR/fakes:$FILES_DIR:$PATH"
@@ -68,6 +75,22 @@ direct() {  # $1 label; rest: the args claude must get
   if [[ "$(log)" == "$want" ]]; then ok "$label"; else bad "$label" "log was: $(log | tr '\n' '|')"; fi
 }
 wrapped() { [[ "$(log | grep -c '^tmux <new-session>')" == 1 ]]; }
+
+for mode in direct wrapped; do
+  reset
+  pin_log="$ISO/pin-$mode"
+  if [[ $mode == direct ]]; then
+    PIN_LOG="$pin_log" claude -p hi </dev/null
+  else
+    PIN_LOG="$pin_log" CLAUDE_LAUNCHER_ASSUME_TTY=1 claude hi
+  fi
+  for attempt in {1..100}; do
+    [[ -s "$pin_log" ]] && break
+    sleep 0.02
+  done
+  [[ -r "$pin_log" && "$(<"$pin_log")" == 'pin --ensure' ]] \
+    && ok "$mode: repairs the configured pin" || bad "$mode: pin repair"
+done
 
 reset; TMUX=/tmp/x,1,0 claude hi </dev/null >/dev/null; direct "inside tmux: direct" hi
 reset; TMUX=/tmp/x,1,0 CLAUDE_LAUNCHER_ASSUME_TTY=1 claude hi; direct "inside tmux with a tty: direct" hi

@@ -31,13 +31,40 @@ smart compact 靠打字進 Claude Code 的輸入框來 compact，所以常常要
 
 spec B 寫的是「兩支 hook 合併成一支、一個狀態機」，程式碼實際上是一個 entry 加兩個平行的流程程序，共用一個狀態檔與一把鎖。
 
+### 釘帳號時，請求用的帳號以 cswap 為準，不看 `~/.claude.json`
+
+`cswap pin <n>` 之後，一台機器同時有兩個帳號：**請求帳號**是 `cswap switch` 換的那個，也就是這份文件其他地方說的「目前帳號」，對話用它的額度，**釘住的帳號**只管 Remote Control 與 Artifacts。釘住時 `~/.claude.json` 的 `oauthAccount` 寫的是釘住的帳號，所以拿它當請求帳號會認錯人。
+
+有幾處為了不讓每一步都呼叫 `cswap list`，要自己認出請求帳號：compact 開始時記下帳號 (故事 7)、`/smart-compact-skip` 判斷有沒有過期、預算與用量 hint 的對照，以及 statusline 顯示的帳號名稱。它們用 `common-helpers.sh` 裡同一段規則：
+
+- **有沒有釘**：照 cswap 自己的判斷。cswap 的資料目錄 (`$XDG_DATA_HOME/claude-swap`，開頭的 `~` 跟 cswap 一樣展開成家目錄，沒設或展開後不是絕對路徑時是 `~/.local/share/claude-swap`) 要有 `pin-proxy/`，而且其中有 `pin-identity.json`，或 `settings.json` 蓋上 `settings.local.json` 之後 `remoteControl.pinnedEmail` 有值而且沒有 `pin-cleared`。只看 `pin-proxy/` 不夠，因為 `cswap pin --clear` 之後它還在
+- **是哪個帳號**：`sequence.json` 的 `activeAccountNumber` 指到的那一筆。用編號找，所以兩個帳號 email 相同、組織不同時也認得對
+- **照舊讀 `~/.claude.json` 的情況**：沒有釘、沒裝 cswap、`sequence.json` 讀不到或對不出帳號，以及設了 `CLAUDE_CONFIG_DIR` 的 session，因為它有自己的登入，cswap 不讓它走 pin
+- **成本**：沒有釘時只多檢查檔案在不在，不多跑 `jq` 或 Python。例外是清掉釘選後留下 `pin-proxy/` 的機器，每次要讀一次 cswap 的設定檔才知道沒有釘
+
+**釘帳號時換帳號用 `cswap switch`，不要在 Claude Code 裡用 `/login`。** `/login` 之後 `cswap list` 馬上認得新的登入，`sequence.json` 卻要到下一次 cswap 切換才更新。在那之前上面幾處仍把舊帳號當成請求帳號，所以 statusline 顯示舊帳號的名稱、`/smart-compact-skip` 拿舊帳號判斷，compact 因用量上限失敗時也可能不寫用量 hint。這個缺口是接受下來的，因為要補就得每一步問 `cswap list`，而它有時要連網查用量。
+
+### cswap 記下的「被拒絕」在恢復時間之前算成 100% 的窗口
+
+釘帳號之後，請求經過 pin 在本機的代理。請求因用量上限被拒絕時，代理在 cswap 記一筆 `usage.rejected`，`resetsAt` 是恢復的時間。這時百分比仍是舊的，讀取時間卻是剛剛，只看百分比會以為這個帳號剛查過、還很空，而且用量 hint 也因為比它舊而不算數。代理不是唯一的來源，打開 cswap 的 `usage.headerProbe` (預設關) 時，cswap 查 setup-token 帳號的用量被拒絕也會記一筆，所以沒有釘帳號的機器也套用同一套規則。
+
+helper 因此照 cswap 自己的做法，把它當成 5 小時與 7 天以外的第三個窗口，用量是 100%：
+
+- 到 `resetsAt` 加 120 秒緩衝之前，這個帳號算用完，不當切換目標，等待時間跟其他用完的窗口取最晚的。`resetsAt` 沒有值時算用完，但不知道何時恢復
+- 目前帳號已經被拒絕時，`planned` 查詢把它的分數當 0
+- 目前帳號的 `usageStatus` 不是 ok 時，`lastGoodUsage` 裡的 `rejected` 也算，只是沒有 `resetsAt` 的不算，因為它永遠不會過期
+- 印出來的百分比照 cswap 原樣，不改成 100
+- `current` 那一行只在被拒絕還有效時，最後多一個欄位 `rejected`
+
+代理遇到任何額度用完都記 `rejected`，cswap 又不說是哪個額度，所以某個模型自己的週額度用完，整個帳號也算用完。釘帳號時，例如 Fable 的週額度用完而 5 小時與 7 天都還沒滿，這台機器上的 session 都會照帳號用完處理，compact 完切到別的帳號。沒有帳號能切時全部停下，statusline 可能顯示要等好幾天，實際上約 15 分鐘後 cswap 重新查用量就恢復，之後那個模型再被拒絕又會重來一次。組織拒絕存取的 403 也會讓代理記一筆，恢復時間固定是 15 分鐘後，帳號同樣算用完。
+
 ### 函式庫依「誰會呼叫」分成五個檔，statusline 只讀其中一個
 
 函式庫依「誰會呼叫」分成五個檔，間接呼叫也算，也就是 statusline 呼叫 B、B 呼叫 A 時，A 要放在 statusline 讀得到的檔裡。只有一支 script 用的函式放在那支 script 裡 (例如只有 CLI 用的、把使用者給的名稱對到 session 的函式在 `smart-compact` 裡)
 
 | 檔案 | 部署到 | 放什麼 | 誰 source 它 |
 |---|---|---|---|
-| `common-helpers.sh` | `~/.claude/` | statusline 也要用的：路徑 (暫存目錄只在這裡算)、狀態檔的讀取與 phase 的寫入、phase 顯示與逾時規則 (兩個流程的逾時表只有這一份)、登記板的讀取與欄位清單、名單檔、進度檔的數量與預算、程序與 tmux 的判斷，以及 statusline 也讀的常數 | `statusline.sh`、`smart-compact-common.sh` |
+| `common-helpers.sh` | `~/.claude/` | statusline 也要用的：路徑 (暫存目錄只在這裡算)、狀態檔的讀取與 phase 的寫入、phase 顯示與逾時規則 (兩個流程的逾時表只有這一份)、登記板的讀取與欄位清單、名單檔、進度檔的數量與預算、程序與 tmux 的判斷、認出請求帳號的規則，以及 statusline 也讀的常數 | `statusline.sh`、`smart-compact-common.sh` |
 | `smart-compact-common.sh` | `~/.claude/` | 兩個流程與 CLI 共用的常數與文字、context 與 cache 熱度的 transcript 掃描、狀態檔寫入與鎖、程序與 prompt 的判斷、讀 hook 輸入的欄位、hook 輸出的 JSON、流程的結束碼包裝。它依序 source `common-helpers.sh` 與下面三個檔 | entry hook、兩個流程、CLI |
 | `smart-compact-input-field.sh` | `~/.claude/` | 輸入框的判斷、送鍵、輸入框草稿的暫存 (Ctrl+S)、送出輸入框草稿與 hook 端的擋下、貼上、被擋下的 prompt 的比對與放回 | `smart-compact-common.sh` |
 | `smart-compact-round.sh` | `~/.claude/` | 失敗清單、點名、登記板的寫入與切換權、nudge、窗口 reset 後結束一輪 | `smart-compact-common.sh` |
@@ -46,7 +73,7 @@ spec B 寫的是「兩支 hook 合併成一支、一個狀態機」，程式碼�
 - **相依只往一個方向**：gate 可以呼叫 round、input-field 與 common，round 可以呼叫 input-field 與 common，input-field 只呼叫 common。所以擋到一輪結束的等待要呼叫 gate 而放在 gate，失敗清單要被交回切換權的程式呼叫而放在 round
 - **statusline 可以單獨安裝**：它只 source `common-helpers.sh`，`tasks/statusline.yml` 只部署這個檔與 `hwap-helper.sh`，其他四個檔由 `tasks/smart-compact.yml` 部署。entry hook 與 CLI 執行之前都檢查五個函式庫檔讀得到，讀不到時印出缺的檔名並以 1 結束。兩個流程單獨執行時也一樣，載入不了函式庫就印出訊息並以 1 結束，讓使用者看得出 hook 壞了
 - **部署順序**：`tasks/smart-compact.yml` 先部署四個新檔、hook 與 CLI，最後才換掉 `common-helpers.sh`，`tasks/main.yml` 也把它排在 `statusline.yml` 前面。從拆檔之前的版本升級時，舊的 hook 與 CLI 只 source `common-helpers.sh`，先換掉它的話，舊程式會找不到搬走的函式 (例如 gate)
-- **部署空檔裡的新 hook**：換掉 `common-helpers.sh` 之前，新的 hook 與 CLI 會讀到舊的 `common-helpers.sh`。舊版的 `common-helpers.sh` 把狀態檔讀進 `IC_*`，新程式讀寫的是 `SC_*`，照樣寫回的話會把整份狀態寫成預設值。所以 `smart-compact-common.sh` 載入後檢查它需要的最新函式、最新的狀態欄位 (`progress`) 與最新的登記板欄位 (`forced`) 在不在，比它早的版本單獨部署過的 `common-helpers.sh` 也擋得住，不在就印出 `smart-compact: common-helpers.sh is older than smart-compact-common.sh` 並以 1 結束，什麼都不寫
+- **部署空檔裡的新 hook**：換掉 `common-helpers.sh` 之前，新的 hook 與 CLI 會讀到舊的 `common-helpers.sh`。舊版的 `common-helpers.sh` 把狀態檔讀進 `IC_*`，新程式讀寫的是 `SC_*`，照樣寫回的話會把整份狀態寫成預設值。所以 `smart-compact-common.sh` 載入後檢查它需要的函式 (算進度檔數量的與認請求帳號的)、最新的狀態欄位 (`marker_up`) 與最新的登記板欄位 (`forced`) 在不在，比它早的版本單獨部署過的 `common-helpers.sh` 也擋得住，不在就印出 `smart-compact: common-helpers.sh is older than smart-compact-common.sh` 並以 1 結束，什麼都不寫
 - **部署前就在等的舊程序**：部署之前就在等名單的 gate 跑的是舊程式，它寫回登記板時會丟掉 `forced`，也不認得放行標記，所以那一輪可能不適用故事 15 的放行，或在放行之後重開一輪。這只會退回舊的行為 (一直等到名單清空或使用者介入)，重開 session 之後就恢復
 - **部署空檔裡的舊 statusline**：`statusline.yml` 換上新的 statusline 之前，舊的 statusline 讀到新的 `common-helpers.sh`。它讀的 `IC_*` 不存在，在 `set -u` 底下中斷而只印出第一行。這只影響顯示，而且只持續到同一次 role 執行換上新的 statusline 為止
 - **函式庫沒有頂層程式**：五個檔只定義常數與函式，不設 `set`、trap，不讀 stdin，也不 `exit`，因為 statusline 在 `set -u` 底下 source `common-helpers.sh`，測試也直接 source 它們來呼叫函式。兩個流程與 CLI 被 source 時，在讀 stdin 或分派指令之前就 `return 0`
@@ -324,6 +351,7 @@ role 部署 `~/.local/bin/claude-tmux`、zsh 片段 `65-claude-tmux.zsh` (`alias
 - **紅字行 `Couldn't switch to <email>, <email>`**：這一輪有切換失敗的帳號 (故事 16)，而且這個 session 在等名單 (包括 gate 因為名單而暫停) 或 phase 是 `waiting` 時顯示，列出全部失敗的帳號。email 從 cswap 的帳號清單對應，對不到的那個帳號寫 `account <編號>`，例如 `Couldn't switch to a@example.com, account 3`，清單讀不到時全部寫編號。清單裡有兩個帳號是同一個 email (不同組織) 時，email 後面接 ` (account <編號>)`。超過終端機寬度 (Claude Code 給的 `COLUMNS`) 減 4 欄 (Claude Code 在兩側留的空間) 時截掉並接 `…`，跟其他行被 Claude Code 截掉的樣子相同
 - **黃字行 `Your message wasn't resent: your earlier unsent text is above it in the box`**：強制 compact 之後，被擋下的 prompt 因為框上方可能藏著暫存位放回來的內容 (暫存過的輸入框草稿或使用者自己的暫存草稿)而沒有自動送出時顯示 (〈由使用者的 prompt 觸發時 prompt 被擋下…〉的〈框太高〉)。使用者那時只看到框裡有自己的 prompt 卻沒被送出，這一行告訴他原因：上面還有之前沒送出的文字，要自己整理後再送。使用者下一次送出訊息 (背景程序完成這類交回來的訊息不算) 或這個 session 下一次 compact 開始時消失。截斷規則跟紅字行相同
 
+- **第二行的帳號名稱**：請求帳號的 cswap 別名，沒有別名就是 email，怎麼認見〈釘帳號時，請求用的帳號以 cswap 為準…〉
 - **第二行的 context `<已用>/<窗口> (<百分比>%)`**：百分比直接用 Claude Code 給的 `context_window.used_percentage`，2.1.336 起是對 auto-compact 窗口的比例 (關掉 auto-compact 時是對完整窗口)，所以看得出離 auto-compact 還有多遠。Claude Code 不給窗口本身，所以 `<窗口>` 由 statusline 推算，讓它跟百分比用同一個分母，依序是：
   - auto-compact 關掉時 (`DISABLE_COMPACT` 或 `DISABLE_AUTO_COMPACT` 有值，或 `~/.claude/settings.json` 的 `autoCompactEnabled` 是 `false`) 用 `context_window_size`，因為這時百分比一律是對完整窗口，就算設了 `CLAUDE_CODE_AUTO_COMPACT_WINDOW` 也一樣。輸入沒有 `used_percentage` (舊版) 時也用 `context_window_size`
   - 設了 `CLAUDE_CODE_AUTO_COMPACT_WINDOW` 就用它
@@ -355,7 +383,7 @@ phase `waiting` 有兩種，第二行的 Paused 文字就是分辨的方法：
    - **只有剛把單位標成做完的那次呼叫**：讀進度檔、寫 `todo` 或 `start` 列、把本來就是 `done` 的單位再寫一次都不算。做完的是哪一個單位從指令裡 `log.sh` 的參數認，不只比做完的數量，因為兩個 subagent 幾乎同時完成時，其中一個的數量可能已經被另一個的 hook 記走。參數看得出編號而看不出結果時 (例如結果放在變數裡)，看進度檔裡那個單位是不是剛變成 `done`，編號和結果都看不出時才退回比數量
    - **文字只進那個 subagent 的對話**：2.1.358 實測 (e2e 情境 `planned-sub-pause`、`planned-sub-pause-two`)，主 agent 收不到，所以這段文字不要求寫標記 (subagent 寫了也沒有作用)
    - **沒有單位的 subagent 不受影響**：例如只做 review 的 subagent 不會把單位標成做完，照常做到它自己結束
-5. **`armed` 期間持續重新評估**：之後每完成一個單位，預算仍不超過 1 就再注入一次暫停指示，因為使用者的 prompt 或 compact 可能讓 agent 忘了。主 agent 的每個 tool call 也會用不呼叫 cswap 的方式 (`~/.claude.json` 的帳號加上 statusline 寫的用量 hint 檔，讀不到 hint 時才問 helper 的 `current`) 看帳號或窗口的 reset 有沒有變，有變就重新算預算。預算超過 4 (`SMART_COMPACT_CANCEL_UNITS`，例如窗口 reset 了)，或 tmux 不見了，就回到 `standby` 並注入 `SMART_COMPACT_CANCEL_TEXT`，也就是「這次的 compact 已經取消，不需要停下了…」，並說因為這次暫停而停下、單位還沒做完的 subagent 要用 `SendMessage` 叫同一個接著做，之後才回報停下的也一樣。這段文字在主 agent 沒收到過暫停指示時也看得懂，因為 subagent 的 tool call 可能在主 agent 還沒收到暫停指示時就讓流程進入又離開 `armed`。預算是 2 到 4 時維持 `armed` 但不再注入
+5. **`armed` 期間持續重新評估**：之後每完成一個單位，預算仍不超過 1 就再注入一次暫停指示，因為使用者的 prompt 或 compact 可能讓 agent 忘了。主 agent 的每個 tool call 也會用不呼叫 cswap 的方式 (請求帳號加上 statusline 寫的用量 hint 檔，讀不到 hint 時才問 helper 的 `current`) 看帳號或窗口的 reset 有沒有變，有變就重新算預算。預算超過 4 (`SMART_COMPACT_CANCEL_UNITS`，例如窗口 reset 了)，或 tmux 不見了，就回到 `standby` 並注入 `SMART_COMPACT_CANCEL_TEXT`，也就是「這次的 compact 已經取消，不需要停下了…」，並說因為這次暫停而停下、單位還沒做完的 subagent 要用 `SendMessage` 叫同一個接著做，之後才回報停下的也一樣。這段文字在主 agent 沒收到過暫停指示時也看得懂，因為 subagent 的 tool call 可能在主 agent 還沒收到暫停指示時就讓流程進入又離開 `armed`。預算是 2 到 4 時維持 `armed` 但不再注入
 6. **agent 停下，`armed` → `stopped`**：`Stop` 事件時，`last_assistant_message` 最後一個非空行去掉空白後等於 `[[STOP_FOR_COMPACT]]`，而且 `background_tasks` 與 `session_crons` 都是 `[]`，phase 變成 `stopped`，第三行顯示 `[stopped]`，有 pause 旗標時改成進入 `paused` (故事 20)。少了標記或還有背景工作，就維持 `armed`。
 
    取消的指示還沒送到，agent 就照原本的指示停下時，`Stop` hook 不讓它停，把取消的指示當場交給它，同一個回合接著做。需要這一條，是因為 subagent 的 tool call 算出要取消時，流程馬上回到 `standby`，而取消的指示要等主 agent 下一次呼叫 tool，或下一個回報叫醒它，才帶得出去。流程在主 agent 寫回答的途中才算出要取消的話，它可能寫上標記就停，兩者都還沒發生，這時它在等系統叫它繼續，而 `standby` 什麼都不會送，工作就停在那裡。所以 `standby` 還存著 `cancel` 時，計畫流程對有標記的 `Stop` 輸出 `additionalContext`，內容是 `SMART_COMPACT_CANCEL_TEXT`，Claude Code 收到就不結束回合，把它交給模型，畫面上顯示「Stop hook says: …」(2.1.358 實測，e2e 情境 `planned-cancel-queued-stop`)。取消是使用者在 `armed` 時下 `/smart-compact-skip` 造成的也一樣。回報在取消排進去之後才到達時，取消跟著回報送出，不必等到 `Stop` (e2e 情境 `planned-cancel-queued`、`planned-skip-queued`)。`Stop` 送出時：
@@ -645,7 +673,7 @@ handback (四種開頭見故事 2〈由 handback 觸發時不擋，只要求停�
 ### 三個使用者指令只作用在計畫切換
 
 - **`/smart-compact-pause`**：先不要 compact。在任何 phase 都設 pause 旗標，`stopped` 時立刻進入 `paused`，`armed` 時等 agent 停下才進入，`standby` 時留到下一次計畫切換，`to-compact` 之後的 phase 只設旗標，這次的 compact 照常進行。細節見故事 20
-- **`/smart-compact-skip`**：取消這個窗口的計畫切換，強制切換照舊。跟 pause 一樣由 hook 處理並 block，模型看不到也不跑回合，`dirty` 不加，指令後面多打的文字照故事 20 步驟 3 打回框裡，強制流程看到它什麼都不做。agent 還在做事時下的是例外，它不擋，見下面〈agent 還在做事時下的 skip 讓它接著做，停下之後才下的不會〉。hook 記下 `skip=1` 與這個窗口，也就是 suppress 用的帳號與窗口鍵：helper 的 `current` 加上預算依據的窗口。算不出窗口時，流程進行中用 `armed_*`，否則用 statusline 讀的帳號與 hint 的 5 小時窗口，讓 skip 一樣會結束。依當下的 phase：
+- **`/smart-compact-skip`**：取消這個窗口的計畫切換，強制切換照舊。跟 pause 一樣由 hook 處理並 block，模型看不到也不跑回合，`dirty` 不加，指令後面多打的文字照故事 20 步驟 3 打回框裡，強制流程看到它什麼都不做。agent 還在做事時下的是例外，它不擋，見下面〈agent 還在做事時下的 skip 讓它接著做，停下之後才下的不會〉。hook 記下 `skip=1` 與這個窗口，也就是 suppress 用的帳號與窗口鍵：helper 的 `current` 加上預算依據的窗口。算不出窗口時，流程進行中用 `armed_*`，否則用請求帳號與它的 hint 的 5 小時窗口，讓 skip 一樣會結束。依當下的 phase：
   - `standby`：只記下 skip，理由是 `SMART_COMPACT_SKIP_REPLY`
   - `armed`：回到 `standby`，主 agent 下一次的 `PostToolUse`，或叫醒它的 handback 那次 `UserPromptSubmit`，注入取消指示 (`SMART_COMPACT_CANCEL_TEXT`)，agent 不會停下 (`_ARMED`)。agent 在那之前就照原本的指示停下時，由那次 `Stop` 送出，agent 接著做 (故事 1 步驟 6)
   - `stopped`、`paused`：回到 `standby`，不設 suppress (`_STOPPED`)，也不送「繼續」，agent 停在那裡等使用者開口
@@ -780,7 +808,8 @@ compact 失敗之後，這一輪就不再管這個 session 的 compact，跟 con
 
 - 登記板記 `skipped`，其他 session 不等它，也不再送 `/compact` 給它
 - 照原本的規則切帳號 (沒有帳號能用就等)，切完不補 compact
-- `/compact` 的錯誤寫著撞到用量上限 (`You've hit your … limit`) 時，目前的帳號就是用完了，不管 cswap 上次讀到多少。切換中的流程在問 helper 之前，把那個窗口以 100% 寫進用量 hint 檔 (週上限寫 7 天窗口，其他寫 5 小時窗口)，helper 就回 `switch` 或 `wait`。寫的是送出摘要請求的那個帳號，也就是 `PreCompact` 時從 `~/.claude.json` 記下的那一個。處理失敗時登入的已經是別的帳號就什麼都不寫，因為別人已經切過了，而把新帳號標成用完會讓它再被切走。計畫切換是在到門檻之前 compact 的，摘要請求本身就可能把用量推到滿而 cswap 還沒讀到，少了這一步會沒切帳號就叫 session 接著做
+- `/compact` 的錯誤寫著撞到用量上限 (`You've hit your … limit`) 時，目前的帳號就是用完了，不管 cswap 上次讀到多少。切換中的流程在問 helper 之前，把那個窗口以 100% 寫進用量 hint 檔 (週上限寫 7 天窗口，其他寫 5 小時窗口)，helper 就回 `switch` 或 `wait`。寫的是送出摘要請求的那個帳號，也就是 `PreCompact` 時記下的請求帳號 (見〈釘帳號時，請求用的帳號以 cswap 為準…〉)。處理失敗時請求帳號已經換成別的就什麼都不寫，因為別人已經切過了，而把新帳號標成用完會讓它再被切走。計畫切換是在到門檻之前 compact 的，摘要請求本身就可能把用量推到滿而 cswap 還沒讀到，少了這一步會沒切帳號就叫 session 接著做
+- 目前帳號的 `rejected` 還有效時 (`current` 最後多一個欄位) 不寫 hint 檔，因為 helper 已經照真正的恢復時間把它算成用完。這時錯誤文字的窗口與時間不能信。釘帳號時，Claude Code 看到的拒絕是本機的代理轉回來的，代理填的是所有被拒絕的帳號裡最早恢復的那一個的窗口與另外算的時間，不一定是送出請求的這個帳號的。所以這個帳號用完的是 5 小時窗口時，訊息可能寫成每週上限，反過來也會，而照文字寫可能把還沒滿的 7 天窗口標滿
 - 其他錯誤 (例如伺服器 500) 不寫 hint 檔，切不切照原本的規則
 - 本來 compact 完要送「繼續」的 session，改送 `SMART_COMPACT_FAILED_TEXT`：「compact 失敗了，系統已經直接切換帳號。先前要你停下、等 compact 的指示已經失效，請從剛才停下的地方接著做。」停下指示與「compact 之後系統會叫你繼續」還留在對話裡，只送「繼續」收不回它
 - 被別的 session 代送 `/compact` 的閒置 session 什麼都不送。使用者自己的 `/compact` 失敗而沒有在切帳號時什麼都不做
@@ -788,7 +817,7 @@ compact 失敗之後，這一輪就不再管這個 session 的 compact，跟 con
 
 怎麼判斷這次 compact 真的失敗了，根據的是下面這些行為，都在 Claude Code 2.1.358 接假 API 實測過：
 
-- `PreCompact` 時把這次的 `prompt_id`、transcript 大小、`trigger` 與登入中的帳號記在 session 目錄的 `smart-compact-compacting`，`PostCompact` 刪掉它
+- `PreCompact` 時把這次的 `prompt_id`、transcript 大小、`trigger` 與請求帳號記在 session 目錄的 `smart-compact-compacting`，`PostCompact` 刪掉它
 - 做摘要的 agent 失敗時會發出 `StopFailure`，帶 `agent_id` 而沒有 `agent_type` (一般 subagent 兩個都帶，主回合兩個都不帶)，`prompt_id` 跟 `PreCompact` 的相同
 - 只看這個事件不夠，因為 context 太長時第一次摘要失敗也會發出它，Claude Code 丟掉最舊的訊息重試之後又成功。所以 `/compact` 要等到 transcript 在那之後出現 `Error during compaction:` 的紀錄才算失敗。hook 執行時這筆紀錄不一定寫好了，entry hook 就在裡面等，`PostCompact` 先到就結束，最多等 900 秒
 - 自動 compact 不寫這筆紀錄，改看主回合：摘要 agent 的 `StopFailure` 之後，同一個 `prompt_id` 的主回合也發出 `StopFailure` 才算失敗。只有摘要失敗而主請求成功時，回合照常做完，不處理
@@ -1411,4 +1440,5 @@ pid   專案      Claude                     context  cache     smart compact   
 - **沒有真實 session 的端到端測試**：多 session 的行為都是在 Docker 裡用 hook 的 seam 模擬的，也就是用幾個 `sleep` 程序當成活著的 session，換掉 session 紀錄與 transcript 的目錄寫出假的紀錄。沒有開兩個真的 Claude Code session 實測過一輪，真實環境的試用由使用者在部署後決定
 - **model 是否照停下的指示做**：e2e 的 Messages API 是假的，subagent 的回答照腳本走。`planned-sub-*` 情境證明的是指示出現在那個 subagent 的下一個請求、主 agent 收到它該收到的文字、`SendMessage` 叫得回同一個 subagent，沒有證明真的 model 收到後會停下並回報
 - **Claude Code 的內部行為**：session 紀錄、transcript 的 `api-request` 與 `away_summary` 紀錄、對話框的按鍵行為都沒有公開文件，是 2026-12-03 從 Claude Code 2.1.335 查到的。`history.jsonl` 的格式與 `/btw` 寫它的時機是 2026-12-12 對 2.1.336 實測的。新版本改了格式時點名會退回單一 session (故事 13)，`history.jsonl` 看不懂時 cache 熱度只看 transcript，但如果欄位還在而意思變了，可能等錯或送錯 session。回合進行中送出的 slash command 在回合結束後馬上執行，是 2026-12-31 對 2.1.358 實測的，新版本隔得更久時，做事時下的 skip 就跟停下之後才下的一樣 (故事 4)。`UserPromptSubmit` 拿到的 prompt 格式 (`<pasted_content>`、`attachments[].file_path`)、hook block 時 Claude Code 把 prompt 連 placeholder 與圖片原樣放回框裡，以及閒著時一個 `UserPromptSubmit` hook 還在跑時不跑別則 prompt 的 hook，都沒有公開文件。前兩項是 2026-12-19 對 2.1.351 實測的，最後一項是 2026-12-21 對 2.1.353 重測的 (故事 2)，e2e 在 2.1.353 都通過。新版本改了這些時，送出輸入框草稿可能放不回框裡 (hook 擋下時另存的完整 prompt 備份仍在 session 目錄)
+- **cswap 沒有公開文件的格式**：認請求帳號與判斷被拒絕時，程式讀 cswap 的 `sequence.json`、`pin-proxy/`、`pin-cleared`、設定檔，以及 `cswap list --json` 的 `usage.rejected`。role 裝的是 1.9.0 以上的版本，e2e 測的是 1.9.0。新版本改了前幾個檔案而讓程式認不出來時，會退回讀 `~/.claude.json` 的帳號，釘帳號時那是釘住的帳號。不再給 `usage.rejected` 時，就看不出帳號剛被拒絕
 - **hook 擋住時 statusline 會不會重繪**：這由 Claude Code 決定，這份文件描述的是重繪時會看到什麼

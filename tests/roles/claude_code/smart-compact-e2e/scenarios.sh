@@ -2388,7 +2388,10 @@ s_planned_from_empty() {
     "$(_heard main '"繼續"' "$pause") $(_heard main '"繼續"' "$(H SMART_COMPACT_CANCEL_TEXT)")"
   eq "in all, compacted once, switched once and went on once" "1 1 1" \
     "$(compacts) $(grep -c ' cswap switch ' "$E/cswap.log") $(turns | grep -c '"繼續"')"
-  eq "one line of history for each finished unit" 5 "$(cat /tmp/claude-"$(id -u)"/*/smart-compact-unit-history | wc -l)"
+  # (units done, account and 5-hour cost of each line. An account's first line has no cost: nothing to compare it with)
+  local a1=account1@example.com-personal a2=account2@example.com-personal
+  eq "one line of history for each finished unit, with what it cost" "1:$a1:- 2:$a1:15 3:$a1:15 4:$a1:15 5:$a2:-" \
+    "$(awk -F'\t' '{print $3 ":" $4 ":" $10}' /tmp/claude-"$(id -u)"/*/smart-compact-unit-history | paste -sd' ')"
 }
 
 case "$SCEN" in

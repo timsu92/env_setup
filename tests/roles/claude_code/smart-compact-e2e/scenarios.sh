@@ -786,22 +786,54 @@ _unit_cost() {
   key="$(source "$E/env.sh"; "$CL/hwap-helper.sh" current | cut -d' ' -f2)"
   printf '1\tL\t1\t%s\t10\t0\t10\t0\t0\t%s\t-\t1\t10\t0\t1\t10\t0\n' "$key" "$1" > "$(dirname "$(dirname "$f")")/smart-compact-unit-history"
 }
-# _stop_before_cancel: a cancel is queued when the report wakes the agent. It stops as it was told, with no tool call to
-# bring it the cancel, and idle_prompt sends 繼續.
+# _answers <seconds:marker|text:...|tool:...>...: the agent's answers from now on, the last one again and again
+MARK='[[STOP_FOR_COMPACT]]'
+_answers() {
+  local a w out=''
+  for a in "$@"; do
+    w="${a#*:}"
+    case "$w" in
+      marker) w="$(jq -nc --arg t "$MARK" '{text: $t}')" ;;
+      text:*) w="$(jq -nc --arg t "${w#text:}" '{text: $t}')" ;;
+      tool:*) w="$(jq -nc --arg t "${w#tool:}" '{tool_cmd: $t}')" ;;
+    esac
+    out+="$(jq -c --argjson d "${a%%:*}" '. + {delay: $d}' <<< "$w")"$'\n'
+  done
+  jq -sc --argjson t "${TOKENS:-50}" '{input_tokens: $t, answers: .}' <<< "$out" > "$E/ctl.new" && mv "$E/ctl.new" "$E/ctl.json"
+}
+_armed() { { cat "$f"; printf '%s\n' phase=armed kind=planned "phase_at=$(date +%s)" "$@"; } > "$f.tmp" && mv "$f.tmp" "$f"; }
+_told() { req_has "$(H SMART_COMPACT_CANCEL_TEXT)"; }
+_not_told() { ! _told; }
+_last_stop() { events Stop '[.last_assistant_message, .stop_hook_active] | map(tostring) | join(" ")' | tail -n1 | tr -d '"'; }
+# _sent_on <stops before the marker's>: the agent stopped as it was told and heard of the cancel instead: the same turn
+# goes on with a tool call, ends as any turn, and idle_prompt types nothing
+_sent_on() {
+  local n="$1" i
+  i="$(_idles)"
+  wait_event 50 Stop $((n + 2)) || bad "$SCEN" "Stop" "$(nevents Stop) stops: the turn did not go on"
+  eq "it stopped as it was told" "$MARK" "$(events Stop .last_assistant_message | sed -n "$((n + 1))p" | tr -d '"')"
+  ok "the model was told of the cancel" _told
+  ok "it went on in the same turn, with a tool call" test \
+    "$(jq -r 'select(.hook_event_name == "Stop" or .hook_event_name == "PostToolUse") | .prompt_id' "$E/events.log" | tail -n 3 | sort -u | wc -l)/$(events PostToolUse .tool_input.command | tail -n1)" = '1/"echo went on"'
+  eq "then it stopped as usual" "all done true" "$(_last_stop)"
+  snap sent-on
+  ok "the screen shows it as something the hook says, not as an error" screen_has "Stop hook says:"
+  e2e_wait 20 _at_least_idles $((i + 1)) || bad "$SCEN" "idle_prompt" "none after the turn"
+  sleep 2
+  snap after
+  ok "not compacted, no 繼續, the flow is over, no cancel left" test \
+    "$(compacts) $(turns | grep -c '"繼續"') $(state | grep -cx -e phase=standby -e pending_inject= -e suppress=0)" = "0 0 3"
+}
+# _stop_before_cancel: a cancel is queued when the report wakes the agent, which stops as it was told, with no tool call
+# to bring it the cancel
 _stop_before_cancel() {
   local n
   ok "standby with the cancel queued" test "$(state | grep -cx -e phase=standby -e pending_inject=cancel)" = 2
   n="$(nevents Stop)"
-  ctl '{"text": "[[STOP_FOR_COMPACT]]"}'
+  _answers 0:marker "0:tool:echo went on" "0:text:all done"
   touch "$E/report.go"
-  wait_event 50 Stop $((n + 1)) || bad "$SCEN" "Stop" "the message started no turn"
-  ctl '{}'
+  _sent_on "$n"
   ok "the message reached the model" _got_report "REPORT one is done"
-  ok "the answer was the marker, with no tool call" test "$(events Stop .last_assistant_message | tail -n1)/$(nevents PostToolUse)" = '"[[STOP_FOR_COMPACT]]"/0'
-  ok "繼續 went out" e2e_wait 30 _cont_sent
-  e2e_wait 20 idle
-  snap after
-  ok "not compacted, the flow is over, no cancel left" test "$(compacts) $(state | grep -cx -e phase=standby -e pending_inject= -e suppress=0)" = "0 3"
 }
 # the budget rose while the agent waited: 17 units
 s_planned_cancel_queued() {
@@ -816,7 +848,7 @@ s_planned_skip_queued() {
   local f
   _planned_peer || return
   _unit_cost 40
-  { cat "$f"; printf '%s\n' phase=armed kind=planned; } > "$f.tmp" && mv "$f.tmp" "$f"
+  _armed
   submit "/smart-compact-skip"
   e2e_wait 10 _state_has '^skip=1$' || bad "$SCEN" "skip" "not taken"
   _stop_before_cancel

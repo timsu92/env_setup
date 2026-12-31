@@ -25,7 +25,7 @@ SMART_COMPACT_HISTORY_PER_ACCOUNT=20
 # Texts, single-quoted: they contain backticks and CJK.
 SMART_COMPACT_PAUSE_TEXT='目前用量接近上限，系統會在你停下之後壓縮對話並切換帳號。請等正在跑的 subagent 與背景指令做完，自己做到一半的單位先做完，單位列到一半就先列完，不要再派新的 subagent，也不要開始下一個單位。沒有東西在跑、手上也沒有做到一半的事，就直接停下。如果有需要使用者決定或確認的事項，請先記著並等使用者詢問時提問，不要等待回答。完成後，在最後一則訊息的最後一行單獨寫上 `[[STOP_FOR_COMPACT]]`，然後停止，不要再呼叫工具。停下之後如果又被別的 session 的訊息或 subagent 的回報叫醒，處理完一樣在最後一行寫上 `[[STOP_FOR_COMPACT]]` 再停下，直到系統壓縮對話或叫你繼續為止。系統預期停止時沒有任何的 subagent、shell、timer、monitor、`/loop`執行中，因此如果有需要在 compact 後使用的請先讓他跑完，或是先讓系統 compact 後再重新執行。'
 SMART_COMPACT_PLANNED_COMPACT_TEXT='使用者目前不在場，不知道上次查看之後發生了什麼事。摘要請保留這幾個單位過程中發現的事、完成了什麼與結果如何、還在背景執行的 subagent 與 shell，以及每一個還在等使用者回答的問題，讓使用者回來問的時候答得出來。compact 之後先讀進度檔，再依摘要接著做，不用先回報。'
-SMART_COMPACT_CANCEL_TEXT='用量已經恢復，不需要停下了。請忽略先前的暫停要求，繼續正常工作，不用寫 [[STOP_FOR_COMPACT]]。'
+SMART_COMPACT_CANCEL_TEXT='這次的 compact 已經取消，不需要停下了。請忽略先前的暫停要求，接著做原本的工作，不用寫 [[STOP_FOR_COMPACT]]。'
 
 # What /smart-compact-pause answers (the block reason, shown to the user only), by where the flow is.
 SMART_COMPACT_PAUSE_REPLY_STANDBY='smart compact：下一次計畫切換會暫停在 compact 之前'
@@ -1006,9 +1006,9 @@ __on_post_tool_use() {
     fi
     __lock "$LOCK" || return 0
     __state_read "$SDIR"
-    # The skip: while it holds nothing arms or stays armed; once the account or windows changed it is dropped.
-    if [ "$SC_skip" = 1 ] && ! __skip_holds "$key" "$r5" "$r7" "$tol"; then __skip_clear; fi
     if [ "$SC_phase" = standby ] && [ "$seen" = standby ] && __planned_owns; then
+      # The skip: no arming while it holds; once the account or windows changed it is dropped.
+      if [ "$SC_skip" = 1 ] && ! __skip_holds "$key" "$r5" "$r7" "$tol"; then __skip_clear; fi
       if [ "$SC_suppress" = 1 ] && ! __stored_suppress_holds; then
         __suppress_clear
       fi
@@ -1028,7 +1028,7 @@ __on_post_tool_use() {
         if __woken_turn; then again=1; fi
         __phase_set armed
       fi
-      if [ -z "$backend" ] || [ "$SC_skip" = 1 ] || { [ -n "$n" ] && [ "$n" -gt "$warn_at" ]; }; then
+      if [ -z "$backend" ] || { [ -n "$n" ] && [ "$n" -gt "$warn_at" ]; }; then
         __phase_set standby
         kind=cancel
       else
@@ -1068,30 +1068,33 @@ __trim() {
 # The agent stopped with the marker last and nothing in the background: armed -> stopped (or paused
 # with the pause flag). In stopped the marker is not needed in the turn a message started: a tool call that worked would
 # have left stopped, so the turn only answered that message, and a forgotten marker would keep the compact from ever
-# coming. Otherwise stopped goes back to armed, or to standby under the user's skip. The forced flow's stop request asks
-# for no marker, and it has already made the phase its own.
+# coming. Otherwise stopped goes back to armed. The forced flow's stop request asks for no marker, and it has already
+# made the phase its own.
+# With the marker the agent stops because it was told to, so a cancel it has not heard of yet sends it on in the same
+# turn, also with something in the background, which no compact threatens now. Not by stop_hook_active: another plugin's
+# Stop hook sets it too. The cancel is taken off the state first, so that the agent is sent on once.
 __on_stop() {
-  local last quiet=0 ok=0 from
+  local last quiet=0 ok=0 told=0
   last="$(__hook_field last_assistant_message | awk 'NF { l = $0 } END { print l }')"
   [ "$(__trim "$last")" = "$SMART_COMPACT_MARKER" ] || last=''
   [ "$(__trim "$(__hook_field background_tasks)")" = '[]' ] && [ "$(__trim "$(__hook_field session_crons)")" = '[]' ] && quiet=1
   [ -n "$last" ] && [ "$quiet" = 1 ] && ok=1
   __lock "$LOCK" || return 0
   __state_read "$SDIR"
+  if [ -n "$last" ] && [ "$SC_phase:$SC_pending_inject" = standby:cancel ]; then
+    SC_pending_inject=''
+    ! __state_write "$SDIR" || told=1
+    __unlock
+    [ "$told" = 0 ] || __emit_context Stop "$SMART_COMPACT_CANCEL_TEXT"
+    return 0
+  fi
   if [ "$SC_phase:$quiet" = stopped:1 ] && __woken_turn; then ok=1; fi
-  from="$SC_phase"
-  # A cancel still queued has not reached the agent, which stopped as it was told: that counts as a stop in armed, so
-  # that its idle_prompt compacts or sends 繼續.
-  [ "$from:$SC_pending_inject" != standby:cancel ] || from=armed
   if __planned_owns; then
-    case "$from:$ok" in
+    case "$SC_phase:$ok" in
       armed:1|stopped:1)
         if [ "$SC_pause" = 1 ]; then __phase_set paused; else __phase_set stopped; fi
         __state_write "$SDIR" ;;
-      stopped:0)
-        # (under the user's skip this stopped came from a queued cancel, which the agent still has not heard)
-        if [ "$SC_skip" = 1 ]; then __phase_set standby; SC_pending_inject=cancel; else __phase_set armed; fi
-        __state_write "$SDIR" ;;
+      stopped:0) __phase_set armed; __state_write "$SDIR" ;;
     esac
   fi
   __unlock
@@ -1152,7 +1155,7 @@ __planned_follower_owns() {
   [ "$SC_box_wait_pid" = "$BASHPID" ] && [ "$SC_phase_at" = "$PLANNED_FOLLOW_AT" ]
 }
 
-# idle_prompt while stopped: /compact, or 繼續 when the budget has room again or the skip holds. The box is checked last,
+# idle_prompt while stopped: /compact, or 繼續 when the budget has room again. The box is checked last,
 # right before the lock, so nothing slow sits between the check and the keys. A user reading the pane in
 # tmux's copy mode is waited for by a follower (__planned_copy_follow).
 __on_notification() {
@@ -1176,15 +1179,14 @@ __on_notification() {
 # takeover). rc 3, with nothing changed: the user is in tmux's copy mode and not idle in it for
 # SMART_COMPACT_TMUX_COPY_MODE_IDLE_SEC yet (once idle, the look leaves it).
 __planned_idle_go() {
-  local box acc='' budget n next text arm_at warn_at key='' r5='' r7='' tol=''
+  local box acc='' budget n next text arm_at warn_at
   local -a PLANNED_BW=("$@")
   __get_cur
   [ -x "$__HELPER_PATH" ] && acc="$(__planned_ask accounts 2>/dev/null)"
   n=''
   case "$CUR" in
     error:*|'') ;;
-    *) budget="$(__budget_units "$(__hist_path)" "$CUR" "$acc")"; n="${budget%% *}"
-       read -r _ key _ r5 _ r7 _ _ _ tol _ <<< "$CUR" ;;
+    *) budget="$(__budget_units "$(__hist_path)" "$CUR" "$acc")"; n="${budget%% *}" ;;
   esac
   case "$n" in ''|*[!0-9]*) n='' ;; esac
   __thresholds
@@ -1195,6 +1197,11 @@ __planned_idle_go() {
     draft|queued) __planned_pause stopped || true; return 0 ;;
     *) __planned_takeover stopped 1 || true; return 0 ;;
   esac
+  if [ -n "$n" ] && [ "$n" -gt "$warn_at" ]; then
+    next=continuing text="$SMART_COMPACT_CONTINUE_TEXT"
+  else
+    next=to-compact text="/compact $SMART_COMPACT_PLANNED_COMPACT_TEXT"
+  fi
   __lock "$LOCK" || return 0
   __state_read "$SDIR"
   # A check that answered empty/placeholder resets inputbox_fail in this write
@@ -1208,12 +1215,6 @@ __planned_idle_go() {
     __state_write "$SDIR"
     __unlock
     return 0
-  fi
-  if [ "$SC_skip" = 1 ] && ! __skip_holds "$key" "$r5" "$r7" "$tol"; then __skip_clear; fi
-  if [ "$SC_skip" = 1 ] || { [ -n "$n" ] && [ "$n" -gt "$warn_at" ]; }; then
-    next=continuing text="$SMART_COMPACT_CONTINUE_TEXT"
-  else
-    next=to-compact text="/compact $SMART_COMPACT_PLANNED_COMPACT_TEXT"
   fi
   # (leaving stopped also ends a follower's wait: box_wait_pid back to 0, __phase_set)
   __phase_set "$next"

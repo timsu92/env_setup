@@ -378,10 +378,11 @@ hw_all "up-standby-keeps-suppress" "phase=queued kind=forced suppress=1 suppress
 # (the phase, its time, suppress*, pending_inject, the planned flow's other fields) and the switch is direct
 UP_ALL="phase kind phase_at skip suppress suppress_key suppress_win suppress_resets dirty armed_key armed_win armed_resets cheap_obs pending_inject woken stop_pending interrupted pc_pid progress"
 snap() { local k out=''; for k in $UP_ALL; do out+="$k=$(ic "$k") "; done; printf '%s' "$out"; }
+# (under the user's skip that phase would lead to a compact all the same: the flow ends as the command ends it)
 for ph in armed stopped; do
-  for kind in main sub prompt; do
+  for kind in main sub prompt; do for sk in '' -skip; do
     reset; box empty "2 1 0"; seq_set "switch 2" "switch 2" "switch 2"
-    ic_state phase=$ph phase_at=$((NOW - 50)) $UP_FIX cheap_obs="KA 1 2" skip=1 dirty=3 progress=/x/own.tsv woken=0a1b-2c
+    ic_state phase=$ph phase_at=$((NOW - 50)) $UP_FIX cheap_obs="KA 1 2" skip=$([ -z "$sk" ] && echo 0 || echo 1) dirty=3 progress=/x/own.tsv woken=0a1b-2c
     before="$(snap)"
     case "$kind" in
       main) FAKE_FAIL_SEND_KEYS=1 send PreToolUse --arg tool_name Bash ;;
@@ -389,19 +390,23 @@ for ph in armed stopped; do
       # (the forced flow alone: through the entry the planned flow would count the prompt)
       prompt) FAKE_FAIL_SEND_KEYS=1 flow forced UserPromptSubmit --arg prompt "fix it" ;;
     esac
-    ck "up-sendfail-$ph-$kind-restored" "$before" "$(snap)"
-    ck "up-sendfail-$ph-$kind-prompt-gone" "gone" "$([ -e "$SDIR/smart-compact-prompt" ] && echo kept || echo gone)"
-    ck "up-sendfail-$ph-$kind-direct" "cswap switch 2" "$(switched)"
-    ck "up-sendfail-$ph-$kind-quiet" "" "$(out)"
-  done
+    if [ -z "$sk" ]; then ck "up-sendfail-$ph-$kind-restored" "$before" "$(snap)"
+    else hw_all "up-sendfail-$ph-$kind-skip" "phase=standby kind= skip=1 suppress=0 pending_inject=$([ $ph = stopped ] || echo cancel) woken= dirty=3 armed_key=KA armed_win=5h armed_resets=111 progress=/x/own.tsv stop_pending=0 interrupted=0 pc_pid=0"; fi
+    ck "up-sendfail-$ph-$kind$sk-prompt-gone" "gone" "$([ -e "$SDIR/smart-compact-prompt" ] && echo kept || echo gone)"
+    ck "up-sendfail-$ph-$kind$sk-direct" "cswap switch 2" "$(switched)"
+    ck "up-sendfail-$ph-$kind$sk-quiet" "" "$(out)"
+  done; done
 done
 # /compact cannot be typed from paused: everything is put back, the flag too
-reset; box empty "2 1 0"; seq_set "switch 2" "switch 2" "switch 2"
-ic_state phase=paused pause=1 phase_at=$((NOW - 50)) $UP_FIX cheap_obs="KA 1 2" dirty=3 woken=
-before="$(snap) pause=$(ic pause)"
-FAKE_FAIL_SEND_KEYS=1 send PreToolUse --arg tool_name Bash
-ck "up-sendfail-paused-restored" "$before" "$(snap) pause=$(ic pause)"
-ck "up-sendfail-paused-direct" "cswap switch 2" "$(switched)"
+for sk in 0 1; do
+  reset; box empty "2 1 0"; seq_set "switch 2" "switch 2" "switch 2"
+  ic_state phase=paused pause=1 phase_at=$((NOW - 50)) $UP_FIX cheap_obs="KA 1 2" dirty=3 woken= skip=$sk
+  before="$(snap) pause=$(ic pause)"
+  FAKE_FAIL_SEND_KEYS=1 send PreToolUse --arg tool_name Bash
+  if [ $sk = 0 ]; then ck "up-sendfail-paused-restored" "$before" "$(snap) pause=$(ic pause)"
+  else hw_all "up-sendfail-paused-skip" "phase=standby kind= skip=1 pause=0 suppress=0 pending_inject= dirty=3"; fi
+  ck "up-sendfail-paused-direct-$sk" "cswap switch 2" "$(switched)"
+done
 # up-below-threshold: the conditions hold but the context is 1000 tokens: the planned flow's phase is not
 # upgraded (every field as it was, like after a failed /compact) and the switch is direct
 for ph in armed stopped; do
@@ -435,15 +440,16 @@ ck "ic-moved-on-keys" "" "$(keys)"
 # /smart-compact-skip ran after the upgrade and before the restore): the restore must not drop
 # it. The forced flow never writes skip, so whatever the file holds stays.
 for ph in armed stopped; do
+  pend="$([ $ph = stopped ] || echo cancel)"
   reset; box empty "2 1 0"; seq_set "switch 2" "switch 2" "switch 2"; ic_state phase=$ph $UP_FIX skip=0
   FAKE_FAIL_SEND_KEYS=1 FAKE_ON_SEND="sed -i 's/^skip=0\$/skip=1/' '$SDIR/smart-compact-state'" \
     send PreToolUse --arg tool_name Bash
-  ck "up-sendfail-$ph-concurrent-skip-kept" "skip=1 phase=$ph kind=planned" "skip=$(ic skip) phase=$(ic phase) kind=$(ic kind)"
+  ck "up-sendfail-$ph-concurrent-skip-kept" "skip=1 phase=standby kind= $pend" "skip=$(ic skip) phase=$(ic phase) kind=$(ic kind) $(ic pending_inject)"
   ck "up-sendfail-$ph-concurrent-skip-direct" "cswap switch 2" "$(switched)"
-  # the same failure with no write in the window: the old skip comes back
+  # the same failure with no write in the window: the old skip stays
   reset; box empty "2 1 0"; seq_set "switch 2" "switch 2"; ic_state phase=$ph $UP_FIX skip=1
   FAKE_FAIL_SEND_KEYS=1 send PreToolUse --arg tool_name Bash
-  ck "up-sendfail-$ph-no-concurrent-skip-restored" "skip=1 phase=$ph kind=planned" "skip=$(ic skip) phase=$(ic phase) kind=$(ic kind)"
+  ck "up-sendfail-$ph-no-concurrent-skip-restored" "skip=1 phase=standby kind= $pend" "skip=$(ic skip) phase=$(ic phase) kind=$(ic kind) $(ic pending_inject)"
 done
 
 # kind=forced is the forced flow's only while a phase of it is there: a standby file that still says

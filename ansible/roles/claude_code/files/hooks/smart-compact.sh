@@ -175,6 +175,11 @@ __read_rc_file() {
 __read_rc_file "$TMP/rc-planned" RC_PLANNED
 __read_rc_file "$TMP/rc-forced" RC_FORCED
 
+# The planned flow only answers a Stop to send the agent on, so the turn the forced flow stamped as over is not.
+if [ "$EVENT" = Stop ] && [ -s "$TMP/out-planned" ]; then
+  rm -f "$(__session_dir "$(__hook_field transcript_path)" "$(__hook_field session_id)")/turn_stop"
+fi
+
 if [ -s "$TMP/out-planned" ] && [ -s "$TMP/out-forced" ]; then
   if __context_json "$TMP/out-forced" && __context_json "$TMP/out-planned" \
      && __merge "$TMP/out-forced" "$TMP/out-planned" > "$TMP/out-merged" && [ -s "$TMP/out-merged" ]; then

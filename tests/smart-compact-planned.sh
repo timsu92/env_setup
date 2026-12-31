@@ -766,20 +766,17 @@ for turn in message bang; do for who in main sub; do for call in read log; do fo
   esac
   ck "ptu-leave-$turn-$who-$call-$b" "$want" "$(st phase) $o"
 done; done; done; done
-# ... under the user's skip (SKIP_OVER is one of another account, so it no longer holds)
-SKIP_ON="skip=1 skip_key=KEY1 skip_win=5h skip_resets=$R5" SKIP_OVER="skip=1 skip_key=KEY0 skip_win=5h skip_resets=$R5"
+# ... after the user's skip, which ended stopped: nobody is told anything, and the low budget arms nothing
 for turn in message bang; do for who in main sub; do for call in read log; do
   units 2; seed 20 1
-  if [ $turn = message ]; then woken progress="$PRGP" progress_done=1 $SKIP_ON; else set_state phase=stopped progress="$PRGP" progress_done=1 $SKIP_ON; fi
+  if [ $turn = message ]; then woken progress="$PRGP" progress_done=1; else set_state phase=stopped progress="$PRGP" progress_done=1; fi
+  SEND_CWD="$R" send UserPromptSubmit --arg prompt "/smart-compact-skip"
   by=(); [ $who = main ] || by=(--arg agent_id ag1)
   if [ $call = read ]; then read_any "${by[@]}"; else wrote "$PRG" "${by[@]}"; fi
   o="$(ctx)"
   if [ $who = sub ]; then o="${o:+(to the subagent) }"; read_any; o+="$(ctx)"; fi
-  ck "ptu-leave-skip-$turn-$who-$call" "standby 1 $CANCEL" "$(st phase) $(st skip) $o"
+  ck "ptu-leave-skip-$turn-$who-$call" "standby 1 " "$(st phase) $(st skip) $o"
 done; done; done
-units 2; seed 20 1; woken progress="$PRGP" progress_done=1 $SKIP_OVER
-read_any
-ck "ptu-leave-skip-over" "armed 0 $PAUSE" "$(st phase) $(st skip) $(ctx)"
 # (Esc runs no hook when it ends a turn: OTHER_TURN is the one after it)
 units 2; seed 20 1; woken progress="$PRGP" progress_done=1
 TURN=$OTHER_TURN read_any
@@ -1661,47 +1658,84 @@ for ph in standby waiting to-compact compacting continuing; do
   stop "$MARK"
   st_all "stop-$ph-unchanged" "phase=$ph"
 done
-# standby with the cancel still queued: the agent has not heard it, so its stop counts as one in armed
+# standby with the cancel still queued: the agent has not heard it, so its stop is answered with it, once
+told() { ck "$1" "rc=0 out=$SENT_ON" "rc=$RC out=$(cat "$T/out")"; }
+SENT_ON="$(jq -cn --arg t "$CANCEL" '{hookSpecificOutput: {hookEventName: "Stop", additionalContext: $t}}')"
 OLD_AT=$(( $(date +%s) - 50 ))
 seed 20
 set_state phase=standby phase_at=$OLD_AT pending_inject=cancel
 stop "$MARK"
-st_all "stop-cancel-queued" "phase=stopped kind=planned pending_inject= suppress=0"
-[ "$(st phase_at)" -gt "$OLD_AT" ] && pass "stop-cancel-queued-phase-at" ok || bad "stop-cancel-queued-phase-at" "refreshed" "$(st phase_at)"
+told "stop-cancel-queued-told"
+st_all "stop-cancel-queued" "phase=standby kind= pending_inject= suppress=0"
+ck "stop-cancel-queued-phase-at" "$OLD_AT" "$(st phase_at)"
+stop "$MARK" --argjson stop_hook_active true
+no_stdout "stop-cancel-queued-told-once"
 send UserPromptSubmit --arg prompt "$PEER_MESSAGE"
 read_any
-ck "stop-cancel-queued-not-sent" "armed $PAUSE" "$(st phase) $(ctx)"
+ck "stop-cancel-queued-not-sent" "standby " "$(st phase) $(ctx)"
+# (another plugin's Stop hook kept the turn going before)
+set_state phase=standby pending_inject=cancel
+stop "$MARK" --argjson stop_hook_active true
+told "stop-cancel-queued-hook-active"
 set_state phase=standby pending_inject=cancel
 stop "$MARK"
 send UserPromptSubmit --arg prompt "$PEER_MESSAGE"
 stop "noted"
-st_all "stop-cancel-queued-woken" "phase=stopped woken= pending_inject="
+st_all "stop-cancel-queued-woken" "phase=standby woken= pending_inject="
 set_state phase=standby pending_inject=cancel pause=1
 stop "$MARK"
-st_all "stop-cancel-queued-pause-flag" "phase=paused kind=planned pause=1 pending_inject="
+told "stop-cancel-queued-pause-flag-told"
+st_all "stop-cancel-queued-pause-flag" "phase=standby kind= pause=1 pending_inject="
 set_state phase=standby pending_inject=cancel
 stop "carry on"
+no_stdout "stop-cancel-queued-no-marker-quiet"
 st_all "stop-cancel-queued-no-marker" "phase=standby pending_inject=cancel"
-set_state phase=standby pending_inject=cancel
-send Stop --arg last_assistant_message "$MARK" --argjson background_tasks '[{"id":"a1"}]' --argjson session_crons '[]'
-st_all "stop-cancel-queued-not-quiet" "phase=standby pending_inject=cancel"
+for bg in '[{"id":"a1"}]' null; do
+  set_state phase=standby pending_inject=cancel
+  send Stop --arg last_assistant_message "$MARK" --argjson background_tasks "$bg" --argjson session_crons '[]'
+  told "stop-cancel-queued-not-quiet-told [$bg]"
+  st_all "stop-cancel-queued-not-quiet [$bg]" "phase=standby pending_inject="
+done
 set_state phase=standby pending_inject=cancel skip=1
 stop "$MARK"
-st_all "stop-cancel-queued-skip" "phase=stopped pending_inject= skip=1"
-set_state phase=stopped skip=1
+told "stop-cancel-queued-skip-told"
+st_all "stop-cancel-queued-skip" "phase=standby pending_inject= skip=1"
+# (a cancel that could not be taken off the state would be sent at every stop)
+mkdir -p "$T/nomv"; printf '#!/bin/bash\ncase "$*" in *smart-compact-state) exit 1 ;; esac\nexec %s "$@"\n' "$(command -v mv)" > "$T/nomv/mv"; chmod +x "$T/nomv/mv"
+set_state phase=standby pending_inject=cancel
+PATH="$T/nomv:$PATH" stop "$MARK"
+ck "stop-cancel-queued-write-fails" "standby cancel out=" "$(st phase) $(st pending_inject) out=$(cat "$T/out")"
+# a skip after the agent stopped sends nobody on
+set_state phase=stopped
+send UserPromptSubmit --arg prompt "/smart-compact-skip"
 stop "carry on"
-st_all "stop-skip-bang-no-marker" "phase=standby pending_inject=cancel skip=1 suppress=0"
-woken skip=1
+no_stdout "stop-skip-bang-no-marker-quiet"
+st_all "stop-skip-bang-no-marker" "phase=standby pending_inject= skip=1 suppress=0"
+woken
+send UserPromptSubmit --arg prompt "/smart-compact-skip"
 send Stop --arg last_assistant_message "$MARK" --argjson background_tasks '[{"id":"a1"}]' --argjson session_crons '[]'
-st_all "stop-skip-not-quiet" "phase=standby pending_inject=cancel skip=1 suppress=0"
+no_stdout "stop-skip-not-quiet-quiet"
+st_all "stop-skip-not-quiet" "phase=standby pending_inject= skip=1 suppress=0"
 # (the skip queues a cancel itself when it ends armed)
 set_state phase=armed kind=planned
 send UserPromptSubmit --arg prompt "/smart-compact-skip"
 stop "$MARK"
-ck "stop-after-skip" "stopped  1" "$(st phase) $(st pending_inject) $(st skip)"
+told "stop-after-skip-told"
+ck "stop-after-skip" "standby  1" "$(st phase) $(st pending_inject) $(st skip)"
 send UserPromptSubmit --arg prompt "/smart-compact-resume"
 stop "$MARK"
-ck "stop-after-skip-and-resume" "stopped 0" "$(st phase) $(st pending_inject)$(st skip)"
+ck "stop-after-skip-and-resume" "standby 0 out=" "$(st phase) $(st pending_inject)$(st skip) out=$(cat "$T/out")"
+set_state phase=armed kind=planned
+send UserPromptSubmit --arg prompt "/smart-compact-skip"
+send UserPromptSubmit --arg prompt "/smart-compact-resume"
+stop "$MARK"
+told "stop-after-resume-of-skip-told"
+# the turn goes on, so its end is not stamped
+set_state phase=standby pending_inject=cancel
+stop "$MARK"; one="$([ -e "$SDIR/turn_stop" ] && echo stamped || echo none)"
+stop "$MARK"
+ck "stop-told-turn-stop" "none stamped" "$one $([ -e "$SDIR/turn_stop" ] && echo stamped || echo none)"
+
 set_state phase=armed
 printf '%s' "{\"session_id\":\"sess1\",\"transcript_path\":\"$TP\",\"cwd\":\"$T/cwd\",\"hook_event_name\":\"Stop\",\"last_assistant_message\":\"OK\\n$MARK\",\"background_tasks\":[],\"session_crons\":[]}" \
   | PATH="$T/nojq" "$T/nojq/bash" "$T/hooks/smart-compact.sh" >"$T/out" 2>"$T/err"
@@ -1774,7 +1808,8 @@ stop "noted"
 idle_after
 ck "idle-after-bang" "armed keys=" "$(st phase) keys=$(sent)"
 # a subagent does 8 units with a budget of 9. The first costs more than the average, so the agent is told to stop. That
-# is taken back while it waits for the subagent, and it stops as told without another tool call
+# is taken back while it waits for the subagent, and it stops as told without another tool call: it is sent on there and
+# then, also with a budget by then (3) at which idle_prompt would compact
 at() { printf 'usage KEY1 %s %s 20 %s 95 98 120 3\n' "$1" $R5 $R7 > "$T/current"; }
 tp_put "$(tpa 2 199372 626)"
 for row in "continue 48 5.2" "compact 59 4"; do
@@ -1799,9 +1834,9 @@ for row in "continue 48 5.2" "compact 59 4"; do
   ck "walk-$want-done" "standby cancel 0" "$(st phase) $(st pending_inject) $(st progress_left)"
   send UserPromptSubmit --arg prompt $'<agent-message from="abc">\n[Subagent hand-back] done'
   stop "$MARK"
+  o="$(ctx)"
   idle_after
-  if [ $want = compact ]; then exp="$EXP_COMPACT"; else exp="$EXP_CONT"; fi
-  ck "walk-$want-sent" "$exp" "$(sent)"
+  ck "walk-$want-sent" "standby $CANCEL keys=" "$(st phase) $o keys=$(sent)"
 done
 at 48; seed 20
 for row in "6 6 compact" "6 7 continue" "0 4 compact" "0 5 continue"; do
@@ -1811,21 +1846,22 @@ for row in "6 6 compact" "6 7 continue" "0 4 compact" "0 5 continue"; do
   if [ "$want" = compact ]; then exp="$EXP_COMPACT"; else exp="$EXP_CONT"; fi
   ck "idle-left-$l-budget-$b-$want" "$exp" "$(sent)"
 done
-# under the user's skip 繼續 goes out at any budget, also when the usage cannot be read
-for row in "20 on CONT 1" "6 on CONT 1" "20 over COMPACT 0" "6 over CONT 0" "20 reset COMPACT 0" "20 nokey CONT 1" "20 error CONT 1" "20 none CONT 1"; do
-  read -r cost s want left <<< "$row"
-  seed $cost; sk="$SKIP_ON"
+# a skip once the agent has stopped: idle_prompt sends nothing at any budget, nor when the usage cannot be read or the
+# account or window is another one by then
+for row in "20 on" "6 on" "20 over" "6 over" "20 reset" "20 nokey" "20 error" "20 none"; do
+  read -r cost s <<< "$row"
+  seed $cost
+  set_state phase=stopped; [ $s != nokey ] || : > "$T/current"
+  SEND_CWD="$R" send UserPromptSubmit --arg prompt "/smart-compact-skip"
   case $s in
-    over) sk="$SKIP_OVER" ;;
-    reset) sk="skip=1 skip_key=KEY1 skip_win=5h skip_resets=$((R5 - 18000))" ;;
-    nokey) sk="skip=1" ;;
+    over) sed -i 's/ KEY1 / KEY9 /' "$T/current" ;;
+    reset) printf 'usage KEY1 48 %s 20 %s 95 98 120 3\n' $((R5 + 18000)) $R7 > "$T/current" ;;
     error) printf 'error:cswap\n' > "$T/current" ;;
     none) printf 'none - 0 0 0 0\n' > "$T/current" ;;
   esac
-  idle empty "2 1 0" $sk
+  idle_after
   at 48
-  if [ $want = CONT ]; then exp="continuing $EXP_CONT"; else exp="to-compact $EXP_COMPACT"; fi
-  ck "idle-skip-$s-$cost" "$exp $left" "$(st phase) $(sent) $(st skip)"
+  ck "idle-skip-$s-$cost" "standby 1 keys=" "$(st phase) $(st skip) keys=$(sent)"
 done
 seed 20
 # the user skips while the agent waits for a subagent, and leaves
@@ -1833,8 +1869,9 @@ set_state phase=armed kind=planned
 SEND_CWD="$R" send UserPromptSubmit --arg prompt "/smart-compact-skip"
 send UserPromptSubmit --arg prompt $'<agent-message from="abc">\n[Subagent hand-back] done'
 stop "$MARK"
+o="$(ctx)"
 idle_after
-ck "walk-skip-sent" "continuing $EXP_CONT" "$(st phase) $(sent)"
+ck "walk-skip-sent" "standby $CANCEL keys=" "$(st phase) $o keys=$(sent)"
 SEND_CWD="$R" send UserPromptSubmit --arg prompt 繼續
 st_all "walk-skip-over" "phase=standby skip=1 suppress=0 pending_inject="
 budget 5 2

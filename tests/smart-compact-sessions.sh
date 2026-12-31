@@ -249,7 +249,6 @@ D_DRAFT='輸入框的草稿清不掉，無法送 compact'
 D_PAUSED='已暫停計畫切換，別的 session 會等它進行下一步'
 D_DIALOG='有對話框，其他 session 會等它處理完'
 D_STOPPED='agent 停下了，閒置一陣子後 compact'
-D_STOPPED_SKIP='agent 停下了，閒置一陣子後送「繼續」'
 D_COMPACTING='正在 compact'
 D_CONTINUING='已 compact，正在送「繼續」'
 D_SKIP='已 skip，用量重置前不會被等'
@@ -368,7 +367,7 @@ color_of() {
   case "$1" in
     "$D_TIMEOUT"|"$D_BOX"|"$D_BOX_CONT"|"$D_DRAFT") echo 31 ;;
     "$D_PAUSED"|"$D_DIALOG"|"$D_COPY"|"$D_COPY_AFTER") echo 33 ;;
-    "$D_STOPPED"|"$D_STOPPED_SKIP"|"$D_COMPACTING"|"$D_CONTINUING") echo 34 ;;
+    "$D_STOPPED"|"$D_COMPACTING"|"$D_CONTINUING") echo 34 ;;
     "$D_SKIP"|"$D_NO_TRANSCRIPT"|"$D_COLD"|"$D_CONTEXT"|"$D_NO_MUX"|"$D_STATUS"|"$D_EXEMPT"|"$D_SKIPPED") echo 90 ;;
     "$D_WAITING_ROUND"|"$D_WAITING"|"$D_ARMED"|"$D_STANDBY") echo 32 ;;
     *) echo '?' ;;
@@ -526,7 +525,7 @@ expl status-standby standby "$D_STANDBY" "standby: green"
 one sidT21 busy; sstate sidT21 phase=armed kind=planned "phase_at=$NOWS" skip=1
 expl status-armed-skip 'armed +skip' "$D_SKIP" "armed with a skip: armed +skip"
 one sidT22 idle; sstate sidT22 phase=stopped kind=planned "phase_at=$NOWS" skip=1
-expl status-stopped-skip 'stopped +skip' "$D_STOPPED_SKIP" "stopped with a skip: no compact comes, 繼續 does"
+expl status-stopped-skip 'stopped +skip' "$D_STOPPED" "a phase of the flow that is on: blue beats gray"
 
 # priority: red > yellow > blue > gray > green, and the table's order within a color
 one sidP1 waiting ',"waitingFor":"permission prompt"'; sstate sidP1 phase=queued kind=forced "phase_at=$NOWS" "box_wait_pid=$BGP" box_wait_start=0

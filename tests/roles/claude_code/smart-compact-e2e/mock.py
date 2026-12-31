@@ -11,6 +11,9 @@ object per line ({"ts", "path", "body"}). <dir>/ctl.json is re-read on every req
   tool_gate    hold tool_use until this file appears in <dir>
   result_gate  hold the tool_result reply until this file appears in <dir>
   delay        seconds before a main-loop answer (used by the launcher tests)
+  answers      the answers to the main-loop requests from now on, in order, the last one again and again:
+               {"text": ...} or {"tool_cmd": ...}, each with its own "delay". Another list starts at its first.
+               Not for a peer that is told to SENDREPORT, which reads the same file
   compact_delay seconds before the summary
   compact_error a compact request answers 429 with this message (the usage limit), not retried
   ptl_times    the first N compact requests answer 400 prompt is too long (Claude Code retries with less)
@@ -20,6 +23,7 @@ A compact request (Claude Code's summary prompt) always gets a short <summary>.
 import json
 import os
 import sys
+import threading
 import time
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -43,6 +47,19 @@ def last_user_blocks(body):
             c = m.get("content")
             return [{"type": "text", "text": c}] if isinstance(c, str) else (c or [])
     return []
+
+
+ANSWERS = {"list": None, "next": 0}
+ANSWERS_LOCK = threading.Lock()
+
+
+def next_answer(answers):
+    with ANSWERS_LOCK:
+        if ANSWERS["list"] != answers:
+            ANSWERS.update(list=answers, next=0)
+        i = min(ANSWERS["next"], len(answers) - 1)
+        ANSWERS["next"] += 1
+        return answers[i]
 
 
 class H(BaseHTTPRequestHandler):
@@ -103,8 +120,18 @@ class H(BaseHTTPRequestHandler):
             time.sleep(float(c.get("compact_delay", 0)))
             return self._json({"type": "error", "error": {"type": "rate_limit_error", "message": c["compact_error"]}},
                               429, [("x-should-retry", "false")])
+        answer = None
+        if main_loop and not is_compact and c.get("answers") and b"SENDREPORT" not in raw:
+            answer = next_answer(c["answers"])
         if is_compact:
             content = [{"type": "text", "text": "<analysis>e2e</analysis>\n<summary>e2e summary.</summary>"}]
+            stop = "end_turn"
+        elif answer is not None and "tool_cmd" in answer:
+            inp = {"command": answer["tool_cmd"], "description": "e2e answer"}
+            content = [{"type": "tool_use", "id": "toolu_" + uuid.uuid4().hex[:20], "name": "Bash", "input": inp}]
+            stop = "tool_use"
+        elif answer is not None:
+            content = [{"type": "text", "text": answer.get("text", "ok")}]
             stop = "end_turn"
         elif main_loop and plain and want_tool:
             name = c.get("tool_name", "Bash")
@@ -127,7 +154,7 @@ class H(BaseHTTPRequestHandler):
                 if time.monotonic() >= deadline:
                     return self._json({"error": {"message": "test gate timed out"}}, 500)
                 time.sleep(0.05)
-        delay = float(c.get("compact_delay", 0)) if is_compact else float(c.get("delay", 0)) if main_loop else 0
+        delay = float(c.get("compact_delay", 0)) if is_compact else float((answer or c).get("delay", 0)) if main_loop else 0
         if delay:
             time.sleep(delay)
         usage = {"input_tokens": int(c.get("input_tokens", 50)), "output_tokens": 5,

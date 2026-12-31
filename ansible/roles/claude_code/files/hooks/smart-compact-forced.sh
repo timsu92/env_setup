@@ -379,6 +379,10 @@ __forced_undo() {
       SC_phase=stopped SC_phase_at="$(date +%s)"
     fi
     SC_stop_pending="$o_sp" SC_interrupted="$o_int" SC_pc_pid="$o_pc" SC_ahead=0 SC_box_wait_pid=0 SC_box_wait_start=0
+    # (a skip since ends the planned flow that comes back, as the command does)
+    if [ "$SC_skip" = 1 ]; then
+      case "$SC_phase" in armed) __phase_set standby; SC_pending_inject=cancel ;; stopped|paused) __phase_set standby ;; esac
+    fi
     __state_write "$SDIR" && rc=0 FORCED_UNDO_MARK="$SC_phase|$SC_kind|$SC_phase_at"
   fi
   __unlock

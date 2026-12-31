@@ -28,7 +28,7 @@ while [ $# -gt 0 ]; do
 done
 [[ "$JOBS" =~ ^[1-9][0-9]*$ ]] || { echo "Invalid worker count" >&2; exit 2; }
 command -v docker >/dev/null || { echo "smart-compact-e2e.sh needs docker" >&2; exit 2; }
-# (the cswap version is in the name: the image of another checkout without it must not be taken for this one)
+# (with the Dockerfile's cswap version: another checkout without it must not retag this image)
 IMAGE="smart-compact-e2e:$CC_VERSION-cswap1.9.0"
 WORK="$(mktemp -d)"
 RUN="sce2e-$$"

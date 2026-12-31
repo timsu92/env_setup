@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
-# hwap-helper.sh and usage.rejected (#172): cswap's record that the account's last request was refused, until
-# rejected.resetsAt, while its percentages stay the old ones. It counts as a third window, at 100 %. Every
-# case runs on the jq path and on the python path. Usage: hwap-helper-rejected.sh [path-to-helper]
+# hwap-helper.sh and cswap's usage.rejected, every case on the jq path and on the python path.
+# Usage: hwap-helper-rejected.sh [path-to-helper]
 source "$(dirname "${BASH_SOURCE[0]}")/lib/isolation.sh"
 source "$TESTS_DIR/lib/rows.sh"
 HELPER="${1:-${TESTS_DIR}/../ansible/roles/claude_code/files/hwap-helper.sh}"
@@ -14,7 +13,7 @@ for b in cswap tmux; do ln -s "$TESTS_DIR/fakes/$b" "$T/nojq/$b"; done
 iso_guard "$PATH"; iso_guard "$T/nojq" "$T/nojq"
 paths() { if [ "$1" = jq ]; then printf '%s' "$PATH"; else printf '%s' "$T/nojq"; fi; }
 export FAKE_LOG="$T/fake.log" STUB_JSON="$T/in.json"
-# (the plan of account 2, the active one in most cases: `planned` needs a known multiplier for it)
+# (plan files: `planned` needs the active account's multiplier)
 for n in 1 2 3; do
   printf '{"oauthAccount":{"organizationRateLimitTier":"default_claude_max_5x"}}' > "$HWAP_CSWAP_CONFIG_DIR/.claude-config-$n-x"
 done
@@ -65,7 +64,7 @@ row refused-past ok "after resetsAt and the buffer it is usable again" "$(acct 2
 row refused-buffer 'switch 1' "within the buffer after resetsAt it is not" "$(acct 2 true 88 30 "$JUST"),$(acct 1 false 10 10)"
 row refused-null 'switch 1' "resetsAt null: used up" "$(acct 2 true 88 30 "$(rj null)"),$(acct 1 false 10 10)"
 row refused-empty 'switch 1' 'resetsAt "": used up' "$(acct 2 true 88 30 "$(rj '""')"),$(acct 1 false 10 10)"
-# (this wait counts from the helper's own clock: between 300 s after just before the call and after just after it)
+# (the helper counts this wait from its own clock, so the expected time is a range)
 printf '{"accounts":[%s]}' "$(acct 2 true 88 30 "$(rj null)")" > "$T/in.json"
 for mode in jq python; do
   from=$(date +%s); got="$(PATH="$(paths "$mode")" "$(command -v bash)" "$HELPER")"; to=$(date +%s)

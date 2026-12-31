@@ -67,16 +67,13 @@
 # Without the flag only the first line is printed, exactly as before.
 #
 # usage.rejected is cswap's record that the account's last request was refused,
-# until rejected.resetsAt; its percentages stay the old ones. As in cswap's
-# relevant_windows it is a third window, at 100 %: exhausted until resetsAt +
-# the buffer, or with no known reset when resetsAt is null or "". It makes the
-# account not usable (so no switch target), counts into its wait like a full
-# window, and gives a refused active account the score 0 in `planned`. A
-# rejected that is not an object is as if absent. The percentages every mode
-# prints stay cswap's. For an active account that isn't ok,
-# lastGoodUsage.rejected counts too, whatever the usage is rebuilt from, while
-# its resetsAt (plus the buffer) has not passed; without a resetsAt it never
-# ends, so it is not data.
+# until rejected.resetsAt. As in cswap's relevant_windows it is a third window,
+# at 100 %: exhausted until resetsAt + the buffer (no known reset when resetsAt
+# is null or ""). Such an account is not usable, waits as with a full window,
+# and in `planned` scores 0 if active and ok. A rejected that is not an object
+# is as if absent. Every mode still prints cswap's percentages. For an active
+# account that isn't ok, lastGoodUsage.rejected counts too, whatever the usage
+# is rebuilt from, but only with a resetsAt not yet past (plus the buffer).
 #
 # A resetsAt is read the same way on the jq and the python path:
 # YYYY-MM-DDTHH:MM:SS, an optional fraction (dropped), then nothing, Z or +-HH:MM.
@@ -121,9 +118,9 @@
 #                               are epochs, 0 without resetsAt. The last four are
 #                               this file's own thresholds, buffer and hint
 #                               tolerance, so callers never keep a copy. The
-#                               word `rejected` follows only while cswap's
-#                               refusal of this account still stands (below; on a
-#                               lastgood line only with a resetsAt).
+#                               word `rejected` follows only while usage.rejected
+#                               (above) still holds; on a lastgood line only with
+#                               a resetsAt.
 #   error:<reason>              cswap failed or its output is unusable
 #
 # With the single argument `accounts` (used by __switch_to to confirm that a
@@ -435,7 +432,6 @@ JQ_PCT_DEFS="$JQ_KEY_DEFS$JQ_TS_DEFS"'
   def rej: (.usage // {}).rejected | if type == "object" then . else null end;
   def rej_rst: rej | .resetsAt | if . == null or . == "" then null elif type == "number" then . else ts end;
   def refused: rej != null and (rej_rst == null or rej_rst + $buf > $now);
-  # A refusal of a last good reading: only one that ends counts.
   def refused_until: refused and rej_rst != null;
   def usable: (exhausted("fiveHour") | not) and (exhausted("sevenDay") | not) and (refused | not);
   # A missing plan, or one that does not say expired: true, is not expired.
@@ -621,7 +617,6 @@ def refused(a):
     r = rej_rst(a)
     return r is None or r + buf > now
 
-# A refusal of a last good reading: only one that ends counts.
 def refused_until(a):
     return refused(a) and rej_rst(a) is not None
 

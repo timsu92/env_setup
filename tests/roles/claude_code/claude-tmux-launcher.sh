@@ -29,7 +29,7 @@ while [ $# -gt 0 ]; do
 done
 [ "${#WANT[@]}" -gt 0 ] || WANT=(zsh-user zsh-plain bash both args forced screen screen-default)
 command -v docker >/dev/null || { echo "claude-tmux-launcher.sh needs docker" >&2; exit 2; }
-# (the names smart-compact-e2e.sh gives the images of that Dockerfile, with its cswap version)
+# (BASE is the image smart-compact-e2e.sh builds: keep the two names the same)
 BASE="smart-compact-e2e:$CC_VERSION-cswap1.9.0" IMAGE="claude-tmux-launcher:$CC_VERSION-cswap1.9.0"
 WORK="$(mktemp -d)"
 RUN="ctl-$$"

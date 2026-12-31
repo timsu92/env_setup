@@ -176,14 +176,13 @@ __phase_set() {
 }
 
 # ---- the account requests use ----
-# While an account is pinned (cswap's claude_swap/pin.py `stands`), ~/.claude.json names the pinned one, not
-# the one requests use: that is the active one in cswap's sequence.json.
+# While an account is pinned (cswap's claude_swap/pin.py `stands`), ~/.claude.json names the pinned one;
+# requests use the active one in cswap's sequence.json.
 
-# __request_account: "<key>", "<email>" and "<alias>" of that account, one line each (<key> as __obs_key
-# prints it). rc 1 when the config file is the one to ask: CLAUDE_CONFIG_DIR is set (such a session has its
-# own login), nothing is pinned, cswap is not installed, or its files do not name an account. Hooks call
-# this often: with nothing pinned it only looks at files, unless a pin-proxy/ without an identity file
-# makes it read the settings.
+# __request_account: "<key>", "<email>" and "<alias>" of the account requests use, one line each (<key> as
+# __obs_key prints it). rc 1 when the config file is the one to ask: CLAUDE_CONFIG_DIR is set (its own login),
+# nothing is pinned, no cswap, or its files name no account. Hooks call this often: keep the unpinned path to
+# file tests (only a pin-proxy/ without an identity file reads the settings).
 __request_account() {
   local data id=0 main=/dev/null loc=/dev/null py out
   [ -z "${CLAUDE_CONFIG_DIR:-}" ] || return 1

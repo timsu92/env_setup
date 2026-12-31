@@ -1479,7 +1479,7 @@ s_compact_retry_succeeds() {
   eq "the account was switched once" 1 "$(switched)"
 }
 
-# ---- an account pinned (#172): account 1 pinned, requests on account 2, real cswap ----
+# ---- an account pinned: account 1 pinned, requests on account 2, real cswap ----
 # the compact is refused because only account 2's <window> is used up
 _pin_compact() {
   pin_setup || { bad "$SCEN" "setup" "pin_setup failed"; return; }
@@ -1505,8 +1505,8 @@ s_pin_compact_5h() {
   ok "cleared: the statusline names .claude.json's account" grep -q own@example.com <(statusline_text)
 }
 s_pin_compact_7d() { _pin_compact seven_day; }
-# Both used up, in different windows: account 1's weekly one resets first, so the proxy words account 2's
-# refused 5-hour compact as a weekly one, with a made-up reset time.
+# Both used up: account 1's weekly window resets first, so the proxy words account 2's refused 5-hour compact
+# as a weekly one, with a made-up reset time.
 s_pin_compact_both() {
   local r1
   pin_win 1 7200 3600; pin_win 2 10800 259200

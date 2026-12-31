@@ -2,10 +2,10 @@
 """Fake api.anthropic.com over TLS for the pin scenarios of smart-compact-e2e.sh: Claude Code (through
 cswap-pin's proxy) and the real cswap talk to it with the fake OAuth accounts of <dir>/accounts.json.
 
-Usage: pin-api.py <cert.pem> <key.pem> <dir>. <dir>/win.json gives each account's window resets,
-{"2": {"five_hour": epoch, "seven_day": epoch}}. <dir>/wall.json, {"2": "five_hour"|"seven_day"}, is
-re-read on every request: that account's messages answer 429 and that window reads full. Every message
-request is appended to <dir>/requests.log, one JSON object per line ({"ts","path","body","acct","code"}).
+Usage: pin-api.py <cert.pem> <key.pem> <dir>. <dir>/win.json: {"2": {"five_hour": epoch, "seven_day": epoch}},
+the window resets. <dir>/wall.json: {"2": "five_hour"|"seven_day"}, re-read on every request; that account's
+messages answer 429 and that window reads full. Each account's /v1/messages request is appended to
+<dir>/requests.log as a JSON line ({"ts","path","body","acct","code"}).
 """
 import datetime
 import json
@@ -31,7 +31,6 @@ ACCOUNTS = load("accounts.json")
 
 
 def windows(n):
-    """The wall on account n, and (utilization, reset) of its two windows."""
     win, wall = load("win.json")[n], load("wall.json").get(n)
     return wall, [(1.0 if wall == k else used, win[k]) for k, used in (("five_hour", 0.12), ("seven_day", 0.30))]
 

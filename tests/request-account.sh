@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
-# The account requests use while cswap has one pinned (#172): ~/.claude.json then names the pinned one,
-# cswap's sequence.json the one requests use. Every case runs with jq and with python3 only.
+# The account requests use while cswap has one pinned. Every case runs with jq and with python3 only.
 # Usage: request-account.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib/isolation.sh"
 source "$TESTS_DIR/lib/rows.sh"
@@ -91,7 +90,7 @@ world; mv "$DATA" "$T/moved"; mkdir -p "$HOME/.local/share"; mv "$T/moved" "$HOM
 XDG_DATA_HOME=relative/dir key_row xdg-relative "$K2" "a relative XDG_DATA_HOME is ignored: ~/.local/share"
 ( unset XDG_DATA_HOME; fail=0; key_row xdg-unset "$K2" "no XDG_DATA_HOME: ~/.local/share"; exit "$fail" ) || fail=1
 
-# without a pin the only JSON read is .claude.json, as before
+# without a pin the only JSON read is .claude.json
 mkdir -p "$T/count"
 printf '#!%s\necho >> "%s"\nexec "%s" "$@"\n' "$BASH_BIN" "$T/jq.calls" "$(command -v jq)" > "$T/count/jq"; chmod +x "$T/count/jq"
 for setup in never-pinned:'rm -r "$DATA/pin-proxy"' folder-left:'unpinned_record; rm "$DATA/settings.json"'; do
@@ -102,8 +101,7 @@ for setup in never-pinned:'rm -r "$DATA/pin-proxy"' folder-left:'unpinned_record
 done
 
 # ---- /smart-compact-skip ----
-# The skip is for the account requests use. .claude.json names the pinned one, which may have an old usage
-# hint of its own or none.
+# The skip belongs to the request account: the pinned one's stale or missing usage hint must not expire it.
 R5=2000000000 R7=2000500000
 mkdir -p "$T/sdir"
 printf 'phase=standby\nskip=1\nskip_key=%s\nskip_win=5h\nskip_resets=%s\n' "$K2" "$R5" > "$T/sdir/smart-compact-state"

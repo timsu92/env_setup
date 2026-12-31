@@ -444,7 +444,6 @@ __account_segment() {
   # Prints the alias of the account requests use if set, else its email, or empty
   # if no account is logged in.
   local email req acct_alias=""
-  # (rc 1 unless an account is pinned; .claude.json's account is the one then)
   if declare -F __request_account >/dev/null && req="$(__request_account)"; then
     { IFS= read -r _; IFS= read -r email; IFS= read -r acct_alias; } <<< "$req"
     printf '%s' "${acct_alias:-$email}"

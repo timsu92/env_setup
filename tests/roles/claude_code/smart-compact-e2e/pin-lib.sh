@@ -1,6 +1,6 @@
-# Sourced after lib.sh by scenarios.sh: the pin scenarios (#172), with the real cswap and cswap-pin of the
-# image instead of the fake cswap, two fake OAuth accounts, and pin-api.py as api.anthropic.com. The driver
-# gives these containers the --add-host entries that lead there.
+# Sourced after lib.sh by scenarios.sh: helpers of the pin-* scenarios, which use the image's real cswap and
+# cswap-pin, two fake OAuth accounts, and pin-api.py as api.anthropic.com (reached through the driver's
+# --add-host entries).
 PKI=/srv/pki
 SWAP="$HOME/.local/share/claude-swap"
 
@@ -18,7 +18,6 @@ pin_wall() {
   jq --arg n "$1" --arg w "$2" '.[$n] = $w' "$E/wall.json" > "$E/wall.new" && mv "$E/wall.new" "$E/wall.json"
 }
 
-# _pin_login <account>: writes it as Claude Code's current login, as /login would
 _pin_login() {
   python3 - "$1" "$E/accounts.json" <<'PY'
 import json, os, sys
@@ -66,18 +65,16 @@ EOF2
     && cswap switch 1 >/dev/null && cswap pin 1 >/dev/null && cswap switch 2 >/dev/null
 }
 
-# the files of the planned flow waiting for its compact (as s_compact_limit_planned): then /compact
+# fakes the state of a planned flow waiting for its compact, then sends /compact
 pin_planned_compact() {
   local f
   f="$(ls /tmp/claude-"$(id -u)"/*/*/smart-compact-state)"
   { cat "$f"; printf '%s\n' phase=to-compact kind=planned "phase_at=$(date +%s)"; } > "$f.tmp" && mv "$f.tmp" "$f"
   submit "/compact"
 }
-# compact_error: what the last failed compact's record in the transcript says
 compact_error() { cat "$HOME"/.claude/projects/*/*.jsonl | grep 'Error during compaction' | tail -n 1; }
 _compact_failed() { [ "$(compact_error | wc -l)" = 1 ]; }
 request_account() { jq -r .activeAccountNumber "$SWAP/sequence.json"; }
-# the account whose token the last request of that status used
 last_acct() { jq -r --argjson c "$1" 'select(.code == $c) | .acct' "$E/requests.log" | tail -n 1; }
 hint_of() { cat /tmp/claude-"$(id -u)"/usage-"$1"@example.com-* 2>/dev/null; }
 statusline_text() {

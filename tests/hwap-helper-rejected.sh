@@ -65,7 +65,17 @@ row refused-past ok "after resetsAt and the buffer it is usable again" "$(acct 2
 row refused-buffer 'switch 1' "within the buffer after resetsAt it is not" "$(acct 2 true 88 30 "$JUST"),$(acct 1 false 10 10)"
 row refused-null 'switch 1' "resetsAt null: used up" "$(acct 2 true 88 30 "$(rj null)"),$(acct 1 false 10 10)"
 row refused-empty 'switch 1' 'resetsAt "": used up' "$(acct 2 true 88 30 "$(rj '""')"),$(acct 1 false 10 10)"
-row refused-null-wait "wait $((NOW / 1000))[0-9][0-9][0-9] 0" "resetsAt null and nothing to switch to: ask again later" "$(acct 2 true 88 30 "$(rj null)")"
+# (this wait counts from the helper's own clock: between 300 s after just before the call and after just after it)
+printf '{"accounts":[%s]}' "$(acct 2 true 88 30 "$(rj null)")" > "$T/in.json"
+for mode in jq python; do
+  from=$(date +%s); got="$(PATH="$(paths "$mode")" "$(command -v bash)" "$HELPER")"; to=$(date +%s)
+  what="refused-null-wait: resetsAt null and nothing to switch to: ask again in 300 s"
+  if [[ "$got" =~ ^wait\ ([0-9]+)\ 0$ ]] && (( BASH_REMATCH[1] >= from + 300 && BASH_REMATCH[1] <= to + 300 )); then
+    pass "$mode" "$what"
+  else
+    bad "$mode" "$what" "want 'wait <$((from + 300))..$((to + 300))> 0', got '$got'"
+  fi
+done
 for bad_value in '"x"' 5 '[]' null true; do
   row "not-object-$bad_value" ok "rejected: $bad_value is as if absent" "$(acct 2 true 88 30 "$bad_value"),$(acct 1 false 10 10)"
 done

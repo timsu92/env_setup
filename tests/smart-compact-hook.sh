@@ -392,14 +392,15 @@ ck "real-forced-stale-inject-one-document" "1" "$(jq -s length "$T/out")"
 ck "real-forced-stale-inject-flows-both-ran" "phase=queued kind=forced stop_pending=0 interrupted=1 pending_inject=" "phase=$(ic phase) kind=$(ic kind) stop_pending=$(hw stop_pending) interrupted=$(hw interrupted) pending_inject=$(ic pending_inject)"
 ck "real-forced-stale-inject-rc" "0" "$RC"
 # the report that wakes the main agent arrives with the account at its threshold: the planned flow takes its queued text
-# before the forced flow, which asks the gate first, starts. Only the stop request goes out.
+# before the forced flow, which asks the gate first, starts. Only the stop request goes out. The gate answers once the
+# text is taken (60 s at most), so that order does not depend on which flow the machine runs first.
 RULE="$(printf '─%.0s' 1 2 3 4 5 6 7 8 9 10)" NB=$'\xc2\xa0'
 printf '%s\n❯%s\n%s\n' "$RULE" "$NB" "$RULE" > "$T/screen-empty"
 evreal UserPromptSubmit | jq '.prompt = "<agent-message from=\"w\">done</agent-message>" | del(.tool_name, .trigger)' > "$T/report.json"
 for row in "cancel standby" "pause armed"; do
   read -r queued ph <<< "$row"
   reset; ic_state phase=$ph pending_inject=$queued
-  export STUB_GATE='sleep 1; printf "switch 2"'
+  export STUB_GATE="for i in \$(seq 1200); do grep -qx 'pending_inject=' '$SDIR/smart-compact-state' && break; sleep 0.05; done; printf 'switch 2'"
   : > "$T/typed"
   FAKE_SCREEN="$T/screen-empty" FAKE_CURSOR="2 1 0" FAKE_ECHO_TYPED="$T/typed" "$REALENTRY" < "$T/report.json" > "$T/out" 2> "$T/err"; RC=$?
   unset STUB_GATE

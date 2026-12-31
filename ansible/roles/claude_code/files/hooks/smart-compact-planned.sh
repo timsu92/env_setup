@@ -798,19 +798,24 @@ __LOG_CALLS='
     return (name in V) ? V[name] substr(x, RLENGTH + 1) : x
   }
   # the next word of the command in REST into A, without its quotes; 0 when the command has no more
-  function arg(   seg) {
+  function arg(   seg, bare) {
     sub(/^[ \t]+/, "", REST)
     A = ""
     if (REST == "" || REST ~ /^([\n;&|<>()#]|[0-9]+[<>])/) return 0
     while (match(REST, /^("([^"\\]|\\.)*"|\047[^\047]*\047|([^ \t\n;&|<>()"\047\\]|\\.)+)/)) {
       seg = substr(REST, 1, RLENGTH); REST = substr(REST, RLENGTH + 1)
       if (seg ~ /^["\047]/) seg = substr(seg, 2, length(seg) - 2)
+      else {
+        # (outside quotes a backslash only keeps the character after it from the shell)
+        for (bare = ""; match(seg, /\\./); seg = substr(seg, RSTART + 2)) bare = bare substr(seg, 1, RSTART - 1) substr(seg, RSTART + 1, 1)
+        seg = bare seg
+      }
       A = A seg
     }
     return 1
   }
-  # what the call with its file in REST marks done: "done <id>", "done" when the unit is in a variable, "?" when the
-  # text does not tell, "" for nothing
+  # what the call with its file in REST marks done: "done <id>", "done" when the unit is in a variable, "? <id>" when
+  # the text tells the unit but not the result, "?" when it tells neither, "" for nothing
   function logged(   i, unit, res) {
     for (i = 1; i <= 6; i++) { if (!arg()) return "?"; if (i == 2) unit = A }
     res = A
@@ -818,7 +823,7 @@ __LOG_CALLS='
     if (arg()) return "?"
     if (unit !~ /[$`]/ && unit !~ /^[^ \047][^ ]*\.[0-9]+$/) return ""
     sub(/^ +/, "", res)
-    if (res ~ /^[$`]/) return "?"
+    if (res ~ /^[$`]/) return unit ~ /[$`]/ ? "?" : "? " unit
     if (res !~ /^done/ || substr(res, 5) ~ /^-?[A-Za-z0-9_]/) return ""
     return unit ~ /[$`]/ ? "done" : "done " unit
   }
@@ -918,7 +923,7 @@ __marked_done() {
   while IFS= read -r w; do
     case "$w" in
       done) return 0 ;;
-      'done '*) [[ "$(__progress_counts "$1" "${w#done }")" != *new ]] || return 0 ;;
+      'done '*|'? '*) [[ "$(__progress_counts "$1" "${w#* }")" != *new ]] || return 0 ;;
       '?') rest=2 ;;
     esac
   done <<< "$LOGGED"

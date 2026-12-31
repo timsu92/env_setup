@@ -494,7 +494,7 @@ __progress_counts() {
       sub(/^ +/, "", $6)
       if (!match($6, /^(todo|done|dropped)/)) next
       if (substr($6, RLENGTH + 1) ~ /^-?[A-Za-z0-9_]/) next
-      if ($2 == want) was = state[$2]
+      if ($2 "" == want) was = state[$2]
       state[$2] = substr($6, 1, RLENGTH)
     }
     END {

@@ -927,6 +927,9 @@ prog "$PF" '#73.1=todo' '#73.2=todo' '#73.1=dropped' '#73.2=dropped'
 pck progress-all-dropped "every unit dropped" "0 0 2"
 prog "$PF" '#73.1=done' '#74.1=todo' '#74.10=todo' 'agent-skills#75.3=todo' '#74.1=done'
 pck progress-tickets "ids of several tickets, 74.1 and 74.10 apart" "2 2 4"
+prog "$PF" '7.1=todo' '7.10=done' '7.1=done' '7.10=done'
+g="$(sc "__progress_counts '$PF' 7.1")"
+[ "$g" = "2 0 2 new" ] && pass progress-ids-as-text "7.10 is not the unit 7.1" || bad progress-ids-as-text "2 0 2 new" "$g"
 prog "$PF" '#1.1=done：全綠' '#1.2=done, all green' '#1.3=done (3 files)' '#1.4=done。' '#1.5=done - ok' '#1.6=todo—之後' '#1.7=dropped/not needed'
 pck progress-state-then-text "text after the state, full-width punctuation too" "5 1 7"
 prog "$PF" '#1.1=  done: ok' '#1.2= todo'

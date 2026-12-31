@@ -1610,6 +1610,14 @@ recorded; call "bash $LOG_SH '$PRG' '#9.2' 'say \"hi\"; (twice)' \"it's | fine\"
 told sub-quoted-cells armed "$SUB_PAUSE"
 recorded; call "bash $LOG_SH '$PRG' '#9.3' a b c \"\$r\""
 told sub-result-in-variable-nothing-new armed ""
+# ... with the unit plain in the text, that unit's own rows tell, whatever the counts show
+recorded; call "r=done; bash $LOG_SH '$PRG' '#9.2' a b c \"\$r\""
+told sub-result-in-variable-recorded-by-another armed "$SUB_PAUSE"
+unrecorded; plog "$PRG" '#9.3' todo; call "r=todo; bash $LOG_SH '$PRG' '#9.3' a b c \"\$r\""
+told sub-result-in-variable-other-unit armed ""
+# (the shell takes the backslash off an unquoted word)
+recorded; call "bash $LOG_SH '$PRG' \\#9.2 a b c done"
+told sub-unit-backslashed armed "$SUB_PAUSE"
 # a result the text does not tell: told by the counts
 for form in "\"\$r\"" "\"\$(cat <<'CELL'
 done: ok

@@ -29,7 +29,7 @@ if [ "${1:-}" = accounts ]; then
   exit 0
 fi
 if [ "${1:-}" = current ]; then
-  printf 'usage %s 40 1111 20 2222 95 98 120 3\n' "$(cat "$CUR_KEY_FILE")"
+  printf 'usage %s 40 1111 20 2222 95 98 120 3%s\n' "$(cat "$CUR_KEY_FILE")" "${STUB_REJECTED:+ rejected}"
   exit 0
 fi
 if { [ -z "${1:-}" ] || [ "$1" = --exclude ]; } && [ -n "${STUB_OK_ONCE_SWITCHED:-}" ] && grep -q '^cswap switch 2' "$FAKE_LOG"; then
@@ -219,6 +219,14 @@ ck spent-own-compact none "$(hint)" "outside a switch nothing is written"
 reset; state_file planned phase=to-compact; seq_set "switch 2" "switch 2"
 precompact p1; err_record; login two; stopfail p1
 ck spent-switched-already "none none" "$(hint one) $(hint two)" "the account that is in use by then is not marked as used up"
+
+# (#172: cswap already has the refusal, `current` ends in `rejected`. The message may name the other
+# account's window, so nothing is written: the helper counts the account as used up by itself)
+for w in 5-hour weekly; do
+  reset; state_file planned phase=to-compact; seq_set "switch 2" "switch 2"
+  STUB_REJECTED=1 ERR_TEXT="You've hit your $w limit · resets Jan 3 (UTC)" compact_fails
+  ck "refused-$w" "none|1|$EXP_FAILED" "$(hint)|$(switches)|$(keys)" "a $w limit with cswap's refusal standing: no hint, switched and sent on"
+done
 
 # ---- an account is pinned (#172) ----
 # .claude.json names the pinned account; requests, the refused summary's too, use cswap's active one. cswap

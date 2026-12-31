@@ -96,7 +96,7 @@ __json_parser() {
 # docs/smart-compact.md). Readers take no lock: every write is a temp file plus mv.
 
 __SC_STATE_KEYS="phase kind phase_at skip skip_key skip_win skip_resets pause user_compact suppress suppress_key suppress_win suppress_resets suppress_takeover dirty progress progress_done progress_left last_record_progress armed_key armed_win armed_resets cheap_obs inputbox_fail pending_inject woken marker_up stop_pending interrupted pc_pid pc_start held ahead box_wait_pid box_wait_start not_resent mux"
-__SC_STATE_NUMERIC=" phase_at skip skip_resets pause user_compact suppress suppress_resets suppress_takeover dirty progress_done progress_left armed_resets inputbox_fail marker_up stop_pending interrupted pc_pid pc_start held ahead box_wait_pid box_wait_start not_resent "
+__SC_STATE_NUMERIC=" phase_at skip skip_resets pause user_compact suppress suppress_resets suppress_takeover dirty progress_done progress_left armed_resets inputbox_fail stop_pending interrupted pc_pid pc_start held ahead box_wait_pid box_wait_start not_resent "
 
 # Sets every SC_<key>, with defaults for anything missing or malformed. Parsed line by line,
 # never sourced: values may hold spaces and are not trusted.

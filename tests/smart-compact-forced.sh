@@ -425,7 +425,7 @@ done
 CANCEL="$(bash -c '. "$1"; printf %s "$SMART_COMPACT_CANCEL_TEXT"' _ "$T/hooks/smart-compact-planned.sh")"
 skip_at_work() {
   local up; read -r up _ < /proc/uptime
-  ic_state phase=stopped marker_up="${up%%.*}" $UP_FIX skip=0 dirty=3; send UserPromptSubmit --arg prompt "/smart-compact-skip"
+  ic_state phase=stopped marker_up="$up" $UP_FIX skip=0 dirty=3; SMART_COMPACT_SKIP_AT_WORK_SEC=60 send UserPromptSubmit --arg prompt "/smart-compact-skip"
 }
 # ... with a compact to come it is told to stop only, and the skip is not sent again after the compact
 reset; box empty "2 1 0"; seq_set "switch 2"; skip_at_work
@@ -444,8 +444,8 @@ for why in small-context sendfail; do
 done
 for c in pause resume; do
   reset; box empty "2 1 0"; seq_set "switch 2"
-  read -r up _ < /proc/uptime; ic_state phase=stopped marker_up="${up%%.*}" $UP_FIX skip=0
-  send UserPromptSubmit --arg prompt "/smart-compact-$c"
+  read -r up _ < /proc/uptime; ic_state phase=stopped marker_up="$up" $UP_FIX skip=0
+  SMART_COMPACT_SKIP_AT_WORK_SEC=60 send UserPromptSubmit --arg prompt "/smart-compact-$c"
   ck "$c-after-marker" "block " "$(jq -r .decision "$T/out") $(switched)$(keys)$([ -e "$SDIR/turn_start" ] && echo stamped)"
 done
 # the compact fails and something else (a PreCompact) already moved the phase on: left alone

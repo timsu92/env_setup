@@ -1740,8 +1740,9 @@ ck "stop-told-turn-stop" "none stamped" "$one $([ -e "$SDIR/turn_stop" ] && echo
 
 # ---- a skip sent while the agent was at work: it comes right after that turn's Stop ----
 S_STANDBY="$(txt SMART_COMPACT_SKIP_REPLY)" S_ARMED="$(txt SMART_COMPACT_SKIP_REPLY_ARMED)" S_STOPPED="$(txt SMART_COMPACT_SKIP_REPLY_STOPPED)"
-up() { local s; read -r s _ < /proc/uptime; printf '%s' "${s%%.*}"; }
-marker_ago() { sed -i "s/^marker_up=.*/marker_up=$(( $(up) - $1 ))/" "$SDIR/smart-compact-state"; }
+# FAKE_UPTIME: the seconds since the boot as the hooks see them, so that no row depends on how long a hook takes
+printf '%s\n' '[ -z "${FAKE_UPTIME-}" ] || __uptime() { printf %s "$FAKE_UPTIME"; }' >> "$T/smart-compact-common.sh"
+export FAKE_UPTIME=5000.00
 skip_cmd() { SEND_CWD="$R" send UserPromptSubmit --arg prompt "/smart-compact-skip"; }
 # sent_on / not_sent <name> <reply>: the command went to the agent with the cancel, or was blocked as when idle
 sent_on() { ck "$1" "rc=0 $(jq -cn --arg r "$2" --arg t "$CANCEL" '{systemMessage: $r, hookSpecificOutput: {hookEventName: "UserPromptSubmit", additionalContext: $t}}')" "rc=$RC $(outj)"; }
@@ -1810,23 +1811,29 @@ sent_on "at-work-woken" "$S_STOPPED"
 set_state phase=armed kind=planned; stop "$MARK"
 send SessionStart --arg source resume; skip_cmd
 not_sent "at-work-resumed" "$S_STANDBY"
-for row in "3 sent_on" "6 not_sent"; do
-  read -r ago want <<< "$row"
-  set_state phase=armed kind=planned; stop "$MARK"; marker_ago "$ago"; skip_cmd
-  "$want" "at-work-${ago}s" "$S_STOPPED"
-  st_all "at-work-${ago}s-state" "$SKIP_ON"
+# up to 5.00 s after the stop, also across a whole second
+for row in "5000.99 5005.99 sent_on" "5000.00 5005.01 not_sent"; do
+  read -r at now want <<< "$row"
+  set_state phase=armed kind=planned; FAKE_UPTIME=$at stop "$MARK"; FAKE_UPTIME=$now skip_cmd
+  "$want" "at-work [$at $now]" "$S_STOPPED"
+  st_all "at-work-state [$at $now]" "$SKIP_ON"
 done
 # the seconds are not the clock's, which may be set in between
 mkdir -p "$T/clock"; printf '#!/bin/bash\n[ "$*" = +%%s ] || exec %s "$@"\necho $(( $(%s +%%s) + CLOCK ))\n' "$(command -v date)" "$(command -v date)" > "$T/clock/date"; chmod +x "$T/clock/date"
+unset FAKE_UPTIME
+read -r from _ < /proc/uptime
 set_state phase=armed kind=planned; stop "$MARK"
-CLOCK=30 PATH="$T/clock:$PATH" skip_cmd; sent_on "at-work-clock-forward" "$S_STOPPED"
+read -r to _ < /proc/uptime
+ck "at-work-marker-up-now" "yes" "$(awk -v a="$from" -v m="$(st marker_up)" -v b="$to" 'BEGIN { print (m ~ /^[0-9]+\.[0-9][0-9]$/ && a + 0 <= m + 0 && m + 0 <= b + 0) ? "yes" : a " " m " " b }')"
+SMART_COMPACT_SKIP_AT_WORK_SEC=60 CLOCK=70 PATH="$T/clock:$PATH" skip_cmd; sent_on "at-work-clock-forward" "$S_STOPPED"
 set_state phase=armed kind=planned; stop "$MARK"; sleep 2.2
 SMART_COMPACT_SKIP_AT_WORK_SEC=1 CLOCK=-2 PATH="$T/clock:$PATH" skip_cmd; not_sent "at-work-clock-back" "$S_STOPPED"
-# (after a reboot the uptime starts again)
-for v in $(( $(up) + 1000 )) 1x ''; do
+export FAKE_UPTIME=5000.00
+# (after a reboot the uptime starts again; the others are not a time as __uptime prints it)
+for v in 6000.00 5000 5000.0 09.99 1x ''; do
   set_state phase=stopped kind=planned marker_up="$v"; skip_cmd
-  not_sent "at-work-marker-up [${v:0:2}]" "$S_STOPPED"
-  ck "at-work-marker-up-err [${v:0:2}]" "" "$(cat "$T/err")"
+  not_sent "at-work-marker-up [$v]" "$S_STOPPED"
+  ck "at-work-marker-up-err [$v]" "" "$(cat "$T/err")"
 done
 # only a stop in armed, stopped or paused counts
 for row in "queued forced stopping" "stopping forced stopping" "standby planned standby" "to-compact planned standby"; do
@@ -1837,7 +1844,7 @@ for row in "queued forced stopping" "stopping forced stopping" "standby planned 
   ck "at-work-$kind-$ph" "block $want 1" "$(jq -r .decision "$T/out") $(st phase) $(st skip)"
 done
 # the forced flow has started since: the skip is not one of its prompts (ahead)
-set_state phase=queued kind=forced marker_up="$(up)"; skip_cmd
+set_state phase=queued kind=forced marker_up=$FAKE_UPTIME; skip_cmd
 not_sent "at-work-forced-since" "$S_STANDBY"
 st_all "at-work-forced-since-state" "phase=queued kind=forced skip=1 ahead=0"
 set_state phase=armed kind=planned; stop "$MARK"
@@ -1847,6 +1854,7 @@ st_all "at-work-not-first-word" "phase=paused skip=0"
 set_state phase=armed kind=planned; stop "$MARK"
 send UserPromptSubmit --arg prompt "/smart-compact-skipx"
 no_stdout "at-work-other-word-quiet"
+unset FAKE_UPTIME
 rm -rf "$SDIR"; stop "done"
 ck "stop-no-state-file" "none" "$([ -e "$SDIR/smart-compact-state" ] && echo written || echo none)"
 set_state phase=armed
@@ -3755,7 +3763,7 @@ typer_gone
 ck "skip-cmd-text-typed-back" "tmux -S $SOCK send-keys -l -t %3 then run the tests " "$(grep ' send-keys ' "$FAKE_LOG")"
 ck "skip-cmd-text-block" "$(blk "$S_STANDBY")" "$(outj)"
 # (sent at work, the text goes to the agent with the command)
-SCMD='/smart-compact-skip  then run the tests ' scmd phase=stopped kind=planned marker_up="$(up)"
+SCMD='/smart-compact-skip  then run the tests ' FAKE_UPTIME=5000.00 scmd phase=stopped kind=planned marker_up=5000.00
 sent_on "at-work-text" "$S_STOPPED"
 sleep 1; ck "at-work-text-not-typed-back" "" "$(grep ' send-keys ' "$FAKE_LOG")"
 unset FAKE_SCREEN FAKE_CURSOR

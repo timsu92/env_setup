@@ -660,8 +660,8 @@ __emit_block() {
 }
 
 # ---- processes and prompts ----
-# __uptime: the seconds since the boot, which setting the clock does not move; nothing when unknown.
-__uptime() { local s=''; { read -r s _ < /proc/uptime; } 2>/dev/null; printf '%s' "${s%%.*}"; }
+# __uptime: the seconds since the boot with two decimals, which setting the clock does not move; nothing when unknown.
+__uptime() { local s=''; { read -r s _ < /proc/uptime; } 2>/dev/null; printf '%s' "$s"; }
 
 # __proc_claude_alive: true while the claude process exists and is not a zombie. With SC_CLAUDE_START
 # set, a process with another start time is a reused pid and counts as gone.

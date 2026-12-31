@@ -140,13 +140,13 @@ fi
 # hook of any plugin takes). A user who sees the agent stop and then types one needs longer than this.
 SMART_COMPACT_SKIP_AT_WORK_SEC="${SMART_COMPACT_SKIP_AT_WORK_SEC:-5}"
 __skip_at_work() {
-  local now since
+  local now since t
   __state_read "$1"
   case "$SC_phase" in armed|stopped|paused) ;; *) return 1 ;; esac
   now="$(__uptime)"
-  [ -n "$SC_marker_up" ] && [ -n "$now" ] || return 1
-  since=$(( now - SC_marker_up ))
-  [ "$since" -ge 0 ] && [ "$since" -le "$SMART_COMPACT_SKIP_AT_WORK_SEC" ]
+  for t in "$SC_marker_up" "$now"; do [[ "$t" =~ ^[0-9]{1,12}\.[0-9]{2}$ ]] || return 1; done
+  since=$(( 10#${now/./} - 10#${SC_marker_up/./} ))   # hundredths of a second
+  [ "$since" -ge 0 ] && [ "$since" -le $(( SMART_COMPACT_SKIP_AT_WORK_SEC * 100 )) ]
 }
 # Decided once for both flows: the planned one lets such a skip through to the agent, and then the forced one treats it
 # as a prompt that starts a turn. On its own it could read the state after the planned flow has changed it.

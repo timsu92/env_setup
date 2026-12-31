@@ -2015,8 +2015,9 @@ _script() { ctl "$(jq -nc --argjson a "$1" --argjson j "$2" '{input_tokens: 2100
 # leaves no budget on this account, and the idle one, which the planned query can switch to, has a budget of 2
 _sub_session() {
   e2e_setup
+  [ -z "${SUB_STATUSLINE:-}" ] || _role_statusline
   jq '.messageIdleNotifThresholdMs = 5000' "$HOME/.claude.json" > "$E/c.json" && mv "$E/c.json" "$HOME/.claude.json"
-  e2e_launch || return 1
+  e2e_launch tmux "${SUB_WIDTH:-100}" "${SUB_HEIGHT:-30}" || return 1
   big_context
   f="$(ls /tmp/claude-"$(id -u)"/*/*/smart-compact-state)"
   e2e_usage 60; _unit_cost 40
@@ -2065,6 +2066,41 @@ PY
 _said() { events Stop .last_assistant_message | grep -qF "\"$1\""; }
 _main_tools() { events PostToolUse 'select(.agent_id == null) | .tool_name' | tr -d '"' | paste -sd' '; }
 _agent_of() { events PostToolUse "select((.tool_input.command // \"\") | contains(\"$1\")) | .agent_id" | tail -n1; }
+# _role_statusline: the role's statusline, as tasks/statusline.yml installs it. Its lines take room from the input box.
+_role_statusline() {
+  install -m 0755 "$SRC/statusline.sh" "$CL/statusline.sh"
+  CLAUDE_CONFIG_DIR="$CL" CLAUDE_STATUSLINE_PATH="$CL/statusline.sh" bash "$SRC/install_statusline_settings.bash" >/dev/null
+}
+# The /compact text has to fit the input box of an 80x24 window that also shows the role's statusline, with its line
+# for the units: Enter is pressed only once the box shows all of it.
+s_planned_small_window() {
+  local f PRG LOG_SH
+  SUB_STATUSLINE=1 SUB_WIDTH=80 SUB_HEIGHT=24 _sub_session 7.1 7.2 || return
+  _script "$(_list "$(_done 7.1 1)" "$(_text "$MARK")" "$(_text 'all done')")" '{}'
+  submit "start the work"
+  ok "the statusline shows the units left" e2e_wait 30 screen_has '📋'
+  ok "compacted" wait_event 90 PostCompact 1
+  ok "繼續 went out after the compact" e2e_wait 30 _cont_sent
+  eq "compacted once, switched once" "1 1" "$(compacts) $(switched)"
+}
+s_forced_small_window() {
+  local PRG LOG_SH
+  e2e_setup
+  _role_statusline
+  e2e_launch tmux 80 24 || return
+  _progress 7.1 7.2
+  big_context
+  _script "$(_list "$(_done 7.1)" "$(_text recorded)")" '{}'
+  turn "record a unit" >/dev/null || bad "$SCEN" "record a unit" "no Stop"
+  ok "the statusline shows the units left" e2e_wait 30 screen_has '📋'
+  e2e_wait 15 idle
+  ctl '{"input_tokens":210000,"tool_when":"RUNTOOL","tool_cmd":"sleep 2","tool_gate":"tool.go"}'
+  start_gated_turn
+  threshold; release_tool
+  ok "compacted" wait_event 40 PostCompact 1
+  ok "繼續 went out after the compact" e2e_wait 30 _cont_sent
+  eq "compacted once, switched once" "1 1" "$(compacts) $(switched)"
+}
 # The subagent is told to stop between two units; the main agent that only waits for it is told by the report that wakes
 # it, stops, is compacted, and sends the same subagent on.
 s_planned_sub_pause() {
@@ -2088,7 +2124,7 @@ s_planned_sub_pause() {
   ok "the same subagent did the next unit" test -n "$(_agent_of ' 7.1 ')" -a "$(_agent_of ' 7.1 ')" = "$(_agent_of ' 7.2 ')"
   ok "it did that in the transcript that was told to stop" test "$(_heard JOBALPHA "$sub" 'RESUME do 7.2')" -ge 1
   eq "it was told once, not again after the switch" 1 "$(_times JOBALPHA "$sub")"
-  ok "the compact is told to keep the stopped subagent" grep -qF '停下、等著接續的 subagent' <(grep 'TEXT ONLY' "$E/requests.log")
+  ok "the compact is told to keep the stopped subagent" grep -qF '停下的 subagent (名稱或 id' <(grep 'TEXT ONLY' "$E/requests.log")
   eq "compacted once, switched once" "1 1" "$(compacts) $(switched)"
 }
 # The report comes while the main agent is still writing its answer.

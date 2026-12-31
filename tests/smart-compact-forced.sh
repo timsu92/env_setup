@@ -442,10 +442,6 @@ for why in small-context sendfail; do
   ck "skip-at-work-$why-out" "rc=0 $CANCEL" "rc=$RC $(jq -r .hookSpecificOutput.additionalContext "$T/out")"
   hw_all "skip-at-work-$why-state" "phase=standby kind= skip=1 dirty=4"
 done
-# (one that could not be recorded starts no turn)
-mkdir -p "$T/nomv"; printf '#!/bin/bash\ncase "$*" in *smart-compact-state) exit 1 ;; esac\nexec %s "$@"\n' "$(command -v mv)" > "$T/nomv/mv"; chmod +x "$T/nomv/mv"
-reset; box empty "2 1 0"; seq_set "switch 2"; PATH="$T/nomv:$PATH" skip_at_work
-ck "skip-at-work-lost" "block stopped 0 " "$(jq -r .decision "$T/out") $(ic phase) $(ic skip) $(switched)$(keys)$([ -e "$SDIR/turn_start" ] && echo stamped)"
 for c in pause resume; do
   reset; box empty "2 1 0"; seq_set "switch 2"
   read -r up _ < /proc/uptime; ic_state phase=stopped marker_up="${up%%.*}" $UP_FIX skip=0

@@ -34,11 +34,6 @@ u="${n^^}"
 cat > "$FAKE_DIR/stdin-$n"
 printf '%s ran\n' "$n" >> "$FAKE_DIR/log"
 printf '%s' "$$" > "$FAKE_DIR/pid-$n"
-printf '%s' "${SMART_COMPACT_SKIP_AT_WORK-}" > "$FAKE_DIR/at-work-$n"
-if [ "$n" = forced ]; then
-  p="$(cat "$FAKE_DIR/pid-planned" 2>/dev/null)"
-  if [ -z "$p" ]; then echo none; elif [ -d "/proc/$p" ]; then echo runs; else echo over; fi > "$FAKE_DIR/planned-then"
-fi
 o="FAKE_${u}_OUT" rc="FAKE_${u}_RC" sl="FAKE_${u}_SLEEP" sr="FAKE_${u}_SIGRC"
 printf '%s' "${!o-}"
 # the entry's rc file, like the real flows: the exit code on the way out, or FAKE_<FLOW>_RCFILE in its
@@ -248,55 +243,6 @@ done
 ck "sig-race-rc-is-flows" "$(printf '5 %.0s' $(seq 30))" "$got"
 ck "sig-race-tmp-clean" "" "$(ls -A "$T/tmp")"
 fresh_env
-
-# a skip sent while the agent was at work: the planned flow is over before the forced one starts.
-# skip_env [<marker_up>]: the state for one, sent just after the agent stopped; seen: SMART_COMPACT_SKIP_AT_WORK as the
-# planned and the forced flow got it, and what the planned flow was doing when the forced one started
-SKIP_TP="$T/projects/-tmp-skip/s1.jsonl" SKIP_DIR="$SC_TMP_BASE/-tmp-skip/s1"
-SKIP="$(jq -cn --arg tp "$SKIP_TP" '{hook_event_name: "UserPromptSubmit", session_id: "s1", transcript_path: $tp, prompt: "/smart-compact-skip"}')"
-CTX_S='{"systemMessage":"the note","hookSpecificOutput":{"hookEventName":"UserPromptSubmit","additionalContext":"go on"}}'
-skip_env() {
-  local up; read -r up _ < /proc/uptime
-  fresh_env; rm -f "$FAKE"/at-work-* "$FAKE"/planned-then "$FAKE"/pid-*
-  mkdir -p "$SKIP_DIR"; printf '%s\n' phase=stopped kind=planned "phase_at=$(date +%s)" "marker_up=${1-${up%%.*}}" > "$SKIP_DIR/smart-compact-state"
-}
-seen() { printf '%s %s %s' "$(cat "$FAKE/at-work-planned")" "$(cat "$FAKE/at-work-forced" 2>/dev/null || echo -)" "$(cat "$FAKE/planned-then" 2>/dev/null || echo -)"; }
-skip_env; FAKE_PLANNED_SLEEP=0.5 FAKE_PLANNED_OUT="$CTX_S" run "$SKIP"
-ck "skip-order-goes" "1 1 over" "$(seen)"; same_bytes "skip-order-goes-out" "$CTX_S"
-skip_env; FAKE_PLANNED_SLEEP=0.5 FAKE_PLANNED_OUT="$BLOCK" run "$SKIP"
-ck "skip-order-blocked" "1 0 over" "$(seen)"; same_bytes "skip-order-blocked-out" "$BLOCK"
-# (nothing blocked the prompt, so a turn starts)
-skip_env; FAKE_PLANNED_RC=1 run "$SKIP"; ck "skip-order-no-output" "1 1 over rc=1" "$(seen) rc=$RC"
-skip_env ''; FAKE_PLANNED_SLEEP=0.5 FAKE_PLANNED_OUT="$BLOCK" run "$SKIP"
-ck "skip-order-idle" "0 0 parallel" "$(seen | sed 's/ runs$/ parallel/; s/ none$/ parallel/')"
-for combo in "0 0 0" "1 0 1" "0 2 2" "1 2 2"; do
-  read -r prc frc want <<< "$combo"
-  skip_env; FAKE_PLANNED_OUT="$CTX_S" FAKE_PLANNED_RC=$prc FAKE_FORCED_RC=$frc run "$SKIP"
-  ck "skip-order-rc-planned$prc-forced$frc" "$want" "$RC"
-done
-# a signal goes to the flow that runs, and after one the forced flow, whose gate can wait for hours, is not started
-skip_sig() {  # <signal> <flow>: the signal once that flow is up
-  local i
-  rm -f "$FAKE"/log; : > "$FAKE/log"; printf '%s' "$SKIP" > "$T/skip.json"
-  "$ENTRY" < "$T/skip.json" > "$T/out" 2> "$T/err" & EP=$!
-  KILLS+=("$EP")
-  for ((i = 0; i < 100; i++)); do grep -q "^$2 ready$" "$FAKE/log" && break; sleep 0.1; done
-  kill -s "$1" "$EP"; wait "$EP"; RC=$?
-}
-for sig in TERM HUP; do
-  skip_env; FAKE_PLANNED_SLEEP=30 FAKE_PLANNED_SIGRC=4 skip_sig $sig planned
-  ck "skip-sig-$sig-planned" "rc=143 planned finished planned got signal planned ran planned ready " "rc=$RC $(ran)"
-  skip_env; FAKE_PLANNED_OUT="$CTX_S" FAKE_FORCED_SLEEP=30 FAKE_FORCED_SIGRC=3 skip_sig $sig forced
-  ck "skip-sig-$sig-forced" "rc=3 forced finished forced got signal forced ran forced ready planned ran " "rc=$RC $(ran)"
-  same_bytes "skip-sig-$sig-forced-out" "$CTX_S"
-done
-got=''
-for ((i = 0; i < 10; i++)); do
-  skip_env; FAKE_PLANNED_KILLPARENT=TERM run "$SKIP"; got+="$RC $(ran)|"
-done
-ck "skip-sig-as-planned-ends" "$(printf '143 planned ran |%.0s' $(seq 10))" "$got"
-ck "skip-sig-tmp-clean" "" "$(ls -A "$T/tmp")"
-fresh_env; rm -rf "$SKIP_DIR"
 
 # the entry finishes when the slower flow does, not at the next poll: one flow ends at once, the other
 # runs 0.4 s (both ways round). The entry's own start-up is a few tens of milliseconds.

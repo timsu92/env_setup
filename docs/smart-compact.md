@@ -684,8 +684,7 @@ agent 收到停下的指示之後，使用者下 `/smart-compact-skip` 都不會
 - **claude 被關掉或當掉時還排著的 skip 就沒了**：`--resume` 不會恢復它，流程也不受影響 (e2e 情境 `planned-skip-resumed`)
 - **強制流程已經啟動時照舊 block**：帳號已經到門檻，照常 compact 並切帳號 (e2e 情境 `planned-skip-midturn-forced`)
 - **放行的 skip 一樣要過 gate**：強制流程平常不理這個指令，而放行的會跑一個回合，所以照 handback 的規則處理。帳號剛好在這時到門檻而要先 compact 時，agent 收到的是停下指示而不是取消，compact 並切完帳號後由「繼續」接著做。它不像使用者的 prompt 那樣被擋下、之後再送回，因為那時 agent 已經閒著，送回的 skip 只會被 block。gate 直接切帳號或在等帳號時，切完、等到之後 agent 才收到取消並接著做 (e2e 情境 `planned-skip-midturn-limit`，測試列 `skip-at-work-*`)
-- **計畫流程先記好 skip，強制流程才開始**：放行的 skip 是唯一不平行跑兩個流程的事件。context 不夠大時強制流程的 gate 會馬上切帳號，平行跑的話，skip 可能記到切換後的帳號，新帳號就不再計畫切換 (測試列 `at-work-switch-after-skip`)。是不是做事時下的由 entry 在分派之前判斷，用 `SMART_COMPACT_SKIP_AT_WORK` 告訴兩個流程
-- **沒有存成功時不說已經取消**：拿不到鎖或狀態檔寫不進去 (例如 `/tmp` 滿了) 時，skip 沒有記下來，流程照舊會 compact。所以不論是不是做事時下的都 block，理由是 `SMART_COMPACT_SKIP_REPLY_FAILED`，請使用者再下一次，指令後面多打的文字照樣打回框裡。做事時下的這時也不算開始了一個回合，entry 看到計畫流程 block，就讓強制流程照一般被擋下的指令處理 (測試列 `skip-lost-*`、`skip-at-work-lost`)
+- **由 entry 決定一次**：兩個流程平行跑，計畫流程一記下 skip 就改掉 phase，強制流程自己去讀可能讀到改過的。所以分派之前由 entry 判斷，用 `SMART_COMPACT_SKIP_AT_WORK` 告訴兩邊
 
 ### 強制切換期間的 prompt 在 compact 前照常送出，在等待時被擋下保存，等待結束後送回
 
@@ -1297,12 +1296,12 @@ pid   專案      Claude                     context  cache     smart compact   
 ### entry hook 先攔下 smart compact 送出的輸入框草稿，其他事件分派給兩個流程，再合併輸出與結束碼
 
 - **送出的輸入框草稿**：`UserPromptSubmit` 時 entry 先看是不是 smart compact 按 Enter 送出的輸入框草稿 (記號之後第一則不是 handback 的 prompt，見故事 2〈送出輸入框草稿分七步，每一步先看框再按下一個鍵〉的 hook 端)。是的話 entry 自己擋著等控制端放行，然後 block，兩個流程都不啟動，因為這則 prompt 不屬於任何一個流程
-- **分派**：`PreToolUse` 只跑強制流程 (計畫流程跑的話每個 tool call 都要拿它的鎖)，`Notification` 只跑計畫流程，其他事件兩個都跑，包括讀不出事件名稱的輸入 (例如 `{}`)。兩個都跑時是平行的，只有 agent 還在做事時下的 skip 先跑完計畫流程再跑強制流程 (故事 4)。分派之前 entry 在 `PreCompact` 與 `PostCompact` 記下或清掉進行中的 compact，而 `StopFailure` 只有在那次 compact 確定失敗時才分派，其他的直接以 0 結束 (故事 7〈compact 失敗時不再等它…〉)
+- **分派**：`PreToolUse` 只跑強制流程 (計畫流程跑的話每個 tool call 都要拿它的鎖)，`Notification` 只跑計畫流程，其他事件兩個都跑，包括讀不出事件名稱的輸入 (例如 `{}`)。分派之前 entry 在 `PreCompact` 與 `PostCompact` 記下或清掉進行中的 compact，而 `StopFailure` 只有在那次 compact 確定失敗時才分派，其他的直接以 0 結束 (故事 7〈compact 失敗時不再等它…〉)
 - **stdout**：只有一個流程印東西時原樣印出。兩個都印出帶 `hookSpecificOutput.additionalContext` 的 JSON 時合併成一個物件，強制流程的在前、中間隔一個空行，因為兩者衝突時生效的是強制流程的停下指示。其他組合只印強制流程的，並在 stderr 印 `smart-compact: dropped planned output`，因為 block 不能被稀釋。實際上兩個流程不會一起 block，計畫流程只擋自己的三個指令，而這時強制流程什麼都不印。agent 還在做事時下的 skip 是合併的例外，兩個流程都有輸出時只印強制流程的，因為計畫流程那段叫 agent 接著做，跟停下指示相反
 - **`Stop` 時計畫流程有輸出就刪掉 `turn_stop`**：計畫流程只有在要 agent 接著做時才對 `Stop` 印東西 (故事 1 步驟 5)，而平行跑的強制流程已經把這個時間當成回合結束寫進 `turn_stop`，留著的話 agent 還在做事，statusline 卻顯示回合已經結束
 - **結束碼**：強制流程不是 0 就用它的，否則用計畫流程的。每個流程的結束碼來自它寫的 rc 檔 (`SMART_COMPACT_RC_FILE`)，沒有 rc 檔或內容不是數字時才用 `wait` 的值，因為訊號剛好在流程以非 0 結束的那一刻到達時，`wait` 可能回報 0。被 SIGKILL 或沒有 trap 的訊號殺掉的流程不寫 rc 檔。兩個流程的 `exit` 因此是覆寫過的函式，新加的 `exit` 也會自動寫 rc 檔
 - **timeout**：兩個流程共用這個事件註冊時的 timeout，所以計畫流程的 `PostToolUse` 超過 60 秒時，會連強制流程的輸出一起被丟掉
-- **訊號**：TERM 與 HUP 轉給還在跑的流程，等它們各自收尾，再照上面的規則合併。流程啟動之前到的訊號先記下來，讀完輸入發現有訊號就以 143 結束，不啟動任何流程，因為還沒設好 trap 的流程收到訊號只會直接死掉。先後跑兩個流程的那一種事件，計畫流程還在跑時收到訊號，就不再啟動強制流程並以 143 結束，因為強制流程的 gate 可能等好幾個小時，而它沒有收到那個訊號 (測試列 `skip-sig-*`)。entry 擋著輸入框草稿等放行時收到 TERM 或 HUP，把拿走的記號放回去並立刻 block (以 0 結束)，因為使用者按 Esc 時 Claude Code 會再送一次同一則 prompt，記號要留給那一次
+- **訊號**：TERM 與 HUP 轉給還在跑的流程，等它們各自收尾，再照上面的規則合併。流程啟動之前到的訊號先記下來，讀完輸入發現有訊號就以 143 結束，不啟動任何流程，因為還沒設好 trap 的流程收到訊號只會直接死掉。entry 擋著輸入框草稿等放行時收到 TERM 或 HUP，把拿走的記號放回去並立刻 block (以 0 結束)，因為使用者按 Esc 時 Claude Code 會再送一次同一則 prompt，記號要留給那一次
 - **背景程序等 entry 結束**：計畫流程從 `SMART_COMPACT_ENTRY_PID` 拿到 entry 的 pid，指令後面多打的文字要等 entry 結束才打回框裡，強制流程替被擋下的 prompt 記下的 `smart-compact-prompt-hook` 也是 entry 的 pid
 
 ## 調整行為的常數在用到它的檔案裡，只有一個流程用的就在那個流程的 script 裡
@@ -1376,7 +1375,7 @@ pid   專案      Claude                     context  cache     smart compact   
 - `SMART_COMPACT_NUDGE_COMPACT_TEXT`：替閒置 session 送的 `/compact` 後面的摘要指示 (故事 11)，在 `smart-compact-common.sh`
 - `SMART_COMPACT_CONTINUE_TEXT`：compact 後送出的「繼續」，在 `smart-compact-common.sh`。計畫流程靠這個字串完全相符來辨認自己送的訊息，所以改它時兩邊會一起改
 - `SMART_COMPACT_PAUSE_REPLY_STANDBY`、`_ARMED`、`_PAUSED`、`_LATER`：`/smart-compact-pause` 被 block 時給使用者看的一行說明，依當下的 phase 選一個 (故事 20)，在計畫流程
-- `SMART_COMPACT_SKIP_REPLY`、`_ARMED`、`_STOPPED`、`_TAKEOVER`：`/smart-compact-skip` 被 block，或放行而 agent 接著做時，給使用者看的一行說明，依當下的 phase 選一個 (故事 4)，在計畫流程。沒有存成功時是 `_FAILED`
+- `SMART_COMPACT_SKIP_REPLY`、`_ARMED`、`_STOPPED`、`_TAKEOVER`：`/smart-compact-skip` 被 block，或放行而 agent 接著做時，給使用者看的一行說明，依當下的 phase 選一個 (故事 4)，在計畫流程
 - `SMART_COMPACT_RESUME_REPLY_STOPPED`、`_ARMED`、`_STANDBY`、`_LATER`、`_TEXT`：`/smart-compact-resume` 被 block 時給使用者看的一行說明，依結果選一個，帶了文字而不生效時是 `_TEXT` (故事 4)，在計畫流程
 
 辨認畫面用的樣式也在 `smart-compact-common.sh` 開頭，都是 awk 的 ERE，`tests/roles/claude_code/smart-compact-e2e.sh` 用真的 Claude Code 確認：

@@ -12,7 +12,7 @@ set -u
 
 # Signals first, so none is lost while the input is still being read: until the flows exist a
 # signal is only noted, then replayed to them.
-TMP="" STARTED=0 SIG_PENDING="" SIG_SEEN="" PID_PLANNED="" PID_FORCED=""
+TMP="" STARTED=0 SIG_PENDING="" PID_PLANNED="" PID_FORCED=""
 # __alive <pid>: <pid> is still one of this script's children and not a zombie.
 # Read from /proc, not `kill -0` or `jobs`, because bash reaps a finished flow at
 # once and its PID may then belong to anybody. Without /proc, `kill -0` is all
@@ -33,7 +33,6 @@ __forward() {
 }
 # __on_signal <signal>: pass it on, or note it when the flows have not started yet
 __on_signal() {
-  SIG_SEEN=1
   if [ "$STARTED" = 1 ]; then __forward "$1"; else SIG_PENDING="$SIG_PENDING $1"; fi
 }
 trap '__on_signal TERM' TERM
@@ -149,59 +148,45 @@ __skip_at_work() {
   since=$(( now - SC_marker_up ))
   [ "$since" -ge 0 ] && [ "$since" -le "$SMART_COMPACT_SKIP_AT_WORK_SEC" ]
 }
-# For both flows: the planned one lets such a skip through to the agent, and then the forced one treats it as a prompt
-# that starts a turn.
+# Decided once for both flows: the planned one lets such a skip through to the agent, and then the forced one treats it
+# as a prompt that starts a turn. On its own it could read the state after the planned flow has changed it.
 export SMART_COMPACT_SKIP_AT_WORK=0
 if [ "$EVENT" = UserPromptSubmit ] && [ "$(__sc_command "$(__hook_field prompt)")" = skip ] \
    && __skip_at_work "$(__session_dir "$(__hook_field transcript_path)" "$(__hook_field session_id)")"; then
   SMART_COMPACT_SKIP_AT_WORK=1
 fi
 
-RC_PLANNED=0 RC_FORCED=0
-# __run_flows: starts the flows RUN_* name, and waits for them.
+if [ "$RUN_PLANNED" = 1 ]; then
+  SMART_COMPACT_RC_FILE="$TMP/rc-planned" SMART_COMPACT_ENTRY_PID=$$ "$BASH" "$DIR/smart-compact-planned.sh" < "$TMP/in" > "$TMP/out-planned" &
+  PID_PLANNED=$!
+fi
+if [ "$RUN_FORCED" = 1 ]; then
+  SMART_COMPACT_RC_FILE="$TMP/rc-forced" "$BASH" "$DIR/smart-compact-forced.sh" < "$TMP/in" > "$TMP/out-forced" &
+  PID_FORCED=$!
+fi
+
+STARTED=1
+# A signal in the few microseconds since the check above: pass it on now.
+for sig in $SIG_PENDING; do __forward "$sig"; done
+
 # `wait -n -p WHO` returns as soon as either flow ends and reaps it at once, so its PID cannot be
 # reused before its status is read. A trapped signal returns above 128 with WHO unset: look again.
 # Without `wait -n -p` (bash older than 5.1) the rest is waited for one flow at a time.
-__run_flows() {
-  local sig RC WHO
-  local -a PIDS
-  if [ "$RUN_PLANNED" = 1 ]; then
-    SMART_COMPACT_RC_FILE="$TMP/rc-planned" SMART_COMPACT_ENTRY_PID=$$ "$BASH" "$DIR/smart-compact-planned.sh" < "$TMP/in" > "$TMP/out-planned" &
-    PID_PLANNED=$!
+RC_PLANNED=0 RC_FORCED=0
+while [ -n "$PID_PLANNED$PID_FORCED" ]; do
+  PIDS=()
+  [ -z "$PID_PLANNED" ] || PIDS+=("$PID_PLANNED")
+  [ -z "$PID_FORCED" ] || PIDS+=("$PID_FORCED")
+  wait -n -p WHO "${PIDS[@]}"; RC=$?
+  if [ -z "${WHO-}" ]; then
+    [ "$RC" -gt 128 ] && continue
+    if [ -n "$PID_PLANNED" ]; then wait "$PID_PLANNED"; RC_PLANNED=$?; PID_PLANNED=""; fi
+    if [ -n "$PID_FORCED" ]; then wait "$PID_FORCED"; RC_FORCED=$?; PID_FORCED=""; fi
+    break
   fi
-  if [ "$RUN_FORCED" = 1 ]; then
-    SMART_COMPACT_RC_FILE="$TMP/rc-forced" "$BASH" "$DIR/smart-compact-forced.sh" < "$TMP/in" > "$TMP/out-forced" &
-    PID_FORCED=$!
-  fi
-  STARTED=1
-  # A signal that came before the flows were up: pass it on now.
-  for sig in $SIG_PENDING; do __forward "$sig"; done
-  while [ -n "$PID_PLANNED$PID_FORCED" ]; do
-    PIDS=()
-    [ -z "$PID_PLANNED" ] || PIDS+=("$PID_PLANNED")
-    [ -z "$PID_FORCED" ] || PIDS+=("$PID_FORCED")
-    wait -n -p WHO "${PIDS[@]}"; RC=$?
-    if [ -z "${WHO-}" ]; then
-      [ "$RC" -gt 128 ] && continue
-      if [ -n "$PID_PLANNED" ]; then wait "$PID_PLANNED"; RC_PLANNED=$?; PID_PLANNED=""; fi
-      if [ -n "$PID_FORCED" ]; then wait "$PID_FORCED"; RC_FORCED=$?; PID_FORCED=""; fi
-      break
-    fi
-    if [ "$WHO" = "$PID_PLANNED" ]; then RC_PLANNED=$RC; PID_PLANNED=""
-    else RC_FORCED=$RC; PID_FORCED=""; fi
-  done
-  STARTED=0
-}
-if [ "$SMART_COMPACT_SKIP_AT_WORK" = 1 ]; then
-  # One after the other: the forced flow may switch the account at once, and the skip is for the one it was sent in.
-  RUN_FORCED=0 __run_flows
-  # A skip that could not be recorded is blocked, and starts no turn.
-  [[ "$(cat "$TMP/out-planned")" != '{"decision":"block"'* ]] || SMART_COMPACT_SKIP_AT_WORK=0
-  # (a signal is for this whole hook, so there is no forced flow any more: as if it had ended by it)
-  if [ -n "$SIG_SEEN" ]; then RC_FORCED=143; else RUN_PLANNED=0 __run_flows; fi
-else
-  __run_flows
-fi
+  if [ "$WHO" = "$PID_PLANNED" ]; then RC_PLANNED=$RC; PID_PLANNED=""
+  else RC_FORCED=$RC; PID_FORCED=""; fi
+done
 # __read_rc_file <file> <var>: <var> becomes the number in <file>, when it holds one.
 __read_rc_file() {
   local v=""

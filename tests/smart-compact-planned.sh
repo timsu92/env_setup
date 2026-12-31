@@ -894,7 +894,7 @@ read_any
 st_all "ptu-armed-cancel" "phase=standby suppress=0"
 ck "ptu-armed-cancel-text" "$CANCEL" "$(ctx)"
 ck "ptu-armed-cancel-rc" "0" "$RC"
-seed 12 2; set_state phase=armed progress="$PRGP" armed_key=KEY1 armed_win=5h armed_resets=$R5 cheap_obs="$OBS_A"   # (97-50)/12 = 3: above ARM (2), not above WARN (4)
+seed 12 2; set_state phase=armed progress="$PRGP" armed_key=KEY1 armed_win=5h armed_resets=$R5 cheap_obs="$OBS_A"   # (97-50)/12 = 3: above ARM (1), not above CANCEL (4)
 read_any
 st_all "ptu-armed-mid" "phase=armed"
 ck "ptu-armed-mid-obs" "b@x.com-org1 $R5 $R7" "$(st cheap_obs)"
@@ -2080,7 +2080,7 @@ st_all "idle-continue-state" "phase=continuing inputbox_fail=0 suppress=0"
 seed 5
 idle placeholder "2 1 0"
 ck "idle-budget-9-continues" "$EXP_CONT" "$(sent)"
-seed 10   # (97-50)/10 = 4: not above the warn count
+seed 10   # (97-50)/10 = 4: not above CANCEL (4)
 idle empty "2 1 0"
 ck "idle-budget-4-compact" "$EXP_COMPACT" "$(sent)"
 st_all "idle-budget-4-compact-state" "phase=to-compact"

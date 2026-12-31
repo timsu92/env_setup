@@ -75,15 +75,24 @@ out="$(bash -c 'set -u; . "$1"; declare -F __field >/dev/null && echo has_field;
 [ "$out" = '2/1/4/[[STOP_FOR_COMPACT]]/5/20/120/900/80/繼續' ] && pass source "set -u: no __field, constants defined, no output" || bad source "constants" "$out"
 src_out="$(bash -c 'set -u; . "$1"' _ "$T/smart-compact-common.sh" 2>&1 </dev/null)"
 [ -z "$src_out" ] && pass source-quiet "sourcing prints nothing" || bad source-quiet "output" "$src_out"
-for v in PAUSE PLANNED_COMPACT CANCEL; do
+for v in PAUSE SUBAGENT_PAUSE PLANNED_COMPACT CANCEL; do
   txt="$(bash -c '. "$1"; n=SMART_COMPACT_'$v'_TEXT; printf %s "${!n}"' _ "$T/hooks/smart-compact-planned.sh")"
   [ -n "$txt" ] && pass "text-$v" "defined ($(printf %s "$txt" | wc -c) bytes)" || bad "text-$v" "empty" ""
 done
 pause="$(bash -c '. "$1"; printf %s "$SMART_COMPACT_PAUSE_TEXT"' _ "$T/hooks/smart-compact-planned.sh")"
 case "$pause" in *'`[[STOP_FOR_COMPACT]]`'*'`/loop`執行中'*) pass text-pause-ticks "backticks kept verbatim" ;; *) bad text-pause-ticks "ticks" "$pause" ;; esac
 case "$pause" in *'等正在跑的 subagent 與背景指令做完'*'做到一半的單位先做完'*'列到一半就先列完'*'不要再派新的'*'不要開始下一個單位'*'`[[STOP_FOR_COMPACT]]`'*'叫醒'*'`[[STOP_FOR_COMPACT]]`'*'直到系統壓縮對話或叫你繼續為止。'*) pass text-pause-units "wait, nothing new, the marker, the marker after a wake-up" ;; *) bad text-pause-units "wait, nothing new, the marker, the marker after a wake-up" "$pause" ;; esac
+case "$pause" in *'不要開始下一個單位'*'單位之間收到停下的指示'*'先不要叫它接著做'*'`SendMessage`'*'同一個 subagent'*'`[[STOP_FOR_COMPACT]]`'*) pass text-pause-subagent "a subagent that stopped is resumed only later, the same one" ;; *) bad text-pause-subagent "a subagent that stopped is resumed only later, the same one" "$pause" ;; esac
+sub="$(bash -c '. "$1"; printf %s "$SMART_COMPACT_SUBAGENT_PAUSE_TEXT"' _ "$T/hooks/smart-compact-planned.sh")"
+case "$sub" in *'不要開始下一個單位'*'不要再派 subagent'*'做到哪裡'*'還剩哪些單位'*'沒 commit 的改動'*'不需要為了停下而 commit'*'暫停'*'`SendMessage`'*'同一個 subagent'*) pass text-subagent-stop "stop between units, report, resumed by the same id" ;; *) bad text-subagent-stop "stop between units, report, resumed by the same id" "$sub" ;; esac
+# (the marker only counts in the main agent's message)
+case "$sub" in *STOP_FOR_COMPACT*) bad text-subagent-no-marker "no marker asked of a subagent" "$sub" ;; *) pass text-subagent-no-marker "no marker asked of a subagent" ;; esac
+cancel="$(bash -c '. "$1"; printf %s "$SMART_COMPACT_CANCEL_TEXT"' _ "$T/hooks/smart-compact-planned.sh")"
+case "$cancel" in *'不需要停下了'*'即使你沒收到過暫停要求'*'subagent'*'`SendMessage`'*'同一個接著做'*'之後才回報停下的也一樣'*) pass text-cancel-subagent "stopped subagents are resumed, also without a pause ever heard" ;; *) bad text-cancel-subagent "stopped subagents are resumed, also without a pause ever heard" "$cancel" ;; esac
 ctext="$(bash -c '. "$1"; printf %s "$SMART_COMPACT_PLANNED_COMPACT_TEXT"' _ "$T/hooks/smart-compact-planned.sh")"
+case "$ctext" in *'等著接續的 subagent'*'是哪一個'*'SendMessage'*'停在哪個單位'*'還剩哪些單位'*'叫同一個接著做'*) pass text-compact-stopped "the summary keeps which subagent stopped and where" ;; *) bad text-compact-stopped "the summary keeps which subagent stopped and where" "$ctext" ;; esac
 forced="$(bash -c '. "$1"; printf %s "$SMART_COMPACT_FORCED_COMPACT_TEXT"' _ "$T/hooks/smart-compact-forced.sh")"
+case "$forced" in *'等著接續的 subagent'*'是哪一個'*'SendMessage'*'停在哪個單位'*'還剩哪些單位'*'叫同一個接著做'*) pass text-compact-stopped-forced "a forced compact over a planned stop keeps the subagent too" ;; *) bad text-compact-stopped-forced "a forced compact over a planned stop keeps the subagent too" "$forced" ;; esac
 for w in planned:"$ctext" forced:"$forced"; do
   case "$w" in *'還在背景執行的 subagent 與 shell'*'每一個還在等使用者回答的問題'*) pass "text-compact-background-${w%%:*}" "background work is kept in the summary" ;; *) bad "text-compact-background-${w%%:*}" "background work is kept in the summary" "$w" ;; esac
 done

@@ -1484,7 +1484,7 @@ s_compact_retry_succeeds() {
 _pin_compact() {
   pin_setup || { bad "$SCEN" "setup" "pin_setup failed"; return; }
   e2e_launch; turn "hello"
-  eq "~/.claude.json names the pinned account" one@example.com "$(jq -r .oauthAccount.emailAddress "$HOME/.claude.json")"
+  eq ".claude.json names the pinned account" one@example.com "$(jq -r .oauthAccount.emailAddress "$HOME/.claude.json")"
   eq "requests are on account 2" 2 "$(last_acct 200)"
   ok "the statusline names account 2" grep -q two@example.com <(statusline_text)
   ok "and not the pinned one" bash -c '! grep -q one@example.com <<< "$1"' _ "$(statusline_text)"

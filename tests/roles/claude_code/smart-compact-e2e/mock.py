@@ -15,6 +15,8 @@ object per line ({"ts", "path", "body"}). <dir>/ctl.json is re-read on every req
                {"text": ...}, {"tool_cmd": ...} or {"tool_name": ..., "tool_input": ...}, each with its own "delay".
                Another list starts at its first. Not for a peer that is told to SENDREPORT, which reads the same file
   sub_answers  the same for a subagent whose prompt contains SUBJOB
+  job_answers  {"<word>": [...]}: the same for a subagent whose prompt contains <word>, each list on its own; it
+               goes before sub_answers, so that subagents running at once do not take each other's answers
   compact_delay seconds before the summary
   compact_error a compact request answers 429 with this message (the usage limit), not retried
   ptl_times    the first N compact requests answer 400 prompt is too long (Claude Code retries with less)
@@ -122,9 +124,15 @@ class H(BaseHTTPRequestHandler):
             return self._json({"type": "error", "error": {"type": "rate_limit_error", "message": c["compact_error"]}},
                               429, [("x-should-retry", "false")])
         answer = None
-        kind = "sub_answers" if "SUBJOB" in json.dumps((body.get("messages") or [None])[0]) else "answers"
-        if main_loop and not is_compact and c.get(kind) and b"SENDREPORT" not in raw:
-            answer = next_answer(kind, c[kind])
+        first = json.dumps((body.get("messages") or [None])[0])
+        kind = "sub_answers" if "SUBJOB" in first else "answers"
+        answers = c.get(kind)
+        for word, own in (c.get("job_answers") or {}).items():
+            if word in first:
+                kind, answers = "job:" + word, own
+                break
+        if main_loop and not is_compact and answers and b"SENDREPORT" not in raw:
+            answer = next_answer(kind, answers)
         if is_compact:
             content = [{"type": "text", "text": "<analysis>e2e</analysis>\n<summary>e2e summary.</summary>"}]
             stop = "end_turn"

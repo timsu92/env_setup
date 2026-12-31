@@ -4,7 +4,7 @@
 # `set -u`.
 
 # ---- constants the statusline reads too (the rest: smart-compact-common.sh) ----
-SMART_COMPACT_WARN_UNITS=4
+SMART_COMPACT_WARN_UNITS=2
 SMART_COMPACT_RATE_SAMPLES=5
 SMART_COMPACT_SENT_TTL_SEC=120
 SMART_COMPACT_COMPACT_TTL_SEC=900
@@ -95,15 +95,15 @@ __json_parser() {
 # <session dir>/smart-compact-state, key=value lines read into SC_<key> (the fields are in
 # docs/smart-compact.md). Readers take no lock: every write is a temp file plus mv.
 
-__SC_STATE_KEYS="phase kind phase_at skip skip_key skip_win skip_resets pause user_compact suppress suppress_key suppress_win suppress_resets suppress_takeover dirty progress progress_done progress_left last_record_progress armed_key armed_win armed_resets cheap_obs inputbox_fail pending_inject woken marker_up stop_pending interrupted pc_pid pc_start held ahead box_wait_pid box_wait_start not_resent mux"
-__SC_STATE_NUMERIC=" phase_at skip skip_resets pause user_compact suppress suppress_resets suppress_takeover dirty progress_done progress_left armed_resets inputbox_fail stop_pending interrupted pc_pid pc_start held ahead box_wait_pid box_wait_start not_resent "
+__SC_STATE_KEYS="phase kind phase_at skip skip_key skip_win skip_resets pause user_compact suppress suppress_key suppress_win suppress_resets suppress_takeover dirty progress progress_done last_record_progress armed_key armed_win armed_resets cheap_obs inputbox_fail pending_inject woken marker_up stop_pending interrupted pc_pid pc_start held ahead box_wait_pid box_wait_start not_resent mux"
+__SC_STATE_NUMERIC=" phase_at skip skip_resets pause user_compact suppress suppress_resets suppress_takeover dirty progress_done armed_resets inputbox_fail stop_pending interrupted pc_pid pc_start held ahead box_wait_pid box_wait_start not_resent "
 
 # Sets every SC_<key>, with defaults for anything missing or malformed. Parsed line by line,
 # never sourced: values may hold spaces and are not trusted.
 __state_read() {
   local __k __line __v
   SC_phase=standby SC_kind='' SC_phase_at=0 SC_skip=0 SC_skip_key='' SC_skip_win='' SC_skip_resets=0 SC_pause=0 SC_user_compact=0 SC_suppress=0 SC_suppress_key='' SC_suppress_win=''
-  SC_suppress_resets=0 SC_suppress_takeover=0 SC_dirty=0 SC_progress='' SC_progress_done=0 SC_progress_left=0 SC_last_record_progress='' SC_armed_key='' SC_armed_win='' SC_armed_resets=0
+  SC_suppress_resets=0 SC_suppress_takeover=0 SC_dirty=0 SC_progress='' SC_progress_done=0 SC_last_record_progress='' SC_armed_key='' SC_armed_win='' SC_armed_resets=0
   SC_cheap_obs='' SC_inputbox_fail=0 SC_pending_inject='' SC_woken='' SC_marker_up='' SC_stop_pending=0 SC_interrupted=0 SC_pc_pid=0 SC_pc_start=0 SC_held=0 SC_ahead=0 SC_box_wait_pid=0 SC_box_wait_start=0 SC_not_resent=0 SC_mux=''
   [ -n "${1:-}" ] && [ -r "$1/smart-compact-state" ] || return 0
   while IFS= read -r __line || [ -n "$__line" ]; do
@@ -499,12 +499,6 @@ __progress_counts() {
       for (id in state) { n[state[id]]++; units++ }
       printf "%d %d %d", n["done"], n["todo"], units
     }'
-}
-
-# __budget_floor <units> <units left>: a threshold for the budget: <units>, or the units left when they are more, so
-# that a budget at the threshold still lasts for the work at hand.
-__budget_floor() {
-  if [ "${2:-0}" -gt "$1" ]; then printf '%s' "$2"; else printf '%s' "$1"; fi
 }
 
 # __budget_units <hist> <current_line> <accounts_text>: "<n> <win>" (the smaller window, 5h on a

@@ -18,7 +18,10 @@ LIB="$(dirname "${BASH_SOURCE[0]}")/../smart-compact-common.sh"
 . "$LIB" || { [ "${BASH_SOURCE[0]}" = "$0" ] || return 1; exit 1; }
 
 # ---- constants and texts only this flow uses (the shared ones are in smart-compact-common.sh) ----
-SMART_COMPACT_ARM_UNITS=2
+# The thresholds of the budget, in units: the agent is told to stop at ARM or less, and goes on without a compact above
+# CANCEL. A subagent stops between two units, so the units left do not move them.
+SMART_COMPACT_ARM_UNITS=1
+SMART_COMPACT_CANCEL_UNITS=4
 SMART_COMPACT_MARKER='[[STOP_FOR_COMPACT]]'
 SMART_COMPACT_HISTORY_PER_ACCOUNT=20
 
@@ -329,7 +332,7 @@ __on_session_start() {
     SC_pause=0
     __skip_clear
     __suppress_clear
-    SC_progress='' SC_progress_done=0 SC_progress_left=0
+    SC_progress='' SC_progress_done=0
     changed=1
   fi
   [ "$changed" = 0 ] || __state_write "$SDIR"
@@ -501,7 +504,6 @@ __on_skip_cmd() {
 # __resume_preread: __on_resume_cmd's reading before the lock: the phase seen and, for a standby, the
 # helper, the budget and whether a completion now would arm.
 __resume_preread() {
-  local arm_at warn_at
   ready=0 pobs='' acc='' budget='' n='' bwin='' key='' r5='' r7='' backend='' hist=''
   __cheap_obs nohelper
   pobs="$OBS"   # (__obs_now alone, before the helper and the budget: what the lock compares against)
@@ -519,8 +521,7 @@ __resume_preread() {
       read -r _ key _ r5 _ r7 _ <<< "$CUR" ;;
     esac
     case "$n" in ''|*[!0-9]*) n='' ;; esac
-    __thresholds
-    if [ -n "$n" ] && [ "$n" -le "$arm_at" ] && [ -n "$backend" ] && __context_ready "$TPATH"; then
+    if [ -n "$n" ] && [ "$n" -le "$SMART_COMPACT_ARM_UNITS" ] && [ -n "$backend" ] && __context_ready "$TPATH"; then
       ready=1
       [ -n "$OBS" ] || __cheap_obs
     fi
@@ -883,24 +884,15 @@ __stored_suppress_holds() {
   fi
 }
 
-# __thresholds: arm_at and warn_at (the caller's) for the units left in the session's progress file: the agent is told
-# to stop at a budget of arm_at or less, and goes on without a compact above warn_at. Reads the state the caller just
-# read into SC_*.
-__thresholds() {
-  local left
-  read -r _ left _ <<< "$(__progress_counts "$SC_progress")"
-  arm_at="$(__budget_floor "$SMART_COMPACT_ARM_UNITS" "$left")" warn_at="$(__budget_floor "$SMART_COMPACT_WARN_UNITS" "$left")"
-}
-
 # __units_due <progress file>: counts it into done and left, and sets record=1 when the history has another count to get,
 # completion=1 too when a unit was completed: the done count grew past the history and past progress_done, so one the
 # history skipped is not evaluated again on every call. A lower count (a unit sent back, a recreated file) is a new
-# baseline, once. Both are 0 otherwise. Reads the state the caller just read into SC_*; done, left, record,
+# baseline, once. Both are 0 otherwise. Reads the state the caller just read into SC_*; done, record,
 # completion and hist are the caller's.
 __units_due() {
   local latest
   record=0 completion=0
-  read -r done left _ <<< "$(__progress_counts "$1")"
+  read -r done _ <<< "$(__progress_counts "$1")"
   latest="$(__history_latest "$hist" "$1" | awk -F'\t' '{ print $3 }')"
   case "$latest" in *[!0-9]*) latest='' ;; esac
   if [ "$done" -ge 1 ] && { [ -z "$latest" ] || [ "$done" -gt "$latest" ]; } && [ "$done" -gt "$SC_progress_done" ]; then
@@ -911,8 +903,8 @@ __units_due() {
 }
 
 __on_post_tool_use() {
-  local sub=0 pend='' mention=0 progress hist='' done left='' record=0 completion=0 weigh=0 d0 res sw
-  local seen changed=0 acc budget n bwin backend key r5 r7 tol='' text='' kind='' again=0 ready arm_at warn_at
+  local sub=0 pend='' mention=0 progress hist='' done record=0 completion=0 weigh=0 d0 res sw
+  local seen changed=0 acc budget n bwin backend key r5 r7 tol='' text='' kind='' again=0 ready
   [ -n "$(__hook_field agent_id)" ] && sub=1
   __state_read "$SDIR"
   # A text queued by a subagent call reaches the main agent now, if it still fits.
@@ -932,7 +924,7 @@ __on_post_tool_use() {
   if [ -n "$progress" ] && [ "$progress" != "$SC_progress" ]; then
     __lock "$LOCK" || return 0
     __state_read "$SDIR"
-    SC_progress="$progress" SC_progress_done=0 SC_progress_left=0
+    SC_progress="$progress" SC_progress_done=0
     __state_write "$SDIR"
     __unlock
   fi
@@ -959,7 +951,7 @@ __on_post_tool_use() {
     res="$(__history_record "$hist" "$progress" "$done" "$CUR" "$d0" "$sw" 1)"
     if [ "$res" = moved ]; then
       # (progress_done stays: a unit sent back meanwhile must count when it is done again)
-      completion=0 left=''
+      completion=0
     elif __lock "$LOCK"; then
       __state_read "$SDIR"
       # Only what this record carried: a prompt meanwhile stays counted.
@@ -968,16 +960,6 @@ __on_post_tool_use() {
       __state_write "$SDIR"
       __unlock
     fi
-  fi
-
-  # Units listed, sent back or dropped move the thresholds, so the budget is weighed then too. A ticket just listed
-  # cannot wait for its first completion: by then a subagent may be at it, and the agent only stops once it did them all.
-  if [ -n "$left" ] && [ "$left" != "$SC_progress_left" ] && __lock "$LOCK"; then
-    __state_read "$SDIR"
-    [ "$SC_progress" != "$progress" ] || SC_progress_left="$left"
-    __state_write "$SDIR"
-    __unlock
-    weigh=1
   fi
 
   # A subagent's call cannot carry text to the controller, so its text is queued in pending_inject.
@@ -1000,14 +982,13 @@ __on_post_tool_use() {
     case "$CUR" in error:*|'') budget='unknown -' ;; *) budget="$(__budget_units "$hist" "$CUR" "$acc")" ;; esac
     n="${budget%% *}" bwin="${budget#* }"
     case "$n" in ''|*[!0-9]*) n='' ;; esac
-    __thresholds
     key='' r5='' r7=''
     case "$CUR" in error:*|'') ;; *) read -r _ key _ r5 _ r7 _ _ _ tol _ <<< "$CUR" ;; esac
     backend="$(__mux_backend)"
     # Arming needs SMART_COMPACT_MIN_CONTEXT, asked before the lock (no transcript read under it) and only
     # when the budget would arm. A context that shrank does not cancel armed.
     ready=1
-    if [ "$seen" = standby ] && [ -n "$n" ] && [ "$n" -le "$arm_at" ] && [ -n "$backend" ]; then
+    if [ "$seen" = standby ] && [ -n "$n" ] && [ "$n" -le "$SMART_COMPACT_ARM_UNITS" ] && [ -n "$backend" ]; then
       __context_ready "$TPATH" || ready=0
     fi
     __lock "$LOCK" || return 0
@@ -1018,7 +999,7 @@ __on_post_tool_use() {
       if [ "$SC_suppress" = 1 ] && ! __stored_suppress_holds; then
         __suppress_clear
       fi
-      if [ "$SC_suppress" = 0 ] && [ "$SC_skip" = 0 ] && [ -n "$n" ] && [ "$n" -le "$arm_at" ] && [ -n "$backend" ] && [ "$ready" = 1 ]; then
+      if [ "$SC_suppress" = 0 ] && [ "$SC_skip" = 0 ] && [ -n "$n" ] && [ "$n" -le "$SMART_COMPACT_ARM_UNITS" ] && [ -n "$backend" ] && [ "$ready" = 1 ]; then
         __phase_set armed
         SC_armed_key="$key" SC_armed_win="$bwin"
         if [ "$bwin" = 7d ]; then SC_armed_resets="$r7"; else SC_armed_resets="$r5"; fi
@@ -1034,11 +1015,11 @@ __on_post_tool_use() {
         if __woken_turn; then again=1; fi
         __phase_set armed
       fi
-      if [ -z "$backend" ] || { [ -n "$n" ] && [ "$n" -gt "$warn_at" ]; }; then
+      if [ -z "$backend" ] || { [ -n "$n" ] && [ "$n" -gt "$SMART_COMPACT_CANCEL_UNITS" ]; }; then
         __phase_set standby
         kind=cancel
       else
-        if [ -n "$n" ] && [ "$n" -le "$arm_at" ]; then
+        if [ -n "$n" ] && [ "$n" -le "$SMART_COMPACT_ARM_UNITS" ]; then
           # Still armed: follow the account and window the budget is now counted on.
           SC_armed_key="$key" SC_armed_win="$bwin"
           if [ "$bwin" = 7d ]; then SC_armed_resets="$r7"; else SC_armed_resets="$r5"; fi
@@ -1190,7 +1171,7 @@ __on_notification() {
 # takeover). rc 3, with nothing changed: the user is in tmux's copy mode and not idle in it for
 # SMART_COMPACT_TMUX_COPY_MODE_IDLE_SEC yet (once idle, the look leaves it).
 __planned_idle_go() {
-  local box acc='' budget n next text arm_at warn_at
+  local box acc='' budget n next text
   local -a PLANNED_BW=("$@")
   __get_cur
   [ -x "$__HELPER_PATH" ] && acc="$(__planned_ask accounts 2>/dev/null)"
@@ -1200,7 +1181,6 @@ __planned_idle_go() {
     *) budget="$(__budget_units "$(__hist_path)" "$CUR" "$acc")"; n="${budget%% *}" ;;
   esac
   case "$n" in ''|*[!0-9]*) n='' ;; esac
-  __thresholds
   box="$(__planned_look "$@")"
   case "$box" in
     copy) return 3 ;;
@@ -1208,7 +1188,7 @@ __planned_idle_go() {
     draft|queued) __planned_pause stopped || true; return 0 ;;
     *) __planned_takeover stopped 1 || true; return 0 ;;
   esac
-  if [ -n "$n" ] && [ "$n" -gt "$warn_at" ]; then
+  if [ -n "$n" ] && [ "$n" -gt "$SMART_COMPACT_CANCEL_UNITS" ]; then
     next=continuing text="$SMART_COMPACT_CONTINUE_TEXT"
   else
     next=to-compact text="/compact $SMART_COMPACT_PLANNED_COMPACT_TEXT"

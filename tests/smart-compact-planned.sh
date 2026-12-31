@@ -145,9 +145,9 @@ done
 set_state phase=standby skip=1 skip_key=K skip_win=5h skip_resets=9
 send SessionStart --arg source startup
 st_all "ss-skip-only-cleared" "phase=standby skip=0 skip_key= skip_win= skip_resets=0"
-set_state phase=standby pending_inject=cancel progress_done=3 progress_left=2
+set_state phase=standby pending_inject=cancel progress_done=3
 send SessionStart --arg source resume
-st_all "ss-pending-cleared" "phase=standby pending_inject= progress_done=0 progress_left=0"
+st_all "ss-pending-cleared" "phase=standby pending_inject= progress_done=0"
 set_state phase=armed suppress=1 skip=1 progress=x dirty=1
 send SessionStart --arg source compact
 st_all "ss-compact-unchanged" "phase=armed suppress=1 skip=1 progress=x dirty=1"
@@ -628,7 +628,7 @@ for flow in planned forced; do
 done
 # ... also one that lacks only the newest function this library needs (an earlier version deployed on its own)
 for flow in planned forced; do
-  cp "$T/common-helpers.sh" "$T/common-helpers.sh.off"; sed -i 's/^__budget_floor() {/__budget_floor_gone() {/' "$T/common-helpers.sh"
+  cp "$T/common-helpers.sh" "$T/common-helpers.sh.off"; sed -i 's/^__progress_counts() {/__progress_counts_gone() {/' "$T/common-helpers.sh"
   printf '%s' '{"hook_event_name":"Stop","session_id":"s1"}' | "$BASH" "$T/hooks/smart-compact-$flow.sh" >"$T/out" 2>"$T/err"; rc=$?
   mv -f "$T/common-helpers.sh.off" "$T/common-helpers.sh"
   ck "older-common-helpers-newest-$flow" "rc=1 out= err=smart-compact: common-helpers.sh is older than smart-compact-common.sh" "rc=$rc out=$(cat "$T/out") err=$(cat "$T/err")"
@@ -732,7 +732,7 @@ no_stdout "ptu-stopped-subagent-quiet"
 read_any
 ck "ptu-stopped-subagent-told-later" "armed out=$PAUSE" "$(st phase) $(st pending_inject)out=$(ctx)"
 # the unit written by the call that wakes it counts at once, and the agent is told again to stop
-units 2; seed 20 1; woken progress="$PRGP" progress_done=1
+units 2; seed 40 1; woken progress="$PRGP" progress_done=1
 wrote
 ck "ptu-stopped-write" "armed 2 2 $PAUSE" "$(st phase) $(hlast "$PRGP" 3) $(st progress_done) $(ctx)"
 # (a call without log.sh records nothing, but the budget, high again here, is weighed all the same)
@@ -754,9 +754,9 @@ for row in "20 armed $PAUSE" "13.4 armed $PAUSE" "6 standby $CANCEL"; do
   read_any
   ck "ptu-stopped-write-subagent-$cost" "$ph 2 out= $want" "$(st phase) $(st progress_done) out=$o $(ctx)"
 done
-# every way a tool call leaves stopped (the budgets: above both thresholds, between them, at the lower one, unknown)
-for turn in message bang; do for who in main sub; do for call in read log; do for b in 7 3 2 unknown; do
-  units 2; case $b in 7) seed 6 1 ;; 3) seed 13.4 1 ;; 2) seed 20 1 ;; *) rm -f "$RHIST" ;; esac
+# every way a tool call leaves stopped (the budgets: above both thresholds, twice between them, at the lower one, unknown)
+for turn in message bang; do for who in main sub; do for call in read log; do for b in 7 3 2 1 unknown; do
+  units 2; case $b in 7) seed 6 1 ;; 3) seed 13.4 1 ;; 2) seed 20 1 ;; 1) seed 40 1 ;; *) rm -f "$RHIST" ;; esac
   if [ $turn = message ]; then woken progress="$PRGP" progress_done=1; else set_state phase=stopped progress="$PRGP" progress_done=1; fi
   by=(); [ $who = main ] || by=(--arg agent_id ag1)
   if [ $call = read ]; then read_any "${by[@]}"; else wrote "$PRG" "${by[@]}"; fi
@@ -764,13 +764,13 @@ for turn in message bang; do for who in main sub; do for call in read log; do fo
   if [ $who = sub ]; then o="${o:+(to the subagent) }"; read_any; o+="$(ctx)"; fi
   case "$turn:$call:$b" in
     *:7) want="standby $CANCEL" ;;
-    message:*|*:log:2) want="armed $PAUSE" ;;
+    message:*|*:log:1) want="armed $PAUSE" ;;
     *) want="armed " ;;
   esac
   ck "ptu-leave-$turn-$who-$call-$b" "$want" "$(st phase) $o"
 done; done; done; done
 for turn in message bang; do for who in main sub; do for call in read log; do
-  units 2; seed 20 1
+  units 2; seed 40 1
   if [ $turn = message ]; then woken progress="$PRGP" progress_done=1; else set_state phase=stopped progress="$PRGP" progress_done=1; fi
   SEND_CWD="$R" send UserPromptSubmit --arg prompt "/smart-compact-skip"
   by=(); [ $who = main ] || by=(--arg agent_id ag1)
@@ -780,12 +780,12 @@ for turn in message bang; do for who in main sub; do for call in read log; do
   ck "ptu-leave-skip-$turn-$who-$call" "standby 1 " "$(st phase) $(st skip) $o"
 done; done; done
 # (Esc runs no hook when it ends a turn: OTHER_TURN is the one after it)
-units 2; seed 20 1; woken progress="$PRGP" progress_done=1
+units 2; seed 40 1; woken progress="$PRGP" progress_done=1
 TURN=$OTHER_TURN read_any
 ck "ptu-leave-esc" "armed " "$(st phase) $(ctx)"
 # between this call's look at the phase and its lock, another call of the turn left stopped (and told the agent), or the
 # user spoke. (`accounts` is asked only there; with log.sh, `current` is asked before)
-for row in "armed read 20 armed" "armed log 20 armed $PAUSE" "armed read 6 standby $CANCEL" "paused read 6 paused" "paused log 6 paused"; do
+for row in "armed read 20 armed" "armed log 20 armed" "armed log 40 armed $PAUSE" "armed read 6 standby $CANCEL" "paused read 6 paused" "paused log 6 paused"; do
   read -r ph call cost want <<< "$row"
   units 2; seed $cost 1; woken progress="$PRGP" progress_done=1
   export STUB_SIDE='[ "$1" = accounts ] && printf "phase='$ph'\nkind=planned\nwoken=\n" >> "'"$SDIR"'/smart-compact-state"; true'
@@ -805,8 +805,8 @@ wrote
 ck "ptu-first-baseline" "1 1 - -" "$(hl "$PRGP") $(hlast "$PRGP" 3) $(hlast "$PRGP" 10) $(hlast "$PRGP" 11)"
 no_stdout "ptu-first-baseline-quiet"
 
-# a completion with budget 2 -> armed + pause text
-seed 20 1; units 2
+# a completion with budget 1 -> armed + pause text
+seed 40 1; units 2
 set_state phase=standby
 wrote
 st_all "ptu-arm" "phase=armed armed_key=KEY1 armed_win=5h armed_resets=$R5 suppress=0 progress=$PRGP"
@@ -815,7 +815,7 @@ ck "ptu-arm-json" "$(jq -cn --arg t "$PAUSE" '{hookSpecificOutput: {hookEventNam
 ck "ptu-arm-obs" "$OBS_A" "$(st cheap_obs)"
 ck "ptu-arm-recorded" "2" "$(hlast "$PRGP" 3)"
 # the same without a backend -> stays standby
-seed 20 1; units 2
+seed 40 1; units 2
 set_state phase=standby
 TMUX_PANE='' wrote
 st_all "ptu-no-backend" "phase=standby"
@@ -828,8 +828,8 @@ ck "ptu-no-backend-recorded" "2" "$(hlast "$PRGP" 3)"
 # tpa <in> <cache_read> <cache_create>: one assistant record; tp_put <records...>: TP holds them
 tpa() { printf '{"type":"assistant","isSidechain":false,"message":{"model":"claude-fake","role":"assistant","usage":{"input_tokens":%s,"cache_read_input_tokens":%s,"cache_creation_input_tokens":%s,"output_tokens":5}}}' "$1" "$2" "$3"; }
 tp_put() { mkdir -p "$(dirname "$TP")"; printf '%s\n' "$@" > "$TP"; }
-# arm-below-threshold: budget 2 and a completed unit, but 199999 tokens -> stays standby, nothing said
-seed 20 1; units 2
+# arm-below-threshold: budget 1 and a completed unit, but 199999 tokens -> stays standby, nothing said
+seed 40 1; units 2
 set_state phase=standby
 tp_put "$(tpa 1 199372 626)"
 wrote
@@ -837,14 +837,14 @@ st_all "arm-below-threshold" "phase=standby suppress=0"
 no_stdout "arm-below-threshold-quiet"
 ck "arm-below-threshold-recorded" "2" "$(hlast "$PRGP" 3)"
 # arm-at-threshold: the same with 200000 -> armed, pause text
-seed 20 1; units 2
+seed 40 1; units 2
 set_state phase=standby
 tp_put "$(tpa 2 199372 626)"
 wrote
 st_all "arm-at-threshold" "phase=armed armed_key=KEY1"
 ck "arm-at-threshold-text" "$PAUSE" "$(ctx)"
 # arm-after-boundary-none: nothing from the assistant since the last compact boundary -> below
-seed 20 1; units 2
+seed 40 1; units 2
 set_state phase=standby
 tp_put "$(tpa 0 300000 0)" '{"type":"system","subtype":"compact_boundary"}' '{"type":"user","message":{"role":"user","content":"summary"}}'
 wrote
@@ -853,7 +853,7 @@ rm -f "$TP"
 
 # files an older version left behind (ideal-compact-state, ideal-compact-history) are not read, written or deleted: the same events give the same result as without them
 OLD_ST="$SDIR/ideal-compact-state"; OLD_HIST="$(dirname "$RHIST")/ideal-compact-history"
-seed 20 1; units 2
+seed 40 1; units 2
 set_state phase=standby
 printf '%s\n' phase=stopped skip=1 suppress=1 dirty=9 progress=/old/own.tsv > "$OLD_ST"
 printf '1\t/old/own.tsv\t1\tKEY1\t10\t1\t10\t1\t0\t99\t-\t0\t0\t0\t0\t0\t0\n' > "$OLD_HIST"
@@ -877,7 +877,7 @@ for i in 1 2 3 4 5; do printf '%s\t/old/own.tsv\t%s\tKEY1\t10\t1\t10\t1\t0\t99\t
 old_sum="$(cksum < "$OLD_HIST")"
 wrote
 ck "ptu-task-history-ignored" "standby 2" "$(st phase) $(hlast "$PRGP" 3)"
-seed 20 1; mv "$RHIST" "$OLD_HIST"; old_sum+=" $(cksum < "$OLD_HIST")"; set_state phase=standby
+seed 40 1; mv "$RHIST" "$OLD_HIST"; old_sum+=" $(cksum < "$OLD_HIST")"; set_state phase=standby
 wrote
 ck "ptu-task-history-only" "standby 1 -" "$(st phase) $(hl "$PRGP") $(hlast "$PRGP" 10)"
 ck "ptu-task-history-untouched" "${old_sum#* * }" "$(cksum < "$OLD_HIST")"
@@ -916,15 +916,15 @@ read_any
 ck "ptu-obs-fallback" "KEY1 $R5 $R7" "$(st cheap_obs)"
 mv "$T/cfg.bak" "$CLAUDE_CONFIG_DIR/.claude.json"
 
-# armed + completion with budget 2 -> pause again
-seed 20 1; units 2
+# armed + completion with budget 1 -> pause again
+seed 40 1; units 2
 set_state phase=armed progress="$PRGP" armed_key=KEY1 armed_win=5h armed_resets=$R5 cheap_obs="$OBS_A"
 wrote
 st_all "ptu-rearm" "phase=armed"
 ck "ptu-rearm-text" "$PAUSE" "$(ctx)"
 # armed-stays-below: once armed, a smaller context (1000 tokens) neither cancels nor stops the
 # flow, and the pause text still comes: the threshold is only for arming
-seed 20 1; units 2
+seed 40 1; units 2
 set_state phase=armed progress="$PRGP" armed_key=KEY1 armed_win=5h armed_resets=$R5 cheap_obs="$OBS_A"
 tp_put "$(tpa 0 1000 0)"
 wrote
@@ -932,7 +932,7 @@ st_all "armed-stays-below" "phase=armed"
 ck "armed-stays-below-text" "$PAUSE" "$(ctx)"
 rm -f "$TP"
 
-# The thresholds count the units left: a stop at a budget of max(2, left) or under, a cancel above max(4, left).
+# The thresholds are fixed, whatever the units left: a stop at a budget of 1 or under, a cancel above 4.
 # work <done> <left>: the progress file with that many units done and left
 work() {
   local i; local -a rows=()
@@ -951,8 +951,9 @@ finished() {
   wrote
 }
 said() { case "$(ctx)" in "$PAUSE") echo pause ;; "$CANCEL") echo cancel ;; '') echo nothing ;; *) echo other ;; esac; }
-for row in "0 2 armed pause" "0 3 standby nothing" "1 2 armed pause" "2 3 standby nothing" "3 3 armed pause" \
-    "6 6 armed pause" "6 7 standby nothing" "6 1 armed pause" "12 9 armed pause"; do
+for row in "0 2 standby nothing" "0 3 standby nothing" "1 2 standby nothing" "2 3 standby nothing" "3 3 standby nothing" \
+    "6 6 standby nothing" "6 7 standby nothing" "6 1 armed pause" "12 9 standby nothing" \
+    "0 0 armed pause" "0 1 armed pause" "8 0 armed pause" "8 1 armed pause" "8 2 standby nothing"; do
   read -r l b want text <<< "$row"
   finished "$l" "$b"
   ck "ptu-left-$l-budget-$b" "$want $text" "$(st phase) $(said)"
@@ -960,49 +961,67 @@ done
 tp_put "$(tpa 1 199372 626)"
 finished 6 6
 ck "ptu-left-small-context" "standby nothing" "$(st phase) $(said)"
+finished 6 1
+ck "ptu-left-small-context-budget-1" "standby nothing" "$(st phase) $(said)"
 rm -f "$TP"
-for row in "6 6 armed pause" "6 7 standby cancel" "0 4 armed nothing" "0 5 standby cancel" "3 4 armed nothing" "5 5 armed pause"; do
+for row in "6 6 standby cancel" "6 7 standby cancel" "0 4 armed nothing" "0 5 standby cancel" "3 4 armed nothing" "5 5 standby cancel" \
+    "8 1 armed pause" "8 2 armed nothing" "8 4 armed nothing" "8 5 standby cancel"; do
   read -r l b want text <<< "$row"
   finished "$l" "$b" phase=armed
   ck "ptu-armed-left-$l-budget-$b" "$want $text" "$(st phase) $(said)"
 done
-# told to stop, and the budget and the units left stay the same: neither the next tool call nor weighing them again
-# (the account changed) cancels or repeats it
+# told to stop, and the budget stays the same: neither the next tool call nor weighing it again (the account changed)
+# cancels or repeats it
 finished 6 6; read_any
-ck "ptu-left-armed-next-call" "armed nothing" "$(st phase) $(said)"
+ck "ptu-left-armed-next-call" "standby nothing" "$(st phase) $(said)"
 cfg b@x.com; read_any
-ck "ptu-left-armed-weighed-again" "armed nothing b@x.com-org1 $R5 $R7" "$(st phase) $(said) $(st cheap_obs)"
+ck "ptu-left-armed-weighed-again" "standby nothing $OBS_A" "$(st phase) $(said) $(st cheap_obs)"
+cfg a@x.com
+finished 6 1; read_any
+ck "ptu-told-next-call" "armed nothing" "$(st phase) $(said)"
+cfg b@x.com; read_any
+ck "ptu-told-weighed-again" "armed nothing b@x.com-org1 $R5 $R7" "$(st phase) $(said) $(st cheap_obs)"
 cfg a@x.com
 # relisted <left before> <left now> <budget> [<state>...]: no unit is completed, but the number left changes
 relisted() {
-  work 2 "$2"; budget "$3" 2; set_state progress="$PRGP" progress_done=2 progress_left="$1" cheap_obs="$OBS_A" "${@:4}"
-  wrote
+  work 2 "$2"; budget "$3" 2; set_state progress="$PRGP" progress_done=2 cheap_obs="$OBS_A" "${@:4}"
+  : > "$FAKE_LOG"; wrote
 }
-for row in "0 6 6 armed pause" "0 6 7 standby nothing" "5 6 6 armed pause" "0 1 3 standby nothing"; do
-  read -r was l b want text <<< "$row"
+# listing units never stops the agent, and asks for no usage
+for row in "0 6 6" "0 6 7" "5 6 6" "0 1 3" "0 8 1" "5 6 0"; do
+  read -r was l b <<< "$row"
   relisted "$was" "$l" "$b"
-  ck "ptu-listed-$was-to-$l-budget-$b" "$want $text $l" "$(st phase) $(said) $(st progress_left)"
+  ck "ptu-listed-$was-to-$l-budget-$b" "standby nothing calls=" "$(st phase) $(said) calls=$(cat "$FAKE_LOG")"
 done
 : > "$FAKE_LOG"; wrote
 ck "ptu-listed-weighed-once" "standby" "$(st phase)$(cat "$FAKE_LOG")"
 relisted 0 6 6 cheap_obs=
-ck "ptu-listed-obs" "$OBS_A" "$(st cheap_obs)"
+ck "ptu-listed-obs" "" "$(st cheap_obs)"
 tp_put "$(tpa 1 199372 626)"
 relisted 0 6 6
 ck "ptu-listed-small-context" "standby nothing" "$(st phase) $(said)"
 rm -f "$TP"
 work 2 6; budget 6 2; set_state progress="$PRGP" progress_done=2
 wrote "$PRG" --arg agent_id ag1
-ck "ptu-listed-by-subagent" "armed pause nothing" "$(st phase) $(st pending_inject) $(said)"
+ck "ptu-listed-by-subagent" "standby  nothing" "$(st phase) $(st pending_inject) $(said)"
 relisted 6 8 6 phase=armed
-ck "ptu-listed-while-armed" "armed nothing" "$(st phase) $(said)"
+ck "ptu-listed-while-armed" "armed nothing calls=" "$(st phase) $(said) calls=$(cat "$FAKE_LOG")"
 relisted 6 4 5 phase=armed
-ck "ptu-dropped-while-armed" "standby cancel" "$(st phase) $(said)"
-# (both files have 6 units left: moving to another file still weighs the budget)
-work 2 6; cp "$PRG" "$R/.problem-router/progress/other.tsv"; budget 6 2
-set_state progress="$RP/.problem-router/progress/other.tsv" progress_done=2 progress_left=6
+ck "ptu-dropped-while-armed" "armed nothing calls=" "$(st phase) $(said) calls=$(cat "$FAKE_LOG")"
+# a unit dropped or sent back stops nothing either; a lower done count asks `current` for the history's new baseline only
+for how in dropped todo; do
+  work 2 3; budget 1 2; plog "$PRG" '#7.2' "$how: review"; set_state progress="$PRGP" progress_done=2 cheap_obs="$OBS_A"
+  : > "$FAKE_LOG"; wrote
+  ck "ptu-$how-budget-1" "standby nothing calls=helper current" "$(st phase) $(said) calls=$(cat "$FAKE_LOG")"
+done
+work 2 3; budget 1 2; plog "$PRG" '#7.4' "dropped: not needed"; set_state progress="$PRGP" progress_done=2 cheap_obs="$OBS_A"
+: > "$FAKE_LOG"; wrote
+ck "ptu-dropped-todo-budget-1" "standby nothing calls=" "$(st phase) $(said) calls=$(cat "$FAKE_LOG")"
+# (moving to another file counts it, but completes nothing there)
+work 2 6; cp "$PRG" "$R/.problem-router/progress/other.tsv"; budget 1 2
+set_state progress="$RP/.problem-router/progress/other.tsv" progress_done=2
 wrote
-ck "ptu-listed-other-file" "armed $PRGP 6" "$(st phase) $(st progress) $(st progress_left)"
+ck "ptu-listed-other-file" "standby $PRGP" "$(st phase) $(st progress)"
 rm -f "$R/.problem-router/progress/other.tsv"
 for row in "4 armed nothing" "5 standby cancel"; do
   read -r b want text <<< "$row"
@@ -1014,33 +1033,33 @@ for row in "4 armed nothing" "5 standby cancel"; do
 done
 
 # standby + suppress
-seed 20 1; units 2
+seed 40 1; units 2
 set_state phase=standby suppress=1 suppress_key=KEY1 suppress_win=5h suppress_resets=$R5
 wrote
 st_all "ptu-suppress-kept" "phase=standby suppress=1"
 no_stdout "ptu-suppress-kept-quiet"
-seed 20 1; units 2
+seed 40 1; units 2
 set_state phase=standby suppress=1 suppress_key=KEY1 suppress_win=5h suppress_resets=$((R5 - 2))
 wrote
 st_all "ptu-suppress-tolerance" "phase=standby suppress=1"
-seed 20 1; units 2
+seed 40 1; units 2
 set_state phase=standby suppress=1 suppress_key=KEY1 suppress_win=5h suppress_resets=$((R5 - 4))
 wrote
 st_all "ptu-suppress-reset-moved" "phase=armed suppress=0"
 ck "ptu-suppress-reset-moved-text" "$PAUSE" "$(ctx)"
-seed 20 1; units 2
+seed 40 1; units 2
 set_state phase=standby suppress=1 suppress_key=OTHER suppress_win=5h suppress_resets=$R5
 wrote
 st_all "ptu-suppress-key-changed" "phase=armed suppress=0"
-seed 20 1; units 2
+seed 40 1; units 2
 set_state phase=standby suppress=1 armed_key=KEY1 armed_win=5h armed_resets=$R5
 wrote
 st_all "ptu-suppress-armed-fallback" "phase=standby suppress=1"
-seed 20 1; units 2
+seed 40 1; units 2
 set_state phase=standby suppress=1 armed_key=KEY1 armed_win=7d armed_resets=$((R7 + 10))
 wrote
 st_all "ptu-suppress-armed-fallback-moved" "phase=armed suppress=0"
-seed 20 1; units 2
+seed 40 1; units 2
 set_state phase=standby suppress=1
 wrote
 st_all "ptu-suppress-nothing-stored" "phase=standby suppress=1"
@@ -1181,17 +1200,17 @@ rm -rf "$R/.problem-router/progress/deeper" "$R/my.problem-router" "$R/progress"
   "$R/.problem-router/progress/own.tsv.bak" "$R/.problem-router/progress/.tsv" "$R/.problem-router/progress/away.tsv"
 
 # ---- reading a file is not writing it ----
-# The other group's file has more units done than any history line, and the budget is 2: taken for a completion it
+# The other group's file has more units done than any history line, and the budget is 1: taken for a completion it
 # would be recorded and arm.
-# reads <row> <tool> <tool_input json> [<the file a session on none is on after it>]: moving to that file gives the
-# session units left, so it is told to stop, but nothing is recorded there either
+# reads <row> <tool> <tool_input json> [<the file a session on none is on after it>]: moving to that file completes
+# nothing, so nothing is recorded or said there either
 reads() {
   local own sum want
   for own in "$PRGP" ""; do
-    units 2; units 4 "$OTHER"; seed 20 2; sum="$(cksum < "$RHIST")"
-    set_state phase=standby progress="$own" progress_done="$([ -n "$own" ] && echo 2 || echo 0)" progress_left="$([ -n "$own" ] && echo 2 || echo 0)"
+    units 2; units 4 "$OTHER"; seed 40 2; sum="$(cksum < "$RHIST")"
+    set_state phase=standby progress="$own" progress_done="$([ -n "$own" ] && echo 2 || echo 0)"
     want="phase=standby progress=$own history=same out="
-    [ -n "$own" ] || [ -z "${4:-}" ] || want="phase=armed progress=$4 history=same out=$(jq -cn --arg t "$PAUSE" '{hookSpecificOutput: {hookEventName: "PostToolUse", additionalContext: $t}}')"
+    [ -n "$own" ] || [ -z "${4:-}" ] || want="phase=standby progress=$4 history=same out="
     ptu "$2" "$3"
     ck "$1 [${own:+with our file}]" "$want" \
       "phase=$(st phase) progress=$(st progress) history=$([ "$(cksum < "$RHIST")" = "$sum" ] && echo same || echo changed) out=$(cat "$T/out")"
@@ -1233,12 +1252,12 @@ reads "read-other-unquoted-variable-before" Bash "$(cmd_json "grep -c \$X log.sh
 reads "read-agent-prompt" Agent "$(jq -cn --arg p "$(printf 'log each unit with:\nbash %s %s a b c d done' "$LOG_SH" "$OTHER")" '{description: "do it", prompt: $p}')"
 reads "read-brief-written" Write "$(jq -cn --arg p "bash $LOG_SH $OTHER '#8.1' a b c done" '{file_path: "/tmp/brief.md", content: $p}')"
 reads "read-file-edited" Edit "$(jq -cn --arg f "$OTHER" '{file_path: $f, old_string: "x", new_string: "y"}')"
-units 2; units 4 "$OTHER"; seed 20 2
+units 2; units 4 "$OTHER"; seed 40 2
 set_state phase=armed progress="$PRGP" progress_done=2 cheap_obs="$OBS_A"
 ptu Bash "$(cmd_json "tail -n 5 '$OTHER'")"
 st_all "read-armed" "phase=armed progress=$PRGP"
 no_stdout "read-armed-quiet"
-units 2; units 4 "$OTHER"; seed 20 1; set_state phase=standby progress="$PRGP" progress_done=1
+units 2; units 4 "$OTHER"; seed 40 1; set_state phase=standby progress="$PRGP" progress_done=1
 ptu Bash "$(cmd_json "bash $LOG_SH '$PRG' $ROW; tail -n 5 '$OTHER'")"
 ck "read-and-write" "armed $PRGP 2 0" "$(st phase) $(st progress) $(hlast "$PRGP" 3) $(hl "$OTHERP")"
 # $1 and the variable of a `for` never take a session off its file: what they stand for may not be in the command, and
@@ -1247,26 +1266,26 @@ W="tail -n 5 '$OTHER'; w() { bash $LOG_SH \"\$1\" a b c d done; }"
 for f in "${own_forms[@]}" "${two_files[@]}" "environment|bash $LOG_SH \"\$GROUP_LOG\" $WR" \
     "argument-unknown|$W; LOG=\$(cat where); w \"\$LOG\"" "argument-environment|$W; w \"\$GROUP_LOG\"" \
     "loop-unknown|tail -n 5 '$OTHER'; for f in \"\$GROUP_LOG\"; do bash $LOG_SH \"\$f\" $ROW; done"; do
-  units 2; units 4 "$OTHER"; seed 20 1; set_state phase=standby progress="$PRGP" progress_done=1
+  units 2; units 4 "$OTHER"; seed 40 1; set_state phase=standby progress="$PRGP" progress_done=1
   ptu Bash "$(cmd_json "${f#*|}")"
   ck "read-and-write-${f%%|*}" "armed $PRGP 2 0" "$(st phase) $(st progress) $(hlast "$PRGP" 3) $(hl "$OTHERP")"
 done
-units 2; units 4 "$OTHER"; seed 20 1; set_state phase=standby progress="$PRGP" progress_done=1
+units 2; units 4 "$OTHER"; seed 40 1; set_state phase=standby progress="$PRGP" progress_done=1
 ptu Bash "$(cmd_json "log() { bash $LOG_SH \"\$1\" \"\$2\" a b c d; }; tail -n 5 '$OTHER'; log '$PRG' '#9.2'")"
 ck "ours-before-the-first-named" "armed $PRGP 2 0" "$(st phase) $(st progress) $(hlast "$PRGP" 3) $(hl "$OTHERP")"
-units 2; seed 20 1; set_state phase=standby progress="$PRGP" progress_done=1
+units 2; seed 40 1; set_state phase=standby progress="$PRGP" progress_done=1
 ptu Bash "$(cmd_json "bash $LOG_SH \"\$(cat where)\" $ROW")"
 ck "unknown-write-recounts-ours" "armed 2" "$(st phase) $(hlast "$PRGP" 3)"
 # our own file with a unit done that no call of ours has recorded (a background log.sh): reading it records nothing and
 # says nothing, in standby and in armed, and the next command with log.sh in it records it, a call by its looks or not
 for ph in standby armed; do
   for c in "xargs -a words bash $LOG_SH" 'bash "$(cat where)/log.sh"' 'grep -c log.sh'; do
-    units 2; seed 20 1; set_state phase=$ph progress="$PRGP" progress_done=1 cheap_obs="$OBS_A"
+    units 2; seed 40 1; set_state phase=$ph progress="$PRGP" progress_done=1 cheap_obs="$OBS_A"
     ptu Bash "$(cmd_json "$c '$PRG'")"
     ck "mention-ours-counted [$ph ${c%% *}]" "armed 2 2 $PAUSE" "$(st phase) $(hlast "$PRGP" 3) $(st progress_done) $(ctx)"
   done
   for c in tail Read "Read $LOG_SH"; do
-    units 2; seed 20 1; set_state phase=$ph progress="$PRGP" progress_done=1 cheap_obs="$OBS_A"
+    units 2; seed 40 1; set_state phase=$ph progress="$PRGP" progress_done=1 cheap_obs="$OBS_A"
     case "$c" in
       Read) ptu Read "$(jq -cn --arg f "$PRG" '{file_path: $f}')" ;;
       Read*) ptu Read "$(jq -cn --arg f "$LOG_SH" '{file_path: $f}')" ;;
@@ -1300,7 +1319,7 @@ planned_only() {
     '{session_id: "sess1", transcript_path: $tp, cwd: $cwd, hook_event_name: "PostToolUse", tool_name: "Bash", tool_input: {command: $c}}' \
     | PATH="$T/shim:$PATH" bash "$T/hooks/smart-compact-planned.sh" >"$T/out" 2>"$T/err"
 }
-units 2; seed 20 2; set_state phase=standby progress="$PRGP" progress_done=2
+units 2; seed 40 2; set_state phase=standby progress="$PRGP" progress_done=2
 planned_only "ls -la; grep -rn progress . | head"
 ck "ptu-fast-no-programs" "cat jq" "$(sort -u "$T/shim.log" | paste -sd' ')"   # (the hook's own reading of stdin)
 fast="$(paste -sd' ' "$T/shim.log")"
@@ -1377,7 +1396,7 @@ ck "ptu-one-at-the-lock-twice" "ran 2 2 2" "$([ -d "$T/second-ran" ] && echo ran
 # a unit sent back while its completion is on the way: nothing completed, so nothing is recorded or said, and it
 # counts when it is done again
 for w in helper lock; do
-  units 2; seed 20 1; set_state phase=standby progress="$PRGP" progress_done=1 progress_left=3
+  units 2; seed 40 1; set_state phase=standby progress="$PRGP" progress_done=1
   second "bash $LOG_SH '$PRG' '#9.2' a b c todo"
   if [ $w = helper ]; then STUB_SIDE="$IN_HELPER" wrote; else PATH="$T/histbin:$PATH" wrote; fi
   ck "ptu-sent-back [$w]" "ran standby 1 1 out=" "$([ -d "$T/second-ran" ] && echo ran) $(st phase) $(hlast "$PRGP" 3) $(st progress_done) out=$(cat "$T/out")"
@@ -1390,7 +1409,7 @@ seed - 1; units 2; set_state phase=standby
 wrote
 wrote
 ck "ptu-seen-twice" "1" "$(awk -F'\t' -v l="$PRGP" '$2 == l && $3 == 2' "$RHIST" | wc -l | tr -d ' ')"
-seed 20 2; units 1; set_state phase=standby progress="$PRGP" progress_left=3
+seed 40 2; units 1; set_state phase=standby progress="$PRGP"
 wrote
 ck "ptu-recreated-baseline" "1 - -" "$(hlast "$PRGP" 3) $(hlast "$PRGP" 10) $(hlast "$PRGP" 11)"
 st_all "ptu-recreated-no-arm" "phase=standby"
@@ -1408,7 +1427,7 @@ plog "$PRG" '#9.2' 'done: again'
 wrote
 ck "ptu-sent-back-done-again" "3 2 6 2" "$(hl "$PRGP") $(hlast "$PRGP" 3) $(hlast "$PRGP" 10) $(st progress_done)"
 printf 'usage KEY1 50 %s 20 %s 95 98 120 3\n' $R5 $R7 > "$T/current"
-units 2; seed 20 2; set_state phase=standby progress="$PRGP" progress_done=2 progress_left=2
+units 2; seed 40 2; set_state phase=standby progress="$PRGP" progress_done=2
 plog "$PRG" start 'done reading'; plog "$PRG" decision done; plog "$PRG" '#10.1' todo; plog "$PRG" '#9.4' 'dropped: not needed'
 wrote
 ck "ptu-other-rows-no-completion" "standby 1 2" "$(st phase) $(hl "$PRGP") $(st progress_done)"
@@ -1438,9 +1457,9 @@ for last in other same none; do
 done
 
 # an overdue stopped expires, at a late message or at a tool call that no message started, and its suppress keeps a
-# budget of 2 from arming
+# budget of 1 from arming
 for by in message call; do
-  seed 20 1; units 2
+  seed 40 1; units 2
   set_state phase=stopped phase_at=$(( $(date +%s) - 81 )) armed_key=KEY1 armed_win=5h armed_resets=$R5
   [ $by = call ] || send UserPromptSubmit --arg prompt "$PEER_MESSAGE"
   wrote
@@ -1448,24 +1467,24 @@ for by in message call; do
   no_stdout "ptu-ttl-stopped-quiet-$by"
 done
 # the message came in time, and only the turn it started went past the 80 s: nothing expires
-seed 20 1; units 2
+seed 40 1; units 2
 woken armed_key=KEY1 armed_win=5h armed_resets=$R5; aged 81
 wrote
 ck "ptu-stopped-long-turn" "armed 0 $PAUSE" "$(st phase) $(st suppress) $(ctx)"
-seed 20 1; units 2
+seed 40 1; units 2
 woken armed_key=KEY1 armed_win=5h armed_resets=$R5; aged 81
 TURN=$OTHER_TURN wrote
 st_all "ptu-stopped-esc-timed-out" "phase=standby suppress=1 suppress_key=KEY1"
 no_stdout "ptu-stopped-esc-timed-out-quiet"
 
 # armed, observation changed, backend gone -> standby + cancel
-units 2; seed 20 2; set_state phase=armed progress="$PRGP" armed_key=KEY1 armed_win=5h armed_resets=$R5 cheap_obs=old
+units 2; seed 40 2; set_state phase=armed progress="$PRGP" armed_key=KEY1 armed_win=5h armed_resets=$R5 cheap_obs=old
 TMUX_PANE='' read_any
 st_all "ptu-backend-gone" "phase=standby suppress=0"
 ck "ptu-backend-gone-text" "$CANCEL" "$(ctx)"
 
 # subagent calls: completions count, nothing printed, injection queued for the main agent
-seed 20 1; units 2; set_state phase=standby progress="$PRGP"
+seed 40 1; units 2; set_state phase=standby progress="$PRGP"
 wrote "$PRG" --arg agent_id ag1
 no_stdout "ptu-sub-quiet"
 st_all "ptu-sub-armed" "phase=armed pending_inject=pause cheap_obs="
@@ -1520,7 +1539,7 @@ wrote
 ck "ptu-file-change-resets-done" "2 2" "$(hlast "$PRGP" 3) $(st progress_done)"
 # standby with no completion and the same units left never builds the observation (no helper fallback)
 mv "$CLAUDE_CONFIG_DIR/.claude.json" "$T/cfg.bak"
-units 2; seed - 2; set_state phase=standby progress="$PRGP" progress_done=2 progress_left=2; : > "$FAKE_LOG"
+units 2; seed - 2; set_state phase=standby progress="$PRGP" progress_done=2; : > "$FAKE_LOG"
 wrote
 ck "ptu-standby-no-obs" "" "$(cat "$FAKE_LOG")"
 mv "$T/cfg.bak" "$CLAUDE_CONFIG_DIR/.claude.json"
@@ -1664,7 +1683,7 @@ done
 told() { ck "$1" "rc=0 out=$SENT_ON" "rc=$RC out=$(cat "$T/out")"; }
 SENT_ON="$(jq -cn --arg t "$CANCEL" '{hookSpecificOutput: {hookEventName: "Stop", additionalContext: $t}}')"
 OLD_AT=$(( $(date +%s) - 50 ))
-seed 20
+seed 40
 set_state phase=standby phase_at=$OLD_AT pending_inject=cancel
 stop "$MARK"
 told "stop-cancel-queued-told"
@@ -1749,7 +1768,7 @@ sent_on() { ck "$1" "rc=0 $(jq -cn --arg r "$2" --arg t "$CANCEL" '{systemMessag
 not_sent() { ck "$1" "rc=0 $(blk "$2")" "rc=$RC $(outj)"; }
 SKIP_ON="phase=standby kind= skip=1 skip_key=KEY1 skip_win=5h skip_resets=$R5 pause=0 suppress=0 pending_inject="
 BUSY='[{"id":"a1"}]'
-seed 20
+seed 40
 while read -r name bg reply state; do
   set_state kind=planned $state
   send Stop --arg last_assistant_message "$MARK" --argjson background_tasks "$bg" --argjson session_crons '[]'
@@ -1897,7 +1916,7 @@ idle() {
 EXP_COMPACT="tmux -S $SOCK send-keys -l -t %3 /compact $COMPACT"$'\n'"tmux -S $SOCK send-keys -l -t %3 $CR"
 EXP_CONT="tmux -S $SOCK send-keys -l -t %3 繼續"$'\n'"tmux -S $SOCK send-keys -l -t %3 $CR"
 
-seed 20
+seed 40
 for kind in empty placeholder; do
   idle $kind "2 1 0" inputbox_fail=1
   ck "idle-$kind-compact-sent" "$EXP_COMPACT" "$(sent)"
@@ -1922,7 +1941,7 @@ st_all "idle-budget-4-compact-state" "phase=to-compact"
 rm -f "$RHIST"
 idle empty "2 1 0"
 ck "idle-budget-unknown-compact-sent" "$EXP_COMPACT" "$(sent)"
-seed 20
+seed 40
 # a turn without the marker ends 150 s after the agent first stopped: the idle_prompt 60 s after that turn compacts
 idle_after() { aged 60; : > "$FAKE_LOG"; SEND_CWD="$R" send Notification --arg notification_type idle_prompt; }
 woken; aged 150
@@ -1934,39 +1953,42 @@ set_state phase=stopped
 stop "noted"
 idle_after
 ck "idle-after-bang" "armed keys=" "$(st phase) keys=$(sent)"
-# a subagent does 8 units with a budget of 9. The first costs more than the average, so the agent is told to stop. That
-# is taken back while it waits for the subagent, and it stops as told without another tool call: it is sent on at once,
-# also when the budget by then (3) would compact
+# a subagent does 8 units with a budget of 9 (the listed units play no part):
+# continue and compact: every unit costs about the average, so the budget stays above the arm threshold
+# cheap: the second (the first is only the baseline) costs far more than the rest, so the agent is told to stop, and
+# that is taken back while it waits for the subagent, once the average is down again
 at() { printf 'usage KEY1 %s %s 20 %s 95 98 120 3\n' "$1" $R5 $R7 > "$T/current"; }
 tp_put "$(tpa 2 199372 626)"
-for row in "continue 48 5.2" "compact 59 4"; do
-  read -r want used avg <<< "$row"
+for row in "continue 48 5.2 6 3 2 3 3 3 3 3" "compact 59 4 6 3 2 3 3 3 3 3" "cheap 48 5.2 6 30 1 1 1 1 1 1"; do
+  read -r want used avg costs <<< "$row"
   rm -f "$RHIST"; seed $avg; at $used
   set_state phase=standby
   prog "$PRG" '#7.1=todo' '#7.2=todo' '#7.3=todo' '#7.4=todo' '#7.5=todo' '#7.6=todo' '#7.7=todo' '#7.8=todo'
   wrote
-  ck "walk-$want-listed" "standby 8 out=" "$(st phase) $(st progress_left) out=$(cat "$T/out")"
+  ck "walk-$want-listed" "standby out=" "$(st phase) out=$(cat "$T/out")"
   i=0
-  for cost in 6 3 2 3 3 3 3 3; do
+  for cost in $costs; do
     i=$((i + 1)) used=$((used + cost)); at $used
     plog "$PRG" "#7.$i" done
     wrote "$PRG" --arg agent_id ag1
-    case $i in
-      1) ck "walk-$want-told" "armed pause" "$(st phase) $(st pending_inject)"
-         read_any
-         ck "walk-$want-told-text" "$PAUSE" "$(ctx)" ;;
-      2) ck "walk-$want-taken-back" "standby cancel" "$(st phase) $(st pending_inject)" ;;
+    case $want-$i in
+      cheap-2) ck "walk-$want-told" "armed pause" "$(st phase) $(st pending_inject)"
+               read_any
+               ck "walk-$want-told-text" "$PAUSE" "$(ctx)" ;;
+      cheap-7) ck "walk-$want-taken-back" "standby cancel" "$(st phase) $(st pending_inject)" ;;
     esac
   done
-  ck "walk-$want-done" "standby cancel 0" "$(st phase) $(st pending_inject) $(st progress_left)"
+  inj='' told=''
+  [ $want != cheap ] || inj=cancel told="$CANCEL"
+  ck "walk-$want-done" "standby $inj" "$(st phase) $(st pending_inject)"
   send UserPromptSubmit --arg prompt $'<agent-message from="abc">\n[Subagent hand-back] done'
   stop "$MARK"
   o="$(ctx)"
   idle_after
-  ck "walk-$want-sent" "standby $CANCEL keys=" "$(st phase) $o keys=$(sent)"
+  ck "walk-$want-sent" "standby $told keys=" "$(st phase) $o keys=$(sent)"
 done
-at 48; seed 20
-for row in "6 6 compact" "6 7 continue" "0 4 compact" "0 5 continue"; do
+at 48; seed 40
+for row in "6 6 continue" "6 7 continue" "0 4 compact" "0 5 continue" "8 4 compact" "8 5 continue"; do
   read -r l b want <<< "$row"
   work 2 "$l"; budget "$b" 2
   idle empty "2 1 0" progress="$PRGP"
@@ -1989,7 +2011,7 @@ for row in "20 on" "6 on" "20 over" "6 over" "20 reset" "20 nokey" "20 error" "2
   at 48
   ck "idle-skip-$s-$cost" "standby 1 keys=" "$(st phase) $(st skip) keys=$(sent)"
 done
-seed 20
+seed 40
 # the user skips while the agent waits for a subagent, and leaves
 set_state phase=armed kind=planned
 SEND_CWD="$R" send UserPromptSubmit --arg prompt "/smart-compact-skip"
@@ -2003,7 +2025,7 @@ st_all "walk-skip-over" "phase=standby skip=1 suppress=0 pending_inject="
 budget 5 2
 idle empty "2 1 0" progress="$RP/.problem-router/progress/gone.tsv"
 ck "idle-no-file-budget-5-continue" "$EXP_CONT" "$(sent)"
-seed 20
+seed 40
 # a draft: the user is busy, the flow pauses before its compact (no suppress, no inputbox_fail)
 idle draft "7 1 0" inputbox_fail=0
 ck "idle-draft-nothing-sent" "" "$(sent)"
@@ -2132,7 +2154,7 @@ LATE
 chmod +x "$T/late-box"
 printf '%s\n❯%s/compact %s\n%s\n' "$RULE" "$NB" "$COMPACT" "$RULE" > "$T/screen-compact-typed"
 cp "$T/screen-empty" "$T/screen-live"; rm -f "$T/late-once" "$T/late-mid-phase"
-seed 20
+seed 40
 T_LATE=$(date +%s)
 FAKE_ECHO_TYPED='' LATE_SCREEN="$T/screen-compact-typed" FAKE_ON_CAPTURE="$T/late-box" idle live "2 1 0"
 ck "idle-late-box-cr" "$EXP_COMPACT" "$(sent)"
@@ -2194,7 +2216,7 @@ cm_ttl_later() { bash -c '. "$1/common-helpers.sh"; __state_read "$2"; if __phas
 cm_keys() { grep ' send-keys ' "$FAKE_LOG" 2>/dev/null | grep -v -e ' -X ' ; }
 # cm_sent: the /compact and its CR are out
 cm_sent() { [ "$(cm_keys | wc -l)" -ge 2 ]; }
-seed 20
+seed 40
 export SMART_COMPACT_BOX_POLL_SEC=0.2
 # in copy mode the flow takes nothing over: no key, no suppress, stopped stays, a follower waits (box_wait_pid)
 SMART_COMPACT_TMUX_COPY_MODE_IDLE_SEC=60 cm_idle empty "2 1 1" inputbox_fail=0
@@ -2795,7 +2817,7 @@ st_all "b4-loop-guard-continuing" "phase=continuing"
 send UserPromptSubmit --arg prompt "繼續"
 st_all "b4-loop-guard-keyed" "phase=standby suppress=0"
 : > "$T/accounts"; : > "$T/planned"; pc_cur $R5
-seed 20 1; units 2
+seed 40 1; units 2
 tp_put "$(tpa 0 300000 0)" '{"type":"system","subtype":"compact_boundary"}' '{"type":"user","message":{"role":"user","content":"summary"}}' "$(tpa 0 120000 0)"
 wrote
 st_all "b4-loop-guard" "phase=standby"
@@ -2888,7 +2910,7 @@ ck "pc-copy-mode-before-cr-continue" "$EXP_CONT" "$(cm_keys)"
 st_all "pc-copy-mode-before-cr-state" "phase=continuing box_wait_pid=0"
 # the same for idle_prompt's /compact
 export FAKE_ON_SEND='case " $* " in *" -X cancel "*) echo "2 1 0" > "$FAKE_SCREEN_DIR/%3.cursor" ;; *" -l -t %3 /compact "*) echo "2 1 1" > "$FAKE_SCREEN_DIR/%3.cursor" ;; esac'
-seed 20
+seed 40
 cp "$T/screen-empty" "$CMD_DIR/%3"; echo "2 1 0" > "$CMD_DIR/%3.cursor"
 set_state phase=stopped; : > "$FAKE_LOG"
 ( SMART_COMPACT_TMUX_COPY_MODE_IDLE_SEC=60 SEND_CWD="$R" send Notification --arg notification_type idle_prompt ) & NPID=$!
@@ -2912,7 +2934,7 @@ echo "2 1 0" > "$CMD_DIR/%3.cursor"
 cm_until 5 cm_sent || true
 ck "planned-copy-mode-usage-asked-again" "$EXP_CONT" "$(cm_keys)"
 printf 'usage KEY1 50 %s 20 %s 97 99 120 3\n' $R5 $R7 > "$T/current"
-seed 20
+seed 40
 # ... and PostCompact's follower takes over with the account of now (another account since)
 SMART_COMPACT_TMUX_COPY_MODE_IDLE_SEC=60 cm_pc empty "2 1 1"
 pchist 9 9
@@ -3125,7 +3147,7 @@ export FAKE_ON_SEND='python3 "$T/wrapsim" "$@"' T
 # copy mode is over the rows are cleared one at a time, each while what is left is the start of the /compact
 NROWS="$(python3 -c 'import sys; t=sys.argv[1]; print((len(t) + 19) // 20)' "/compact $COMPACT")"
 cp "$T/screen-empty" "$CMD_DIR/%3"; echo "2 1 0" > "$CMD_DIR/%3.cursor"
-seed 20; set_state phase=stopped; : > "$FAKE_LOG"
+seed 40; set_state phase=stopped; : > "$FAKE_LOG"
 FAKE_ECHO_TYPED='' WRAP_COPY=1 SMART_COMPACT_TMUX_COPY_MODE_IDLE_SEC=60 SEND_CWD="$R" send Notification --arg notification_type idle_prompt
 cm_until 3 cm_alive || true
 cmp="$(st box_wait_pid)"
@@ -3138,7 +3160,7 @@ cm_log "$cmp" | grep -q 'the typed text left in the box was cleared' && pass "id
 # (round 3) the flow moved on right as copy mode came, before the follower was recorded: it stays only to clear the
 # text, and its hook does not say the state could not take it
 cp "$T/screen-empty" "$CMD_DIR/%3"; echo "2 1 0" > "$CMD_DIR/%3.cursor"
-seed 20; set_state phase=stopped; : > "$FAKE_LOG"
+seed 40; set_state phase=stopped; : > "$FAKE_LOG"
 FAKE_ECHO_TYPED='' WRAP_COPY=1 WRAP_TAKEOVER="$SDIR/smart-compact-state" SMART_COMPACT_TMUX_COPY_MODE_IDLE_SEC=60 SEND_CWD="$R" send Notification --arg notification_type idle_prompt
 cmn="$(sed -n 's/.*copy mode follower started (pid \([0-9]*\)).*/\1/p' "$SDIR/smart-compact-restore.log" 2>/dev/null | tail -n1)"
 [ -n "$cmn" ] && KILLS+=("$cmn")
@@ -3147,7 +3169,7 @@ read -r cx cy _ < "$CMD_DIR/%3.cursor"; echo "$cx $cy 0" > "$CMD_DIR/%3.cursor"
 ck "idle-copy-mode-cr-moved-before-record" "$NROWS|empty|why right" "$(cm_clears)|$(cm_box_empty && echo empty)|$(grep -q 'not recorded (the flow moved on before it was recorded)' "$SDIR/smart-compact-restore.log" && ! grep -q 'could not take it' "$SDIR/smart-compact-restore.log" && echo 'why right')"
 # (round 3) another flow typed into the box since (a new to-compact): the old follower clears nothing
 cp "$T/screen-empty" "$CMD_DIR/%3"; echo "2 1 0" > "$CMD_DIR/%3.cursor"
-seed 20; set_state phase=stopped; : > "$FAKE_LOG"
+seed 40; set_state phase=stopped; : > "$FAKE_LOG"
 FAKE_ECHO_TYPED='' WRAP_COPY=1 SMART_COMPACT_TMUX_COPY_MODE_IDLE_SEC=60 SEND_CWD="$R" send Notification --arg notification_type idle_prompt
 cm_until 3 cm_alive || true
 cmp="$(st box_wait_pid)"
@@ -3221,7 +3243,7 @@ ck "pc-copy-mode-cr-placeholder-cleared" "1|empty" "$(cm_clears)|$(cm_box_empty 
 cm_log "$cmp" | grep -q 'the typed text left in the box was cleared' && pass "pc-copy-mode-cr-placeholder-log" "cleared" || bad "pc-copy-mode-cr-placeholder-log" "cleared" "$(tail -3 "$SDIR/smart-compact-restore.log")"
 # (round 4) what is left is no longer the start of the typed text halfway through: it stops, and says what may be left
 cp "$T/screen-empty" "$CMD_DIR/%3"; echo "2 1 0" > "$CMD_DIR/%3.cursor"
-seed 20; set_state phase=stopped; : > "$FAKE_LOG"
+seed 40; set_state phase=stopped; : > "$FAKE_LOG"
 FAKE_ECHO_TYPED='' WRAP_COPY=1 WRAP_ALTER=1 SMART_COMPACT_TMUX_COPY_MODE_IDLE_SEC=60 SEND_CWD="$R" send Notification --arg notification_type idle_prompt
 cm_until 3 cm_alive || true
 cmp="$(st box_wait_pid)"
@@ -3476,7 +3498,7 @@ CLEARED="pause=0 pause_obs= skip=0 skip_key= skip_win= skip_resets=0 suppress=0 
 # rcmd <state...>: /smart-compact-resume (or $RCMD) from that state, through the entry
 # shellcheck disable=SC2086  # $FLAGS: several key=value words on purpose
 rcmd() { PCMD="${RCMD:-/smart-compact-resume}" pcmd "$@"; }
-seed 20
+seed 40
 # paused -> stopped (the flag used up), no dirty: a blocked prompt runs no turn
 rcmd phase=paused kind=planned dirty=2 cheap_obs="$OBS_A" $FLAGS
 st_all "resume-cmd-paused" "phase=stopped kind=planned $CLEARED dirty=2"
@@ -3496,7 +3518,7 @@ ck "resume-cmd-armed-pause-block" "rc=0 $(blk "$RS_ARMED")" "rc=$RC $(outj)"
 rcmd phase=armed kind=planned
 st_all "resume-cmd-armed" "phase=armed pause=0"
 ck "resume-cmd-armed-block" "rc=0 $(blk "$RS_ARMED")" "rc=$RC $(outj)"
-# standby, budget 2, context reached (no transcript), tmux: stopped at once, armed on this account
+# standby, budget 1, context reached (no transcript), tmux: stopped at once, armed on this account
 rcmd phase=standby dirty=2 $FLAGS
 st_all "resume-cmd-standby-stopped" "phase=stopped kind=planned armed_key=KEY1 armed_win=5h armed_resets=$R5 $CLEARED dirty=2"
 ck "resume-cmd-standby-stopped-obs" "$OBS_A" "$(st cheap_obs)"
@@ -3511,13 +3533,13 @@ seed 6
 rcmd phase=standby $FLAGS
 st_all "resume-cmd-standby-budget" "phase=standby $CLEARED"
 ck "resume-cmd-standby-budget-block" "rc=0 $(blk "$RS_STANDBY")" "rc=$RC $(outj)"
-for row in "6 6 stopped" "6 7 standby" "0 2 stopped" "0 3 standby"; do
+for row in "6 1 stopped" "6 6 standby" "6 7 standby" "0 1 stopped" "0 2 standby" "0 3 standby"; do
   read -r l b want <<< "$row"
   work 2 "$l"; budget "$b" 2
   rcmd phase=standby progress="$PRGP" $FLAGS
   st_all "resume-cmd-left-$l-budget-$b" "phase=$want $CLEARED"
 done
-seed 20
+seed 40
 tp_put "$(tpa 1 199372 626)"
 rcmd phase=standby $FLAGS
 st_all "resume-cmd-standby-context" "phase=standby $CLEARED"
@@ -3598,11 +3620,11 @@ rtext() {
   ck "$name-block" "rc=0 $(blk "$RS_TEXT")" "rc=$RC $(outj)"
   ck "$name-typed-back" "tmux -S $SOCK send-keys -l -t %3 then the docs " "$(grep ' send-keys ' "$FAKE_LOG")"
 }
-seed 20
+seed 40
 OLD_AT=$(( $(date +%s) - 50 ))
 rtext resume-cmd-text-paused phase=paused kind=planned phase_at=$OLD_AT cheap_obs="$OBS_A" armed_key=KEY1 $FLAGS
 rtext resume-cmd-text-stopped phase=stopped kind=planned phase_at=$OLD_AT armed_key=KEY1 armed_win=5h armed_resets=$R5 $FLAGS
-# (budget 2, context reached, tmux: without text this standby would stop, see resume-cmd-standby-stopped)
+# (budget 1, context reached, tmux: without text this standby would stop, see resume-cmd-standby-stopped)
 rtext resume-cmd-text-standby-would-stop phase=standby phase_at=$OLD_AT $FLAGS
 # another hook makes the phase standby between the reading before the lock and the lock (paused with the same
 # account before, so no budget was read): the resume reads again for that standby, which would stop, so the text
@@ -3648,7 +3670,7 @@ RCMD='/smart-compact-resume then the docs' rcmd phase=paused kind=planned cheap_
 typer_gone
 st_all "resume-cmd-text-paused-obs-changed-stays" "phase=paused kind=planned $FLAGS"
 ck "resume-cmd-text-paused-obs-changed-stays-block" "rc=0 $(blk "$RS_TEXT")" "rc=$RC $(outj)"
-cfg a@x.com; seed 20
+cfg a@x.com; seed 40
 # where it resumes as without text: the flags go, the usual answer, the text is typed back
 seed 6
 RCMD='/smart-compact-resume  then the docs ' rcmd phase=standby $FLAGS
@@ -3656,7 +3678,7 @@ typer_gone
 st_all "resume-cmd-text-standby-stays" "phase=standby $CLEARED"
 ck "resume-cmd-text-standby-stays-block" "rc=0 $(blk "$RS_STANDBY")" "rc=$RC $(outj)"
 ck "resume-cmd-text-typed-back" "tmux -S $SOCK send-keys -l -t %3 then the docs " "$(grep ' send-keys ' "$FAKE_LOG")"
-seed 20
+seed 40
 for ph in to-compact waiting; do
   RCMD='/smart-compact-resume then the docs' rcmd phase=$ph kind=planned $FLAGS
   typer_gone
@@ -3683,7 +3705,7 @@ ck "skip-replies-one-line" "4 0 4" "$(for r in "$S_STANDBY" "$S_ARMED" "$S_STOPP
 cfg a@x.com
 export FAKE_SCREEN="$T/screen-empty" FAKE_CURSOR="2 1 0"
 printf 'usage KEY1 50 %s 20 %s 97 99 120 3\n' $R5 $R7 > "$T/current"
-seed 20   # budget (97-50)/20 = 2 on the 5h window of KEY1
+seed 40   # budget (97-50)/20 = 2 on the 5h window of KEY1
 # scmd <state...>: /smart-compact-skip from that state, through the entry (both flows run)
 scmd() { PCMD="${SCMD:-/smart-compact-skip}" pcmd "$@"; }
 SKIP_WIN="skip=1 skip_key=KEY1 skip_win=5h skip_resets=$R5"
@@ -3743,7 +3765,7 @@ st_all "skip-cmd-no-budget-armed" "skip=1 skip_key=ARMK skip_win=7d skip_resets=
 scmd phase=standby armed_key=OLDK armed_win=7d armed_resets=777
 st_all "skip-cmd-no-budget-standby" "skip=1 skip_key=a@x.com-org1 skip_win=5h skip_resets=$R5"
 printf 'error:cswap_failed\n' > "$T/current"
-seed 20
+seed 40
 scmd phase=standby
 st_all "skip-cmd-helper-error" "skip=1 skip_key=a@x.com-org1 skip_win=5h skip_resets=$R5"
 rm -f "$CLAUDE_CONFIG_DIR/.claude.json"
@@ -3769,9 +3791,9 @@ sleep 1; ck "at-work-text-not-typed-back" "" "$(grep ' send-keys ' "$FAKE_LOG")"
 unset FAKE_SCREEN FAKE_CURSOR
 
 # skip, then resume (#97): resume drops the skip and its window (__skip_clear), and the flow recomputes at once:
-# budget 2, tmux and a context that counts as reached put it straight into stopped
+# budget 1, tmux and a context that counts as reached put it straight into stopped
 export FAKE_SCREEN="$T/screen-empty" FAKE_CURSOR="2 1 0"
-seed 20
+seed 40
 scmd phase=standby dirty=2
 st_all "skip-then-resume-skipped" "phase=standby $SKIP_WIN"
 : > "$FAKE_LOG"; SEND_CWD="$R" send UserPromptSubmit --arg prompt "/smart-compact-resume"
@@ -3782,10 +3804,10 @@ unset FAKE_SCREEN FAKE_CURSOR
 # ---- within the skipped window the flow does not arm; a new window or account arms as usual (#98) ----
 cfg a@x.com
 printf 'usage KEY1 50 %s 20 %s 97 99 120 3\n' $R5 $R7 > "$T/current"
-# skarm <name> <skip fields...> <want>: a completion that would arm (budget 2), from standby with that skip
+# skarm <name> <skip fields...> <want>: a completion that would arm (budget 1), from standby with that skip
 skarm() {
   local name="$1" want="${*: -1}"
-  seed 20 1; units 2
+  seed 40 1; units 2
   set_state phase=standby "${@:2:$#-2}"
   wrote
   st_all "$name" "$want"
@@ -4005,21 +4027,21 @@ cfg a@x.com
 
 # a pause given in standby waits for the next planned switch, also when the account or a window changed
 # since (the completion arms as usual, the flag stays). No account or windows are recorded with it
-seed 20 1; units 2
+seed 40 1; units 2
 set_state phase=standby pause=1 pause_obs="$OBS_A"
 wrote
 st_all "pause-flag-standby-same-account" "phase=armed pause=1"
 ck "pause-flag-standby-same-account-obs" "" "$(st pause_obs)"
-seed 20 1; units 2
+seed 40 1; units 2
 set_state phase=standby pause=1 pause_obs="b@x.com-org1 $R5 $R7"
 wrote
 st_all "pause-flag-standby-account-changed" "phase=armed pause=1 pause_obs="
-seed 20 1; units 2
+seed 40 1; units 2
 set_state phase=standby pause=1 pause_obs="a@x.com-org1 $((R5 - 18000)) $R7"
 wrote
 st_all "pause-flag-standby-window-reset" "phase=armed pause=1 pause_obs="
 # a flag kept from a later phase: it waits for the next planned switch
-seed 20 1; units 2
+seed 40 1; units 2
 set_state phase=standby pause=1 pause_obs=
 wrote
 st_all "pause-flag-standby-no-obs" "phase=armed pause=1"
@@ -4031,7 +4053,7 @@ set_state phase=standby pause=1 pause_obs=
 wrote
 st_all "pause-flag-obs-recorded-no-arm" "phase=standby pause=1"
 ck "pause-flag-obs-recorded-no-arm-obs" "" "$(st pause_obs)"
-cfg b@x.com; seed 20 1; units 2
+cfg b@x.com; seed 40 1; units 2
 sed -i 's/^progress_done=.*/progress_done=0/' "$SDIR/smart-compact-state"   # (the same completion counts again)
 wrote
 st_all "pause-flag-obs-recorded-then-kept" "phase=armed pause=1 pause_obs="
@@ -4044,7 +4066,7 @@ sed -i 's/^phase=to-compact$/phase=continuing/' "$SDIR/smart-compact-state"   # 
 SEND_CWD="$R" send UserPromptSubmit --arg prompt "繼續"
 st_all "pause-flag-later-flow-end" "phase=standby pause=1"
 ck "pause-flag-later-flow-end-obs" "" "$(st pause_obs)"
-cfg b@x.com; seed 20 1; units 2
+cfg b@x.com; seed 40 1; units 2
 wrote
 st_all "pause-flag-later-changed-before-completion" "phase=armed pause=1 pause_obs="
 cfg a@x.com
@@ -4053,7 +4075,7 @@ set_state phase=stopping kind=forced phase_at=$(( $(date +%s) - 200 )) pause=1 p
 send Stop --arg last_assistant_message "x" --argjson background_tasks '[]' --argjson session_crons '[]'
 st_all "pause-flag-forced-end" "phase=standby pause=1"
 ck "pause-flag-forced-end-obs" "" "$(st pause_obs)"
-cfg b@x.com; seed 20 1; units 2
+cfg b@x.com; seed 40 1; units 2
 wrote
 st_all "pause-flag-forced-changed-before-completion" "phase=armed pause=1 pause_obs="
 cfg a@x.com
@@ -4062,7 +4084,7 @@ cfg a@x.com
 export FAKE_SCREEN="$T/screen-empty" FAKE_CURSOR="2 1 0"
 pcmd phase=armed armed_key=KEY1 armed_win=5h armed_resets=$R5
 sed -i 's/^phase=armed$/phase=standby/' "$SDIR/smart-compact-state"   # (the forced flow came and went)
-cfg b@x.com; seed 20 1; units 2
+cfg b@x.com; seed 40 1; units 2
 wrote
 st_all "pause-flag-armed-forced-switch-kept" "phase=armed pause=1 pause_obs="
 stop "$MARK"
@@ -4075,13 +4097,13 @@ printf '50 %s 20 %s\n' $((R5 + 18000)) $R7 > "$HWAP_HINT_DIR/usage-a@x.com-org1"
 seed 5 1; units 2
 wrote
 st_all "pause-flag-armed-window-reset-cancel" "phase=standby pause=1"
-seed 20 2; units 3
+seed 40 2; units 3
 wrote
 st_all "pause-flag-armed-window-reset-kept" "phase=armed pause=1 pause_obs="
 cfg a@x.com
 # a state file an older version wrote, with the flag's account (another one) in pause_obs: the flag holds, the
 # completion arms, pause_obs is gone once written, and the agent's stop pauses
-seed 20 1; units 2
+seed 40 1; units 2
 set_state phase=standby pause=1 pause_obs="b@x.com-org1 $R5 $R7"
 wrote
 st_all "pause-flag-old-state-file" "phase=armed pause=1"
@@ -4090,7 +4112,7 @@ stop "$MARK"
 st_all "pause-flag-old-state-file-pauses" "phase=paused kind=planned pause=1"
 # the flag next to a takeover's suppress of another account: the completion drops the suppress (the account
 # changed), the flag stays, and the flow arms
-cfg b@x.com; seed 20 1; units 2
+cfg b@x.com; seed 40 1; units 2
 set_state phase=standby pause=1 suppress=1 suppress_key=KEY0 suppress_win=5h suppress_resets=$R5 suppress_takeover=1
 wrote
 st_all "pause-flag-suppress-account-changed" "phase=armed pause=1 suppress=0 suppress_takeover=0"

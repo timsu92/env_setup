@@ -124,11 +124,11 @@ render
 line3_is "unreadable progress file: phase only" '[armed]'
 [ "$(grep -c '^current$\|^accounts$' <<<"$CALLS")" = 0 ] && ok "unreadable progress file: no helper call" || bad "unreadable progress file: helper calls" "$CALLS"
 
-# 4. 2 units left, budget 4 (SMART_COMPACT_WARN_UNITS) -> warning colour; phase standby is not shown.
+# 4. 2 units left, budget 4 -> no warning colour (above SMART_COMPACT_WARN_UNITS); phase standby is not shown.
 new_session; state phase=standby "progress=$PRG"; hist 7.0
 BACKEND_ENV="TMUX=$T/sock,1,0 TMUX_PANE=%1" render; BACKEND_ENV=''
 line3_is "budget 4: text" '📋 2 left · budget 4'
-has "$RAW" "$WARN_SGR" && ok "budget 4: warning colour" || bad "budget 4: warning colour" "no SGR 1;38;2;224;175;104"
+has "$RAW" "$WARN_SGR" && bad "budget 4: no warning colour" "SGR present" || ok "budget 4: no warning colour"
 [ "$(grep -c '^current$' <<<"$CALLS")" = 1 ] && [ "$(grep -c '^accounts$' <<<"$CALLS")" = 1 ] && ok "progress file: one current and one accounts call" || bad "helper calls" "$CALLS"
 
 # 5. Budget 5, just above the warning line, and budget 9: not the warning colour.
@@ -141,7 +141,7 @@ render
 line3_is "budget 9: text" '📋 2 left · budget 9'
 has "$RAW" "$WARN_SGR" && bad "budget 9: no warning colour" "SGR present" || ok "budget 9: no warning colour"
 
-# 5b. More units left than SMART_COMPACT_WARN_UNITS: warned at a budget of that many or less. (67 % of the 95 are used,
+# 5b. Warned at a budget of SMART_COMPACT_WARN_UNITS or less, whatever the units left. (67 % of the 95 are used,
 # so 28/(n + 0.5) % a unit makes a budget of <n>.)
 WORK="$T/group/.problem-router/progress/work.tsv"
 warned() {  # <left> <budget> <yes|no>
@@ -154,11 +154,16 @@ warned() {  # <left> <budget> <yes|no>
   ! has "$LINE3" ' · no auto-compact: no tmux' || note=yes
   [ "${LINE3%% · no auto*}|$sgr$note" = "📋 $1 left · budget $2|$3$3" ] && ok "$1 left, budget $2: warned $3" || bad "$1 left, budget $2: warned $3" "$LINE3|$sgr$note"
 }
-warned 6 6 yes
+warned 6 6 no
 warned 6 7 no
-warned 12 9 yes
-warned 0 4 yes
+warned 12 9 no
+warned 0 4 no
 warned 0 5 no
+warned 0 1 yes
+warned 0 2 yes
+warned 0 3 no
+warned 8 2 yes
+warned 8 3 no
 
 # 6. The units left.
 left() {
@@ -250,16 +255,20 @@ mkdir -p "$PROJ"; printf '%s\t%s\t1\tk1\t0\t0\t0\t0\t0\t%s\t-\t-\t-\t-\t-\t-\t-\
 render; line3_is "old ideal-compact-history: budget unknown" '📋 2 left · budget ? [armed]'
 rm -f "$PROJ/ideal-compact-history"
 
-# 10. No backend: the text appears with budget <= 4 only.
+# 10. No backend: the text appears with budget <= 2 only (with the warning colour).
+new_session; state phase=armed "progress=$PRG"; hist 13.0
+render; line3_is "budget 2, no backend" '📋 2 left · budget 2 [armed] · no auto-compact: no tmux'
+new_session; state phase=armed "progress=$PRG"; hist 9.5
+render; line3_lacks "budget 3, no backend: no such text" 'no auto-compact'
 new_session; state phase=armed "progress=$PRG"; hist 7.0
-render; line3_is "budget 4, no backend" '📋 2 left · budget 4 [armed] · no auto-compact: no tmux'
+render; line3_lacks "budget 4, no backend: no such text" 'no auto-compact'
 new_session; state phase=armed "progress=$PRG"; hist 5.5
 render; line3_lacks "budget 5, no backend: no such text" 'no auto-compact'
 new_session; state phase=armed "progress=$PRG"; hist 3.3
 render; line3_lacks "budget 9, no backend: no such text" 'no auto-compact'
-new_session; state phase=armed "progress=$PRG"; hist 7.0
+new_session; state phase=armed "progress=$PRG"; hist 13.0
 BACKEND_ENV="TMUX=$T/sock,1,0 TMUX_PANE=%1" render; BACKEND_ENV=''
-line3_lacks "budget 4, tmux: no such text" 'no auto-compact'
+line3_is "budget 2, tmux: no such text" '📋 2 left · budget 2 [armed]'
 new_session; state phase=armed "progress=$PRG"
 render; line3_lacks "budget ?, no backend: no such text" 'no auto-compact'
 

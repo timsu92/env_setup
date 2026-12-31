@@ -13,7 +13,7 @@ unset __sc_dir __sc_lib
 # The role replaces common-helpers.sh last, so for a moment an older one can sit next to this file. It
 # may read the state into other variable names, and a hook would then write back a state it never read.
 # What is checked is the newest function, the newest state field and the newest board field this library needs.
-declare -F __budget_floor >/dev/null && [[ " ${__SC_STATE_KEYS:-} " == *" marker_up "* ]] \
+declare -F __progress_counts >/dev/null && [[ " ${__SC_STATE_KEYS:-} " == *" marker_up "* ]] \
   && [[ " ${__RB_VARS:-} " == *" RB_forced "* ]] \
   || { echo "smart-compact: common-helpers.sh is older than smart-compact-common.sh" >&2; return 1; }
 

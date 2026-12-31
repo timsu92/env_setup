@@ -33,7 +33,7 @@ spec B 寫的是「兩支 hook 合併成一支、一個狀態機」，程式碼�
 
 ### 釘帳號時，請求用的帳號以 cswap 為準，不看 `~/.claude.json`
 
-`cswap pin <n>` 之後，一台機器同時有兩個帳號：**請求帳號**是 `cswap switch` 換的那個，對話用它的額度，**釘住的帳號**只管 Remote Control 與 Artifacts。釘住時 `~/.claude.json` 的 `oauthAccount` 寫的是釘住的帳號，所以拿它當請求帳號會認錯人。
+`cswap pin <n>` 之後，一台機器同時有兩個帳號：**請求帳號**是 `cswap switch` 換的那個，也就是這份文件其他地方說的「目前帳號」，對話用它的額度，**釘住的帳號**只管 Remote Control 與 Artifacts。釘住時 `~/.claude.json` 的 `oauthAccount` 寫的是釘住的帳號，所以拿它當請求帳號會認錯人。
 
 有幾處為了不讓每一步都呼叫 `cswap list`，要自己認出請求帳號：compact 開始時記下帳號 (故事 7)、`/smart-compact-skip` 判斷有沒有過期、預算與用量 hint 的對照，以及 statusline 顯示的帳號名稱。它們用 `common-helpers.sh` 裡同一段規則：
 
@@ -46,7 +46,7 @@ spec B 寫的是「兩支 hook 合併成一支、一個狀態機」，程式碼�
 
 ### cswap 記下的「被拒絕」在恢復時間之前算成 100% 的窗口
 
-釘帳號之後，請求經過 pin 在本機的代理。請求因用量上限被拒絕時，代理在 cswap 記一筆 `usage.rejected`，`resetsAt` 是恢復的時間。這時百分比仍是舊的，讀取時間卻是剛剛，只看百分比會以為這個帳號剛查過、還很空，而且用量 hint 也因為比它舊而不算數。
+釘帳號之後，請求經過 pin 在本機的代理。請求因用量上限被拒絕時，代理在 cswap 記一筆 `usage.rejected`，`resetsAt` 是恢復的時間。代理不是唯一的來源，打開 cswap 的 `usage.headerProbe` (預設關) 時，cswap 查 setup-token 帳號的用量被拒絕也會記一筆，所以沒有釘帳號的機器也套用同一套規則。這時百分比仍是舊的，讀取時間卻是剛剛，只看百分比會以為這個帳號剛查過、還很空，而且用量 hint 也因為比它舊而不算數。
 
 helper 因此照 cswap 自己的做法，把它當成 5 小時與 7 天以外的第三個窗口，用量是 100%：
 
@@ -56,13 +56,15 @@ helper 因此照 cswap 自己的做法，把它當成 5 小時與 7 天以外的
 - 印出來的百分比照 cswap 原樣，不改成 100
 - `current` 那一行只在被拒絕還有效時，最後多一個欄位 `rejected`
 
+代理遇到任何額度用完都記 `rejected`，cswap 又不說是哪個額度，所以某個模型自己的週額度用完，整個帳號也算用完。釘帳號時，例如 Fable 的週額度用完而 5 小時與 7 天都還沒滿，這台機器上的 session 都會照帳號用完處理，compact 完切到別的帳號。沒有帳號能切時全部停下，statusline 可能顯示要等好幾天，實際上約 15 分鐘後 cswap 重新查用量就恢復，之後那個模型再被拒絕又會重來一次。組織拒絕存取的 403 也會讓代理記一筆，恢復時間固定是 15 分鐘後，帳號同樣算用完。
+
 ### 函式庫依「誰會呼叫」分成五個檔，statusline 只讀其中一個
 
 函式庫依「誰會呼叫」分成五個檔，間接呼叫也算，也就是 statusline 呼叫 B、B 呼叫 A 時，A 要放在 statusline 讀得到的檔裡。只有一支 script 用的函式放在那支 script 裡 (例如只有 CLI 用的、把使用者給的名稱對到 session 的函式在 `smart-compact` 裡)
 
 | 檔案 | 部署到 | 放什麼 | 誰 source 它 |
 |---|---|---|---|
-| `common-helpers.sh` | `~/.claude/` | statusline 也要用的：路徑 (暫存目錄只在這裡算)、狀態檔的讀取與 phase 的寫入、phase 顯示與逾時規則 (兩個流程的逾時表只有這一份)、登記板的讀取與欄位清單、名單檔、ledger 與預算、程序與 tmux 的判斷，以及 statusline 也讀的常數 | `statusline.sh`、`smart-compact-common.sh` |
+| `common-helpers.sh` | `~/.claude/` | statusline 也要用的：路徑 (暫存目錄只在這裡算)、狀態檔的讀取與 phase 的寫入、phase 顯示與逾時規則 (兩個流程的逾時表只有這一份)、登記板的讀取與欄位清單、名單檔、ledger 與預算、程序與 tmux 的判斷、認出請求帳號的規則，以及 statusline 也讀的常數 | `statusline.sh`、`smart-compact-common.sh` |
 | `smart-compact-common.sh` | `~/.claude/` | 兩個流程與 CLI 共用的常數與文字、context 與 cache 熱度的 transcript 掃描、狀態檔寫入與鎖、程序與 prompt 的判斷、讀 hook 輸入的欄位、hook 輸出的 JSON、流程的結束碼包裝。它依序 source `common-helpers.sh` 與下面三個檔 | entry hook、兩個流程、CLI |
 | `smart-compact-input-field.sh` | `~/.claude/` | 輸入框的判斷、送鍵、輸入框草稿的暫存 (Ctrl+S)、送出輸入框草稿與 hook 端的擋下、貼上、被擋下的 prompt 的比對與放回 | `smart-compact-common.sh` |
 | `smart-compact-round.sh` | `~/.claude/` | 失敗清單、點名、登記板的寫入與切換權、nudge、窗口 reset 後結束一輪 | `smart-compact-common.sh` |
@@ -735,8 +737,8 @@ compact 失敗之後，這一輪就不再管這個 session 的 compact，跟 con
 
 - 登記板記 `skipped`，其他 session 不等它，也不再送 `/compact` 給它
 - 照原本的規則切帳號 (沒有帳號能用就等)，切完不補 compact
-- `/compact` 的錯誤寫著撞到用量上限 (`You've hit your … limit`) 時，目前的帳號就是用完了，不管 cswap 上次讀到多少。切換中的流程在問 helper 之前，把那個窗口以 100% 寫進用量 hint 檔 (週上限寫 7 天窗口，其他寫 5 小時窗口)，helper 就回 `switch` 或 `wait`。寫的是送出摘要請求的那個帳號，也就是 `PreCompact` 時記下的請求帳號 (見〈釘帳號時，請求用的帳號以 cswap 為準…〉)。處理失敗時登入的已經是別的帳號就什麼都不寫，因為別人已經切過了，而把新帳號標成用完會讓它再被切走。計畫切換是在到門檻之前 compact 的，摘要請求本身就可能把用量推到滿而 cswap 還沒讀到，少了這一步會沒切帳號就叫 session 接著做
-- 目前帳號的 `rejected` 還有效時 (`current` 最後多一個欄位) 不寫 hint 檔，因為 helper 已經照真正的恢復時間把它算成用完。這時錯誤文字的窗口與時間不能信：代理寫的是被拒絕的帳號裡最早恢復的那一個的窗口，兩個帳號用完的窗口不同時，5 小時與每週會寫反，照文字寫可能把 7 天窗口標滿
+- `/compact` 的錯誤寫著撞到用量上限 (`You've hit your … limit`) 時，目前的帳號就是用完了，不管 cswap 上次讀到多少。切換中的流程在問 helper 之前，把那個窗口以 100% 寫進用量 hint 檔 (週上限寫 7 天窗口，其他寫 5 小時窗口)，helper 就回 `switch` 或 `wait`。寫的是送出摘要請求的那個帳號，也就是 `PreCompact` 時記下的請求帳號 (見〈釘帳號時，請求用的帳號以 cswap 為準…〉)。處理失敗時請求帳號已經換成別的就什麼都不寫，因為別人已經切過了，而把新帳號標成用完會讓它再被切走。計畫切換是在到門檻之前 compact 的，摘要請求本身就可能把用量推到滿而 cswap 還沒讀到，少了這一步會沒切帳號就叫 session 接著做
+- 目前帳號的 `rejected` 還有效時 (`current` 最後多一個欄位) 不寫 hint 檔，因為 helper 已經照真正的恢復時間把它算成用完。這時錯誤文字的窗口與時間不能信。釘帳號時，Claude Code 看到的拒絕是本機的代理轉回來的，代理填的是所有被拒絕的帳號裡最早恢復的那一個的窗口與另外算的時間，不一定是送出請求的這個帳號的。所以這個帳號用完的是 5 小時窗口時，訊息可能寫成每週上限，反過來也會，而照文字寫可能把還沒滿的 7 天窗口標滿
 - 其他錯誤 (例如伺服器 500) 不寫 hint 檔，切不切照原本的規則
 - 本來 compact 完要送「繼續」的 session，改送 `SMART_COMPACT_FAILED_TEXT`：「compact 失敗了，系統已經直接切換帳號。先前要你停下、等 compact 的指示已經失效，請從剛才停下的地方接著做。」停下指示與「compact 之後系統會叫你繼續」還留在對話裡，只送「繼續」收不回它
 - 被別的 session 代送 `/compact` 的閒置 session 什麼都不送。使用者自己的 `/compact` 失敗而沒有在切帳號時什麼都不做
@@ -1363,4 +1365,5 @@ pid   專案      Claude                     context  cache     smart compact   
 - **跨機器的協調**：cswap 的帳號是每台機器各自的，登記板只在同一台機器的 `/tmp` 裡
 - **沒有真實 session 的端到端測試**：多 session 的行為都是在 Docker 裡用 hook 的 seam 模擬的，也就是用幾個 `sleep` 程序當成活著的 session，換掉 session 紀錄與 transcript 的目錄寫出假的紀錄。沒有開兩個真的 Claude Code session 實測過一輪，真實環境的試用由使用者在部署後決定
 - **Claude Code 的內部行為**：session 紀錄、transcript 的 `api-request` 與 `away_summary` 紀錄、對話框的按鍵行為都沒有公開文件，是 2026-12-03 從 Claude Code 2.1.335 查到的。`history.jsonl` 的格式與 `/btw` 寫它的時機是 2026-12-12 對 2.1.336 實測的。新版本改了格式時點名會退回單一 session (故事 13)，`history.jsonl` 看不懂時 cache 熱度只看 transcript，但如果欄位還在而意思變了，可能等錯或送錯 session。`UserPromptSubmit` 拿到的 prompt 格式 (`<pasted_content>`、`attachments[].file_path`)、hook block 時 Claude Code 把 prompt 連 placeholder 與圖片原樣放回框裡，以及閒著時一個 `UserPromptSubmit` hook 還在跑時不跑別則 prompt 的 hook，都沒有公開文件。前兩項是 2026-12-19 對 2.1.351 實測的，最後一項是 2026-12-21 對 2.1.353 重測的 (故事 2)，e2e 在 2.1.353 都通過。新版本改了這些時，送出輸入框草稿可能放不回框裡 (hook 擋下時另存的完整 prompt 備份仍在 session 目錄)
+- **cswap 沒有公開文件的格式**：認請求帳號與判斷被拒絕時，程式讀 cswap 的 `sequence.json`、`pin-proxy/`、`pin-cleared`、設定檔，以及 `cswap list --json` 的 `usage.rejected`。role 裝的是 1.9.0 以上的版本，e2e 測的是 1.9.0。新版本改了前幾個檔案而讓程式認不出來時，會退回讀 `~/.claude.json` 的帳號，釘帳號時那是釘住的帳號。不再給 `usage.rejected` 時，就看不出帳號剛被拒絕
 - **hook 擋住時 statusline 會不會重繪**：這由 Claude Code 決定，這份文件描述的是重繪時會看到什麼

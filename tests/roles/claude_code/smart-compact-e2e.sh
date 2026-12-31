@@ -2,10 +2,11 @@
 # End-to-end scenarios of smart compact against the real Claude Code (#102): the role's hook,
 # installed the way tasks/smart-compact.yml installs it (install_hooks.bash), in a container that
 # runs Claude Code behind a fake Messages API (smart-compact-e2e/mock.py) and a fake cswap, with
-# --network none. Each scenario gets its own container and prints one verdict line; the rows that
-# failed and the measurements (NOTE) follow it. Not part of tests/run: it needs Docker, builds an
-# image on the first run (the build downloads Claude Code), and takes several minutes. Rerun it
-# after a Claude Code upgrade, with the version the user runs.
+# --network none. The pin-* scenarios run the real cswap and cswap-pin instead, against pin-api.py.
+# Each scenario gets its own container and prints one verdict line; the rows that failed and the
+# measurements (NOTE) follow it. Not part of tests/run: it needs Docker, builds an image on the
+# first run (the build downloads Claude Code), and takes several minutes. Rerun it after a Claude
+# Code upgrade, with the version the user runs.
 # Usage: bash tests/roles/claude_code/smart-compact-e2e.sh [--cc-version V] [-j N] [--keep] [scenario...]
 #   --cc-version  Claude Code to install (default 2.1.353; the captures in tests/fixtures/cc-2.1.346 are from 2.1.346)
 #   -j            scenarios run at once (default the CPU count, at most 8)
@@ -27,7 +28,11 @@ while [ $# -gt 0 ]; do
 done
 [[ "$JOBS" =~ ^[1-9][0-9]*$ ]] || { echo "Invalid worker count" >&2; exit 2; }
 command -v docker >/dev/null || { echo "smart-compact-e2e.sh needs docker" >&2; exit 2; }
-IMAGE="smart-compact-e2e:$CC_VERSION"
+# (with the Dockerfile's cswap version: another checkout without it must not retag this image)
+CSWAP_VERSION="$(sed -n 's/^ARG CSWAP_VERSION=//p' "$HERE/smart-compact-e2e/Dockerfile")"
+[[ "$CSWAP_VERSION" =~ ^[0-9]+(\.[0-9]+)*$ ]] \
+  || { echo "no 'ARG CSWAP_VERSION=<version>' line in $HERE/smart-compact-e2e/Dockerfile (the image names need it)" >&2; exit 2; }
+IMAGE="smart-compact-e2e:$CC_VERSION-cswap$CSWAP_VERSION"
 WORK="$(mktemp -d)"
 RUN="sce2e-$$"
 cleanup() {
@@ -68,8 +73,14 @@ fi
 # one <scenario>: its own container, the log in $WORK/<scenario>.log, the container's screens
 # (snap-*.txt) and logs copied next to it
 one() {
-  local s="$1" c="$RUN-$1" rc started=$EPOCHREALTIME
-  docker run -d --name "$c" --network none -v "$REPO":/repo:ro "$IMAGE" >/dev/null || { echo "FAIL [$s] container did not start" > "$WORK/$s.log"; return; }
+  local s="$1" c="$RUN-$1" rc started=$EPOCHREALTIME h hosts=()
+  # the pin scenarios' Claude Code and cswap talk to the real host names, which pin-api.py answers
+  case "$s" in pin-*)
+    for h in api.anthropic.com platform.claude.com console.anthropic.com claude.ai pypi.org; do
+      hosts+=(--add-host "$h:127.0.0.1")
+    done ;;
+  esac
+  docker run -d --name "$c" --network none ${hosts[@]+"${hosts[@]}"} -v "$REPO":/repo:ro "$IMAGE" >/dev/null || { echo "FAIL [$s] container did not start" > "$WORK/$s.log"; return; }
   timeout 300 docker exec "$c" bash /repo/tests/roles/claude_code/smart-compact-e2e/scenarios.sh "$s" > "$WORK/$s.log" 2>&1; rc=$?
   [ "$rc" = 0 ] || echo "FAIL [$s] scenarios.sh exited $rc" >> "$WORK/$s.log"
   if [ "$KEEP" = 1 ]; then docker cp "$c:/home/tim/e2e" "$WORK/$s.d" >/dev/null 2>&1; fi

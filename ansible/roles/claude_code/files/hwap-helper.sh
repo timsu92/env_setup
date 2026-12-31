@@ -66,6 +66,17 @@
 #                               cswap failed (any error:*)
 # Without the flag only the first line is printed, exactly as before.
 #
+# usage.rejected is cswap's record that the account's last request was refused,
+# until rejected.resetsAt. As in cswap's relevant_windows it is a third window,
+# at 100 %: exhausted until resetsAt + the buffer (no known reset when resetsAt
+# is null or ""). Such an account is not usable, waits as with a full window,
+# and in `planned` scores 0 if active and ok. A rejected that is not an object
+# is as if absent; a number as its resetsAt is cut to whole seconds (the gate
+# does integer arithmetic on the wait). Every mode still prints cswap's
+# percentages. For an active
+# account that isn't ok, lastGoodUsage.rejected counts too, whatever the usage
+# is rebuilt from, but only with a resetsAt not yet past (plus the buffer).
+#
 # A resetsAt is read the same way on the jq and the python path:
 # YYYY-MM-DDTHH:MM:SS, an optional fraction (dropped), then nothing, Z or +-HH:MM.
 # The offset is converted to UTC (the sign covers hours and minutes, so -05:30 is
@@ -97,7 +108,7 @@
 # active account's usage as the decision above sees an ok account; for one that
 # is not ok it shows cswap's last good numbers, without the hint the decision may
 # use:
-#   <tag> <key> <p5> <r5> <p7> <r7> <thr5> <thr7> <buf> <tol>
+#   <tag> <key> <p5> <r5> <p7> <r7> <thr5> <thr7> <buf> <tol> [rejected]
 #                               <tag> is usage (usageStatus ok), lastgood (cswap's
 #                               lastGoodUsage, no hint applied) or none (no active
 #                               account, or nothing to show as in `usage none`
@@ -108,7 +119,10 @@
 #                               past reads 0 (its reset epoch stays). The resets
 #                               are epochs, 0 without resetsAt. The last four are
 #                               this file's own thresholds, buffer and hint
-#                               tolerance, so callers never keep a copy.
+#                               tolerance, so callers never keep a copy. The
+#                               word `rejected` follows only while usage.rejected
+#                               (above) still holds; on a lastgood line only with
+#                               a resetsAt.
 #   error:<reason>              cswap failed or its output is unusable
 #
 # With the single argument `accounts` (used by __switch_to to confirm that a
@@ -416,7 +430,12 @@ JQ_PCT_DEFS="$JQ_KEY_DEFS$JQ_TS_DEFS"'
   def fin($k): "\(finp($k)) \(rst($k) // 0)";
   def thr($k): if $k == "fiveHour" then $thr5 else $thr7 end;
   def exhausted($k): pct($k) >= thr($k) and (rst($k) == null or rst($k) + $buf > $now);
-  def usable: (exhausted("fiveHour") | not) and (exhausted("sevenDay") | not);
+  # usage.rejected (see the header). Keep in sync with the Python rej()/refused().
+  def rej: (.usage // {}).rejected | if type == "object" then . else null end;
+  def rej_rst: rej | .resetsAt | if . == null or . == "" then null elif type == "number" then floor else ts end;
+  def refused: rej != null and (rej_rst == null or rej_rst + $buf > $now);
+  def refused_until: refused and rej_rst != null;
+  def usable: (exhausted("fiveHour") | not) and (exhausted("sevenDay") | not) and (refused | not);
   # A missing plan, or one that does not say expired: true, is not expired.
   def plan_expired: (try .plan.expired catch null) == true;
   # An account the decision and `planned` may move to or wait for, and that
@@ -425,9 +444,10 @@ JQ_PCT_DEFS="$JQ_KEY_DEFS$JQ_TS_DEFS"'
   # The usage of an account whose usageStatus is not ok, rebuilt from what is left
   # of it (see the header): the account with .usage set to the windows that carry a
   # reset time and .usageStatus "rebuilt" (so pct() applies no hint), or null when
-  # no source has one. Last good is read only when the hint gave nothing, so an
-  # unparsable resetsAt there is never looked at while a hint is usable. Keep in
-  # sync with the Python rebuilt().
+  # no source has one. The last good windows are read only when the hint gave
+  # nothing, so an unparsable window resetsAt there is never looked at while a
+  # hint is usable (lastGoodUsage.rejected is always read). Keep in sync with the
+  # Python rebuilt().
   def rebuilt:
     . as $a
     | $hints[key($a)] as $h
@@ -444,7 +464,9 @@ JQ_PCT_DEFS="$JQ_KEY_DEFS$JQ_TS_DEFS"'
                 | select($t | rst($k) | . != null and . + $buf > $now)
                 | {($k): $u[$k]} ] | add
        else null end) as $lg
-    | ($fh // $lg) as $u
+    | (if ($a.lastGoodUsage | type) == "object" then $a.lastGoodUsage.rejected else null end) as $lr
+    | (if ($a | .usage = {rejected: $lr} | refused_until) then {rejected: $lr} else null end) as $rj
+    | (($fh // $lg) + $rj) as $u
     | if $u == null then null else $a | .usage = $u | .usageStatus = "rebuilt" end;
   # The plan capacity of the 5-hour and 7-day windows relative to a Pro seat, null
   # where unknown. $tiers is {"<num>": {"s": seatTier, "u": userRateLimitTier,
@@ -581,8 +603,28 @@ def exhausted(a, k):
     r = rst(a, k)
     return r is None or r + buf > now
 
+# usage.rejected (see the header). Same rule as the jq rej()/refused(): keep in sync.
+def rej(a):
+    r = (a.get('usage') or {}).get('rejected')
+    return r if isinstance(r, dict) else None
+
+def rej_rst(a):
+    r = rej(a).get('resetsAt')
+    if type(r) in (int, float):
+        return int(r)
+    return None if r is None or r == '' else ts(r)
+
+def refused(a):
+    if rej(a) is None:
+        return False
+    r = rej_rst(a)
+    return r is None or r + buf > now
+
+def refused_until(a):
+    return refused(a) and rej_rst(a) is not None
+
 def usable(a):
-    return not exhausted(a, 'fiveHour') and not exhausted(a, 'sevenDay')
+    return not exhausted(a, 'fiveHour') and not exhausted(a, 'sevenDay') and not refused(a)
 
 # A missing plan, or one that does not say expired: true, is not expired.
 def plan_expired(a):
@@ -610,6 +652,9 @@ def rebuilt(a):
             t = dict(a, usage=lg)
             u = {k: lg[k] for k in ('fiveHour', 'sevenDay')
                  if isinstance(lg.get(k), dict) and rst(t, k) is not None and rst(t, k) + buf > now} or None
+    lg = a.get('lastGoodUsage')
+    if isinstance(lg, dict) and refused_until(dict(a, usage=lg)):
+        u = dict(u or {}, rejected=lg['rejected'])
     return None if u is None else dict(a, usage=u, usageStatus='rebuilt')
 
 def tiers(num):
@@ -698,14 +743,16 @@ if [ "$current" = 1 ]; then
       --argjson hints "$hints_json" --argjson tol "$RATE_LIMIT_HINT_TOLERANCE_SEC" --argjson now "$now" \
       --argjson thr5 "$RATE_LIMIT_GATE_PCT_5H" --argjson thr7 "$RATE_LIMIT_GATE_PCT_7D" --argjson buf "$RATE_LIMIT_RESUME_BUFFER_SEC" '
       '"$JQ_PCT_DEFS"'
+      # (a second line, `rejected`, marks a standing refusal; the shell moves it behind the thresholds)
       def line($tag; $a): "\($tag) \(key($a)) \($a | fin("fiveHour")) \($a | fin("sevenDay"))";
       ((.accounts // []) | map(select(.active == true)) | .[0]) as $a
       | if $a == null then "none - 0 0 0 0"
         elif $a.usageStatus == "ok" then
           if $a.usage == null or $a.usage == {} or $a.usageAgeSeconds == null then "none - 0 0 0 0"
-          else line("usage"; $a) end
+          else line("usage"; $a), ($a | if refused then "rejected" else empty end) end
         elif ($a.lastGoodUsage | type) == "object" and $a.lastGoodUsage != {} and $a.lastGoodAgeSeconds != null
-        then line("lastgood"; $a | .usage = .lastGoodUsage | .usageStatus = "lastgood")
+        then ($a | .usage = .lastGoodUsage | .usageStatus = "lastgood")
+             | line("lastgood"; .), (if refused_until then "rejected" else empty end)
         else "none - 0 0 0 0" end
     ' 2>/dev/null)" || cur=""
   else
@@ -723,8 +770,13 @@ elif a.get('usageStatus') == 'ok':
         print('none - 0 0 0 0')
     else:
         print(line('usage', a))
+        if refused(a):
+            print('rejected')
 elif isinstance(a.get('lastGoodUsage'), dict) and a['lastGoodUsage'] and a.get('lastGoodAgeSeconds') is not None:
-    print(line('lastgood', dict(a, usage=a['lastGoodUsage'], usageStatus='lastgood')))
+    a = dict(a, usage=a['lastGoodUsage'], usageStatus='lastgood')
+    print(line('lastgood', a))
+    if refused_until(a):
+        print('rejected')
 else:
     print('none - 0 0 0 0')
 PYEOF
@@ -732,7 +784,9 @@ PYEOF
       HWAP_THR_5H="$RATE_LIMIT_GATE_PCT_5H" HWAP_THR_7D="$RATE_LIMIT_GATE_PCT_7D" HWAP_BUF="$RATE_LIMIT_RESUME_BUFFER_SEC" "$py" - 2>/dev/null)" || cur=""
   fi
   [ -n "$cur" ] || { emit 'error:cswap_output_unparsable'; exit 0; }
-  emit "$cur $RATE_LIMIT_GATE_PCT_5H $RATE_LIMIT_GATE_PCT_7D $RATE_LIMIT_RESUME_BUFFER_SEC $RATE_LIMIT_HINT_TOLERANCE_SEC"
+  mark=""
+  case "$cur" in *$'\n'rejected) mark=" rejected"; cur="${cur%$'\n'rejected}" ;; esac
+  emit "$cur $RATE_LIMIT_GATE_PCT_5H $RATE_LIMIT_GATE_PCT_7D $RATE_LIMIT_RESUME_BUFFER_SEC $RATE_LIMIT_HINT_TOLERANCE_SEC$mark"
   exit 0
 fi
 
@@ -825,6 +879,7 @@ if [ "$planned" = 1 ]; then
       # The score of the active account, null (unknown) when it cannot be judged.
       def cur_score:
         if . == null or .usageStatus != "ok" then null
+        elif refused then 0
         else mults($tiers) as $m | if $m[0] == null and $m[1] == null then null else score($tiers) end end;
       (.accounts // []) as $accts
       | ($accts | map(select(.active == true)) | .[0]) as $cur
@@ -852,6 +907,8 @@ eps = float(os.environ['HWAP_EPS'])
 def cur_score(a):
     if a is None or a.get('usageStatus') != 'ok':
         return None
+    if refused(a):
+        return 0
     m5, m7 = mults(a)
     if m5 is None and m7 is None:
         return None
@@ -899,7 +956,7 @@ if [ -z "$py" ]; then
     '"$JQ_PCT_DEFS"'
     # Epoch this account clears, or null when a window gives no resetsAt.
     def clears_at:
-      [ ("fiveHour", "sevenDay") as $k | select(exhausted($k)) | rst($k) ]
+      ([ ("fiveHour", "sevenDay") as $k | select(exhausted($k)) | rst($k) ] + (if refused then [rej_rst] else [] end))
       | if length > 0 and all(. != null) then max + $buf else null end;
     (.accounts // []) as $accts
     | ($accts | map(select(.active == true)) | .[0]) as $found
@@ -929,6 +986,8 @@ d = json.loads(os.environ['HWAP_JSON'])
 
 def clears_at(a):
     times = [rst(a, k) for k in ('fiveHour', 'sevenDay') if exhausted(a, k)]
+    if refused(a):
+        times.append(rej_rst(a))
     if not times or any(t is None for t in times):
         return None
     return max(times) + buf

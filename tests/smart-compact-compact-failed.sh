@@ -29,7 +29,7 @@ if [ "${1:-}" = accounts ]; then
   exit 0
 fi
 if [ "${1:-}" = current ]; then
-  printf 'usage %s 40 1111 20 2222 95 98 120 3\n' "$(cat "$CUR_KEY_FILE")"
+  printf 'usage %s 40 1111 20 2222 95 98 120 3%s\n' "$(cat "$CUR_KEY_FILE")" "${STUB_REJECTED:+ rejected}"
   exit 0
 fi
 if { [ -z "${1:-}" ] || [ "$1" = --exclude ]; } && [ -n "${STUB_OK_ONCE_SWITCHED:-}" ] && grep -q '^cswap switch 2' "$FAKE_LOG"; then
@@ -47,7 +47,7 @@ export CUR_KEY_FILE="$T/cur-key" CLAUDE_CONFIG_DIR="$T/config"
 mkdir -p "$CLAUDE_CONFIG_DIR"
 # login <name>: the account ~/.claude.json and the helper's `current` both name
 login() {
-  jq -n --arg e "$1@x.test" '{oauthAccount: {emailAddress: $e}}' > "$CLAUDE_CONFIG_DIR/.claude.json"
+  jq -n --arg e "$1@x.test" '{oauthAccount: {emailAddress: $e}}' > "${CLAUDE_CONFIG_DIR:-$HOME}/.claude.json"
   printf '%s@x.test-personal' "$1" > "$CUR_KEY_FILE"
 }
 seq_set() { printf '%s\n' "$@" > "$STUB_SEQ"; }
@@ -219,6 +219,38 @@ ck spent-own-compact none "$(hint)" "outside a switch nothing is written"
 reset; state_file planned phase=to-compact; seq_set "switch 2" "switch 2"
 precompact p1; err_record; login two; stopfail p1
 ck spent-switched-already "none none" "$(hint one) $(hint two)" "the account that is in use by then is not marked as used up"
+
+# (`current` ends in `rejected`: no hint, as the message may name the other account's window and the helper
+# counts the account as used up by itself)
+for w in 5-hour weekly; do
+  reset; state_file planned phase=to-compact; seq_set "switch 2" "switch 2"
+  STUB_REJECTED=1 ERR_TEXT="You've hit your $w limit · resets Jan 3 (UTC)" compact_fails
+  ck "refused-$w" "none|1|$EXP_FAILED" "$(hint)|$(switches)|$(keys)" "a $w limit with cswap's refusal standing: no hint, switched and sent on"
+done
+
+# ---- an account is pinned ----
+# .claude.json names the pinned account; requests, the refused summary's too, use cswap's active one, which
+# is also the helper's `current`.
+PIN_DATA="$XDG_DATA_HOME/claude-swap"
+pinned() {  # <the pinned account's name> <the request account's name>
+  mkdir -p "$PIN_DATA/pin-proxy" "$HOME"; printf '{}' > "$PIN_DATA/pin-proxy/pin-identity.json"
+  jq -n --arg e "$2@example.com" '{activeAccountNumber: 2, accounts: {"2": {email: $e, organizationUuid: ""}}}' > "$PIN_DATA/sequence.json"
+  jq -n --arg e "$1@example.com" '{oauthAccount: {emailAddress: $e}}' > "$HOME/.claude.json"
+  printf '%s@example.com-personal' "$2" > "$CUR_KEY_FILE"
+}
+pinned_hint() { cat "$T/hints/usage-$1@example.com-personal" 2>/dev/null || printf none; }
+unset CLAUDE_CONFIG_DIR
+
+reset; pinned one two; state_file planned phase=to-compact; seq_set "switch 2" "switch 2"
+compact_fails
+ck pinned-spent-5h "100 1111 20 2222|none" "$(pinned_hint two)|$(pinned_hint one)" "pinned: the request account's 5-hour window is told as full"
+
+reset; pinned one two; state_file planned phase=to-compact; seq_set "switch 2" "switch 2"
+ERR_TEXT="You've hit your weekly limit · resets Jan 3 (UTC)" compact_fails
+ck pinned-spent-7d "40 1111 100 2222|none" "$(pinned_hint two)|$(pinned_hint one)" "pinned: and the 7-day window for a weekly limit"
+
+rm -rf "$PIN_DATA"
+export CLAUDE_CONFIG_DIR="$T/config"
 
 # ---- every session's compact fails ----
 reset; state_file forced phase=queued interrupted=1; seq_set "switch 2" "switch 2" "switch 2" "switch 2"

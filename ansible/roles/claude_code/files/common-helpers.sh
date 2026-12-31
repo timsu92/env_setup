@@ -175,11 +175,93 @@ __phase_set() {
   return 0
 }
 
+# ---- the account requests use ----
+# While an account is pinned (cswap's claude_swap/pin.py `stands`), ~/.claude.json names the pinned one;
+# requests use the active one in cswap's sequence.json.
+
+# __request_account: "<key>", "<email>" and "<alias>" of the account requests use, one line each (<key> as
+# __obs_key prints it). rc 1 when the config file is the one to ask: CLAUDE_CONFIG_DIR is set (its own login),
+# nothing is pinned, no cswap, or its files name no account. Hooks call this often: keep the unpinned path to
+# file tests (only a pin-proxy/ without an identity file reads the settings).
+__request_account() {
+  local data xdg="${XDG_DATA_HOME:-}" id=0 main=/dev/null loc=/dev/null py out
+  [ -z "${CLAUDE_CONFIG_DIR:-}" ] || return 1
+  # (cswap expands a leading ~ itself before it asks whether the path is absolute)
+  case "$xdg" in '~'|'~/'*) xdg="$HOME${xdg#\~}" ;; esac
+  case "$xdg" in /*) data="$xdg/claude-swap" ;; *) data="$HOME/.local/share/claude-swap" ;; esac
+  # (pin-proxy/ stays after `cswap pin --clear`, so it alone does not say that a pin stands)
+  [ -d "$data/pin-proxy" ] && [ -r "$data/sequence.json" ] || return 1
+  command -v cswap >/dev/null 2>&1 || [ -x "$HOME/.local/bin/cswap" ] || return 1
+  if [ -e "$data/pin-proxy/pin-identity.json" ]; then
+    id=1
+  else
+    [ ! -e "$data/pin-cleared" ] || return 1
+    [ ! -r "$data/settings.json" ] || main="$data/settings.json"
+    [ ! -r "$data/settings.local.json" ] || loc="$data/settings.local.json"
+    [ "$main$loc" != /dev/null/dev/null ] || return 1
+  fi
+  py="$(__json_parser)" || return 1
+  if [ -z "$py" ]; then
+    # (-s: a file that is not exactly one JSON document names no account)
+    out="$(jq -rs --argjson id "$id" --rawfile main "$main" --rawfile loc "$loc" '
+      def obj: (fromjson? // {}) | if type == "object" then . else {} end;
+      def clean: gsub("[^A-Za-z0-9._@+-]"; "_");
+      def line: tostring | gsub("[[:cntrl:]]"; "");
+      (if length == 1 then .[0] else empty end)
+      | ($main | obj) as $m | ($loc | obj) as $l
+      | (if ($l | has("remoteControl") | not) then $m.remoteControl
+         elif ($m.remoteControl | type) == "object" and ($l.remoteControl | type) == "object"
+         then $m.remoteControl + $l.remoteControl
+         else $l.remoteControl end) as $rc
+      | if $id == 1 or ($rc | (type == "object" and (.pinnedEmail | type == "string" and . != ""))) then . else empty end
+      | .accounts[.activeAccountNumber | tostring] as $a
+      | if ($a.email // "") == "" then empty
+        else "\($a.email | clean)-\(if ($a.organizationUuid // "") == "" then "personal" else ($a.organizationUuid | clean) end)",
+          ($a.email | line), ($a.alias // "" | line) end' "$data/sequence.json" 2>/dev/null)" || return 1
+  else
+    out="$(SC_ID="$id" SC_MAIN="$main" SC_LOCAL="$loc" SC_SEQ="$data/sequence.json" "$py" - <<'PYEOF' 2>/dev/null
+import json, os, re, sys
+def obj(path):
+    try:
+        with open(path, encoding='utf-8') as f:
+            d = json.load(f)
+    except (OSError, ValueError):
+        return {}
+    return d if isinstance(d, dict) else {}
+def clean(x):
+    return re.sub(r'[^A-Za-z0-9._@+-]', '_', x)
+def line(x):
+    return re.sub(r'[\x00-\x1f\x7f-\x9f]', '', str(x))
+if os.environ['SC_ID'] != '1':
+    main, loc = obj(os.environ['SC_MAIN']), obj(os.environ['SC_LOCAL'])
+    rc = main.get('remoteControl')
+    if 'remoteControl' in loc:
+        over = loc['remoteControl']
+        rc = dict(rc, **over) if isinstance(rc, dict) and isinstance(over, dict) else over
+    email = rc.get('pinnedEmail') if isinstance(rc, dict) else None
+    if not (isinstance(email, str) and email):
+        sys.exit(1)
+with open(os.environ['SC_SEQ'], encoding='utf-8') as f:
+    seq = json.load(f)
+a = seq['accounts'][str(seq.get('activeAccountNumber'))]
+e, o = a.get('email') or '', a.get('organizationUuid') or ''
+if not e:
+    sys.exit(1)
+key = '%s-%s' % (clean(e), clean(o) if o else 'personal')
+sys.stdout.buffer.write(('%s\n%s\n%s\n' % (key, line(e), line(a.get('alias') or ''))).encode('utf-8'))
+PYEOF
+)" || return 1
+  fi
+  [ -n "$out" ] || return 1
+  printf '%s' "$out"
+}
+
 # __obs_key: the account key (the helper's rule: <email>-<organizationUuid or personal>,
-# [^A-Za-z0-9._@+-] -> _) of the config file the statusline's __oauth_email reads, same lookup
-# order. Nothing when unknown.
+# [^A-Za-z0-9._@+-] -> _) of the account requests use: __request_account's, else that of the config file the
+# statusline's __oauth_email reads, same lookup order. Nothing when unknown.
 __obs_key() {
-  local home cfg py
+  local home cfg py req
+  if req="$(__request_account)"; then printf '%s' "${req%%$'\n'*}"; return 0; fi
   home="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
   if [ -f "$home/.config.json" ]; then
     cfg="$home/.config.json"

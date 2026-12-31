@@ -13,7 +13,7 @@ unset __sc_dir __sc_lib
 # The role replaces common-helpers.sh last, so for a moment an older one can sit next to this file. It
 # may read the state into other variable names, and a hook would then write back a state it never read.
 # What is checked is the newest function, the newest state field and the newest board field this library needs.
-declare -F __planned_box_wait_phase >/dev/null && [[ " ${__SC_STATE_KEYS:-} " == *" progress "* ]] \
+declare -F __budget_floor >/dev/null && [[ " ${__SC_STATE_KEYS:-} " == *" marker_up "* ]] \
   && [[ " ${__RB_VARS:-} " == *" RB_forced "* ]] \
   || { echo "smart-compact: common-helpers.sh is older than smart-compact-common.sh" >&2; return 1; }
 
@@ -646,9 +646,11 @@ __compact_await_failure() {
 # Only backslashes and double quotes are escaped: the texts are one line each.
 __json_str() { local t="${1//\\/\\\\}"; printf '%s' "${t//\"/\\\"}"; }
 
-# __emit_context <event> <text>: the additionalContext JSON on stdout.
+# __emit_context <event> <text> [<note>]: the additionalContext JSON on stdout. The note is shown to the user only.
 __emit_context() {
-  printf '{"hookSpecificOutput":{"hookEventName":"%s","additionalContext":"%s"}}\n' "$1" "$(__json_str "$2")"
+  local note=''
+  [ -z "${3:-}" ] || note="\"systemMessage\":\"$(__json_str "$3")\","
+  printf '{%s"hookSpecificOutput":{"hookEventName":"%s","additionalContext":"%s"}}\n' "$note" "$1" "$(__json_str "$2")"
 }
 
 # __emit_block <reason>: UserPromptSubmit's block. Claude Code shows the reason to the user only, and
@@ -658,6 +660,9 @@ __emit_block() {
 }
 
 # ---- processes and prompts ----
+# __uptime: the seconds since the boot with two decimals, which setting the clock does not move; nothing when unknown.
+__uptime() { local s=''; { read -r s _ < /proc/uptime; } 2>/dev/null; printf '%s' "$s"; }
+
 # __proc_claude_alive: true while the claude process exists and is not a zombie. With SC_CLAUDE_START
 # set, a process with another start time is a reused pid and counts as gone.
 __proc_claude_alive() {

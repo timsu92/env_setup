@@ -101,7 +101,7 @@ done
 new_session; state phase=standby suppress=1 inputbox_fail=1
 render
 [ "$(printf '%s\n' "$TXT" | wc -l)" = 2 ] && ok "no progress file: standby with flags prints nothing" || bad "no progress file: standby with flags prints nothing" "$TXT"
-# the window's skip (/smart-compact-skip, #98) lives in standby: it is shown there, with the other flags
+# the window's skip (/smart-compact-skip, #98) is shown in standby too, with the other flags
 new_session; state phase=standby skip=1 suppress=1 inputbox_fail=1
 render; line3_is "no progress file: standby with a skip" 'skip suppressed · input box check failed'
 # only while it holds for the account the statusline reads and its usage hint (nothing known holds)
@@ -140,6 +140,25 @@ new_session; state phase=standby "progress=$PRG"; hist 3.3
 render
 line3_is "budget 9: text" '📋 2 left · budget 9'
 has "$RAW" "$WARN_SGR" && bad "budget 9: no warning colour" "SGR present" || ok "budget 9: no warning colour"
+
+# 5b. More units left than SMART_COMPACT_WARN_UNITS: warned at a budget of that many or less. (67 % of the 95 are used,
+# so 28/(n + 0.5) % a unit makes a budget of <n>.)
+WORK="$T/group/.problem-router/progress/work.tsv"
+warned() {  # <left> <budget> <yes|no>
+  local rows=('#5.1=done') i sgr=no note=no
+  for ((i = 2; i <= $1 + 1; i++)); do rows+=("#5.$i=todo"); done
+  prog "$WORK" "${rows[@]}"
+  new_session; state phase=standby "progress=$WORK"; hist "$(awk -v n="$2" 'BEGIN { printf "%.3f", 28 / (n + 0.5) }')"
+  CURRENT='usage k1 67 0 20 0 95 98 120 3' render; CURRENT=''
+  ! has "$RAW" "$WARN_SGR" || sgr=yes
+  ! has "$LINE3" ' · no auto-compact: no tmux' || note=yes
+  [ "${LINE3%% · no auto*}|$sgr$note" = "📋 $1 left · budget $2|$3$3" ] && ok "$1 left, budget $2: warned $3" || bad "$1 left, budget $2: warned $3" "$LINE3|$sgr$note"
+}
+warned 6 6 yes
+warned 6 7 no
+warned 12 9 yes
+warned 0 4 yes
+warned 0 5 no
 
 # 6. The units left.
 left() {

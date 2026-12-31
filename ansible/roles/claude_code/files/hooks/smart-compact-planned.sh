@@ -23,17 +23,18 @@ SMART_COMPACT_MARKER='[[STOP_FOR_COMPACT]]'
 SMART_COMPACT_HISTORY_PER_ACCOUNT=20
 
 # Texts, single-quoted: they contain backticks and CJK.
-SMART_COMPACT_PAUSE_TEXT='目前用量接近上限，系統會在這個 task 結束後壓縮對話並切換帳號。請把當前 task 做完，不要開始下一個 task，如果當前 task 已經完成，就直接停下。如果有需要使用者決定或確認的事項，請先記著並等使用者詢問時提問，不要等待回答。完成後，在最後一則訊息的最後一行單獨寫上 `[[STOP_FOR_COMPACT]]`，然後停止，不要再呼叫工具。系統預期停止時沒有任何的 subagent、shell、timer、monitor、`/loop`執行中，因此如果有需要在 compact 後使用的請先讓他跑完，或是先讓系統 compact 後再重新執行。'
-SMART_COMPACT_PLANNED_COMPACT_TEXT='使用者目前不在場，不知道上次查看之後發生了什麼事。摘要請保留這幾個 task 過程中發現的事、完成了什麼與結果如何，以及每一個還在等使用者回答的問題，讓使用者回來問的時候答得出來。compact 之後不用先回報，依摘要接著做下一個 task。'
-SMART_COMPACT_CANCEL_TEXT='用量已經恢復，不需要停下了。請忽略先前的暫停要求，繼續正常工作，不用寫 [[STOP_FOR_COMPACT]]。'
+SMART_COMPACT_PAUSE_TEXT='目前用量接近上限，系統會在你停下之後壓縮對話並切換帳號。請等正在跑的 subagent 與背景指令做完，自己做到一半的單位先做完，單位列到一半就先列完，不要再派新的 subagent，也不要開始下一個單位。沒有東西在跑、手上也沒有做到一半的事，就直接停下。如果有需要使用者決定或確認的事項，請先記著並等使用者詢問時提問，不要等待回答。完成後，在最後一則訊息的最後一行單獨寫上 `[[STOP_FOR_COMPACT]]`，然後停止，不要再呼叫工具。停下之後如果又被別的 session 的訊息或 subagent 的回報叫醒，處理完一樣在最後一行寫上 `[[STOP_FOR_COMPACT]]` 再停下，直到系統壓縮對話或叫你繼續為止。系統預期停止時沒有任何的 subagent、shell、timer、monitor、`/loop`執行中，因此如果有需要在 compact 後使用的請先讓他跑完，或是先讓系統 compact 後再重新執行。'
+SMART_COMPACT_PLANNED_COMPACT_TEXT='使用者目前不在場，不知道上次查看之後發生了什麼事。摘要請保留這幾個單位過程中發現的事、完成了什麼與結果如何、還在背景執行的 subagent 與 shell，以及每一個還在等使用者回答的問題，讓使用者回來問的時候答得出來。compact 之後先讀進度檔，再依摘要接著做，不用先回報。'
+SMART_COMPACT_CANCEL_TEXT='這次的 compact 已經取消，不需要停下了。請忽略先前的暫停要求，接著做原本的工作，不用寫 [[STOP_FOR_COMPACT]]。'
 
 # What /smart-compact-pause answers (the block reason, shown to the user only), by where the flow is.
 SMART_COMPACT_PAUSE_REPLY_STANDBY='smart compact：下一次計畫切換會暫停在 compact 之前'
-SMART_COMPACT_PAUSE_REPLY_ARMED='smart compact：agent 做完這個 task 停下後會暫停，不會自動 compact'
+SMART_COMPACT_PAUSE_REPLY_ARMED='smart compact：agent 做完手上的工作停下後會暫停，不會自動 compact'
 SMART_COMPACT_PAUSE_REPLY_PAUSED='smart compact：已暫停在 compact 之前，自己 /compact 時照常切帳號'
 SMART_COMPACT_PAUSE_REPLY_LATER='smart compact：這次 compact 照常進行，下一次計畫切換會暫停在 compact 之前'
 
-# What /smart-compact-skip answers (the block reason, shown to the user only), by where the flow is.
+# What /smart-compact-skip answers (the block reason, or a note when it goes to the agent; shown to the user only), by
+# where the flow is.
 SMART_COMPACT_SKIP_REPLY='smart compact：這個窗口不再計畫切換，這次切帳號也不等這個 session，強制切換照舊'
 SMART_COMPACT_SKIP_REPLY_ARMED='smart compact：暫停取消了，agent 不會停下來 compact，這個窗口不再計畫切換'
 SMART_COMPACT_SKIP_REPLY_STOPPED='smart compact：這次的 compact 取消了，這個窗口不再計畫切換，這次切帳號也不等這個 session'
@@ -41,7 +42,7 @@ SMART_COMPACT_SKIP_REPLY_TAKEOVER='smart compact：這個窗口不再計畫切�
 
 # What /smart-compact-resume answers, by where it leaves the flow.
 SMART_COMPACT_RESUME_REPLY_STOPPED='smart compact：已恢復，接下來一段時間沒有打字就會自動 compact'
-SMART_COMPACT_RESUME_REPLY_ARMED='smart compact：已取消暫停，agent 做完這個 task 停下後會自動 compact'
+SMART_COMPACT_RESUME_REPLY_ARMED='smart compact：已取消暫停，agent 做完手上的工作停下後會自動 compact'
 SMART_COMPACT_RESUME_REPLY_STANDBY='smart compact：已清掉暫停、skip 與 suppress，下一次計畫切換照常進行'
 SMART_COMPACT_RESUME_REPLY_LATER='smart compact：已清掉暫停、skip 與 suppress，這次的流程照常進行'
 
@@ -254,12 +255,24 @@ __planned_pause() {
   return 0
 }
 
-# Every event first expires an overdue phase, so the handlers below never see one. A waiting that expired
-# lost its PostCompact, whose gate can no longer leave the round: that is done here, only for the
-# `compacted` line that gate left. A round just made may have no line yet and would read as empty, and the
-# forced flow's PreCompact of this same event may already have marked the session compacting. On a
-# PreCompact the line is turned into that mark instead of taken off, whichever flow runs first: taken off,
-# it could let a gate holding the right to switch go ahead before the forced flow marks the compact.
+# __turn_id: this event's prompt_id, the same in every event of a turn; nothing when it is missing or does not look
+# like an id: a value that every turn has would make each of them the message's.
+__turn_id() {
+  local id
+  id="$(__hook_field prompt_id)"
+  case "$id" in *[!A-Za-z0-9_-]*) ;; ????????????????*) printf '%s' "$id" ;; esac
+}
+
+# __woken_turn: on SC_* read, 0 when this event is of the turn that a message in stopped started. Told by the id, since
+# Esc ends that turn without a hook and the next one may be the user's `!` command.
+__woken_turn() { [ -n "$SC_woken" ] && [ "$SC_woken" = "$(__turn_id)" ]; }
+
+# Every event first expires an overdue phase, so the handlers below never see one, except, in a turn a message
+# started, an overdue stopped on PostToolUse and Stop. A waiting that expired lost its PostCompact, whose gate can no
+# longer leave the round: that is done here, only for the `compacted` line that gate left. A round just made may have
+# no line yet and would read as empty, and the forced flow's PreCompact of this same event may already have marked the
+# session compacting. On a PreCompact the line is turned into that mark instead of taken off, whichever flow runs
+# first: taken off, it could let a gate holding the right to switch go ahead before the forced flow marks the compact.
 __ttl_step() {
   # shellcheck disable=SC2086  # the board fields, split on purpose (__RB_VARS)
   local $__RB_VARS
@@ -267,6 +280,9 @@ __ttl_step() {
   __lock "$LOCK" || exit 0
   __state_read "$SDIR"
   seen="$SC_phase"
+  # (stopped's seconds are for the wait after a turn, and the turn a message started may outlast them. Any other turn is
+  # the user's `!` command, which must not bring back a stopped that is over)
+  case "$EVENT:$seen" in PostToolUse:stopped|Stop:stopped) if __woken_turn; then __unlock; return 0; fi ;; esac
   if __phase_ttl_check "$(date +%s)"; then __state_write "$SDIR"; else seen=''; fi
   __unlock
   [ "$seen" = waiting ] || return 0
@@ -313,7 +329,7 @@ __on_session_start() {
     SC_pause=0
     __skip_clear
     __suppress_clear
-    SC_progress='' SC_progress_done=0
+    SC_progress='' SC_progress_done=0 SC_progress_left=0
     changed=1
   fi
   [ "$changed" = 0 ] || __state_write "$SDIR"
@@ -433,9 +449,11 @@ __release_waiting() {
 
 # /smart-compact-skip (story 4): the planned switch is off for the rest of this window. The window is
 # recorded like suppress; with none known, the 5h window of now (__obs_now), so that the skip still
-# ends. It ends a pause flag too, in any phase. dirty is not counted.
+# ends. It ends a pause flag too, in any phase. dirty is not counted, as a blocked prompt is no turn.
+# One sent while the agent was at work (SMART_COMPACT_SKIP_AT_WORK, from the entry) is not blocked: with the cancel it
+# starts a turn, in which the agent goes on. What the user typed behind the command is in that prompt already.
 __on_skip_cmd() {
-  local prompt="$1" bwin s_key s_win s_resets obs reply
+  local prompt="$1" bwin s_key s_win s_resets obs reply goes="${SMART_COMPACT_SKIP_AT_WORK:-0}"
   __takeover_window
   bwin="$TW_win" s_key="$TW_key" s_win="$TW_win" s_resets="$TW_resets"
   obs="$(__obs_now)"
@@ -470,8 +488,11 @@ __on_skip_cmd() {
         reply="$SMART_COMPACT_SKIP_REPLY_TAKEOVER" ;;
     esac
   fi
+  # (the cancel goes with this prompt, not with the next tool call)
+  [ "$goes" = 0 ] || SC_pending_inject='' SC_dirty=$(( SC_dirty + 1 ))
   __state_write "$SDIR"
   __unlock
+  if [ "$goes" = 1 ]; then __emit_context UserPromptSubmit "$SMART_COMPACT_CANCEL_TEXT" "$reply"; return 0; fi
   __emit_block "$reply"
   __cmd_rest_back "$prompt" /smart-compact-skip
   return 0
@@ -480,6 +501,7 @@ __on_skip_cmd() {
 # __resume_preread: __on_resume_cmd's reading before the lock: the phase seen and, for a standby, the
 # helper, the budget and whether a completion now would arm.
 __resume_preread() {
+  local arm_at warn_at
   ready=0 pobs='' acc='' budget='' n='' bwin='' key='' r5='' r7='' backend='' hist=''
   __cheap_obs nohelper
   pobs="$OBS"   # (__obs_now alone, before the helper and the budget: what the lock compares against)
@@ -497,7 +519,8 @@ __resume_preread() {
       read -r _ key _ r5 _ r7 _ <<< "$CUR" ;;
     esac
     case "$n" in ''|*[!0-9]*) n='' ;; esac
-    if [ -n "$n" ] && [ "$n" -le "$SMART_COMPACT_ARM_UNITS" ] && [ -n "$backend" ] && __context_ready "$TPATH"; then
+    __thresholds
+    if [ -n "$n" ] && [ "$n" -le "$arm_at" ] && [ -n "$backend" ] && __context_ready "$TPATH"; then
       ready=1
       [ -n "$OBS" ] || __cheap_obs
     fi
@@ -577,7 +600,15 @@ __on_resume_cmd() {
 __on_prompt() {
   local prompt kind=other seen released=0 cont=0 w_at w_key w_win w_res
   prompt="$(__hook_field prompt)"
-  __is_handback "$prompt" && return 0
+  if __is_handback "$prompt"; then
+    __state_read "$SDIR"
+    if [ "$SC_phase" = stopped ] && __lock "$LOCK"; then
+      __state_read "$SDIR"
+      if [ "$SC_phase" = stopped ] && __planned_owns; then SC_woken="$(__turn_id)"; __state_write "$SDIR"; fi
+      __unlock
+    fi
+    return 0
+  fi
   case "$(__sc_command "$prompt")" in
     pause) __on_pause_cmd "$prompt"; return 0 ;;
     skip) __on_skip_cmd "$prompt"; return 0 ;;
@@ -852,15 +883,24 @@ __stored_suppress_holds() {
   fi
 }
 
-# __units_due <progress file>: counts it into done, and sets record=1 when the history has another count to get,
+# __thresholds: arm_at and warn_at (the caller's) for the units left in the session's progress file: the agent is told
+# to stop at a budget of arm_at or less, and goes on without a compact above warn_at. Reads the state the caller just
+# read into SC_*.
+__thresholds() {
+  local left
+  read -r _ left _ <<< "$(__progress_counts "$SC_progress")"
+  arm_at="$(__budget_floor "$SMART_COMPACT_ARM_UNITS" "$left")" warn_at="$(__budget_floor "$SMART_COMPACT_WARN_UNITS" "$left")"
+}
+
+# __units_due <progress file>: counts it into done and left, and sets record=1 when the history has another count to get,
 # completion=1 too when a unit was completed: the done count grew past the history and past progress_done, so one the
 # history skipped is not evaluated again on every call. A lower count (a unit sent back, a recreated file) is a new
-# baseline, once. Both are 0 otherwise. Reads the state the caller just read into SC_*; done, record, completion and
-# hist are the caller's.
+# baseline, once. Both are 0 otherwise. Reads the state the caller just read into SC_*; done, left, record,
+# completion and hist are the caller's.
 __units_due() {
   local latest
   record=0 completion=0
-  read -r done _ <<< "$(__progress_counts "$1")"
+  read -r done left _ <<< "$(__progress_counts "$1")"
   latest="$(__history_latest "$hist" "$1" | awk -F'\t' '{ print $3 }')"
   case "$latest" in *[!0-9]*) latest='' ;; esac
   if [ "$done" -ge 1 ] && { [ -z "$latest" ] || [ "$done" -gt "$latest" ]; } && [ "$done" -gt "$SC_progress_done" ]; then
@@ -871,18 +911,10 @@ __units_due() {
 }
 
 __on_post_tool_use() {
-  local sub=0 pend='' mention=0 progress hist='' done record=0 completion=0 d0 res sw
-  local seen changed=0 acc budget n bwin backend key r5 r7 tol='' text='' kind='' ready
+  local sub=0 pend='' mention=0 progress hist='' done left='' record=0 completion=0 weigh=0 d0 res sw
+  local seen changed=0 acc budget n bwin backend key r5 r7 tol='' text='' kind='' again=0 ready arm_at warn_at
   [ -n "$(__hook_field agent_id)" ] && sub=1
   __state_read "$SDIR"
-  # The agent called a tool after it stopped: it is working again.
-  if [ "$SC_phase" = stopped ]; then
-    __lock "$LOCK" || return 0
-    __state_read "$SDIR"
-    if [ "$SC_phase" = stopped ] && __planned_owns; then __phase_set armed; __state_write "$SDIR"; fi
-    __unlock
-    case "$TI" in *log.sh*) ;; *) return 0 ;; esac
-  fi
   # A text queued by a subagent call reaches the main agent now, if it still fits.
   if [ "$sub" = 0 ] && [ -n "$SC_pending_inject" ]; then
     __lock "$LOCK" || return 0
@@ -900,7 +932,7 @@ __on_post_tool_use() {
   if [ -n "$progress" ] && [ "$progress" != "$SC_progress" ]; then
     __lock "$LOCK" || return 0
     __state_read "$SDIR"
-    SC_progress="$progress" SC_progress_done=0
+    SC_progress="$progress" SC_progress_done=0 SC_progress_left=0
     __state_write "$SDIR"
     __unlock
   fi
@@ -927,7 +959,7 @@ __on_post_tool_use() {
     res="$(__history_record "$hist" "$progress" "$done" "$CUR" "$d0" "$sw" 1)"
     if [ "$res" = moved ]; then
       # (progress_done stays: a unit sent back meanwhile must count when it is done again)
-      completion=0
+      completion=0 left=''
     elif __lock "$LOCK"; then
       __state_read "$SDIR"
       # Only what this record carried: a prompt meanwhile stays counted.
@@ -938,15 +970,27 @@ __on_post_tool_use() {
     fi
   fi
 
+  # Units listed, sent back or dropped move the thresholds, so the budget is weighed then too. A ticket just listed
+  # cannot wait for its first completion: by then a subagent may be at it, and the agent only stops once it did them all.
+  if [ -n "$left" ] && [ "$left" != "$SC_progress_left" ] && __lock "$LOCK"; then
+    __state_read "$SDIR"
+    [ "$SC_progress" != "$progress" ] || SC_progress_left="$left"
+    __state_write "$SDIR"
+    __unlock
+    weigh=1
+  fi
+
   # A subagent's call cannot carry text to the controller, so its text is queued in pending_inject.
   __state_read "$SDIR"
   seen="$SC_phase"
-  if [ "$seen" = standby ] || [ "$seen" = armed ]; then
-    # Built only where it is used: arming on a completion, or armed.
-    [ "$sub" = 0 ] && { [ "$seen" = armed ] || [ "$completion" = 1 ]; } && __cheap_obs
+  # (the agent works again after it stopped)
+  [ "$seen" != stopped ] || weigh=1
+  if [ "$seen" = standby ] || [ "$seen" = armed ] || [ "$seen" = stopped ]; then
+    # Built only where it is used: when this call may arm, or armed.
+    [ "$sub" = 0 ] && { [ "$seen" = armed ] || [ "$completion" = 1 ] || [ "$weigh" = 1 ]; } && __cheap_obs
     [ "$sub" = 0 ] && [ "$seen" = armed ] && [ -n "$OBS" ] && [ "$OBS" != "$SC_cheap_obs" ] && changed=1
   fi
-  if [ "$completion" = 1 ] || [ "$changed" = 1 ]; then
+  if [ "$completion" = 1 ] || [ "$changed" = 1 ] || [ "$weigh" = 1 ]; then
     __get_cur
     acc=''
     [ -x "$__HELPER_PATH" ] && acc="$("$__HELPER_PATH" accounts 2>/dev/null)"
@@ -956,13 +1000,14 @@ __on_post_tool_use() {
     case "$CUR" in error:*|'') budget='unknown -' ;; *) budget="$(__budget_units "$hist" "$CUR" "$acc")" ;; esac
     n="${budget%% *}" bwin="${budget#* }"
     case "$n" in ''|*[!0-9]*) n='' ;; esac
+    __thresholds
     key='' r5='' r7=''
     case "$CUR" in error:*|'') ;; *) read -r _ key _ r5 _ r7 _ _ _ tol _ <<< "$CUR" ;; esac
     backend="$(__mux_backend)"
     # Arming needs SMART_COMPACT_MIN_CONTEXT, asked before the lock (no transcript read under it) and only
     # when the budget would arm. A context that shrank does not cancel armed.
     ready=1
-    if [ "$seen" = standby ] && [ -n "$n" ] && [ "$n" -le "$SMART_COMPACT_ARM_UNITS" ] && [ -n "$backend" ]; then
+    if [ "$seen" = standby ] && [ -n "$n" ] && [ "$n" -le "$arm_at" ] && [ -n "$backend" ]; then
       __context_ready "$TPATH" || ready=0
     fi
     __lock "$LOCK" || return 0
@@ -973,7 +1018,7 @@ __on_post_tool_use() {
       if [ "$SC_suppress" = 1 ] && ! __stored_suppress_holds; then
         __suppress_clear
       fi
-      if [ "$SC_suppress" = 0 ] && [ "$SC_skip" = 0 ] && [ -n "$n" ] && [ "$n" -le "$SMART_COMPACT_ARM_UNITS" ] && [ -n "$backend" ] && [ "$ready" = 1 ]; then
+      if [ "$SC_suppress" = 0 ] && [ "$SC_skip" = 0 ] && [ -n "$n" ] && [ "$n" -le "$arm_at" ] && [ -n "$backend" ] && [ "$ready" = 1 ]; then
         __phase_set armed
         SC_armed_key="$key" SC_armed_win="$bwin"
         if [ "$bwin" = 7d ]; then SC_armed_resets="$r7"; else SC_armed_resets="$r5"; fi
@@ -982,15 +1027,24 @@ __on_post_tool_use() {
       fi
       [ "$sub" = 1 ] && [ -n "$kind" ] && SC_pending_inject="$kind"
       __state_write "$SDIR"
-    elif [ "$SC_phase" = armed ] && [ "$seen" = armed ] && __planned_owns; then
-      if [ -z "$backend" ] || { [ -n "$n" ] && [ "$n" -gt "$SMART_COMPACT_WARN_UNITS" ]; }; then
+    elif [[ "$seen:$SC_phase" =~ ^(armed:armed|stopped:stopped|stopped:armed)$ ]] && __planned_owns; then
+      # A turn that ends without the marker stays in armed, so the agent is told again to stop, but not in the turn of
+      # the user's `!` command: the marker it would then write brings a compact while they are there.
+      if [ "$SC_phase" = stopped ]; then
+        if __woken_turn; then again=1; fi
+        __phase_set armed
+      fi
+      if [ -z "$backend" ] || { [ -n "$n" ] && [ "$n" -gt "$warn_at" ]; }; then
         __phase_set standby
         kind=cancel
-      elif [ -n "$n" ] && [ "$n" -le "$SMART_COMPACT_ARM_UNITS" ]; then
-        # Still armed: follow the account and window the budget is now counted on.
-        SC_armed_key="$key" SC_armed_win="$bwin"
-        if [ "$bwin" = 7d ]; then SC_armed_resets="$r7"; else SC_armed_resets="$r5"; fi
-        [ "$completion" = 1 ] && kind=pause
+      else
+        if [ -n "$n" ] && [ "$n" -le "$arm_at" ]; then
+          # Still armed: follow the account and window the budget is now counted on.
+          SC_armed_key="$key" SC_armed_win="$bwin"
+          if [ "$bwin" = 7d ]; then SC_armed_resets="$r7"; else SC_armed_resets="$r5"; fi
+          [ "$completion" = 0 ] || again=1
+        fi
+        [ "$again" = 0 ] || kind=pause
       fi
       [ "$sub" = 0 ] && [ -n "$OBS" ] && SC_cheap_obs="$OBS"
       [ "$sub" = 1 ] && [ -n "$kind" ] && SC_pending_inject="$kind"
@@ -1018,24 +1072,42 @@ __trim() {
 }
 
 # The agent stopped with the marker last and nothing in the background: armed -> stopped (or paused
-# with the pause flag). Anything else sends stopped back to armed. The forced flow's stop request asks
-# for no marker, and it has already made the phase its own.
+# with the pause flag). In stopped the marker is not needed in the turn a message started: a tool call that worked would
+# have left stopped, so the turn only answered that message, and a forgotten marker would keep the compact from ever
+# coming. Otherwise stopped goes back to armed. The forced flow's stop request asks for no marker, and it has already
+# made the phase its own.
+# With the marker the agent stops because it was told to, so a cancel it has not heard of yet sends it on in the same
+# turn, also with something in the background, which no compact threatens now. The cancel is taken off the state first,
+# so that this happens once (stop_hook_active cannot tell: another plugin's Stop hook sets it too).
+# marker_up is when the agent last stopped as it was told, gone once a turn ends otherwise: a skip that waited behind
+# the turn comes right after it (__skip_at_work in the entry).
 __on_stop() {
-  local last quiet=0 ok=0
+  local last quiet=0 ok=0 told=0 up='' write=0
   last="$(__hook_field last_assistant_message | awk 'NF { l = $0 } END { print l }')"
   [ "$(__trim "$last")" = "$SMART_COMPACT_MARKER" ] || last=''
   [ "$(__trim "$(__hook_field background_tasks)")" = '[]' ] && [ "$(__trim "$(__hook_field session_crons)")" = '[]' ] && quiet=1
   [ -n "$last" ] && [ "$quiet" = 1 ] && ok=1
   __lock "$LOCK" || return 0
   __state_read "$SDIR"
+  if [ -n "$last" ] && [ "$SC_phase:$SC_pending_inject" = standby:cancel ]; then
+    SC_pending_inject=''
+    ! __state_write "$SDIR" || told=1
+    __unlock
+    [ "$told" = 0 ] || __emit_context Stop "$SMART_COMPACT_CANCEL_TEXT"
+    return 0
+  fi
+  if [ "$SC_phase:$quiet" = stopped:1 ] && __woken_turn; then ok=1; fi
   if __planned_owns; then
     case "$SC_phase:$ok" in
       armed:1|stopped:1)
         if [ "$SC_pause" = 1 ]; then __phase_set paused; else __phase_set stopped; fi
-        __state_write "$SDIR" ;;
-      stopped:0) __phase_set armed; __state_write "$SDIR" ;;
+        write=1 ;;
+      stopped:0) __phase_set armed; write=1 ;;
     esac
+    case "$SC_phase" in armed|stopped|paused) [ -z "$last" ] || up="$(__uptime)" ;; esac
   fi
+  if [ "$SC_marker_up" != "$up" ]; then SC_marker_up="$up" write=1; fi
+  [ "$write" = 0 ] || __state_write "$SDIR"
   __unlock
 }
 
@@ -1118,7 +1190,7 @@ __on_notification() {
 # takeover). rc 3, with nothing changed: the user is in tmux's copy mode and not idle in it for
 # SMART_COMPACT_TMUX_COPY_MODE_IDLE_SEC yet (once idle, the look leaves it).
 __planned_idle_go() {
-  local box acc='' budget n next text
+  local box acc='' budget n next text arm_at warn_at
   local -a PLANNED_BW=("$@")
   __get_cur
   [ -x "$__HELPER_PATH" ] && acc="$(__planned_ask accounts 2>/dev/null)"
@@ -1128,6 +1200,7 @@ __planned_idle_go() {
     *) budget="$(__budget_units "$(__hist_path)" "$CUR" "$acc")"; n="${budget%% *}" ;;
   esac
   case "$n" in ''|*[!0-9]*) n='' ;; esac
+  __thresholds
   box="$(__planned_look "$@")"
   case "$box" in
     copy) return 3 ;;
@@ -1135,7 +1208,7 @@ __planned_idle_go() {
     draft|queued) __planned_pause stopped || true; return 0 ;;
     *) __planned_takeover stopped 1 || true; return 0 ;;
   esac
-  if [ -n "$n" ] && [ "$n" -gt "$SMART_COMPACT_WARN_UNITS" ]; then
+  if [ -n "$n" ] && [ "$n" -gt "$warn_at" ]; then
     next=continuing text="$SMART_COMPACT_CONTINUE_TEXT"
   else
     next=to-compact text="/compact $SMART_COMPACT_PLANNED_COMPACT_TEXT"

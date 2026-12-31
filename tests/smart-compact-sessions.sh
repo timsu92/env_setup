@@ -261,7 +261,7 @@ D_EXEMPT='已豁免，這次切帳號前不會等它'
 D_SKIPPED='這次切帳號前不會等它'
 D_WAITING_ROUND='已 compact，等大家好了一起切帳號'
 D_WAITING='已 compact，等可以用的帳號'
-D_ARMED='這個 task 做完會 compact 並切帳號'
+D_ARMED='手上的工作做完後會 compact 並切帳號'
 D_STANDBY='正常運作'
 # srow <pid> <procStart> <status> <sessionId> <cwd> <name> <nameSource> [extra json members, leading comma]
 srow() {
@@ -524,6 +524,8 @@ one sidT20 busy; sstate sidT20
 expl status-standby standby "$D_STANDBY" "standby: green"
 one sidT21 busy; sstate sidT21 phase=armed kind=planned "phase_at=$NOWS" skip=1
 expl status-armed-skip 'armed +skip' "$D_SKIP" "armed with a skip: armed +skip"
+one sidT22 idle; sstate sidT22 phase=stopped kind=planned "phase_at=$NOWS" skip=1
+expl status-stopped-skip 'stopped +skip' "$D_STOPPED" "a phase of the flow that is on: blue beats gray"
 
 # priority: red > yellow > blue > gray > green, and the table's order within a color
 one sidP1 waiting ',"waitingFor":"permission prompt"'; sstate sidP1 phase=queued kind=forced "phase_at=$NOWS" "box_wait_pid=$BGP" box_wait_start=0

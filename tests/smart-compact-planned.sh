@@ -1847,6 +1847,33 @@ st_all "at-work-not-first-word" "phase=paused skip=0"
 set_state phase=armed kind=planned; stop "$MARK"
 send UserPromptSubmit --arg prompt "/smart-compact-skipx"
 no_stdout "at-work-other-word-quiet"
+# the forced flow switches the account at once, and `current` answers only after that (or after 2 s): the skip is for the
+# account it was sent in
+cat > "$T/slow-current" <<'SLOW'
+switched() { grep -q '^cswap switch 2' "$FAKE_LOG"; }
+if [ "$1" = current ]; then for i in $(seq 20); do ! switched || break; sleep 0.1; done; ! switched || sed -i 's/KEY1/KEY2/' "$STUB_CURRENT" "$HIST"; fi
+. "$APPLY"
+SLOW
+sed 's/ || exit 0$/ || return 0/' "$T/apply-switch" > "$T/apply-side"
+cp "$T/current" "$T/current.keep"
+printf '1 KEY1 1 1 50 %s 20 %s - -\n2 KEY2 0 1 0 0 0 0 - -\n' $R5 $R7 > "$T/accounts"
+set_state phase=armed kind=planned; stop "$MARK"; : > "$FAKE_LOG"; tp_put "$(tpa 0 1000 0)"
+HIST="$HIST" APPLY="$T/apply-side" SLOW="$T/slow-current" STUB_SIDE='. "$SLOW"' \
+  STUB_GATE='grep -q "^cswap switch 2" "$FAKE_LOG" && printf ok || echo "switch 2"' skip_cmd
+ck "at-work-switch-after-skip" "cswap switch 2 KEY1 1" "$(grep '^cswap switch' "$FAKE_LOG") $(st skip_key) $(st skip)"
+sent_on "at-work-switch-after-skip-out" "$S_STOPPED"
+mv -f "$T/current.keep" "$T/current"; : > "$T/accounts"; rm -f "$TP"; seed 20
+# a skip that cannot be recorded is blocked, also at work, and says so
+S_FAILED="$(txt SMART_COMPACT_SKIP_REPLY_FAILED)"
+for why in write lock; do for sent in idle at-work; do
+  set_state phase=stopped kind=planned $([ $sent = idle ] || echo "marker_up=$(up)")
+  was="$(cat "$SDIR/smart-compact-state")"
+  if [ $why = lock ]; then mkdir "$SDIR/smart-compact-state.lock"; skip_cmd; rmdir "$SDIR/smart-compact-state.lock"
+  else PATH="$T/nomv:$PATH" skip_cmd; fi
+  not_sent "skip-lost-$why-$sent" "$S_FAILED"
+  ck "skip-lost-$why-$sent-state" "$was" "$(cat "$SDIR/smart-compact-state")"
+  ck "skip-lost-$why-$sent-no-turn" "none" "$([ -e "$SDIR/turn_start" ] && echo stamped || echo none)"
+done; done
 rm -rf "$SDIR"; stop "done"
 ck "stop-no-state-file" "none" "$([ -e "$SDIR/smart-compact-state" ] && echo written || echo none)"
 set_state phase=armed
@@ -3671,7 +3698,7 @@ unset FAKE_SCREEN FAKE_CURSOR
 
 # ---- /smart-compact-skip: handled by the hook and blocked (one sent at work is above), for the rest of the window (#98) ----
 S_TAKEOVER="$(txt SMART_COMPACT_SKIP_REPLY_TAKEOVER)"
-ck "skip-replies-one-line" "4 0 4" "$(for r in "$S_STANDBY" "$S_ARMED" "$S_STOPPED" "$S_TAKEOVER"; do [ -n "$r" ] && echo x; done | wc -l | tr -d ' ') $(printf '%s' "$S_STANDBY$S_ARMED$S_STOPPED$S_TAKEOVER" | tr -cd '\n' | wc -c | tr -d ' ') $(printf '%s\n' "$S_STANDBY" "$S_ARMED" "$S_STOPPED" "$S_TAKEOVER" | sort -u | wc -l | tr -d ' ')"
+ck "skip-replies-one-line" "5 0 5" "$(for r in "$S_STANDBY" "$S_ARMED" "$S_STOPPED" "$S_TAKEOVER" "$S_FAILED"; do [ -n "$r" ] && echo x; done | wc -l | tr -d ' ') $(printf '%s' "$S_STANDBY$S_ARMED$S_STOPPED$S_TAKEOVER$S_FAILED" | tr -cd '\n' | wc -c | tr -d ' ') $(printf '%s\n' "$S_STANDBY" "$S_ARMED" "$S_STOPPED" "$S_TAKEOVER" "$S_FAILED" | sort -u | wc -l | tr -d ' ')"
 cfg a@x.com
 export FAKE_SCREEN="$T/screen-empty" FAKE_CURSOR="2 1 0"
 printf 'usage KEY1 50 %s 20 %s 97 99 120 3\n' $R5 $R7 > "$T/current"
@@ -3758,6 +3785,9 @@ ck "skip-cmd-text-block" "$(blk "$S_STANDBY")" "$(outj)"
 SCMD='/smart-compact-skip  then run the tests ' scmd phase=stopped kind=planned marker_up="$(up)"
 sent_on "at-work-text" "$S_STOPPED"
 sleep 1; ck "at-work-text-not-typed-back" "" "$(grep ' send-keys ' "$FAKE_LOG")"
+SCMD='/smart-compact-skip then run the tests' PATH="$T/nomv:$PATH" scmd phase=stopped kind=planned marker_up="$(up)"
+typer_gone
+ck "skip-lost-text-typed-back" "tmux -S $SOCK send-keys -l -t %3 then run the tests" "$(grep ' send-keys ' "$FAKE_LOG")"
 unset FAKE_SCREEN FAKE_CURSOR
 
 # skip, then resume (#97): resume drops the skip and its window (__skip_clear), and the flow recomputes at once:

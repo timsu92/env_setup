@@ -38,6 +38,7 @@ SMART_COMPACT_PAUSE_REPLY_LATER='smart compact：這次 compact 照常進行，�
 SMART_COMPACT_SKIP_REPLY='smart compact：這個窗口不再計畫切換，這次切帳號也不等這個 session，強制切換照舊'
 SMART_COMPACT_SKIP_REPLY_ARMED='smart compact：暫停取消了，agent 不會停下來 compact，這個窗口不再計畫切換'
 SMART_COMPACT_SKIP_REPLY_STOPPED='smart compact：這次的 compact 取消了，這個窗口不再計畫切換，這次切帳號也不等這個 session'
+SMART_COMPACT_SKIP_REPLY_FAILED='smart compact：沒有存成功，skip 沒有生效，請再下一次'
 SMART_COMPACT_SKIP_REPLY_TAKEOVER='smart compact：這個窗口不再計畫切換，已經開始的 compact 照常完成，之後不換帳號也不送「繼續」，強制切換照舊，這次切帳號也不等這個 session'
 
 # What /smart-compact-resume answers, by where it leaves the flow.
@@ -277,7 +278,8 @@ __ttl_step() {
   # shellcheck disable=SC2086  # the board fields, split on purpose (__RB_VARS)
   local $__RB_VARS
   local seen
-  __lock "$LOCK" || exit 0
+  # (a prompt goes on to __on_prompt without the lock: a skip has to say that it was not recorded)
+  __lock "$LOCK" || { [ "$EVENT" = UserPromptSubmit ] || exit 0; return 0; }
   __state_read "$SDIR"
   seen="$SC_phase"
   # (stopped's seconds are for the wait after a turn, and the turn a message started may outlast them. Any other turn is
@@ -457,7 +459,7 @@ __on_skip_cmd() {
   __takeover_window
   bwin="$TW_win" s_key="$TW_key" s_win="$TW_win" s_resets="$TW_resets"
   obs="$(__obs_now)"
-  __lock "$LOCK" || return 0
+  __lock "$LOCK" || { __skip_failed "$prompt"; return 0; }
   __state_read "$SDIR"
   if [ -z "$bwin" ]; then
     if [ "$SC_phase" != standby ] && __planned_owns && [ -n "$SC_armed_key" ]; then
@@ -490,12 +492,18 @@ __on_skip_cmd() {
   fi
   # (the cancel goes with this prompt, not with the next tool call)
   [ "$goes" = 0 ] || SC_pending_inject='' SC_dirty=$(( SC_dirty + 1 ))
-  __state_write "$SDIR"
+  if ! __state_write "$SDIR"; then __unlock; __skip_failed "$prompt"; return 0; fi
   __unlock
   if [ "$goes" = 1 ]; then __emit_context UserPromptSubmit "$SMART_COMPACT_CANCEL_TEXT" "$reply"; return 0; fi
   __emit_block "$reply"
   __cmd_rest_back "$prompt" /smart-compact-skip
   return 0
+}
+
+# __skip_failed <prompt>: the answer to a skip that could not be recorded: the flow goes on as it was, also at work.
+__skip_failed() {
+  __emit_block "$SMART_COMPACT_SKIP_REPLY_FAILED"
+  __cmd_rest_back "$1" /smart-compact-skip
 }
 
 # __resume_preread: __on_resume_cmd's reading before the lock: the phase seen and, for a standby, the

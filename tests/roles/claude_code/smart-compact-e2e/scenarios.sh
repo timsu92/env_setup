@@ -2222,7 +2222,7 @@ _flow_line_is() { [ "$(cap | _flow_line)" = "$1" ]; }
 # whether that line of a screen with colours is drawn in the warning colour: bold, in the statusline's orange as Claude
 # Code draws it (its true colour, or colour 180 where it has 256)
 _colour() { if grep '📋' "$1" | tail -n1 | grep -qE $'\e\\[1m\e\\[38;(5;180|2;224;175;104)m📋'; then echo orange; else echo plain; fi; }
-# _step <name> <line> <orange|plain>: waits for the line, then keeps the screen it was read from
+# _step <name> <line> <orange|plain>: waits for the line, then keeps a new screen and checks the line and its colour in it
 _step() {
   e2e_wait 20 _flow_line_is "$2"
   _screen "$1"
@@ -2310,6 +2310,8 @@ s_planned_from_empty() {
   sub="$(H SMART_COMPACT_SUBAGENT_PAUSE_TEXT)" pause="$(H SMART_COMPACT_PAUSE_TEXT)"
   list="$(printf "bash $LOG_SH $PRG 7.%s listed why evidence todo; " 1 2 3 4 5 6)"
   eq "it starts with no progress file and no history" 0 "$(ls "$PRG" /tmp/claude-"$(id -u)"/*/smart-compact-unit-history 2>/dev/null | wc -l)"
+  # (the marker's answer takes a second: the statusline counts a turn that starts and ends within the same second as still
+  # running, and the screens kept for stopped and compacting would show 0 % on line 2, which no row checks)
   _script "$(_list "$(_cmd "$list")" \
       "$(_gated listed "$(_done 7.1)")" \
       "$(_gated one "$(_done 7.2)")" \
@@ -2321,12 +2323,9 @@ s_planned_from_empty() {
     "{\"JOBALPHA\": $(_list "$(_done 7.3)" "$(_gated three "$(_done 7.4)")" \
       "$(_gated four "$(_text 'REPORT 7.4 done, 7.5 and 7.6 left, paused as the system asked')")" \
       "$(_gated resumed "$(_done 7.5)")" "$(_gated five "$(_text 'REPORT 7.5 done')")")}"
-  # (the marker's answer takes a second: the statusline reads a turn that starts and ends within one as still running,
-  # and line 2 then has Claude Code's own usage, which the fake API does not send)
   jq -c '. + {compact_gate: "compacting"}' "$E/ctl.json" > "$E/ctl.new" && mv "$E/ctl.new" "$E/ctl.json"
   submit "start the work"
 
-  # the units are listed, then done one by one
   _at listed 'six units listed' || return
   _step 01-listed '📋 6 left · budget ?' plain
   _spend; _go listed
@@ -2341,7 +2340,6 @@ s_planned_from_empty() {
   eq "with a budget of 2 or more nobody is told to stop" "0 0 0" "$(_heard main "$pause") $(_heard JOBALPHA "$sub") $(compacts)"
   _spend; _go three
 
-  # a budget of 1: the subagent that finished the unit is told to stop, the main agent with its report
   _at four '7.4 done' || return
   _step 05-armed '📋 2 left · budget 1 [armed]' orange
   ok "the subagent that finished the unit got the stop text" _has_heard JOBALPHA "$sub"
@@ -2353,7 +2351,7 @@ s_planned_from_empty() {
   _go told
   _step 07-stopped '📋 2 left · budget 1 [stopped]' orange
 
-  # idle_prompt: one /compact, then the other account and 繼續
+  # idle_prompt types the /compact, the test submits nothing here
   _at compacting 'the /compact' || return
   _step 08-compacting '📋 2 left · budget 1 [compacting]' orange
   eq "not switched before the compact is over" "0 1" "$(switched) $(_active)"
@@ -2366,7 +2364,6 @@ s_planned_from_empty() {
   eq "compacted once, switched once, to account 2" "1 1 2" "$(compacts) $(switched) $(_active)"
   _go switched
 
-  # the progress file is read, the same subagent does the next unit, and nothing stops it again
   _at resumed 'the subagent sent on' || return
   _screen 10-sent-on
   ok "the main agent read 7.4 as done in the progress file" _has_heard main '7.4\tdid'

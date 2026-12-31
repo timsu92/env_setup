@@ -12,8 +12,8 @@ object per line ({"ts", "path", "body"}). <dir>/ctl.json is re-read on every req
   result_gate  hold the tool_result reply until this file appears in <dir>
   delay        seconds before a main-loop answer (used by the launcher tests)
   answers      the answers to the main-loop requests from now on, in order, the last one again and again:
-               {"text": ...}, {"tool_cmd": ...} or {"tool_name": ..., "tool_input": ...}, each with its own "delay",
-               and its own "gate": hold this answer until that file appears in <dir>
+               {"text": ...}, {"tool_cmd": ...} or {"tool_name": ..., "tool_input": ...}, each with its own "delay"
+               and "gate" (hold it until that file appears in <dir>; tool_gate and result_gate then do not apply to it).
                Another list starts at its first. Not for a peer that is told to SENDREPORT, which reads the same file
   sub_answers  the same for a subagent whose prompt contains SUBJOB
   job_answers  {"<word>": [...]}: the same for a subagent whose prompt contains <word>, each list on its own; it

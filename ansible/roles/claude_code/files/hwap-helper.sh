@@ -71,7 +71,9 @@
 # at 100 %: exhausted until resetsAt + the buffer (no known reset when resetsAt
 # is null or ""). Such an account is not usable, waits as with a full window,
 # and in `planned` scores 0 if active and ok. A rejected that is not an object
-# is as if absent. Every mode still prints cswap's percentages. For an active
+# is as if absent; a number as its resetsAt is cut to whole seconds (the gate
+# does integer arithmetic on the wait). Every mode still prints cswap's
+# percentages. For an active
 # account that isn't ok, lastGoodUsage.rejected counts too, whatever the usage
 # is rebuilt from, but only with a resetsAt not yet past (plus the buffer).
 #
@@ -430,7 +432,7 @@ JQ_PCT_DEFS="$JQ_KEY_DEFS$JQ_TS_DEFS"'
   def exhausted($k): pct($k) >= thr($k) and (rst($k) == null or rst($k) + $buf > $now);
   # usage.rejected (see the header). Keep in sync with the Python rej()/refused().
   def rej: (.usage // {}).rejected | if type == "object" then . else null end;
-  def rej_rst: rej | .resetsAt | if . == null or . == "" then null elif type == "number" then . else ts end;
+  def rej_rst: rej | .resetsAt | if . == null or . == "" then null elif type == "number" then floor else ts end;
   def refused: rej != null and (rej_rst == null or rej_rst + $buf > $now);
   def refused_until: refused and rej_rst != null;
   def usable: (exhausted("fiveHour") | not) and (exhausted("sevenDay") | not) and (refused | not);
@@ -442,9 +444,10 @@ JQ_PCT_DEFS="$JQ_KEY_DEFS$JQ_TS_DEFS"'
   # The usage of an account whose usageStatus is not ok, rebuilt from what is left
   # of it (see the header): the account with .usage set to the windows that carry a
   # reset time and .usageStatus "rebuilt" (so pct() applies no hint), or null when
-  # no source has one. Last good is read only when the hint gave nothing, so an
-  # unparsable resetsAt there is never looked at while a hint is usable. Keep in
-  # sync with the Python rebuilt().
+  # no source has one. The last good windows are read only when the hint gave
+  # nothing, so an unparsable window resetsAt there is never looked at while a
+  # hint is usable (lastGoodUsage.rejected is always read). Keep in sync with the
+  # Python rebuilt().
   def rebuilt:
     . as $a
     | $hints[key($a)] as $h
@@ -608,7 +611,7 @@ def rej(a):
 def rej_rst(a):
     r = rej(a).get('resetsAt')
     if type(r) in (int, float):
-        return r
+        return int(r)
     return None if r is None or r == '' else ts(r)
 
 def refused(a):

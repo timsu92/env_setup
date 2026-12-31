@@ -90,6 +90,25 @@ world; mv "$DATA" "$T/moved"; mkdir -p "$HOME/.local/share"; mv "$T/moved" "$HOM
 XDG_DATA_HOME=relative/dir key_row xdg-relative "$K2" "a relative XDG_DATA_HOME is ignored: ~/.local/share"
 ( unset XDG_DATA_HOME; fail=0; key_row xdg-unset "$K2" "no XDG_DATA_HOME: ~/.local/share"; exit "$fail" ) || fail=1
 
+# (cswap expands a leading ~ itself: a systemd unit or a Dockerfile sets it unexpanded)
+world; mv "$DATA" "$T/moved"; mkdir -p "$HOME/data"; mv "$T/moved" "$HOME/data/claude-swap"
+XDG_DATA_HOME='~/data' key_row xdg-tilde "$K2" "a literal ~/ in XDG_DATA_HOME is \$HOME"
+rm -rf "$HOME/data"
+world; mv "$DATA" "$HOME/claude-swap"
+XDG_DATA_HOME='~' key_row xdg-tilde-alone "$K2" "and ~ alone"
+rm -rf "$HOME/claude-swap"
+
+world; cp "$DATA/sequence.json" "$T/one-roster"; cat "$T/one-roster" >> "$DATA/sequence.json"
+key_row two-rosters "$K1" "a sequence.json holding two documents is broken: .claude.json"
+
+# control characters in an alias: the same ones go on both paths
+world; printf '{"activeAccountNumber":2,"accounts":{"2":{"email":"two@example.com","alias":"d\\u0009\\u007f\\u0085o\\u009bs"}}}' > "$DATA/sequence.json"
+for mode in jq python; do
+  got="$(PATH="$(paths "$mode")" "$BASH_BIN" -c '. "$1"; __request_account' _ "$T/common-helpers.sh" | sed -n 3p)"
+  if [ "$got" = dos ]; then pass "$mode" "control-chars: C0, DEL and C1 are taken out of the alias"
+  else bad "$mode" "control-chars: C0, DEL and C1 are taken out of the alias" "want 'dos', got $(printf %q "$got")"; fi
+done
+
 # without a pin the only JSON read is .claude.json
 mkdir -p "$T/count"
 printf '#!%s\necho >> "%s"\nexec "%s" "$@"\n' "$BASH_BIN" "$T/jq.calls" "$(command -v jq)" > "$T/count/jq"; chmod +x "$T/count/jq"

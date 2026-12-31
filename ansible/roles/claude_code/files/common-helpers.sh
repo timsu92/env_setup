@@ -184,9 +184,11 @@ __phase_set() {
 # nothing is pinned, no cswap, or its files name no account. Hooks call this often: keep the unpinned path to
 # file tests (only a pin-proxy/ without an identity file reads the settings).
 __request_account() {
-  local data id=0 main=/dev/null loc=/dev/null py out
+  local data xdg="${XDG_DATA_HOME:-}" id=0 main=/dev/null loc=/dev/null py out
   [ -z "${CLAUDE_CONFIG_DIR:-}" ] || return 1
-  case "${XDG_DATA_HOME:-}" in /*) data="$XDG_DATA_HOME/claude-swap" ;; *) data="$HOME/.local/share/claude-swap" ;; esac
+  # (cswap expands a leading ~ itself before it asks whether the path is absolute)
+  case "$xdg" in '~'|'~/'*) xdg="$HOME${xdg#\~}" ;; esac
+  case "$xdg" in /*) data="$xdg/claude-swap" ;; *) data="$HOME/.local/share/claude-swap" ;; esac
   # (pin-proxy/ stays after `cswap pin --clear`, so it alone does not say that a pin stands)
   [ -d "$data/pin-proxy" ] && [ -r "$data/sequence.json" ] || return 1
   command -v cswap >/dev/null 2>&1 || [ -x "$HOME/.local/bin/cswap" ] || return 1
@@ -200,11 +202,13 @@ __request_account() {
   fi
   py="$(__json_parser)" || return 1
   if [ -z "$py" ]; then
-    out="$(jq -r --argjson id "$id" --rawfile main "$main" --rawfile loc "$loc" '
+    # (-s: a file that is not exactly one JSON document names no account)
+    out="$(jq -rs --argjson id "$id" --rawfile main "$main" --rawfile loc "$loc" '
       def obj: (fromjson? // {}) | if type == "object" then . else {} end;
       def clean: gsub("[^A-Za-z0-9._@+-]"; "_");
       def line: tostring | gsub("[[:cntrl:]]"; "");
-      ($main | obj) as $m | ($loc | obj) as $l
+      (if length == 1 then .[0] else empty end)
+      | ($main | obj) as $m | ($loc | obj) as $l
       | (if ($l | has("remoteControl") | not) then $m.remoteControl
          elif ($m.remoteControl | type) == "object" and ($l.remoteControl | type) == "object"
          then $m.remoteControl + $l.remoteControl
@@ -227,7 +231,7 @@ def obj(path):
 def clean(x):
     return re.sub(r'[^A-Za-z0-9._@+-]', '_', x)
 def line(x):
-    return re.sub(r'[\x00-\x1f\x7f]', '', str(x))
+    return re.sub(r'[\x00-\x1f\x7f-\x9f]', '', str(x))
 if os.environ['SC_ID'] != '1':
     main, loc = obj(os.environ['SC_MAIN']), obj(os.environ['SC_LOCAL'])
     rc = main.get('remoteControl')

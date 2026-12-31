@@ -37,7 +37,7 @@ spec B 寫的是「兩支 hook 合併成一支、一個狀態機」，程式碼�
 
 有幾處為了不讓每一步都呼叫 `cswap list`，要自己認出請求帳號：compact 開始時記下帳號 (故事 7)、`/smart-compact-skip` 判斷有沒有過期、預算與用量 hint 的對照，以及 statusline 顯示的帳號名稱。它們用 `common-helpers.sh` 裡同一段規則：
 
-- **有沒有釘**：照 cswap 自己的判斷。cswap 的資料目錄 (`$XDG_DATA_HOME/claude-swap`，沒設或不是絕對路徑時是 `~/.local/share/claude-swap`) 要有 `pin-proxy/`，而且其中有 `pin-identity.json`，或 `settings.json` 蓋上 `settings.local.json` 之後 `remoteControl.pinnedEmail` 有值而且沒有 `pin-cleared`。只看 `pin-proxy/` 不夠，因為 `cswap pin --clear` 之後它還在
+- **有沒有釘**：照 cswap 自己的判斷。cswap 的資料目錄 (`$XDG_DATA_HOME/claude-swap`，開頭的 `~` 跟 cswap 一樣展開成家目錄，沒設或展開後不是絕對路徑時是 `~/.local/share/claude-swap`) 要有 `pin-proxy/`，而且其中有 `pin-identity.json`，或 `settings.json` 蓋上 `settings.local.json` 之後 `remoteControl.pinnedEmail` 有值而且沒有 `pin-cleared`。只看 `pin-proxy/` 不夠，因為 `cswap pin --clear` 之後它還在
 - **是哪個帳號**：`sequence.json` 的 `activeAccountNumber` 指到的那一筆。用編號找，所以兩個帳號 email 相同、組織不同時也認得對
 - **照舊讀 `~/.claude.json` 的情況**：沒有釘、沒裝 cswap、`sequence.json` 讀不到或對不出帳號，以及設了 `CLAUDE_CONFIG_DIR` 的 session，因為它有自己的登入，cswap 不讓它走 pin
 - **成本**：沒有釘時只多檢查檔案在不在，不多跑 `jq` 或 Python。例外是清掉釘選後留下 `pin-proxy/` 的機器，每次要讀一次 cswap 的設定檔才知道沒有釘

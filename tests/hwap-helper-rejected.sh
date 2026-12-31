@@ -82,6 +82,8 @@ row alt-refused 'switch 3' "a refused account is no switch target" "$(acct 2 tru
 row wait-refused "wait $((E1 + 120)) $E1" "the wait ends when the refusal does" "$(acct 2 true 88 30 "$REJ1")"
 row wait-later-refusal "wait $((E3 + 120)) $E3" "with a full window too, the later of the two: the refusal" "$(acct 2 true 100 30 "$REJ3")"
 row wait-later-window "wait $((E3 + 120)) $E3" "with a full window too, the later of the two: the window" "$(acct 2 true 30 100 "$REJ1")"
+row wait-fraction "wait $((E3 + 120)) $E3" "a numeric resetsAt with a fraction counts as whole seconds" "$(acct 2 true 88 30 "$(rj "$E3.75")")"
+row lastgood-wait-fraction "wait $((E1 + 120)) $E1" "also in a last good refusal" "$(expired 2 "{\"rejected\":$(rj "$E1.25")}")"
 row wait-earliest "wait $((E1 + 120)) $E1" "the earliest account to clear counts" "$(acct 2 true 88 30 "$REJ3"),$(acct 1 false 0 0 "$REJ1")"
 
 # ---- an active account that is not ok ----

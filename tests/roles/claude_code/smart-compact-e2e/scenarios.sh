@@ -1989,16 +1989,11 @@ s_compact_retry_succeeds() {
 }
 
 # ---- planned flow with subagents that do units ----
-# _progress <unit>...: a progress file that lists these units, and the log.sh that adds its rows. Sets PRG and LOG_SH.
+# _progress <unit>...: a progress file that lists these units, written with pstack's log.sh. Sets PRG and LOG_SH.
 _progress() {
   local u
-  mkdir -p "$E/pstack" "$HOME/work/.problem-router/progress"
-  PRG="$HOME/work/.problem-router/progress/e2e.tsv" LOG_SH="$E/pstack/log.sh"
-  cat > "$LOG_SH" <<'LOG'
-#!/usr/bin/env bash
-f="$1"; shift
-{ date +%s | tr -d '\n'; printf '\t%s' "$@"; echo; } >> "$f"
-LOG
+  mkdir -p "$HOME/work/.problem-router/progress"
+  PRG="$HOME/work/.problem-router/progress/e2e.tsv" LOG_SH=/repo/tests/fixtures/pstack-0.15.51/log.sh
   for u in "$@"; do bash "$LOG_SH" "$PRG" "$u" listed why evidence todo; done
 }
 # one answer of the fake model each: _text <text> [<delay>], _cmd <command> [<delay>]; _done <unit> [<delay>]: the

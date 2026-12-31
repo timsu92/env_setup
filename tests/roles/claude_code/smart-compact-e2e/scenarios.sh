@@ -2186,6 +2186,201 @@ s_planned_sub_skip() {
   eq "not told to stop again, not compacted, not switched" "1 0 0" "$(_times JOBALPHA "$sub") $(compacts) $(switched)"
 }
 
+# ---- the planned switch from an empty session ----
+# Nothing here writes the state or the history: the fake model's log.sh calls and the hook build both, and the test only
+# plays the world outside (the model's answers, the usage cswap reports, the typing). A held answer keeps the flow still
+# while the statusline of that step is read.
+
+# _accounts: cswap's two max_5x accounts, account 1 active at 20 % of its 5-hour window. The reset times are written once:
+# one that moves would make every history entry a new baseline, and no unit would get a cost.
+_accounts() {
+  local r n
+  r="$(date -u -d '+3 hours' +%FT%TZ)"
+  jq -n --arg r "$r" '{accounts: [1, 2 | {number: ., email: "account\(.)@example.com", active: (. == 1), usageStatus: "ok",
+      disabled: false, usageAgeSeconds: 5,
+      usage: {fiveHour: {pct: (if . == 1 then 20 else 0 end), resetsAt: $r}, sevenDay: {pct: 10, resetsAt: $r}}}]}' > "$E/cswap.json"
+  mkdir -p "$HOME/.local/share/claude-swap/configs"
+  for n in 1 2; do
+    printf '{"oauthAccount":{"userRateLimitTier":"default_claude_max_5x"}}\n' > "$HOME/.local/share/claude-swap/configs/.claude-config-$n-e2e.json"
+  done
+}
+# _used <percent>: what the active account has used of its 5-hour window by now
+_used() { jq --argjson p "$1" '(.accounts[] | select(.active)).usage.fiveHour.pct = $p' "$E/cswap.json" > "$E/used.json" && mv "$E/used.json" "$E/cswap.json"; }
+_active() { jq '.accounts[] | select(.active).number' "$E/cswap.json"; }
+# _gated <gate> <answer>: the answer is held until _go <gate>; _at <gate> <step>: waits until the fake API holds it
+_gated() { jq -c --arg g "$1" '. + {gate: $g}' <<< "$2"; }
+_at() { e2e_wait 60 test -e "$E/$1.waiting" && return 0; bad "$SCEN" "the flow got to: $2" "$(cap | tail -n 12 | tr '\n' '|')"; return 1; }
+_go() { touch "$E/$1"; }
+# _screen <name>: one look at the screen, kept with its colours (snap-<name>.ansi) and without (.txt)
+_screen() {
+  tmux capture-pane -e -p -t "$PANE" > "$E/snap-$1.ansi"
+  sed 's/\x1b\[[0-9;:]*m//g' "$E/snap-$1.ansi" > "$E/snap-$1.txt"
+}
+# the statusline's line of the flow in a screen, from its mark on
+_flow_line() { sed -n 's/^.*\(📋.*[^ ]\) *$/\1/p' | tail -n1; }
+_flow_line_is() { [ "$(cap | _flow_line)" = "$1" ]; }
+# whether that line of a screen with colours is drawn in the warning colour: bold, in the statusline's orange as Claude
+# Code draws it (its true colour, or colour 180 where it has 256)
+_colour() { if grep '📋' "$1" | tail -n1 | grep -qE $'\e\\[1m\e\\[38;(5;180|2;224;175;104)m📋'; then echo orange; else echo plain; fi; }
+# _step <name> <line> <orange|plain>: waits for the line, then keeps the screen it was read from
+_step() {
+  e2e_wait 20 _flow_line_is "$2"
+  _screen "$1"
+  eq "$1: the statusline" "$2" "$(_flow_line < "$E/snap-$1.txt")"
+  eq "$1: its colour" "$3" "$(_colour "$E/snap-$1.ansi")"
+}
+# _writers <unit>...: who marked each one done
+_writers() {
+  local u
+  for u in "$@"; do
+    events PostToolUse "select((.tool_input.command // \"\") | contains(\" $u did \")) | if .agent_id then \"sub\" else \"main\" end" | tr -d '"'
+  done | paste -sd' '
+}
+# _order <subagent's stop text> <main agent's>: "ok" when every step of the planned switch happened, each after the one
+# before, by the times in the spy's, the fake cswap's and the fake API's logs; else the steps with their times
+_order() {
+  python3 - "$E" "$MARK" "$1" "$2" <<'PY'
+import json, re, sys
+e, mark, sub_text, main_text = sys.argv[1:]
+events = [json.loads(l) for l in open(e + "/events.log", encoding="utf-8")]
+requests = []
+for line in open(e + "/requests.log", encoding="utf-8"):
+    r = json.loads(line)
+    b = r.get("body")
+    if not isinstance(b, dict) or not b.get("tools"):
+        continue
+    msgs = b.get("messages") or []
+    job = re.search(r"JOB[A-Z]+", json.dumps(msgs[:1], ensure_ascii=False))
+    requests.append((r["ts"], job.group(0) if job else "main", json.dumps(msgs, ensure_ascii=False)))
+
+
+def event(name, want=lambda x: True):
+    return next((x["_ts"] for x in events if x["hook_event_name"] == name and want(x)), None)
+
+
+def call(words, sub):
+    def want(x):
+        command = x.get("tool_input", {}).get("command", "")
+        return bool(x.get("agent_id")) == sub and all(w in command for w in words)
+    return event("PostToolUse", want)
+
+
+def request(who, text):
+    return next((t for t, job, body in requests if job == who and text in body), None)
+
+
+switch = next((float(l.split()[0]) for l in open(e + "/cswap.log", encoding="utf-8") if l.split()[1:] == ["cswap", "switch", "2"]), None)
+steps = [
+    ("units listed", call([" 7.6 listed "], False)),
+    ("7.1 done", call([" 7.1 did "], False)),
+    ("7.2 done", call([" 7.2 did "], False)),
+    ("7.3 done by the subagent", call([" 7.3 did "], True)),
+    ("7.4 done by the subagent", call([" 7.4 did "], True)),
+    ("subagent told to stop", request("JOBALPHA", sub_text)),
+    ("report", event("UserPromptSubmit", lambda x: "REPORT 7.4 done" in x["prompt"])),
+    ("main agent told to stop", request("main", main_text)),
+    ("marker", event("Stop", lambda x: x.get("last_assistant_message", "").strip() == mark)),
+    ("PreCompact", event("PreCompact", lambda x: x.get("trigger") == "manual")),
+    ("PostCompact", event("PostCompact")),
+    ("switch", switch),
+    ("go on", event("UserPromptSubmit", lambda x: x["prompt"] == "繼續")),
+    ("progress file read", call(["cat ", "e2e.tsv"], False)),
+    ("subagent sent on", event("PostToolUse", lambda x: x.get("tool_name") == "SendMessage" and not x.get("agent_id"))),
+    ("7.5 done by the subagent", call([" 7.5 did "], True)),
+]
+times = [t for _, t in steps]
+if None not in times and all(a < b for a, b in zip(times, times[1:])):
+    print("ok")
+else:
+    start = min(t for t in times if t is not None) if any(times) else 0
+    print("; ".join(f"{n} {'-' if t is None else format(t - start, '.2f')}" for n, t in steps))
+PY
+}
+s_planned_from_empty() {
+  local PRG LOG_SH sub pause list
+  e2e_setup
+  _role_statusline
+  _accounts
+  # (the screen of stopped has to be read before idle_prompt moves the flow on)
+  jq '.messageIdleNotifThresholdMs = 10000' "$HOME/.claude.json" > "$E/c.json" && mv "$E/c.json" "$HOME/.claude.json"
+  e2e_launch tmux 100 40 || return
+  PRG="$HOME/work/.problem-router/progress/e2e.tsv" LOG_SH=/repo/tests/fixtures/pstack-0.15.51/log.sh
+  sub="$(H SMART_COMPACT_SUBAGENT_PAUSE_TEXT)" pause="$(H SMART_COMPACT_PAUSE_TEXT)"
+  list="$(printf "bash $LOG_SH $PRG 7.%s listed why evidence todo; " 1 2 3 4 5 6)"
+  eq "it starts with no progress file and no history" 0 "$(ls "$PRG" /tmp/claude-"$(id -u)"/*/smart-compact-unit-history 2>/dev/null | wc -l)"
+  _script "$(_list "$(_cmd "$list")" \
+      "$(_gated listed "$(_done 7.1)")" \
+      "$(_gated one "$(_done 7.2)")" \
+      "$(_gated two "$(_starts worker-a 'SUBJOB JOBALPHA: do the units from 7.3 on')")" \
+      "$(_text waiting)" \
+      "$(_gated told "$(_text "$MARK")")" \
+      "$(_gated switched "$(_cmd "cat $PRG")")" \
+      "$(_sends worker-a 'RESUME do 7.5')" "$(_text sent)" "$(_text 'all done')")" \
+    "{\"JOBALPHA\": $(_list "$(_done 7.3)" "$(_gated three "$(_done 7.4)")" \
+      "$(_gated four "$(_text 'REPORT 7.4 done, 7.5 and 7.6 left, paused as the system asked')")" \
+      "$(_gated resumed "$(_done 7.5)")" "$(_gated five "$(_text 'REPORT 7.5 done')")")}"
+  jq -c '. + {compact_gate: "compacting"}' "$E/ctl.json" > "$E/ctl.new" && mv "$E/ctl.new" "$E/ctl.json"
+  submit "start the work"
+
+  # the units are listed, then finished one by one, each after it used 15 % of the window
+  _at listed 'six units listed' || return
+  _step 01-listed '📋 6 left · budget ?' plain
+  _used 35; _go listed
+  _at one '7.1 done' || return
+  _step 02-done-7.1 '📋 5 left · budget ?' plain
+  _used 50; _go one
+  _at two '7.2 done' || return
+  _step 03-done-7.2 '📋 4 left · budget 3' plain
+  _used 65; _go two
+  _at three '7.3 done' || return
+  _step 04-done-7.3 '📋 3 left · budget 2' orange
+  eq "with a budget of 2 or more nobody is told to stop" "0 0 0" "$(_heard main "$pause") $(_heard JOBALPHA "$sub") $(compacts)"
+  _used 80; _go three
+
+  # a budget of 1: the subagent that finished the unit is told to stop, the main agent with its report
+  _at four '7.4 done' || return
+  _step 05-armed '📋 2 left · budget 1 [armed]' orange
+  ok "the subagent that finished the unit got the stop text" _has_heard JOBALPHA "$sub"
+  eq "the main agent has neither text yet" "0 0" "$(_heard main "$sub") $(_heard main "$pause")"
+  _go four
+  _at told 'the report at the main agent' || return
+  _screen 06-told
+  ok "the main agent got the pause request with the report" _came_with 'REPORT 7.4 done' "$pause"
+  _go told
+  _step 07-stopped '📋 2 left · budget 1 [stopped]' orange
+
+  # idle_prompt: one /compact, then the other account and 繼續
+  _at compacting 'the /compact' || return
+  _step 08-compacting '📋 2 left · budget 1 [compacting]' orange
+  eq "not switched before the compact is over" "0 1" "$(switched) $(_active)"
+  ok "the compact is told to have the progress file read first" grep -qF 'compact 後先讀進度檔再接著做' <(grep 'TEXT ONLY' "$E/requests.log")
+  _go compacting
+  _at switched '繼續 after the compact' || return
+  _step 09-continued '📋 2 left · budget 6' plain
+  eq "compacted once, switched once, to account 2" "1 1 2" "$(compacts) $(switched) $(_active)"
+  _go switched
+
+  # the progress file is read, the same subagent does the next unit, and nothing stops it again
+  _at resumed 'the subagent sent on' || return
+  _screen 10-sent-on
+  ok "the main agent read 7.4 as done in the progress file" _has_heard main '7.4\tdid'
+  _used 15; _go resumed
+  _at five '7.5 done' || return
+  _step 11-done-7.5 '📋 1 left · budget 5' plain
+  _go five
+  ok "the main agent heard the second report" e2e_wait 40 _said 'all done'
+  e2e_wait 20 idle
+  _screen 12-end
+
+  eq "every step, in this order" ok "$(_order "$sub" "$pause")"
+  eq "who marked the units done" "main main sub sub sub" "$(_writers 7.1 7.2 7.3 7.4 7.5)"
+  ok "the same subagent did the unit after the switch" test -n "$(_agent_of ' 7.4 did ')" -a "$(_agent_of ' 7.4 did ')" = "$(_agent_of ' 7.5 did ')"
+  eq "it was told to stop once, not again after the switch" 1 "$(_times JOBALPHA "$sub")"
+  eq "in all, compacted once, switched once and went on once" "1 1 1" \
+    "$(compacts) $(grep -c ' cswap switch ' "$E/cswap.log") $(turns | grep -c '"繼續"')"
+  eq "one line of history for each finished unit" 5 "$(cat /tmp/claude-"$(id -u)"/*/smart-compact-unit-history | wc -l)"
+}
+
 case "$SCEN" in
   list) declare -F | sed -n 's/^declare -f s_//p' | tr _ - ;;
   '') echo "usage: scenarios.sh <name>|list" >&2; exit 2 ;;

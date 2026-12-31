@@ -12,12 +12,14 @@ object per line ({"ts", "path", "body"}). <dir>/ctl.json is re-read on every req
   result_gate  hold the tool_result reply until this file appears in <dir>
   delay        seconds before a main-loop answer (used by the launcher tests)
   answers      the answers to the main-loop requests from now on, in order, the last one again and again:
-               {"text": ...}, {"tool_cmd": ...} or {"tool_name": ..., "tool_input": ...}, each with its own "delay".
+               {"text": ...}, {"tool_cmd": ...} or {"tool_name": ..., "tool_input": ...}, each with its own "delay",
+               and its own "gate": hold this answer until that file appears in <dir>
                Another list starts at its first. Not for a peer that is told to SENDREPORT, which reads the same file
   sub_answers  the same for a subagent whose prompt contains SUBJOB
   job_answers  {"<word>": [...]}: the same for a subagent whose prompt contains <word>, each list on its own; it
                goes before sub_answers, so that subagents running at once do not take each other's answers
   compact_delay seconds before the summary
+  compact_gate hold the summary until this file appears in <dir>
   compact_error a compact request answers 429 with this message (the usage limit), not retried
   ptl_times    the first N compact requests answer 400 prompt is too long (Claude Code retries with less)
   input_tokens the usage's input_tokens (default 50): what the hooks read as context size
@@ -152,7 +154,11 @@ class H(BaseHTTPRequestHandler):
             content = [{"type": "text", "text": c.get("text", "ok")}]
             stop = "end_turn"
         gate = None
-        if stop == "tool_use":
+        if is_compact and c.get("compact_gate"):
+            gate = c["compact_gate"]
+        elif answer is not None and answer.get("gate"):
+            gate = answer["gate"]
+        elif stop == "tool_use":
             gate = c.get("tool_gate")
         elif main_loop and any(b.get("type") == "tool_result" for b in blocks if isinstance(b, dict)):
             gate = c.get("result_gate")

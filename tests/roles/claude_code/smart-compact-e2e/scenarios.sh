@@ -828,23 +828,51 @@ _sent_on() {
   snap after
   ok "not compacted, no 繼續, the flow is over, no cancel left" _flow_over
 }
-# _stop_before_cancel: a cancel is queued when the report wakes the agent, which stops as it was told, with no tool call
-# to bring it the cancel
+_queue_cancel() { { grep -vx -e 'phase=.*' -e 'pending_inject=.*' "$f"; printf '%s\n' phase=standby kind= pending_inject=cancel; } > "$f.tmp" && mv "$f.tmp" "$f"; }
+# _stop_before_cancel: a cancel is queued while the agent answers the report, as a subagent's call does, and the agent
+# stops as it was told, with no tool call to bring it the cancel
 _stop_before_cancel() {
   local n
-  ok "standby with the cancel queued" test "$(state | grep -cx -e phase=standby -e pending_inject=cancel)" = 2
   n="$(nevents Stop)"
-  _answers 0:marker "0:tool:echo went on" "0:text:all done"
+  _answers 8:marker "0:tool:echo went on" "0:text:all done"
   touch "$E/report.go"
+  e2e_wait 20 _got_report "REPORT one is done" || bad "$SCEN" "message" "did not reach the model"
+  _queue_cancel
+  ok "the agent had not stopped yet" test "$(nevents Stop)" = "$n"
   _sent_on "$n"
+}
+# _came_with <text> <other>: the main agent has <text>, and every request of its that holds it holds <other> too, so
+# <other> did not come at a later hook
+_came_with() { local all; all="$(_heard main "$1")"; [ "$all" -ge 1 ] && [ "$(_heard main "$1" "$2")" = "$all" ]; }
+# _cancel_with_report: a cancel is queued when the report wakes the agent, which gets it with the report and goes on
+_cancel_with_report() {
+  local n i
+  ok "standby with the cancel queued" test "$(state | grep -cx -e phase=standby -e pending_inject=cancel)" = 2
+  n="$(nevents Stop)"; i="$(_idles)"
+  _answers "0:tool:echo went on" "0:text:all done"
+  touch "$E/report.go"
+  wait_event 50 Stop $((n + 1)) || bad "$SCEN" "Stop" "the message started no turn"
   ok "the message reached the model" _got_report "REPORT one is done"
+  ok "the cancel came with it" _came_with '<cross-session-message ' "$(H SMART_COMPACT_CANCEL_TEXT)"
+  eq "it finished without being sent on again" "all done false" "$(_last_stop)"
+  e2e_wait 20 _at_least_idles $((i + 1)) || bad "$SCEN" "idle_prompt" "none after the turn"
+  sleep 2
+  snap after
+  ok "not compacted, no 繼續, the flow is over, no cancel left" _flow_over
 }
 # the budget rose while the agent waited: 17 units
 s_planned_cancel_queued() {
   local f
   _planned_peer || return
   _unit_cost 5
-  { grep -vx -e 'phase=.*' -e 'pending_inject=.*' "$f"; printf '%s\n' phase=standby kind= pending_inject=cancel; } > "$f.tmp" && mv "$f.tmp" "$f"
+  _queue_cancel
+  _cancel_with_report
+}
+# the same, queued only once the agent is answering the report
+s_planned_cancel_queued_stop() {
+  local f
+  _planned_peer || return
+  _unit_cost 5
   _stop_before_cancel
 }
 # _plugin <commands>: another plugin's Stop hook, which blocks the first stop it sees
@@ -866,19 +894,18 @@ s_planned_cancel_queued_plugin() {
   local f
   _planned_peer || return
   _plugin
-  { grep -vx -e 'phase=.*' -e 'pending_inject=.*' "$f"; printf '%s\n' phase=standby kind= pending_inject=cancel; } > "$f.tmp" && mv "$f.tmp" "$f"
   _stop_before_cancel
   ok "the plugin's reason reached the model too" req_has "PLUGIN: run the linter"
 }
-# the user skipped while the agent waited: without the skip a budget of 2 would compact
+# the user skipped while the agent waited: without the skip a budget of 1 would compact
 s_planned_skip_queued() {
   local f
   _planned_peer || return
-  _unit_cost 40
+  _unit_cost 60
   _armed
   submit "/smart-compact-skip"
   e2e_wait 10 _state_has '^skip=1$' || bad "$SCEN" "skip" "not taken"
-  _stop_before_cancel
+  _cancel_with_report
   ok "the skip is still on" _state_has '^skip=1$'
 }
 # ---- /smart-compact-skip sent while a turn runs: Claude Code runs it only once the turn is over ----
@@ -1006,7 +1033,7 @@ s_planned_skip_midturn_up() {
 s_planned_skip_midturn_resume() {
   local f n TOKENS=210000
   _turn_session || return
-  _unit_cost 40
+  _unit_cost 60
   n="$(nevents Stop)"
   _answers 6:marker "0:tool:echo went on" "0:text:all done"
   submit "work"; _queue "/smart-compact-skip" "/smart-compact-resume"

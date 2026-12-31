@@ -411,6 +411,32 @@ phase `waiting` 有兩種，第二行的 Paused 文字就是分辨的方法：
 
 compact 後的 context 大約還有 83k 到 133k (system prompt、tool 定義、skill 清單都在)，低於 200000，所以下一個單位完成時，即使預算仍不超過叫停的門檻，也不會馬上又進入 `armed`。context 再長到 200000 以上才會開始下一次計畫切換。這是 B4、B5 為了避免「每完成一個單位就 compact 一次」而加上的保護 (測試列 `b4-loop-guard`)。
 
+### 整條路由 e2e 情境 `planned-from-empty` 從空的狀態走一次
+
+其他計畫切換的 e2e 情境從寫好的歷史或狀態起步，所以看不出進度檔、歷史與 phase 接不接得起來。`planned-from-empty` 用真的 Claude Code 接假的 Messages API，狀態檔與歷史一列都不寫，只控制外面的世界：假 API 回什麼、假 cswap 報多少用量、打哪一句話。主 agent 先用 `log.sh` 列出 6 個單位，自己做 2 個，再派一個 subagent 做下去。每個單位讓目前帳號的 5 小時用量多 15%，從 20% 開始，情境在每一步停住讀 statusline 第三行：
+
+| 走到哪裡 | 第三行 | 顏色 |
+| --- | --- | --- |
+| 列出單位 | `📋 6 left · budget ?` | 一般 |
+| 做完第 1 個 | `📋 5 left · budget ?` | 一般 |
+| 做完第 2 個 | `📋 4 left · budget 3` | 一般 |
+| subagent 做完第 3 個 | `📋 3 left · budget 2` | 橘色 |
+| subagent 做完第 4 個 | `📋 2 left · budget 1 [armed]` | 橘色 |
+| 主 agent 寫標記停下 | `📋 2 left · budget 1 [stopped]` | 橘色 |
+| compact 中 | `📋 2 left · budget 1 [compacting]` | 橘色 |
+| 換到帳號 2 並送出「繼續」 | `📋 2 left · budget 6` | 一般 |
+| 同一個 subagent 做完第 5 個 | `📋 1 left · budget 5` | 一般 |
+
+它另外檢查這些事情的先後與次數：停下的指示先到做完單位的 subagent，主 agent 那一份跟著它的回報送到，主 agent 停下後只 compact 一次，compact 完才換帳號並送「繼續」，之後同一個 subagent 接著做。換帳號後主 agent 不能再收到停下的指示或取消的通知。用量歷史也逐列比對：同一個帳號的第一列只是基準，之後每一列的 5 小時消耗都是 15%，subagent 寫的第 3、4 個單位也一樣。compact 之後假 API 仍然回報 context 有 210000 token，所以沒有馬上又停下，靠的是換帳號後預算回到門檻以上。
+
+表裡最後兩行沒有 phase 標籤，而 hook 還沒寫好 phase 時重畫的畫面也沒有，所以光看第三行分不出流程結束了沒有。因此情境在「繼續」送出後與結束時各讀一次狀態檔，確認流程回到 `standby`，沒有排著要給 agent 的文字，也沒有 suppress。另外，情境把 statusline 改成每 3 秒重跑一次 (role 裝的是 1 秒)，因為到下一次重跑時還沒畫完的那一次會被 Claude Code 中止，在 CPU 很慢的機器上第三行就一直不出現。
+
+它證明不到的事：
+
+- **model 會不會照做**：回答全部照腳本走，所以「先讀進度檔，再叫同一個 subagent」是腳本寫的。情境只證明 `/compact` 的指示帶著要先讀進度檔的話，以及照著做的時候整條路走得通
+- **門檻在真的帳號上夠不夠**：用量是假 cswap 報的，一個單位用掉多少由情境決定，切換帳號也只是假 cswap 改一個欄位
+- **其他走法**：它只走一個 session、一個 subagent、tmux 的這一條路。兩個 subagent 同時做單位、pause、skip、copy mode 由別的 e2e 情境與 `tests/` 裡的列負責
+
 ## 2. 帳號在工作做到一半時到門檻，強制切換在下一個 tool 事件就停下
 
 情境是主 agent 正在工作，目前帳號的 5 小時窗口到了 95% (或 7 天窗口到了 98%)，而有別的帳號可以用。

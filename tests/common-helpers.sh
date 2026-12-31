@@ -82,7 +82,7 @@ done
 pause="$(bash -c '. "$1"; printf %s "$SMART_COMPACT_PAUSE_TEXT"' _ "$T/hooks/smart-compact-planned.sh")"
 case "$pause" in *'`[[STOP_FOR_COMPACT]]`'*'`/loop`執行中'*) pass text-pause-ticks "backticks kept verbatim" ;; *) bad text-pause-ticks "ticks" "$pause" ;; esac
 case "$pause" in *'等正在跑的 subagent 與背景指令做完'*'做到一半的單位先做完'*'列到一半就先列完'*'不要再派新的'*'不要開始下一個單位'*'`[[STOP_FOR_COMPACT]]`'*'叫醒'*'`[[STOP_FOR_COMPACT]]`'*'直到系統壓縮對話或叫你繼續為止。'*) pass text-pause-units "wait, nothing new, the marker, the marker after a wake-up" ;; *) bad text-pause-units "wait, nothing new, the marker, the marker after a wake-up" "$pause" ;; esac
-case "$pause" in *'不要開始下一個單位'*'單位之間收到停下的指示'*'先不要叫它接著做'*'`SendMessage`'*'同一個 subagent'*'`[[STOP_FOR_COMPACT]]`'*) pass text-pause-subagent "a subagent that stopped is resumed only later, the same one" ;; *) bad text-pause-subagent "a subagent that stopped is resumed only later, the same one" "$pause" ;; esac
+case "$pause" in *'不要開始下一個單位'*'單位之間收到停下的指示'*'先不要叫它接著做'*'壓縮完'*'不用停下了'*'叫你繼續'*'`SendMessage`'*'同一個 subagent'*'`[[STOP_FOR_COMPACT]]`'*) pass text-pause-subagent "a subagent that stopped is resumed only later, the same one" ;; *) bad text-pause-subagent "a subagent that stopped is resumed only later, the same one" "$pause" ;; esac
 sub="$(bash -c '. "$1"; printf %s "$SMART_COMPACT_SUBAGENT_PAUSE_TEXT"' _ "$T/hooks/smart-compact-planned.sh")"
 case "$sub" in *'不要開始下一個單位'*'不要再派 subagent'*'做到哪裡'*'還剩哪些單位'*'沒 commit 的改動'*'不需要為了停下而 commit'*'暫停'*'`SendMessage`'*'同一個 subagent'*) pass text-subagent-stop "stop between units, report, resumed by the same id" ;; *) bad text-subagent-stop "stop between units, report, resumed by the same id" "$sub" ;; esac
 # (the marker only counts in the main agent's message)

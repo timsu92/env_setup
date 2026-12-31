@@ -746,7 +746,7 @@ compact 失敗之後，這一輪就不再管這個 session 的 compact，跟 con
 
 怎麼判斷這次 compact 真的失敗了，根據的是下面這些行為，都在 Claude Code 2.1.358 接假 API 實測過：
 
-- `PreCompact` 時把這次的 `prompt_id`、transcript 大小、`trigger` 與登入中的帳號記在 session 目錄的 `smart-compact-compacting`，`PostCompact` 刪掉它
+- `PreCompact` 時把這次的 `prompt_id`、transcript 大小、`trigger` 與請求帳號記在 session 目錄的 `smart-compact-compacting`，`PostCompact` 刪掉它
 - 做摘要的 agent 失敗時會發出 `StopFailure`，帶 `agent_id` 而沒有 `agent_type` (一般 subagent 兩個都帶，主回合兩個都不帶)，`prompt_id` 跟 `PreCompact` 的相同
 - 只看這個事件不夠，因為 context 太長時第一次摘要失敗也會發出它，Claude Code 丟掉最舊的訊息重試之後又成功。所以 `/compact` 要等到 transcript 在那之後出現 `Error during compaction:` 的紀錄才算失敗。hook 執行時這筆紀錄不一定寫好了，entry hook 就在裡面等，`PostCompact` 先到就結束，最多等 900 秒
 - 自動 compact 不寫這筆紀錄，改看主回合：摘要 agent 的 `StopFailure` 之後，同一個 `prompt_id` 的主回合也發出 `StopFailure` 才算失敗。只有摘要失敗而主請求成功時，回合照常做完，不處理

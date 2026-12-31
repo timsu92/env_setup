@@ -2300,6 +2300,8 @@ s_planned_from_empty() {
   local PRG LOG_SH sub pause list
   e2e_setup
   _role_statusline
+  # (a render that is still running at the next refresh is cancelled: on a slow machine the line would never be drawn)
+  jq '.statusLine.refreshInterval = 3' "$CL/settings.json" > "$E/s.json" && mv "$E/s.json" "$CL/settings.json"
   _accounts
   # (the screen of stopped has to be read before idle_prompt moves the flow on)
   jq '.messageIdleNotifThresholdMs = 10000' "$HOME/.claude.json" > "$E/c.json" && mv "$E/c.json" "$HOME/.claude.json"
@@ -2359,6 +2361,8 @@ s_planned_from_empty() {
   _go compacting
   _at switched '繼續 after the compact' || return
   _step 09-continued '📋 2 left · budget 6' plain
+  # (the state file is read: a line drawn before the hook wrote its phase has no label either)
+  eq "繼續 ended the flow" 3 "$(state | grep -cx -e phase=standby -e pending_inject= -e suppress=0)"
   eq "compacted once, switched once, to account 2" "1 1 2" "$(compacts) $(switched) $(_active)"
   _go switched
 
@@ -2373,6 +2377,7 @@ s_planned_from_empty() {
   ok "the main agent heard the second report" e2e_wait 40 _said 'all done'
   e2e_wait 20 idle
   _screen 12-end
+  eq "the flow did not start again" 3 "$(state | grep -cx -e phase=standby -e pending_inject= -e suppress=0)"
 
   eq "every step, in this order" ok "$(_order "$sub" "$pause")"
   eq "who marked the units done" "main main sub sub sub" "$(_writers 7.1 7.2 7.3 7.4 7.5)"

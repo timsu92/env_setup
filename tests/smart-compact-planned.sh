@@ -982,9 +982,9 @@ for row in "6 6 standby cancel" "6 7 standby cancel" "0 4 armed nothing" "0 5 st
 done
 # never told to stop: neither the next tool call nor another account changes anything
 finished 6 6; read_any
-ck "ptu-left-armed-next-call" "standby nothing" "$(st phase) $(said)"
+ck "ptu-never-told-next-call" "standby nothing" "$(st phase) $(said)"
 cfg b@x.com; read_any
-ck "ptu-left-armed-weighed-again" "standby nothing $OBS_A" "$(st phase) $(said) $(st cheap_obs)"
+ck "ptu-never-told-weighed-again" "standby nothing $OBS_A" "$(st phase) $(said) $(st cheap_obs)"
 cfg a@x.com
 # told to stop, and the budget stays the same: neither the next tool call nor weighing it again (the account changed)
 # cancels or repeats it
@@ -993,31 +993,33 @@ ck "ptu-told-next-call" "armed nothing" "$(st phase) $(said)"
 cfg b@x.com; read_any
 ck "ptu-told-weighed-again" "armed nothing b@x.com-org1 $R5 $R7" "$(st phase) $(said) $(st cheap_obs)"
 cfg a@x.com
-# relisted <left before> <left now> <budget> [<state>...]: a log.sh call that completes no unit; <left before> only names the row
+# relisted <left> <budget> [<state>...]: a log.sh call that completes no unit, with that many left
 relisted() {
-  work 2 "$2"; budget "$3" 2; set_state progress="$PRGP" progress_done=2 cheap_obs="$OBS_A" "${@:4}"
+  work 2 "$1"; budget "$2" 2; set_state progress="$PRGP" progress_done=2 cheap_obs="$OBS_A" "${@:3}"
   : > "$FAKE_LOG"; wrote
 }
 # listing units never stops the agent, and asks for no usage
-for row in "0 6 6" "0 6 7" "5 6 6" "0 1 3" "0 8 1" "5 6 0"; do
-  read -r was l b <<< "$row"
-  relisted "$was" "$l" "$b"
-  ck "ptu-listed-$was-to-$l-budget-$b" "standby nothing calls=" "$(st phase) $(said) calls=$(cat "$FAKE_LOG")"
+for row in "6 6" "6 7" "1 3" "8 1" "6 0"; do
+  read -r l b <<< "$row"
+  relisted "$l" "$b"
+  ck "ptu-listed-$l-budget-$b" "standby nothing calls=" "$(st phase) $(said) calls=$(cat "$FAKE_LOG")"
 done
 : > "$FAKE_LOG"; wrote
 ck "ptu-listed-weighed-once" "standby" "$(st phase)$(cat "$FAKE_LOG")"
-relisted 0 6 6 cheap_obs=
+relisted 6 6 cheap_obs=
 ck "ptu-listed-obs" "" "$(st cheap_obs)"
 tp_put "$(tpa 1 199372 626)"
-relisted 0 6 6
+relisted 6 6
 ck "ptu-listed-small-context" "standby nothing" "$(st phase) $(said)"
 rm -f "$TP"
 work 2 6; budget 6 2; set_state progress="$PRGP" progress_done=2
 wrote "$PRG" --arg agent_id ag1
 ck "ptu-listed-by-subagent" "standby  nothing" "$(st phase) $(st pending_inject) $(said)"
-relisted 6 8 6 phase=armed
+relisted 8 6 phase=armed
 ck "ptu-listed-while-armed" "armed nothing calls=" "$(st phase) $(said) calls=$(cat "$FAKE_LOG")"
-relisted 6 4 5 phase=armed
+work 2 6; plog "$PRG" '#7.7' 'dropped: not needed'; plog "$PRG" '#7.8' 'dropped: not needed'
+budget 5 2; set_state phase=armed progress="$PRGP" progress_done=2 cheap_obs="$OBS_A"
+: > "$FAKE_LOG"; wrote
 ck "ptu-dropped-while-armed" "armed nothing calls=" "$(st phase) $(said) calls=$(cat "$FAKE_LOG")"
 # a unit dropped or sent back stops nothing either; a lower done count asks `current` for the history's new baseline only
 for how in dropped todo; do
@@ -1464,6 +1466,8 @@ ck "ptu-first-write-sends-back-asks" "helper current 0" "$(grep -x 'helper curre
 : > "$FAKE_LOG"; wrote
 ck "ptu-first-write-sends-back-asks-once" "" "$(cat "$FAKE_LOG")"
 printf 'usage KEY1 50 %s 20 %s 95 98 120 3\n' $R5 $R7 > "$T/current"
+units 2; seed 40 2; set_state phase=standby progress="$PRGP" progress_done=2
+plog "$PRG" start 'done reading'; plog "$PRG" decision done; plog "$PRG" '#10.1' todo; plog "$PRG" '#9.4' 'dropped: not needed'
 wrote
 ck "ptu-other-rows-no-completion" "standby 1 2" "$(st phase) $(hl "$PRGP") $(st progress_done)"
 no_stdout "ptu-other-rows-quiet"
@@ -1866,13 +1870,13 @@ for ph in standby waiting to-compact compacting continuing; do
   st_all "stop-$ph-unchanged" "phase=$ph"
 done
 # standby with the cancel still queued: the agent has not heard it, so its stop is answered with it, once
-told() { ck "$1" "rc=0 out=$SENT_ON" "rc=$RC out=$(cat "$T/out")"; }
+stop_told() { ck "$1" "rc=0 out=$SENT_ON" "rc=$RC out=$(cat "$T/out")"; }
 SENT_ON="$(jq -cn --arg t "$CANCEL" '{hookSpecificOutput: {hookEventName: "Stop", additionalContext: $t}}')"
 OLD_AT=$(( $(date +%s) - 50 ))
 seed 40
 set_state phase=standby phase_at=$OLD_AT pending_inject=cancel
 stop "$MARK"
-told "stop-cancel-queued-told"
+stop_told "stop-cancel-queued-told"
 st_all "stop-cancel-queued" "phase=standby kind= pending_inject= suppress=0"
 ck "stop-cancel-queued-phase-at" "$OLD_AT" "$(st phase_at)"
 stop "$MARK" --argjson stop_hook_active true
@@ -1883,7 +1887,7 @@ ck "stop-cancel-queued-not-sent" "standby " "$(st phase) $(ctx)"
 # (another plugin's Stop hook kept the turn going before)
 set_state phase=standby pending_inject=cancel
 stop "$MARK" --argjson stop_hook_active true
-told "stop-cancel-queued-hook-active"
+stop_told "stop-cancel-queued-hook-active"
 set_state phase=standby pending_inject=cancel
 stop "$MARK"
 send UserPromptSubmit --arg prompt "$PEER_MESSAGE"
@@ -1891,7 +1895,7 @@ stop "noted"
 st_all "stop-cancel-queued-woken" "phase=standby woken= pending_inject="
 set_state phase=standby pending_inject=cancel pause=1
 stop "$MARK"
-told "stop-cancel-queued-pause-flag-told"
+stop_told "stop-cancel-queued-pause-flag-told"
 st_all "stop-cancel-queued-pause-flag" "phase=standby kind= pause=1 pending_inject="
 set_state phase=standby pending_inject=cancel
 stop "carry on"
@@ -1900,12 +1904,12 @@ st_all "stop-cancel-queued-no-marker" "phase=standby pending_inject=cancel"
 for bg in '[{"id":"a1"}]' null; do
   set_state phase=standby pending_inject=cancel
   send Stop --arg last_assistant_message "$MARK" --argjson background_tasks "$bg" --argjson session_crons '[]'
-  told "stop-cancel-queued-not-quiet-told [$bg]"
+  stop_told "stop-cancel-queued-not-quiet-told [$bg]"
   st_all "stop-cancel-queued-not-quiet [$bg]" "phase=standby pending_inject="
 done
 set_state phase=standby pending_inject=cancel skip=1
 stop "$MARK"
-told "stop-cancel-queued-skip-told"
+stop_told "stop-cancel-queued-skip-told"
 st_all "stop-cancel-queued-skip" "phase=standby pending_inject= skip=1"
 # (a cancel that could not be taken off the state would be sent at every stop)
 mkdir -p "$T/nomv"; printf '#!/bin/bash\ncase "$*" in *smart-compact-state) exit 1 ;; esac\nexec %s "$@"\n' "$(command -v mv)" > "$T/nomv/mv"; chmod +x "$T/nomv/mv"
@@ -1927,7 +1931,7 @@ st_all "stop-skip-not-quiet" "phase=standby pending_inject= skip=1 suppress=0"
 set_state phase=armed kind=planned
 send UserPromptSubmit --arg prompt "/smart-compact-skip"
 stop "$MARK"
-told "stop-after-skip-told"
+stop_told "stop-after-skip-told"
 ck "stop-after-skip" "standby  1" "$(st phase) $(st pending_inject) $(st skip)"
 send UserPromptSubmit --arg prompt "/smart-compact-resume"
 stop "$MARK"
@@ -1936,7 +1940,7 @@ set_state phase=armed kind=planned
 send UserPromptSubmit --arg prompt "/smart-compact-skip"
 send UserPromptSubmit --arg prompt "/smart-compact-resume"
 stop "$MARK"
-told "stop-after-resume-of-skip-told"
+stop_told "stop-after-resume-of-skip-told"
 # the turn goes on, so its end is not stamped
 set_state phase=standby pending_inject=cancel
 stop "$MARK"; one="$([ -e "$SDIR/turn_stop" ] && echo stamped || echo none)"

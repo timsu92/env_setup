@@ -359,15 +359,15 @@ phase `waiting` 有兩種，第二行的 Paused 文字就是分辨的方法：
 6. **agent 停下，`armed` → `stopped`**：`Stop` 事件時，`last_assistant_message` 最後一個非空行去掉空白後等於 `[[STOP_FOR_COMPACT]]`，而且 `background_tasks` 與 `session_crons` 都是 `[]`，phase 變成 `stopped`，第三行顯示 `[stopped]`，有 pause 旗標時改成進入 `paused` (故事 20)。少了標記或還有背景工作，就維持 `armed`。
 
    取消的指示還沒送到，agent 就照原本的指示停下時，`Stop` hook 不讓它停，把取消的指示當場交給它，同一個回合接著做。需要這一條，是因為 subagent 的 tool call 算出要取消時，流程馬上回到 `standby`，而取消的指示要等主 agent 下一次呼叫 tool，或下一個回報叫醒它，才帶得出去。流程在主 agent 寫回答的途中才算出要取消的話，它可能寫上標記就停，兩者都還沒發生，這時它在等系統叫它繼續，而 `standby` 什麼都不會送，工作就停在那裡。所以 `standby` 還存著 `cancel` 時，計畫流程對有標記的 `Stop` 輸出 `additionalContext`，內容是 `SMART_COMPACT_CANCEL_TEXT`，Claude Code 收到就不結束回合，把它交給模型，畫面上顯示「Stop hook says: …」(2.1.358 實測，e2e 情境 `planned-cancel-queued-stop`)。取消是使用者在 `armed` 時下 `/smart-compact-skip` 造成的也一樣。回報在取消排進去之後才到達時，取消跟著回報送出，不必等到 `Stop` (e2e 情境 `planned-cancel-queued`、`planned-skip-queued`)。`Stop` 送出時：
-   - **沒有標記時不送**：這種停止不是照指示停下，例如 agent 在問使用者問題，所以讓它停，取消留到下一次 tool call 或下一次有標記的停止
+   - **沒有標記時不送**：這種停止不是照指示停下，例如 agent 在問使用者問題，所以讓它停，取消留到下一次 tool call、下一次有標記的停止，或回報叫醒主 agent 的時候
    - **背景還有東西在跑也送**：進入 `stopped` 要求背景是空的，是因為 compact 會打斷它，而取消之後不會 compact。背景是不會結束的 server 或 timer 時，不送的話 agent 會一直停著
    - **只送一次**：先從狀態檔清掉 `cancel`，寫檔成功才送，所以 agent 馬上又停下時照常結束。不看 `Stop` 輸入的 `stop_hook_active`，因為別的 plugin 的 `Stop` hook 擋過一次之後它也是真
    - **別的 plugin 的 `Stop` hook**：它也擋時，兩邊的理由都會送到模型 (e2e 情境 `planned-cancel-queued-plugin`)。它回傳 `continue:false` 時回合照樣結束，取消的指示留在對話裡，跟下一則 prompt 一起送出 (2.1.358 實測)
    - **pause 旗標留給下一次計畫切換**：取消由 tool call 帶出時也是這樣，所以這裡不進入 `paused`
-   - **回合沒有 `Stop` 就結束時取消留著**：使用者按 Esc 或 API 出錯時，流程停在 `standby`，取消一樣等下一次 tool call 或有標記的停止 (2.1.358 實測)
+   - **回合沒有 `Stop` 就結束時取消留著**：使用者按 Esc 或 API 出錯時，流程停在 `standby`，取消一樣等下一次 tool call、有標記的停止，或回報叫醒主 agent 的時候 (2.1.358 實測)
 
    `stopped` 之後 agent 可能又開始一個回合。被別的 session 的訊息或 subagent 的回報叫醒時，看它做了什麼：
-   - **呼叫了 tool** (`PostToolUse`)：它又在做事了，所以不論指令裡有沒有 `log.sh` 都當場重算一次預算，因為停下之後預算可能已經恢復。預算超過取消的門檻，或 tmux 不見了，就回到 `standby` 並注入取消的指示。否則 (包括預算落在兩個門檻之間，或算不出來) 退回 `armed`，這一回合結束時要再寫一次標記才會再進入 `stopped`，所以同一個 `PostToolUse` 再注入一次暫停指示，免得它忘了寫。一次只注入一則，這次 tool call 也完成了單位時也一樣。離開 `stopped` 是 subagent 的 tool call 造成的話，算出來的那一則存進 `pending_inject`，等主 agent 下一次 tool call 帶出。代價是每次被叫醒之後的第一個 tool call 多問一次用量
+   - **呼叫了 tool** (`PostToolUse`)：它又在做事了，所以不論指令裡有沒有 `log.sh` 都當場重算一次預算，因為停下之後預算可能已經恢復。預算超過取消的門檻，或 tmux 不見了，就回到 `standby` 並注入取消的指示。否則 (包括預算落在兩個門檻之間，或算不出來) 退回 `armed`，這一回合結束時要再寫一次標記才會再進入 `stopped`，所以同一個 `PostToolUse` 再注入一次暫停指示，免得它忘了寫。一次只注入一則，這次 tool call 也完成了單位時也一樣。離開 `stopped` 是 subagent 的 tool call 造成的話，算出來的那一則存進 `pending_inject`，等主 agent 下一次 tool call 或被回報叫醒時帶出。代價是每次被叫醒之後的第一個 tool call 多問一次用量
    - **只回了文字**：回合結束時沒有背景工作就維持 `stopped` (有 pause 旗標時進入 `paused`)，有沒有標記都一樣，因為 agent 已經停下過一次，手上沒有做到一半的工作。少寫一次標記就退回 `armed` 的話，手上沒有單位的 owner 不會再收到暫停指示，工作就停在那裡，直到帳號到門檻 (e2e 情境 `planned-peer-message`)。還有背景工作，或 `Stop` 的輸入裡沒有這兩個欄位時，照舊退回 `armed`
    - **等待從這個回合結束重新算**：`/compact` 延到這之後使用者約 60 秒沒打字才送，所以訊息每隔不到 60 秒就來一則的話會一直往後延，延到帳號到門檻就由強制切換接手。回合本身跑超過 `stopped` 的逾時也不會讓流程放手 (故事 7)
    - **tool call 全部失敗的回合算成只回了文字**：Claude Code 不替失敗的 tool call 觸發 `PostToolUse` (2.1.358 實測)
@@ -595,7 +595,7 @@ handback 是 Claude Code 自己送給主 agent 的 prompt，一樣會觸發 `Use
 2. **升級在同一次寫入完成**：強制流程的啟動條件 (故事 2 步驟 2) 允許計畫流程的 `armed`、`stopped` 與 `paused` (故事 20)。持鎖重讀確認之後，同一次寫入把 phase 改成 `queued`、`kind=forced`，並且：
    - 設 `suppress=1`，`suppress_*` 從 `armed_*` 複製，這份 suppress 不算接手 (`suppress_takeover` 是 0)，所以流程結束後計畫流程不會在同一個帳號、同一個窗口上馬上又進入 `armed`
    - `skip` 不動，因為它是這個窗口的，不屬於哪一次流程 (#98 之前這裡會清成 0)
-   - 清掉 `pending_inject`，因為還沒送出的暫停或取消指示跟馬上要送的停下指示互相矛盾
+   - 清掉 `pending_inject`，因為還沒送出的暫停或取消指示跟馬上要送的停下指示互相矛盾。回報觸發升級時，計畫流程可能在清掉之前就把它取走，這時 entry 只印停下指示，那一則一樣不送出
    - 從 `paused` 升級時用掉 pause 旗標，`armed`、`stopped` 時帶著的旗標留給下一次計畫切換
 3. **停下指示取代暫停指示**：主 agent 的 `PreToolUse` 觸發時，輸出 `SMART_COMPACT_STOP_TEXT`，agent 不必再把手上的單位做完，也不必寫 `[[STOP_FOR_COMPACT]]`。計畫流程的 `Stop` 看到的 phase 屬於強制流程 (讀成 `standby`)，所以有沒有標記都不動作。subagent 可能在升級之前就依暫停指示停下了，而升級後用的是強制流程的摘要指示，所以它也要求保留停下的是哪一個 subagent、停在哪裡，compact 之後叫同一個接著做。使用者的 prompt 觸發時照故事 2 擋下並保存。從 `stopped` 由使用者 prompt 升級時，計畫流程的 `UserPromptSubmit` 同時會把 `stopped` 改成 `paused` (故事 4)，強制流程再從 `paused` 升級，兩個流程誰先拿到鎖結果都一樣
 4. **之後同故事 2**：`queued` → `stopping` → `compacting` → `waiting` → `standby`，切帳號由 gate 決定。結束時 phase 是 `standby` 而 `suppress=1`。換到新帳號之後 suppress 不再成立，下一次單位完成時就會解除。有別的 session 時，切換同樣要等這一輪的名單清空 (故事 10)

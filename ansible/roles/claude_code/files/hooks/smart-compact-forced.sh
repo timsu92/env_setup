@@ -361,7 +361,7 @@ __forced_sent() {
 
 # __forced_undo [<box wait pid>|-]: puts back what __forced_start's write changed, only while the file still holds
 # that start (with -: queued or stopping, box_wait_pid 0 or this flow's own). The user's flags go back only while they are as that write left them: a pause or resume
-# since is the user's newer word. A paused whose flag the user cleared goes back as stopped.
+# since is the user's newer word. A paused whose flag a resume cleared goes back as stopped.
 # FORCED_UNDO_MARK records the state it wrote, for a later look that nothing has moved on since.
 FORCED_UNDO_MARK=''
 __forced_undo() {

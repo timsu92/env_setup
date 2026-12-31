@@ -516,7 +516,7 @@ __queue_begin() {
   return 0
 }
 
-# __queued_prompts: the first line of every prompt that waits now, the next one first; 1 when that cannot be told.
+# __queued_prompts: the first line of every prompt that waits now, the next one first; fails when that cannot be told.
 __queued_prompts() {
   local from='' ops py
   { read -r from < "$SDIR/smart-compact-queue-from"; } 2>/dev/null
@@ -1148,8 +1148,8 @@ __trim() {
 # coming. Otherwise stopped goes back to armed. The forced flow's stop request asks for no marker, and it has already
 # made the phase its own.
 # With the marker the agent stops because it was told to, so a cancel it has not heard of yet sends it on in the same
-# turn, also with something in the background, which no compact threatens now. Not by stop_hook_active: another plugin's
-# Stop hook sets it too. The cancel is taken off the state first, so that the agent is sent on once.
+# turn, also with something in the background, which no compact threatens now. The cancel is taken off the state first,
+# so that this happens once (stop_hook_active cannot tell: another plugin's Stop hook sets it too).
 __on_stop() {
   local last quiet=0 ok=0 told=0 reply
   last="$(__hook_field last_assistant_message | awk 'NF { l = $0 } END { print l }')"

@@ -397,7 +397,7 @@ for ph in armed stopped; do
     ck "up-sendfail-$ph-$kind$sk-quiet" "" "$(out)"
   done; done
 done
-# /compact cannot be typed from paused: everything is put back, the flag too
+# /compact cannot be typed from paused: everything is put back, the flag too, except under the user's skip
 for sk in 0 1; do
   reset; box empty "2 1 0"; seq_set "switch 2" "switch 2" "switch 2"
   ic_state phase=paused pause=1 phase_at=$((NOW - 50)) $UP_FIX cheap_obs="KA 1 2" dirty=3 woken= skip=$sk

@@ -805,8 +805,7 @@ _armed() { { cat "$f"; printf '%s\n' phase=armed kind=planned "phase_at=$(date +
 _told() { req_has "$(H SMART_COMPACT_CANCEL_TEXT)"; }
 _not_told() { ! _told; }
 _last_stop() { events Stop '[.last_assistant_message, .stop_hook_active] | map(tostring) | join(" ")' | tail -n1 | tr -d '"'; }
-# _sent_on <stops before the marker's>: the agent stopped as it was told and heard of the cancel instead: the same turn
-# goes on with a tool call, ends as any turn, and idle_prompt types nothing
+# _sent_on <stops before the marker's>: the agent stopped as it was told, and is sent on in the same turn
 _sent_on() {
   local n="$1" i
   i="$(_idles)"
@@ -879,7 +878,7 @@ s_planned_skip_midturn() {
   _sent_on "$n"
   ok "the command ran after the turn, and the skip is on" test "$(events UserPromptSubmit .prompt | tail -n1) $(state | grep -cx skip=1)" = '"/smart-compact-skip" 1'
 }
-# (tool calls before the marker; a prompt behind and one before the command, which go to the running turn)
+# (the prompts around the command go to the running turn at its tool call)
 s_planned_skip_midturn_tool() {
   local f n
   _turn_session || return
@@ -889,7 +888,6 @@ s_planned_skip_midturn_tool() {
   _sent_on "$n"
   ok "the skip is on" _state_has '^skip=1$'
 }
-# in the turn that another session's message started
 s_planned_skip_midturn_woken() {
   local f n
   _planned_peer || return
@@ -901,7 +899,6 @@ s_planned_skip_midturn_woken() {
   _queue "/smart-compact-skip"
   _sent_on "$n"
 }
-# another plugin's Stop hook blocks the same stop
 s_planned_skip_midturn_plugin() {
   local f n
   _turn_session || return
@@ -916,7 +913,6 @@ P
   _sent_on "$n"
   ok "the plugin's reason reached the model too" req_has "PLUGIN: run the linter"
 }
-# taken back into the box with Up, or taken back by a resume behind it: the agent stops
 s_planned_skip_midturn_up() {
   local f n
   _turn_session || return
@@ -940,7 +936,6 @@ s_planned_skip_midturn_resume() {
   ok "繼續 went out after the compact" e2e_wait 30 _cont_sent
   ok "the agent was not told of a cancel" _not_told
 }
-# a claude that was killed leaves its queue in the transcript that --resume goes on with
 s_planned_skip_resumed() {
   local f n sid pid
   E2E_NO_EXEC=1 _turn_session || return
@@ -965,7 +960,6 @@ s_planned_skip_resumed() {
   submit "once more"; _queue "/smart-compact-skip"
   _sent_on "$n"
 }
-# the forced flow has started: it compacts, whatever waits
 s_planned_skip_midturn_forced() {
   local f TOKENS=210000
   _turn_session || return

@@ -709,7 +709,7 @@ agent 收到停下的指示之後，使用者下 `/smart-compact-skip` 都不會
 
 - **能偵測單位完成、能進入 `armed`**：subagent 用 `log.sh` 寫進度檔時，它的 `PostToolUse` 一樣會找出進度檔、記錄歷史、算預算，不超過叫停的門檻時一樣進入 `armed`。但 subagent 的 tool call 沒辦法把文字帶給主 agent，所以暫停指示存成 `pending_inject=pause`，等主 agent 下一次 `PostToolUse` 時，phase 仍是 `armed` 才送出。取消指示也一樣存成 `cancel`，送出時 phase 必須是 `standby`，不符合就丟掉
 - **不做帳號變化的重新評估**：`armed` 期間「帳號或 reset 變了就重算」只在主 agent 的 tool call 上做
-- **會把 `stopped` 退回 `armed`**：`stopped` 時任何 `PostToolUse` 都退回 `armed`，不分主 agent 或 subagent。那次的指令提到 `log.sh` 時，同一次就接著數完成的單位。實際上很少發生，因為進入 `stopped` 要求 `background_tasks` 是空的
+- **會讓流程離開 `stopped`**：`stopped` 時任何 `PostToolUse` 都當場重算預算，退回 `armed` 或取消 (故事 1 步驟 5)，不分主 agent 或 subagent。那次的指令提到 `log.sh` 時，同一次就接著數完成的單位。實際上很少發生，因為進入 `stopped` 要求 `background_tasks` 是空的
 - **不能讓流程進入 `stopped`**：標記只從 `Stop` 的 `last_assistant_message` 檢查，subagent 在最後一則訊息寫 `[[STOP_FOR_COMPACT]]` 也沒有作用。而且只要有背景 subagent 在跑，主 agent 的 `Stop` 就因為 `background_tasks` 不是空的而不會進入 `stopped`，所以暫停指示要求 agent 先等它們跑完
 
 ### 在強制流程裡 subagent 能啟動流程，停下指示留給主 agent

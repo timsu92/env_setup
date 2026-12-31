@@ -717,7 +717,7 @@ ck "ptu-fast-no-calls" "" "$(cat "$FAKE_LOG")"
 ck "ptu-fast-no-lock" "absent" "$([ -e "$SDIR/smart-compact-state.lock" ] && echo present || echo absent)"
 no_stdout "ptu-fast-quiet"
 
-# stopped + any tool call -> armed, unless the budget is high again or the user's skip holds (also from a subagent)
+# stopped + any tool call -> armed, unless the budget is high again (also from a subagent)
 woken
 read_any
 st_all "ptu-stopped-armed" "phase=armed"
@@ -768,7 +768,6 @@ for turn in message bang; do for who in main sub; do for call in read log; do fo
   esac
   ck "ptu-leave-$turn-$who-$call-$b" "$want" "$(st phase) $o"
 done; done; done; done
-# ... after the user's skip, which ended stopped: nobody is told anything, and the low budget arms nothing
 for turn in message bang; do for who in main sub; do for call in read log; do
   units 2; seed 20 1
   if [ $turn = message ]; then woken progress="$PRGP" progress_done=1; else set_state phase=stopped progress="$PRGP" progress_done=1; fi
@@ -1763,12 +1762,10 @@ for ph in armed stopped paused; do
   SEND_CWD="$R" stop "$MARK"
   no_stdout "queued-skip-$ph-told-once"
 done
-# ... then the command itself runs
 q -; SEND_CWD="$R" send UserPromptSubmit --arg prompt "/smart-compact-skip"
 st_all "queued-skip-then-runs" "$Q_ON"
 SEND_CWD="$R" stop "$MARK"
 no_stdout "queued-skip-then-runs-quiet"
-# in the turn that a message in stopped started
 begun; now phase=stopped kind=planned
 send UserPromptSubmit --arg prompt "$PEER_MESSAGE"; q +s
 stop "$MARK"
@@ -1783,7 +1780,7 @@ ck "queued-skip-no-marker" "armed 0 out=" "$(st phase) $(st skip) out=$(cat "$T/
 begun; now phase=armed kind=planned; q +s
 send Stop --arg last_assistant_message "$MARK" --argjson background_tasks '[{"id":"a1"}]' --argjson session_crons '[]'
 told "queued-skip-not-quiet-told"
-# the forced flow's, and phases in which nobody told the agent to stop
+# only armed, stopped and paused look at the queue
 for row in "queued forced stopping" "stopping forced stopping" "standby planned standby" "to-compact planned to-compact"; do
   read -r ph kind want <<< "$row"
   begun; now phase=$ph kind=$kind; q +s
@@ -1825,7 +1822,7 @@ begun; now phase=armed kind=planned; qrec enqueue "/smart-compact-skip  then run
 stop "$MARK"; told "queue-skip-with-text"
 begun; now phase=armed kind=planned; qrec enqueue "how does /smart-compact-skip work"; qrec enqueue $'look\n/smart-compact-skip'
 stop "$MARK"; st_all "queue-skip-not-first" "phase=stopped skip=0"
-# the records a claude that was killed left behind are not this one's, nor do they shift what leaves the queue
+# <want> <records a killed claude left>:<this one's>: the first do not count, nor do they shift what leaves the queue
 for row in "stopped +s:" "stopped +s,+x:+y,-" "told +s,+x:+s" "stopped +s,+x:+s,-" "told +x:+s" "stopped +x:+s,-"; do
   read -r want recs <<< "$row"
   begun $(tr ',' ' ' <<< "${recs%%:*}"); now phase=armed kind=planned; q $(tr ',' ' ' <<< "${recs#*:}")
@@ -1841,7 +1838,7 @@ for row in "compact told" "fork stopped" "clear stopped" "startup stopped"; do
 done
 rm -f "$TP"; set_state phase=standby; send SessionStart --arg source startup; now phase=armed kind=planned; q +s
 stop "$MARK"; told "queue-new-transcript"
-# what cannot be read is no queue: the flow stops as without it
+# what cannot be read is no queue
 OTHER_TYPE='{"type":"note","about":"queue-operation","operation":"enqueue","content":"/smart-compact-skip"}'
 unread() { stop "$MARK"; ck "queue-unread-$1" "stopped 0 rc=0 out= err=" "$(st phase) $(st skip) rc=$RC out=$(cat "$T/out") err=$(cat "$T/err")"; }
 begun; now phase=armed kind=planned; q +s; qrec shuffle x; unread unknown-operation
@@ -1943,8 +1940,8 @@ stop "noted"
 idle_after
 ck "idle-after-bang" "armed keys=" "$(st phase) keys=$(sent)"
 # a subagent does 8 units with a budget of 9. The first costs more than the average, so the agent is told to stop. That
-# is taken back while it waits for the subagent, and it stops as told without another tool call: it is sent on there and
-# then, also with a budget by then (3) at which idle_prompt would compact
+# is taken back while it waits for the subagent, and it stops as told without another tool call: it is sent on at once,
+# also when the budget by then (3) would compact
 at() { printf 'usage KEY1 %s %s 20 %s 95 98 120 3\n' "$1" $R5 $R7 > "$T/current"; }
 tp_put "$(tpa 2 199372 626)"
 for row in "continue 48 5.2" "compact 59 4"; do
@@ -1981,8 +1978,7 @@ for row in "6 6 compact" "6 7 continue" "0 4 compact" "0 5 continue"; do
   if [ "$want" = compact ]; then exp="$EXP_COMPACT"; else exp="$EXP_CONT"; fi
   ck "idle-left-$l-budget-$b-$want" "$exp" "$(sent)"
 done
-# a skip once the agent has stopped: idle_prompt sends nothing at any budget, nor when the usage cannot be read or the
-# account or window is another one by then
+# a skip once the agent has stopped: idle_prompt sends nothing, whatever `current` answers by then
 for row in "20 on" "6 on" "20 over" "6 over" "20 reset" "20 nokey" "20 error" "20 none"; do
   read -r cost s <<< "$row"
   seed $cost

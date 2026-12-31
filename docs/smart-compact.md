@@ -429,7 +429,7 @@ compact 後的 context 大約還有 83k 到 133k (system prompt、tool 定義、
 
 它另外檢查這些事情的先後與次數：停下的指示先到做完單位的 subagent，主 agent 那一份跟著它的回報送到，主 agent 停下後只 compact 一次，compact 完才換帳號並送「繼續」，之後同一個 subagent 接著做。換帳號後主 agent 不能再收到停下的指示或取消的通知。用量歷史也逐列比對：同一個帳號的第一列只是基準，之後每一列的 5 小時消耗都是 15%，subagent 寫的第 3、4 個單位也一樣。compact 之後假 API 仍然回報 context 有 210000 token，所以沒有馬上又停下，靠的是換帳號後預算回到門檻以上。
 
-表裡最後兩行沒有 phase 標籤，而 hook 還沒寫好 phase 時重畫的畫面也沒有，所以光看第三行分不出流程結束了沒有。因此情境在「繼續」送出後與結束時各讀一次狀態檔，確認流程回到 `standby`，沒有排著要給 agent 的文字，也沒有 suppress。另外，情境把 statusline 改成每 3 秒重跑一次 (role 裝的是 1 秒)，因為到下一次重跑時還沒畫完的那一次會被 Claude Code 中止，在 CPU 很慢的機器上第三行就一直不出現。
+表裡最後兩行沒有 phase 標籤，而 hook 還沒寫好 phase 時重畫的畫面也沒有，所以光看第三行分不出流程結束了沒有。因此情境在「繼續」送出後與結束時各讀一次狀態檔，確認流程回到 `standby`，沒有排著要給 agent 的文字，也沒有 suppress。另外，裝了 role 的 statusline 的情境 (這一個、`planned-small-window` 與 `forced-small-window`) 都把它改成每 3 秒重跑一次 (role 裝的是 1 秒)，因為到下一次重跑時還沒畫完的那一次會被 Claude Code 中止，在 CPU 很慢的機器上第三行就一直不出現。
 
 它證明不到的事：
 

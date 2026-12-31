@@ -2065,10 +2065,13 @@ PY
 _said() { events Stop .last_assistant_message | grep -qF "\"$1\""; }
 _main_tools() { events PostToolUse 'select(.agent_id == null) | .tool_name' | tr -d '"' | paste -sd' '; }
 _agent_of() { events PostToolUse "select((.tool_input.command // \"\") | contains(\"$1\")) | .agent_id" | tail -n1; }
-# _role_statusline: the role's statusline, as tasks/statusline.yml installs it. Its lines take room from the input box.
+# _role_statusline: the role's statusline, as tasks/statusline.yml installs it, but refreshed every 3 s. Its lines take
+# room from the input box.
 _role_statusline() {
   install -m 0755 "$SRC/statusline.sh" "$CL/statusline.sh"
   CLAUDE_CONFIG_DIR="$CL" CLAUDE_STATUSLINE_PATH="$CL/statusline.sh" bash "$SRC/install_statusline_settings.bash" >/dev/null
+  # (a render that is still running at the next refresh is cancelled: on a slow machine the line would never be drawn)
+  jq '.statusLine.refreshInterval = 3' "$CL/settings.json" > "$E/s.json" && mv "$E/s.json" "$CL/settings.json"
 }
 # The /compact text has to fit the input box of an 80x24 window that also shows the role's statusline, with its line
 # for the units: Enter is pressed only once the box shows all of it.
@@ -2222,14 +2225,15 @@ _screen() {
 }
 # the statusline's line of the flow in a screen, from its mark on
 _flow_line() { sed -n 's/^.*\(📋.*[^ ]\) *$/\1/p' | tail -n1; }
-_flow_line_is() { [ "$(cap | _flow_line)" = "$1" ]; }
+# _screen_shows <name> <line>: a new _screen, and whether it has that line
+_screen_shows() { _screen "$1"; [ "$(_flow_line < "$E/snap-$1.txt")" = "$2" ]; }
 # whether that line of a screen with colours is drawn in the warning colour: bold, in the statusline's orange as Claude
 # Code draws it (its true colour, or colour 180 where it has 256)
 _colour() { if grep '📋' "$1" | tail -n1 | grep -qE $'\e\\[1m\e\\[38;(5;180|2;224;175;104)m📋'; then echo orange; else echo plain; fi; }
-# _step <name> <line> <orange|plain>: waits for the line, then keeps a new screen and checks the line and its colour in it
+# _step <name> <line> <orange|plain>: waits for a screen with the line, and checks the line and its colour in that very
+# screen, which is kept (the last one looked at when none has the line)
 _step() {
-  e2e_wait 20 _flow_line_is "$2"
-  _screen "$1"
+  e2e_wait 20 _screen_shows "$1" "$2"
   eq "$1: the statusline" "$2" "$(_flow_line < "$E/snap-$1.txt")"
   eq "$1: its colour" "$3" "$(_colour "$E/snap-$1.ansi")"
 }
@@ -2304,8 +2308,6 @@ s_planned_from_empty() {
   local PRG sub pause list
   e2e_setup
   _role_statusline
-  # (a render that is still running at the next refresh is cancelled: on a slow machine the line would never be drawn)
-  jq '.statusLine.refreshInterval = 3' "$CL/settings.json" > "$E/s.json" && mv "$E/s.json" "$CL/settings.json"
   _accounts
   # (the screen of stopped has to be read before idle_prompt moves the flow on)
   jq '.messageIdleNotifThresholdMs = 10000' "$HOME/.claude.json" > "$E/c.json" && mv "$E/c.json" "$HOME/.claude.json"

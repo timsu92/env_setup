@@ -100,7 +100,7 @@ helper 因此照 cswap 自己的做法，把它當成 5 小時與 7 天以外的
 - **suppress**：計畫流程被接手或逾時後設的抑制旗標，連同 `suppress_key`/`suppress_win`/`suppress_resets` 記下當時的帳號與窗口。只要目前的帳號與那個窗口的 reset 時間沒變 (誤差在 helper 的 3 秒容許內)，計畫流程就不再進入 `armed`，帳號換了或窗口 reset 了才解除
 - **suppress_takeover**：這份 suppress 是使用者說話接手時設的 (1)，不是逾時、signal、skip 或流程自己放棄時設的 (0)。只有它是 1 時，同一個窗口內的手動 `/compact` 才會換帳號 (故事 4 的〈接手之後在同一個窗口自己 `/compact`…〉)。清掉 suppress 時一起清成 0，舊的狀態檔沒有這個欄位時讀成 0
 - **armed_key、armed_win、armed_resets**：進入 `armed` 時記下的帳號、預算依據的窗口與它的 reset 時間，之後設 suppress 時常從這裡複製
-- **progress、progress_done、last_record_progress**：這個 session 在看哪一份進度檔、已經數過幾個做完的單位，以及上一筆用量紀錄屬於哪一份進度檔
+- **progress、progress_done、last_record_progress**：這個 session 在看哪一份進度檔、已經數過幾個做完的單位，以及上一筆用量紀錄屬於哪一份進度檔。剛開的 session 或剛換過去、還沒記過用量的進度檔，`progress_done` 是空的而不是 0，所以第一筆寫入就把唯一做完的單位退回時，數到的 0 個仍然會記成新的基準
 - **dirty**：使用者送出的 prompt 與 compact 的次數，讓下一筆用量紀錄重新當成基準
 - **pending_inject**：subagent 的 tool call 觸發、要給主 agent 的文字 (`pause` 或 `cancel`)。主 agent 下一次 `PostToolUse` 帶出，而主 agent 只是在等 subagent、沒有 tool call 時，由叫醒它的 handback 那次 `UserPromptSubmit` 帶出，只送一次。送出時 `pause` 要 phase 還是 `armed`、`cancel` 要是 `standby`，不符合就丟掉。`cancel` 還沒帶出時主 agent 就照原本的指示停下的話，由那次 `Stop` 送出，agent 在同一個回合接著做 (故事 1 步驟 6)
 - **woken**：`stopped` 之後收到別的 session 的訊息或 subagent 的回報時，記下它叫醒的是哪一個回合，值是那次 `UserPromptSubmit` 輸入裡的 `prompt_id`，同一個回合的每個 hook 事件都帶著同一個值 (2.1.358 實測，subagent 的 tool call 帶的是派出它的那個回合的值)。之後的 `PostToolUse` 與 `Stop` 帶著同一個值時，才是被叫醒的回合，才不用寫標記也維持 `stopped`，也才不檢查逾時 (故事 1 步驟 6、故事 7)。輸入裡沒有 `prompt_id`，或它不像一個 id 時留空，當成沒有被叫醒。每次改 phase 都清空，回合結束時重新進入 `stopped` 也算

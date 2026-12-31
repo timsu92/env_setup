@@ -601,7 +601,7 @@ seq_set ok
 # ---- state file ----
 KEYS="phase kind phase_at skip skip_key skip_win skip_resets pause user_compact suppress suppress_key suppress_win suppress_resets suppress_takeover dirty progress progress_done last_record_progress armed_key armed_win armed_resets cheap_obs inputbox_fail pending_inject woken marker_up stop_pending interrupted pc_pid pc_start held ahead box_wait_pid box_wait_start not_resent mux"
 DUMP='for k in '"$KEYS"'; do n=SC_$k; printf "%s=%s\n" "$k" "${!n}"; done'
-DEFAULTS="$(printf '%s\n' phase=standby kind= phase_at=0 skip=0 skip_key= skip_win= skip_resets=0 pause=0 user_compact=0 suppress=0 suppress_key= suppress_win= suppress_resets=0 suppress_takeover=0 dirty=0 progress= progress_done=0 last_record_progress= armed_key= armed_win= armed_resets=0 cheap_obs= inputbox_fail=0 pending_inject= woken= marker_up= stop_pending=0 interrupted=0 pc_pid=0 pc_start=0 held=0 ahead=0 box_wait_pid=0 box_wait_start=0 not_resent=0 mux=)"
+DEFAULTS="$(printf '%s\n' phase=standby kind= phase_at=0 skip=0 skip_key= skip_win= skip_resets=0 pause=0 user_compact=0 suppress=0 suppress_key= suppress_win= suppress_resets=0 suppress_takeover=0 dirty=0 progress= progress_done= last_record_progress= armed_key= armed_win= armed_resets=0 cheap_obs= inputbox_fail=0 pending_inject= woken= marker_up= stop_pending=0 interrupted=0 pc_pid=0 pc_start=0 held=0 ahead=0 box_wait_pid=0 box_wait_start=0 not_resent=0 mux=)"
 # sc '<script>': the script runs in a fresh bash with the library sourced under set -u
 sc() { bash -c 'set -u; . "$1"; shift; eval "$1"' _ "$T/hooks/smart-compact-planned.sh" "$1"; }
 
@@ -620,7 +620,7 @@ want="$(printf '%s\n' phase=to-compact kind=forced phase_at=1700000000 skip=1 sk
 mkdir -p "$T/g"
 printf 'phase=bogus\n\nphase_at\n=x\nskip=1\ndirty=abc\nsuppress_key=kk\nunknown=zz\nsuppress_resets=-5\nlinewithout\nprogress_done=x1\narmed_win=7d\ncheap_obs=a=b c\narme' > "$T/g/smart-compact-state"
 out="$(sc "__state_read '$T/g'; $DUMP" 2>&1)"
-want="$(printf '%s\n' phase=standby kind= phase_at=0 skip=1 skip_key= skip_win= skip_resets=0 pause=0 user_compact=0 suppress=0 suppress_key=kk suppress_win= suppress_resets=0 suppress_takeover=0 dirty=0 progress= progress_done=0 last_record_progress= armed_key= armed_win=7d armed_resets=0 'cheap_obs=a=b c' inputbox_fail=0 pending_inject= woken= marker_up= stop_pending=0 interrupted=0 pc_pid=0 pc_start=0 held=0 ahead=0 box_wait_pid=0 box_wait_start=0 not_resent=0 mux=)"
+want="$(printf '%s\n' phase=standby kind= phase_at=0 skip=1 skip_key= skip_win= skip_resets=0 pause=0 user_compact=0 suppress=0 suppress_key=kk suppress_win= suppress_resets=0 suppress_takeover=0 dirty=0 progress= progress_done= last_record_progress= armed_key= armed_win=7d armed_resets=0 'cheap_obs=a=b c' inputbox_fail=0 pending_inject= woken= marker_up= stop_pending=0 interrupted=0 pc_pid=0 pc_start=0 held=0 ahead=0 box_wait_pid=0 box_wait_start=0 not_resent=0 mux=)"
 [ "$out" = "$want" ] && pass state-garbage "bogus phase, '=x', no-'=', non-numbers, unknown key, truncated tail -> defaults, rest kept, no output" || bad state-garbage "got" "$out"
 : > "$T/g/smart-compact-state"
 [ "$(sc "__state_read '$T/g'; $DUMP" 2>&1)" = "$DEFAULTS" ] && pass state-empty "empty file -> defaults" || bad state-empty "got" "$(sc "__state_read '$T/g'; $DUMP" 2>&1)"

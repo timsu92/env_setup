@@ -328,12 +328,12 @@ __on_session_start() {
   __state_read "$SDIR"
   if [ "$SC_mux" != "$mux" ]; then SC_mux="$mux"; changed=1; fi
   if [ "$new" = 1 ] && { [ "$SC_phase" != standby ] || [ "$SC_skip" != 0 ] || [ -n "$SC_skip_key" ] || [ "$SC_suppress" != 0 ] || [ -n "$SC_progress" ] \
-     || [ -n "$SC_pending_inject" ] || [ "$SC_progress_done" != 0 ] || [ "$SC_pause" != 0 ]; }; then
+     || [ -n "$SC_pending_inject" ] || [ -n "$SC_progress_done" ] || [ "$SC_pause" != 0 ]; }; then
     __phase_set standby
     SC_pause=0
     __skip_clear
     __suppress_clear
-    SC_progress='' SC_progress_done=0
+    SC_progress='' SC_progress_done=''
     changed=1
   fi
   [ "$changed" = 0 ] || __state_write "$SDIR"
@@ -952,15 +952,16 @@ __stored_suppress_holds() {
 # __units_due <progress file>: counts its done units into done, and sets record=1 when the history has another count to
 # get, completion=1 too when a unit was completed: the done count grew past the history and past progress_done, so one
 # the history skipped is not evaluated again on every call. A lower count (a unit sent back, a recreated file) is a new
-# baseline, once. Both are 0 otherwise. Reads the state the caller just read into SC_*; done, record, completion and
-# hist are the caller's.
+# baseline, once. Both are 0 otherwise. progress_done is empty, not 0, until this session has had a count of this file
+# to record, so that a first write which sends the only done unit back is recorded. Reads the state the caller just read
+# into SC_*; done, record, completion and hist are the caller's.
 __units_due() {
   local latest
   record=0 completion=0
   read -r done _ <<< "$(__progress_counts "$1")"
   latest="$(__history_latest "$hist" "$1" | awk -F'\t' '{ print $3 }')"
   case "$latest" in *[!0-9]*) latest='' ;; esac
-  if [ "$done" -ge 1 ] && { [ -z "$latest" ] || [ "$done" -gt "$latest" ]; } && [ "$done" -gt "$SC_progress_done" ]; then
+  if [ "$done" -ge 1 ] && { [ -z "$latest" ] || [ "$done" -gt "$latest" ]; } && [ "$done" -gt "${SC_progress_done:--1}" ]; then
     completion=1 record=1
   elif [ -n "$latest" ] && [ "$done" -lt "$latest" ] && [ "$done" != "$SC_progress_done" ]; then
     record=1
@@ -985,7 +986,7 @@ __on_post_tool_use() {
   if [ -n "$progress" ] && [ "$progress" != "$SC_progress" ]; then
     __lock "$LOCK" || return 0
     __state_read "$SDIR"
-    SC_progress="$progress" SC_progress_done=0
+    SC_progress="$progress" SC_progress_done=''
     __state_write "$SDIR"
     __unlock
   fi

@@ -147,7 +147,7 @@ send SessionStart --arg source startup
 st_all "ss-skip-only-cleared" "phase=standby skip=0 skip_key= skip_win= skip_resets=0"
 set_state phase=standby pending_inject=cancel progress_done=3
 send SessionStart --arg source resume
-st_all "ss-pending-cleared" "phase=standby pending_inject= progress_done=0"
+st_all "ss-pending-cleared" "phase=standby pending_inject= progress_done="
 set_state phase=armed suppress=1 skip=1 progress=x dirty=1
 send SessionStart --arg source compact
 st_all "ss-compact-unchanged" "phase=armed suppress=1 skip=1 progress=x dirty=1"
@@ -1438,8 +1438,32 @@ plog "$PRG" '#9.2' 'done: again'
 wrote
 ck "ptu-sent-back-done-again" "3 2 6 2" "$(hl "$PRGP") $(hlast "$PRGP" 3) $(hlast "$PRGP" 10) $(st progress_done)"
 printf 'usage KEY1 50 %s 20 %s 95 98 120 3\n' $R5 $R7 > "$T/current"
-units 2; seed 40 2; set_state phase=standby progress="$PRGP" progress_done=2
-plog "$PRG" start 'done reading'; plog "$PRG" decision done; plog "$PRG" '#10.1' todo; plog "$PRG" '#9.4' 'dropped: not needed'
+# a session that has had no count to record yet (resumed, or just on this file) is not one that recorded 0: its first write
+# sending the only done unit back is a new baseline, so the unit done again counts
+for how in resumed other-file; do
+  units 1; seed 40 1
+  if [ $how = resumed ]; then
+    set_state phase=standby progress="$PRGP" progress_done=1
+    send SessionStart --arg source resume
+  else
+    set_state phase=standby progress=/elsewhere/own.tsv progress_done=1
+  fi
+  plog "$PRG" '#9.1' 'todo: review sent it back'
+  wrote
+  ck "ptu-first-write-sends-back [$how]" "standby 0 0 out=" "$(st phase) $(hlast "$PRGP" 3) $(st progress_done) out=$(cat "$T/out")"
+  plog "$PRG" '#9.1' 'done: again'
+  wrote
+  ck "ptu-first-write-sends-back-done-again [$how]" "armed 1 1 $PAUSE" "$(st phase) $(hlast "$PRGP" 3) $(st progress_done) $(ctx)"
+done
+# the usage is asked once for that baseline, also when there is none to record it with
+printf 'error:cswap_failed\n' > "$T/current"
+units 1; seed - 1; set_state phase=standby
+plog "$PRG" '#9.1' 'todo: review sent it back'
+: > "$FAKE_LOG"; wrote
+ck "ptu-first-write-sends-back-asks" "helper current 0" "$(grep -x 'helper current' "$FAKE_LOG") $(st progress_done)"
+: > "$FAKE_LOG"; wrote
+ck "ptu-first-write-sends-back-asks-once" "" "$(cat "$FAKE_LOG")"
+printf 'usage KEY1 50 %s 20 %s 95 98 120 3\n' $R5 $R7 > "$T/current"
 wrote
 ck "ptu-other-rows-no-completion" "standby 1 2" "$(st phase) $(hl "$PRGP") $(st progress_done)"
 no_stdout "ptu-other-rows-quiet"

@@ -103,7 +103,7 @@ __SC_STATE_NUMERIC=" phase_at skip skip_resets pause user_compact suppress suppr
 __state_read() {
   local __k __line __v
   SC_phase=standby SC_kind='' SC_phase_at=0 SC_skip=0 SC_skip_key='' SC_skip_win='' SC_skip_resets=0 SC_pause=0 SC_user_compact=0 SC_suppress=0 SC_suppress_key='' SC_suppress_win=''
-  SC_suppress_resets=0 SC_suppress_takeover=0 SC_dirty=0 SC_progress='' SC_progress_done=0 SC_last_record_progress='' SC_armed_key='' SC_armed_win='' SC_armed_resets=0
+  SC_suppress_resets=0 SC_suppress_takeover=0 SC_dirty=0 SC_progress='' SC_progress_done='' SC_last_record_progress='' SC_armed_key='' SC_armed_win='' SC_armed_resets=0
   SC_cheap_obs='' SC_inputbox_fail=0 SC_pending_inject='' SC_woken='' SC_marker_up='' SC_stop_pending=0 SC_interrupted=0 SC_pc_pid=0 SC_pc_start=0 SC_held=0 SC_ahead=0 SC_box_wait_pid=0 SC_box_wait_start=0 SC_not_resent=0 SC_mux=''
   [ -n "${1:-}" ] && [ -r "$1/smart-compact-state" ] || return 0
   while IFS= read -r __line || [ -n "$__line" ]; do

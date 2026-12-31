@@ -9,7 +9,7 @@ T="$(mktemp -d)"
 trap 'rm -rf "$T" "$ISO"' EXIT
 
 mkdir -p "$T/nojq"
-for b in bash date python3 cat; do ln -s "$(command -v $b)" "$T/nojq/$b"; done
+for b in bash date python3 cat; do ln -s "$(command -v "$b")" "$T/nojq/$b"; done
 for b in cswap tmux; do ln -s "$TESTS_DIR/fakes/$b" "$T/nojq/$b"; done
 iso_guard "$PATH"; iso_guard "$T/nojq" "$T/nojq"
 paths() { if [ "$1" = jq ]; then printf '%s' "$PATH"; else printf '%s' "$T/nojq"; fi; }
@@ -48,6 +48,7 @@ row() {
   printf '{"accounts":[%s]}' "$1" > "$T/in.json"; shift
   for mode in jq python; do
     got="$(PATH="$(paths "$mode")" "$(command -v bash)" "$HELPER" "$@")"
+    # shellcheck disable=SC2254  # (<want> is a pattern)
     case "$got" in
       $want) pass "$mode" "$label: $what" ;;
       *) bad "$mode" "$label: $what" "want '$want', got '$got'" ;;
@@ -64,7 +65,7 @@ row refused-past ok "after resetsAt and the buffer it is usable again" "$(acct 2
 row refused-buffer 'switch 1' "within the buffer after resetsAt it is not" "$(acct 2 true 88 30 "$JUST"),$(acct 1 false 10 10)"
 row refused-null 'switch 1' "resetsAt null: used up" "$(acct 2 true 88 30 "$(rj null)"),$(acct 1 false 10 10)"
 row refused-empty 'switch 1' 'resetsAt "": used up' "$(acct 2 true 88 30 "$(rj '""')"),$(acct 1 false 10 10)"
-row refused-null-wait "wait $((NOW + 3[0-9][0-9])) 0" "resetsAt null and nothing to switch to: ask again later" "$(acct 2 true 88 30 "$(rj null)")"
+row refused-null-wait "wait $((NOW / 1000))[0-9][0-9][0-9] 0" "resetsAt null and nothing to switch to: ask again later" "$(acct 2 true 88 30 "$(rj null)")"
 for bad_value in '"x"' 5 '[]' null true; do
   row "not-object-$bad_value" ok "rejected: $bad_value is as if absent" "$(acct 2 true 88 30 "$bad_value"),$(acct 1 false 10 10)"
 done

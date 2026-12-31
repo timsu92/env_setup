@@ -1871,8 +1871,8 @@ st_all "stop-nojq-woken" "phase=stopped woken="
 nojq "{hook_event_name: \"UserPromptSubmit\", prompt: \"/smart-compact-skip\"}"
 ck "at-work-nojq-idle" "$(blk "$S_STOPPED")" "$(outj)"
 set_state phase=armed kind=planned
-nojq "{hook_event_name: \"Stop\", last_assistant_message: \"$MARK\", background_tasks: [], session_crons: []}"
-nojq "{hook_event_name: \"UserPromptSubmit\", prompt: \"/smart-compact-skip\"}"
+FAKE_UPTIME=5000.00 nojq "{hook_event_name: \"Stop\", last_assistant_message: \"$MARK\", background_tasks: [], session_crons: []}"
+FAKE_UPTIME=5000.00 nojq "{hook_event_name: \"UserPromptSubmit\", prompt: \"/smart-compact-skip\"}"
 RC=0 sent_on "at-work-nojq" "$S_STOPPED"
 
 # ---- Notification ----

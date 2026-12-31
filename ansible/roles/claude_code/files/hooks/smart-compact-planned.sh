@@ -315,10 +315,8 @@ __session_notice() {
 # Every SessionStart, a compact's included, records mux for the other sessions. A new session also
 # drops the old flow; dirty stays, it counts activity that already happened.
 __on_session_start() {
-  local new=0 changed=0 mux source
-  source="$(__hook_field source)"
-  case "$source" in startup|resume|clear) new=1 ;; esac
-  [ "$source" = compact ] || __queue_begin
+  local new=0 changed=0 mux
+  case "$(__hook_field source)" in startup|resume|clear) new=1 ;; esac
   mux="$(__mux_backend)"
   [ "$new" = 0 ] || __session_notice "$mux"
   __lock "$LOCK" || return 0
@@ -450,23 +448,15 @@ __release_waiting() {
 
 # /smart-compact-skip (story 4): the planned switch is off for the rest of this window. The window is
 # recorded like suppress; with none known, the 5h window of now (__obs_now), so that the skip still
-# ends. It ends a pause flag too, in any phase. dirty is not counted.
+# ends. It ends a pause flag too, in any phase. dirty is not counted, as a blocked prompt is no turn.
+# One sent while the agent was at work (SMART_COMPACT_SKIP_AT_WORK, from the entry) is not blocked: with the cancel it
+# starts a turn, in which the agent goes on. What the user typed behind the command is in that prompt already.
 __on_skip_cmd() {
-  local prompt="$1" reply
-  __skip_now || return 0
-  __emit_block "$reply"
-  __cmd_rest_back "$prompt" /smart-compact-skip
-  return 0
-}
-
-# __skip_now [<at work>]: what the command does to the state; `reply` (the caller's) is what to answer. With <at work>
-# the agent is in a turn, so it is told of the cancel from stopped and paused too. 1 without the lock.
-__skip_now() {
-  local bwin s_key s_win s_resets obs
+  local prompt="$1" bwin s_key s_win s_resets obs reply goes="${SMART_COMPACT_SKIP_AT_WORK:-0}"
   __takeover_window
   bwin="$TW_win" s_key="$TW_key" s_win="$TW_win" s_resets="$TW_resets"
   obs="$(__obs_now)"
-  __lock "$LOCK" || return 1
+  __lock "$LOCK" || return 0
   __state_read "$SDIR"
   if [ -z "$bwin" ]; then
     if [ "$SC_phase" != standby ] && __planned_owns && [ -n "$SC_armed_key" ]; then
@@ -487,7 +477,6 @@ __skip_now() {
         SC_pending_inject=cancel reply="$SMART_COMPACT_SKIP_REPLY_ARMED" ;;
       stopped|paused)
         __phase_set standby
-        [ -z "${1:-}" ] || SC_pending_inject=cancel
         reply="$SMART_COMPACT_SKIP_REPLY_STOPPED" ;;
       to-compact|compacting|waiting|continuing)
         # (the takeover's suppress: the same window, else armed_*, as __planned_takeover)
@@ -498,75 +487,14 @@ __skip_now() {
         reply="$SMART_COMPACT_SKIP_REPLY_TAKEOVER" ;;
     esac
   fi
+  # (the cancel goes with this prompt, not with the next tool call)
+  [ "$goes" = 0 ] || SC_pending_inject='' SC_dirty=$(( SC_dirty + 1 ))
   __state_write "$SDIR"
   __unlock
+  if [ "$goes" = 1 ]; then __emit_context UserPromptSubmit "$SMART_COMPACT_CANCEL_TEXT" "$reply"; return 0; fi
+  __emit_block "$reply"
+  __cmd_rest_back "$prompt" /smart-compact-skip
   return 0
-}
-
-# ---- the prompts that wait behind a turn ----
-# Claude Code runs a slash command sent during a turn only once that turn is over, so its UserPromptSubmit comes after the
-# Stop. Until then it is only in the transcript, whose queue-operation records are Claude Code's own, undocumented format.
-
-# __queue_begin: where this claude's records begin. The prompts a killed claude left waiting are not restored, but their
-# records stay without an end, and --resume writes on in the same file.
-__queue_begin() {
-  local size
-  [ -f "$TPATH" ] && size="$(wc -c < "$TPATH" 2>/dev/null)" || size=0
-  mkdir -p "$SDIR" 2>/dev/null && printf '%s\n' "$(( size ))" > "$SDIR/smart-compact-queue-from" 2>/dev/null
-  return 0
-}
-
-# __queued_prompts: the first line of every prompt that waits now, the next one first; fails when that cannot be told.
-__queued_prompts() {
-  local from='' ops py
-  { read -r from < "$SDIR/smart-compact-queue-from"; } 2>/dev/null
-  case "$from" in ''|*[!0-9]*) return 1 ;; esac
-  [ -f "$TPATH" ] || return 1
-  ops="$(tail -c +"$(( 10#$from + 1 ))" "$TPATH" 2>/dev/null | LC_ALL=C grep -aF '"queue-operation"')" || return 1
-  if command -v jq >/dev/null 2>&1; then
-    printf '%s\n' "$ops" | jq -Rnr 'reduce (inputs | fromjson? | select(.type? == "queue-operation")) as $o ([];
-        if $o.operation == "enqueue" then . + [$o.content]
-        elif $o.operation == "dequeue" then .[1:]
-        elif $o.operation == "remove" or $o.operation == "popAll" then
-          index([$o.content]) as $i | if $i == null then . else del(.[$i]) end
-        else error("unknown") end)
-      | .[] | strings | split("\n")[0] // ""' 2>/dev/null
-  else
-    py="$(__json_parser)" || return 1
-    printf '%s\n' "$ops" | "$py" -c '
-import json, sys
-queue = []
-for l in sys.stdin.buffer:
-    try:
-        d = json.loads(l.decode("utf-8", "replace"))
-    except ValueError:
-        continue
-    if not isinstance(d, dict) or d.get("type") != "queue-operation":
-        continue
-    op, text = d.get("operation"), d.get("content")
-    if op == "enqueue":
-        queue.append(text)
-    elif op == "dequeue":
-        queue = queue[1:]
-    elif op in ("remove", "popAll"):
-        if text in queue:
-            queue.remove(text)
-    else:
-        sys.exit(1)
-for q in queue:
-    if isinstance(q, str):
-        sys.stdout.buffer.write((q.split("\n")[0] + "\n").encode("utf-8", "replace"))' 2>/dev/null
-  fi
-}
-
-# __queued_skip: 0 when a /smart-compact-skip waits, with no /smart-compact-resume behind it that takes it back.
-__queued_skip() {
-  local prompts line last=''
-  prompts="$(__queued_prompts)" || return 1
-  while IFS= read -r line; do
-    case "$(__sc_command "$line")" in skip) last=skip ;; resume) last='' ;; esac
-  done <<< "$prompts"
-  [ -n "$last" ]
 }
 
 # __resume_preread: __on_resume_cmd's reading before the lock: the phase seen and, for a standby, the
@@ -1150,16 +1078,14 @@ __trim() {
 # With the marker the agent stops because it was told to, so a cancel it has not heard of yet sends it on in the same
 # turn, also with something in the background, which no compact threatens now. The cancel is taken off the state first,
 # so that this happens once (stop_hook_active cannot tell: another plugin's Stop hook sets it too).
+# marker_up is when the agent last stopped as it was told, gone with any other stop: a skip that waited behind the turn
+# comes right after it (__skip_at_work in the entry).
 __on_stop() {
-  local last quiet=0 ok=0 told=0 reply
+  local last quiet=0 ok=0 told=0 up='' write=0
   last="$(__hook_field last_assistant_message | awk 'NF { l = $0 } END { print l }')"
   [ "$(__trim "$last")" = "$SMART_COMPACT_MARKER" ] || last=''
   [ "$(__trim "$(__hook_field background_tasks)")" = '[]' ] && [ "$(__trim "$(__hook_field session_crons)")" = '[]' ] && quiet=1
   [ -n "$last" ] && [ "$quiet" = 1 ] && ok=1
-  if [ -n "$last" ]; then
-    __state_read "$SDIR"
-    case "$SC_phase" in armed|stopped|paused) ! __queued_skip || __skip_now 1 ;; esac
-  fi
   __lock "$LOCK" || return 0
   __state_read "$SDIR"
   if [ -n "$last" ] && [ "$SC_phase:$SC_pending_inject" = standby:cancel ]; then
@@ -1174,10 +1100,13 @@ __on_stop() {
     case "$SC_phase:$ok" in
       armed:1|stopped:1)
         if [ "$SC_pause" = 1 ]; then __phase_set paused; else __phase_set stopped; fi
-        __state_write "$SDIR" ;;
-      stopped:0) __phase_set armed; __state_write "$SDIR" ;;
+        write=1 ;;
+      stopped:0) __phase_set armed; write=1 ;;
     esac
+    case "$SC_phase" in armed|stopped|paused) [ -z "$last" ] || up="$(__uptime)" ;; esac
   fi
+  if [ "$SC_marker_up" != "$up" ]; then SC_marker_up="$up" write=1; fi
+  [ "$write" = 0 ] || __state_write "$SDIR"
   __unlock
 }
 

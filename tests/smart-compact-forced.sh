@@ -421,6 +421,35 @@ for ph in armed stopped; do
   ck "up-below-threshold-$ph-quiet" "" "$(out)"
   rm -f "$TP"
 done
+# a skip sent while the agent was at work goes to the agent (the entry, marker_up): the account ran out by then
+CANCEL="$(bash -c '. "$1"; printf %s "$SMART_COMPACT_CANCEL_TEXT"' _ "$T/hooks/smart-compact-planned.sh")"
+skip_at_work() {
+  local up; read -r up _ < /proc/uptime
+  ic_state phase=stopped marker_up="${up%%.*}" $UP_FIX skip=0 dirty=3; send UserPromptSubmit --arg prompt "/smart-compact-skip"
+}
+# ... with a compact to come it is told to stop, not to go on as well, and 繼續 comes after the compact, not the skip
+reset; box empty "2 1 0"; seq_set "switch 2"; skip_at_work
+ck "skip-at-work-compact-out" "rc=0 $(ctx UserPromptSubmit)" "rc=$RC $(out)"
+ck "skip-at-work-compact-keys" "$EXP_COMPACT" "$(keys)"
+hw_all "skip-at-work-compact-state" "phase=queued kind=forced interrupted=1 stop_pending=0 skip=1"
+ck "skip-at-work-compact-not-kept" "none" "$([ -e "$SDIR/smart-compact-prompt" ] && echo kept || echo none)"
+[ -f "$SDIR/turn_start" ] && pass "skip-at-work-compact-stamp" "turn_start" || bad "skip-at-work-compact-stamp" "turn_start" "missing"
+# ... with a direct switch (the context is small, or /compact cannot be typed) it goes on
+for why in small-context sendfail; do
+  reset; box empty "2 1 0"; seq_set "switch 2" "switch 2" "switch 2"
+  if [ $why = sendfail ]; then FAKE_FAIL_SEND_KEYS=1 skip_at_work
+  else mkdir -p "$(dirname "$TP")"; tpa 0 1000 0 > "$TP"; skip_at_work; rm -f "$TP"; fi
+  ck "skip-at-work-$why-direct" "cswap switch 2" "$(switched)"
+  ck "skip-at-work-$why-out" "rc=0 $CANCEL" "rc=$RC $(jq -r .hookSpecificOutput.additionalContext "$T/out")"
+  hw_all "skip-at-work-$why-state" "phase=standby kind= skip=1 dirty=4"
+done
+# (the other two commands are blocked then as ever: no gate, no turn)
+for c in pause resume; do
+  reset; box empty "2 1 0"; seq_set "switch 2"
+  read -r up _ < /proc/uptime; ic_state phase=stopped marker_up="${up%%.*}" $UP_FIX skip=0
+  send UserPromptSubmit --arg prompt "/smart-compact-$c"
+  ck "$c-after-marker" "block " "$(jq -r .decision "$T/out") $(switched)$(keys)$([ -e "$SDIR/turn_start" ] && echo stamped)"
+done
 # the compact fails and something else (a PreCompact) already moved the phase on: left alone
 reset; box empty "2 1 0"; seq_set "switch 2" "switch 2"; ic_state phase=armed $UP_FIX
 FAKE_FAIL_SEND_KEYS=1 FAKE_ON_CAPTURE="sed -i 's/^phase=armed\$/phase=to-compact/' '$SDIR/smart-compact-state'" \

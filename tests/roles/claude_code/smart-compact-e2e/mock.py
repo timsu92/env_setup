@@ -12,8 +12,9 @@ object per line ({"ts", "path", "body"}). <dir>/ctl.json is re-read on every req
   result_gate  hold the tool_result reply until this file appears in <dir>
   delay        seconds before a main-loop answer (used by the launcher tests)
   answers      the answers to the main-loop requests from now on, in order, the last one again and again:
-               {"text": ...} or {"tool_cmd": ...}, each with its own "delay". Another list starts at its first.
-               Not for a peer that is told to SENDREPORT, which reads the same file
+               {"text": ...}, {"tool_cmd": ...} or {"tool_name": ..., "tool_input": ...}, each with its own "delay".
+               Another list starts at its first. Not for a peer that is told to SENDREPORT, which reads the same file
+  sub_answers  the same for a subagent whose prompt contains SUBJOB
   compact_delay seconds before the summary
   compact_error a compact request answers 429 with this message (the usage limit), not retried
   ptl_times    the first N compact requests answer 400 prompt is too long (Claude Code retries with less)
@@ -49,16 +50,16 @@ def last_user_blocks(body):
     return []
 
 
-ANSWERS = {"list": None, "next": 0}
+ANSWERS = {}
 ANSWERS_LOCK = threading.Lock()
 
 
-def next_answer(answers):
+def next_answer(kind, answers):
     with ANSWERS_LOCK:
-        if ANSWERS["list"] != answers:
-            ANSWERS.update(list=answers, next=0)
-        i = min(ANSWERS["next"], len(answers) - 1)
-        ANSWERS["next"] += 1
+        if ANSWERS.get(kind, (None, 0))[0] != answers:
+            ANSWERS[kind] = (answers, 0)
+        i = ANSWERS[kind][1]
+        ANSWERS[kind] = (answers, min(i + 1, len(answers) - 1))
         return answers[i]
 
 
@@ -121,14 +122,15 @@ class H(BaseHTTPRequestHandler):
             return self._json({"type": "error", "error": {"type": "rate_limit_error", "message": c["compact_error"]}},
                               429, [("x-should-retry", "false")])
         answer = None
-        if main_loop and not is_compact and c.get("answers") and b"SENDREPORT" not in raw:
-            answer = next_answer(c["answers"])
+        kind = "sub_answers" if "SUBJOB" in json.dumps((body.get("messages") or [None])[0]) else "answers"
+        if main_loop and not is_compact and c.get(kind) and b"SENDREPORT" not in raw:
+            answer = next_answer(kind, c[kind])
         if is_compact:
             content = [{"type": "text", "text": "<analysis>e2e</analysis>\n<summary>e2e summary.</summary>"}]
             stop = "end_turn"
-        elif answer is not None and "tool_cmd" in answer:
-            inp = {"command": answer["tool_cmd"], "description": "e2e answer"}
-            content = [{"type": "tool_use", "id": "toolu_" + uuid.uuid4().hex[:20], "name": "Bash", "input": inp}]
+        elif answer is not None and ("tool_cmd" in answer or "tool_name" in answer):
+            inp = answer.get("tool_input") or {"command": answer["tool_cmd"], "description": "e2e answer"}
+            content = [{"type": "tool_use", "id": "toolu_" + uuid.uuid4().hex[:20], "name": answer.get("tool_name", "Bash"), "input": inp}]
             stop = "tool_use"
         elif answer is not None:
             content = [{"type": "text", "text": answer.get("text", "ok")}]

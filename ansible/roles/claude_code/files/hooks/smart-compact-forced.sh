@@ -612,8 +612,12 @@ __on_prompt() {
   local kind=prompt
   __forced_step
   # A command the planned flow handles and blocks: no turn runs, and any output here would replace the
-  # planned flow's block.
-  [ -z "$(__sc_command "$(__hook_field prompt)")" ] || return 0
+  # planned flow's block. A skip that it lets through starts a turn, but is not kept and sent again after a compact as
+  # the user's prompts are: the agent would be idle then, and the skip blocked.
+  if [ -n "$(__sc_command "$(__hook_field prompt)")" ]; then
+    [ "${SMART_COMPACT_SKIP_AT_WORK:-0}" = 1 ] || return 0
+    kind=handback
+  fi
   case "$FORCED_phase" in
     queued|stopping|compacting)
       __forced_prompt_queued

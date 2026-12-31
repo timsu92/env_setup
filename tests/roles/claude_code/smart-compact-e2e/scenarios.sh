@@ -786,25 +786,31 @@ _unit_cost() {
   key="$(source "$E/env.sh"; "$CL/hwap-helper.sh" current | cut -d' ' -f2)"
   printf '1\tL\t1\t%s\t10\t0\t10\t0\t0\t%s\t-\t1\t10\t0\t1\t10\t0\n' "$key" "$1" > "$(dirname "$(dirname "$f")")/smart-compact-unit-history"
 }
-# _answers <seconds:marker|text:...|tool:...>...: the agent's answers from now on, the last one again and again
+# _answers <seconds:marker|text:...|tool:...|bg:...|agent:...>...: the agent's answers from now on, the last one again and
+# again (a tool call, one in the background, a background subagent with that prompt); _sub_answers: that subagent's
 MARK='[[STOP_FOR_COMPACT]]'
-_answers() {
-  local a w out=''
+_answer_list() {
+  local a w
   for a in "$@"; do
     w="${a#*:}"
     case "$w" in
       marker) w="$(jq -nc --arg t "$MARK" '{text: $t}')" ;;
       text:*) w="$(jq -nc --arg t "${w#text:}" '{text: $t}')" ;;
       tool:*) w="$(jq -nc --arg t "${w#tool:}" '{tool_cmd: $t}')" ;;
+      bg:*) w="$(jq -nc --arg t "${w#bg:}" '{tool_name: "Bash", tool_input: {command: $t, description: "e2e", run_in_background: true}}')" ;;
+      agent:*) w="$(jq -nc --arg t "${w#agent:}" '{tool_name: "Agent", tool_input: {prompt: $t, description: "e2e", subagent_type: "general-purpose", run_in_background: true}}')" ;;
     esac
-    out+="$(jq -c --argjson d "${a%%:*}" '. + {delay: $d}' <<< "$w")"$'\n'
-  done
-  jq -sc --argjson t "${TOKENS:-50}" '{input_tokens: $t, answers: .}' <<< "$out" > "$E/ctl.new" && mv "$E/ctl.new" "$E/ctl.json"
+    jq -c --argjson d "${a%%:*}" '. + {delay: $d}' <<< "$w"
+  done | jq -sc .
 }
+_put_ctl() { jq -c --argjson a "$(_answer_list "${@:2}")" --argjson t "${TOKENS:-50}" "$1" "$E/ctl.json" > "$E/ctl.new" && mv "$E/ctl.new" "$E/ctl.json"; }
+_answers() { _put_ctl '{input_tokens: $t, answers: $a, sub_answers: (.sub_answers // [])}' "$@"; }
+_sub_answers() { _put_ctl '. + {sub_answers: $a}' "$@"; }
 _armed() { { cat "$f"; printf '%s\n' phase=armed kind=planned "phase_at=$(date +%s)" "$@"; } > "$f.tmp" && mv "$f.tmp" "$f"; }
 _told() { req_has "$(H SMART_COMPACT_CANCEL_TEXT)"; }
 _not_told() { ! _told; }
 _last_stop() { events Stop '[.last_assistant_message, .stop_hook_active] | map(tostring) | join(" ")' | tail -n1 | tr -d '"'; }
+_flow_over() { test "$(compacts) $(turns | grep -c '"繼續"') $(state | grep -cx -e phase=standby -e pending_inject= -e suppress=0)" = "0 0 3"; }
 # _sent_on <stops before the marker's>: the agent stopped as it was told, and is sent on in the same turn
 _sent_on() {
   local n="$1" i
@@ -820,8 +826,7 @@ _sent_on() {
   e2e_wait 20 _at_least_idles $((i + 1)) || bad "$SCEN" "idle_prompt" "none after the turn"
   sleep 2
   snap after
-  ok "not compacted, no 繼續, the flow is over, no cancel left" test \
-    "$(compacts) $(turns | grep -c '"繼續"') $(state | grep -cx -e phase=standby -e pending_inject= -e suppress=0)" = "0 0 3"
+  ok "not compacted, no 繼續, the flow is over, no cancel left" _flow_over
 }
 # _stop_before_cancel: a cancel is queued when the report wakes the agent, which stops as it was told, with no tool call
 # to bring it the cancel
@@ -841,6 +846,30 @@ s_planned_cancel_queued() {
   _unit_cost 5
   { grep -vx -e 'phase=.*' -e 'pending_inject=.*' "$f"; printf '%s\n' phase=standby kind= pending_inject=cancel; } > "$f.tmp" && mv "$f.tmp" "$f"
   _stop_before_cancel
+}
+# _plugin <commands>: another plugin's Stop hook, which blocks the first stop it sees
+_plugin() {
+  local n
+  cat > "$E/plugin.sh" <<P
+#!/bin/bash
+${1:-}
+[ -e "\$0.once" ] || { : > "\$0.once"; echo '{"decision":"block","reason":"PLUGIN: run the linter"}'; }
+P
+  chmod +x "$E/plugin.sh"
+  n="$(_settings_read)"
+  bash "$SRC/install_hooks.bash" "$E/plugin.sh" Stop >/dev/null
+  e2e_wait 10 _settings_read_since "$n" || bad "$SCEN" "plugin" "the changed settings were not read"
+}
+_settings_read() { grep -c 'Settings changed from userSettings' "$E/debug.txt"; }
+_settings_read_since() { [ "$(_settings_read)" -gt "$1" ]; }
+# (another plugin's hook blocks the very stop that is answered with the cancel)
+s_planned_cancel_queued_plugin() {
+  local f
+  _planned_peer || return
+  _plugin
+  { grep -vx -e 'phase=.*' -e 'pending_inject=.*' "$f"; printf '%s\n' phase=standby kind= pending_inject=cancel; } > "$f.tmp" && mv "$f.tmp" "$f"
+  _stop_before_cancel
+  ok "the plugin's reason reached the model too" req_has "PLUGIN: run the linter"
 }
 # the user skipped while the agent waited: without the skip a budget of 2 would compact
 s_planned_skip_queued() {
@@ -866,17 +895,38 @@ _turn_session() {
   _armed
 }
 _queue() { sleep 1.5; for c in "$@"; do submit "$c"; sleep 0.5; done; }
+_last_prompt() { events UserPromptSubmit .prompt | tail -n1 | tr -d '"'; }
+_said_not_blocked() { screen_has "UserPromptSubmit says:" && ! screen_has "blocked by hook"; }
+# _goes_on <stops before the marker's>: the agent stopped as it was told, and the skip that waited starts a turn in which
+# it goes on
+_goes_on() {
+  local n="$1" i
+  i="$(_idles)"
+  wait_event 50 Stop $((n + 2)) || bad "$SCEN" "Stop" "$(nevents Stop) stops: the agent did not go on"
+  eq "it stopped as it was told" "$MARK" "$(events Stop .last_assistant_message | sed -n "$((n + 1))p" | tr -d '"')"
+  eq "then the command ran" "/smart-compact-skip" "$(_last_prompt)"
+  ok "the model was told of the cancel" _told
+  ok "it went on in that turn, with a tool call" test \
+    "$(jq -r 'select(.hook_event_name == "Stop" or .hook_event_name == "PostToolUse" or .hook_event_name == "UserPromptSubmit") | .prompt_id' "$E/events.log" | tail -n 3 | sort -u | wc -l)/$(events PostToolUse .tool_input.command | tail -n1)" = '1/"echo went on"'
+  eq "then it stopped as usual" "all done false" "$(_last_stop)"
+  snap goes-on
+  ok "the user sees what the skip did, not a blocked prompt" _said_not_blocked
+  e2e_wait 20 _at_least_idles $((i + 1)) || bad "$SCEN" "idle_prompt" "none after the turn"
+  sleep 2
+  snap after
+  ok "not compacted, no 繼續, the flow is over, no cancel left" _flow_over
+  ok "the skip is on" _state_has '^skip=1$'
+}
 s_planned_skip_midturn() {
   local f n
   _turn_session || return
   n="$(nevents Stop)"
-  _answers 6:marker "2:tool:echo went on" "0:text:all done"
+  _answers 6:marker "3:tool:echo went on" "0:text:all done"
   submit "work"; _queue "/smart-compact-skip"
-  ok "the command waits: no hook has seen it" test "$(state | grep -cx -e phase=armed -e skip=0)/$(events UserPromptSubmit .prompt | tail -n1)" = '2/"work"'
-  wait_event 20 Stop $((n + 1)); sleep 1
-  ok "the statusline's stamps say that the turn goes on" test ! -e "$(dirname "$f")/turn_stop"
-  _sent_on "$n"
-  ok "the command ran after the turn, and the skip is on" test "$(events UserPromptSubmit .prompt | tail -n1) $(state | grep -cx skip=1)" = '"/smart-compact-skip" 1'
+  ok "the command waits: no hook has seen it" test "$(state | grep -cx -e phase=armed -e skip=0)/$(_last_prompt)" = 2/work
+  wait_event 20 Stop $((n + 1)); sleep 1.5
+  ok "the statusline's stamps say that a turn runs" test "$(cat "$(dirname "$f")/turn_start")" -ge "$(cat "$(dirname "$f")/turn_stop")"
+  _goes_on "$n"
 }
 # (the prompts around the command go to the running turn at its tool call)
 s_planned_skip_midturn_tool() {
@@ -885,8 +935,7 @@ s_planned_skip_midturn_tool() {
   n="$(nevents Stop)"
   _answers "0:tool:sleep 5" "3:marker" "0:tool:echo went on" "0:text:all done"
   submit "work"; _queue "look at the docs" "/smart-compact-skip" "and at the tests"
-  _sent_on "$n"
-  ok "the skip is on" _state_has '^skip=1$'
+  _goes_on "$n"
 }
 s_planned_skip_midturn_woken() {
   local f n
@@ -897,21 +946,30 @@ s_planned_skip_midturn_woken() {
   touch "$E/report.go"
   e2e_wait 20 _state_has '^woken=.' || bad "$SCEN" "message" "did not wake the agent"
   _queue "/smart-compact-skip"
-  _sent_on "$n"
+  _goes_on "$n"
 }
+# (its Stop hook is slow, too: the command runs only after it)
 s_planned_skip_midturn_plugin() {
   local f n
   _turn_session || return
-  cat > "$E/plugin.sh" <<'P'
-#!/bin/bash
-[ "$(jq -r .stop_hook_active)" = true ] || echo '{"decision":"block","reason":"PLUGIN: run the linter"}'
-P
-  chmod +x "$E/plugin.sh"; bash "$SRC/install_hooks.bash" "$E/plugin.sh" Stop >/dev/null
+  _plugin "sleep 2"
   n="$(nevents Stop)"
-  _answers 6:marker "0:tool:echo went on" "0:text:all done"
+  _answers 6:marker "0:tool:echo linted" 0:marker "0:tool:echo went on" "0:text:all done"
   submit "work"; _queue "/smart-compact-skip"
-  _sent_on "$n"
+  wait_event 30 Stop $((n + 1))
+  _goes_on $((n + 1))
   ok "the plugin's reason reached the model too" req_has "PLUGIN: run the linter"
+}
+# (two background shells end around the skip: Claude Code runs both notices first, as one turn)
+s_planned_skip_midturn_notices() {
+  local f n
+  _turn_session || return
+  n="$(nevents Stop)"
+  _answers "0:bg:sleep 2" "0:bg:sleep 7" "11:text:waiting for the shells" 4:marker "0:tool:echo went on" "0:text:all done"
+  submit "work"; sleep 3; _queue "/smart-compact-skip"
+  _goes_on $((n + 1))
+  eq "both notices came before the command" "work notice notice /smart-compact-skip" \
+    "$(events UserPromptSubmit .prompt | tail -n4 | sed 's/^"<task-notification>.*/notice/' | tr -d '"' | paste -sd' ')"
 }
 s_planned_skip_midturn_up() {
   local f n
@@ -923,19 +981,25 @@ s_planned_skip_midturn_up() {
   wait_event 20 Stop $((n + 1)); sleep 2
   snap stopped
   ok "the agent stopped" test "$(nevents Stop) $(state | grep -cxE 'phase=(stopped|paused)')" = "$((n + 1)) 1"
-  ok "it was not told of a cancel" _not_told
+  sleep 5; key Enter
+  e2e_wait 10 _state_has '^skip=1$' || bad "$SCEN" "skip" "not taken"
+  sleep 2
+  snap after
+  ok "sent to the idle agent later, it starts no turn" test "$(nevents Stop) $(_last_prompt)" = "$((n + 1)) /smart-compact-skip"
+  ok "the agent was not told of a cancel" _not_told
 }
 s_planned_skip_midturn_resume() {
   local f n TOKENS=210000
   _turn_session || return
   _unit_cost 40
   n="$(nevents Stop)"
-  _answers 6:marker "0:text:all done"
+  _answers 6:marker "0:tool:echo went on" "0:text:all done"
   submit "work"; _queue "/smart-compact-skip" "/smart-compact-resume"
   wait_event 40 PostCompact 1 || bad "$SCEN" "PostCompact" "none in 40 s"
+  ok "the agent went on first" test "$(_told && echo told) $(events PostToolUse .tool_input.command)" = 'told "echo went on"'
   ok "繼續 went out after the compact" e2e_wait 30 _cont_sent
-  ok "the agent was not told of a cancel" _not_told
 }
+# (a killed claude's queue is not restored, though its records are in the transcript that --resume goes on with)
 s_planned_skip_resumed() {
   local f n sid pid
   E2E_NO_EXEC=1 _turn_session || return
@@ -946,19 +1010,58 @@ s_planned_skip_resumed() {
   kill -KILL "$pid"; sleep 1; tmux kill-session -t "$PANE" 2>/dev/null; sleep 1
   E2E_ARGS="--resume $sid" e2e_launch || return
   wait_event 20 SessionStart 2 || bad "$SCEN" "SessionStart" "none after --resume"
-  ok "the records of the killed claude are in the transcript it goes on with" test \
-    "$(events SessionStart .source | tail -n1) $(grep -c '"operation":"enqueue"' "$(events SessionStart .transcript_path | tail -n1 | tr -d '"')")" = '"resume" 2'
   sleep 2; _armed   # (the flow's own SessionStart hook, which resets the state, is over)
   n="$(nevents Stop)"
   _answers 5:marker "0:text:all done"
   submit "work again"; _queue "and the docs"
   wait_event 20 Stop $((n + 2)) || bad "$SCEN" "Stop" "the queued prompt had no turn"
-  ok "that skip is not taken for one that waits now" _not_told
+  ok "that skip is gone" test "$(_not_told && echo not told) $(state | grep -x skip=0)" = "not told skip=0"
   n="$(nevents Stop)"
   _armed
   _answers 6:marker "0:tool:echo went on" "0:text:all done"
   submit "once more"; _queue "/smart-compact-skip"
-  _sent_on "$n"
+  _goes_on "$n"
+}
+# (a subagent's own shell ends while it works: that notice waits in the queue ahead of the user's prompts, for the subagent)
+s_planned_skip_done_then_resume() {
+  local f n
+  _turn_session || return
+  { cat "$f"; printf '%s\n' phase=standby kind=; } > "$f.tmp" && mv "$f.tmp" "$f"
+  _sub_answers "0:bg:sleep 2" "14:tool:echo sub" "3:text:sub done"
+  _answers "0:agent:SUBJOB one" 9:text:hello 0:text:ok
+  n="$(nevents Stop)"
+  submit "work"; sleep 3; _queue "do the docs too"
+  wait_event 40 Stop $((n + 3)) || bad "$SCEN" "Stop" "the subagent did not come back"
+  sleep 2; _armed
+  _answers "5:text:which one?"
+  n="$(nevents Stop)"
+  submit "more work"; _queue "/smart-compact-skip"
+  e2e_wait 20 _state_has '^skip=1$' || bad "$SCEN" "skip" "not taken"
+  submit "/smart-compact-resume"; e2e_wait 10 _state_has '^skip=0$' || bad "$SCEN" "resume" "not taken"
+  sleep 1; _armed pending_inject=
+  _answers 2:marker "0:text:hello again"
+  n="$(nevents Stop)"
+  submit "go on"; wait_event 20 Stop $((n + 1)); sleep 3
+  snap stopped
+  ok "the agent stopped as it was told" test "$(nevents Stop) $(_last_stop) $(state | grep -x -e phase=stopped)" = "$((n + 1)) $MARK false phase=stopped"
+  ok "nobody told it of a cancel" _not_told
+}
+# (the turn in which the agent goes on ends in the next 5-hour window)
+s_planned_skip_midturn_window() {
+  local f n was
+  _reset_in() { jq --arg r "$(date -u -d "$1" +%FT%TZ)" '.accounts[0].usage.fiveHour.resetsAt = $r' "$E/cswap.json" > "$E/c.json" && mv "$E/c.json" "$E/cswap.json"; }
+  _resets() { source "$E/env.sh"; "$CL/hwap-helper.sh" current | cut -d' ' -f4; }
+  _turn_session || return
+  _unit_cost 40; _reset_in '+3 hours'
+  was="$(_resets)"
+  n="$(nevents Stop)"
+  _answers 6:marker "4:tool:echo one" "3:tool:echo went on" "0:text:all done"
+  submit "work"; _queue "/smart-compact-skip"
+  wait_event 20 Stop $((n + 1)); e2e_wait 10 _state_has '^skip=1$' || bad "$SCEN" "skip" "not taken"
+  _reset_in '+8 hours'
+  ok "another window by now" test "$(_resets)" != "$was"
+  _goes_on "$n"
+  eq "the skip is for the window in which it was sent" "skip_resets=$was" "$(state | grep '^skip_resets=')"
 }
 s_planned_skip_midturn_forced() {
   local f TOKENS=210000
@@ -971,6 +1074,21 @@ s_planned_skip_midturn_forced() {
   e2e_wait 20 idle
   ok "compacted and switched once" test "$(compacts)/$(switched)" = 1/1
   ok "the agent was not told of a cancel" _not_told
+}
+# the account runs out while the agent writes its last answer: the forced flow starts at the command's own prompt
+s_planned_skip_midturn_limit() {
+  local f TOKENS=210000
+  _turn_session || return
+  _answers 7:marker "0:text:up to here" "0:tool:echo went on" "0:text:all done"
+  submit "work"; _queue "/smart-compact-skip"
+  threshold
+  wait_event 60 PostCompact 1 || bad "$SCEN" "PostCompact" "none in 60 s"
+  ok "繼續 went out after the compact" e2e_wait 30 _cont_sent
+  e2e_wait 20 _at_least PostToolUse 1 || bad "$SCEN" "PostToolUse" "the agent did not go on"
+  e2e_wait 20 idle
+  ok "compacted and switched once" test "$(compacts)/$(switched)" = 1/1
+  ok "the agent was told to stop, not to go on" test "$(_not_told && req_has "$(H SMART_COMPACT_STOP_TEXT)" && echo yes)" = yes
+  ok "the skip is on" _state_has '^skip=1$'
 }
 # 繼續 after the compact past a draft in the box, the stash slot empty (#135): single line, paste, image
 s_continue_single_nostash() { _sd_setup busy d_single nostash; _sd_check nostash; }

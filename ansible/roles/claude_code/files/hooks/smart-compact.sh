@@ -135,6 +135,27 @@ if [ "$EVENT" = PreCompact ] || { [ "$EVENT" = UserPromptSubmit ] && ! __is_hand
   __not_resent_clear "$(__session_dir "$(__hook_field transcript_path)" "$(__hook_field session_id)")"
 fi
 
+# __skip_at_work <session dir>: 0 when a /smart-compact-skip that comes now was sent while the agent was at work. Claude
+# Code runs a command sent during a turn only once that turn is over, but then at once (0.1 s, plus what the slowest Stop
+# hook of any plugin takes). A user who sees the agent stop and then types one needs longer than this.
+SMART_COMPACT_SKIP_AT_WORK_SEC="${SMART_COMPACT_SKIP_AT_WORK_SEC:-5}"
+__skip_at_work() {
+  local now since
+  __state_read "$1"
+  case "$SC_phase" in armed|stopped|paused) ;; *) return 1 ;; esac
+  now="$(__uptime)"
+  [ -n "$SC_marker_up" ] && [ -n "$now" ] || return 1
+  since=$(( now - SC_marker_up ))
+  [ "$since" -ge 0 ] && [ "$since" -le "$SMART_COMPACT_SKIP_AT_WORK_SEC" ]
+}
+# Decided once for both flows: the planned one lets such a skip through to the agent, and then the forced one treats it
+# as a prompt that starts a turn. On its own it could read the state after the planned flow has changed it.
+export SMART_COMPACT_SKIP_AT_WORK=0
+if [ "$EVENT" = UserPromptSubmit ] && [ "$(__sc_command "$(__hook_field prompt)")" = skip ] \
+   && __skip_at_work "$(__session_dir "$(__hook_field transcript_path)" "$(__hook_field session_id)")"; then
+  SMART_COMPACT_SKIP_AT_WORK=1
+fi
+
 if [ "$RUN_PLANNED" = 1 ]; then
   SMART_COMPACT_RC_FILE="$TMP/rc-planned" SMART_COMPACT_ENTRY_PID=$$ "$BASH" "$DIR/smart-compact-planned.sh" < "$TMP/in" > "$TMP/out-planned" &
   PID_PLANNED=$!
@@ -181,7 +202,8 @@ if [ "$EVENT" = Stop ] && [ -s "$TMP/out-planned" ]; then
 fi
 
 if [ -s "$TMP/out-planned" ] && [ -s "$TMP/out-forced" ]; then
-  if __context_json "$TMP/out-forced" && __context_json "$TMP/out-planned" \
+  # (a skip at work: the planned flow's cancel tells the agent to go on, past the stop the forced flow asks for)
+  if [ "$SMART_COMPACT_SKIP_AT_WORK" = 0 ] && __context_json "$TMP/out-forced" && __context_json "$TMP/out-planned" \
      && __merge "$TMP/out-forced" "$TMP/out-planned" > "$TMP/out-merged" && [ -s "$TMP/out-merged" ]; then
     cat "$TMP/out-merged"
   else

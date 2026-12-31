@@ -626,12 +626,19 @@ for flow in planned forced; do
   mv -f "$T/common-helpers.sh.off" "$T/common-helpers.sh"
   ck "older-common-helpers-$flow" "rc=1 out= err=smart-compact: common-helpers.sh is older than smart-compact-common.sh" "rc=$rc out=$(cat "$T/out") err=$(cat "$T/err")"
 done
-# ... also one that lacks only the function that is checked (an earlier version deployed on its own)
+# ... also one that lacks only the newest function this library needs (an earlier version deployed on its own)
 for flow in planned forced; do
   cp "$T/common-helpers.sh" "$T/common-helpers.sh.off"; sed -i 's/^__progress_counts() {/__progress_counts_gone() {/' "$T/common-helpers.sh"
   printf '%s' '{"hook_event_name":"Stop","session_id":"s1"}' | "$BASH" "$T/hooks/smart-compact-$flow.sh" >"$T/out" 2>"$T/err"; rc=$?
   mv -f "$T/common-helpers.sh.off" "$T/common-helpers.sh"
   ck "older-common-helpers-newest-$flow" "rc=1 out= err=smart-compact: common-helpers.sh is older than smart-compact-common.sh" "rc=$rc out=$(cat "$T/out") err=$(cat "$T/err")"
+done
+# ... and one that lacks only the request account rule: it would take the pinned account for the one in use
+for flow in planned forced; do
+  cp "$T/common-helpers.sh" "$T/common-helpers.sh.off"; sed -i 's/^__request_account() {/__request_account_gone() {/' "$T/common-helpers.sh"
+  printf '%s' '{"hook_event_name":"Stop","session_id":"s1"}' | "$BASH" "$T/hooks/smart-compact-$flow.sh" >"$T/out" 2>"$T/err"; rc=$?
+  mv -f "$T/common-helpers.sh.off" "$T/common-helpers.sh"
+  ck "older-common-helpers-request-account-$flow" "rc=1 out= err=smart-compact: common-helpers.sh is older than smart-compact-common.sh" "rc=$rc out=$(cat "$T/out") err=$(cat "$T/err")"
 done
 # ... and one whose state lacks only the newest field (marker_up): the hook would neither read nor write it back
 for flow in planned forced; do

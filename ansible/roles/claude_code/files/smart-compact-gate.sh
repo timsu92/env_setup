@@ -6,13 +6,16 @@ __HELPER_PATH="$(dirname "${BASH_SOURCE[0]}")/hwap-helper.sh"
 
 # __compact_mark_spent <5|7> <account key>: the usage limit refused this session's compact, so that window of the account
 # is full, whatever cswap last read. Said the way statusline.sh says it, in the hint file the helper reads. Nothing when
-# another account is in use by now: someone switched already.
+# another account is in use by now: someone switched already. Nor while cswap's refusal of the account stands
+# (`current` ends in `rejected`): the helper counts it as used up until the real reset, and through a pin the
+# message may name the other account's window.
 __compact_mark_spent() {
-  local tag='' key='' p5 r5 p7 r7 dir tmp
+  local tag='' key='' p5 r5 p7 r7 refused='' dir tmp
   [ -x "$__HELPER_PATH" ] || return 0
-  read -r tag key p5 r5 p7 r7 _ <<<"$("$__HELPER_PATH" current 2>/dev/null)"
+  read -r tag key p5 r5 p7 r7 _ _ _ _ refused <<<"$("$__HELPER_PATH" current 2>/dev/null)"
   case "$tag" in usage|lastgood) ;; *) return 0 ;; esac
   [ "$key" != - ] && [ "$key" = "${2:-}" ] && [[ "$key" =~ ^[A-Za-z0-9._@+-]+$ ]] || return 0
+  [ "$refused" != rejected ] || return 0
   if [ "$1" = 7 ]; then p7=100; else p5=100; fi
   dir="${HWAP_HINT_DIR:-/tmp/claude-$(id -u)}"
   mkdir -p "$dir" 2>/dev/null && tmp="$(mktemp "$dir/.usage-tmp.XXXXXX" 2>/dev/null)" || return 0

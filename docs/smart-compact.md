@@ -384,7 +384,7 @@ phase `waiting` 有兩種，第二行的 Paused 文字就是分辨的方法：
    - **文字只進那個 subagent 的對話**：2.1.358 實測 (e2e 情境 `planned-sub-pause`、`planned-sub-pause-two`)，主 agent 收不到，所以這段文字不要求寫標記 (subagent 寫了也沒有作用)
    - **沒有單位的 subagent 不受影響**：例如只做 review 的 subagent 不會把單位標成做完，照常做到它自己結束
 5. **`armed` 期間持續重新評估**：之後每完成一個單位，預算仍不超過 1 就再注入一次暫停指示，因為使用者的 prompt 或 compact 可能讓 agent 忘了。主 agent 的每個 tool call 也會用不呼叫 cswap 的方式 (請求帳號加上 statusline 寫的用量 hint 檔，讀不到 hint 時才問 helper 的 `current`) 看帳號或窗口的 reset 有沒有變，有變就重新算預算。預算超過 4 (`SMART_COMPACT_CANCEL_UNITS`，例如窗口 reset 了)，或 tmux 不見了，就回到 `standby` 並注入 `SMART_COMPACT_CANCEL_TEXT`，也就是「這次的 compact 已經取消，不需要停下了…」，並說因為這次暫停而停下、單位還沒做完的 subagent 要用 `SendMessage` 叫同一個接著做，之後才回報停下的也一樣。這段文字在主 agent 沒收到過暫停指示時也看得懂，因為 subagent 的 tool call 可能在主 agent 還沒收到暫停指示時就讓流程進入又離開 `armed`。預算是 2 到 4 時維持 `armed` 但不再注入
-6. **agent 停下，`armed` → `stopped`**：`Stop` 事件時，`last_assistant_message` 最後一個非空行去掉空白後等於 `[[STOP_FOR_COMPACT]]`，而且 `background_tasks` 與 `session_crons` 都是 `[]`，phase 變成 `stopped`，第三行顯示 `[stopped]`，有 pause 旗標時改成進入 `paused` (故事 20)。少了標記或還有背景工作，就維持 `armed`。
+6. **agent 停下，`armed` → `stopped`**：`Stop` 事件時，`last_assistant_message` 最後一個非空行去掉空白後等於 `[[STOP_FOR_COMPACT]]`，而且 `background_tasks` 與 `session_crons` 都是 `[]`，phase 變成 `stopped`，第三行顯示 `[stopped]`，有 pause 旗標時改成進入 `paused` (故事 20)。少了標記或還有背景工作，就維持 `armed`
 
    取消的指示還沒送到，agent 就照原本的指示停下時，`Stop` hook 不讓它停，把取消的指示當場交給它，同一個回合接著做。需要這一條，是因為 subagent 的 tool call 算出要取消時，流程馬上回到 `standby`，而取消的指示要等主 agent 下一次呼叫 tool，或下一個回報叫醒它，才帶得出去。流程在主 agent 寫回答的途中才算出要取消的話，它可能寫上標記就停，兩者都還沒發生，這時它在等系統叫它繼續，而 `standby` 什麼都不會送，工作就停在那裡。所以 `standby` 還存著 `cancel` 時，計畫流程對有標記的 `Stop` 輸出 `additionalContext`，內容是 `SMART_COMPACT_CANCEL_TEXT`，Claude Code 收到就不結束回合，把它交給模型，畫面上顯示「Stop hook says: …」(2.1.358 實測，e2e 情境 `planned-cancel-queued-stop`)。取消是使用者在 `armed` 時下 `/smart-compact-skip` 造成的也一樣。回報在取消排進去之後才到達時，取消跟著回報送出，不必等到 `Stop` (e2e 情境 `planned-cancel-queued`、`planned-skip-queued`)。`Stop` 送出時：
    - **沒有標記時不送**：這種停止不是照指示停下，例如 agent 在問使用者問題，所以讓它停，取消留到下一次 tool call、下一次有標記的停止，或回報叫醒主 agent 的時候
@@ -459,7 +459,7 @@ compact 後的 context 大約還有 83k 到 133k (system prompt、tool 定義、
 - **沒有暫存提示 (暫存位空著)**：截下框裡每一行存進 `smart-compact-draft` (`mode=stash`)，送一次 Ctrl+S，確認框在 1 秒內變成 `empty` 或 `placeholder` 才打 `/compact`，打完等框顯示出它才按 Enter。框的內容超出畫面 (邊框上有 `↑ N more` 或 `↓ N more`) 或有 `[Pasted text …]` 時照樣按，只是存下的行不是完整原文 (`readable=0`)，之後不比對
 - **有暫存提示 (暫存位被占用)**：再按 Ctrl+S 會蓋掉使用者的暫存草稿，所以改成替使用者送出輸入框草稿，由 hook 擋下 (見下面〈送出輸入框草稿分七步，每一步先看框再按下一個鍵〉)。輸入框草稿裡有 `[Pasted text …]`、`[...Truncated text …]`、圖片 (`[Image #N]`)，或超出框的高度都照樣送，因為 Claude Code 擋下時會原樣放回 (spec F 的實測)。`smart-compact-draft` 只寫 `mode=send`，compact 之後沒有東西要比對，但被擋下的 prompt 遇到框上面有藏起來的列時不送 (見〈由使用者的 prompt 觸發時…〉的框太高)，因為使用者的暫存草稿可能接在它前面
 - **暫存位被占用而輸入框草稿以 `/` 開頭** (去掉空白與換行之後的第一個字)：按 Enter 會把它當成指令執行 (`/clear` 會清掉對話，內建指令不經過 `UserPromptSubmit`)，被擋下的 slash command 也不會放回框裡，所以不送，當成看不懂的框，交給下面〈輸入框看不懂時照常要求停下，等框看得懂才打 `/compact`〉的背景程序等使用者改掉
-- **暫存位被占用而輸入框草稿的開頭跟 handback 一樣** (例如使用者貼上別的 session 傳來的訊息原文來問)：hook 只看得到 prompt 的內容，分不出它是使用者的草稿，還是剛好同時送達的真 handback，而擋下真的 handback 會遺失內容，所以 hook 會放行，草稿就送給 model 了。控制端因此在按 Enter 之前用 hook 的同一個判斷 (`__is_handback`) 先看，一樣就不送，做法跟以 `/` 開頭時相同，草稿原樣留在框裡。開頭有空白或換行時 hook 也收得到那些空白，不會認成 handback，所以照常送出、由 hook 擋下。折疊成 `[Pasted text …]` 的貼上也照常送，因為 hook 收到的原文包在 `<pasted_content>` 裡 (都在 2.1.353 與 2.1.358 實測)。窄視窗把開頭折成幾列時，折行處有沒有空白看不出來，所以用兩種讀法各比一次 (折行處全都有空白，或全都沒有)，其中一種像 handback 就不送。開頭有的地方在空白處折行、有的在字中間折行時，兩種讀法都對不上，草稿就照送，hook 也會放行給 model。2.1.358 用 `<cross-session-message` 開頭的草稿試過，只有視窗寬 21 與 22 欄時會這樣 (18、20、23 到 28、40、100 欄都認得出來)
+- **暫存位被占用而輸入框草稿的開頭跟 handback 一樣** (例如使用者貼上別的 session 傳來的訊息原文來問)：hook 只看得到 prompt 的內容，分不出它是使用者的輸入框草稿，還是剛好同時送達的真 handback，而擋下真的 handback 會遺失內容，所以 hook 會放行，輸入框草稿就送給 model 了。控制端因此在按 Enter 之前用 hook 的同一個判斷 (`__is_handback`) 先看，一樣就不送，做法跟以 `/` 開頭時相同，輸入框草稿原樣留在框裡。開頭有空白或換行時 hook 也收得到那些空白，不會認成 handback，所以照常送出、由 hook 擋下。折疊成 `[Pasted text …]` 的貼上也照常送，因為 hook 收到的原文包在 `<pasted_content>` 裡 (都在 2.1.353 與 2.1.358 實測)。窄視窗把開頭折成幾列時，折行處有沒有空白看不出來，所以用兩種讀法各比一次 (折行處全都有空白，或全都沒有)，其中一種像 handback 就不送。開頭有的地方在空白處折行、有的在字中間折行時，兩種讀法都對不上，輸入框草稿就照送，hook 也會放行給 model。2.1.358 用 `<cross-session-message` 開頭的輸入框草稿試過，只有視窗寬 21 與 22 欄時會這樣 (18、20、23 到 28、40、100 欄都認得出來)
 - **暫存位被占用而輸入框草稿超出框高度、第一列捲出畫面** (上橫線是 `↑ N more`)：Claude Code 沒有跳到輸入框草稿開頭的鍵 (`docs/superpowers/spikes/2026-12-20-input-jump-to-start.md`)，所以照 `↑ N`、框的列數與游標所在的列算出要按幾次 Up，剛好移到第一列 (在第一列多按 Up 可能叫出歷史紀錄，所以不多按，超過 40 列時每 40 個鍵重看一次畫面再算剩下的)，讀這時看得到的列，再按 Down 移回原來那一列，原本在行尾而沒回到行尾就再按 Ctrl+E (2.1.353 實測，Up/Down 會記住原本的欄，移回時欄與捲動位置都回到原樣)。移之前畫面要相隔 0.3 秒讀兩次都一樣，使用者正在打字時一個鍵都不按，因為字會落在游標移到的那一列。移完要框上方不再有 `↑`、總列數沒變，移回後輸入框草稿要跟原本一樣 (總列數相同、兩次都看得到的列一字不差，不比游標的欄與捲動位置)，才採信讀到的結果，否則跟 pane 的鎖被別人拿著時一樣當成看不懂的框。第一列是 `[Pasted text …]` 而貼上的原文以 `/` 開頭時，Claude Code 把它當成一般 prompt (原文包在 `<pasted_content>` 裡) 送出，不當成指令 (2.1.353 實測)，所以照樣送。讀到不能送 (以 `/` 開頭，或開頭跟 handback 一樣)、超出框高度的輸入框草稿時記下畫面的樣子，60 秒內畫面一樣就不再移游標重讀 (`SMART_COMPACT_SLASH_MARK_SEC`)，免得背景程序每隔幾秒就移一次游標。送出前 (七步的第 1 步) 會再確認一次
 - **對話框開著** (`dialog`)：Ctrl+S 會讓對話框拿到焦點，打的字也會被丟掉，所以什麼都不送，hook 每 `SMART_COMPACT_BOX_POLL_SEC` 秒重看一次，等對話框關掉再照上面的規則做，claude 結束了就放棄
 - **有排隊的訊息** (`queued`)：見下面〈有排隊的訊息時照常排 `/compact`〉。框上方的 `Queued` 行不影響這裡的判斷，框裡是 `Press up to edit queued messages` 時當成空的，框裡有輸入框草稿時照上面的規則做。送出輸入框草稿時也照送 (沿用 #106)，因為排隊訊息的 `UserPromptSubmit` 在它按 Enter 時就跑完了，不會被當成輸入框草稿擋下，而 `/compact` 排在兩者後面，`ahead=1` (測試列 `send-queued-ahead`)
@@ -641,7 +641,7 @@ handback 是 Claude Code 自己送給主 agent 的 prompt，一樣會觸發 `Use
 
 ## 3. 計畫切換準備到一半時帳號到門檻，直接升級成強制切換
 
-情境是計畫流程已經在 `armed` (agent 正在做最後一個單位) 或 `stopped` (agent 已經停下，在等 `idle_prompt`)，這時帳號用量到了門檻。
+情境是計畫流程已經在 `armed` (agent 正在做手上的單位) 或 `stopped` (agent 已經停下，在等 `idle_prompt`)，這時帳號用量到了門檻。
 
 **phase 變化**：`armed` 或 `stopped` → `queued` (kind 從 `planned` 變成 `forced`) → 之後同故事 2
 
@@ -1369,7 +1369,7 @@ pid   專案      Claude                     context  cache     smart compact   
 
 ## 調整行為的常數在用到它的檔案裡，只有一個流程用的就在那個流程的 script 裡
 
-共用的常數在 `common-helpers.sh` (statusline 也讀的)、`smart-compact-common.sh`、`smart-compact-input-field.sh` (打字後等框顯示、送出輸入框草稿、讀超出框高度的輸入框草稿第一列用的) 與 `smart-compact-round.sh` (nudge 用的)，只有計畫流程或強制流程用的在 `hooks/smart-compact-planned.sh`、`hooks/smart-compact-forced.sh`，helper 的在 `hwap-helper.sh`。大多放在檔案開頭，`smart-compact-input-field.sh`、`smart-compact-round.sh` 的常數，以及 `SMART_COMPACT_TYPE_BACK_*`、`SMART_COMPACT_CONT_SETTLE_SEC`、`SMART_COMPACT_MANAGED_DIR` 放在檔案中段、用到它們的函式前面。
+共用的常數在 `common-helpers.sh` (statusline 也讀的)、`smart-compact-common.sh`、`smart-compact-input-field.sh` (打字後等框顯示、送出輸入框草稿、讀超出框高度的輸入框草稿第一列用的) 與 `smart-compact-round.sh` (nudge 用的)，只有計畫流程或強制流程用的在 `hooks/smart-compact-planned.sh`、`hooks/smart-compact-forced.sh`，只有 entry 用的在 `hooks/smart-compact.sh`，helper 的在 `hwap-helper.sh`。大多放在檔案開頭，`smart-compact-input-field.sh`、`smart-compact-round.sh` 的常數，以及 `SMART_COMPACT_SKIP_AT_WORK_SEC`、`SMART_COMPACT_TYPE_BACK_*`、`SMART_COMPACT_FOLLOWER_*`、`SMART_COMPACT_RESTORE_POLL_SEC`、`SMART_COMPACT_RESTORE_HINT_SEC`、`SMART_COMPACT_CONT_SETTLE_SEC`、`SMART_COMPACT_MANAGED_DIR` 放在檔案中段、用到它們的函式前面。
 
 | 常數 | 值 | 意義 | 位置 |
 |---|---|---|---|
@@ -1428,8 +1428,9 @@ pid   專案      Claude                     context  cache     smart compact   
 
 文字都以單引號包住，大多放在用到它的檔案開頭：
 
-- `SMART_COMPACT_PAUSE_TEXT`：計畫切換的暫停指示 (`PostToolUse` 注入)，在計畫流程
-- `SMART_COMPACT_CANCEL_TEXT`：計畫切換的取消指示，在計畫流程
+- `SMART_COMPACT_PAUSE_TEXT`：計畫切換給主 agent 的暫停指示 (`PostToolUse` 注入，回報或別的 session 的訊息叫醒主 agent 時由 `UserPromptSubmit` 帶出)，在計畫流程
+- `SMART_COMPACT_SUBAGENT_PAUSE_TEXT`：直接給剛做完單位的 subagent 的停下指示 (`PostToolUse` 注入)，在計畫流程
+- `SMART_COMPACT_CANCEL_TEXT`：計畫切換的取消指示 (`PostToolUse`、回報或訊息叫醒主 agent 的 `UserPromptSubmit`、agent 做事時下的 skip 放行的那次 `UserPromptSubmit`，或 `Stop` 注入)，在計畫流程
 - `SMART_COMPACT_PLANNED_COMPACT_TEXT`：計畫切換接在 `/compact` 後面的摘要指示，在計畫流程
 - `SMART_COMPACT_STOP_TEXT`：強制切換的停下指示 (`PreToolUse`、`PostToolUse` 或 `UserPromptSubmit` 注入)，在強制流程
 - `SMART_COMPACT_FORCED_COMPACT_TEXT`：強制切換接在 `/compact` 後面的摘要指示，在強制流程
@@ -1445,7 +1446,7 @@ pid   專案      Claude                     context  cache     smart compact   
 辨認畫面用的樣式也在 `smart-compact-common.sh` 開頭，都是 awk 的 ERE，`tests/roles/claude_code/smart-compact-e2e.sh` 用真的 Claude Code 確認：
 
 - `SMART_COMPACT_STASH_HINT_RE`：框上方橫線之上那一行的「已暫存」提示 `draft stashed`，靠右，跟其他提示用 ` · ` 連在一起 (2.1.346 量到)
-- `SMART_COMPACT_BOX_MORE_RE`：框的上下橫線裡的 `↑ N more`、`↓ N more` (例如 `─── ↑ 31 more ───`，2.1.346 量到)，表示框裡的字比框高，`❯` 那一行可能已經捲出框外。看到它時 Ctrl+S 暫存的輸入框草稿不逐行比對、送出輸入框草稿前要移游標讀第一列是不是 `/`、被擋下的 prompt 只比看得到的那段
+- `SMART_COMPACT_BOX_MORE_RE`：框的上下橫線裡的 `↑ N more`、`↓ N more` (例如 `─── ↑ 31 more ───`，2.1.346 量到)，表示框裡的字比框高，`❯` 那一行可能已經捲出框外。看到它時 Ctrl+S 暫存的輸入框草稿不逐行比對、送出輸入框草稿前要移游標讀第一列，看是不是以 `/` 開頭或開頭跟 handback 一樣、被擋下的 prompt 只比看得到的那段
 - `SMART_COMPACT_PASTED_RE`：`[Pasted text #N]` 或 `[Pasted text #N +M lines]`，只用來判斷 Ctrl+S 暫存的輸入框草稿行不完整。被擋下的 prompt 比對時認的四種 placeholder 寫在比對函式裡，不是這個常數
 - `SMART_COMPACT_DIALOG_SEND_RE`、`SMART_COMPACT_DIALOG_HINT_RE`、`SMART_COMPACT_DIALOG_FOOTER_LINES`：判斷對話框開著的兩組字，以及沒有輸入框時往上找幾行 (3)
 - `SMART_COMPACT_QUEUED_RE`、`SMART_COMPACT_QUEUED_HINT`、`SMART_COMPACT_QUEUED_BOX_RE`：判斷有排隊的訊息的三樣東西，也就是框上方的 `⎿  Queued` 行、它後面的提示 ` · ctrl+x ctrl+s to send now`，以及框裡的 `Press up to edit queued messages`
@@ -1463,7 +1464,7 @@ pid   專案      Claude                     context  cache     smart compact   
 - **貼上的內容以換行結尾時**：`<pasted_content>` 裡結尾的換行跟包裝的換行合在一起 (#102 實測)，程式放回時分不出原本有沒有那個換行，所以多行的貼上一律補一個 (單行的不補)。送出的內容跟原本一樣 ([UserPromptSubmit 拿到什麼的實測](superpowers/spikes/2026-12-19-user-prompt-submit-payload.md) 的 Q4)，只有框裡 placeholder 的行數可能多 1
 - **`[✦ Team setup guide #N]`**：沒有實測過它在原文裡對應什麼，比對時當成任意一段，所以它藏起來的內容被改過，或緊鄰它的文字被刪掉時一樣會送
 - **跨機器的協調**：cswap 的帳號是每台機器各自的，登記板只在同一台機器的 `/tmp` 裡
-- **沒有真實 session 的端到端測試**：多 session 的行為都是在 Docker 裡用 hook 的 seam 模擬的，也就是用幾個 `sleep` 程序當成活著的 session，換掉 session 紀錄與 transcript 的目錄寫出假的紀錄。沒有開兩個真的 Claude Code session 實測過一輪，真實環境的試用由使用者在部署後決定
+- **沒有用真的 session 跑完一整輪切帳號**：點名、等待、輪流 compact 與換帳號這些多 session 的行為，是在 Docker 裡用 hook 的 seam 模擬的，也就是用幾個 `sleep` 程序當成活著的 session，換掉 session 紀錄與 transcript 的目錄寫出假的紀錄。開兩個真的 Claude Code 的 e2e 情境只驗證一個 session 收到另一個傳來的訊息之後怎麼走 (例如 `nudge-peer-report`、`planned-peer-message`)，整輪的真實環境試用由使用者在部署後決定
 - **model 是否照停下的指示做**：e2e 的 Messages API 是假的，subagent 的回答照腳本走。`planned-sub-*` 情境證明的是指示出現在那個 subagent 的下一個請求、主 agent 收到它該收到的文字、`SendMessage` 叫得回同一個 subagent，沒有證明真的 model 收到後會停下並回報
 - **Claude Code 的內部行為**：session 紀錄、transcript 的 `api-request` 與 `away_summary` 紀錄、對話框的按鍵行為都沒有公開文件，是 2026-12-03 從 Claude Code 2.1.335 查到的。`history.jsonl` 的格式與 `/btw` 寫它的時機是 2026-12-12 對 2.1.336 實測的。新版本改了格式時點名會退回單一 session (故事 13)，`history.jsonl` 看不懂時 cache 熱度只看 transcript，但如果欄位還在而意思變了，可能等錯或送錯 session。回合進行中送出的 slash command 在回合結束後馬上執行，是 2026-12-31 對 2.1.358 實測的，新版本隔得更久時，做事時下的 skip 就跟停下之後才下的一樣 (故事 4)。`UserPromptSubmit` 拿到的 prompt 格式 (`<pasted_content>`、`attachments[].file_path`)、hook block 時 Claude Code 把 prompt 連 placeholder 與圖片原樣放回框裡，以及閒著時一個 `UserPromptSubmit` hook 還在跑時不跑別則 prompt 的 hook，都沒有公開文件。前兩項是 2026-12-19 對 2.1.351 實測的，最後一項是 2026-12-21 對 2.1.353 重測的 (故事 2)，e2e 在 2.1.353 都通過。新版本改了這些時，送出輸入框草稿可能放不回框裡 (hook 擋下時另存的完整 prompt 備份仍在 session 目錄)
 - **cswap 沒有公開文件的格式**：認請求帳號與判斷被拒絕時，程式讀 cswap 的 `sequence.json`、`pin-proxy/`、`pin-cleared`、設定檔，以及 `cswap list --json` 的 `usage.rejected`。role 裝的是 1.9.0 以上的版本，e2e 測的是 1.9.0。新版本改了前幾個檔案而讓程式認不出來時，會退回讀 `~/.claude.json` 的帳號，釘帳號時那是釘住的帳號。不再給 `usage.rejected` 時，就看不出帳號剛被拒絕

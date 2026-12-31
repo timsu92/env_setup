@@ -1961,6 +1961,173 @@ s_compact_retry_succeeds() {
   eq "the account was switched once" 1 "$(switched)"
 }
 
+# ---- planned flow with subagents that do units ----
+# _progress <unit>...: a progress file that lists these units, and the log.sh that adds its rows. Sets PRG and LOG_SH.
+_progress() {
+  local u
+  mkdir -p "$E/pstack" "$HOME/work/.problem-router/progress"
+  PRG="$HOME/work/.problem-router/progress/e2e.tsv" LOG_SH="$E/pstack/log.sh"
+  cat > "$LOG_SH" <<'LOG'
+#!/usr/bin/env bash
+f="$1"; shift
+{ date +%s | tr -d '\n'; printf '\t%s' "$@"; echo; } >> "$f"
+LOG
+  for u in "$@"; do bash "$LOG_SH" "$PRG" "$u" listed why evidence todo; done
+}
+# one answer of the fake model each: _text <text> [<delay>], _cmd <command> [<delay>]; _done <unit> [<delay>]: the
+# command that marks the unit done; _starts <name> <prompt>: a background subagent; _sends <name> <message>
+_text() { jq -nc --arg t "$1" --argjson d "${2:-0}" '{delay: $d, text: $t}'; }
+_cmd() { jq -nc --arg c "$1" --argjson d "${2:-0}" '{delay: $d, tool_cmd: $c}'; }
+_done() { _cmd "bash $LOG_SH $PRG $1 did why evidence 'done: checked'" "${2:-0}"; }
+_starts() { jq -nc --arg n "$1" --arg p "$2" '{delay: 0, tool_name: "Agent", tool_input: {prompt: $p, description: $n, name: $n, subagent_type: "general-purpose", run_in_background: true}}'; }
+_sends() { jq -nc --arg n "$1" --arg m "$2" '{delay: 0, tool_name: "SendMessage", tool_input: {to: $n, summary: "go on", message: $m}}'; }
+_list() { printf '%s\n' "$@" | jq -sc .; }
+# _script <the main agent's answers> <{"<word of a subagent's prompt>": its answers}>, with a context large enough to arm
+_script() { ctl "$(jq -nc --argjson a "$1" --argjson j "$2" '{input_tokens: 210000, answers: $a, job_answers: $j}')"; }
+# _sub_session <unit>...: an idle session with these units listed. At the usage and unit cost set here a finished unit
+# leaves no budget on this account, and the idle one, which the planned query can switch to, has a budget of 2
+_sub_session() {
+  e2e_setup
+  jq '.messageIdleNotifThresholdMs = 5000' "$HOME/.claude.json" > "$E/c.json" && mv "$E/c.json" "$HOME/.claude.json"
+  e2e_launch || return 1
+  big_context
+  f="$(ls /tmp/claude-"$(id -u)"/*/*/smart-compact-state)"
+  e2e_usage 60; _unit_cost 40
+  mkdir -p "$HOME/.local/share/claude-swap/configs"
+  local n
+  for n in 1 2; do
+    printf '{"oauthAccount":{"userRateLimitTier":"default_claude_max_5x"}}\n' > "$HOME/.local/share/claude-swap/configs/.claude-config-$n-e2e.json"
+  done
+  _progress "$@"
+}
+# _heard <who> <text>...: how many requests of one agent hold every <text>; <who> is the JOB... of a subagent's prompt,
+# or main
+_heard() {
+  python3 - "$E/requests.log" "$@" <<'PY'
+import json, re, sys
+n = 0
+for line in open(sys.argv[1], encoding="utf-8"):
+    b = json.loads(line).get("body")
+    if not isinstance(b, dict) or not b.get("tools"):
+        continue
+    msgs = b.get("messages") or []
+    job = re.search(r"JOB[A-Z]+", json.dumps(msgs[:1], ensure_ascii=False))
+    if (job.group(0) if job else "main") == sys.argv[2] and all(t in json.dumps(msgs, ensure_ascii=False) for t in sys.argv[3:]):
+        n += 1
+print(n)
+PY
+}
+_has_heard() { [ "$(_heard "$1" "$2")" -ge 1 ]; }
+# _times <who> <text>: how often <text> is in that agent's longest conversation
+_times() {
+  python3 - "$E/requests.log" "$1" "$2" <<'PY'
+import json, re, sys
+most = 0
+for line in open(sys.argv[1], encoding="utf-8"):
+    b = json.loads(line).get("body")
+    if not isinstance(b, dict) or not b.get("tools"):
+        continue
+    msgs = b.get("messages") or []
+    job = re.search(r"JOB[A-Z]+", json.dumps(msgs[:1], ensure_ascii=False))
+    if (job.group(0) if job else "main") == sys.argv[2]:
+        most = max(most, json.dumps(msgs, ensure_ascii=False).count(sys.argv[3]))
+print(most)
+PY
+}
+# _said <text>: a turn of the main agent ended with it
+_said() { events Stop .last_assistant_message | grep -qF "\"$1\""; }
+_main_tools() { events PostToolUse 'select(.agent_id == null) | .tool_name' | tr -d '"' | paste -sd' '; }
+_agent_of() { events PostToolUse "select((.tool_input.command // \"\") | contains(\"$1\")) | .agent_id" | tail -n1; }
+# The subagent is told to stop between two units; the main agent that only waits for it is told by the report that wakes
+# it, stops, is compacted, and sends the same subagent on.
+s_planned_sub_pause() {
+  local f PRG LOG_SH sub pause
+  _sub_session 7.1 7.2 || return
+  sub="$(H SMART_COMPACT_SUBAGENT_PAUSE_TEXT)" pause="$(H SMART_COMPACT_PAUSE_TEXT)"
+  _script "$(_list "$(_starts worker-a 'SUBJOB JOBALPHA: do the units 7.1 and 7.2')" "$(_text waiting)" \
+      "$(_text "$MARK")" "$(_sends worker-a 'RESUME do 7.2')" "$(_text sent)" "$(_text 'all done')")" \
+    "{\"JOBALPHA\": $(_list "$(_done 7.1 5)" "$(_text 'REPORT 7.1 done, 7.2 left, paused as the system asked' 2)" \
+      "$(_done 7.2)" "$(_text 'REPORT 7.2 done')")}"
+  submit "start the work"
+  ok "compacted" wait_event 90 PostCompact 1
+  ok "繼續 went out after the compact" e2e_wait 30 _cont_sent
+  ok "the main agent heard the second report" e2e_wait 40 _said 'all done'
+  e2e_wait 20 idle
+  snap after
+  ok "the subagent got the text after its unit" _has_heard JOBALPHA "$sub"
+  eq "the main agent never got the subagent's text" 0 "$(_heard main "$sub")"
+  ok "the main agent got the pause request with the report" _has_heard main "$pause"
+  eq "it made no tool call while it waited" "Agent SendMessage" "$(_main_tools)"
+  ok "the same subagent did the next unit" test -n "$(_agent_of ' 7.1 ')" -a "$(_agent_of ' 7.1 ')" = "$(_agent_of ' 7.2 ')"
+  ok "it did that in the transcript that was told to stop" test "$(_heard JOBALPHA "$sub" 'RESUME do 7.2')" -ge 1
+  eq "it was told once, not again after the switch" 1 "$(_times JOBALPHA "$sub")"
+  ok "the compact is told to keep the stopped subagent" grep -qF '停下、等著接續的 subagent' <(grep 'TEXT ONLY' "$E/requests.log")
+  eq "compacted once, switched once" "1 1" "$(compacts) $(switched)"
+}
+# The report comes while the main agent is still writing its answer.
+s_planned_sub_pause_busy_main() {
+  local f PRG LOG_SH sub pause
+  _sub_session 7.1 7.2 || return
+  sub="$(H SMART_COMPACT_SUBAGENT_PAUSE_TEXT)" pause="$(H SMART_COMPACT_PAUSE_TEXT)"
+  _script "$(_list "$(_starts worker-a 'SUBJOB JOBALPHA: do the units 7.1 and 7.2')" "$(_text waiting 8)" \
+      "$(_text "$MARK")" "$(_sends worker-a 'RESUME do 7.2')" "$(_text sent)" "$(_text 'all done')")" \
+    "{\"JOBALPHA\": $(_list "$(_done 7.1 1)" "$(_text 'REPORT 7.1 done, 7.2 left, paused as the system asked' 1)" \
+      "$(_done 7.2)" "$(_text 'REPORT 7.2 done')")}"
+  submit "start the work"
+  ok "compacted" wait_event 90 PostCompact 1
+  ok "the main agent heard the second report" e2e_wait 60 _said 'all done'
+  snap after
+  ok "the subagent got the text after its unit" _has_heard JOBALPHA "$sub"
+  ok "the main agent got the pause request" _has_heard main "$pause"
+  eq "compacted once, switched once" "1 1" "$(compacts) $(switched)"
+}
+# Two subagents finish a unit at about the same time and each is told; one that only reads the progress file is not.
+s_planned_sub_pause_two() {
+  local f PRG LOG_SH sub
+  _sub_session 7.1 7.2 8.1 8.2 || return
+  sub="$(H SMART_COMPACT_SUBAGENT_PAUSE_TEXT)"
+  _script "$(_list "$(_starts worker-a 'SUBJOB JOBALPHA: do the units 7.1 and 7.2')" \
+      "$(_starts worker-b 'SUBJOB JOBBETA: do the units 8.1 and 8.2')" \
+      "$(_starts reviewer 'SUBJOB JOBGAMMA: read the progress file')" "$(_text waiting)")" \
+    "{\"JOBALPHA\": $(_list "$(_done 7.1 6)" "$(_text 'REPORT alpha paused' 1)"),
+      \"JOBBETA\": $(_list "$(_done 8.1 6)" "$(_text 'REPORT beta paused' 1)"),
+      \"JOBGAMMA\": $(_list "$(_cmd "tail -n 2 $PRG; cat $LOG_SH" 9)" "$(_cmd 'echo still reading' 1)" "$(_text 'REPORT gamma read it')")}"
+  submit "start the work"
+  ok "all three reported" e2e_wait 60 _has_heard main 'REPORT gamma read it'
+  e2e_wait 20 _has_heard main 'REPORT alpha paused'
+  e2e_wait 20 _has_heard main 'REPORT beta paused'
+  sleep 2
+  snap after
+  ok "the first worker was told" _has_heard JOBALPHA "$sub"
+  ok "the second worker was told" _has_heard JOBBETA "$sub"
+  eq "the reader was told nothing" 0 "$(_heard JOBGAMMA "$sub")"
+  ok "the reader did use its tools after the flow armed" test "$(_agent_of 'still reading')" != ''
+  ok "the main agent got the pause request" _has_heard main "$(H SMART_COMPACT_PAUSE_TEXT)"
+  eq "no marker, so no compact" "0 0" "$(compacts) $(switched)"
+}
+# The user skips after the subagent was told: the main agent gets the cancel with the report and sends the same one on.
+s_planned_sub_skip() {
+  local f PRG LOG_SH sub cancel
+  _sub_session 7.1 7.2 || return
+  sub="$(H SMART_COMPACT_SUBAGENT_PAUSE_TEXT)" cancel="$(H SMART_COMPACT_CANCEL_TEXT)"
+  _script "$(_list "$(_starts worker-a 'SUBJOB JOBALPHA: do the units 7.1 and 7.2')" "$(_text waiting)" \
+      "$(_sends worker-a 'RESUME do 7.2')" "$(_text sent)" "$(_text 'all done')")" \
+    "{\"JOBALPHA\": $(_list "$(_done 7.1 5)" "$(_text 'REPORT 7.1 done, 7.2 left, paused as the system asked' 12)" \
+      "$(_done 7.2)" "$(_text 'REPORT 7.2 done')")}"
+  submit "start the work"
+  ok "the subagent got the text after its unit" e2e_wait 40 _has_heard JOBALPHA "$sub"
+  e2e_wait 10 idle
+  submit "/smart-compact-skip"
+  ok "the skip was taken while the subagent was still writing its report" e2e_wait 8 _state_has '^pending_inject=cancel$'
+  ok "the main agent heard the second report" e2e_wait 60 _said 'all done'
+  e2e_wait 20 idle
+  snap after
+  ok "the main agent got the cancel with the report" _has_heard main "$cancel"
+  eq "it never got a pause request" 0 "$(_heard main "$(H SMART_COMPACT_PAUSE_TEXT)")"
+  ok "the same subagent did the next unit" test -n "$(_agent_of ' 7.1 ')" -a "$(_agent_of ' 7.1 ')" = "$(_agent_of ' 7.2 ')"
+  eq "not told to stop again, not compacted, not switched" "1 0 0" "$(_times JOBALPHA "$sub") $(compacts) $(switched)"
+}
+
 case "$SCEN" in
   list) declare -F | sed -n 's/^declare -f s_//p' | tr _ - ;;
   '') echo "usage: scenarios.sh <name>|list" >&2; exit 2 ;;

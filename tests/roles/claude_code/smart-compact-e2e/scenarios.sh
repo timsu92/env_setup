@@ -2204,8 +2204,8 @@ _accounts() {
     printf '{"oauthAccount":{"userRateLimitTier":"default_claude_max_5x"}}\n' > "$HOME/.local/share/claude-swap/configs/.claude-config-$n-e2e.json"
   done
 }
-# _used <percent>: what the active account has used of its 5-hour window by now
-_used() { jq --argjson p "$1" '(.accounts[] | select(.active)).usage.fiveHour.pct = $p' "$E/cswap.json" > "$E/used.json" && mv "$E/used.json" "$E/cswap.json"; }
+# _spend: a unit's work, 15 % more of the active account's 5-hour window
+_spend() { jq '(.accounts[] | select(.active)).usage.fiveHour.pct += 15' "$E/cswap.json" > "$E/spend.json" && mv "$E/spend.json" "$E/cswap.json"; }
 _active() { jq '.accounts[] | select(.active).number' "$E/cswap.json"; }
 # _gated <gate> <answer>: the answer is held until _go <gate>; _at <gate> <step>: waits until the fake API holds it
 _gated() { jq -c --arg g "$1" '. + {gate: $g}' <<< "$2"; }
@@ -2313,29 +2313,31 @@ s_planned_from_empty() {
       "$(_gated one "$(_done 7.2)")" \
       "$(_gated two "$(_starts worker-a 'SUBJOB JOBALPHA: do the units from 7.3 on')")" \
       "$(_text waiting)" \
-      "$(_gated told "$(_text "$MARK")")" \
+      "$(_gated told "$(_text "$MARK" 1)")" \
       "$(_gated switched "$(_cmd "cat $PRG")")" \
       "$(_sends worker-a 'RESUME do 7.5')" "$(_text sent)" "$(_text 'all done')")" \
     "{\"JOBALPHA\": $(_list "$(_done 7.3)" "$(_gated three "$(_done 7.4)")" \
       "$(_gated four "$(_text 'REPORT 7.4 done, 7.5 and 7.6 left, paused as the system asked')")" \
       "$(_gated resumed "$(_done 7.5)")" "$(_gated five "$(_text 'REPORT 7.5 done')")")}"
+  # (the marker's answer takes a second: the statusline reads a turn that starts and ends within one as still running,
+  # and line 2 then has Claude Code's own usage, which the fake API does not send)
   jq -c '. + {compact_gate: "compacting"}' "$E/ctl.json" > "$E/ctl.new" && mv "$E/ctl.new" "$E/ctl.json"
   submit "start the work"
 
-  # the units are listed, then finished one by one, each after it used 15 % of the window
+  # the units are listed, then done one by one
   _at listed 'six units listed' || return
   _step 01-listed '📋 6 left · budget ?' plain
-  _used 35; _go listed
+  _spend; _go listed
   _at one '7.1 done' || return
   _step 02-done-7.1 '📋 5 left · budget ?' plain
-  _used 50; _go one
+  _spend; _go one
   _at two '7.2 done' || return
   _step 03-done-7.2 '📋 4 left · budget 3' plain
-  _used 65; _go two
+  _spend; _go two
   _at three '7.3 done' || return
   _step 04-done-7.3 '📋 3 left · budget 2' orange
   eq "with a budget of 2 or more nobody is told to stop" "0 0 0" "$(_heard main "$pause") $(_heard JOBALPHA "$sub") $(compacts)"
-  _used 80; _go three
+  _spend; _go three
 
   # a budget of 1: the subagent that finished the unit is told to stop, the main agent with its report
   _at four '7.4 done' || return
@@ -2364,7 +2366,7 @@ s_planned_from_empty() {
   _at resumed 'the subagent sent on' || return
   _screen 10-sent-on
   ok "the main agent read 7.4 as done in the progress file" _has_heard main '7.4\tdid'
-  _used 15; _go resumed
+  _spend; _go resumed
   _at five '7.5 done' || return
   _step 11-done-7.5 '📋 1 left · budget 5' plain
   _go five

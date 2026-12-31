@@ -791,7 +791,7 @@ _unit_cost() {
   printf '1\tL\t1\t%s\t10\t0\t10\t0\t0\t%s\t-\t1\t10\t0\t1\t10\t0\n' "$key" "$1" > "$(dirname "$(dirname "$f")")/smart-compact-unit-history"
 }
 # _answers <seconds:marker|text:...|tool:...|bg:...|agent:...>...: the agent's answers from now on, the last one again and
-# again (a tool call, one in the background, a background subagent with that prompt); _sub_answers: that subagent's
+# again (a tool call, one in the background, a background subagent with that prompt); the answers of job_answers stay
 MARK='[[STOP_FOR_COMPACT]]'
 _answer_list() {
   local a w
@@ -808,8 +808,7 @@ _answer_list() {
   done | jq -sc .
 }
 _put_ctl() { jq -c --argjson a "$(_answer_list "${@:2}")" --argjson t "${TOKENS:-50}" "$1" "$E/ctl.json" > "$E/ctl.new" && mv "$E/ctl.new" "$E/ctl.json"; }
-_answers() { _put_ctl '{input_tokens: $t, answers: $a, sub_answers: (.sub_answers // [])}' "$@"; }
-_sub_answers() { _put_ctl '. + {sub_answers: $a}' "$@"; }
+_answers() { _put_ctl '{input_tokens: $t, answers: $a, job_answers: (.job_answers // {})}' "$@"; }
 _armed() { { cat "$f"; printf '%s\n' phase=armed kind=planned "phase_at=$(date +%s)" "$@"; } > "$f.tmp" && mv "$f.tmp" "$f"; }
 _told() { req_has "$(H SMART_COMPACT_CANCEL_TEXT)"; }
 _not_told() { ! _told; }
@@ -1073,8 +1072,8 @@ s_planned_skip_done_then_resume() {
   local f n
   _turn_session || return
   { cat "$f"; printf '%s\n' phase=standby kind=; } > "$f.tmp" && mv "$f.tmp" "$f"
-  _sub_answers "0:bg:sleep 2" "14:tool:echo sub" "3:text:sub done"
-  _answers "0:agent:SUBJOB one" 9:text:hello 0:text:ok
+  _put_ctl '. + {job_answers: {JOBALPHA: $a}}' "0:bg:sleep 2" "14:tool:echo sub" "3:text:sub done"
+  _answers "0:agent:JOBALPHA one" 9:text:hello 0:text:ok
   n="$(nevents Stop)"
   submit "work"; sleep 3; _queue "do the docs too"
   wait_event 40 Stop $((n + 3)) || bad "$SCEN" "Stop" "the subagent did not come back"
@@ -1091,6 +1090,7 @@ s_planned_skip_done_then_resume() {
   snap stopped
   ok "the agent stopped as it was told" test "$(nevents Stop) $(_last_stop) $(state | grep -x -e phase=stopped)" = "$((n + 1)) $MARK false phase=stopped"
   ok "nobody told it of a cancel" _not_told
+  eq "the subagent had its own answers" 'sleep 2,echo sub' "$(events PostToolUse 'select(.agent_id != null) | .tool_input.command' | tr -d '"' | paste -sd,)"
 }
 s_planned_skip_midturn_window() {
   local f n was
@@ -2106,7 +2106,7 @@ s_planned_sub_pause() {
   local f PRG sub pause
   _sub_session 7.1 7.2 || return
   sub="$(H SMART_COMPACT_SUBAGENT_PAUSE_TEXT)" pause="$(H SMART_COMPACT_PAUSE_TEXT)"
-  _script "$(_list "$(_starts worker-a 'SUBJOB JOBALPHA: do the units 7.1 and 7.2')" "$(_text waiting)" \
+  _script "$(_list "$(_starts worker-a 'JOBALPHA: do the units 7.1 and 7.2')" "$(_text waiting)" \
       "$(_text "$MARK")" "$(_sends worker-a 'RESUME do 7.2')" "$(_text sent)" "$(_text 'all done')")" \
     "{\"JOBALPHA\": $(_list "$(_done 7.1 5)" "$(_text 'REPORT 7.1 done, 7.2 left, paused as the system asked' 2)" \
       "$(_done 7.2)" "$(_text 'REPORT 7.2 done')")}"
@@ -2131,7 +2131,7 @@ s_planned_sub_pause_busy_main() {
   local f PRG sub pause
   _sub_session 7.1 7.2 || return
   sub="$(H SMART_COMPACT_SUBAGENT_PAUSE_TEXT)" pause="$(H SMART_COMPACT_PAUSE_TEXT)"
-  _script "$(_list "$(_starts worker-a 'SUBJOB JOBALPHA: do the units 7.1 and 7.2')" "$(_text waiting 8)" \
+  _script "$(_list "$(_starts worker-a 'JOBALPHA: do the units 7.1 and 7.2')" "$(_text waiting 8)" \
       "$(_text "$MARK")" "$(_sends worker-a 'RESUME do 7.2')" "$(_text sent)" "$(_text 'all done')")" \
     "{\"JOBALPHA\": $(_list "$(_done 7.1 1)" "$(_text 'REPORT 7.1 done, 7.2 left, paused as the system asked' 1)" \
       "$(_done 7.2)" "$(_text 'REPORT 7.2 done')")}"
@@ -2148,9 +2148,9 @@ s_planned_sub_pause_two() {
   local f PRG sub
   _sub_session 7.1 7.2 8.1 8.2 || return
   sub="$(H SMART_COMPACT_SUBAGENT_PAUSE_TEXT)"
-  _script "$(_list "$(_starts worker-a 'SUBJOB JOBALPHA: do the units 7.1 and 7.2')" \
-      "$(_starts worker-b 'SUBJOB JOBBETA: do the units 8.1 and 8.2')" \
-      "$(_starts reviewer 'SUBJOB JOBGAMMA: read the progress file')" "$(_text waiting)")" \
+  _script "$(_list "$(_starts worker-a 'JOBALPHA: do the units 7.1 and 7.2')" \
+      "$(_starts worker-b 'JOBBETA: do the units 8.1 and 8.2')" \
+      "$(_starts reviewer 'JOBGAMMA: read the progress file')" "$(_text waiting)")" \
     "{\"JOBALPHA\": $(_list "$(_done 7.1 6)" "$(_text 'REPORT alpha paused' 1)"),
       \"JOBBETA\": $(_list "$(_done 8.1 6)" "$(_text 'REPORT beta paused' 1)"),
       \"JOBGAMMA\": $(_list "$(_cmd "tail -n 2 $PRG; cat $LOG_SH" 9)" "$(_cmd 'echo still reading' 1)" "$(_text 'REPORT gamma read it')")}"
@@ -2172,7 +2172,7 @@ s_planned_sub_skip() {
   local f PRG sub cancel
   _sub_session 7.1 7.2 || return
   sub="$(H SMART_COMPACT_SUBAGENT_PAUSE_TEXT)" cancel="$(H SMART_COMPACT_CANCEL_TEXT)"
-  _script "$(_list "$(_starts worker-a 'SUBJOB JOBALPHA: do the units 7.1 and 7.2')" "$(_text waiting)" \
+  _script "$(_list "$(_starts worker-a 'JOBALPHA: do the units 7.1 and 7.2')" "$(_text waiting)" \
       "$(_sends worker-a 'RESUME do 7.2')" "$(_text sent)" "$(_text 'all done')")" \
     "{\"JOBALPHA\": $(_list "$(_done 7.1 5)" "$(_text 'REPORT 7.1 done, 7.2 left, paused as the system asked' 12)" \
       "$(_done 7.2)" "$(_text 'REPORT 7.2 done')")}"
@@ -2319,7 +2319,7 @@ s_planned_from_empty() {
   _script "$(_list "$(_cmd "$list")" \
       "$(_gated listed "$(_done 7.1)")" \
       "$(_gated one "$(_done 7.2)")" \
-      "$(_gated two "$(_starts worker-a 'SUBJOB JOBALPHA: do the units from 7.3 on')")" \
+      "$(_gated two "$(_starts worker-a 'JOBALPHA: do the units from 7.3 on')")" \
       "$(_text waiting)" \
       "$(_gated told "$(_text "$MARK" 1)")" \
       "$(_gated switched "$(_cmd "cat $PRG")")" \

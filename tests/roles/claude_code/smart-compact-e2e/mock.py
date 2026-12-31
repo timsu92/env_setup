@@ -15,9 +15,8 @@ object per line ({"ts", "path", "body"}). <dir>/ctl.json is re-read on every req
                {"text": ...}, {"tool_cmd": ...} or {"tool_name": ..., "tool_input": ...}, each with its own "delay"
                and "gate" (hold it until that file appears in <dir>; tool_gate and result_gate then do not apply to it).
                Another list starts at its first. Not for a peer that is told to SENDREPORT, which reads the same file
-  sub_answers  the same for a subagent whose prompt contains SUBJOB
-  job_answers  {"<word>": [...]}: the same for a subagent whose prompt contains <word>, each list on its own; it
-               goes before sub_answers, so that subagents running at once do not take each other's answers
+  job_answers  {"<word>": [...]}: the same for a subagent whose prompt contains <word>, each list on its own, so that
+               subagents running at once do not take each other's answers
   compact_delay seconds before the summary
   compact_gate hold the summary until this file appears in <dir>
   compact_error a compact request answers 429 with this message (the usage limit), not retried
@@ -127,8 +126,7 @@ class H(BaseHTTPRequestHandler):
                               429, [("x-should-retry", "false")])
         answer = None
         first = json.dumps((body.get("messages") or [None])[0])
-        kind = "sub_answers" if "SUBJOB" in first else "answers"
-        answers = c.get(kind)
+        kind, answers = "answers", c.get("answers")
         for word, own in (c.get("job_answers") or {}).items():
             if word in first:
                 kind, answers = "job:" + word, own

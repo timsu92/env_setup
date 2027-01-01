@@ -1529,6 +1529,20 @@ for done_before in "" 1; do
   ck "dropped-history-only-done-done-again [${done_before:+counted}]" "armed pause" "$(st phase) $(said)"
 done
 
+# the session's first count of a file the history has no line of, while another subagent counts it too: that call
+# has no count to compare either, so it records a baseline and says nothing
+for w in helper lock; do
+  for other in "listed|#9.5|ran armed pause" "sent-back|#9.3|ran standby nothing"; do
+    IFS='|' read -r l unit want <<< "$other"
+    units 2; dropped_history; set_state phase=standby cheap_obs="$OBS_A"
+    plog "$PRG" '#9.3' 'done: ok'
+    second "bash $LOG_SH '$PRG' '$unit' a b c todo"
+    ti="$(cmd_json "$(logrow '#9.3' 'done: ok')")"
+    if [ $w = helper ]; then STUB_SIDE="$IN_HELPER" ptu Bash "$ti"; else PATH="$T/histbin:$PATH" ptu Bash "$ti"; fi
+    ck "dropped-history-$l-meanwhile [$w]" "$want" "$([ -d "$T/second-ran" ] && echo ran) $(st phase) $(said)"
+  done
+done
+
 # one completion seen twice is recorded once; a lower count (a recreated file) is a baseline
 seed - 1; units 2; set_state phase=standby
 wrote

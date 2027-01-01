@@ -952,19 +952,17 @@ __stored_suppress_holds() {
 # __units_due <progress file>: counts its done units into done, and sets record=1 when the history has another count to
 # get, completion=1 too when a unit was completed: the done count grew past the history and past progress_done, so one
 # the history skipped is not evaluated again on every call. A lower count (a unit sent back, a recreated file) is a new
-# baseline, once. record and completion are 0 otherwise. zero=1 for a count of 0 that neither has: the caller remembers
-# it, so that the first done unit shows in the count alone. It is not remembered while the history has a line of the
-# file, so that a first write which sends the only done unit back is recorded. A first count that already finds done
-# units and no line of the file (they are dropped among all files' newest) cannot show that one was completed: the
-# command or the newest unit row has to, and it is a baseline otherwise. Reads the state the caller just read into SC_*;
-# done, record, completion, zero and hist are the caller's.
+# baseline, once. record and completion are 0 otherwise. unseen=1 when neither the history nor progress_done has a
+# count of the file. A first count that then finds done units (their lines are dropped among all files' newest, or none
+# was recorded yet) cannot show that one was completed: the command or the newest unit row has to, and it is a baseline
+# otherwise. Reads the state the caller just read into SC_*; done, record, completion, unseen and hist are the caller's.
 __units_due() {
   local latest
   record=0 completion=0
   read -r done _ <<< "$(__progress_counts "$1")"
   latest="$(__history_latest "$hist" "$1" | awk -F'\t' '{ print $3 }')"
   case "$latest" in *[!0-9]*) latest='' ;; esac
-  [ "$done" != 0 ] || [ -n "$latest$SC_progress_done" ] || zero=1
+  [ -n "$latest$SC_progress_done" ] || unseen=1
   if [ "$done" -ge 1 ] && { [ -z "$latest" ] || [ "$done" -gt "$latest" ]; } && [ "$done" -gt "${SC_progress_done:--1}" ]; then
     completion=1 record=1
     if [ -z "$latest$SC_progress_done" ] && ! __marked_done "$1" && [[ "$(__progress_counts "$1" '*')" != *new ]]; then
@@ -976,7 +974,7 @@ __units_due() {
 }
 
 __on_post_tool_use() {
-  local sub=0 PEND='' mention=0 progress hist='' done record=0 completion=0 zero=0 weigh=0 d0 res sw first=0 own=0 tell=0
+  local sub=0 PEND='' mention=0 progress hist='' done record=0 completion=0 unseen=0 found='' still weigh=0 d0 res sw first=0 own=0 tell=0
   local seen changed=0 acc budget n bwin backend key r5 r7 tol='' text='' kind='' again=0 ready FOUND='' LOGGED=
   [ -n "$(__hook_field agent_id)" ] && sub=1
   __state_read "$SDIR"
@@ -1004,7 +1002,10 @@ __on_post_tool_use() {
   if [ "$mention" = 1 ] && [ -n "$progress" ] && [ -r "$progress" ]; then
     hist="$(__hist_of "$(dirname "$progress")")"
     [ "$hist" = /dev/null ] || __units_due "$progress"
-    if [ "$zero" = 1 ] && __lock "$LOCK"; then
+    [ "$unseen" = 0 ] || [ "$completion" = 0 ] || found="$done"
+    # (a 0 is remembered so that the first done unit shows in the count alone; not while the history has a line of the
+    # file, so that a first write which sends the only done unit back is recorded)
+    if [ "$unseen" = 1 ] && [ "$done" = 0 ] && __lock "$LOCK"; then
       __state_read "$SDIR"
       # (another call may have counted the file or moved the session meanwhile)
       if [ "$SC_progress" = "$progress" ] && [ -z "$SC_progress_done" ]; then
@@ -1045,6 +1046,13 @@ __on_post_tool_use() {
       __state_write "$SDIR"
       __unlock
     fi
+  fi
+
+  # A call that counted the file meanwhile had no count of it either, so it may have recorded this completion as a
+  # baseline without saying anything. A unit sent back meanwhile lowers the count and completes nothing.
+  if [ -n "$found" ]; then
+    read -r still _ <<< "$(__progress_counts "$progress")"
+    [ "$still" -lt "$found" ] || completion=1
   fi
 
   # A subagent's call cannot carry text to the main agent, so that text is queued in pending_inject.

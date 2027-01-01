@@ -952,7 +952,9 @@ __stored_suppress_holds() {
 # __units_due <progress file>: counts its done units into done, and sets record=1 when the history has another count to
 # get, completion=1 too when a unit was completed: the done count grew past the history and past progress_done, so one
 # the history skipped is not evaluated again on every call. A lower count (a unit sent back, a recreated file) is a new
-# baseline, once. Both are 0 otherwise. progress_done is empty, not 0, until this session has had a count of this file
+# baseline, once. With no count of the file in the history (its lines are dropped among all files' newest) or in
+# progress_done, the counts cannot show that a unit was completed: the command or the newest unit row has to, and it is
+# a baseline otherwise. Both are 0 otherwise. progress_done is empty, not 0, until this session has had a count of this file
 # to record, so that a first write which sends the only done unit back is recorded. Reads the state the caller just read
 # into SC_*; done, record, completion and hist are the caller's.
 __units_due() {
@@ -963,7 +965,10 @@ __units_due() {
   case "$latest" in *[!0-9]*) latest='' ;; esac
   if [ "$done" -ge 1 ] && { [ -z "$latest" ] || [ "$done" -gt "$latest" ]; } && [ "$done" -gt "${SC_progress_done:--1}" ]; then
     completion=1 record=1
-  elif [ -n "$latest" ] && [ "$done" -lt "$latest" ] && [ "$done" != "$SC_progress_done" ]; then
+    if [ -z "$latest$SC_progress_done" ] && ! __marked_done "$1" && [[ "$(__progress_counts "$1" '*')" != *new ]]; then
+      completion=0
+    fi
+  elif [ "$done" -lt "${latest:-${SC_progress_done:-0}}" ] && [ "$done" != "$SC_progress_done" ]; then
     record=1
   fi
 }

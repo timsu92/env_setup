@@ -567,7 +567,7 @@ __phase_display() {
 # no trailing newline; "0 0 0" when unreadable. A unit row has log.sh's six cells, the id
 # <ticket>.<number> as its phase and todo, done or dropped as the first word of its result; an id's last
 # row wins, and any other row (a second header too) is a decision record. With <id>, a fourth word "new" when the
-# last row of that unit marked it done and the one before had not.
+# last row of that unit marked it done and the one before had not; the <id> '*' is the unit of the newest unit row.
 __progress_counts() {
   [ -f "${1:-}" ] && [ -r "$1" ] || { printf '0 0 0'; return 0; }
   # The extra tab gives a last row whose newline is not written yet a seventh cell, so it does not count.
@@ -577,9 +577,11 @@ __progress_counts() {
       if (!match($6, /^(todo|done|dropped)/)) next
       if (substr($6, RLENGTH + 1) ~ /^-?[A-Za-z0-9_]/) next
       if ($2 "" == want) was = state[$2]
+      newest = $2; before = state[$2]
       state[$2] = substr($6, 1, RLENGTH)
     }
     END {
+      if (want == "*") { want = newest; was = before }
       for (id in state) { n[state[id]]++; units++ }
       printf "%d %d %d", n["done"], n["todo"], units
       if (state[want] == "done" && was != "done") printf " new"

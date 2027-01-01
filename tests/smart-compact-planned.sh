@@ -1273,6 +1273,61 @@ no_stdout "read-armed-quiet"
 units 2; units 4 "$OTHER"; seed 40 1; set_state phase=standby progress="$PRGP" progress_done=1
 ptu Bash "$(cmd_json "bash $LOG_SH '$PRG' $ROW; tail -n 5 '$OTHER'")"
 ck "read-and-write" "armed $PRGP 2 0" "$(st phase) $(st progress) $(hlast "$PRGP" 3) $(hl "$OTHERP")"
+
+# ---- a history with no line of our file ----
+# It keeps SMART_COMPACT_HISTORY_PER_ACCOUNT lines per account for all files together, so ours can be dropped while the
+# file still has done units. Only the call says then whether it completed one.
+# dropped_history: 20 lines of other files, none of ours, for a budget of 1
+dropped_history() {
+  local i
+  mkdir -p "$(dirname "$RHIST")"
+  for i in $(seq 20); do
+    printf '%s\tL%s\t1\tKEY1\t10\t%s\t10\t%s\t0\t31.333\t-\t1\t10\t%s\t1\t10\t%s\n' "$i" "$i" $R5 $R7 $R5 $R7
+  done > "$RHIST"
+}
+# ran <command>: what the Bash tool does with it, then its PostToolUse
+ran() { (cd "$R" && bash -c "$1") > /dev/null; : > "$FAKE_LOG"; ptu Bash "$(cmd_json "$1")"; }
+# logrow <unit> <result>: the log.sh call that writes that row
+logrow() { printf "bash %s '%s' '%s' 'a step' 'a reason' 'tests/run' '%s'" "$LOG_SH" "$PRG" "$1" "$2"; }
+WRAP="log() { bash $LOG_SH '$PRG' \"\$@\"; }"
+W="'a step' 'a reason' 'tests/run'"
+# two of four units are done; done_before is progress_done: empty until this session has counted the file
+for done_before in "" 2; do
+  for row in \
+      "listed|standby nothing|$(logrow '#9.5' todo)" \
+      "listed-in-a-loop|standby nothing|for u in '#9.5' '#9.6'; do bash $LOG_SH '$PRG' \"\$u\" $W todo; done" \
+      "listed-through-a-function|standby nothing|$WRAP; log '#9.5' $W todo; log '#9.6' $W todo" \
+      "sent-back|standby nothing|$(logrow '#9.2' 'todo: a gap')" \
+      "cancelled|standby nothing|$(logrow '#9.3' 'dropped: not needed')" \
+      "done|armed pause|$(logrow '#9.3' 'done: ok')" \
+      "done-then-listed|armed pause|$(logrow '#9.3' 'done: ok'); $(logrow '#9.5' todo)" \
+      "done-through-a-function|armed pause|$WRAP; log '#9.3' $W 'done: ok'" \
+      "done-result-in-a-variable|armed pause|res='done: ok'; bash $LOG_SH '$PRG' '#9.3' $W \"\$res\"" \
+      "done-through-xargs|armed pause|echo '#9.3' | xargs -I{} bash $LOG_SH '$PRG' {} $W 'done: ok'"; do
+    IFS='|' read -r l want cmd <<< "$row"
+    units 2; dropped_history; set_state phase=standby progress="$PRGP" progress_done="$done_before" cheap_obs="$OBS_A"
+    ran "$cmd"
+    ck "dropped-history-$l [${done_before:+counted}]" "$want" "$(st phase) $(said)"
+  done
+done
+units 2; dropped_history; set_state phase=standby progress="$PRGP" cheap_obs="$OBS_A"
+ran "$(logrow '#9.5' todo)"
+ck "dropped-history-listed-baseline" "1 2 2 calls=helper current" \
+  "$(hl "$PRGP") $(hlast "$PRGP" 3) $(st progress_done) calls=$(cat "$FAKE_LOG")"
+ran "$(logrow '#9.6' todo)"
+ck "dropped-history-listed-asks-once" "1 standby nothing calls=" "$(hl "$PRGP") $(st phase) $(said) calls=$(cat "$FAKE_LOG")"
+# a unit sent back and done again counts, also when the line with the higher count is gone
+units 3; dropped_history; set_state phase=standby progress="$PRGP" progress_done=3 cheap_obs="$OBS_A"
+ran "$(logrow '#9.3' 'todo: a gap')"
+ck "dropped-history-counted-sent-back" "standby nothing" "$(st phase) $(said)"
+ran "$(logrow '#9.3' 'done: fixed')"
+ck "dropped-history-counted-done-again" "armed pause" "$(st phase) $(said)"
+# a file never recorded, with nothing done yet: its first done unit completes
+prog "$PRG" '#9.1=todo'; dropped_history; set_state phase=standby progress="$PRGP" cheap_obs="$OBS_A"
+ran "$(logrow '#9.2' todo)"
+ck "dropped-history-new-file-listed" "standby nothing calls=" "$(st phase) $(said) calls=$(cat "$FAKE_LOG")"
+ran "$(logrow '#9.1' 'done: ok')"
+ck "dropped-history-new-file-done" "armed pause" "$(st phase) $(said)"
 # $1 and the variable of a `for` never take a session off its file: what they stand for may not be in the command, and
 # the other group's file is then the only one it names
 W="tail -n 5 '$OTHER'; w() { bash $LOG_SH \"\$1\" a b c d done; }"

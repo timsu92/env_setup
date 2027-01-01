@@ -1265,6 +1265,24 @@ reads "read-other-unquoted-variable-before" Bash "$(cmd_json "grep -c \$X log.sh
 reads "read-agent-prompt" Agent "$(jq -cn --arg p "$(printf 'log each unit with:\nbash %s %s a b c d done' "$LOG_SH" "$OTHER")" '{description: "do it", prompt: $p}')"
 reads "read-brief-written" Write "$(jq -cn --arg p "bash $LOG_SH $OTHER '#8.1' a b c done" '{file_path: "/tmp/brief.md", content: $p}')"
 reads "read-file-edited" Edit "$(jq -cn --arg f "$OTHER" '{file_path: $f, old_string: "x", new_string: "y"}')"
+# armed and stopped look at every tool call, one with no log.sh in it too
+for phase in armed stopped; do
+  for row in \
+      "read-tail|Bash|$(cmd_json "tail -n 5 '$OTHER'")" \
+      "read-cat|Bash|$(cmd_json "cat '$OTHER'")" \
+      "read-variable|Bash|$(cmd_json "LOG='$OTHER'; column -t \"\$LOG\" | tail")" \
+      "read-tool|Read|$(jq -cn --arg f "$OTHER" '{file_path: $f}')"; do
+    IFS='|' read -r l tool ti <<< "$row"
+    for own in "$PRGP" ""; do
+      units 2; units 4 "$OTHER"; seed 40 2; sum="$(cksum < "$RHIST")"
+      set_state phase="$phase" progress="$own" progress_done="$([ -n "$own" ] && echo 2)" \
+        armed_key=KEY1 armed_win=5h armed_resets=$R5 cheap_obs="$OBS_A"
+      ptu "$tool" "$ti"
+      ck "$l-while-$phase [${own:+with our file}]" "progress=$own history=same" \
+        "progress=$(st progress) history=$([ "$(cksum < "$RHIST")" = "$sum" ] && echo same || echo changed)"
+    done
+  done
+done
 units 2; units 4 "$OTHER"; seed 40 2
 set_state phase=armed progress="$PRGP" progress_done=2 cheap_obs="$OBS_A"
 ptu Bash "$(cmd_json "tail -n 5 '$OTHER'")"

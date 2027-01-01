@@ -546,7 +546,7 @@ compact 完、帳號可用之後，`PostCompact` 依做法收尾：
 
 #### compact 之後，框裡有輸入框草稿時照樣送「繼續」
 
-強制流程打斷過 agent (`interrupted=1`)，compact 完框裡是輸入框草稿時，照〈框裡有輸入框草稿時，暫存位空著就用 Ctrl+S，被占用就送出輸入框草稿讓 hook 擋下〉的規則把 `/compact` 換成「繼續」(#135)：
+強制流程 compact 後要送「繼續」(`interrupted=1`) 而框裡是輸入框草稿時，照〈框裡有輸入框草稿時，暫存位空著就用 Ctrl+S，被占用就送出輸入框草稿讓 hook 擋下〉的規則把 `/compact` 換成「繼續」(#135)：
 
 - **在 `PostCompact` 結束後的背景程序裡送**：`PostCompact` 的 hook 在跑時，輸入框草稿的 `UserPromptSubmit` hook 不會開始 (2.1.353 實測，`docs/superpowers/spikes/2026-12-21-continue-recheck.md`)，在 hook 裡送的話控制端會等到逾時。所以 `PostCompact` 看到框裡是輸入框草稿時開一個背景程序 (寫法同上面 Ctrl+S 暫存的收尾，訊息寫進 `smart-compact-restore.log`)，它等 hook 結束、claude 還在，再看一次框。被暫存的輸入框草稿回來之後，原本就在背景程序裡，直接照這裡做
 - **暫存位被占用 (有暫存提示)**：用送出輸入框草稿的七步，第 5 步等 hook 拿走記號才打「繼續」，因為不等會被搶：compact 剛結束時通常閒著，兩則的 hook 依序執行，但 handback 可能已經開了新回合，忙著時兩則的 hook 同時執行，不等記號就打「繼續」的話兩次 Enter 只隔幾毫秒，「繼續」有機會先拿走記號，輸入框草稿就會被送給 model。2.1.353 實測這種不等記號的做法 16 次有 4 次被搶 (`docs/superpowers/spikes/2026-12-21-continue-recheck.md`)，這 16 次是不等的對照組，等記號之後不會發生。第 6 步框還是「繼續」就是被擋下了，不按 Ctrl+S (會把「繼續」存進暫存位、蓋掉暫存草稿)，照暫停處理，放棄前清掉框裡的「繼續」。暫停時狀態檔記下背景程序正在等框 (phase 是 `standby`)，`smart-compact status` 顯示「看不懂輸入框，「繼續」送不出去」，statusline 也顯示 ` · waiting for a readable input box`，繼續時清掉。claude 在這段期間結束時馬上放棄，並刪掉記號與放行檔，免得之後 (例如 resume 這個 session) 的第一則 prompt 被當成輸入框草稿擋下
@@ -653,7 +653,7 @@ handback 是 Claude Code 自己送給主 agent 的 prompt，一樣會觸發 `Use
    - `skip` 不動，因為它是這個窗口的，不屬於哪一次流程 (#98 之前這裡會清成 0)
    - 清掉 `pending_inject`，因為還沒送出的暫停或取消指示跟馬上要送的停下指示互相矛盾。回報觸發升級時，計畫流程可能在清掉之前就把它取走，這時 entry 只印停下指示，那一則一樣不送出
    - 從 `paused` 升級時用掉 pause 旗標，`armed`、`stopped` 時帶著的旗標留給下一次計畫切換
-   - 觸發的是 subagent 的 tool call，而原本是沒帶 pause 旗標的 `armed` 或 `stopped` 時，`interrupted` 直接設為 1。這兩個 phase 已經要 agent 停下，照做的 subagent 停著等主 agent 叫它接著做，而主 agent 如果正在等另一個 subagent，就沒有 tool 事件可以帶出停下指示，compact 後不送「繼續」的話，它要等另一個 subagent 回報才會醒 (e2e 情境 `planned-sub-forced`)。`paused` 與帶著 pause 旗標 (`/smart-compact-pause`，故事 20) 的 `armed`、`stopped` 不設，因為使用者說了要先等他，`standby` 則沒有叫停過任何人
+   - 觸發的是 subagent 的 tool call，而原本是沒帶 pause 旗標的 `armed` 或 `stopped` 時，`interrupted` 直接設為 1。這兩個 phase 已經要 agent 停下，照做的 subagent 停著等主 agent 叫它接著做，而主 agent 如果正在等另一個 subagent，就沒有 tool 事件可以帶出停下指示，compact 後不送「繼續」的話，它要等另一個 subagent 回報才會醒 (e2e 情境 `planned-sub-forced`)。`paused` 與帶著 pause 旗標 (`/smart-compact-pause`，故事 20) 的 `armed`、`stopped` 不設，因為使用者說了要先等他。`standby` 也不設，因為沒有生效中的叫停。叫停剛被取消時流程也在 `standby`，這時先停下的 subagent 一樣要等另一個 subagent 回報把主 agent 叫醒之後才接著做 (故事 1 步驟 5)
 3. **停下指示取代暫停指示**：主 agent 的 `PreToolUse` 觸發時，輸出 `SMART_COMPACT_STOP_TEXT`，agent 不必再把手上的單位做完，也不必寫 `[[STOP_FOR_COMPACT]]`。計畫流程的 `Stop` 看到的 phase 屬於強制流程 (讀成 `standby`)，所以有沒有標記都不動作。subagent 可能在升級之前就依暫停指示停下了，而升級後用的是強制流程的摘要指示，所以它也要求保留停下的是哪一個 subagent、停在哪裡，compact 之後叫同一個接著做。使用者的 prompt 觸發時照故事 2 擋下並保存。從 `stopped` 由使用者 prompt 升級時，計畫流程的 `UserPromptSubmit` 同時會把 `stopped` 改成 `paused` (故事 4)，強制流程再從 `paused` 升級，兩個流程誰先拿到鎖結果都一樣
 4. **之後同故事 2**：`queued` → `stopping` → `compacting` → `waiting` → `standby`，切帳號由 gate 決定。結束時 phase 是 `standby` 而 `suppress=1`。換到新帳號之後 suppress 不再成立，下一次單位完成時就會解除。有別的 session 時，切換同樣要等這一輪的名單清空 (故事 10)
 
@@ -787,7 +787,7 @@ agent 收到停下的指示之後，使用者下 `/smart-compact-skip` 都不會
 ### 在強制流程裡 subagent 能啟動流程，停下指示留給主 agent
 
 - **能啟動流程，但不會被告知**：subagent 的 `PreToolUse` 遇到 gate 要切換時，條件成立一樣進入 `queued` 並打入 `/compact`，但不輸出停下指示 (subagent 照常做事)，改設 `stop_pending=1`。主 agent 下一次 `PreToolUse`、`PostToolUse` 或 `UserPromptSubmit` (handback 或使用者的 prompt) 帶出 `SMART_COMPACT_STOP_TEXT`，並設 `interrupted=1`
-- **主 agent 原本閒著時，計畫流程叫停過而使用者沒說要等，才送「繼續」**：主 agent 正在等背景工作時，沒有 tool 事件可以帶出指示，`/compact` 在 session 閒著時立刻執行。啟動時計畫流程在 `standby`、`paused`，或帶著 pause 旗標的 `armed`、`stopped` 的話，`interrupted` 保持 0，compact 後強制流程什麼都不打，背景 subagent 跨過 compact 繼續跑，它的 handback 會叫醒主 agent。在沒帶旗標的 `armed` 或 `stopped` 的話，啟動時就設 `interrupted=1`，compact 後照樣送「繼續」(故事 3)
+- **主 agent 原本閒著時，計畫流程叫停過、使用者沒有下 pause、流程也不在 `paused`，才送「繼續」**：主 agent 正在等背景工作時，沒有 tool 事件可以帶出指示，`/compact` 在 session 閒著時立刻執行。啟動時計畫流程在 `standby`、`paused`，或帶著 pause 旗標的 `armed`、`stopped` 的話，`interrupted` 保持 0，compact 後強制流程什麼都不打，背景 subagent 跨過 compact 繼續跑，它的 handback 會叫醒主 agent。在沒帶旗標的 `armed` 或 `stopped` 的話，啟動時就設 `interrupted=1`，compact 後照樣送「繼續」(故事 3)。`armed` 時使用者打字不算要它先等，因為程式分不出打的是「先等我」還是補充一句話，要確定先等就用 `/smart-compact-pause`
 - **`queued`、`stopping`、`compacting` 時一律放行**：subagent 的 tool call 不跑 gate
 - **subagent 的 tool call 不會被當成 compact 失敗**：`compacting` 時主 agent 呼叫 tool 代表 compact 失敗 (不會有 `PostCompact`)，強制流程回到 `standby` 再跑 gate。subagent 的 tool call 不算，因為背景 subagent 在 compact 期間照樣會跑
 - **`waiting` 時跑完整的 gate**：subagent 的 tool call 可能在這裡等帳號，或直接切換 (有一輪在進行時是等名單，見故事 19)
@@ -1312,7 +1312,7 @@ pid   專案      Claude                     context  cache     smart compact   
    - `standby`：只設旗標，留到下一次計畫切換。理由是 `SMART_COMPACT_PAUSE_REPLY_STANDBY`
    - `armed`：只設旗標，agent 照樣做完手上的單位停下，停下後進入 `paused` (`_ARMED`)
    - `stopped`：立刻進入 `paused` (`_PAUSED`)，`paused` 時再下一次也是這個理由
-   - `to-compact`、`compacting`、`waiting`、`continuing`，以及強制流程的 phase：只設旗標，這次的 compact 照常進行，旗標留到下一次計畫切換 (`_LATER`)。強制流程只在啟動的那一刻看旗標，決定 subagent 觸發時要不要欠「繼續」(故事 3)，啟動之後才下的不影響這一次
+   - `to-compact`、`compacting`、`waiting`、`continuing`，以及強制流程的 phase：只設旗標，這次的 compact 照常進行，旗標留到下一次計畫切換 (`_LATER`)。強制流程只在啟動的那一刻看旗標，決定由 subagent 觸發時 compact 後送不送「繼續」(故事 3)，啟動之後才下的不影響這一次
 3. **指令後面多打的文字放回框裡**：被 block 的 slash command Claude Code 不放回框裡 (spec #92 實測)，所以 `/smart-compact-pause 先看一下 lint` 的 `先看一下 lint` 由程式打回去，不按 Enter。打字的是 hook 留在背景的程序，它先等這個流程程序與 entry (`smart-compact.sh`，Claude Code 等的是它，而它可能還在跑強制流程) 都結束 (最多 `SMART_COMPACT_TYPE_BACK_WAIT_SEC` 秒)，再每 0.2 秒看一次框，框是 `empty` 或 `placeholder` 時才打，看到 `draft` (使用者已經在打別的) 就放棄，看到對話框、排隊的訊息或看不懂的框時繼續看，最多看 `SMART_COMPACT_TYPE_BACK_TRIES` 次 (預設 50 次)，次數用完才留檔。hook 超過 `SMART_COMPACT_TYPE_BACK_WAIT_SEC` (預設 30 秒) 還沒結束時放棄，不在 hook 還可能佔著框時打字。沒有打回去的文字 (放棄、框裡有輸入框草稿、送鍵失敗、沒有 tmux) 留在 session 目錄的 `smart-compact-typeback`，權限是 0600，可以自己拿回來。這個檔只放指令後面的文字，被擋下的 prompt 沒送出而 Claude Code 也沒放回時留的份在另外的 `smart-compact-draft-saved.*` (故事 2)，兩者互不覆蓋。下一個帶文字的指令會先清掉舊的檔，而前一個還在等的背景程序看到自己被取代就不打字也不寫檔。開頭的空白與換行、結尾的換行去掉，其餘照被擋下的 prompt 的放回方式 (故事 2 的〈由使用者的 prompt 觸發時…〉，#136)：文字打字、換行用 `M-Enter`，使用者貼上的大段文字照貼上放回，圖片貼圖檔的路徑。圖檔找不到時那張圖換成 `[圖片遺失 #N]`，原文也留在 `smart-compact-typeback`。沒有 tmux 時不打，文字直接留在那個檔。只有指令時什麼都不做
 4. **`paused` 期間**：
    - `idle_prompt` 什麼都不做，`paused` 也沒有逾時，使用者離開很久回來，流程還在等他
@@ -1327,7 +1327,7 @@ pid   專案      Claude                     context  cache     smart compact   
 
 **pause 旗標只由使用者解除**：從 `paused` 離開時 (上面的 5、6、8、9) 用掉，`/smart-compact-resume` 與 `/smart-compact-skip` 在任何 phase 都清掉它，resume 只有帶了文字而不生效的那次不清。除此之外旗標一直留著：回到 `standby` 不清，帳號或窗口換了也不清，旗標本身不記帳號與窗口。所以 `armed` 時下了 pause，之後強制流程接手並切了帳號 (從 `armed` 升級時旗標留著，只有從 `paused` 升級才用掉)，或窗口 reset 讓 `armed` 取消回到 `standby`，新窗口的下一次計畫切換一樣停在 compact 之前 (測試列 `pause-flag-armed-forced-switch-pauses`、`pause-flag-armed-window-reset-kept`)。在 `to-compact` 之後的 phase 與強制流程的 phase 下的旗標同樣留給下一次計畫切換，這次流程自己切了帳號也不丟。
 
-**帶著旗標的 `standby` 與 `armed` 跟 `paused` 一樣不被 nudge**：帶著旗標時別的 session 的 nudge 不送 `/compact` 也不記，這一輪照樣等它，`busy` 時也不算在「正在工作」裡擋住別的閒置 session (故事 11)。等待在使用者處理它 (自己 compact、`/smart-compact-resume`)、在那裡下 `/smart-compact-skip`，或用 `smart-compact exempt` 時結束。帳號或窗口換了之後也一樣。強制切換照舊不看旗標，session 自己開始的強制流程也不受影響。
+**帶著旗標的 `standby` 與 `armed` 跟 `paused` 一樣不被 nudge**：帶著旗標時別的 session 的 nudge 不送 `/compact` 也不記，這一輪照樣等它，`busy` 時也不算在「正在工作」裡擋住別的閒置 session (故事 11)。等待在使用者處理它 (自己 compact、`/smart-compact-resume`)、在那裡下 `/smart-compact-skip`，或用 `smart-compact exempt` 時結束。帳號或窗口換了之後也一樣。旗標不阻止強制切換，session 自己開始的強制流程照常進行，但是由 subagent 觸發時，旗標會讓 compact 後不送「繼續」(故事 3)。
 
 **`stopped` 時 pause 與 `idle_prompt` 同時到**：`idle_prompt` 看完輸入框之後、拿鎖之前，pause 先把 phase 改成 `paused`，`idle_prompt` 在鎖底下重讀發現不是 `stopped` 就什麼都不送 (測試列 `race-pause-vs-idle`)。反過來 `idle_prompt` 先送出 `/compact`，phase 已經是 `to-compact`，pause 只設旗標，這次照常 compact。
 

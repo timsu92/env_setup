@@ -292,8 +292,8 @@ __forced_start() {
     main|handback) SC_interrupted=1 ;;
     sub)
       SC_stop_pending=1
-      # armed or stopped: the planned flow asked the agents to stop, and a subagent that did waits until the main agent
-      # is woken. An idle main agent is woken only by 繼續.
+      # armed or stopped: the planned flow asked the agents to stop, so a subagent may be waiting for the main agent. An
+      # idle main agent hears no stop request here, and without 繼續 stays idle until other work reports back.
       case "$o_phase" in armed|stopped) SC_interrupted=1 ;; esac ;;
     prompt)
       [ "$queued" = 0 ] && [ "$unsure" = 0 ] || SC_stop_pending=1

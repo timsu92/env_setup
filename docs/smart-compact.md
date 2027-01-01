@@ -653,7 +653,7 @@ handback 是 Claude Code 自己送給主 agent 的 prompt，一樣會觸發 `Use
    - `skip` 不動，因為它是這個窗口的，不屬於哪一次流程 (#98 之前這裡會清成 0)
    - 清掉 `pending_inject`，因為還沒送出的暫停或取消指示跟馬上要送的停下指示互相矛盾。回報觸發升級時，計畫流程可能在清掉之前就把它取走，這時 entry 只印停下指示，那一則一樣不送出
    - 從 `paused` 升級時用掉 pause 旗標，`armed`、`stopped` 時帶著的旗標留給下一次計畫切換
-   - 觸發的是 subagent 的 tool call，而原本是 `armed` 或 `stopped` 時，`interrupted` 直接設為 1。這兩個 phase 已經要 agent 停下，照做的 subagent 停著等主 agent 叫它接著做，而主 agent 如果正在等另一個 subagent，就沒有 tool 事件可以帶出停下指示，只有 compact 後的「繼續」叫得醒它 (e2e 情境 `planned-sub-forced`)。`paused` 不設，因為使用者說了先不要，`standby` 則沒有叫停過任何人
+   - 觸發的是 subagent 的 tool call，而原本是 `armed` 或 `stopped` 時，`interrupted` 直接設為 1。這兩個 phase 已經要 agent 停下，照做的 subagent 停著等主 agent 叫它接著做，而主 agent 如果正在等另一個 subagent，就沒有 tool 事件可以帶出停下指示，compact 後不送「繼續」的話，它要等另一個 subagent 回報才會醒 (e2e 情境 `planned-sub-forced`)。`paused` 不設，因為使用者說了先不要，`standby` 則沒有叫停過任何人
 3. **停下指示取代暫停指示**：主 agent 的 `PreToolUse` 觸發時，輸出 `SMART_COMPACT_STOP_TEXT`，agent 不必再把手上的單位做完，也不必寫 `[[STOP_FOR_COMPACT]]`。計畫流程的 `Stop` 看到的 phase 屬於強制流程 (讀成 `standby`)，所以有沒有標記都不動作。subagent 可能在升級之前就依暫停指示停下了，而升級後用的是強制流程的摘要指示，所以它也要求保留停下的是哪一個 subagent、停在哪裡，compact 之後叫同一個接著做。使用者的 prompt 觸發時照故事 2 擋下並保存。從 `stopped` 由使用者 prompt 升級時，計畫流程的 `UserPromptSubmit` 同時會把 `stopped` 改成 `paused` (故事 4)，強制流程再從 `paused` 升級，兩個流程誰先拿到鎖結果都一樣
 4. **之後同故事 2**：`queued` → `stopping` → `compacting` → `waiting` → `standby`，切帳號由 gate 決定。結束時 phase 是 `standby` 而 `suppress=1`。換到新帳號之後 suppress 不再成立，下一次單位完成時就會解除。有別的 session 時，切換同樣要等這一輪的名單清空 (故事 10)
 

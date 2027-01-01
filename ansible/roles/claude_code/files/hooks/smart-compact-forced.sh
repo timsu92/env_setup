@@ -30,7 +30,9 @@ SMART_COMPACT_PROMPT_HOOK_WAIT_SEC="${SMART_COMPACT_PROMPT_HOOK_WAIT_SEC:-10}"
 # No [[STOP_FOR_COMPACT]] marker on purpose: the forced flow's start already turned an armed or
 # stopped planned flow into its own queued phase, which a Stop without the marker leaves alone.
 SMART_COMPACT_STOP_TEXT='帳號用量已到上限，系統已排定在這個回合結束時壓縮對話並切換帳號。這個工具呼叫或這則訊息處理完就立刻停下，不要再呼叫任何工具，也不要開始新的工作，用一句話說明目前做到哪裡就結束這個回合。背景的 subagent 與 shell 可以繼續跑，不用等它們結束。compact 之後系統會叫你繼續。'
-SMART_COMPACT_FORCED_COMPACT_TEXT='用量到上限而中斷。摘要保留做到哪、下一步、等使用者回的問題、在跑的 subagent/shell、待接續 subagent (名稱/id、停在哪、剩哪些單位)。compact 後接著做，要等使用者回答的先不要做，待接續的用 SendMessage 叫同一個。'
+# No space in it: the input box wraps at spaces only and moves a whole stretch between two to the next
+# row, so one space can make the box a row taller than a small window shows.
+SMART_COMPACT_FORCED_COMPACT_TEXT='用量到上限而中斷。摘要保留做到哪、下一步、等使用者回的問題、在跑的subagent/shell、待接續subagent(名稱/id、停在哪、剩哪些單位)。compact後接著做，要等使用者回答的先不要做，待接續的用SendMessage叫同一個。'
 SMART_COMPACT_BLOCK_REASON='帳號用量已到上限，系統先壓縮對話並切換帳號，完成後會自動送出這則 prompt。'
 
 __stamp_turn() {

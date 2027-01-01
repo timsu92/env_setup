@@ -91,22 +91,23 @@ case "$sub" in *STOP_FOR_COMPACT*) bad text-subagent-no-marker "no marker asked 
 cancel="$(bash -c '. "$1"; printf %s "$SMART_COMPACT_CANCEL_TEXT"' _ "$T/hooks/smart-compact-planned.sh")"
 case "$cancel" in *'不需要停下了'*'即使你沒收到過暫停要求'*'subagent'*'`SendMessage`'*'同一個接著做'*'之後才回報停下的也一樣'*) pass text-cancel-subagent "stopped subagents are resumed, also without a pause ever heard" ;; *) bad text-cancel-subagent "stopped subagents are resumed, also without a pause ever heard" "$cancel" ;; esac
 ctext="$(bash -c '. "$1"; printf %s "$SMART_COMPACT_PLANNED_COMPACT_TEXT"' _ "$T/hooks/smart-compact-planned.sh")"
-case "$ctext" in *'待接續 subagent'*'名稱/id'*'停在哪'*'剩哪些單位'*'待接續的用 SendMessage 叫同一個'*) pass text-compact-stopped "the summary keeps which subagent stopped and where" ;; *) bad text-compact-stopped "the summary keeps which subagent stopped and where" "$ctext" ;; esac
+case "$ctext" in *'待接續subagent'*'名稱/id'*'停在哪'*'剩哪些單位'*'待接續的用SendMessage叫同一個'*) pass text-compact-stopped "the summary keeps which subagent stopped and where" ;; *) bad text-compact-stopped "the summary keeps which subagent stopped and where" "$ctext" ;; esac
 forced="$(bash -c '. "$1"; printf %s "$SMART_COMPACT_FORCED_COMPACT_TEXT"' _ "$T/hooks/smart-compact-forced.sh")"
-case "$forced" in *'待接續 subagent'*'名稱/id'*'停在哪'*'剩哪些單位'*'待接續的用 SendMessage 叫同一個'*) pass text-compact-stopped-forced "a forced compact over a planned stop keeps the subagent too" ;; *) bad text-compact-stopped-forced "a forced compact over a planned stop keeps the subagent too" "$forced" ;; esac
-case "$ctext" in *'使用者不在'*'發現與結果'*'使用者回的問題'*'在跑的 subagent/shell'*) pass text-compact-background-planned "results, background work and open questions are kept in the summary" ;; *) bad text-compact-background-planned "results, background work and open questions are kept in the summary" "$ctext" ;; esac
-case "$forced" in *'做到哪、下一步'*'使用者回的問題'*'在跑的 subagent/shell'*) pass text-compact-background-forced "the work at hand, background work and open questions are kept in the summary" ;; *) bad text-compact-background-forced "the work at hand, background work and open questions are kept in the summary" "$forced" ;; esac
-case "$ctext" in *'compact 後先讀進度檔再接著做'*'不用先回報。') pass text-compact-progress "the progress file first, then on with the work" ;; *) bad text-compact-progress "the progress file first, then on with the work" "$ctext" ;; esac
-case "$ctext|$forced" in *'compact 後先讀進度檔再接著做，要等使用者回答的先不要做'*'|'*'compact 後接著做，要等使用者回答的先不要做'*) pass text-compact-unanswered "what waits for the user's answer is not started after the compact" ;; *) bad text-compact-unanswered "what waits for the user's answer is not started after the compact" "$ctext|$forced" ;; esac
+case "$forced" in *'待接續subagent'*'名稱/id'*'停在哪'*'剩哪些單位'*'待接續的用SendMessage叫同一個'*) pass text-compact-stopped-forced "a forced compact over a planned stop keeps the subagent too" ;; *) bad text-compact-stopped-forced "a forced compact over a planned stop keeps the subagent too" "$forced" ;; esac
+case "$ctext" in *'使用者不在'*'發現與結果'*'使用者回的問題'*'在跑的subagent/shell'*) pass text-compact-background-planned "results, background work and open questions are kept in the summary" ;; *) bad text-compact-background-planned "results, background work and open questions are kept in the summary" "$ctext" ;; esac
+case "$forced" in *'做到哪、下一步'*'使用者回的問題'*'在跑的subagent/shell'*) pass text-compact-background-forced "the work at hand, background work and open questions are kept in the summary" ;; *) bad text-compact-background-forced "the work at hand, background work and open questions are kept in the summary" "$forced" ;; esac
+case "$ctext" in *'compact後先讀進度檔再接著做'*'不用先回報。') pass text-compact-progress "the progress file first, then on with the work" ;; *) bad text-compact-progress "the progress file first, then on with the work" "$ctext" ;; esac
+case "$ctext|$forced" in *'compact後先讀進度檔再接著做，要等使用者回答的先不要做'*'|'*'compact後接著做，要等使用者回答的先不要做'*) pass text-compact-unanswered "what waits for the user's answer is not started after the compact" ;; *) bad text-compact-unanswered "what waits for the user's answer is not started after the compact" "$ctext|$forced" ;; esac
 nudge="$(bash -c '. "$1"; printf %s "$SMART_COMPACT_NUDGE_COMPACT_TEXT"' _ "$T/smart-compact-common.sh")"
 case "$nudge" in *'若有待接續 subagent'*'名稱/id'*'停在哪'*'剩哪些單位'*) pass text-compact-stopped-nudge "a nudge's compact keeps a stopped subagent too, if there is one" ;; *) bad text-compact-stopped-nudge "a nudge's compact keeps a stopped subagent too, if there is one" "$nudge" ;; esac
 case "$nudge" in *接著做*|*SendMessage*) bad text-compact-nudge-stays "a nudge's compact does not set the session going" "$nudge" ;; *) pass text-compact-nudge-stays "a nudge's compact does not set the session going" ;; esac
+case "$ctext$forced" in *' '*) bad text-compact-no-spaces "the planned and forced /compact texts have no space" "$ctext|$forced" ;; *) pass text-compact-no-spaces "the planned and forced /compact texts have no space" ;; esac
 # The /compact texts of the planned flow, the forced flow and a nudge are typed into Claude Code's input box, and Enter is pressed only
 # while the box shows all of the text: one the box cannot hold is never sent. At these widths in terminal columns all
 # fit an 80x24 window with the role's statusline; measure that again before raising them. The box wraps at spaces only,
 # so a rewording within these widths can still need more rows: measure then too.
 cols() { python3 -c 'import sys, unicodedata; print(sum(1 + (unicodedata.east_asian_width(c) in "WF") for c in sys.argv[1]))' "$1"; }
-for w in "planned 227 $ctext" "forced 207 $forced" "nudge 165 $nudge"; do
+for w in "planned 221 $ctext" "forced 201 $forced" "nudge 165 $nudge"; do
   read -r name max text <<< "$w"
   n="$(cols "$text")"
   [ "$n" -ge 1 ] && [ "$n" -le "$max" ] && pass "text-compact-width-$name" "$n columns, at most $max" || bad "text-compact-width-$name" "at most $max columns" "$n"

@@ -2126,7 +2126,7 @@ s_planned_sub_pause() {
   ok "the same subagent did the next unit" test -n "$(_agent_of ' 7.1 ')" -a "$(_agent_of ' 7.1 ')" = "$(_agent_of ' 7.2 ')"
   ok "it did that in the transcript that was told to stop" test "$(_heard JOBALPHA "$sub" 'RESUME do 7.2')" -ge 1
   eq "it was told once, not again after the switch" 1 "$(_times JOBALPHA "$sub")"
-  ok "the compact is told to keep the stopped subagent" grep -qF '待接續 subagent (名稱/id' <(grep 'TEXT ONLY' "$E/requests.log")
+  ok "the compact is told to keep the stopped subagent" grep -qF '待接續subagent(名稱/id' <(grep 'TEXT ONLY' "$E/requests.log")
   eq "compacted once, switched once" "1 1" "$(compacts) $(switched)"
 }
 # The report comes while the main agent is still writing its answer.
@@ -2396,7 +2396,7 @@ s_planned_from_empty() {
   _at compacting 'the /compact' || return
   _step 08-compacting '📋 2 left · budget 1 [compacting]' orange
   eq "not switched before the compact is over" "0 1" "$(switched) $(_active)"
-  ok "the compact is told to have the progress file read first" grep -qF 'compact 後先讀進度檔再接著做' <(grep 'TEXT ONLY' "$E/requests.log")
+  ok "the compact is told to have the progress file read first" grep -qF 'compact後先讀進度檔再接著做' <(grep 'TEXT ONLY' "$E/requests.log")
   _go compacting
   _at switched '繼續 after the compact' || return
   _step 09-continued '📋 2 left · budget 6' plain

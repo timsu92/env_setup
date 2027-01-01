@@ -525,7 +525,7 @@ for arg in "" "x" "12a"; do
 done
 ck nearly-cold-pct 18 "$(icx 'printf %s "$SMART_COMPACT_NUDGE_SOON_PCT"')" "the threshold is 18 percent"
 
-ck nudge-text "這次 compact 是因為這台機器要切換帳號，趁這個 session 的 cache 還熱先壓縮，不是使用者要求的。摘要請保留目前做到哪裡、完成了什麼、每一個還在等使用者回答的問題。若有待接續 subagent，也保留名稱/id、停在哪、剩哪些單位。" "$NTXT" "the text __round_nudge types: why the compact happens and what the summary keeps, nothing that tells the session to stop afterwards"
+ck nudge-text "這次 compact 是因為這台機器要切換帳號，不是使用者要求的。摘要保留做到哪裡、完成了什麼、每個等使用者回的問題。若有待接續 subagent，也保留名稱/id、停在哪、剩哪些單位。" "$NTXT" "the text __round_nudge types: why the compact happens and what the summary keeps, nothing that tells the session to stop afterwards"
 
 nfresh; board "started $NOW"
 nudge "$NOW"

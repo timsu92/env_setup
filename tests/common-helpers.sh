@@ -106,7 +106,7 @@ case "$nudge" in *接著做*|*SendMessage*) bad text-compact-nudge-stays "a nudg
 # fit an 80x24 window with the role's statusline; measure that again before raising them. The box wraps at spaces only,
 # so a rewording within these widths can still need more rows: measure then too.
 cols() { python3 -c 'import sys, unicodedata; print(sum(1 + (unicodedata.east_asian_width(c) in "WF") for c in sys.argv[1]))' "$1"; }
-for w in "planned 227 $ctext" "forced 207 $forced" "nudge 215 $nudge"; do
+for w in "planned 227 $ctext" "forced 207 $forced" "nudge 165 $nudge"; do
   read -r name max text <<< "$w"
   n="$(cols "$text")"
   [ "$n" -ge 1 ] && [ "$n" -le "$max" ] && pass "text-compact-width-$name" "$n columns, at most $max" || bad "text-compact-width-$name" "at most $max columns" "$n"

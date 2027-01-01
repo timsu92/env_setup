@@ -681,7 +681,7 @@ s_nudge_peer_report() {
   e2e_wait 20 idle || bad "$SCEN" "idle" "box did not settle"
   e2e_wait 20 _state_has '^phase=standby$' || bad "$SCEN" "standby" "$(state | grep ^phase=)"
   ok "the nudge compacted it once" test "$(compacts)" = 1
-  ok "the compact's instructions say why and what to keep" grep -Eq '這次 compact 是因為這台機器要切換帳號.*每一個還在等使用者回答的問題' <(grep 'TEXT ONLY' "$E/requests.log")
+  ok "the compact's instructions say why and what to keep" grep -Eq '這次 compact 是因為這台機器要切換帳號.*每個等使用者回的問題' <(grep 'TEXT ONLY' "$E/requests.log")
   ok "the compact's instructions do not tell it to stop" bash -c '! grep "TEXT ONLY" "$1" | grep -Eq "不要開始|等使用者的下一個指令"' _ "$E/requests.log"
   d="$(_dirty)" n="$(nevents Stop)"
   _report "$name" "REPORT one is done"

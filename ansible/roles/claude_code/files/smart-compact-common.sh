@@ -77,7 +77,7 @@ SMART_COMPACT_DRAFT_BLOCK_REASON='smart compact 正在自動送出 /compact 或�
 # Not the planned flow's text, which says the user is away and to go on: the user may well be at
 # this idle session, and nothing is typed into it after this compact. Nor does it say to wait for the
 # user: a message from another session has to be acted on right after this compact.
-SMART_COMPACT_NUDGE_COMPACT_TEXT='這次 compact 是因為這台機器要切換帳號，趁這個 session 的 cache 還熱先壓縮，不是使用者要求的。摘要請保留目前做到哪裡、完成了什麼、每一個還在等使用者回答的問題。若有待接續 subagent，也保留名稱/id、停在哪、剩哪些單位。'
+SMART_COMPACT_NUDGE_COMPACT_TEXT='這次 compact 是因為這台機器要切換帳號，不是使用者要求的。摘要保留做到哪裡、完成了什麼、每個等使用者回的問題。若有待接續 subagent，也保留名稱/id、停在哪、剩哪些單位。'
 
 # ---- context size ----
 # __context_ready <transcript_path>: 0 when the main conversation's context (input, cache read and

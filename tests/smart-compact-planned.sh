@@ -1308,20 +1308,20 @@ ran() { (cd "$R" && bash -c "$1") > /dev/null; : > "$FAKE_LOG"; ptu Bash "$(cmd_
 # logrow <unit> <result>: the log.sh call that writes that row
 logrow() { printf "bash %s '%s' '%s' 'a step' 'a reason' 'tests/run' '%s'" "$LOG_SH" "$PRG" "$1" "$2"; }
 WRAP="log() { bash $LOG_SH '$PRG' \"\$@\"; }"
-W="'a step' 'a reason' 'tests/run'"
+LOGARGS="'a step' 'a reason' 'tests/run'"
 # two of four units are done; done_before is progress_done: empty until this session has counted the file
 for done_before in "" 2; do
   for row in \
       "listed|standby nothing|$(logrow '#9.5' todo)" \
-      "listed-in-a-loop|standby nothing|for u in '#9.5' '#9.6'; do bash $LOG_SH '$PRG' \"\$u\" $W todo; done" \
-      "listed-through-a-function|standby nothing|$WRAP; log '#9.5' $W todo; log '#9.6' $W todo" \
+      "listed-in-a-loop|standby nothing|for u in '#9.5' '#9.6'; do bash $LOG_SH '$PRG' \"\$u\" $LOGARGS todo; done" \
+      "listed-through-a-function|standby nothing|$WRAP; log '#9.5' $LOGARGS todo; log '#9.6' $LOGARGS todo" \
       "sent-back|standby nothing|$(logrow '#9.2' 'todo: a gap')" \
       "cancelled|standby nothing|$(logrow '#9.3' 'dropped: not needed')" \
       "done|armed pause|$(logrow '#9.3' 'done: ok')" \
       "done-then-listed|armed pause|$(logrow '#9.3' 'done: ok'); $(logrow '#9.5' todo)" \
-      "done-through-a-function|armed pause|$WRAP; log '#9.3' $W 'done: ok'" \
-      "done-result-in-a-variable|armed pause|res='done: ok'; bash $LOG_SH '$PRG' '#9.3' $W \"\$res\"" \
-      "done-through-xargs|armed pause|echo '#9.3' | xargs -I{} bash $LOG_SH '$PRG' {} $W 'done: ok'"; do
+      "done-through-a-function|armed pause|$WRAP; log '#9.3' $LOGARGS 'done: ok'" \
+      "done-result-in-a-variable|armed pause|res='done: ok'; bash $LOG_SH '$PRG' '#9.3' $LOGARGS \"\$res\"" \
+      "done-through-xargs|armed pause|echo '#9.3' | xargs -I{} bash $LOG_SH '$PRG' {} $LOGARGS 'done: ok'"; do
     IFS='|' read -r l want cmd <<< "$row"
     units 2; dropped_history; set_state phase=standby progress="$PRGP" progress_done="$done_before" cheap_obs="$OBS_A"
     ran "$cmd"
@@ -1488,6 +1488,45 @@ for w in helper lock; do
   ck "ptu-sent-back [$w]" "ran standby 1 1 out=" "$([ -d "$T/second-ran" ] && echo ran) $(st phase) $(hlast "$PRGP" 3) $(st progress_done) out=$(cat "$T/out")"
   plog "$PRG" '#9.2' done; wrote
   ck "ptu-sent-back-done-again [$w]" "armed 2 2 $PAUSE" "$(st phase) $(hlast "$PRGP" 3) $(st progress_done) $(ctx)"
+done
+
+# a new file: nothing done yet and no line in the history. Listing its units counts 0, which is remembered without
+# asking for usage, so its first done unit is counted however the call is spelled
+new_file() {
+  prog "$PRG" '#9.1=todo' '#9.2=todo'; budget 1; set_state phase=standby cheap_obs="$OBS_A"
+  ran "$(logrow '#9.3' todo)"
+}
+new_file
+ck "ptu-new-file-listed" "standby nothing 0 calls=" "$(st phase) $(said) $(st progress_done) calls=$(cat "$FAKE_LOG")"
+ran "$WRAP; log '#9.1' $LOGARGS 'done: ok'; log '#9.4' $LOGARGS todo"
+ck "ptu-new-file-done-then-listed-through-a-function" "armed pause" "$(st phase) $(said)"
+new_file
+ran "echo '#9.1' | xargs -I{} bash $LOG_SH '$PRG' {} $LOGARGS 'done: ok'; $(logrow '#9.4' todo)"
+ck "ptu-new-file-done-then-listed-through-xargs" "armed pause" "$(st phase) $(said)"
+# another subagent lists a unit and counts the file while the main agent's first completion is on its way: one of the
+# two stops, and the main agent hears it on its next tool call at the latest
+for w in helper lock; do
+  new_file
+  plog "$PRG" '#9.1' 'done: ok'
+  second "bash $LOG_SH '$PRG' '#9.4' a b c todo"
+  ti="$(cmd_json "$(logrow '#9.1' 'done: ok')")"
+  if [ $w = helper ]; then STUB_SIDE="$IN_HELPER" ptu Bash "$ti"; else PATH="$T/histbin:$PATH" ptu Bash "$ti"; fi
+  got="$([ -d "$T/second-ran" ] && echo ran) $(st phase)" now="$(ctx)"
+  read_any
+  ck "ptu-new-file-listed-meanwhile [$w]" "ran armed $PAUSE" "$got $now$(ctx)"
+done
+# the only done unit sent back by a session's first write: recorded when the history has the file, so it counts again
+prog "$PRG" '#9.1=done: ok' '#9.2=todo'; budget 1 1; set_state phase=standby progress="$PRGP" cheap_obs="$OBS_A"
+ran "$(logrow '#9.1' 'todo: a gap')"
+ck "ptu-only-done-sent-back" "standby 0 0" "$(st phase) $(hlast "$PRGP" 3) $(st progress_done)"
+ran "$(logrow '#9.1' 'done: fixed')"
+ck "ptu-only-done-done-again" "armed pause" "$(st phase) $(said)"
+for done_before in "" 1; do
+  prog "$PRG" '#9.1=done: ok' '#9.2=todo'; dropped_history
+  set_state phase=standby progress="$PRGP" progress_done="$done_before" cheap_obs="$OBS_A"
+  ran "$(logrow '#9.1' 'todo: a gap')"
+  ran "$(logrow '#9.1' 'done: fixed')"
+  ck "dropped-history-only-done-done-again [${done_before:+counted}]" "armed pause" "$(st phase) $(said)"
 done
 
 # one completion seen twice is recorded once; a lower count (a recreated file) is a baseline

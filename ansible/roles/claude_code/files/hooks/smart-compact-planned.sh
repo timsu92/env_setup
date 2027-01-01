@@ -952,17 +952,19 @@ __stored_suppress_holds() {
 # __units_due <progress file>: counts its done units into done, and sets record=1 when the history has another count to
 # get, completion=1 too when a unit was completed: the done count grew past the history and past progress_done, so one
 # the history skipped is not evaluated again on every call. A lower count (a unit sent back, a recreated file) is a new
-# baseline, once. With no count of the file in the history (its lines are dropped among all files' newest) or in
-# progress_done, the counts cannot show that a unit was completed: the command or the newest unit row has to, and it is
-# a baseline otherwise. Both are 0 otherwise. progress_done is empty, not 0, until this session has had a count of this file
-# to record, so that a first write which sends the only done unit back is recorded. Reads the state the caller just read
-# into SC_*; done, record, completion and hist are the caller's.
+# baseline, once. record and completion are 0 otherwise. zero=1 for a count of 0 that neither has: the caller remembers
+# it, so that the first done unit shows in the count alone. It is not remembered while the history has a line of the
+# file, so that a first write which sends the only done unit back is recorded. A first count that already finds done
+# units and no line of the file (they are dropped among all files' newest) cannot show that one was completed: the
+# command or the newest unit row has to, and it is a baseline otherwise. Reads the state the caller just read into SC_*;
+# done, record, completion, zero and hist are the caller's.
 __units_due() {
   local latest
   record=0 completion=0
   read -r done _ <<< "$(__progress_counts "$1")"
   latest="$(__history_latest "$hist" "$1" | awk -F'\t' '{ print $3 }')"
   case "$latest" in *[!0-9]*) latest='' ;; esac
+  [ "$done" != 0 ] || [ -n "$latest$SC_progress_done" ] || zero=1
   if [ "$done" -ge 1 ] && { [ -z "$latest" ] || [ "$done" -gt "$latest" ]; } && [ "$done" -gt "${SC_progress_done:--1}" ]; then
     completion=1 record=1
     if [ -z "$latest$SC_progress_done" ] && ! __marked_done "$1" && [[ "$(__progress_counts "$1" '*')" != *new ]]; then
@@ -974,7 +976,7 @@ __units_due() {
 }
 
 __on_post_tool_use() {
-  local sub=0 PEND='' mention=0 progress hist='' done record=0 completion=0 weigh=0 d0 res sw first=0 own=0 tell=0
+  local sub=0 PEND='' mention=0 progress hist='' done record=0 completion=0 zero=0 weigh=0 d0 res sw first=0 own=0 tell=0
   local seen changed=0 acc budget n bwin backend key r5 r7 tol='' text='' kind='' again=0 ready FOUND='' LOGGED=
   [ -n "$(__hook_field agent_id)" ] && sub=1
   __state_read "$SDIR"
@@ -1002,6 +1004,15 @@ __on_post_tool_use() {
   if [ "$mention" = 1 ] && [ -n "$progress" ] && [ -r "$progress" ]; then
     hist="$(__hist_of "$(dirname "$progress")")"
     [ "$hist" = /dev/null ] || __units_due "$progress"
+    if [ "$zero" = 1 ] && __lock "$LOCK"; then
+      __state_read "$SDIR"
+      # (another call may have counted the file or moved the session meanwhile)
+      if [ "$SC_progress" = "$progress" ] && [ -z "$SC_progress_done" ]; then
+        SC_progress_done=0
+        __state_write "$SDIR"
+      fi
+      __unlock
+    fi
     first="$completion"
     # A subagent is told itself right after it marked a unit done. The counts cannot say whose unit it was: another
     # call may have recorded it already, or this one may only write next to it.

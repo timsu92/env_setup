@@ -339,7 +339,7 @@ for ph in armed stopped; do
   reset; box empty "2 1 0"; seq_set "switch 2"; ic_state phase=$ph $UP_FIX
   send PreToolUse --arg tool_name Bash --arg agent_id a1
   ck "up-$ph-sub-quiet" "" "$(out)"
-  hw_all "up-$ph-sub-state" "${UP_WANT/stop_pending=0/stop_pending=1} interrupted=0"
+  hw_all "up-$ph-sub-state" "${UP_WANT/stop_pending=0/stop_pending=1} interrupted=1"
   reset; box empty "2 1 0"; seq_set "switch 2"; ic_state phase=$ph $UP_FIX
   send UserPromptSubmit --arg prompt $'fix the bug\nin main.c'
   ck "up-$ph-prompt-block" "{\"decision\":\"block\",\"reason\":\"$REASON\"}" "$(out)"
@@ -421,6 +421,27 @@ for ph in armed stopped; do
   ck "up-below-threshold-$ph-quiet" "" "$(out)"
   rm -f "$TP"
 done
+# a subagent starts it while the main agent only waits for its subagents: the main agent hears no stop request, so only
+# 繼續 tells it to go on. It is sent when the planned flow had asked it to stop (armed, stopped): a subagent that stopped
+# for that would wait until another one reports
+for row in armed:1 stopped:1 standby:0 paused:0; do
+  ph=${row%:*} int=${row#*:}
+  reset; box empty "2 1 0"; seq_set "switch 2" "switch 2" "switch 2"
+  ic_state phase=$ph pause=$([ $ph = paused ] && echo 1 || echo 0)
+  send PreToolUse --arg tool_name Bash --arg agent_id a1
+  hw_all "sub-idle-$ph-start" "phase=queued interrupted=$int stop_pending=1"
+  send PreCompact --arg trigger manual
+  : > "$FAKE_LOG"; box empty "2 1 0"; send PostCompact --arg trigger manual
+  ck "sub-idle-$ph-switched" "cswap switch 2" "$(switched)"
+  ck "sub-idle-$ph-resume" "$([ $int = 0 ] || printf %s "$EXP_CONT")" "$(keys)"
+  hw_all "sub-idle-$ph-done" "phase=standby interrupted=0 stop_pending=0"
+done
+# (a main agent that is at work after all still gets the stop request at its next tool call)
+reset; box empty "2 1 0"; seq_set "switch 2"; ic_state phase=armed
+send PreToolUse --arg tool_name Bash --arg agent_id a1
+send PostToolUse --arg tool_name Bash
+ck "sub-busy-armed-stop" "$(ctx PostToolUse)" "$(out)"
+hw_all "sub-busy-armed-state" "phase=queued interrupted=1 stop_pending=0"
 # a skip sent while the agent was at work goes to the agent (the entry, marker_up): the account ran out by then
 CANCEL="$(bash -c '. "$1"; printf %s "$SMART_COMPACT_CANCEL_TEXT"' _ "$T/hooks/smart-compact-planned.sh")"
 skip_at_work() {

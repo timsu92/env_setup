@@ -290,7 +290,11 @@ __forced_start() {
   esac
   case "$kind" in
     main|handback) SC_interrupted=1 ;;
-    sub) SC_stop_pending=1 ;;
+    sub)
+      SC_stop_pending=1
+      # armed or stopped: the planned flow asked the agents to stop, and a subagent that did waits until the main agent
+      # is woken. An idle main agent is woken only by 繼續.
+      case "$o_phase" in armed|stopped) SC_interrupted=1 ;; esac ;;
     prompt)
       [ "$queued" = 0 ] && [ "$unsure" = 0 ] || SC_stop_pending=1
       tmp="$(mktemp "$PROMPT_FILE.XXXXXX" 2>/dev/null)" \
@@ -1466,8 +1470,9 @@ __forced_spawn_after() {
 }
 
 # __forced_resume <backend words...>: after the switch. A stash goes to the follower; a blocked prompt is
-# handled here. 繼續 only when the main agent was interrupted (one only waiting for background work is
-# woken by their hand-back) into an empty box, or past a draft by a follower (__forced_continue_draft).
+# handled here. 繼續 only when it is owed (interrupted): the main agent was interrupted, or the planned flow had asked
+# the agents to stop when a subagent started this flow. Otherwise a main agent waiting for background work is woken
+# by their hand-back. It goes into an empty box, or past a draft by a follower (__forced_continue_draft).
 # The planned flow takes 繼續 as its own only in continuing, which it cannot be in after this flow's compact.
 __forced_resume() {
   local box
@@ -1575,7 +1580,7 @@ __forced_foreign_draft() {
 
 # __forced_foreign_after: what goes back into the box after a foreign compact: the nudge's stashed draft (checked
 # as the forced flow's stash is, a stale one too: the board is another round or it is COMPACT_TTL old) and a prompt blocked
-# while the hold waited (by the blocked prompt's rules). No 繼續: the agent was not interrupted.
+# while the hold waited (by the blocked prompt's rules). No 繼續: this flow did not stop the agent.
 __forced_foreign_after() {
   # shellcheck disable=SC2086  # the board fields, split on purpose (__RB_VARS)
   local backend $__RB_VARS

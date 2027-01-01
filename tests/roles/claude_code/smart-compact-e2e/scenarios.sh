@@ -2192,6 +2192,37 @@ s_planned_sub_skip() {
   ok "the same subagent did the next unit" test -n "$(_agent_of ' 7.1 ')" -a "$(_agent_of ' 7.1 ')" = "$(_agent_of ' 7.2 ')"
   eq "not told to stop again, not compacted, not switched" "1 0 0" "$(_times JOBALPHA "$sub") $(compacts) $(switched)"
 }
+# The account runs out while the main agent only waits: one subagent has stopped as it was told, and the other one's
+# next tool call starts the forced flow. The main agent hears no stop request, so 繼續 is what sends the stopped one on.
+s_planned_sub_forced() {
+  local f PRG
+  _sub_session 7.1 7.2 || return
+  _script "$(_list "$(_starts worker-a 'JOBALPHA: do the units 7.1 and 7.2')" "$(_starts worker-b 'JOBBETA: read the docs')" \
+      "$(_text waiting)" "$(_text 'still waiting for beta')" "$(_sends worker-a 'RESUME do 7.2')" "$(_text sent)" "$(_text 'all done')")" \
+    "{\"JOBALPHA\": $(_list "$(_done 7.1 5)" "$(_text 'REPORT 7.1 done, 7.2 left, paused as the system asked' 1)" \
+      "$(_done 7.2)" "$(_text 'REPORT 7.2 done')"),
+      \"JOBBETA\": $(_list "$(_cmd 'sleep 15; echo BETA-$((40 + 2))' | jq -c '. + {gate: "beta.go"}')" "$(_text 'REPORT beta done')")}"
+  submit "start the work"
+  ok "the first subagent stopped and reported" e2e_wait 40 _has_heard main 'paused as the system asked'
+  ok "the main agent waits for the other one" e2e_wait 20 _said 'still waiting for beta'
+  ok "the planned flow still asks it to stop" _state_has '^phase=armed$'
+  threshold; touch "$E/beta.go"
+  ok "compacted" wait_event 40 PostCompact 1
+  ok "繼續 went out after the compact" e2e_wait 30 _cont_sent
+  ok "the stopped subagent did the next unit" e2e_wait 40 _has_heard main 'REPORT 7.2 done'
+  ok "the other subagent went on to its report" e2e_wait 40 _has_heard main 'REPORT beta done'
+  e2e_wait 20 idle
+  snap after
+  eq "it was sent on with SendMessage" "Agent Agent SendMessage" "$(_main_tools)"
+  ok "the same subagent did it" test -n "$(_agent_of ' 7.1 ')" -a "$(_agent_of ' 7.1 ')" = "$(_agent_of ' 7.2 ')"
+  eq "it did not wait for the other one: its unit was done first" "7.2 BETA" \
+    "$(events PostToolUse '.tool_input.command // "" | if contains(" 7.2 ") then "7.2" elif contains("BETA") then "BETA" else empty end' | tr -d '"' | paste -sd' ')"
+  eq "the other one's command ran through the compact" "PostCompact PostToolUse" \
+    "$(jq -r 'select(.hook_event_name == "PostCompact" or (.hook_event_name == "PostToolUse" and ((.tool_input.command // "") | contains("BETA")))) | .hook_event_name' "$E/events.log" | paste -sd' ')"
+  ok "and its output reached it" _has_heard JOBBETA 'BETA-42'
+  eq "the main agent got no stop request of the forced flow" 0 "$(_heard main "$(H SMART_COMPACT_STOP_TEXT)")"
+  eq "compacted once, switched once" "1 1" "$(compacts) $(switched)"
+}
 
 # ---- the planned switch from an empty session ----
 # Nothing here writes the state or the history: the fake model's log.sh calls and the hook build both, and the test only

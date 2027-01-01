@@ -423,18 +423,21 @@ for ph in armed stopped; do
 done
 # a subagent starts it while the main agent only waits for its subagents: the main agent hears no stop request, so only
 # 繼續 tells it to go on. It is sent when the planned flow had asked it to stop (armed, stopped): a subagent that stopped
-# for that would wait until another one reports
-for row in armed:1 stopped:1 standby:0 paused:0; do
-  ph=${row%:*} int=${row#*:}
+# for that would wait until another one reports. Not under the pause flag (/smart-compact-pause): the user asked it to
+# wait. A flag carried in armed or stopped stays for the next planned switch; leaving paused uses it up
+for row in armed:0:1 stopped:0:1 standby:0:0 paused:1:0 armed:1:0 stopped:1:0; do
+  IFS=: read -r ph flag int <<< "$row"
+  name=$ph keep=$flag
+  if [ $ph = paused ]; then keep=0; elif [ $flag = 1 ]; then name=$ph-flag; fi
   reset; box empty "2 1 0"; seq_set "switch 2" "switch 2" "switch 2"
-  ic_state phase=$ph pause=$([ $ph = paused ] && echo 1 || echo 0)
+  ic_state phase=$ph pause=$flag
   send PreToolUse --arg tool_name Bash --arg agent_id a1
-  hw_all "sub-idle-$ph-start" "phase=queued interrupted=$int stop_pending=1"
+  hw_all "sub-idle-$name-start" "phase=queued interrupted=$int stop_pending=1 pause=$keep"
   send PreCompact --arg trigger manual
   : > "$FAKE_LOG"; box empty "2 1 0"; send PostCompact --arg trigger manual
-  ck "sub-idle-$ph-switched" "cswap switch 2" "$(switched)"
-  ck "sub-idle-$ph-resume" "$([ $int = 0 ] || printf %s "$EXP_CONT")" "$(keys)"
-  hw_all "sub-idle-$ph-done" "phase=standby interrupted=0 stop_pending=0"
+  ck "sub-idle-$name-switched" "cswap switch 2" "$(switched)"
+  ck "sub-idle-$name-resume" "$([ $int = 0 ] || printf %s "$EXP_CONT")" "$(keys)"
+  hw_all "sub-idle-$name-done" "phase=standby interrupted=0 stop_pending=0 pause=$keep"
 done
 # (a main agent that is at work after all still gets the stop request at its next tool call)
 reset; box empty "2 1 0"; seq_set "switch 2"; ic_state phase=armed

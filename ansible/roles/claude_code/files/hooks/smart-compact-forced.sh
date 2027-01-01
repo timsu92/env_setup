@@ -293,8 +293,9 @@ __forced_start() {
     sub)
       SC_stop_pending=1
       # armed or stopped: the planned flow asked the agents to stop, so a subagent may be waiting for the main agent. An
-      # idle main agent hears no stop request here, and without 繼續 stays idle until other work reports back.
-      case "$o_phase" in armed|stopped) SC_interrupted=1 ;; esac ;;
+      # idle main agent hears no stop request here, and without 繼續 stays idle until other work reports back. Not under
+      # the pause flag: the user asked to be waited for.
+      [ "$o_pause" = 1 ] || case "$o_phase" in armed|stopped) SC_interrupted=1 ;; esac ;;
     prompt)
       [ "$queued" = 0 ] && [ "$unsure" = 0 ] || SC_stop_pending=1
       tmp="$(mktemp "$PROMPT_FILE.XXXXXX" 2>/dev/null)" \
@@ -1471,7 +1472,7 @@ __forced_spawn_after() {
 
 # __forced_resume <backend words...>: after the switch. A stash goes to the follower; a blocked prompt is
 # handled here. 繼續 only when it is owed (interrupted): the main agent was interrupted, or the planned flow had asked
-# the agents to stop when a subagent started this flow. Otherwise a main agent waiting for background work is woken
+# the agents to stop (and the user had not paused it) when a subagent started this flow. Otherwise a main agent waiting for background work is woken
 # by their hand-back. It goes into an empty box, or past a draft by a follower (__forced_continue_draft).
 # The planned flow takes 繼續 as its own only in continuing, which it cannot be in after this flow's compact.
 __forced_resume() {

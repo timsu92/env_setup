@@ -189,7 +189,7 @@ pending() { compgen -G "$CC/pending.*" >/dev/null; }
 # the Enter: spike 2026-12-21); a prompt its hook blocks while a turn runs brings nothing back. A block puts
 # the prompt back after what the box holds then (a newline between), a pass logs it to $CC/sent (it reached
 # the model). Knobs: hook-delay (the next submitted prompt's hook gets its input this many seconds late, so it acts that
-# much later), hook-late (line 1 seconds, line 2 a text: the same for the hook of a prompt that is exactly that text, and late-started is
+# much later), hook-hold (while it is there, no prompt's hook gets its input), hook-late (line 1 seconds, line 2 a text: the same for the hook of a prompt that is exactly that text, and late-started is
 # made when its hook starts, after the tmux call that pressed Enter), hook-block (a
 # prompt that is exactly this file's text is blocked by some other hook at once: it stays in the box as it
 # was, no stash comes back, and the entry hook does not run), hook-early (line 1 seconds, line 2 a text: the hook of a
@@ -399,16 +399,20 @@ cat > "$T/cchost/host.sh" <<'HOSTEOF'
 #!/usr/bin/env bash
 exec 3<> "$1"
 host_vars="$(compgen -e)"
+n=''
 while :; do
-  if ! read -r -t 5 n <&3; then kill -0 "$2" 2>/dev/null || exit 0; continue; fi
+  # (a read that times out in the middle of a request keeps what it has: the rest comes with the next read)
+  if ! read -r -t "${CC_HOST_POLL_SEC:-5}" part <&3; then n+="$part"; kill -0 "$2" 2>/dev/null || exit 0; continue; fi
+  n+="$part"
   if [ -e "$CC/hook-cmd.$n" ]; then cmd="$(cat "$CC/hook-cmd.$n")"; else cmd="$(sed -n 1p "$CC/hook")"; fi; delay="$(cat "$CC/hook-delay-run.$n" 2>/dev/null)"
   # (the child becomes `/bin/sh -c` at once, with builtins only before the exec: a follower looking at it in between
   # would not take it for a hook)
   envf="$CC/hook-env.$n"
   # shellcheck disable=SC2086  # (the stand-in's own exported names, split)
   ( unset $host_vars; . "$envf" 2>/dev/null; exec /bin/sh -c "$cmd" ) \
-      < <([ -z "$delay" ] || sleep "$delay"; cat "$CC/hook-in.$n") > "$CC/hook-out.$n" 2> "$CC/hook-err.$n" &
+      < <([ -z "$delay" ] || sleep "$delay"; while [ -e "$CC/hook-hold" ]; do sleep 0.05; done; cat "$CC/hook-in.$n") > "$CC/hook-out.$n" 2> "$CC/hook-err.$n" &
   echo "$!" > "$CC/hook-pid.$n.tmp"; mv -f "$CC/hook-pid.$n.tmp" "$CC/hook-pid.$n"
+  n=''
 done
 HOSTEOF
 CC="$CC" bash "$T/cchost/host.sh" "$T/cchost/req" "$$" </dev/null >/dev/null 2>&1 &

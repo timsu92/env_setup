@@ -7,7 +7,8 @@ SRC="$TESTS_DIR/../ansible/roles/claude_code/files"
 T="$(mktemp -d)"
 env -i sleep 3600 & CLEAN_PID=$!
 export SC_CLAUDE_PID=$CLEAN_PID FAKE_PANE_PID=$$
-trap 'kill "$CLEAN_PID" 2>/dev/null; rm -rf "$T" "$ISO"' EXIT
+# (only the test itself: a `cmd &` killed before its exec is still a copy of this shell, and runs this trap)
+trap '[ "$BASHPID" = "$$" ] || exit; kill "$CLEAN_PID" 2>/dev/null; rm -rf "$T" "$ISO"' EXIT
 export FAKE_LOG="$T/fake.log" SMART_COMPACT_BOX_POLL_SEC=0.1 SMART_COMPACT_RESTORE_GIVEUP_SEC=5
 mkdir -p "$T/hooks"
 cp "$SRC/common-helpers.sh" "$SRC"/smart-compact-*.sh "$T/"

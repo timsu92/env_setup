@@ -160,6 +160,24 @@ for b in sed awk tr cut head git tput; do ln -s "$(command -v "$b")" "$T/nojq/$b
 world; sl_row sl-pinned dos uno "pinned: the request account's alias"
 world; roster 3; sl_row sl-no-alias two@example.com -personal "pinned: its email when it has no alias, not the other account's of that email"
 world; rm -r "$DATA/pin-proxy"; sl_row sl-unpinned uno dos "nothing pinned: the alias found by .claude.json's email, as before"
+# twins <org of 1> <alias of 1> <org of 2> <alias of 2>: nothing pinned, two accounts of one email (no alias: no key,
+# as cswap leaves it)
+twins() {
+  local a1='' a2=''
+  [ -z "$2" ] || a1=",\"alias\":\"$2\""
+  [ -z "$4" ] || a2=",\"alias\":\"$4\""
+  world; rm -r "$DATA/pin-proxy"
+  printf '{"activeAccountNumber":1,"accounts":{"1":{"email":"one@example.com","organizationUuid":"%s"%s},"2":{"email":"one@example.com","organizationUuid":"%s"%s}}}' \
+    "$1" "$a1" "$3" "$a2" > "$DATA/sequence.json"
+}
+twins org-1 uno org-2 dos; login one@example.com org-2; sl_row sl-twin-second dos uno "two accounts of one email: the alias of the organization logged in to"
+twins org-1 uno org-2 dos; sl_row sl-twin-first uno dos "and the other way round"
+twins org-1 uno org-2 ''; login one@example.com org-2; sl_row sl-twin-no-alias one@example.com uno "the account has no alias: its email, not the other account's alias"
+twins org-1 '' org-2 dos; sl_row sl-twin-no-alias-first one@example.com dos "the same when it comes first"
+twins org-1 uno org-2 dos; login one@example.com org-3; sl_row sl-twin-unknown one@example.com uno "an organization cswap doesn't have: the email"
+twins org-1 uno '' dos; login one@example.com org-3; sl_row sl-twin-no-org dos uno "the account cswap has no organization for can be any"
+twins org-1 uno org-2 dos; login one@example.com ''; sl_row sl-login-no-org uno dos "the login names no organization: the first account of that email"
+twins org-1 uno '' dos; login one@example.com ''; sl_row sl-both-no-org dos uno "but one without an organization too goes first"
 world; unpinned_record; rm "$DATA/settings.json"; sl_row sl-cleared uno dos "after cswap pin --clear: .claude.json again"
 world; printf '{nope' > "$DATA/sequence.json"; sl_row sl-broken one@example.com dos "a broken sequence.json: .claude.json's email"
 world; sl_row sl-alone uno dos "no common-helpers.sh: .claude.json's account, the rest still drawn" sl-alone

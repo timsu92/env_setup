@@ -407,12 +407,13 @@ __rel_time() {
   printf 'T-%dh%02dm' "$h" "$rem"
 }
 # Prints the logged-in OAuth account's raw email address (not the cswap
-# alias), or empty if no account is logged in. Reads Claude Code's local
+# alias) and, on a second line, its organizationUuid (empty when the file
+# names none), or nothing if no account is logged in. Reads Claude Code's local
 # config file directly instead of shelling out to `cswap status --json`
 # because that command also fetches live rate-limit usage over the network
 # even though we only need identity here, so it would pay for a round-trip
 # unnecessarily.
-__oauth_email() {
+__oauth_login() {
   local claude_home claude_cfg
   claude_home="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
   if [ -f "$claude_home/.config.json" ]; then
@@ -422,7 +423,7 @@ __oauth_email() {
   fi
   [ -f "$claude_cfg" ] || { printf ''; return; }
   if command -v jq >/dev/null 2>&1; then
-    jq -r '.oauthAccount.emailAddress // empty' "$claude_cfg" 2>/dev/null
+    jq -r '.oauthAccount | select((.emailAddress // "") != "") | .emailAddress, .organizationUuid // ""' "$claude_cfg" 2>/dev/null
   else
     local py=""
     if command -v python3 >/dev/null 2>&1; then py=python3
@@ -433,8 +434,9 @@ __oauth_email() {
 import json, os
 try:
     with open(os.environ['CLAUDE_CFG'], encoding='utf-8') as f:
-        d = json.load(f)
-    print((d.get('oauthAccount') or {}).get('emailAddress') or '', end='')
+        a = json.load(f).get('oauthAccount') or {}
+    if a.get('emailAddress'):
+        print(a['emailAddress'], a.get('organizationUuid') or '', sep='\n')
 except Exception:
     print('', end='')
 PYEOF
@@ -443,13 +445,13 @@ PYEOF
 __account_segment() {
   # Prints the alias of the account requests use if set, else its email, or empty
   # if no account is logged in.
-  local email req acct_alias=""
+  local email org req acct_alias=""
   if declare -F __request_account >/dev/null && req="$(__request_account)"; then
     { IFS= read -r _; IFS= read -r email; IFS= read -r acct_alias; } <<< "$req"
     printf '%s' "${acct_alias:-$email}"
     return
   fi
-  email="$(__oauth_email)"
+  { IFS= read -r email; IFS= read -r org; } <<< "$(__oauth_login)"
   [ -n "$email" ] || { printf ''; return; }
   local xdg_data seq_json
   if [ -n "${XDG_DATA_HOME:-}" ] && [[ "$XDG_DATA_HOME" = /* ]]; then
@@ -458,9 +460,12 @@ __account_segment() {
     xdg_data="$HOME/.local/share"
   fi
   seq_json="$xdg_data/claude-swap/sequence.json"
+  # One email can have accounts in several organizations, so both must match; an
+  # account fits on the email alone only when it or the login names no organization.
   if command -v jq >/dev/null 2>&1; then
     if [ -f "$seq_json" ]; then
-      acct_alias="$(jq -r --arg e "$email" '(.accounts // {}) | to_entries[] | select(.value.email == $e) | .value.alias // empty' "$seq_json" 2>/dev/null | head -n1)"
+      acct_alias="$(jq -r --arg e "$email" --arg o "$org" '[(.accounts // {})[] | select(.email == $e)]
+        | (map(select((.organizationUuid // "") == $o)) + map(select($o == "" or (.organizationUuid // "") == "")))[0].alias // empty' "$seq_json" 2>/dev/null)"
     fi
     if [ -n "$acct_alias" ]; then printf '%s' "$acct_alias"; else printf '%s' "$email"; fi
   else
@@ -469,17 +474,19 @@ __account_segment() {
     elif command -v python >/dev/null 2>&1; then py=python
     fi
     if [ -n "$py" ]; then
-      CSWAP_EMAIL="$email" CSWAP_SEQ_JSON="$seq_json" "$py" - <<'PYEOF' 2>/dev/null
+      CSWAP_EMAIL="$email" CSWAP_ORG="$org" CSWAP_SEQ_JSON="$seq_json" "$py" - <<'PYEOF' 2>/dev/null
 import json, os
 email = os.environ.get('CSWAP_EMAIL', '')
+org = os.environ.get('CSWAP_ORG', '')
 alias = ''
 try:
     with open(os.environ['CSWAP_SEQ_JSON'], encoding='utf-8') as f:
         seq = json.load(f)
-    for acct in (seq.get('accounts') or {}).values():
-        if acct.get('email') == email:
-            alias = acct.get('alias') or ''
-            break
+    same = [a for a in (seq.get('accounts') or {}).values() if a.get('email') == email]
+    fits = [a for a in same if (a.get('organizationUuid') or '') == org]
+    fits += [a for a in same if not org or not a.get('organizationUuid')]
+    if fits:
+        alias = fits[0].get('alias') or ''
 except Exception:
     pass
 print(alias or email, end='')

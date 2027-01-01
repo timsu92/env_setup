@@ -777,9 +777,9 @@ __cheap_obs() {
 # __LOG_CALLS: awk, a shell command on stdin, the cwd in SC_CWD: for each call `log.sh <file> ...` in it, the paths its
 # file may be, then a tab and what the call marks done (logged() below) unless that is nothing, then an empty line.
 # A path is taken with its leading variable put in: all it is set to when set only after the call; for $1, $@ or the X
-# of "for X in", every progress file the text names unless SC_ON=1; none for any other unset variable (the text may name
-# another group's file, so it is not guessed). A match on the text, not a shell: here-documents and comment lines are
-# left out.
+# of "for X in", every progress file the text names, unless the session is already on one (SC_ON=1); none for any other
+# unset variable (the text may name another group's file, so it is not guessed). A match on the text, not a shell:
+# here-documents and comment lines are left out.
 # shellcheck disable=SC2016
 __LOG_CALLS='
   { line[NR] = $0 }

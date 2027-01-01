@@ -98,12 +98,15 @@ case "$ctext" in *'使用者不在'*'發現與結果'*'使用者回的問題'*'�
 case "$forced" in *'做到哪、下一步'*'使用者回的問題'*'在跑的 subagent/shell'*) pass text-compact-background-forced "the work at hand, background work and open questions are kept in the summary" ;; *) bad text-compact-background-forced "the work at hand, background work and open questions are kept in the summary" "$forced" ;; esac
 case "$ctext" in *'compact 後先讀進度檔再接著做'*'不用先回報。') pass text-compact-progress "the progress file first, then on with the work" ;; *) bad text-compact-progress "the progress file first, then on with the work" "$ctext" ;; esac
 case "$ctext|$forced" in *'compact 後先讀進度檔再接著做，要等使用者回答的先不要做'*'|'*'compact 後接著做，要等使用者回答的先不要做'*) pass text-compact-unanswered "what waits for the user's answer is not started after the compact" ;; *) bad text-compact-unanswered "what waits for the user's answer is not started after the compact" "$ctext|$forced" ;; esac
-# The /compact texts of the planned and the forced flow are typed into Claude Code's input box, and Enter is pressed only
-# while the box shows all of the text: one the box cannot hold is never sent. At these widths in terminal columns both
+nudge="$(bash -c '. "$1"; printf %s "$SMART_COMPACT_NUDGE_COMPACT_TEXT"' _ "$T/smart-compact-common.sh")"
+case "$nudge" in *'若有待接續 subagent'*'名稱/id'*'停在哪'*'剩哪些單位'*) pass text-compact-stopped-nudge "a nudge's compact keeps a stopped subagent too, if there is one" ;; *) bad text-compact-stopped-nudge "a nudge's compact keeps a stopped subagent too, if there is one" "$nudge" ;; esac
+case "$nudge" in *接著做*|*SendMessage*) bad text-compact-nudge-stays "a nudge's compact does not set the session going" "$nudge" ;; *) pass text-compact-nudge-stays "a nudge's compact does not set the session going" ;; esac
+# The /compact texts of the planned flow, the forced flow and a nudge are typed into Claude Code's input box, and Enter is pressed only
+# while the box shows all of the text: one the box cannot hold is never sent. At these widths in terminal columns all
 # fit an 80x24 window with the role's statusline; measure that again before raising them. The box wraps at spaces only,
 # so a rewording within these widths can still need more rows: measure then too.
 cols() { python3 -c 'import sys, unicodedata; print(sum(1 + (unicodedata.east_asian_width(c) in "WF") for c in sys.argv[1]))' "$1"; }
-for w in "planned 227 $ctext" "forced 207 $forced"; do
+for w in "planned 227 $ctext" "forced 207 $forced" "nudge 215 $nudge"; do
   read -r name max text <<< "$w"
   n="$(cols "$text")"
   [ "$n" -ge 1 ] && [ "$n" -le "$max" ] && pass "text-compact-width-$name" "$n columns, at most $max" || bad "text-compact-width-$name" "at most $max columns" "$n"

@@ -28,7 +28,7 @@ SMART_COMPACT_HISTORY_PER_ACCOUNT=20
 # Texts, single-quoted: they contain backticks and CJK.
 SMART_COMPACT_PAUSE_TEXT='目前用量接近上限，系統會在你停下之後壓縮對話並切換帳號。請等正在跑的 subagent 與背景指令做完，自己做到一半的單位先做完，單位列到一半就先列完，不要再派新的 subagent，也不要開始下一個單位。正在做單位的 subagent 會在兩個單位之間收到停下的指示並回報，它回報時就算還有單位沒做，也先不要叫它接著做，等壓縮完、系統通知不用停下了，或系統叫你繼續，再用 `SendMessage` 叫同一個 subagent 接著做。沒有東西在跑、手上也沒有做到一半的事，就直接停下。如果有需要使用者決定或確認的事項，請先記著並等使用者詢問時提問，不要等待回答。完成後，在最後一則訊息的最後一行單獨寫上 `[[STOP_FOR_COMPACT]]`，然後停止，不要再呼叫工具。停下之後如果又被別的 session 的訊息或 subagent 的回報叫醒，處理完一樣在最後一行寫上 `[[STOP_FOR_COMPACT]]` 再停下，直到系統壓縮對話或叫你繼續為止。系統預期停止時沒有任何的 subagent、shell、timer、monitor、`/loop`執行中，因此如果有需要在 compact 後使用的請先讓他跑完，或是先讓系統 compact 後再重新執行。收到系統送的「繼續」之後，有停在一半的 subagent，或進度檔裡有不用等使用者回答的單位或 ticket，就接著做。都沒有，或剩下的都在等使用者回答，就繼續停著，並列出還沒回答的問題。'
 SMART_COMPACT_SUBAGENT_PAUSE_TEXT='目前用量接近上限，系統會壓縮主對話並切換帳號。你剛才那個單位已經記下做完，不要開始下一個單位，也不要再派 subagent。請停下並回報做到哪裡、還剩哪些單位、有沒有沒 commit 的改動 (不需要為了停下而 commit)。回報裡寫明這次停下是系統要求的暫停，壓縮完之後由主 agent 用 `SendMessage` 叫同一個 subagent (也就是你) 接著做。'
-SMART_COMPACT_PLANNED_COMPACT_TEXT='使用者不在，回來會問。摘要保留各單位的發現與結果、還在跑的 subagent/shell、等使用者回的問題、待接續的 subagent (名稱或 id、停在哪、剩哪些單位)。compact 後先讀進度檔再接著做，待接續的用 SendMessage 叫同一個，不用先回報。'
+SMART_COMPACT_PLANNED_COMPACT_TEXT='使用者不在。摘要保留各單位發現與結果、等使用者回的問題、在跑的 subagent/shell、待接續 subagent (名稱/id、停在哪、剩哪些單位)。compact 後先讀進度檔再接著做，要等使用者回答的先不要做，待接續的用 SendMessage 叫同一個，不用先回報。'
 SMART_COMPACT_CANCEL_TEXT='這次的 compact 已經取消，不需要停下了。請忽略先前的暫停要求，接著做原本的工作，不用寫 [[STOP_FOR_COMPACT]]。系統可能已經直接請做單位的 subagent 停下 (即使你沒收到過暫停要求)，因為這次暫停而停下、單位還沒做完的 subagent，請用 `SendMessage` 叫同一個接著做，之後才回報停下的也一樣。'
 
 # What /smart-compact-pause answers (the block reason, shown to the user only), by where the flow is.

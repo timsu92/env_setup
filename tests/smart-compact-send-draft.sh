@@ -220,7 +220,7 @@ ck send-handback-follower "keys=<CR> C-s /compact <CR> C-s box=fix the bug stash
 IDLE=1 sd 'fix the bug'
 send UserPromptSubmit --arg prompt "$PEER_MESSAGE"
 ck send-peer-follower-out "{\"hookSpecificOutput\":{\"hookEventName\":\"UserPromptSubmit\",\"additionalContext\":\"$STOP\"}}|keys=" "$(out)|keys=$(k1)"
-for ((i = 0; i < 100; i++)); do [ "$(hw box_wait_pid)" = 0 ] && break; sleep 0.1; done; cc_settle
+for ((i = 0; i < 300; i++)); do [ "$(hw box_wait_pid)" = 0 ] && break; sleep 0.1; done; cc_settle
 ck send-peer-follower "keys=<CR> C-s /compact <CR> C-s box=fix the bug stash=my own stash sent= phase=queued" "keys=$(k1) box=$(cc_rows) stash=$(cc_stash) sent=$(cc_sent) phase=$(hw phase)"
 
 sd 'line one' 'line two' 'line three'
@@ -259,13 +259,17 @@ send PreToolUse --arg tool_name Bash; sleep 0.5
 ck send-slash-draft-not-sent "keys= box=/clear now box_wait=yes" "keys=$(k1) box=$(cc_rows) box_wait=$([ "$(hw box_wait_pid)" -gt 0 ] 2>/dev/null && echo yes || echo no)"
 stop_follower; reset
 
+# follower_looked: waits until the box follower has captured the box 20 more times, so that what a row then finds not
+# pressed it had the chance to press (a follower that sends presses its first key after its 6th capture)
+captures() { grep -c ' capture-pane ' "$FAKE_LOG"; }
+follower_looked() { local n i; n="$(captures)"; for ((i = 0; i < 600; i++)); do [ "$(captures)" -ge $((n + 20)) ] && return 0; sleep 0.05; done; return 1; }
 # a draft that starts like a hand-back: the hook would let it through to the model, so it is not sent either
 hb_not_sent() {  # <name> <row...>
   local name="$1"; shift
   sd "$@"
-  send PreToolUse --arg tool_name Bash; sleep 0.5
-  ck "$name" "keys= box=$(IFS='|'; echo "$*") stash=my own stash sent= box_wait=yes mark=none" \
-    "keys=$(k1) box=$(cc_rows | paste -sd'|') stash=$(cc_stash) sent=$(cc_sent) box_wait=$([ "$(hw box_wait_pid)" -gt 0 ] 2>/dev/null && echo yes || echo no) mark=$([ -e "$MARK" ] && echo mark || echo none)"
+  send PreToolUse --arg tool_name Bash
+  ck "$name" "looked=yes keys= box=$(IFS='|'; echo "$*") stash=my own stash sent= box_wait=yes mark=none" \
+    "looked=$(follower_looked && echo yes || echo no) keys=$(k1) box=$(cc_rows | paste -sd'|') stash=$(cc_stash) sent=$(cc_sent) box_wait=$([ "$(hw box_wait_pid)" -gt 0 ] 2>/dev/null && echo yes || echo no) mark=$([ -e "$MARK" ] && echo mark || echo none)"
   stop_follower; reset
 }
 for d in "${HANDBACK_DRAFTS[@]}"; do hb_not_sent "send-handback-draft-not-sent [${d:0:14}]" "$d"; done
@@ -470,8 +474,8 @@ ck send-tall-slash-mark-expires "rc=0 ups=22" "rc=$? ups=$(ups)"
 stop_follower; reset
 # the same for one that starts like a hand-back; a second look at the unchanged box still says why
 tall_sd "${HANDBACK_DRAFTS[3]}"
-send PreToolUse --arg tool_name Bash; sleep 0.5
-ck send-tall-handback-not-sent "cr=0 ups=11 downs=11 violations= box_wait=yes" "cr=$(keys | grep -c '<CR>') ups=$(ups) downs=$(downs) violations=$(cat "$CC/violations" 2>/dev/null) box_wait=$([ "$(hw box_wait_pid)" -gt 0 ] 2>/dev/null && echo yes || echo no)"
+send PreToolUse --arg tool_name Bash
+ck send-tall-handback-not-sent "looked=yes cr=0 ups=11 downs=11 violations= box_wait=yes" "looked=$(follower_looked && echo yes || echo no) cr=$(keys | grep -c '<CR>') ups=$(ups) downs=$(downs) violations=$(cat "$CC/violations" 2>/dev/null) box_wait=$([ "$(hw box_wait_pid)" -gt 0 ] 2>/dev/null && echo yes || echo no)"
 ck send-tall-handback-look-again "rc=1 why=handback ups=11" "$(bash -c '. "$1"; __box_look tmux "$2" %3; echo "rc=$? why=$BOX_LOOK_WHY"' _ "$T/smart-compact-common.sh" "$T/sock") ups=$(ups)"
 stop_follower; reset
 # no / at the top: read the same way, back, then sent and blocked, the draft back whole, the stash in its slot

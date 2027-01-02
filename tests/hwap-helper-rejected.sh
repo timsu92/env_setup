@@ -118,7 +118,7 @@ rm "$HWAP_CSWAP_CONFIG_DIR/.claude-config-2-x"
 row planned-no-mults 'switch 1' "planned: 0 also with unknown plan multipliers" "$ACT,$(acct 1 false 90 90)" planned
 row planned-candidate stay "planned: a refused account is no candidate" "$(acct 2 true 50 50),$(acct 1 false 0 0 "$REJ1")" planned
 row usage-line "switch 1
-usage 0 88* $E1 30* $E3 $K2 0 0" "the usage line shows cswap's percentages" "$ACT,$(acct 1 false 10 10)" --with-usage
+usage 0 88* $E1 30* $E3 $K2 0 0 0 0" "the usage line shows cswap's percentages" "$ACT,$(acct 1 false 10 10)" --with-usage
 
 # ---- a resetsAt that cannot be read ----
 BAD="$(acct 2 true 88 30 "$(rj '"tomorrow"')"),$(acct 1 false 10 10)"

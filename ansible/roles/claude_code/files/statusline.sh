@@ -749,11 +749,15 @@ fi
 # Where the numbers come from. Mid-turn, Claude Code's own are fresh. Idle, they
 # are frozen (and may even belong to the account before a switch), so use
 # cswap's for the active account (its last good ones when it can't fetch right
-# now); if cswap has nothing, keep Claude Code's but flag them as possibly old
+# now), or a newer hint file number where hwap-helper.sh picks one (see its usage
+# line); if cswap has nothing, keep Claude Code's but flag them as possibly old
 # rather than showing a made-up 0%.
-__usage_age=""
-__usage_stale=0
-read -r __u_tag __u_age __u_p5 __u_r5 __u_p7 __u_r7 __u_key __u_m5 __u_m7 <<< "$__helper_usage"
+# Per window: how old its number is (empty: no time to name) and whether to dim it.
+__age5="" __age7=""
+__stale5=0 __stale7=0
+# __u_age is how long ago cswap fetched (the hint write goes by it), __u_shown5 and
+# __u_shown7 how old each number the helper hands over for the screen is.
+read -r __u_tag __u_age __u_p5 __u_r5 __u_p7 __u_r7 __u_key __u_m5 __u_m7 __u_shown5 __u_shown7 <<< "$__helper_usage"
 if [ "$__turn_running" = 1 ]; then
   # Mid-turn Claude Code's numbers are on screen, and are also handed to the hook.
   # "lastgood" too: the helper flags its windows only against a
@@ -762,12 +766,14 @@ if [ "$__turn_running" = 1 ]; then
   if [ "${__u_tag:-}" = usage ] || [ "${__u_tag:-}" = lastgood ]; then __write_usage_hint "${__u_key:-}" "${__u_m5:-0}" "${__u_m7:-0}"; fi
 else
   if { [ "${__u_tag:-}" = usage ] || [ "${__u_tag:-}" = lastgood ]; } && [[ "${__u_age:-}" =~ ^[0-9]+$ ]]; then
-    __usage_age="$__u_age"
-    if [ "$__usage_age" -gt 180 ]; then __usage_stale=1; fi
+    [[ "${__u_shown5:-}" =~ ^[0-9]+$ ]] && __age5="$__u_shown5"
+    [[ "${__u_shown7:-}" =~ ^[0-9]+$ ]] && __age7="$__u_shown7"
+    [ -n "$__age5" ] && [ "$__age5" -gt 180 ] && __stale5=1
+    [ -n "$__age7" ] && [ "$__age7" -gt 180 ] && __stale7=1
     # "lastgood": cswap can't fetch this account right now (say its token
     # expired) and hands over its own last numbers instead. They are a rescue
     # value, so they always look old, however recent they are.
-    if [ "$__u_tag" = lastgood ]; then __usage_stale=1; fi
+    if [ "$__u_tag" = lastgood ]; then __stale5=1; __stale7=1; fi
     five_hour_pct="$(__norm_num "${__u_p5:-}")"
     seven_day_pct="$(__norm_num "${__u_p7:-}")"
     __five_resets="$(__norm_int "${__u_r5:-}")"
@@ -780,8 +786,16 @@ else
     if [ -n "$__five_resets" ] && [ "$__five_resets" -le "$__usage_now" ]; then five_hour_pct=0; __five_resets=""; fi
     if [ -n "$__seven_resets" ] && [ "$__seven_resets" -le "$__usage_now" ]; then seven_day_pct=0; __seven_resets=""; fi
   else
-    __usage_stale=1
+    __stale5=1 __stale7=1
   fi
+fi
+# "(… ago)": once either number with a time is old, each one that has a time names
+# its own, and two that read the same are said once, after the second.
+__ago5="" __ago7=""
+if { [ -n "$__age5" ] && [ "$__stale5" = 1 ]; } || { [ -n "$__age7" ] && [ "$__stale7" = 1 ]; }; then
+  [ -z "$__age5" ] || __ago5=" ($(__dur_human $((__age5 * 1000))) ago)"
+  [ -z "$__age7" ] || __ago7=" ($(__dur_human $((__age7 * 1000))) ago)"
+  [ "$__ago5" != "$__ago7" ] || __ago5=""
 fi
 five_hour_pct_display="$(__norm_int "$five_hour_pct")"
 seven_day_pct_display="$(__norm_int "$seven_day_pct")"
@@ -793,6 +807,7 @@ else
     __emit '38;2;158;206;106' ''
 fi
 __repeat_char ' ' 1
+__usage_stale="$__stale5"
 if awk -v v="$five_hour_pct" 'BEGIN{exit !(v+0 < 75)}'; then
   __pct_emit '38;2;158;206;106' "$five_hour_pct_display"
   __pct_emit '38;2;158;206;106' '%'
@@ -806,7 +821,9 @@ else
   __out="$(__rel_time "$__v")"
   __emit '1;38;2;224;104;104' "$__out"
 fi
+[ -z "$__ago5" ] || __emit '2' "$__ago5"
 __emit '' '/'
+__usage_stale="$__stale7"
 if awk -v v="$seven_day_pct" 'BEGIN{exit !(v+0 < 75)}'; then
   __pct_emit '38;2;158;206;106' "$seven_day_pct_display"
   __pct_emit '38;2;158;206;106' '%'
@@ -820,9 +837,7 @@ else
   __out="$(__rel_time "$__v")"
   __emit '1;38;2;224;104;104' "$__out"
 fi
-if [ -n "$__usage_age" ] && [ "$__usage_stale" = 1 ]; then
-  __emit '2' " ($(__dur_human $((__usage_age * 1000))) ago)"
-fi
+[ -z "$__ago7" ] || __emit '2' "$__ago7"
 # While nothing is usable, hwap-helper.sh knows exactly when the earliest
 # account clears. The hook's hold file only adds the buffer after a reset,
 # when cswap already reports the account as usable again, so it is used only

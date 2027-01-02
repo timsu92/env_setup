@@ -106,7 +106,7 @@ for mode in jq python; do
   d="$(HWAP_HINT_DIR="$HD" STUB_JSON="$T/in.json" PATH="$(paths $mode)" "$BASH_BIN" "$HELPER"; echo x)"
   if [ "$d" = "okx" ]; then pass $mode "default mode: token ok, no newline"; else bad $mode "default mode" "'$d'"; fi
   w="$(HWAP_HINT_DIR="$HD" STUB_JSON="$T/in.json" PATH="$(paths $mode)" "$BASH_BIN" "$HELPER" --with-usage; echo x)"
-  if [[ "$w" == "ok"$'\n'"usage 30 40"*" $K 0 0x" ]]; then pass $mode "--with-usage: two lines, no trailing newline"; else bad $mode "--with-usage" "'$w'"; fi
+  if [[ "$w" == "ok"$'\n'"usage 30 55"*" $K 0 0 "[0-9]" "[0-9]x ]]; then pass $mode "--with-usage: two lines, no trailing newline"; else bad $mode "--with-usage" "'$w'"; fi
 done
 
 # ---- accounts ----

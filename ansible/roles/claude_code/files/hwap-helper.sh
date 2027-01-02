@@ -41,18 +41,27 @@
 #
 # With --with-usage (used by statusline.sh) a second line follows, from the same
 # single `cswap list --json` call, about the active account:
-#   usage <age_s> <pct5> <resets5> <pct7> <resets7> <key> <m5> <m7>
-#                               age_s is usageAgeSeconds truncated, the pcts are
-#                               as cswap gives them, the resets are epochs (0
-#                               when cswap gives no resetsAt). <key> names the
-#                               active account in a hint file name:
+#   usage <age_s> <pct5> <resets5> <pct7> <resets7> <key> <m5> <m7> <shown5> <shown7>
+#                               age_s is usageAgeSeconds truncated: how long ago
+#                               cswap fetched. The pcts are the ones an idle
+#                               screen shows: cswap's, or the hint file's (see
+#                               "Hint files" below) for a window whose reset the
+#                               two agree on and has not passed, when the file is
+#                               not older than cswap's reading and its pct is not
+#                               lower. <shown5>/<shown7> are how old each number
+#                               shown is, in seconds: a hint's is as old as the
+#                               file's last change, cswap's as age_s, equal
+#                               numbers take the newer of the two, and a window
+#                               cswap does not give has - (no age). The resets
+#                               are epochs (0 when cswap gives no resetsAt).
+#                               <key> names the active account in a hint file name:
 #                               <email>-<organizationUuid or "personal">, each
 #                               part with [^A-Za-z0-9._@+-] turned into _, or -
 #                               when the account has no email. <m5>/<m7> are 1
 #                               when the --stdin-resets value for that window
 #                               and cswap's reset are both non-zero and within
 #                               RATE_LIMIT_HINT_TOLERANCE_SEC, else 0.
-#   lastgood <age_s> <pct5> <resets5> <pct7> <resets7> <key> <m5> <m7>
+#   lastgood <age_s> <pct5> <resets5> <pct7> <resets7> <key> <m5> <m7> <shown5> <shown7>
 #                               same fields, but from cswap's lastGoodUsage: the
 #                               active account's usageStatus isn't ok (say
 #                               token_expired) so cswap has no usage for it, yet
@@ -413,18 +422,22 @@ JQ_PCT_DEFS="$JQ_KEY_DEFS$JQ_TS_DEFS"'
   # A resetsAt is an ISO string from cswap ("" means no reset, like null), or an
   # epoch number from rebuilt below.
   def rst($k): (.usage // {})[$k].resetsAt | if . == null or . == "" then null elif type == "number" then . else ts end;
-  # The cswap pct, raised to the hint file pct when the account is ok, the hint
-  # reset time is the same window (within the tolerance) and the hint is not
-  # older than the cswap reading itself. Never lowers.
+  # The hint file pct for a window, null unless the account is ok, the hint reset
+  # time is the same window (within the tolerance) and the hint is not older than
+  # the cswap reading itself.
+  def hinted($k):
+    if .usageStatus == "ok" and ($hints[key(.)] != null) then
+      $hints[key(.)] as $h
+      | (if $k == "fiveHour" then [$h[0], $h[1]] else [$h[2], $h[3]] end) as [$hp, $hr]
+      | rst($k) as $cr
+      | if $hr != 0 and $cr != null and $cr != 0 and (($hr - $cr) | fabs) <= $tol
+           and ($h[4] + 1 >= $now - (.usageAgeSeconds // 0)) then $hp else null end
+    else null end;
+  # The cswap pct, raised by that hint. Never lowers.
   def pct($k):
     ((.usage // {})[$k].pct // 0) as $c
-    | if .usageStatus == "ok" and ($hints[key(.)] != null) then
-        $hints[key(.)] as $h
-        | (if $k == "fiveHour" then [$h[0], $h[1]] else [$h[2], $h[3]] end) as [$hp, $hr]
-        | rst($k) as $cr
-        | if $hr != 0 and $cr != null and $cr != 0 and (($hr - $cr) | fabs) <= $tol
-             and ($h[4] + 1 >= $now - (.usageAgeSeconds // 0)) then ([$c, $hp] | max) else $c end
-      else $c end;
+    | hinted($k) as $hp
+    | if $hp == null then $c else ([$c, $hp] | max) end;
   # A window whose reset is already past reads 0, whatever the pct says.
   def finp($k): rst($k) as $r | if $r != null and $r < $now then 0 else pct($k) end;
   def fin($k): "\(finp($k)) \(rst($k) // 0)";
@@ -558,7 +571,7 @@ def excluded(a):
 def clean(x):
     return re.sub(r'[^A-Za-z0-9._@+-]', '_', x)
 
-# Same rule as the jq key() and the key() of the usage line below: keep in sync.
+# Same rule as the jq key(): keep in sync.
 def key(a):
     if not a.get('email'):
         return '-'
@@ -575,19 +588,24 @@ def rst(a, k):
         return r
     return None if r is None or r == '' else ts(r)
 
-# cswap's pct, raised to the hint file's pct when the account is ok, the hint's
+# The hint file's pct for a window, None unless the account is ok, the hint's
 # reset time is the same window's (within the tolerance) and the hint is not
-# older than cswap's own reading. Never lowers.
-def pct(a, k):
-    c = win(a, k).get('pct') or 0
+# older than cswap's own reading. Same rule as the jq hinted(): keep in sync.
+def hinted(a, k):
     h = hints.get(key(a)) if a.get('usageStatus') == 'ok' else None
     if h is None:
-        return c
+        return None
     hp, hr = (h[0], h[1]) if k == 'fiveHour' else (h[2], h[3])
     cr = rst(a, k)
     if hr != 0 and cr and abs(hr - cr) <= tol and h[4] + 1 >= now - (a.get('usageAgeSeconds') or 0):
-        return max(c, hp)
-    return c
+        return hp
+    return None
+
+# cswap's pct, raised by that hint. Never lowers.
+def pct(a, k):
+    c = win(a, k).get('pct') or 0
+    hp = hinted(a, k)
+    return c if hp is None else max(c, hp)
 
 # A window whose reset is already past reads 0, whatever the pct says.
 def finp(a, k):
@@ -1039,52 +1057,77 @@ usage_line="usage none"
 if [ "$with_usage" = 1 ]; then
   if command -v jq >/dev/null 2>&1; then
     usage_line="$(printf '%s' "$json" | jq -r \
-      --argjson tol "$RATE_LIMIT_HINT_TOLERANCE_SEC" --argjson sr5 "$stdin_r5" --argjson sr7 "$stdin_r7" --argjson now "$now" '
-      '"$JQ_TS_DEFS"'
+      --argjson hints "$hints_json" --argjson tol "$RATE_LIMIT_HINT_TOLERANCE_SEC" --argjson sr5 "$stdin_r5" --argjson sr7 "$stdin_r7" --argjson now "$now" \
+      --argjson thr5 "$RATE_LIMIT_GATE_PCT_5H" --argjson thr7 "$RATE_LIMIT_GATE_PCT_7D" --argjson buf "$RATE_LIMIT_RESUME_BUFFER_SEC" '
+      '"$JQ_PCT_DEFS"'
       def rst($u; $k): ($u[$k] // {}).resetsAt | if . == null or . == "" then 0 else ts end;
-      def line($tag; $u; $age):
-        "\($tag) \($age | floor) \($u.fiveHour.pct // 0) \(rst($u; "fiveHour")) \($u.sevenDay.pct // 0) \(rst($u; "sevenDay"))";
-      '"$JQ_KEY_DEFS"'
+      # The pcts and <shown5>/<shown7> of the usage line (see the header), for an
+      # account whose usage and usageAgeSeconds are the reading on screen.
+      def screen:
+        . as $v
+        | [ ("fiveHour", "sevenDay") as $k
+            | ($v.usage[$k].pct // 0) as $c
+            | ($v | hinted($k)) as $hp
+            | if $hp != null and $hp >= $c and ($v | rst($k)) > $now
+              then ([$now - $hints[key($v)][4], 0] | max) as $ha
+                   | {pct: $hp, age: (if $hp > $c then $ha else ([$ha, $v.usageAgeSeconds] | min) end | floor)}
+              elif ($v.usage[$k] | type) == "object" then {pct: $c, age: ($v.usageAgeSeconds | floor)}
+              else {pct: $c, age: "-"} end ] as $w
+        | {p5: $w[0].pct, p7: $w[1].pct, age5: $w[0].age, age7: $w[1].age};
+      def line($tag; $u; $age; $s):
+        "\($tag) \($age | floor) \($s.p5) \(rst($u; "fiveHour")) \($s.p7) \(rst($u; "sevenDay"))";
       def flag($s; $c): if $s != 0 and $c != 0 and (($s - $c) | fabs) <= $tol then 1 else 0 end;
       def lgflag($s; $c): if $c > $now then flag($s; $c) else 0 end;
       ((.accounts // []) | map(select(.active == true)) | .[0]) as $a
       | if $a == null then "usage none"
         elif $a.usageStatus == "ok" then
           if $a.usage == null or $a.usage == {} or $a.usageAgeSeconds == null then "usage none"
-          else line("usage"; $a.usage; $a.usageAgeSeconds)
-               + " \(key($a)) \(flag($sr5; rst($a.usage; "fiveHour"))) \(flag($sr7; rst($a.usage; "sevenDay")))" end
+          else ($a | screen) as $s
+               | line("usage"; $a.usage; $a.usageAgeSeconds; $s)
+                 + " \(key($a)) \(flag($sr5; rst($a.usage; "fiveHour"))) \(flag($sr7; rst($a.usage; "sevenDay"))) \($s.age5) \($s.age7)" end
         elif ($a.lastGoodUsage | type) == "object" and $a.lastGoodUsage != {} and $a.lastGoodAgeSeconds != null
-        then line("lastgood"; $a.lastGoodUsage; $a.lastGoodAgeSeconds)
-             + " \(key($a)) \(lgflag($sr5; rst($a.lastGoodUsage; "fiveHour"))) \(lgflag($sr7; rst($a.lastGoodUsage; "sevenDay")))"
+        then ($a | .usage = .lastGoodUsage | .usageAgeSeconds = .lastGoodAgeSeconds | .usageStatus = "ok" | screen) as $s
+             | line("lastgood"; $a.lastGoodUsage; $a.lastGoodAgeSeconds; $s)
+               + " \(key($a)) \(lgflag($sr5; rst($a.lastGoodUsage; "fiveHour"))) \(lgflag($sr7; rst($a.lastGoodUsage; "sevenDay"))) \($s.age5) \($s.age7)"
         else "usage none" end
     ' 2>/dev/null)" || usage_line="usage none"
   else
-    usage_line="$({ printf '%s\n' "$PY_TS"; cat <<'PYEOF'
-import json, os
-
-def line(tag, u, age):
-    def win(k):
-        return u.get(k) or {}
-    def rst(k):
-        r = win(k).get('resetsAt')
-        return 0 if r is None or r == '' else ts(r)
-    return '%s %d %s %d %s %d' % (tag, int(age), win('fiveHour').get('pct') or 0, rst('fiveHour'), win('sevenDay').get('pct') or 0, rst('sevenDay'))
-
-def clean(x):
-    return re.sub(r'[^A-Za-z0-9._@+-]', '_', x)
-
-def key(a):
-    if not a.get('email'):
-        return '-'
-    return '%s-%s' % (clean(a['email']), clean(a['organizationUuid']) if a.get('organizationUuid') else 'personal')
+    usage_line="$({ printf '%s\n' "$PY_COMMON"; cat <<'PYEOF'
+sr5 = int(os.environ['HWAP_SR5'])
+sr7 = int(os.environ['HWAP_SR7'])
 
 def flag(s, c):
     return 1 if s != 0 and c != 0 and abs(s - c) <= tol else 0
 
-tol = int(os.environ['HWAP_TOL'])
-sr5 = int(os.environ['HWAP_SR5'])
-sr7 = int(os.environ['HWAP_SR7'])
-now = int(os.environ['HWAP_NOW'])
+def lgflag(s, c):
+    return flag(s, c) if c > now else 0
+
+# The pcts and <shown5>/<shown7> of the usage line (see the header), for an
+# account whose usage and usageAgeSeconds are the reading on screen.
+def screen(v):
+    age = int(v['usageAgeSeconds'])
+    pcts, ages = [], []
+    for k in ('fiveHour', 'sevenDay'):
+        c = win(v, k).get('pct') or 0
+        hp = hinted(v, k)
+        if hp is not None and hp >= c and rst(v, k) > now:
+            ha = max(now - hints[key(v)][4], 0)
+            pcts.append(hp)
+            ages.append(ha if hp > c else min(ha, age))
+        else:
+            pcts.append(c)
+            ages.append(age if isinstance(v['usage'].get(k), dict) else '-')
+    return pcts, ages
+
+def line(tag, v, match):
+    def reset(k):
+        x = win(v, k).get('resetsAt')
+        return 0 if x is None or x == '' else ts(x)
+    r5, r7 = reset('fiveHour'), reset('sevenDay')
+    (p5, p7), (a5, a7) = screen(v)
+    return '%s %d %s %d %s %d %s %d %d %s %s' % (
+        tag, int(v['usageAgeSeconds']), p5, r5, p7, r7, key(v), match(sr5, r5), match(sr7, r7), a5, a7)
+
 d = json.loads(os.environ['HWAP_JSON'])
 a = next((x for x in (d.get('accounts') or []) if x.get('active') is True), None)
 if a is None:
@@ -1093,23 +1136,15 @@ elif a.get('usageStatus') == 'ok':
     if not a.get('usage') or a.get('usageAgeSeconds') is None:
         print('usage none', end='')
     else:
-        u = a['usage']
-        def r(k):
-            x = (u.get(k) or {}).get('resetsAt')
-            return 0 if x is None or x == '' else ts(x)
-        print('%s %s %d %d' % (line('usage', u, a['usageAgeSeconds']), key(a), flag(sr5, r('fiveHour')), flag(sr7, r('sevenDay'))), end='')
+        print(line('usage', a, flag), end='')
 elif isinstance(a.get('lastGoodUsage'), dict) and a['lastGoodUsage'] and a.get('lastGoodAgeSeconds') is not None:
-    lg = a['lastGoodUsage']
-    def lr(k):
-        x = (lg.get(k) or {}).get('resetsAt')
-        return 0 if x is None or x == '' else ts(x)
-    def lgflag(s, c):
-        return flag(s, c) if c > now else 0
-    print('%s %s %d %d' % (line('lastgood', lg, a['lastGoodAgeSeconds']), key(a), lgflag(sr5, lr('fiveHour')), lgflag(sr7, lr('sevenDay'))), end='')
+    v = dict(a, usage=a['lastGoodUsage'], usageAgeSeconds=a['lastGoodAgeSeconds'], usageStatus='ok')
+    print(line('lastgood', v, lgflag), end='')
 else:
     print('usage none', end='')
 PYEOF
-    } | HWAP_JSON="$json" HWAP_TOL="$RATE_LIMIT_HINT_TOLERANCE_SEC" HWAP_SR5="$stdin_r5" HWAP_SR7="$stdin_r7" HWAP_NOW="$now" "$py" - 2>/dev/null)" || usage_line="usage none"
+    } | HWAP_JSON="$json" HWAP_HINTS="$hints_json" HWAP_TOL="$RATE_LIMIT_HINT_TOLERANCE_SEC" HWAP_SR5="$stdin_r5" HWAP_SR7="$stdin_r7" HWAP_NOW="$now" \
+      HWAP_THR_5H="$RATE_LIMIT_GATE_PCT_5H" HWAP_THR_7D="$RATE_LIMIT_GATE_PCT_7D" HWAP_BUF="$RATE_LIMIT_RESUME_BUFFER_SEC" "$py" - 2>/dev/null)" || usage_line="usage none"
   fi
 fi
 emit "$out" "$usage_line"

@@ -120,7 +120,7 @@ done
 sethint $EA "098 $ES 0 $ES"
 hrun "leading zero pct is skipped, not an error" "$ACT" 'ok'
 sethint $EA "98 $ES 0 $ES"
-hrun "line 2 shows cswap's raw numbers, not the hint" "$ACT" "switch 1.usage 30 93(\.0)? $ES 0(\.0)? $ES $EA-personal 0 0" "--with-usage"
+hrun "line 2 carries the newer, higher hint number and an age per window" "$ACT" "switch 1.usage 30 98(\.0)? $ES 0(\.0)? $ES $EA-personal 0 0 [0-9] [0-9]" "--with-usage"
 tok="$(HWAP_HINT_DIR="$HD" STUB_JSON="$T/in.json" PATH="$T/stub:$PATH" "$(command -v bash)" "$HELPER")"
 len="$(HWAP_HINT_DIR="$HD" STUB_JSON="$T/in.json" PATH="$T/stub:$PATH" "$(command -v bash)" "$HELPER" | wc -c)"
 if [ "$tok" != ok ] && [ "$len" -eq "${#tok}" ] && [[ "$tok" != *$'\n'* ]]; then echo "PASS default output with a hint present: one token ($tok), no newline"

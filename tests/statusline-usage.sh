@@ -433,5 +433,100 @@ EOF2
   hjson 93 $((E5+100)) 10 $((E7+100)) ok hwaptest-b@example.invalid > "$T/h-b.json"
   render $mode 98 10 running "$T/h-b.json"
   hcheck "e2e: stdin of the previous account is not written for B" "$([ -z "$(ls "$HD" 2>/dev/null | grep '^usage-')" ] && [ "$(hhelper "$T/h-b.json")" = ok ] && echo 1)" "files='$(ls "$HD" 2>&1)'"
+
+  # ---- #184: idle, the hint file's number is on screen when it is the newer one ----
+  # and each number carries the time of its own reading. Ages are hours apart, so the
+  # few seconds a render takes do not show in "(… ago)"; a young one is matched as a glob.
+  # iw <pct> <reset-epoch|->: one cswap window
+  iw() { if [ "$2" = - ]; then printf '{"pct":%s,"resetsAt":null}' "$1"; else printf '{"pct":%s,"resetsAt":"%s"}' "$1" "$(hts "$2")"; fi; }
+  # ijson <usage-object> <age> [status]: the active account. With a status other than
+  # ok the object and the age are its lastGoodUsage ones.
+  ijson() {
+    case "${3:-ok}" in
+      ok) printf '{"accounts":[{"number":1,"email":"%s","active":true,"usageStatus":"ok","usage":%s,"usageAgeSeconds":%s}]}\n' "$HE" "$1" "$2" ;;
+      *) printf '{"accounts":[{"number":1,"email":"%s","active":true,"usageStatus":"%s","usage":null,"lastGoodUsage":%s,"lastGoodAgeSeconds":%s}]}\n' "$HE" "$3" "$1" "$2" ;;
+    esac > "$T/i.json"
+  }
+  # hint <age> <p5> <r5> <p7> <r7>: the hint file, last changed <age> seconds ago
+  hint() { rm -rf "$HD"; mkdir -p "$HD"; printf '%s %s %s %s\n' "$2" "$3" "$4" "$5" > "$HF"; touch -d "@$(($(date +%s) - $1))" "$HF"; }
+  # irow <label> <glob>: renders an idle session and compares the two numbers of line 2
+  # with their countdowns and "(… ago)"
+  irow() {
+    local seg
+    render $mode 40 50 idle "$T/i.json"
+    seg="$(printf '%s' "$TXT" | sed -n 2p | grep -oE '[0-9]+%(T-[0-9hms]+)?( \([^()]* ago\))?/[0-9]+%(T-[0-9hms]+)?( \([^()]* ago\))?')"
+    hcheck "$1" "$([[ "$seg" == $2 ]] && echo 1)" "shows '$seg', want '$2'"
+  }
+  # irow_dim <label> <"yes|no yes|no">: whether each number of the last render is dimmed
+  irow_dim() {
+    local got
+    got="$(lg_raw | grep -oP '\x1b\[[0-9;]*m(?=[0-9]+\x1b)' | head -2 | while IFS= read -r sgr; do case "$sgr" in $'\e[2;'*) echo yes ;; *) echo no ;; esac; done | paste -sd ' ')"
+    hcheck "$1" "$([ "$got" = "$2" ] && echo 1)" "dim '$got', want '$2': $(lg_raw | cat -v)"
+  }
+
+  # a plan with no 5-hour window: its 0% has no time to name
+  ijson "{\"sevenDay\":$(iw 63 $E7)}" 14400; hint 7200 0 0 68 $E7
+  irow "idle hint: 7-day only account, newer and higher" "0%/68% (2h ago)"
+  irow_dim "idle hint: 7-day only account, only the 7-day number is dim" "no yes"
+  ijson "{\"fiveHour\":$(iw 10 $E5)}" 14400; hint 7200 12 $E5 0 0
+  irow "idle hint: 5-hour only, the age follows its own number" "12% (2h ago)/0%"
+
+  both="{\"fiveHour\":$(iw 10 $E5),\"sevenDay\":$(iw 63 $E7)}"
+  ijson "$both" 14400; hint 7200 12 $E5 68 $E7
+  irow "idle hint: both windows from the file, one age" "12%/68% (2h ago)"
+  irow_dim "idle hint: numbers 2 h old are dim" "yes yes"
+  hcheck "idle hint: one cswap call per render" "$([ "$CALLS" = 1 ] && echo 1)" "calls=$CALLS"
+  hcheck "idle hint: an idle render leaves the file alone" "$([ "$(cat "$HF")" = "12 $E5 68 $E7" ] && echo 1)" "'$(cat "$HF")'"
+  hint 10 12 $E5 68 $E7
+  irow "idle hint: file changed just now, no age" "12%/68%"
+  irow_dim "idle hint: numbers seconds old are not dim" "no no"
+  render $mode 41 51 running "$T/i.json"
+  hcheck "idle hint: mid-turn screen still shows stdin" "$([ "$RATE" = "41%/51%" ] && ! printf '%s' "$TXT" | grep -q ' ago)' && echo 1)" "rate '$RATE'"
+
+  # the other cases keep cswap's number and age
+  hint 7200 12 $((E5+100)) 68 $((E7+100))
+  irow "idle hint: other reset times" "10%/63% (4h ago)"
+  hint 18000 12 $E5 68 $E7
+  irow "idle hint: file older than cswap's fetch" "10%/63% (4h ago)"
+  hint 7200 9 $E5 62 $E7
+  irow "idle hint: lower than cswap" "10%/63% (4h ago)"
+  hint 7200 10 $E5 63 $E7
+  irow "idle hint: equal numbers take the newer time" "10%/63% (2h ago)"
+  hint 7200 12 $((E5+3)) 68 $((E7-3))
+  irow "idle hint: resets 3 s apart are the same window" "12%/68% (2h ago)"
+  rm -rf "$HD"
+  irow "idle hint: no file" "10%/63% (4h ago)"
+
+  # two sources: each number has its own age
+  hint 7200 12 $((E5+100)) 68 $E7
+  irow "idle hint: 5h from cswap, 7d from the file" "10% (4h ago)/68% (2h ago)"
+  hint 7200 12 $E5 68 $((E7+100))
+  irow "idle hint: 5h from the file, 7d from cswap" "12% (2h ago)/63% (4h ago)"
+  hint 10 12 $E5 68 $((E7+100))
+  irow "idle hint: one old number labels both" "12% ([0-9]*s ago)/63% (4h ago)"
+  irow_dim "idle hint: only the old number is dim" "no yes"
+  hint 7200 96 $E5 68 $((E7+100))
+  irow "idle hint: the age follows the reset countdown" "96%T-[0-9]h[0-9][0-9]m (2h ago)/63% (4h ago)"
+  ijson "$both" 30; hint 10 12 $E5 68 $((E7+100))
+  irow "idle hint: two sources, both young, no age" "12%/63%"
+  # a window cswap gives without a reset is still one it gives
+  ijson "{\"fiveHour\":$(iw 0 -),\"sevenDay\":$(iw 63 $E7)}" 14400; hint 7200 12 $E5 68 $E7
+  irow "idle hint: 5h without a reset keeps cswap's age" "0% (4h ago)/68% (2h ago)"
+  # a window past its reset reads 0 by cswap's reset, whatever the file holds for it
+  ijson "{\"fiveHour\":$(iw 80 $((NOW-60))),\"sevenDay\":$(iw 63 $E7)}" 14400; hint 7200 90 $((NOW-60)) 68 $E7
+  irow "idle hint: rolled-over window stays 0% with cswap's age" "0% (4h ago)/68% (2h ago)"
+
+  # cswap can't fetch the account: its lastGoodUsage and that reading's age
+  ijson "$both" 14400 token_expired; hint 7200 12 $E5 68 $E7
+  irow "idle hint: lastGoodUsage, newer and higher" "12%/68% (2h ago)"
+  hint 18000 12 $E5 68 $E7
+  irow "idle hint: lastGoodUsage, file older than it" "10%/63% (4h ago)"
+  hint 30 12 $E5 68 $E7
+  irow "idle hint: lastGoodUsage, a fresh file number still has its age" "12%/68% ([0-9]*s ago)"
+  irow_dim "idle hint: lastGoodUsage, fresh numbers are still dim" "yes yes"
+  ijson "{\"sevenDay\":$(iw 63 $E7)}" 30 token_expired; rm -rf "$HD"
+  irow "idle hint: lastGoodUsage, 7-day only" "0%/63% (30s ago)"
+  irow_dim "idle hint: lastGoodUsage dims the window it does not give too" "yes yes"
+  rm -rf "$HD"
 done
 exit $fail

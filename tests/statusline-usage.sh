@@ -435,12 +435,12 @@ EOF2
   hcheck "e2e: stdin of the previous account is not written for B" "$([ -z "$(ls "$HD" 2>/dev/null | grep '^usage-')" ] && [ "$(hhelper "$T/h-b.json")" = ok ] && echo 1)" "files='$(ls "$HD" 2>&1)'"
 
   # ---- #184: idle, the hint file's number is on screen when it is the newer one ----
-  # and each number carries the time of its own reading. Ages are hours apart, so the
-  # few seconds a render takes do not show in "(… ago)"; a young one is matched as a glob.
+  # Ages are hours apart so the seconds a render takes do not show in "(… ago)";
+  # a young one is matched as a glob.
   # iw <pct> <reset-epoch|->: one cswap window
   iw() { if [ "$2" = - ]; then printf '{"pct":%s,"resetsAt":null}' "$1"; else printf '{"pct":%s,"resetsAt":"%s"}' "$1" "$(hts "$2")"; fi; }
-  # ijson <usage-object> <age> [status]: the active account. With a status other than
-  # ok the object and the age are its lastGoodUsage ones.
+  # ijson <usage-object> <age> [status]: with a status other than ok, the object and
+  # the age are the account's lastGoodUsage ones
   ijson() {
     case "${3:-ok}" in
       ok) printf '{"accounts":[{"number":1,"email":"%s","active":true,"usageStatus":"ok","usage":%s,"usageAgeSeconds":%s}]}\n' "$HE" "$1" "$2" ;;
@@ -449,8 +449,8 @@ EOF2
   }
   # hint <age> <p5> <r5> <p7> <r7>: the hint file, last changed <age> seconds ago
   hint() { rm -rf "$HD"; mkdir -p "$HD"; printf '%s %s %s %s\n' "$2" "$3" "$4" "$5" > "$HF"; touch -d "@$(($(date +%s) - $1))" "$HF"; }
-  # irow <label> <glob>: renders an idle session and compares the two numbers of line 2
-  # with their countdowns and "(… ago)"
+  # irow <label> <glob>: renders an idle session; the glob covers both numbers of
+  # line 2 with their countdowns and "(… ago)"
   irow() {
     local seg
     render $mode 40 50 idle "$T/i.json"
@@ -464,7 +464,6 @@ EOF2
     hcheck "$1" "$([ "$got" = "$2" ] && echo 1)" "dim '$got', want '$2': $(lg_raw | cat -v)"
   }
 
-  # a plan with no 5-hour window: its 0% has no time to name
   ijson "{\"sevenDay\":$(iw 63 $E7)}" 14400; hint 7200 0 0 68 $E7
   irow "idle hint: 7-day only account, newer and higher" "0%/68% (2h ago)"
   irow_dim "idle hint: 7-day only account, only the 7-day number is dim" "no yes"
@@ -483,7 +482,6 @@ EOF2
   render $mode 41 51 running "$T/i.json"
   hcheck "idle hint: mid-turn screen still shows stdin" "$([ "$RATE" = "41%/51%" ] && ! printf '%s' "$TXT" | grep -q ' ago)' && echo 1)" "rate '$RATE'"
 
-  # the other cases keep cswap's number and age
   hint 7200 12 $((E5+100)) 68 $((E7+100))
   irow "idle hint: other reset times" "10%/63% (4h ago)"
   hint 18000 12 $E5 68 $E7
@@ -497,7 +495,6 @@ EOF2
   rm -rf "$HD"
   irow "idle hint: no file" "10%/63% (4h ago)"
 
-  # two sources: each number has its own age
   hint 7200 12 $((E5+100)) 68 $E7
   irow "idle hint: 5h from cswap, 7d from the file" "10% (4h ago)/68% (2h ago)"
   hint 7200 12 $E5 68 $((E7+100))
@@ -509,14 +506,11 @@ EOF2
   irow "idle hint: the age follows the reset countdown" "96%T-[0-9]h[0-9][0-9]m (2h ago)/63% (4h ago)"
   ijson "$both" 30; hint 10 12 $E5 68 $((E7+100))
   irow "idle hint: two sources, both young, no age" "12%/63%"
-  # a window cswap gives without a reset is still one it gives
   ijson "{\"fiveHour\":$(iw 0 -),\"sevenDay\":$(iw 63 $E7)}" 14400; hint 7200 12 $E5 68 $E7
   irow "idle hint: 5h without a reset keeps cswap's age" "0% (4h ago)/68% (2h ago)"
-  # a window past its reset reads 0 by cswap's reset, whatever the file holds for it
   ijson "{\"fiveHour\":$(iw 80 $((NOW-60))),\"sevenDay\":$(iw 63 $E7)}" 14400; hint 7200 90 $((NOW-60)) 68 $E7
   irow "idle hint: rolled-over window stays 0% with cswap's age" "0% (4h ago)/68% (2h ago)"
 
-  # cswap can't fetch the account: its lastGoodUsage and that reading's age
   ijson "$both" 14400 token_expired; hint 7200 12 $E5 68 $E7
   irow "idle hint: lastGoodUsage, newer and higher" "12%/68% (2h ago)"
   hint 18000 12 $E5 68 $E7
@@ -528,7 +522,7 @@ EOF2
   irow "idle hint: lastGoodUsage, 7-day only" "0%/63% (30s ago)"
   irow_dim "idle hint: lastGoodUsage dims the window it does not give too" "yes yes"
 
-  # neither window given (only a refusal on record): the 0% pair goes by cswap's fetch
+  # neither window given needs a refusal on record: an empty usage is "usage none"
   rej="{\"rejected\":{\"resetsAt\":\"$(hts $E5)\"}}"
   ijson "$rej" 14400
   irow "no window given, old: said once after the pair" "0%/0% (4h ago)"

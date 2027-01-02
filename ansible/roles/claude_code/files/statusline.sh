@@ -515,10 +515,9 @@ __load_turn_stamps() {
   fi
 }
 
-# Writes the hint file that hwap-helper.sh reads for the hook and for an idle
-# screen (see there for the format and the matching rule): Claude Code's own
-# numbers for the account in use, one file per account (<key> from the helper's
-# usage or lastgood line).
+# Writes the hint file that hwap-helper.sh reads (see there for the format and
+# the matching rule): Claude Code's own numbers for the account in use, one file
+# per account (<key> from the helper's usage or lastgood line).
 # Only a window whose flag (<m5>/<m7>) is 1 is written. The helper sets it when
 # the stdin reset equals cswap's for the active account; on a lastgood line it
 # compares with the lastGoodUsage reset instead, and only while that reset is
@@ -748,16 +747,14 @@ if [ "${SC_not_resent:-0}" = 1 ]; then
   __reset
 fi
 # Where the numbers come from. Mid-turn, Claude Code's own are fresh. Idle, they
-# are frozen (and may even belong to the account before a switch), so use
-# cswap's for the active account (its last good ones when it can't fetch right
-# now), or a newer hint file number where hwap-helper.sh picks one (see its usage
-# line); if cswap has nothing, keep Claude Code's but flag them as possibly old
-# rather than showing a made-up 0%.
-# Per window: how old its number is (empty: no time to name) and whether to dim it.
+# are frozen (and may even belong to the account before a switch), so use the
+# helper's for the active account (see its usage line); if cswap has nothing,
+# keep Claude Code's but flag them as possibly old rather than showing a made-up
+# 0%.
 __age5="" __age7=""
 __stale5=0 __stale7=0
-# __u_age is how long ago cswap fetched (the hint write goes by it), __u_shown5 and
-# __u_shown7 how old each number the helper hands over for the screen is.
+# __write_usage_hint reads __u_age (cswap's fetch age) as a global: the ages for
+# the screen are __u_shown5/__u_shown7.
 read -r __u_tag __u_age __u_p5 __u_r5 __u_p7 __u_r7 __u_key __u_m5 __u_m7 __u_shown5 __u_shown7 <<< "$__helper_usage"
 if [ "$__turn_running" = 1 ]; then
   # Mid-turn Claude Code's numbers are on screen, and are also handed to the hook.
@@ -771,8 +768,8 @@ else
     [[ "${__u_shown7:-}" =~ ^[0-9]+$ ]] && __age7="$__u_shown7"
     [ -n "$__age5" ] && [ "$__age5" -gt 180 ] && __stale5=1
     [ -n "$__age7" ] && [ "$__age7" -gt 180 ] && __stale7=1
-    # With neither window given, the 0% pair goes by cswap's fetch, said once after
-    # it: a bare 0% would look just read.
+    # With neither window given, the pair takes cswap's fetch age, on the second
+    # number so it is said once: a bare 0% would look just read.
     if [ -z "$__age5$__age7" ]; then
       __age7="$__u_age"
       [ "$__age7" -gt 180 ] && __stale5=1 __stale7=1
@@ -796,8 +793,7 @@ else
     __stale5=1 __stale7=1
   fi
 fi
-# "(… ago)": once either number with a time is old, each one that has a time names
-# its own, and two that read the same are said once, after the second.
+# Once either number is old, the young one names its time too.
 __ago5="" __ago7=""
 if { [ -n "$__age5" ] && [ "$__stale5" = 1 ]; } || { [ -n "$__age7" ] && [ "$__stale7" = 1 ]; }; then
   [ -z "$__age5" ] || __ago5=" ($(__dur_human $((__age5 * 1000))) ago)"

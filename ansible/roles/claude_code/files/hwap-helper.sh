@@ -42,19 +42,17 @@
 # With --with-usage (used by statusline.sh) a second line follows, from the same
 # single `cswap list --json` call, about the active account:
 #   usage <age_s> <pct5> <resets5> <pct7> <resets7> <key> <m5> <m7> <shown5> <shown7>
-#                               age_s is usageAgeSeconds truncated: how long ago
-#                               cswap fetched. The pcts are the ones an idle
-#                               screen shows: cswap's, or the hint file's (see
-#                               "Hint files" below) for a window whose reset the
-#                               two agree on and has not passed, when the file is
-#                               not older than cswap's reading and its pct is not
-#                               lower. <shown5>/<shown7> are how old each number
-#                               shown is, in seconds: a hint's is as old as the
-#                               file's last change, cswap's as age_s, equal
-#                               numbers take the newer of the two, and a window
-#                               cswap does not give has - (no age). The resets
-#                               are epochs (0 when cswap gives no resetsAt).
-#                               <key> names the active account in a hint file name:
+#                               age_s is usageAgeSeconds truncated. A pct is the
+#                               hint file's (see "Hint files" below) when the two
+#                               agree on the window's reset, that reset has not
+#                               passed, the file is not older than cswap's reading
+#                               and its pct is not lower, else cswap's.
+#                               <shown5>/<shown7> are each pct's age in seconds:
+#                               since the file's last change, or age_s (the smaller
+#                               of the two when the pcts are equal), or - for a
+#                               window cswap does not give. The resets are epochs
+#                               (0 when cswap gives no resetsAt). <key> names the
+#                               active account in a hint file name:
 #                               <email>-<organizationUuid or "personal">, each
 #                               part with [^A-Za-z0-9._@+-] turned into _, or -
 #                               when the account has no email. <m5>/<m7> are 1
@@ -361,8 +359,7 @@ now="$(date +%s)"
 # slack for the truncated mtime). Else cswap knows better: a reset coupon, say,
 # zeroes the usage inside the same window, so the reset still matches and the
 # old high pct, which never lowers, would keep the gate shut until the window
-# rolls over. The --with-usage line hands the same numbers to an idle screen.
-# HWAP_HINT_DIR is only a test seam.
+# rolls over. HWAP_HINT_DIR is only a test seam.
 hint_dir="${HWAP_HINT_DIR:-/tmp/claude-$UID}"
 hints_json='{}'
 if [ -d "$hint_dir" ]; then
@@ -423,9 +420,7 @@ JQ_PCT_DEFS="$JQ_KEY_DEFS$JQ_TS_DEFS"'
   # A resetsAt is an ISO string from cswap ("" means no reset, like null), or an
   # epoch number from rebuilt below.
   def rst($k): (.usage // {})[$k].resetsAt | if . == null or . == "" then null elif type == "number" then . else ts end;
-  # The hint file pct for a window, null unless the account is ok, the hint reset
-  # time is the same window (within the tolerance) and the hint is not older than
-  # the cswap reading itself.
+  # Same rule as the Python hinted(): keep in sync.
   def hinted($k):
     if .usageStatus == "ok" and ($hints[key(.)] != null) then
       $hints[key(.)] as $h
@@ -434,7 +429,6 @@ JQ_PCT_DEFS="$JQ_KEY_DEFS$JQ_TS_DEFS"'
       | if $hr != 0 and $cr != null and $cr != 0 and (($hr - $cr) | fabs) <= $tol
            and ($h[4] + 1 >= $now - (.usageAgeSeconds // 0)) then $hp else null end
     else null end;
-  # The cswap pct, raised by that hint. Never lowers.
   def pct($k):
     ((.usage // {})[$k].pct // 0) as $c
     | hinted($k) as $hp
@@ -589,9 +583,7 @@ def rst(a, k):
         return r
     return None if r is None or r == '' else ts(r)
 
-# The hint file's pct for a window, None unless the account is ok, the hint's
-# reset time is the same window's (within the tolerance) and the hint is not
-# older than cswap's own reading. Same rule as the jq hinted(): keep in sync.
+# Same rule as the jq hinted(): keep in sync.
 def hinted(a, k):
     h = hints.get(key(a)) if a.get('usageStatus') == 'ok' else None
     if h is None:
@@ -602,7 +594,6 @@ def hinted(a, k):
         return hp
     return None
 
-# cswap's pct, raised by that hint. Never lowers.
 def pct(a, k):
     c = win(a, k).get('pct') or 0
     hp = hinted(a, k)
@@ -1062,8 +1053,8 @@ if [ "$with_usage" = 1 ]; then
       --argjson thr5 "$RATE_LIMIT_GATE_PCT_5H" --argjson thr7 "$RATE_LIMIT_GATE_PCT_7D" --argjson buf "$RATE_LIMIT_RESUME_BUFFER_SEC" '
       '"$JQ_PCT_DEFS"'
       def rst($u; $k): ($u[$k] // {}).resetsAt | if . == null or . == "" then 0 else ts end;
-      # The pcts and <shown5>/<shown7> of the usage line (see the header), for an
-      # account whose usage and usageAgeSeconds are the reading on screen.
+      # Takes the reading on screen as usage/usageAgeSeconds, with usageStatus "ok"
+      # (which hinted() needs) even when it is lastGoodUsage.
       def screen:
         . as $v
         | [ ("fiveHour", "sevenDay") as $k
@@ -1103,8 +1094,8 @@ def flag(s, c):
 def lgflag(s, c):
     return flag(s, c) if c > now else 0
 
-# The pcts and <shown5>/<shown7> of the usage line (see the header), for an
-# account whose usage and usageAgeSeconds are the reading on screen.
+# Takes the reading on screen as usage/usageAgeSeconds, with usageStatus "ok"
+# (which hinted() needs) even when it is lastGoodUsage.
 def screen(v):
     age = int(v['usageAgeSeconds'])
     pcts, ages = [], []

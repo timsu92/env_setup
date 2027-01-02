@@ -510,6 +510,13 @@ EOF2
   irow "idle hint: 5h without a reset keeps cswap's age" "0% (4h ago)/68% (2h ago)"
   ijson "{\"fiveHour\":$(iw 80 $((NOW-60))),\"sevenDay\":$(iw 63 $E7)}" 14400; hint 7200 90 $((NOW-60)) 68 $E7
   irow "idle hint: rolled-over window stays 0% with cswap's age" "0% (4h ago)/68% (2h ago)"
+  # the reset passes after the helper picked the file's number, before the screen is
+  # drawn: the override moves the statusline's clock only
+  ijson "$both" 14400; hint 30 12 $E5 68 $E7
+  STATUSLINE_CLOCK_OVERRIDE=$((E5+10)) irow "idle hint: 5h resets mid-render: 0% with cswap's age" "0% (4h ago)/68% ([0-9]*s ago)"
+  irow_dim "idle hint: 5h resets mid-render: only the 0% is dim" "yes no"
+  STATUSLINE_CLOCK_OVERRIDE=$((E7+10)) irow "idle hint: both reset mid-render: 0% pair with cswap's age" "0%/0% (4h ago)"
+  irow_dim "idle hint: both reset mid-render: both dim" "yes yes"
 
   ijson "$both" 14400 token_expired; hint 7200 12 $E5 68 $E7
   irow "idle hint: lastGoodUsage, newer and higher" "12%/68% (2h ago)"

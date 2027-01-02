@@ -766,6 +766,18 @@ else
   if { [ "${__u_tag:-}" = usage ] || [ "${__u_tag:-}" = lastgood ]; } && [[ "${__u_age:-}" =~ ^[0-9]+$ ]]; then
     [[ "${__u_shown5:-}" =~ ^[0-9]+$ ]] && __age5="$__u_shown5"
     [[ "${__u_shown7:-}" =~ ^[0-9]+$ ]] && __age7="$__u_shown7"
+    five_hour_pct="$(__norm_num "${__u_p5:-}")"
+    seven_day_pct="$(__norm_num "${__u_p7:-}")"
+    __five_resets="$(__norm_int "${__u_r5:-}")"
+    __seven_resets="$(__norm_int "${__u_r7:-}")"
+    [ "$__five_resets" -gt 0 ] || __five_resets=""
+    [ "$__seven_resets" -gt 0 ] || __seven_resets=""
+    # A window already past its reset has rolled over: cswap can lag after a
+    # reset, so show 0% like a window Claude Code itself has dropped. That 0% goes
+    # by cswap's fetch age, also when the reset passed after the helper picked.
+    __usage_now="$(__tick)"
+    if [ -n "$__five_resets" ] && [ "$__five_resets" -le "$__usage_now" ]; then five_hour_pct=0; __five_resets=""; __age5="$__u_age"; fi
+    if [ -n "$__seven_resets" ] && [ "$__seven_resets" -le "$__usage_now" ]; then seven_day_pct=0; __seven_resets=""; __age7="$__u_age"; fi
     [ -n "$__age5" ] && [ "$__age5" -gt 180 ] && __stale5=1
     [ -n "$__age7" ] && [ "$__age7" -gt 180 ] && __stale7=1
     # With neither window given, the pair takes cswap's fetch age, on the second
@@ -778,17 +790,6 @@ else
     # expired) and hands over its own last numbers instead. They are a rescue
     # value, so they always look old, however recent they are.
     if [ "$__u_tag" = lastgood ]; then __stale5=1; __stale7=1; fi
-    five_hour_pct="$(__norm_num "${__u_p5:-}")"
-    seven_day_pct="$(__norm_num "${__u_p7:-}")"
-    __five_resets="$(__norm_int "${__u_r5:-}")"
-    __seven_resets="$(__norm_int "${__u_r7:-}")"
-    [ "$__five_resets" -gt 0 ] || __five_resets=""
-    [ "$__seven_resets" -gt 0 ] || __seven_resets=""
-    # A window already past its reset has rolled over: cswap can lag after a
-    # reset, so show 0% like a window Claude Code itself has dropped.
-    __usage_now="$(__tick)"
-    if [ -n "$__five_resets" ] && [ "$__five_resets" -le "$__usage_now" ]; then five_hour_pct=0; __five_resets=""; fi
-    if [ -n "$__seven_resets" ] && [ "$__seven_resets" -le "$__usage_now" ]; then seven_day_pct=0; __seven_resets=""; fi
   else
     __stale5=1 __stale7=1
   fi

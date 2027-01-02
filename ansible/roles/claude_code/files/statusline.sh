@@ -784,8 +784,11 @@ else
     # number so it is said once: a bare 0% would look just read.
     if [ -z "$__age5$__age7" ]; then
       __age7="$__u_age"
-      [ "$__age7" -gt 180 ] && __stale5=1 __stale7=1
+      [ "$__age7" -gt 180 ] && __stale7=1
     fi
+    # A window cswap does not give has no age: its 0% dims along with the other number.
+    [ -n "$__age5" ] || __stale5="$__stale7"
+    [ -n "$__age7" ] || __stale7="$__stale5"
     # "lastgood": cswap can't fetch this account right now (say its token
     # expired) and hands over its own last numbers instead. They are a rescue
     # value, so they always look old, however recent they are.

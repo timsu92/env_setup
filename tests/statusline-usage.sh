@@ -466,9 +466,13 @@ EOF2
 
   ijson "{\"sevenDay\":$(iw 63 $E7)}" 14400; hint 7200 0 0 68 $E7
   irow "idle hint: 7-day only account, newer and higher" "0%/68% (2h ago)"
-  irow_dim "idle hint: 7-day only account, only the 7-day number is dim" "no yes"
+  irow_dim "idle hint: 7-day only account, the 0% not given dims with the old number" "yes yes"
   ijson "{\"fiveHour\":$(iw 10 $E5)}" 14400; hint 7200 12 $E5 0 0
   irow "idle hint: 5-hour only, the age follows its own number" "12% (2h ago)/0%"
+  irow_dim "idle hint: 5-hour only, the 0% not given dims with the old number" "yes yes"
+  ijson "{\"sevenDay\":$(iw 63 $E7)}" 30; rm -rf "$HD"
+  irow "idle hint: 7-day only, young: no age" "0%/63%"
+  irow_dim "idle hint: 7-day only, young: neither is dim" "no no"
 
   both="{\"fiveHour\":$(iw 10 $E5),\"sevenDay\":$(iw 63 $E7)}"
   ijson "$both" 14400; hint 7200 12 $E5 68 $E7

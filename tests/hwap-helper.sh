@@ -119,8 +119,9 @@ for bad in """98 $ES 0" "abc $ES 0 $ES" "98" "98 $ES 0 $ES extra" "98 $ES 0 $ES
 done
 sethint $EA "098 $ES 0 $ES"
 hrun "leading zero pct is skipped, not an error" "$ACT" 'ok'
-sethint $EA "98 $ES 0 $ES"
-hrun "line 2 shows cswap's raw numbers, not the hint" "$ACT" "switch 1.usage 30 93(\.0)? $ES 0(\.0)? $ES $EA-personal 0 0" "--with-usage"
+sethint $EA "98 $ES 0 $ES"; touch -d '-2 hours' "$HD/usage-$EA-personal"
+AGE2H='7[2-9][0-9][0-9]'   # the file's age, not the 14400 s of cswap's fetch
+hrun "line 2 carries the newer, higher hint number and an age per window" "${ACT//\"usageAgeSeconds\":30/\"usageAgeSeconds\":14400}" "switch 1.usage 14400 98(\.0)? $ES 0(\.0)? $ES $EA-personal 0 0 $AGE2H $AGE2H" "--with-usage"
 tok="$(HWAP_HINT_DIR="$HD" STUB_JSON="$T/in.json" PATH="$T/stub:$PATH" "$(command -v bash)" "$HELPER")"
 len="$(HWAP_HINT_DIR="$HD" STUB_JSON="$T/in.json" PATH="$T/stub:$PATH" "$(command -v bash)" "$HELPER" | wc -c)"
 if [ "$tok" != ok ] && [ "$len" -eq "${#tok}" ] && [[ "$tok" != *$'\n'* ]]; then echo "PASS default output with a hint present: one token ($tok), no newline"

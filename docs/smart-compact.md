@@ -27,6 +27,7 @@ smart compact 靠打字進 Claude Code 的輸入框來 compact，所以常常要
 - **函式庫**：`common-helpers.sh` 與四個 `smart-compact-*.sh`，見下一節
 - **helper**：`hwap-helper.sh`，唯一判斷「哪個帳號能用」的地方，只讀 `cswap list --json`，從不切換。gate 問它的預設模式 (回 `ok`、`switch <n>`、`wait <resume> <reset>`、`unmanaged` 或 `error:*`)，計畫流程問 `current` (目前帳號的用量與門檻)、`accounts` (每個帳號一行，方案到期的帳號跟預設模式一樣算不可用)、`planned` (compact 後要不要換到明顯更好的帳號)，有切換失敗的帳號要寫出來時，statusline 在原本那次呼叫加上 `--emails`，`smart-compact status` 問 `emails` (都是每個帳號的編號與 email)
 - **用量 hint 檔**：`/tmp/claude-<uid>/usage-<帳號>`，statusline 在 turn 進行中把 Claude Code 自己的用量寫進去，補 cswap 輪詢的落差。只寫 reset 時間跟 cswap 對得上的窗口，目前帳號的 `usageStatus` 不是 ok (例如 token 過期) 時改跟 cswap 的 last good 比對，而且只認還沒 reset 的窗口 (#72)，所以剛切帳號時前一個帳號的凍結數字因為 reset 不同而不會寫成新帳號的 hint。`/compact` 因用量上限失敗時，切換中的流程也會寫它 (故事 7)。代價是 last good 之後才開始的新窗口在非 ok 時寫不進去，gate 這時照 last good 放行
+- **閒置的 statusline 也讀用量 hint 檔**：cswap 一直抓不到新用量時 (例如用量請求遇到 429)，它仍把帳號標成 ok、沿用上次的數字，只看 cswap 的畫面會停在舊百分比，所以閒置時也讀這個檔，怎麼選數字與標時間見〈statusline 的第二行說 gate 在等什麼與在等誰…〉
 - **註冊的事件**：`PreToolUse`、`PostToolUse`、`UserPromptSubmit`、`Stop`、`Notification`、`PreCompact`、`PostCompact`、`StopFailure`、`SessionStart`，其中 `PreToolUse`、`UserPromptSubmit`、`PostCompact`、`StopFailure` 的 timeout 是 691200 秒 (約 8 天)，因為它們可能要等帳號 reset。`SubagentStart`、`SubagentStop` 沒有註冊 (見 `tasks/smart-compact.yml`)
 
 spec B 寫的是「兩支 hook 合併成一支、一個狀態機」，程式碼實際上是一個 entry 加兩個平行的流程程序，共用一個狀態檔與一把鎖。
@@ -352,6 +353,12 @@ role 部署 `~/.local/bin/claude-tmux`、zsh 片段 `65-claude-tmux.zsh` (`alias
 - **紅字行 `Couldn't switch to <email>, <email>`**：這一輪有切換失敗的帳號 (故事 16)，而且這個 session 在等名單 (包括 gate 因為名單而暫停) 或 phase 是 `waiting` 時顯示，列出全部失敗的帳號。email 從 cswap 的帳號清單對應，對不到的那個帳號寫 `account <編號>`，例如 `Couldn't switch to a@example.com, account 3`，清單讀不到時全部寫編號。清單裡有兩個帳號是同一個 email (不同組織) 時，email 後面接 ` (account <編號>)`。超過終端機寬度 (Claude Code 給的 `COLUMNS`) 減 4 欄 (Claude Code 在兩側留的空間) 時截掉並接 `…`，跟其他行被 Claude Code 截掉的樣子相同
 - **黃字行 `Your message wasn't resent: your earlier unsent text is above it in the box`**：強制 compact 之後，被擋下的 prompt 因為框上方可能藏著暫存位放回來的內容 (暫存過的輸入框草稿或使用者自己的暫存草稿)而沒有自動送出時顯示 (〈由使用者的 prompt 觸發時 prompt 被擋下…〉的〈框太高〉)。使用者那時只看到框裡有自己的 prompt 卻沒被送出，這一行告訴他原因：上面還有之前沒送出的文字，要自己整理後再送。使用者下一次送出訊息 (背景程序完成這類交回來的訊息不算) 或這個 session 下一次 compact 開始時消失。截斷規則跟紅字行相同
 
+- **第二行的用量 `<5 小時>/<7 天>`**：turn 進行中直接顯示 Claude Code 給的數字。閒置時那組數字停在最後一次回應，甚至可能是切帳號之前的，所以改用目前帳號在 cswap 與用量 hint 檔裡的數字。cswap 沒有這個帳號的任何讀數時，沿用 Claude Code 的數字並調暗
+  - **取哪個數字**：某個窗口在檔案裡的 reset 時間跟 cswap 相同 (容許誤差 3 秒) 而且還沒到、檔案不比 cswap 那次抓取舊、百分比也不低於 cswap 的時候，顯示檔案的數字 (#184)，否則顯示 cswap 的。取較大而不取時間較新的，因為手上還是舊讀數的 session 重畫時，舊數字會拿到新的檔案時間。reset 時間已經過了的窗口顯示 0%，時間從 cswap 那次抓取起算
+  - **`(… ago)` 與調暗**：每個數字有自己的時間，取自檔案的從檔案最後一次變動起算，取自 cswap 的從那次抓取起算，兩邊百分比一樣大時用較新的那個。任一個超過 3 分鐘，兩個就各標自己的 `(… ago)`，兩個時間寫出來一樣時只在後面標一次，而調暗的只有超過 3 分鐘的數字
+  - **帳號狀態不是 ok 時** (例如 token 過期)：畫面用同一套規則跟 cswap 最後一次成功抓到的那筆讀數比，兩個數字一律調暗並標時間。gate 判斷帳號能不能用時則是只要檔案不比那次抓取舊就用檔案的數字，而計畫流程算預算用的讀數不套用檔案，所以兩者跟畫面的數字可能不同
+  - **新窗口的數字可能出不來**：cswap 抓不到新用量的期間窗口 reset 了，新窗口的數字寫不進檔案，因為它的 reset 時間跟 cswap 記的舊窗口對不上，所以閒置畫面照舊是 0% 加 `(… ago)`，直到 cswap 抓到新讀數
+  - **cswap 沒給的窗口沒有時間可標**：例如沒有 5 小時窗口的方案，那個窗口顯示 0%，調暗跟著另一個數字。兩個窗口都沒給時，超過 3 分鐘或帳號狀態不是 ok 就兩個一起調暗，後面標一次 cswap 抓取的時間
 - **第二行的帳號名稱**：請求帳號的 cswap 別名，沒有別名就是 email，怎麼認見〈釘帳號時，請求用的帳號以 cswap 為準…〉
 - **第二行的 context `<已用>/<窗口> (<百分比>%)`**：百分比直接用 Claude Code 給的 `context_window.used_percentage`，2.1.336 起是對 auto-compact 窗口的比例 (關掉 auto-compact 時是對完整窗口)，所以看得出離 auto-compact 還有多遠。Claude Code 不給窗口本身，所以 `<窗口>` 由 statusline 推算，讓它跟百分比用同一個分母，依序是：
   - auto-compact 關掉時 (`DISABLE_COMPACT` 或 `DISABLE_AUTO_COMPACT` 有值，或 `~/.claude/settings.json` 的 `autoCompactEnabled` 是 `false`) 用 `context_window_size`，因為這時百分比一律是對完整窗口，就算設了 `CLAUDE_CODE_AUTO_COMPACT_WINDOW` 也一樣。輸入沒有 `used_percentage` (舊版) 時也用 `context_window_size`

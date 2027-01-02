@@ -515,9 +515,9 @@ __load_turn_stamps() {
   fi
 }
 
-# Writes the hint file the hook reads through hwap-helper.sh (see there for the
-# format and the matching rule): Claude Code's own numbers for the account in
-# use, one file per account (<key> from the helper's usage or lastgood line).
+# Writes the hint file that hwap-helper.sh reads (see there for the format and
+# the matching rule): Claude Code's own numbers for the account in use, one file
+# per account (<key> from the helper's usage or lastgood line).
 # Only a window whose flag (<m5>/<m7>) is 1 is written. The helper sets it when
 # the stdin reset equals cswap's for the active account; on a lastgood line it
 # compares with the lastGoodUsage reset instead, and only while that reset is
@@ -708,7 +708,7 @@ seven_day_pct="$(__field 'rate_limits.seven_day.used_percentage')"
 __five_resets="$(__field 'rate_limits.five_hour.resets_at')"
 __seven_resets="$(__field 'rate_limits.seven_day.resets_at')"
 # Claude Code's own numbers, kept before the source selection below may replace
-# them with cswap's: they are what the hint file gets.
+# them with the helper's: they are what the hint file gets.
 __stdin_p5="$five_hour_pct"; __stdin_p7="$seven_day_pct"
 __stdin_r5="$(__norm_int "$__five_resets")"; __stdin_r7="$(__norm_int "$__seven_resets")"
 # One hwap-helper.sh call per render: its first line is the pause/switch answer
@@ -747,13 +747,15 @@ if [ "${SC_not_resent:-0}" = 1 ]; then
   __reset
 fi
 # Where the numbers come from. Mid-turn, Claude Code's own are fresh. Idle, they
-# are frozen (and may even belong to the account before a switch), so use
-# cswap's for the active account (its last good ones when it can't fetch right
-# now); if cswap has nothing, keep Claude Code's but flag them as possibly old
-# rather than showing a made-up 0%.
-__usage_age=""
-__usage_stale=0
-read -r __u_tag __u_age __u_p5 __u_r5 __u_p7 __u_r7 __u_key __u_m5 __u_m7 <<< "$__helper_usage"
+# are frozen (and may even belong to the account before a switch), so use the
+# helper's for the active account (see its usage line); if cswap has nothing,
+# keep Claude Code's but flag them as possibly old rather than showing a made-up
+# 0%.
+__age5="" __age7=""
+__stale5=0 __stale7=0
+# __write_usage_hint reads __u_age (cswap's fetch age) as a global: the ages for
+# the screen are __u_shown5/__u_shown7.
+read -r __u_tag __u_age __u_p5 __u_r5 __u_p7 __u_r7 __u_key __u_m5 __u_m7 __u_shown5 __u_shown7 <<< "$__helper_usage"
 if [ "$__turn_running" = 1 ]; then
   # Mid-turn Claude Code's numbers are on screen, and are also handed to the hook.
   # "lastgood" too: the helper flags its windows only against a
@@ -762,12 +764,8 @@ if [ "$__turn_running" = 1 ]; then
   if [ "${__u_tag:-}" = usage ] || [ "${__u_tag:-}" = lastgood ]; then __write_usage_hint "${__u_key:-}" "${__u_m5:-0}" "${__u_m7:-0}"; fi
 else
   if { [ "${__u_tag:-}" = usage ] || [ "${__u_tag:-}" = lastgood ]; } && [[ "${__u_age:-}" =~ ^[0-9]+$ ]]; then
-    __usage_age="$__u_age"
-    if [ "$__usage_age" -gt 180 ]; then __usage_stale=1; fi
-    # "lastgood": cswap can't fetch this account right now (say its token
-    # expired) and hands over its own last numbers instead. They are a rescue
-    # value, so they always look old, however recent they are.
-    if [ "$__u_tag" = lastgood ]; then __usage_stale=1; fi
+    [[ "${__u_shown5:-}" =~ ^[0-9]+$ ]] && __age5="$__u_shown5"
+    [[ "${__u_shown7:-}" =~ ^[0-9]+$ ]] && __age7="$__u_shown7"
     five_hour_pct="$(__norm_num "${__u_p5:-}")"
     seven_day_pct="$(__norm_num "${__u_p7:-}")"
     __five_resets="$(__norm_int "${__u_r5:-}")"
@@ -775,13 +773,36 @@ else
     [ "$__five_resets" -gt 0 ] || __five_resets=""
     [ "$__seven_resets" -gt 0 ] || __seven_resets=""
     # A window already past its reset has rolled over: cswap can lag after a
-    # reset, so show 0% like a window Claude Code itself has dropped.
+    # reset, so show 0% like a window Claude Code itself has dropped. That 0% goes
+    # by cswap's fetch age, also when the reset passed after the helper picked.
     __usage_now="$(__tick)"
-    if [ -n "$__five_resets" ] && [ "$__five_resets" -le "$__usage_now" ]; then five_hour_pct=0; __five_resets=""; fi
-    if [ -n "$__seven_resets" ] && [ "$__seven_resets" -le "$__usage_now" ]; then seven_day_pct=0; __seven_resets=""; fi
+    if [ -n "$__five_resets" ] && [ "$__five_resets" -le "$__usage_now" ]; then five_hour_pct=0; __five_resets=""; __age5="$__u_age"; fi
+    if [ -n "$__seven_resets" ] && [ "$__seven_resets" -le "$__usage_now" ]; then seven_day_pct=0; __seven_resets=""; __age7="$__u_age"; fi
+    [ -n "$__age5" ] && [ "$__age5" -gt 180 ] && __stale5=1
+    [ -n "$__age7" ] && [ "$__age7" -gt 180 ] && __stale7=1
+    # With neither window given, the pair takes cswap's fetch age, on the second
+    # number so it is said once: a bare 0% would look just read.
+    if [ -z "$__age5$__age7" ]; then
+      __age7="$__u_age"
+      [ "$__age7" -gt 180 ] && __stale7=1
+    fi
+    # A window cswap does not give has no age: its 0% dims along with the other number.
+    [ -n "$__age5" ] || __stale5="$__stale7"
+    [ -n "$__age7" ] || __stale7="$__stale5"
+    # "lastgood": cswap can't fetch this account right now (say its token
+    # expired) and hands over its own last numbers instead. They are a rescue
+    # value, so they always look old, however recent they are.
+    if [ "$__u_tag" = lastgood ]; then __stale5=1; __stale7=1; fi
   else
-    __usage_stale=1
+    __stale5=1 __stale7=1
   fi
+fi
+# Once either number is old, the young one names its time too.
+__ago5="" __ago7=""
+if { [ -n "$__age5" ] && [ "$__stale5" = 1 ]; } || { [ -n "$__age7" ] && [ "$__stale7" = 1 ]; }; then
+  [ -z "$__age5" ] || __ago5=" ($(__dur_human $((__age5 * 1000))) ago)"
+  [ -z "$__age7" ] || __ago7=" ($(__dur_human $((__age7 * 1000))) ago)"
+  [ "$__ago5" != "$__ago7" ] || __ago5=""
 fi
 five_hour_pct_display="$(__norm_int "$five_hour_pct")"
 seven_day_pct_display="$(__norm_int "$seven_day_pct")"
@@ -793,6 +814,7 @@ else
     __emit '38;2;158;206;106' ''
 fi
 __repeat_char ' ' 1
+__usage_stale="$__stale5"
 if awk -v v="$five_hour_pct" 'BEGIN{exit !(v+0 < 75)}'; then
   __pct_emit '38;2;158;206;106' "$five_hour_pct_display"
   __pct_emit '38;2;158;206;106' '%'
@@ -806,7 +828,9 @@ else
   __out="$(__rel_time "$__v")"
   __emit '1;38;2;224;104;104' "$__out"
 fi
+[ -z "$__ago5" ] || __emit '2' "$__ago5"
 __emit '' '/'
+__usage_stale="$__stale7"
 if awk -v v="$seven_day_pct" 'BEGIN{exit !(v+0 < 75)}'; then
   __pct_emit '38;2;158;206;106' "$seven_day_pct_display"
   __pct_emit '38;2;158;206;106' '%'
@@ -820,9 +844,7 @@ else
   __out="$(__rel_time "$__v")"
   __emit '1;38;2;224;104;104' "$__out"
 fi
-if [ -n "$__usage_age" ] && [ "$__usage_stale" = 1 ]; then
-  __emit '2' " ($(__dur_human $((__usage_age * 1000))) ago)"
-fi
+[ -z "$__ago7" ] || __emit '2' "$__ago7"
 # While nothing is usable, hwap-helper.sh knows exactly when the earliest
 # account clears. The hook's hold file only adds the buffer after a reset,
 # when cswap already reports the account as usable again, so it is used only

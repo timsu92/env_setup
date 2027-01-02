@@ -3,7 +3,7 @@
 # through the fake tmux (`paste-buffer -p`), a paste without markers, the
 # `[Pasted text …]` placeholder at the 2.1.346 thresholds (3 newlines, a single
 # line over 800 characters) and its expansion in place when the same text is
-# pasted again (spike E4, E11).
+# pasted again (spike E4, E11). Also its stand-in claude: a request cut in two by read timeouts.
 # Usage: cc-box-paste.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib/isolation.sh"
 source "$TESTS_DIR/lib/rows.sh"
@@ -11,6 +11,7 @@ T="$(mktemp -d)"
 trap 'rm -rf "$T" "$ISO"' EXIT
 export FAKE_LOG="$T/log" FAKE_BUFFER_DIR="$T/buffers"
 mkdir -p "$FAKE_BUFFER_DIR"
+export CC_HOST_POLL_SEC=0.1
 source "$TESTS_DIR/lib/cc-box.sh"
 NL=$'\n'
 ck() { if [ "$2" = "$3" ]; then pass "$1" "$(printf '%q' "$2")"; else bad "$1" "$(printf '%q' "$2")" "got $(printf '%q' "$3")"; fi; }
@@ -52,5 +53,11 @@ ck paste-dialog "rows= violation=yes" "rows=$(cc_rows) violation=$(grep -q 'past
 # the screen shows the placeholder and the footer Claude Code draws under it
 cc_reset; tp $'a\nb\nc\nd' -p
 ck paste-screen "yes yes" "$(grep -q "❯$(printf '\xc2\xa0')\[Pasted text #1 +3 lines\]" "$FAKE_SCREEN_DIR/%3" && echo yes || echo no) $(grep -q 'paste again to expand' "$FAKE_SCREEN_DIR/%3" && echo yes || echo no)"
+
+# a request whose first half is read before a read times out and whose rest comes later starts its own hook
+cc_reset; echo 'echo cut > "$CC/ran"' > "$CC/hook-cmd.77"; : > "$CC/hook-in.77"; export -p > "$CC/hook-env.77"
+{ printf 7; sleep 0.5; printf '7\n'; } > "$CC_HOST_FIFO"
+for ((i = 0; i < 100; i++)); do [ -s "$CC/ran" ] && break; sleep 0.05; done
+ck host-request-cut "cut" "$(cat "$CC/ran" 2>/dev/null)"
 
 exit $fail

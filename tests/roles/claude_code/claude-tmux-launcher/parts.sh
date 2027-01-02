@@ -52,8 +52,8 @@ outer_start() {
 }
 _at_prompt() { last_line | grep -qF "$(prompt_of "$1")"; }
 
-# the launcher's sessions on the default server, newest last
-claude_sessions() { tmux ls -F '#{session_created} #{session_name}' 2>/dev/null | sort -n | awk '$2 ~ /^claude-[0-9]+-[0-9]+$/ {print $2}'; }
+# the launcher's sessions on the default server
+claude_sessions() { tmux ls -F '#{session_name}' 2>/dev/null | grep -xE 'claude-[0-9]+-[0-9]+'; }
 # client_stat <session>: the state (ps STAT) of the client attached to that session
 client_stat() { local p; p="$(tmux list-clients -t "=$1" -F '#{client_pid}' 2>/dev/null | head -1)"; [ -n "$p" ] && ps -o stat= -p "$p" | tr -d ' '; }
 pane_stat() { ps -o stat= -p "$(tmux display -p -t "$1" '#{pane_pid}')" | tr -d ' '; }
@@ -61,18 +61,19 @@ pane_stat() { ps -o stat= -p "$(tmux display -p -t "$1" '#{pane_pid}')" | tr -d 
 # start_claude: types `claude` in the outer shell and waits for the input box on the outer terminal;
 # sets SESS and CPANE to the new session and its pane
 start_claude() {
-  local before; before="$(claude_sessions | wc -l)"
+  local before; before="$(claude_sessions)"
   lit "claude${1:+ $1}"; key Enter
   e2e_wait 30 _started || { echo "claude did not start:"; cap; return 1; }
   if cap | grep -q 'Make auto mode your default'; then
     key Down; sleep 0.3; key Enter
     e2e_wait 10 idle || { echo "claude did not start:"; cap; return 1; }
   fi
-  e2e_wait 5 _more_sessions "$before" || { echo "no new claude session"; tmux ls; return 1; }
-  SESS="$(claude_sessions | tail -1)"
+  e2e_wait 5 _new_session "$before" || { echo "no new claude session"; tmux ls; return 1; }
   CPANE="$(tmux display -p -t "=$SESS:" '#{pane_id}')"
 }
-_more_sessions() { [ "$(claude_sessions | wc -l)" -gt "$1" ]; }
+# _new_session <sessions before>: sets SESS to the one not among them (#{session_created} cannot tell
+# which is newer: it has whole seconds, and two sessions can start within one)
+_new_session() { SESS="$(claude_sessions | grep -vxF -e "$1")"; [ -n "$SESS" ]; }
 
 # suspend_ok <label> <shell>: Ctrl+Z on the outer terminal suspends the client, the outer shell is
 # back, and Claude Code itself keeps running

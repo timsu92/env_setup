@@ -258,7 +258,7 @@ PYEOF
 
 # __obs_key: the account key (the helper's rule: <email>-<organizationUuid or personal>,
 # [^A-Za-z0-9._@+-] -> _) of the account requests use: __request_account's, else that of the config file the
-# statusline's __oauth_email reads, same lookup order. Nothing when unknown.
+# statusline's __oauth_login reads, same lookup order. Nothing when unknown.
 __obs_key() {
   local home cfg py req
   if req="$(__request_account)"; then printf '%s' "${req%%$'\n'*}"; return 0; fi

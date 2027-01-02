@@ -135,6 +135,28 @@ if [ "$EVENT" = PreCompact ] || { [ "$EVENT" = UserPromptSubmit ] && ! __is_hand
   __not_resent_clear "$(__session_dir "$(__hook_field transcript_path)" "$(__hook_field session_id)")"
 fi
 
+# __skip_at_work <session dir>: 0 when a /smart-compact-skip that comes now was sent while the agent was at work. Claude
+# Code runs a command sent during a turn only once that turn is over, but then at once (0.1 s, plus what the slowest Stop
+# hook of any plugin takes). Not to be raised for a slow hook: whoever types a skip after the agent has stopped is
+# usually thinking about what comes next, and the agent must not go on by itself then.
+SMART_COMPACT_SKIP_AT_WORK_SEC="${SMART_COMPACT_SKIP_AT_WORK_SEC:-1}"
+__skip_at_work() {
+  local now since t
+  __state_read "$1"
+  case "$SC_phase" in armed|stopped|paused) ;; *) return 1 ;; esac
+  now="$(__uptime)"
+  for t in "$SC_marker_up" "$now"; do [[ "$t" =~ ^[0-9]{1,12}\.[0-9]{2}$ ]] || return 1; done
+  since=$(( 10#${now/./} - 10#${SC_marker_up/./} ))   # hundredths of a second
+  [ "$since" -ge 0 ] && [ "$since" -le $(( SMART_COMPACT_SKIP_AT_WORK_SEC * 100 )) ]
+}
+# Decided once for both flows: the planned one lets such a skip through to the agent, and then the forced one treats it
+# as a prompt that starts a turn. On its own it could read the state after the planned flow has changed it.
+export SMART_COMPACT_SKIP_AT_WORK=0
+if [ "$EVENT" = UserPromptSubmit ] && [ "$(__sc_command "$(__hook_field prompt)")" = skip ] \
+   && __skip_at_work "$(__session_dir "$(__hook_field transcript_path)" "$(__hook_field session_id)")"; then
+  SMART_COMPACT_SKIP_AT_WORK=1
+fi
+
 if [ "$RUN_PLANNED" = 1 ]; then
   SMART_COMPACT_RC_FILE="$TMP/rc-planned" SMART_COMPACT_ENTRY_PID=$$ "$BASH" "$DIR/smart-compact-planned.sh" < "$TMP/in" > "$TMP/out-planned" &
   PID_PLANNED=$!
@@ -175,8 +197,15 @@ __read_rc_file() {
 __read_rc_file "$TMP/rc-planned" RC_PLANNED
 __read_rc_file "$TMP/rc-forced" RC_FORCED
 
+# The planned flow answers a Stop only to send the agent on: the turn is not over, though the forced flow stamped it so.
+if [ "$EVENT" = Stop ] && [ -s "$TMP/out-planned" ]; then
+  rm -f "$(__session_dir "$(__hook_field transcript_path)" "$(__hook_field session_id)")/turn_stop"
+fi
+
 if [ -s "$TMP/out-planned" ] && [ -s "$TMP/out-forced" ]; then
-  if __context_json "$TMP/out-forced" && __context_json "$TMP/out-planned" \
+  # (on UserPromptSubmit the forced flow asks the agent to stop, and what the planned flow says there, a pause or a
+  # cancel, tells it to go on)
+  if [ "$EVENT" != UserPromptSubmit ] && __context_json "$TMP/out-forced" && __context_json "$TMP/out-planned" \
      && __merge "$TMP/out-forced" "$TMP/out-planned" > "$TMP/out-merged" && [ -s "$TMP/out-merged" ]; then
     cat "$TMP/out-merged"
   else

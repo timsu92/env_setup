@@ -102,8 +102,11 @@ e2e_usage() {
 # unless E2E_TMUX_CONF=0). screen runs inside the
 # tmux pane, with TMUX unset (screen) or passed on as a screen opened in a tmux pane does
 # (screen-in-tmux); claude runs in it directly, and the test reads the screen through tmux.
+# A second claude: PANE=<name> e2e_launch, with E2E_ARGS for more of claude's options.
 e2e_launch() {
   local mux="${1:-tmux}" w="${2:-100}" h="${3:-30}" unset_tmux="env -u TMUX -u TMUX_PANE "
+  local claude="claude --debug-file $E/debug.txt ${E2E_ARGS:-}"
+  [ "$PANE" = s ] || claude="claude --debug-file $E/debug-$PANE.txt ${E2E_ARGS:-}"
   # The tmux role's ~/.tmux.conf (extended keys, passthrough) is what the server starts with, as on the user's
   # machines; E2E_TMUX_CONF=0 leaves tmux at its defaults
   if [ "${E2E_TMUX_CONF:-1}" = 1 ]; then cp "$REPO/ansible/roles/tmux/files/tmux.conf" "$HOME/.tmux.conf"; else rm -f "$HOME/.tmux.conf"; fi
@@ -111,12 +114,12 @@ e2e_launch() {
     [ "$mux" = screen ] || unset_tmux=''
     printf 'startup_message off\n' > "$E/screenrc"
     tmux new-session -d -s "$PANE" -x "$w" -y "$h" -c "$HOME/work" \
-      "${unset_tmux}screen -c $E/screenrc -S e2e bash -c 'source $E/env.sh; exec claude --debug-file $E/debug.txt'"
+      "${unset_tmux}screen -c $E/screenrc -S e2e bash -c 'source $E/env.sh; exec $claude'"
   else
     # (E2E_NO_EXEC=1: claude runs under the pane's shell, so a test can stop it with SIGSTOP; tmux would
     # continue a stopped process it started itself)
-    local run="exec claude --debug-file $E/debug.txt"
-    [ "${E2E_NO_EXEC:-0}" = 0 ] || run="claude --debug-file $E/debug.txt; :"
+    local run="exec $claude"
+    [ "${E2E_NO_EXEC:-0}" = 0 ] || run="$claude; :"
     tmux new-session -d -s "$PANE" -x "$w" -y "$h" -c "$HOME/work" "source $E/env.sh; $run"
   fi
   # (2.1.346 sometimes asks at startup whether auto mode should become the default: "No, keep

@@ -307,7 +307,7 @@ ck copy-mode-claim-own-pid "claimed" "$got"
 hof() {  # <phase> [readonly]: __forced_copy_handover_failed on a fresh forced start in <phase>
   reset; hw_state "phase=$1" interrupted=1 box_wait_pid=0; printf 'p' > "$SDIR/smart-compact-prompt"
   bash -c '. "$1"; SDIR="$2" STATE_FILE="$2/smart-compact-state" LOCK="$2/smart-compact-state.lock" PROMPT_FILE="$2/smart-compact-prompt" PROMPT_IMAGES_FILE="$2/x"
-    o_phase=standby o_kind= o_at=0 o_pend= o_pause=0 o_sup=0 o_skey= o_swin= o_sres=0 o_sp=0 o_int=0 o_pc=0 n_flags="0|0|||0" kind="${KIND:-main}"
+    o_phase=standby o_kind= o_at=0 o_pend= o_woken= o_pause=0 o_sup=0 o_skey= o_swin= o_sres=0 o_sp=0 o_int=0 o_pc=0 n_flags="0|0|||0" kind="${KIND:-main}"
     sed -i "s/^box_wait_pid=.*/box_wait_pid=$$/" "$STATE_FILE"
     [ "${3:-}" != readonly ] || { chmod 555 "$SDIR"; chmod 444 "$STATE_FILE"; }
     __forced_copy_handover_failed; echo "rc=$?"' _ "$T/hooks/smart-compact-forced.sh" "$SDIR" "${2:-}" 2>"$T/hof.err"
@@ -328,7 +328,7 @@ ck copy-handover-failed-unwritable-prompt "rc=0 prompt=gone" "$got prompt=$([ -e
 hfb() {  # [readonly]: __forced_follow_box with a spawn that prints no pid, on a queued start holding box_wait_pid
   reset; hw_state phase=queued interrupted=1 box_wait_pid=0; printf 'p' > "$SDIR/smart-compact-prompt"
   bash -c '. "$1"; SDIR="$2" STATE_FILE="$2/smart-compact-state" LOCK="$2/smart-compact-state.lock" PROMPT_FILE="$2/smart-compact-prompt" PROMPT_IMAGES_FILE="$2/x"
-    o_phase=standby o_kind= o_at=0 o_pend= o_pause=0 o_sup=0 o_skey= o_swin= o_sres=0 o_sp=0 o_int=0 o_pc=0 n_flags="0|0|||0" kind=main
+    o_phase=standby o_kind= o_at=0 o_pend= o_woken= o_pause=0 o_sup=0 o_skey= o_swin= o_sres=0 o_sp=0 o_int=0 o_pc=0 n_flags="0|0|||0" kind=main
     sed -i "s/^box_wait_pid=.*/box_wait_pid=$$/" "$STATE_FILE"
     __forced_spawn_box_wait() { :; }
     [ "${3:-}" != readonly ] || { chmod 555 "$SDIR"; chmod 444 "$STATE_FILE"; }

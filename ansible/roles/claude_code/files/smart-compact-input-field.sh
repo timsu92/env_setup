@@ -467,7 +467,7 @@ __box_cleared() {
 # row, and each move is checked on the screen before the next, so the cursor never leaves the box: Up on
 # the first row or Down on the last one does not do anything fixed. A move that does not land as counted
 # stops all moving. Two processes moving the same cursor would break each other's counts, hence a lock
-# per pane, which __box_slash_first never waits for.
+# per pane, which __box_unsendable never waits for.
 
 # __box_view <socket> <pane>: one capture and one cursor query into BV_n (box rows on screen), BV_row
 # (screen line of the first), BV_above/BV_below (the counts), BV_hint, BV_pasted, BV_rows, BV_x, BV_y,
@@ -1044,9 +1044,9 @@ __send_draft_hook() {
 # __box_look <backend words...>: one look at the box for the forced flow and __round_nudge, the decision in
 # BOX_PLAN: none (empty), stash (a draft and no stash hint: Ctrl+S, the rows kept in BOX_DRAFT_ROWS, and
 # BOX_DRAFT_READABLE 1 when they are the whole text) or send (a draft and the hint: __send_draft).
-# 0: decided. 2: not now (a dialog). 1: no (the box cannot be read, or the draft starts with / and Enter
-# would run it as a command), why in BOX_LOOK_WHY: queued, slash, or unsure (the box or the draft's
-# first row cannot be read now).
+# 0: decided. 2: not now (a dialog). 1: no (the box cannot be read, or the draft must not be sent), why in
+# BOX_LOOK_WHY: queued, slash or handback (__box_unsendable), or unsure (the box or the draft's first row
+# cannot be read now).
 __box_look() {
   local rows head hint more pasted again st rc
   BOX_PLAN=none BOX_DRAFT_ROWS='' BOX_DRAFT_READABLE=0 BOX_LOOK_WHY=unsure
@@ -1071,8 +1071,8 @@ __box_look() {
       [ "$more" = 0 ] && [ "$pasted" = 0 ] || BOX_DRAFT_READABLE=0
       return 0
     fi
-    __box_slash_first "$@"; rc=$?
-    [ "$rc" != 0 ] || BOX_LOOK_WHY=slash
+    __box_unsendable "$@"; rc=$?
+    [ "$rc" != 0 ] || BOX_LOOK_WHY="$BOX_UNSENDABLE"
     [ "$rc" = 1 ] || return 1
     BOX_PLAN=send
     return 0
@@ -1080,46 +1080,57 @@ __box_look() {
   return 1
 }
 
-# __box_slash_first <backend words...>: whether the draft starts with / (its text without spaces and
-# newlines), which Enter would run as a command (a built-in one never reaches UserPromptSubmit). 0: it
-# does. 1: it does not. 2: cannot tell. A draft taller than the box whose first row is scrolled out
-# (`↑ N more`) is read by moving the cursor to its first row, exactly as many Up as the counts say (an Up
-# more on the first row can recall the history), then back where it was. Only a screen that held still
-# for 0.3 s is moved in; the move counts only when the box then shows no `↑` and the same total, and
-# the draft must be as before once the cursor is back; anything else, or the pane's lock taken, is
-# cannot tell. Claude Code has no key that jumps to the
-# start (docs/superpowers/spikes/2026-12-20-input-jump-to-start.md).
+# __box_unsendable <backend words...>: whether Enter must not go out on the draft. 0: it must not, why in
+# BOX_UNSENDABLE: slash (it starts with /, spaces and newlines aside, so Enter would run a command) or handback (it
+# starts like a prompt Claude Code submits itself, which the hook lets through to the model). 1: it may be sent.
+# 2: cannot tell. A first row scrolled out (`↑ N more`) is read by moving the cursor there and back, exactly as many Up
+# as the counts say (one more on the first row can recall the history); a screen that does not hold still, a move that
+# does not check out or the pane's lock taken is cannot tell. Claude Code has no key that jumps to the start
+# (docs/superpowers/spikes/2026-12-20-input-jump-to-start.md).
 SMART_COMPACT_SLASH_MARK_SEC="${SMART_COMPACT_SLASH_MARK_SEC:-60}"
-__box_slash_first() {
-  local t rc mark
+__box_unsendable() {
+  local t rc why mark
   local -a BVR
+  BOX_UNSENDABLE=''
   [ "$1" = tmux ] && __box_view "$2" "$3" || return 2
   if [ "$BV_above" = 0 ]; then
-    __box_view_rows; t="$(printf '%s' "${BVR[*]}")"; t="${t//[$' \n']/}"
-    [ "${t:0:1}" = / ] && return 0
-    return 1
+    __box_view_rows; __box_rows_unsendable; return
   fi
-  # (a box already read as a command is not read again for SMART_COMPACT_SLASH_MARK_SEC while it looks the
+  # (a box already read as not to be sent is not read again for SMART_COMPACT_SLASH_MARK_SEC while it looks the
   # same, so a follower that looks every few seconds does not keep moving the cursor; an edit hidden
   # above the screen is seen once that is over)
   mark="$(__box_key "$2" "$3").slash"
-  t='' rc=''
-  { read -r t rc < "$mark"; } 2>/dev/null
-  [ "$t" != "$(__box_slash_sum | cut -d' ' -f1)" ] || [ $(( $(date +%s) - ${rc:-0} )) -ge "$SMART_COMPACT_SLASH_MARK_SEC" ] || return 0
+  t='' rc='' why=''
+  { read -r t rc why < "$mark"; } 2>/dev/null
+  if [ "$t" = "$(__box_unsendable_sum | cut -d' ' -f1)" ] && [ $(( $(date +%s) - ${rc:-0} )) -lt "$SMART_COMPACT_SLASH_MARK_SEC" ]; then
+    BOX_UNSENDABLE="$why"; return 0
+  fi
   __box_lock "$2" "$3" || return 2
-  __box_slash_first_locked "$2" "$3"; rc=$?
+  __box_unsendable_locked "$2" "$3"; rc=$?
   __box_unlock
   if [ "$rc" = 0 ]; then
-    __box_view "$2" "$3" && printf '%s %s\n' "$(__box_slash_sum | cut -d' ' -f1)" "$(date +%s)" > "$mark" 2>/dev/null
+    __box_view "$2" "$3" && printf '%s %s %s\n' "$(__box_unsendable_sum | cut -d' ' -f1)" "$(date +%s)" "$BOX_UNSENDABLE" > "$mark" 2>/dev/null
   else
     rm -f "$mark" 2>/dev/null
   fi
   return "$rc"
 }
-# __box_slash_sum: what a fresh __box_view shows, but the cursor's column, which moving up and down may
+# __box_rows_unsendable: __box_unsendable's 0 or 1, from the draft's rows in BVR, its first row included.
+__box_rows_unsendable() {
+  local t IFS=' '
+  BOX_UNSENDABLE=''
+  t="${BVR[*]}"
+  case "${t//[$' \n']/}" in /*) BOX_UNSENDABLE=slash; return 0 ;; esac
+  # (an empty first row is a newline or spaces, which the hook gets before the opening: not a hand-back to it)
+  [ -n "${BVR[0]}" ] || return 1
+  # (a row that wrapped at a space lost it; one that wrapped inside a word longer than the box had none)
+  __is_handback "$t" || { IFS=''; __is_handback "${BVR[*]}"; } || return 1
+  BOX_UNSENDABLE=handback
+}
+# __box_unsendable_sum: what a fresh __box_view shows, but the cursor's column, which moving up and down may
 # not give back.
-__box_slash_sum() { printf '%s %s %s %s\n%s' "$BV_above" "$BV_below" "$BV_y" "$BV_n" "$BV_rows" | cksum; }
-__box_slash_first_locked() {
+__box_unsendable_sum() { printf '%s %s %s %s\n%s' "$BV_above" "$BV_below" "$BV_y" "$BV_n" "$BV_rows" | cksum; }
+__box_unsendable_locked() {
   local c c2 t rc=2 x end=0 last fp i
   local -A was=()
   local -a BVR
@@ -1136,9 +1147,7 @@ __box_slash_first_locked() {
   [ "$x" -lt $((2 + $(__box_cells "$last"))) ] || end=1
   if __box_goto "$1" "$2" 0 && [ "$BV_above" = 0 ]; then
     __box_view_rows; c2="$(printf '%s' "${BVR[*]}")"; c2="${c2//[$' \n']/}"
-    if [ -n "$c2" ]; then
-      if [ "${c2:0:1}" = / ]; then rc=0; else rc=1; fi
-    fi
+    if [ -n "$c2" ]; then __box_rows_unsendable; rc=$?; fi
   fi
   # Back to its row (Claude Code keeps the column and the scroll it had), Ctrl+E when it was at the end
   # of its row and is not. What counts is that the draft is as it was: the same total, and every row
@@ -1172,8 +1181,8 @@ __box_slash_first_locked() {
 # the box, the draft comes back after it) or unknown (text with no hint after an empty box with none, not the stash read
 # at step 4), with no Ctrl+S; else empty. SEND_BACKUP is the path of the hook's backup of this draft ('' when none).
 #   0  <text> went in and the hook was released
-#   1  nothing pressed (the box is no draft, the draft starts with / or cannot be told not to, another
-#      send into the session is under way, or the mark could not be written)
+#   1  nothing pressed (the box is no draft, the draft must not be sent or cannot be told to be safe
+#      (__box_unsendable), another send into the session is under way, or the mark could not be written)
 #   2  the draft went out, <text> did not
 #   3  <text> was typed but did not go out: what of it is still in the box is cleared first when it can be
 #   4  <text> went in, but the stash it brought back is still in the box (Ctrl+S did not empty it): the
@@ -1192,11 +1201,11 @@ __send_draft() {
   [ "$(BOX_QUEUED_OK=1 __mux_inputbox_state "$@")" = draft ] || return 1
   pre="$(__mux_box_text "$2" "$3")" || return 1
   ! __send_busy "$SEND_DIR" || return 1
-  __box_slash_first "$@"; [ "$?" = 1 ] || return 1
+  __box_unsendable "$@"; [ "$?" = 1 ] || return 1
   want="$(printf '%s' "$text" | LC_ALL=C tr -d ' \t\r\n')"
   me=$BASHPID
   tok="$me $(__proc_start "$me") $(date +%s)"
-  # (again: another send can start while __box_slash_first reads a tall draft)
+  # (again: another send can start while __box_unsendable reads a tall draft)
   ! __send_busy "$SEND_DIR" || return 1
   # (a release or taken mark of a live control is that send's, not stale)
   for f in "$SEND_RELEASE" "$SEND_TAKEN" "$SEND_ENTERED"; do

@@ -12,9 +12,9 @@ done
 unset __sc_dir __sc_lib
 # The role replaces common-helpers.sh last, so for a moment an older one can sit next to this file. It
 # may read the state into other variable names, and a hook would then write back a state it never read.
-# What is checked is the newest function, the newest state field and the newest board field this library needs.
-declare -F __planned_box_wait_phase >/dev/null && [[ " ${__SC_STATE_KEYS:-} " == *" not_resent "* ]] \
-  && [[ " ${__RB_VARS:-} " == *" RB_forced "* ]] \
+# What is checked is the functions, the newest state field and the newest board field this library needs.
+declare -F __progress_counts >/dev/null && declare -F __request_account >/dev/null \
+  && [[ " ${__SC_STATE_KEYS:-} " == *" marker_up "* ]] && [[ " ${__RB_VARS:-} " == *" RB_forced "* ]] \
   || { echo "smart-compact: common-helpers.sh is older than smart-compact-common.sh" >&2; return 1; }
 
 # ---- constants (the statusline's own are in common-helpers.sh, each flow's own in its script) ----
@@ -75,8 +75,9 @@ SMART_COMPACT_FAILED_TEXT='compact 失敗了，系統已經直接切換帳號。
 SMART_COMPACT_DRAFT_BLOCK_REASON='smart compact 正在自動送出 /compact 或「繼續」，這段輸入框草稿沒有送給 model，已經原樣放回輸入框。'
 
 # Not the planned flow's text, which says the user is away and to go on: the user may well be at
-# this idle session, and nothing is typed into it after this compact.
-SMART_COMPACT_NUDGE_COMPACT_TEXT='這次 compact 是因為這台機器要切換帳號，趁這個 session 的 cache 還熱先壓縮，不是使用者要求的。摘要請保留目前做到哪裡、完成了什麼，以及每一個還在等使用者回答的問題。compact 之後不要開始新的工作，等使用者的下一個指令。'
+# this idle session, and nothing is typed into it after this compact. Nor does it say to wait for the
+# user: a message from another session has to be acted on right after this compact.
+SMART_COMPACT_NUDGE_COMPACT_TEXT='這次 compact 是因為這台機器要切換帳號，不是使用者要求的。摘要保留做到哪裡、完成了什麼、每個等使用者回的問題。若有待接續 subagent，也保留名稱/id、停在哪、剩哪些單位。'
 
 # ---- context size ----
 # __context_ready <transcript_path>: 0 when the main conversation's context (input, cache read and
@@ -645,9 +646,11 @@ __compact_await_failure() {
 # Only backslashes and double quotes are escaped: the texts are one line each.
 __json_str() { local t="${1//\\/\\\\}"; printf '%s' "${t//\"/\\\"}"; }
 
-# __emit_context <event> <text>: the additionalContext JSON on stdout.
+# __emit_context <event> <text> [<note>]: the additionalContext JSON on stdout. The note is shown to the user only.
 __emit_context() {
-  printf '{"hookSpecificOutput":{"hookEventName":"%s","additionalContext":"%s"}}\n' "$1" "$(__json_str "$2")"
+  local note=''
+  [ -z "${3:-}" ] || note="\"systemMessage\":\"$(__json_str "$3")\","
+  printf '{%s"hookSpecificOutput":{"hookEventName":"%s","additionalContext":"%s"}}\n' "$note" "$1" "$(__json_str "$2")"
 }
 
 # __emit_block <reason>: UserPromptSubmit's block. Claude Code shows the reason to the user only, and
@@ -657,6 +660,9 @@ __emit_block() {
 }
 
 # ---- processes and prompts ----
+# __uptime: the seconds since the boot with two decimals, which setting the clock does not move; nothing when unknown.
+__uptime() { local s=''; { read -r s _ < /proc/uptime; } 2>/dev/null; printf '%s' "$s"; }
+
 # __proc_claude_alive: true while the claude process exists and is not a zombie. With SC_CLAUDE_START
 # set, a process with another start time is a reused pid and counts as gone.
 __proc_claude_alive() {
@@ -669,10 +675,14 @@ __proc_claude_alive() {
   [ -z "${SC_CLAUDE_START:-}" ] || [ "$(__proc_start "$__pid")" = "$SC_CLAUDE_START" ]
 }
 
-# __is_handback <prompt>: true for a prompt Claude Code submits itself (a background agent's hand-back,
-# a background shell's notice). Both flows use it, so they agree on which prompts are the user's.
+# __is_handback <prompt>: true for a prompt Claude Code submits itself: a background agent's hand-back, a
+# background shell's notice, a message another session sent with SendMessage, the notice about a message this
+# session sent. Blocked, such a prompt is lost: Claude Code does not put it back into the box. Both flows use it,
+# so they agree on which prompts are the user's. Only the start is looked at: the user may quote one.
 __is_handback() {
-  case "${1:-}" in '<agent-message '*|'<task-notification>'*) return 0 ;; esac
+  case "${1:-}" in
+    '<agent-message '*|'<task-notification>'*|'<cross-session-message '*|'[Cross-session delivery notice] '*) return 0 ;;
+  esac
   return 1
 }
 

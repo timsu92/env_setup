@@ -4,7 +4,7 @@
 # `set -u`.
 
 # ---- constants the statusline reads too (the rest: smart-compact-common.sh) ----
-SMART_COMPACT_WARN_TASKS=4
+SMART_COMPACT_WARN_UNITS=2
 SMART_COMPACT_RATE_SAMPLES=5
 SMART_COMPACT_SENT_TTL_SEC=120
 SMART_COMPACT_COMPACT_TTL_SEC=900
@@ -69,8 +69,8 @@ __repo_key() {
   printf '%s' "$common" | sed 's/[^A-Za-z0-9]/-/g'
 }
 
-# __project_dir <ledger_dir> <transcript_path>: <base>/<repo key of the
-# ledger's directory>, or <base>/<translated path> when that is not in a git
+# __project_dir <progress file's dir> <transcript_path>: <base>/<repo key of
+# that directory>, or <base>/<translated path> when that is not in a git
 # repo. Empty when neither is known.
 __project_dir() {
   local key
@@ -95,16 +95,16 @@ __json_parser() {
 # <session dir>/smart-compact-state, key=value lines read into SC_<key> (the fields are in
 # docs/smart-compact.md). Readers take no lock: every write is a temp file plus mv.
 
-__SC_STATE_KEYS="phase kind phase_at skip skip_key skip_win skip_resets pause user_compact suppress suppress_key suppress_win suppress_resets suppress_takeover dirty ledger ledger_done last_record_ledger armed_key armed_win armed_resets cheap_obs inputbox_fail pending_inject stop_pending interrupted pc_pid pc_start held ahead box_wait_pid box_wait_start not_resent mux"
-__SC_STATE_NUMERIC=" phase_at skip skip_resets pause user_compact suppress suppress_resets suppress_takeover dirty ledger_done armed_resets inputbox_fail stop_pending interrupted pc_pid pc_start held ahead box_wait_pid box_wait_start not_resent "
+__SC_STATE_KEYS="phase kind phase_at skip skip_key skip_win skip_resets pause user_compact suppress suppress_key suppress_win suppress_resets suppress_takeover dirty progress progress_done last_record_progress armed_key armed_win armed_resets cheap_obs inputbox_fail pending_inject woken marker_up stop_pending interrupted pc_pid pc_start held ahead box_wait_pid box_wait_start not_resent mux"
+__SC_STATE_NUMERIC=" phase_at skip skip_resets pause user_compact suppress suppress_resets suppress_takeover dirty progress_done armed_resets inputbox_fail stop_pending interrupted pc_pid pc_start held ahead box_wait_pid box_wait_start not_resent "
 
 # Sets every SC_<key>, with defaults for anything missing or malformed. Parsed line by line,
 # never sourced: values may hold spaces and are not trusted.
 __state_read() {
   local __k __line __v
   SC_phase=standby SC_kind='' SC_phase_at=0 SC_skip=0 SC_skip_key='' SC_skip_win='' SC_skip_resets=0 SC_pause=0 SC_user_compact=0 SC_suppress=0 SC_suppress_key='' SC_suppress_win=''
-  SC_suppress_resets=0 SC_suppress_takeover=0 SC_dirty=0 SC_ledger='' SC_ledger_done=0 SC_last_record_ledger='' SC_armed_key='' SC_armed_win='' SC_armed_resets=0
-  SC_cheap_obs='' SC_inputbox_fail=0 SC_pending_inject='' SC_stop_pending=0 SC_interrupted=0 SC_pc_pid=0 SC_pc_start=0 SC_held=0 SC_ahead=0 SC_box_wait_pid=0 SC_box_wait_start=0 SC_not_resent=0 SC_mux=''
+  SC_suppress_resets=0 SC_suppress_takeover=0 SC_dirty=0 SC_progress='' SC_progress_done='' SC_last_record_progress='' SC_armed_key='' SC_armed_win='' SC_armed_resets=0
+  SC_cheap_obs='' SC_inputbox_fail=0 SC_pending_inject='' SC_woken='' SC_marker_up='' SC_stop_pending=0 SC_interrupted=0 SC_pc_pid=0 SC_pc_start=0 SC_held=0 SC_ahead=0 SC_box_wait_pid=0 SC_box_wait_start=0 SC_not_resent=0 SC_mux=''
   [ -n "${1:-}" ] && [ -r "$1/smart-compact-state" ] || return 0
   while IFS= read -r __line || [ -n "$__line" ]; do
     case "$__line" in *=*) ;; *) continue ;; esac
@@ -164,7 +164,7 @@ __phase_set() {
   fi
   SC_phase="$1"
   SC_phase_at="$(date +%s)"
-  SC_pending_inject=''
+  SC_pending_inject='' SC_woken=''
   if [ "$1" = standby ]; then
     SC_user_compact=0
     SC_kind=''
@@ -561,56 +561,37 @@ __phase_display() {
   )
 }
 
-# ---- ledger and budget ----
+# ---- progress file and budget ----
 
-# __ledger_done <ledger>: distinct N in "Task N: complete" lines (a rerun of task-done adds a line).
-# 0 when unreadable.
-__ledger_done() {
-  [ -r "${1:-}" ] || { printf 0; return 0; }
-  awk '/^Task [0-9]+: complete/ { split($0, a, /[: ]+/); seen[a[2] + 0] = 1 }
-       END { n = 0; for (k in seen) n++; printf "%d", n }' "$1"
+# __progress_counts <progress file> [<id>]: "<done> <todo> <units>" (units: every id listed, dropped ones too),
+# no trailing newline; "0 0 0" when unreadable. A unit row has log.sh's six cells, the id
+# <ticket>.<number> as its phase and todo, done or dropped as the first word of its result; an id's last
+# row wins, and any other row (a second header too) is a decision record. With <id>, a fourth word "new" when the
+# last row of that unit marked it done and the one before had not; the <id> '*' is the unit of the newest unit row.
+__progress_counts() {
+  [ -f "${1:-}" ] && [ -r "$1" ] || { printf '0 0 0'; return 0; }
+  # The extra tab gives a last row whose newline is not written yet a seventh cell, so it does not count.
+  { cat "$1"; printf '\t\n'; } 2>/dev/null | LC_ALL=C awk -F'\t' -v want="${2:-}" '
+    NF == 6 && $2 ~ /^[^ \047][^ ]*\.[0-9]+$/ {
+      sub(/^ +/, "", $6)
+      if (!match($6, /^(todo|done|dropped)/)) next
+      if (substr($6, RLENGTH + 1) ~ /^-?[A-Za-z0-9_]/) next
+      if ($2 "" == want) was = state[$2]
+      newest = $2; before = state[$2]
+      state[$2] = substr($6, 1, RLENGTH)
+    }
+    END {
+      if (want == "*") { want = newest; was = before }
+      for (id in state) { n[state[id]]++; units++ }
+      printf "%d %d %d", n["done"], n["todo"], units
+      if (state[want] == "done" && was != "done") printf " new"
+    }'
 }
 
-# __plan_total <plan>: the number of "### Task N:" headings; 0 when the
-# plan is unreadable.
-__plan_total() {
-  [ -r "${1:-}" ] || { printf 0; return 0; }
-  awk '/^### Task [0-9]+:/ { n++ } END { printf "%d", n }' "$1"
-}
-
-# __ledger_plan <ledger>: the plan's physical absolute path, or empty. From the plan-path file next to
-# the ledger (superpowers' sdd-workspace), else the ledger's first line "# SDD ledger — plan: <path>".
-# A relative path is tried against the ledger's repo root, then the ledger's directory.
-__ledger_plan() {
-  local __dir __root __cand __rel __base
-  [ -n "${1:-}" ] || return 0
-  __dir="$(dirname "$1")"
-  __root="$(git -C "$__dir" rev-parse --show-toplevel 2>/dev/null)" || __root=''
-  for __rel in \
-    "$( [ -r "$__dir/plan-path" ] && head -n 1 "$__dir/plan-path" | tr -d '\r' )" \
-    "$( [ -r "$1" ] && head -n 1 "$1" | tr -d '\r' | sed -n 's/^# SDD ledger — plan: //p' )"
-  do
-    [ -n "$__rel" ] || continue
-    case "$__rel" in
-      /*) __cand="$__rel"; [ -f "$__cand" ] || continue ;;
-      *)
-        if [ -n "$__root" ] && [ -f "$__root/$__rel" ]; then __cand="$__root/$__rel"
-        elif [ -f "$__dir/$__rel" ]; then __cand="$__dir/$__rel"
-        else continue
-        fi ;;
-    esac
-    __base="$(basename "$__cand")"
-    __dir="$(cd "$(dirname "$__cand")" 2>/dev/null && pwd -P)" || continue
-    printf '%s/%s' "$__dir" "$__base"
-    return 0
-  done
-  return 0
-}
-
-# __budget_tasks <hist> <current_line> <accounts_text>: "<n> <win>" (the smaller window, 5h on a
+# __budget_units <hist> <current_line> <accounts_text>: "<n> <win>" (the smaller window, 5h on a
 # tie) or "unknown -", no trailing newline. Read-only. <current_line> is the helper's `current` line,
 # <accounts_text> its `accounts` output.
-__budget_tasks() {
+__budget_units() {
   local __hist="$1" __cur="${2:-}" __acc="${3:-}"
   local __tag __key __p5 __r5 __p7 __r7 __thr5 __thr7 __rest
   read -r __tag __key __p5 __r5 __p7 __r7 __thr5 __thr7 __rest <<< "$__cur"

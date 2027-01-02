@@ -74,6 +74,8 @@ send UserPromptSubmit --arg prompt '<task-notification> bg done </task-notificat
 ck hook-handback-passes-keeps-mark "out=|mark|none" "out=$(out)|$([ -e "$MARK" ] && echo mark || echo no mark)|$([ -n "$(backups)" ] && echo backup || echo none)"
 send UserPromptSubmit --arg prompt '<agent-message from="x">hi</agent-message>'
 ck hook-agent-message-passes-keeps-mark "out=|mark" "out=$(out)|$([ -e "$MARK" ] && echo mark || echo no mark)"
+send UserPromptSubmit --arg prompt "$PEER_MESSAGE"
+ck hook-peer-message-passes-keeps-mark "out=|mark|none" "out=$(out)|$([ -e "$MARK" ] && echo mark || echo no mark)|$([ -n "$(backups)" ] && echo backup || echo none)"
 
 # once the mark is taken, the next prompt goes to the flows by their rules (queued: passes, ahead=1)
 reset; hw_state phase=queued; mark; cp "$MARK" "$RELEASE"
@@ -215,6 +217,11 @@ send UserPromptSubmit --arg prompt '<task-notification> bg done </task-notificat
 ck send-handback-follower-out "{\"hookSpecificOutput\":{\"hookEventName\":\"UserPromptSubmit\",\"additionalContext\":\"$STOP\"}}|keys=|box_wait=yes" "$(out)|keys=$(k1)|box_wait=$([ "$(hw box_wait_pid)" -gt 0 ] 2>/dev/null && echo yes || echo no)"
 for ((i = 0; i < 300; i++)); do [ "$(hw box_wait_pid)" = 0 ] && break; sleep 0.1; done; cc_settle
 ck send-handback-follower "keys=<CR> C-s /compact <CR> C-s box=fix the bug stash=my own stash sent= phase=queued" "keys=$(k1) box=$(cc_rows) stash=$(cc_stash) sent=$(cc_sent) phase=$(hw phase)"
+IDLE=1 sd 'fix the bug'
+send UserPromptSubmit --arg prompt "$PEER_MESSAGE"
+ck send-peer-follower-out "{\"hookSpecificOutput\":{\"hookEventName\":\"UserPromptSubmit\",\"additionalContext\":\"$STOP\"}}|keys=" "$(out)|keys=$(k1)"
+for ((i = 0; i < 300; i++)); do [ "$(hw box_wait_pid)" = 0 ] && break; sleep 0.1; done; cc_settle
+ck send-peer-follower "keys=<CR> C-s /compact <CR> C-s box=fix the bug stash=my own stash sent= phase=queued" "keys=$(k1) box=$(cc_rows) stash=$(cc_stash) sent=$(cc_sent) phase=$(hw phase)"
 
 sd 'line one' 'line two' 'line three'
 send PreToolUse --arg tool_name Bash; cc_settle
@@ -251,6 +258,33 @@ sd '/clear now'
 send PreToolUse --arg tool_name Bash; sleep 0.5
 ck send-slash-draft-not-sent "keys= box=/clear now box_wait=yes" "keys=$(k1) box=$(cc_rows) box_wait=$([ "$(hw box_wait_pid)" -gt 0 ] 2>/dev/null && echo yes || echo no)"
 stop_follower; reset
+
+# follower_looked: waits until the box follower has captured the box 20 more times, so that what a row then finds not
+# pressed it had the chance to press (a follower that sends presses its first key after its 6th capture)
+captures() { grep -c ' capture-pane ' "$FAKE_LOG"; }
+follower_looked() { local n i; n="$(captures)"; for ((i = 0; i < 600; i++)); do [ "$(captures)" -ge $((n + 20)) ] && return 0; sleep 0.05; done; return 1; }
+# a draft that starts like a hand-back: the hook would let it through to the model, so it is not sent either
+hb_not_sent() {  # <name> <row...>
+  local name="$1"; shift
+  sd "$@"
+  send PreToolUse --arg tool_name Bash
+  ck "$name" "looked=yes keys= box=$(IFS='|'; echo "$*") stash=my own stash sent= box_wait=yes mark=none" \
+    "looked=$(follower_looked && echo yes || echo no) keys=$(k1) box=$(cc_rows | paste -sd'|') stash=$(cc_stash) sent=$(cc_sent) box_wait=$([ "$(hw box_wait_pid)" -gt 0 ] 2>/dev/null && echo yes || echo no) mark=$([ -e "$MARK" ] && echo mark || echo none)"
+  stop_follower; reset
+}
+for d in "${HANDBACK_DRAFTS[@]}"; do hb_not_sent "send-handback-draft-not-sent [${d:0:14}]" "$d"; done
+# (a narrow pane wraps the opening: at a space, which the row then loses, or inside a word longer than the box)
+hb_not_sent send-handback-draft-wrapped-not-sent '[Cross-session delivery' 'notice] why'
+hb_not_sent send-handback-draft-broken-word-not-sent '<cross-session-mess' 'age from="x"> why'
+# spaces or a newline before the opening are part of the prompt the hook gets, so it is no hand-back: sent and blocked
+for d in "${HANDBACK_DRAFTS[@]}"; do
+  sd "  $d"
+  send PreToolUse --arg tool_name Bash; cc_settle
+  ck "send-handback-draft-after-spaces [${d:0:14}]" "keys=<CR> /compact <CR> C-s box=  $d stash=my own stash sent=" "keys=$(k1) box=$(cc_rows) stash=$(cc_stash) sent=$(cc_sent)"
+  sd '' "$d"
+  send PreToolUse --arg tool_name Bash; cc_settle
+  ck "send-handback-draft-after-newline [${d:0:14}]" "keys=<CR> /compact <CR> C-s box=|$d stash=my own stash sent=" "keys=$(k1) box=$(cc_rows | paste -sd'|') stash=$(cc_stash) sent=$(cc_sent)"
+done
 
 # a dialog opens right after the draft went out: paused (box_wait_pid is the hook's, `smart-compact status` says the box
 # is not understood: the row reads box_wait_pid), and once it is closed the flow goes on
@@ -435,8 +469,14 @@ send PreToolUse --arg tool_name Bash; sleep 0.5
 ck send-tall-slash-not-sent "cr=0 ups=11 downs=11 violations= box_wait=yes" "cr=$(keys | grep -c '<CR>') ups=$(ups) downs=$(downs) violations=$(cat "$CC/violations" 2>/dev/null) box_wait=$([ "$(hw box_wait_pid)" -gt 0 ] 2>/dev/null && echo yes || echo no)"
 ck send-tall-slash-box-kept "/clear everything|line 2|line 3|line 4|line 5|line 6|line 7|line 8|line 9|line 10|line 11|line 12" "$(cc_rows | paste -sd'|')"
 # the same box later, past SMART_COMPACT_SLASH_MARK_SEC (here 0): read once more
-SMART_COMPACT_SLASH_MARK_SEC=0 bash -c '. "$1"; __box_slash_first tmux "$2" %3' _ "$T/smart-compact-common.sh" "$T/sock"
+SMART_COMPACT_SLASH_MARK_SEC=0 bash -c '. "$1"; __box_unsendable tmux "$2" %3' _ "$T/smart-compact-common.sh" "$T/sock"
 ck send-tall-slash-mark-expires "rc=0 ups=22" "rc=$? ups=$(ups)"
+stop_follower; reset
+# the same for one that starts like a hand-back; a second look at the unchanged box still says why
+tall_sd "${HANDBACK_DRAFTS[3]}"
+send PreToolUse --arg tool_name Bash
+ck send-tall-handback-not-sent "looked=yes cr=0 ups=11 downs=11 violations= box_wait=yes" "looked=$(follower_looked && echo yes || echo no) cr=$(keys | grep -c '<CR>') ups=$(ups) downs=$(downs) violations=$(cat "$CC/violations" 2>/dev/null) box_wait=$([ "$(hw box_wait_pid)" -gt 0 ] 2>/dev/null && echo yes || echo no)"
+ck send-tall-handback-look-again "rc=1 why=handback ups=11" "$(bash -c '. "$1"; __box_look tmux "$2" %3; echo "rc=$? why=$BOX_LOOK_WHY"' _ "$T/smart-compact-common.sh" "$T/sock") ups=$(ups)"
 stop_follower; reset
 # no / at the top: read the same way, back, then sent and blocked, the draft back whole, the stash in its slot
 tall_sd 'line 1'
@@ -839,6 +879,11 @@ ck cont-stash-blocked "keys=C-s 繼續 <CR> C-e C-u C-s box=fix the bug stash= s
 # a draft that starts with / under the hint: Enter would run it, nothing is pressed
 cpc hint '/clear now'
 ck cont-slash-not-sent "keys= box=/clear now note=1" "keys=$(k1) box=$(cc_rows) note=$(grep -c '繼續 not sent' "$RLOG")"
+for d in "${HANDBACK_DRAFTS[@]}"; do
+  cpc hint "$d"
+  ck "cont-handback-draft-not-sent [${d:0:14}]" "keys= box=$d stash=my own stash sent= note=1" \
+    "keys=$(k1) box=$(cc_rows) stash=$(cc_stash) sent=$(cc_sent) note=$(grep -c '繼續 not sent (input box: a draft that starts like a prompt Claude Code submits itself)' "$RLOG")"
+done
 # the user empties the box once, before the follower looks: 繼續 straight into it
 CPC_PRE="rm -f '$CC/user-cleared'; printf '%s\n' \"[ ! -e '$CC/user-cleared' ] && grep -q 'restore follower started' '$RLOG' 2>/dev/null && [ -s '$CC/rows' ] && { : > '$CC/rows'; touch '$CC/user-cleared'; bash '$T/cc.sh' draw; }; true\" > '$CC/on-capture'" cpc nohint 'fix the bug'
 ck cont-empty-at-look "keys=繼續 <CR> sent=繼續" "keys=$(k1) sent=$(cc_sent)"
@@ -886,8 +931,8 @@ EOC
 EOF
 CPC_PRE="source '$T/dirty-pre'" cpc nohint 'fix the bug'
 ck cont-user-prompt-meanwhile "keys= box=fix the bug note=1" "keys=$(k1) box=$(cc_rows) note=$(grep -c 'a prompt went in meanwhile' "$RLOG")"
-# a ledger record lowers dirty while the follower waits (no prompt): 繼續 still goes out once the dialog is gone
-cat > "$T/ledger-pre" <<EOF
+# a recorded unit lowers dirty while the follower waits (no prompt): 繼續 still goes out once the dialog is gone
+cat > "$T/unit-pre" <<EOF
 dialog_at_follower 5
 cat >> '$CC/on-capture' <<'EOC'
 n=\$(cat '$CC/dl' 2>/dev/null); f='$SDIR/smart-compact-state'
@@ -895,11 +940,11 @@ n=\$(cat '$CC/dl' 2>/dev/null); f='$SDIR/smart-compact-state'
 true
 EOC
 EOF
-CPC_STATE="interrupted=1 dirty=5" CPC_PRE="source '$T/ledger-pre'" cpc nohint 'fix the bug'
-ck cont-ledger-record-meanwhile "keys=C-s 繼續 <CR> box=fix the bug note=0" "keys=$(k1) box=$(cc_rows) note=$(grep -c 'a prompt went in meanwhile' "$RLOG")"
-# a ledger record lowers dirty (5 to 2), then a prompt of the user's raises it (to 3, still under 5): that prompt is
+CPC_STATE="interrupted=1 dirty=5" CPC_PRE="source '$T/unit-pre'" cpc nohint 'fix the bug'
+ck cont-unit-record-meanwhile "keys=C-s 繼續 <CR> box=fix the bug note=0" "keys=$(k1) box=$(cc_rows) note=$(grep -c 'a prompt went in meanwhile' "$RLOG")"
+# a recorded unit lowers dirty (5 to 2), then a prompt of the user's raises it (to 3, still under 5): that prompt is
 # seen, so 繼續 does not go out
-cat > "$T/ledger-up-pre" <<EOF
+cat > "$T/unit-up-pre" <<EOF
 dialog_at_follower 8
 cat >> '$CC/on-capture' <<'EOC'
 n=\$(cat '$CC/dl' 2>/dev/null); f='$SDIR/smart-compact-state'
@@ -908,8 +953,8 @@ n=\$(cat '$CC/dl' 2>/dev/null); f='$SDIR/smart-compact-state'
 true
 EOC
 EOF
-CPC_STATE="interrupted=1 dirty=5" CPC_PRE="source '$T/ledger-up-pre'" cpc nohint 'fix the bug'
-ck cont-ledger-then-prompt "keys= box=fix the bug note=1" "keys=$(k1) box=$(cc_rows) note=$(grep -c 'a prompt went in meanwhile' "$RLOG")"
+CPC_STATE="interrupted=1 dirty=5" CPC_PRE="source '$T/unit-up-pre'" cpc nohint 'fix the bug'
+ck cont-unit-then-prompt "keys= box=fix the bug note=1" "keys=$(k1) box=$(cc_rows) note=$(grep -c 'a prompt went in meanwhile' "$RLOG")"
 # a send that pauses (the draft's hook is held until the pause was seen, so the mark is not taken within a second) shows
 # in box_wait_pid, back to 0 once it goes on
 reset; cc_reset 'fix the bug'; echo "$HINT" > "$CC/hint"; echo 'my own stash' > "$CC/stash"; : > "$CC/hook-hold"

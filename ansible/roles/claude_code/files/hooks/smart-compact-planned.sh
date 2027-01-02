@@ -18,22 +18,29 @@ LIB="$(dirname "${BASH_SOURCE[0]}")/../smart-compact-common.sh"
 . "$LIB" || { [ "${BASH_SOURCE[0]}" = "$0" ] || return 1; exit 1; }
 
 # ---- constants and texts only this flow uses (the shared ones are in smart-compact-common.sh) ----
-SMART_COMPACT_ARM_TASKS=2
+# The thresholds of the budget, in units: the agent is told to stop at ARM or less, and goes on without a compact above
+# CANCEL.
+SMART_COMPACT_ARM_UNITS=1
+SMART_COMPACT_CANCEL_UNITS=4
 SMART_COMPACT_MARKER='[[STOP_FOR_COMPACT]]'
 SMART_COMPACT_HISTORY_PER_ACCOUNT=20
 
 # Texts, single-quoted: they contain backticks and CJK.
-SMART_COMPACT_PAUSE_TEXT='目前用量接近上限，系統會在這個 task 結束後壓縮對話並切換帳號。請把當前 task 做完，不要開始下一個 task，如果當前 task 已經完成，就直接停下。如果有需要使用者決定或確認的事項，請先記著並等使用者詢問時提問，不要等待回答。完成後，在最後一則訊息的最後一行單獨寫上 `[[STOP_FOR_COMPACT]]`，然後停止，不要再呼叫工具。系統預期停止時沒有任何的 subagent、shell、timer、monitor、`/loop`執行中，因此如果有需要在 compact 後使用的請先讓他跑完，或是先讓系統 compact 後再重新執行。'
-SMART_COMPACT_PLANNED_COMPACT_TEXT='使用者目前不在場，不知道上次查看之後發生了什麼事。摘要請保留這幾個 task 過程中發現的事、完成了什麼與結果如何，以及每一個還在等使用者回答的問題，讓使用者回來問的時候答得出來。compact 之後不用先回報，依摘要接著做下一個 task。'
-SMART_COMPACT_CANCEL_TEXT='用量已經恢復，不需要停下了。請忽略先前的暫停要求，繼續正常工作，不用寫 [[STOP_FOR_COMPACT]]。'
+SMART_COMPACT_PAUSE_TEXT='目前用量接近上限，系統會在你停下之後壓縮對話並切換帳號。請等正在跑的 subagent 與背景指令做完，自己做到一半的單位先做完，單位列到一半就先列完，不要再派新的 subagent，也不要開始下一個單位。正在做單位的 subagent 會在兩個單位之間收到停下的指示並回報，它回報時就算還有單位沒做，也先不要叫它接著做，等壓縮完、系統通知不用停下了，或系統叫你繼續，再用 `SendMessage` 叫同一個 subagent 接著做。沒有東西在跑、手上也沒有做到一半的事，就直接停下。如果有需要使用者決定或確認的事項，請先記著並等使用者詢問時提問，不要等待回答。完成後，在最後一則訊息的最後一行單獨寫上 `[[STOP_FOR_COMPACT]]`，然後停止，不要再呼叫工具。停下之後如果又被別的 session 的訊息或 subagent 的回報叫醒，處理完一樣在最後一行寫上 `[[STOP_FOR_COMPACT]]` 再停下，直到系統壓縮對話或叫你繼續為止。系統預期停止時沒有任何的 subagent、shell、timer、monitor、`/loop`執行中，因此如果有需要在 compact 後使用的請先讓他跑完，或是先讓系統 compact 後再重新執行。收到系統送的「繼續」之後，有停在一半的 subagent，或進度檔裡有不用等使用者回答的單位或 ticket，就接著做。都沒有，或剩下的都在等使用者回答，就繼續停著，並列出還沒回答的問題。'
+SMART_COMPACT_SUBAGENT_PAUSE_TEXT='目前用量接近上限，系統會壓縮主對話並切換帳號。你剛才那個單位已經記下做完，不要開始下一個單位，也不要再派 subagent。請停下並回報做到哪裡、還剩哪些單位、有沒有沒 commit 的改動 (不需要為了停下而 commit)。回報裡寫明這次停下是系統要求的暫停，壓縮完之後由主 agent 用 `SendMessage` 叫同一個 subagent (也就是你) 接著做。'
+# No space in it: the input box wraps at spaces only and moves a whole stretch between two to the next
+# row, so one space can make the box a row taller than a small window shows.
+SMART_COMPACT_PLANNED_COMPACT_TEXT='使用者不在。摘要保留各單位發現與結果、等使用者回的問題、在跑的subagent/shell、待接續subagent(名稱/id、停在哪、剩哪些單位)。compact後先讀進度檔再接著做，要等使用者回答的先不要做，待接續的用SendMessage叫同一個，不用先回報。'
+SMART_COMPACT_CANCEL_TEXT='這次的 compact 已經取消，不需要停下了。請忽略先前的暫停要求，接著做原本的工作，不用寫 [[STOP_FOR_COMPACT]]。系統可能已經直接請做單位的 subagent 停下 (即使你沒收到過暫停要求)，因為這次暫停而停下、單位還沒做完的 subagent，請用 `SendMessage` 叫同一個接著做，之後才回報停下的也一樣。'
 
 # What /smart-compact-pause answers (the block reason, shown to the user only), by where the flow is.
 SMART_COMPACT_PAUSE_REPLY_STANDBY='smart compact：下一次計畫切換會暫停在 compact 之前'
-SMART_COMPACT_PAUSE_REPLY_ARMED='smart compact：agent 做完這個 task 停下後會暫停，不會自動 compact'
+SMART_COMPACT_PAUSE_REPLY_ARMED='smart compact：agent 做完手上的工作停下後會暫停，不會自動 compact'
 SMART_COMPACT_PAUSE_REPLY_PAUSED='smart compact：已暫停在 compact 之前，自己 /compact 時照常切帳號'
 SMART_COMPACT_PAUSE_REPLY_LATER='smart compact：這次 compact 照常進行，下一次計畫切換會暫停在 compact 之前'
 
-# What /smart-compact-skip answers (the block reason, shown to the user only), by where the flow is.
+# What /smart-compact-skip answers (the block reason, or a note when it goes to the agent; shown to the user only), by
+# where the flow is.
 SMART_COMPACT_SKIP_REPLY='smart compact：這個窗口不再計畫切換，這次切帳號也不等這個 session，強制切換照舊'
 SMART_COMPACT_SKIP_REPLY_ARMED='smart compact：暫停取消了，agent 不會停下來 compact，這個窗口不再計畫切換'
 SMART_COMPACT_SKIP_REPLY_STOPPED='smart compact：這次的 compact 取消了，這個窗口不再計畫切換，這次切帳號也不等這個 session'
@@ -41,7 +48,7 @@ SMART_COMPACT_SKIP_REPLY_TAKEOVER='smart compact：這個窗口不再計畫切�
 
 # What /smart-compact-resume answers, by where it leaves the flow.
 SMART_COMPACT_RESUME_REPLY_STOPPED='smart compact：已恢復，接下來一段時間沒有打字就會自動 compact'
-SMART_COMPACT_RESUME_REPLY_ARMED='smart compact：已取消暫停，agent 做完這個 task 停下後會自動 compact'
+SMART_COMPACT_RESUME_REPLY_ARMED='smart compact：已取消暫停，agent 做完手上的工作停下後會自動 compact'
 SMART_COMPACT_RESUME_REPLY_STANDBY='smart compact：已清掉暫停、skip 與 suppress，下一次計畫切換照常進行'
 SMART_COMPACT_RESUME_REPLY_LATER='smart compact：已清掉暫停、skip 與 suppress，這次的流程照常進行'
 
@@ -60,29 +67,40 @@ __suppress_clear() {
 }
 
 # ---- history ----
-# __history_latest <hist> <ledger>: the newest history line for that ledger, or empty.
+# __history_latest <hist> <progress file>: the newest history line for that file, or empty.
 __history_latest() {
   [ -r "${1:-}" ] || return 0
-  SC_LEDGER="${2:-}" awk -F'\t' '$2 == ENVIRON["SC_LEDGER"] { l = $0 } END { if (l != "") print l }' "$1"
+  SC_FILE="${2:-}" awk -F'\t' '$2 == ENVIRON["SC_FILE"] { l = $0 } END { if (l != "") print l }' "$1"
 }
 
-# __history_record <hist> <ledger> <done> <current_line> <dirty> [<switched>]: appends one line
-#   ts ledger done key p5 r5 p7 r7 dirty c5 c7 b5done b5pct b5r b7done b7pct b7r
+# __history_record <hist> <progress file> <done> <current_line> <dirty> [<switched>] [<live>]: appends one line
+#   ts file done key p5 r5 p7 r7 dirty c5 c7 b5done b5pct b5r b7done b7pct b7r
 # and keeps the newest SMART_COMPACT_HISTORY_PER_ACCOUNT lines of that key. A <dirty> above 0 or a
 # <switched> of 1 rebases both windows. Prints `skipped`, `counted` or `baseline`. c5/c7 are '-' when
-# the entry yields no number; b* is the baseline the entry carries.
+# the entry yields no number; b* is the baseline the entry carries. With <live> 1 it writes nothing and prints
+# `moved` when, under the lock, the file no longer counts <done> or the history already has it: another call
+# changed or recorded it, and its own hook goes on from there.
 __history_record() {
-  local __hist="$1" __ledger="$2" __done="$3" __cur="$4" __dirty="${5:-0}" __switched="${6:-0}"
+  local __hist="$1" __file="$2" __done="$3" __cur="$4" __dirty="${5:-0}" __switched="${6:-0}" __live="${7:-0}"
   local __tag __key __p5 __r5 __p7 __r7 __thr5 __thr7 __buf __tol __rest
-  local __prev __out __status __line __tmp='' __tmp2=''
+  local __prev __now __had __out __status __line __tmp='' __tmp2=''
   read -r __tag __key __p5 __r5 __p7 __r7 __thr5 __thr7 __buf __tol __rest <<< "$__cur"
   if [ "$__tag" != usage ] || [ -z "$__key" ] || [ "$__key" = - ] || [ -z "$__tol" ]; then
     printf skipped
     return 0
   fi
-  __lock "$(dirname "$__hist")/smart-compact-history.lock" || return 1
-  __prev="$(__history_latest "$__hist" "$__ledger")"
-  __out="$(SC_PREV="$__prev" SC_LEDGER="$__ledger" awk -v ts="$(date +%s)" -v done="$__done" -v key="$__key" \
+  __lock "$(dirname "$__hist")/smart-compact-unit-history.lock" || return 1
+  __prev="$(__history_latest "$__hist" "$__file")"
+  if [ "$__live" = 1 ]; then
+    read -r __now _ <<< "$(__progress_counts "$__file")"
+    IFS=$'\t' read -r _ _ __had _ <<< "$__prev"
+    if [ "$__now" != "$__done" ] || [ "$__had" = "$__done" ]; then
+      __unlock
+      printf moved
+      return 0
+    fi
+  fi
+  __out="$(SC_PREV="$__prev" SC_FILE="$__file" awk -v ts="$(date +%s)" -v done="$__done" -v key="$__key" \
     -v p5="$__p5" -v r5="$__r5" -v p7="$__p7" -v r7="$__r7" -v dirty="$__dirty" -v switched="$__switched" -v tol="$__tol" '
     # Sets OC (consumption or "-") and returns 1 when the window is rebased
     # onto this entry, 0 when the previous baseline is carried.
@@ -103,7 +121,7 @@ __history_record() {
       rb5 = calc(p5, r5, P[12] + 0, P[13] + 0, P[14] + 0); c5 = OC
       rb7 = calc(p7, r7, P[15] + 0, P[16] + 0, P[17] + 0); c7 = OC
       print ((c5 != "-" || c7 != "-") ? "counted" : "baseline")
-      print ts, ENVIRON["SC_LEDGER"], done, key, p5, r5, p7, r7, dirty + 0, c5, c7, \
+      print ts, ENVIRON["SC_FILE"], done, key, p5, r5, p7, r7, dirty + 0, c5, c7, \
         rb5 ? done : P[12], rb5 ? p5 : P[13], rb5 ? r5 : P[14], \
         rb7 ? done : P[15], rb7 ? p7 : P[16], rb7 ? r7 : P[17]
     }')"
@@ -149,13 +167,13 @@ __typeback_save() {
 __hist_of() {
   local pdir
   pdir="$(__project_dir "$1" "$TPATH")"
-  if [ -n "$pdir" ]; then printf '%s/smart-compact-history' "$pdir"; else printf /dev/null; fi
+  if [ -n "$pdir" ]; then printf '%s/smart-compact-unit-history' "$pdir"; else printf /dev/null; fi
 }
 
-# __hist_path: __hist_of the stored ledger's directory, else of the cwd. Reads the state the caller
+# __hist_path: __hist_of the stored progress file's directory, else of the cwd. Reads the state the caller
 # just read into SC_*.
 __hist_path() {
-  if [ -n "$SC_ledger" ]; then __hist_of "$(dirname "$SC_ledger")"; else __hist_of "$CWD"; fi
+  if [ -n "$SC_progress" ]; then __hist_of "$(dirname "$SC_progress")"; else __hist_of "$CWD"; fi
 }
 
 # Signal deferral (only PostCompact installs the trap): a signal between __cs_lock and __cs_unlock only
@@ -189,7 +207,7 @@ __takeover_window() {
   [ -x "$__HELPER_PATH" ] && acc="$(__planned_ask accounts 2>/dev/null)"
   case "$CUR" in error:*|'') return 0 ;; esac
   __state_read "$SDIR"
-  budget="$(__budget_tasks "$(__hist_path)" "$CUR" "$acc")"
+  budget="$(__budget_units "$(__hist_path)" "$CUR" "$acc")"
   bwin="${budget#* }"
   # `current` is: tag key p5 r5 p7 r7 ...
   read -r _ key _ r5 _ r7 _ <<< "$CUR"
@@ -243,12 +261,23 @@ __planned_pause() {
   return 0
 }
 
-# Every event first expires an overdue phase, so the handlers below never see one. A waiting that expired
-# lost its PostCompact, whose gate can no longer leave the round: that is done here, only for the
-# `compacted` line that gate left. A round just made may have no line yet and would read as empty, and the
-# forced flow's PreCompact of this same event may already have marked the session compacting. On a
-# PreCompact the line is turned into that mark instead of taken off, whichever flow runs first: taken off,
-# it could let a gate holding the right to switch go ahead before the forced flow marks the compact.
+# __turn_id: this event's prompt_id, the same in every event of a turn; nothing when it is missing or does not look
+# like an id: a value that every turn has would make each of them the message's.
+__turn_id() {
+  local id
+  id="$(__hook_field prompt_id)"
+  case "$id" in *[!A-Za-z0-9_-]*) ;; ????????????????*) printf '%s' "$id" ;; esac
+}
+
+# __woken_turn: on SC_* read, 0 when this event is of the turn that a message in stopped started. Told by the id, since
+# Esc ends that turn without a hook and the next one may be the user's `!` command.
+__woken_turn() { [ -n "$SC_woken" ] && [ "$SC_woken" = "$(__turn_id)" ]; }
+
+# Every event first expires an overdue phase, so the handlers below never see one, except an overdue stopped on
+# PostToolUse and Stop in a turn a message started. A waiting that expired lost its PostCompact, so the round is left
+# here, but only when its line says `compacted` (a new round may have no line yet, and the forced flow may already have
+# marked this session compacting). On a PreCompact that line is turned into the compacting mark instead, in whichever
+# order the two flows run, so that no gate switches before the compact is marked.
 __ttl_step() {
   # shellcheck disable=SC2086  # the board fields, split on purpose (__RB_VARS)
   local $__RB_VARS
@@ -256,6 +285,9 @@ __ttl_step() {
   __lock "$LOCK" || exit 0
   __state_read "$SDIR"
   seen="$SC_phase"
+  # (stopped's seconds are for the wait after a turn, and the turn a message started may outlast them. Any other turn is
+  # the user's `!` command, which must not bring back a stopped that is over)
+  case "$EVENT:$seen" in PostToolUse:stopped|Stop:stopped) if __woken_turn; then __unlock; return 0; fi ;; esac
   if __phase_ttl_check "$(date +%s)"; then __state_write "$SDIR"; else seen=''; fi
   __unlock
   [ "$seen" = waiting ] || return 0
@@ -296,13 +328,13 @@ __on_session_start() {
   __lock "$LOCK" || return 0
   __state_read "$SDIR"
   if [ "$SC_mux" != "$mux" ]; then SC_mux="$mux"; changed=1; fi
-  if [ "$new" = 1 ] && { [ "$SC_phase" != standby ] || [ "$SC_skip" != 0 ] || [ -n "$SC_skip_key" ] || [ "$SC_suppress" != 0 ] || [ -n "$SC_ledger" ] \
-     || [ -n "$SC_pending_inject" ] || [ "$SC_ledger_done" != 0 ] || [ "$SC_pause" != 0 ]; }; then
+  if [ "$new" = 1 ] && { [ "$SC_phase" != standby ] || [ "$SC_skip" != 0 ] || [ -n "$SC_skip_key" ] || [ "$SC_suppress" != 0 ] || [ -n "$SC_progress" ] \
+     || [ -n "$SC_pending_inject" ] || [ -n "$SC_progress_done" ] || [ "$SC_pause" != 0 ]; }; then
     __phase_set standby
     SC_pause=0
     __skip_clear
     __suppress_clear
-    SC_ledger='' SC_ledger_done=0
+    SC_progress='' SC_progress_done=''
     changed=1
   fi
   [ "$changed" = 0 ] || __state_write "$SDIR"
@@ -422,9 +454,11 @@ __release_waiting() {
 
 # /smart-compact-skip (story 4): the planned switch is off for the rest of this window. The window is
 # recorded like suppress; with none known, the 5h window of now (__obs_now), so that the skip still
-# ends. It ends a pause flag too, in any phase. dirty is not counted.
+# ends. It ends a pause flag too, in any phase. dirty is not counted, as a blocked prompt is no turn.
+# One sent while the agent was at work (SMART_COMPACT_SKIP_AT_WORK, from the entry) is not blocked: with the cancel it
+# starts a turn, in which the agent goes on. What the user typed behind the command is in that prompt already.
 __on_skip_cmd() {
-  local prompt="$1" bwin s_key s_win s_resets obs reply
+  local prompt="$1" bwin s_key s_win s_resets obs reply goes="${SMART_COMPACT_SKIP_AT_WORK:-0}"
   __takeover_window
   bwin="$TW_win" s_key="$TW_key" s_win="$TW_win" s_resets="$TW_resets"
   obs="$(__obs_now)"
@@ -459,8 +493,11 @@ __on_skip_cmd() {
         reply="$SMART_COMPACT_SKIP_REPLY_TAKEOVER" ;;
     esac
   fi
+  # (the cancel goes with this prompt, not with the next tool call)
+  [ "$goes" = 0 ] || SC_pending_inject='' SC_dirty=$(( SC_dirty + 1 ))
   __state_write "$SDIR"
   __unlock
+  if [ "$goes" = 1 ]; then __emit_context UserPromptSubmit "$SMART_COMPACT_CANCEL_TEXT" "$reply"; return 0; fi
   __emit_block "$reply"
   __cmd_rest_back "$prompt" /smart-compact-skip
   return 0
@@ -481,12 +518,12 @@ __resume_preread() {
     case "$CUR" in error:*|'') ;; *)
       [ -x "$__HELPER_PATH" ] && acc="$("$__HELPER_PATH" accounts 2>/dev/null)"
       hist="$(__hist_path)"
-      budget="$(__budget_tasks "$hist" "$CUR" "$acc")"
+      budget="$(__budget_units "$hist" "$CUR" "$acc")"
       n="${budget%% *}" bwin="${budget#* }"
       read -r _ key _ r5 _ r7 _ <<< "$CUR" ;;
     esac
     case "$n" in ''|*[!0-9]*) n='' ;; esac
-    if [ -n "$n" ] && [ "$n" -le "$SMART_COMPACT_ARM_TASKS" ] && [ -n "$backend" ] && __context_ready "$TPATH"; then
+    if [ -n "$n" ] && [ "$n" -le "$SMART_COMPACT_ARM_UNITS" ] && [ -n "$backend" ] && __context_ready "$TPATH"; then
       ready=1
       [ -n "$OBS" ] || __cheap_obs
     fi
@@ -563,10 +600,33 @@ __on_resume_cmd() {
   return 0
 }
 
+# __pending_take: on SC_* read under the lock, drops the text queued for the main agent (pending_inject). PEND = that
+# text when it still fits the phase.
+__pending_take() {
+  PEND=''
+  case "$SC_pending_inject:$SC_phase" in
+    pause:armed) PEND="$SMART_COMPACT_PAUSE_TEXT" ;;
+    cancel:standby) PEND="$SMART_COMPACT_CANCEL_TEXT" ;;
+  esac
+  SC_pending_inject=''
+}
+
 __on_prompt() {
-  local prompt kind=other seen released=0 cont=0 w_at w_key w_win w_res
+  local prompt kind=other seen released=0 cont=0 w_at w_key w_win w_res PEND=
   prompt="$(__hook_field prompt)"
-  __is_handback "$prompt" && return 0
+  if __is_handback "$prompt"; then
+    __state_read "$SDIR"
+    # (a main agent that waits for its subagents makes no tool call, so the queued text goes with what wakes it)
+    if { [ "$SC_phase" = stopped ] || [ -n "$SC_pending_inject" ]; } && __lock "$LOCK"; then
+      __state_read "$SDIR"
+      if [ "$SC_phase" = stopped ] && __planned_owns; then SC_woken="$(__turn_id)"; fi
+      __pending_take
+      __state_write "$SDIR"
+      __unlock
+      [ -z "$PEND" ] || __emit_context UserPromptSubmit "$PEND"
+    fi
+    return 0
+  fi
   case "$(__sc_command "$prompt")" in
     pause) __on_pause_cmd "$prompt"; return 0 ;;
     skip) __on_skip_cmd "$prompt"; return 0 ;;
@@ -688,7 +748,7 @@ __on_precompact() {
   fi
 }
 
-# ---- PostToolUse: task completions, arming and cancelling ----
+# ---- PostToolUse: unit completions, arming and cancelling ----
 
 # __get_cur: the helper's `current` line into CUR, asked once per run.
 CUR='' CUR_ASKED=0
@@ -716,54 +776,159 @@ __cheap_obs() {
   return 0
 }
 
-# Words of a tool_input text, one per line: split at quotes, blanks and
-# shell/JSON punctuation (JSON escapes split at the backslash).
-__WORD_DELIMS="\"' "$'\t\n'':=,;()<>|&`\\'
-__words() { printf '%s' "$1" | tr -s "$__WORD_DELIMS" '\n'; }
-__abs() { case "$1" in /*) printf '%s' "$1" ;; *) printf '%s/%s' "$CWD" "$1" ;; esac; }
-# __phys <path>: physical absolute path (its directory must exist), or nothing.
-__phys() {
-  local d
-  d="$(cd "$(dirname "$1")" 2>/dev/null && pwd -P)" || return 0
-  printf '%s/%s' "$d" "$(basename "$1")"
+# __LOG_CALLS: awk, a shell command on stdin, the cwd in SC_CWD: for each call `log.sh <file> ...` in it, the paths its
+# file may be, then a tab and what the call marks done (logged() below) unless that is nothing, then an empty line.
+# A path is taken with its leading variable put in: all it is set to when set only after the call; for $1, $@ or the X
+# of "for X in", every progress file the text names, unless the session is already on one (SC_ON=1); none for any other
+# unset variable (the text may name another group's file, so it is not guessed). A match on the text, not a shell:
+# here-documents and comment lines are left out.
+# shellcheck disable=SC2016
+__LOG_CALLS='
+  { line[NR] = $0 }
+  # the word x begins with, without its quotes ("$DIR"/x.tsv is one word)
+  function word(x,   v) {
+    if (match(x, /^("[^"]*"|\047[^\047]*\047)/)) { v = substr(x, 2, RLENGTH - 2); x = substr(x, RLENGTH + 1) }
+    if (!match(x, /^([^ \t\n;&|<>()"\047\\]|\\.)+/)) return v
+    x = substr(x, 1, RLENGTH); gsub(/\\/, "", x)
+    return v x
+  }
+  # x with the variable it begins with put in, as far as the text has set it
+  function value(x,   name) {
+    if (!match(x, /^[$][A-Za-z_][A-Za-z0-9_]*[}]/)) return x
+    name = substr(x, 2, RLENGTH - 2)
+    return (name in V) ? V[name] substr(x, RLENGTH + 1) : x
+  }
+  # the next word of the command in REST into A, without its quotes; 0 when the command has no more
+  function arg(   seg, bare) {
+    sub(/^[ \t]+/, "", REST)
+    A = ""
+    if (REST == "" || REST ~ /^([\n;&|<>()#]|[0-9]+[<>])/) return 0
+    while (match(REST, /^("([^"\\]|\\.)*"|\047[^\047]*\047|([^ \t\n;&|<>()"\047\\]|\\.)+)/)) {
+      seg = substr(REST, 1, RLENGTH); REST = substr(REST, RLENGTH + 1)
+      if (seg ~ /^["\047]/) seg = substr(seg, 2, length(seg) - 2)
+      else {
+        # (outside quotes a backslash only keeps the character after it from the shell)
+        for (bare = ""; match(seg, /\\./); seg = substr(seg, RSTART + 2)) bare = bare substr(seg, 1, RSTART - 1) substr(seg, RSTART + 1, 1)
+        seg = bare seg
+      }
+      A = A seg
+    }
+    return 1
+  }
+  # what the call with its file in REST marks done: "done <id>", "done" when the unit is in a variable, "? <id>" when
+  # the text tells the unit but not the result, "?" when it tells neither, "" for nothing
+  function logged(   i, unit, res) {
+    for (i = 1; i <= 6; i++) { if (!arg()) return "?"; if (i == 2) unit = A }
+    res = A
+    # (a seventh word: the words were not told apart right, as with quotes inside $(...))
+    if (arg()) return "?"
+    if (unit !~ /[$`]/ && unit !~ /^[^ \047][^ ]*\.[0-9]+$/) return ""
+    sub(/^ +/, "", res)
+    if (res ~ /^[$`]/) return unit ~ /[$`]/ ? "?" : "? " unit
+    if (res !~ /^done/ || substr(res, 5) ~ /^-?[A-Za-z0-9_]/) return ""
+    return unit ~ /[$`]/ ? "done" : "done " unit
+  }
+  # every progress file the text names, one per line
+  function named(   r, v, out) {
+    for (r = text; match(r, /[ \t\n=(]/); ) {
+      r = substr(r, RSTART + 1); v = value(word(r))
+      if (v ~ /\.problem-router\/progress\/[^\/]*\.tsv$/) out = out v "\n"
+    }
+    return out
+  }
+  END {
+    for (i = 1; i <= NR; i++) {
+      if (line[i] ~ /^[ \t]*#/) continue
+      text = text "\n" line[i]; l = line[i]; gsub(/<<</, "", l)
+      while (match(l, /<<-?[ \t]*/)) {
+        tabs = substr(l, RSTART + 2, 1) == "-"; l = substr(l, RSTART + RLENGTH); doc = word(l)
+        # (without a line that ends it, this is a shift or a text about here-documents)
+        for (j = i + 1; j <= NR && doc != ""; j++) {
+          x = line[j]; if (tabs) sub(/^\t+/, "", x)
+          if (x == doc) { i = j; break }
+        }
+      }
+    }
+    text = text "\n"; gsub(/\\\n/, " ", text)
+    # $X and ${X} both as $X}, so that $L is not the start of $LOG
+    gsub(/[$][A-Za-z_][A-Za-z0-9_]*/, "&}", text); gsub(/[$][{]/, "$", text)
+    # S=<...>/log.sh; bash "$S" ...: the variable stands for the script
+    for (r = text; match(r, /[ \t\n;&({][A-Za-z_][A-Za-z0-9_]*=("[^"\n]*"|\047[^\047\n]*\047)?("[^"\n]*|\047[^\047\n]*|[$][(][^)\n]*|[^ \t\n;&|"\047]*)log\.sh/); ) {
+      name = substr(r, RSTART + 1, index(substr(r, RSTART), "=") - 2)
+      r = substr(r, RSTART + RLENGTH)
+      gsub("[$]" name "[}]", "/log.sh", text)
+    }
+    V["HOME"] = ENVIRON["HOME"]; V["PWD"] = ENVIRON["SC_CWD"]
+    first = "([\n;&|(){!]|(then|do|else)[ \t])[ \t]*"
+    call = first "(([A-Za-z_][A-Za-z0-9_]*=[^ \t\n;&|]*|if|elif|while|until|time|timeout[ \t]+[^ \t\n;&|]+|command|env|exec|nohup|rtk[ \t]+proxy)[ \t]+)*" \
+      "(([^ \t\n;&|()\"\047=]*/)?(bash|sh|zsh)[ \t]+(-[a-z]+[ \t]+)*)?(\"[^\"\n;&|=]*\"|\047[^\047\n;&|=]*\047)?" \
+      "([^ \t\n;&|()\"\047=]*/|\"[^\"\n;&|=]*/|\047[^\047\n;&|=]*/)?log\\.sh[\"\047]?[ \t]+"
+    for (r = text; match(r, "[^A-Za-z0-9_.$/-][A-Za-z_][A-Za-z0-9_]*=|" first "cd[ \t]+|" call); ) {
+      x = substr(r, RSTART, RLENGTH); r = substr(r, RSTART + RLENGTH); v = value(word(r))
+      if (x ~ /=$/) { name = substr(x, 2, length(x) - 2); V[name] = v; set[name] = set[name] v "\n" }
+      else if (x !~ /cd[ \t]+$/) { file[++n] = v; dir[n] = V["PWD"]; after[n] = r }
+      else if (v ~ /^[\/~$]/) V["PWD"] = cd = v
+      else if (cd != "") V["PWD"] = cd = cd "/" v   # (without one before it, the cwd may already have followed)
+    }
+    for (i = 1; i <= n; i++) {
+      v = value(file[i])
+      if (file[i] ~ /^[$][A-Za-z0-9_@*]+[}]?$/) {
+        name = file[i]; gsub(/[$}]/, "", name)
+        if (name in set) v = set[name]
+        else {
+          v = (name !~ /^[A-Za-z_]/ || text ~ ("[^A-Za-z0-9_]for[ \t]+" name "[ \t]+in[ \t]"))
+          v = (v && !ENVIRON["SC_ON"]) ? named() : ""
+        }
+      }
+      m = split(v, part, "\n")
+      for (j = 1; j <= m; j++) if (part[j] != "") print (part[j] ~ /^[\/~]/ ? "" : dir[i] "/") part[j]
+      REST = after[i]; w = logged()
+      if (w != "") print "\t" w
+      print ""
+    }
+  }'
+
+# __progress_file <path>: the physical path, when that is an existing <...>/.problem-router/progress/<name>.tsv.
+__progress_file() {
+  local p="${1/#\~\//$HOME/}"
+  [ -f "$p" ] && p="$(readlink -f -- "$p" 2>/dev/null)" || return 0
+  case "${p%/*}:${p##*/}" in */.problem-router/progress:?*.tsv) printf '%s' "$p" ;; esac
 }
 
-# __find_ledger <tool_input text>: the ledger this call names (physical absolute path), or nothing.
-__find_ledger() {
-  local words w prev='' plan='' root seen='' f
-  words="$(__words "$1")"
-  if [[ "$1" == *task-done* ]]; then
-    while IFS= read -r w; do
-      case "$prev" in task-done|*/task-done) plan="$w"; break ;; esac
-      prev="$w"
-    done <<< "$words"
-    [ -n "$plan" ] && plan="$(__phys "$(__abs "$plan")")"
-    if [ -n "$plan" ]; then
-      for root in "$(git -C "$CWD" rev-parse --show-toplevel 2>/dev/null)" \
-                  "$(git -C "$(dirname "$plan")" rev-parse --show-toplevel 2>/dev/null)"; do
-        [ -n "$root" ] && [ "$root" != "$seen" ] || continue
-        seen="$root"
-        for f in "$root"/.superpowers/sdd/*/progress.md; do
-          [ -f "$f" ] || continue
-          [ "$(__ledger_plan "$f")" = "$plan" ] && { __phys "$f"; return 0; }
-        done
-      done
-    fi
-  fi
-  if [[ "$1" == *progress.md* ]]; then
-    while IFS= read -r w; do
-      case "$w" in progress.md|*/progress.md) ;; *) continue ;; esac
-      f="$(__phys "$(__abs "$w")")"
-      [ -n "$f" ] && [ -f "$f" ] && __is_sdd_ledger "$f" && { printf '%s' "$f"; return 0; }
-    done <<< "$words"
-  fi
-  return 0
+# __find_progress <tool_input>: FOUND = the progress file this Bash command writes with log.sh (its last such call's),
+# or nothing when the command does not tell it; 1 when it has no log.sh in it. LOGGED holds what each call it read marks
+# done, a line each as __LOG_CALLS says it. Only a write names the session's file: a
+# command that reads another group's (tail, a brief) must not take the session there. Among several files a call may
+# mean, none is guessed.
+__find_progress() {
+  local cmd line path on='' first='' file=''
+  FOUND='' LOGGED=''
+  [[ "$1" == *log.sh* ]] || return 1
+  cmd="$(INPUT="$1"; __hook_field command)"
+  [[ "$cmd" == *log.sh* ]] || return 1
+  [ -r "$SC_progress" ] && on=1
+  while IFS= read -r line; do
+    if [ -z "$line" ]; then FOUND="${file:-$FOUND}" file='' first=''; continue; fi
+    case "$line" in $'\t'*) LOGGED+="${line#?}"$'\n'; continue ;; esac
+    path="$(__progress_file "$line")"
+    # (a path that is no file counts as another one: it may be where the write went)
+    line="${path:-$line}"
+    if [ -z "$first" ]; then first="$line" file="$path"; elif [ "$line" != "$first" ]; then file=''; fi
+  done < <(printf '%s\n' "$cmd" | SC_CWD="$CWD" SC_ON="$on" LC_ALL=C awk "$__LOG_CALLS")
 }
 
-# __is_sdd_ledger <path>: true for superpowers' ledgers only; any other progress.md is the project's.
-__is_sdd_ledger() {
-  local d="${1%/progress.md}"
-  [[ "$d" == */.superpowers/sdd || "${d%/*}" == */.superpowers/sdd ]]
+# __marked_done <progress file>: what the command read by __find_progress did to that file: 0 it marked a unit done,
+# 1 it did not, 2 its text does not tell.
+__marked_done() {
+  local w rest=1
+  while IFS= read -r w; do
+    case "$w" in
+      done) return 0 ;;
+      'done '*|'? '*) [[ "$(__progress_counts "$1" "${w#* }")" != *new ]] || return 0 ;;
+      '?') rest=2 ;;
+    esac
+  done <<< "$LOGGED"
+  return "$rest"
 }
 
 # __suppress_holds <key> <win> <resets>: 0 while the stored account and window still match `current`
@@ -784,92 +949,131 @@ __stored_suppress_holds() {
   fi
 }
 
+# __units_due <progress file>: counts its done units into done, and sets record=1 when the history has another count to
+# get, completion=1 too when a unit was completed: the done count grew past the history and past progress_done, so one
+# the history skipped is not evaluated again on every call. A lower count (a unit sent back, a recreated file) is a new
+# baseline, once. record and completion are 0 otherwise. unseen=1 when neither the history nor progress_done has a
+# count of the file. A first count that then finds done units (their lines are dropped among all files' newest, or none
+# was recorded yet) cannot show that one was completed: the command or the newest unit row has to, and it is a baseline
+# otherwise. Reads the state the caller just read into SC_*; done, record, completion, unseen and hist are the caller's.
+__units_due() {
+  local latest
+  record=0 completion=0
+  read -r done _ <<< "$(__progress_counts "$1")"
+  latest="$(__history_latest "$hist" "$1" | awk -F'\t' '{ print $3 }')"
+  case "$latest" in *[!0-9]*) latest='' ;; esac
+  [ -n "$latest$SC_progress_done" ] || unseen=1
+  if [ "$done" -ge 1 ] && { [ -z "$latest" ] || [ "$done" -gt "$latest" ]; } && [ "$done" -gt "${SC_progress_done:--1}" ]; then
+    completion=1 record=1
+    if [ -z "$latest$SC_progress_done" ] && ! __marked_done "$1" && [[ "$(__progress_counts "$1" '*')" != *new ]]; then
+      completion=0
+    fi
+  elif [ "$done" -lt "${latest:-${SC_progress_done:-0}}" ] && [ "$done" != "$SC_progress_done" ]; then
+    record=1
+  fi
+}
+
 __on_post_tool_use() {
-  local sub=0 pend='' ledger hist='' done latest record=0 completion=0 d0 res sw
-  local seen changed=0 acc budget n bwin backend key r5 r7 tol='' text='' kind='' ready
+  local sub=0 PEND='' mention=0 progress hist='' done record=0 completion=0 unseen=0 found='' still weigh=0 d0 res sw first=0 own=0 tell=0
+  local seen changed=0 acc budget n bwin backend key r5 r7 tol='' text='' kind='' again=0 ready FOUND='' LOGGED=
   [ -n "$(__hook_field agent_id)" ] && sub=1
   __state_read "$SDIR"
-  # The agent called a tool after it stopped: it is working again.
-  if [ "$SC_phase" = stopped ]; then
-    __lock "$LOCK" || return 0
-    __state_read "$SDIR"
-    if [ "$SC_phase" = stopped ] && __planned_owns; then __phase_set armed; __state_write "$SDIR"; fi
-    __unlock
-    return 0
-  fi
-  # A text queued by a subagent call reaches the main agent now, if it still fits.
   if [ "$sub" = 0 ] && [ -n "$SC_pending_inject" ]; then
     __lock "$LOCK" || return 0
     __state_read "$SDIR"
-    case "$SC_pending_inject:$SC_phase" in
-      pause:armed) pend="$SMART_COMPACT_PAUSE_TEXT" ;;
-      cancel:standby) pend="$SMART_COMPACT_CANCEL_TEXT" ;;
-    esac
-    SC_pending_inject=''
+    __pending_take
     __state_write "$SDIR"
     __unlock
   fi
 
-  ledger="$(__find_ledger "$TI")"
-  if [ -n "$ledger" ] && [ "$ledger" != "$SC_ledger" ]; then
+  __find_progress "$TI" && mention=1
+  progress="$FOUND"
+  if [ -n "$progress" ] && [ "$progress" != "$SC_progress" ]; then
     __lock "$LOCK" || return 0
     __state_read "$SDIR"
-    SC_ledger="$ledger" SC_ledger_done=0
+    SC_progress="$progress" SC_progress_done=''
     __state_write "$SDIR"
     __unlock
   fi
-  [ -n "$ledger" ] || ledger="$SC_ledger"
+  [ -n "$progress" ] || progress="$SC_progress"
 
-  # A completion: the done count grew past the history and past ledger_done, so one the history skipped
-  # is not evaluated again on every call. A lower count (a recreated ledger) is a new baseline, once.
-  if [ -n "$ledger" ] && [ -r "$ledger" ]; then
-    hist="$(__hist_of "$(dirname "$ledger")")"
-    if [ "$hist" != /dev/null ]; then
-      done="$(__ledger_done "$ledger")"
-      case "$done" in ''|*[!0-9]*) done=0 ;; esac
-      latest="$(__history_latest "$hist" "$ledger" | awk -F'\t' '{ print $3 }')"
-      case "$latest" in *[!0-9]*) latest='' ;; esac
-      if [ "$done" -ge 1 ] && { [ -z "$latest" ] || [ "$done" -gt "$latest" ]; } && [ "$done" -gt "$SC_ledger_done" ]; then
-        completion=1 record=1
-      elif [ -n "$latest" ] && [ "$done" -lt "$latest" ] && [ "$done" != "$SC_ledger_done" ]; then
-        record=1
+  # The file the session is on is counted whenever the command has log.sh in it, also when the call is spelled in a way
+  # __LOG_CALLS does not see: a session that always writes that way would never record a unit. A read completes nothing.
+  if [ "$mention" = 1 ] && [ -n "$progress" ] && [ -r "$progress" ]; then
+    hist="$(__hist_of "$(dirname "$progress")")"
+    [ "$hist" = /dev/null ] || __units_due "$progress"
+    [ "$unseen" = 0 ] || [ "$completion" = 0 ] || found="$done"
+    # (a 0 is remembered so that the first done unit shows in the count alone; not while the history has a line of the
+    # file, so that a first write which sends the only done unit back is recorded)
+    if [ "$unseen" = 1 ] && [ "$done" = 0 ] && __lock "$LOCK"; then
+      __state_read "$SDIR"
+      # (another call may have counted the file or moved the session meanwhile)
+      if [ "$SC_progress" = "$progress" ] && [ -z "$SC_progress_done" ]; then
+        SC_progress_done=0
+        __state_write "$SDIR"
       fi
+      __unlock
+    fi
+    first="$completion"
+    # A subagent is told itself right after it marked a unit done. The counts cannot say whose unit it was: another
+    # call may have recorded it already, or this one may only write next to it.
+    if [ "$sub" = 1 ]; then
+      __marked_done "$progress"
+      case $? in 0) own=1 ;; 2) own="$first" ;; esac
     fi
   fi
   if [ "$record" = 1 ]; then
     __get_cur
     __state_read "$SDIR"
+    # (counted again: another subagent's unit may have been recorded while the helper answered)
+    __units_due "$progress"
+  fi
+  if [ "$record" = 1 ]; then
     d0="$SC_dirty"
-    # This session's last completion was in another ledger: the usage since includes the other ticket's
-    # work, so this entry is a baseline.
+    # This session's last completion was in another progress file: the usage since includes the other
+    # group's work, so this entry is a baseline.
     sw=0
-    [ -n "$SC_last_record_ledger" ] && [ "$SC_last_record_ledger" != "$ledger" ] && sw=1
-    res="$(__history_record "$hist" "$ledger" "$done" "$CUR" "$d0" "$sw")"
-    if __lock "$LOCK"; then
+    [ -n "$SC_last_record_progress" ] && [ "$SC_last_record_progress" != "$progress" ] && sw=1
+    res="$(__history_record "$hist" "$progress" "$done" "$CUR" "$d0" "$sw" 1)"
+    if [ "$res" = moved ]; then
+      # (progress_done stays: a unit sent back meanwhile must count when it is done again)
+      completion=0
+    elif __lock "$LOCK"; then
       __state_read "$SDIR"
       # Only what this record carried: a prompt meanwhile stays counted.
-      case "$res" in baseline|counted) SC_dirty=$(( SC_dirty > d0 ? SC_dirty - d0 : 0 )) SC_last_record_ledger="$ledger" ;; esac
-      [ "$SC_ledger" = "$ledger" ] && SC_ledger_done="$done"
+      case "$res" in baseline|counted) SC_dirty=$(( SC_dirty > d0 ? SC_dirty - d0 : 0 )) SC_last_record_progress="$progress" ;; esac
+      [ "$SC_progress" = "$progress" ] && SC_progress_done="$done"
       __state_write "$SDIR"
       __unlock
     fi
   fi
 
-  # A subagent's call cannot carry text to the controller, so its text is queued in pending_inject.
+  # A call that counted the file meanwhile had no count of it either, so it may have recorded this completion as a
+  # baseline without saying anything. A unit sent back meanwhile lowers the count and completes nothing.
+  if [ -n "$found" ]; then
+    read -r still _ <<< "$(__progress_counts "$progress")"
+    [ "$still" -lt "$found" ] || completion=1
+  fi
+
+  # A subagent's call cannot carry text to the main agent, so that text is queued in pending_inject.
   __state_read "$SDIR"
   seen="$SC_phase"
-  if [ "$seen" = standby ] || [ "$seen" = armed ]; then
-    # Built only where it is used: arming on a completion, or armed.
-    [ "$sub" = 0 ] && { [ "$seen" = armed ] || [ "$completion" = 1 ]; } && __cheap_obs
+  # (the agent works again after it stopped)
+  [ "$seen" != stopped ] || weigh=1
+  [ "$own" = 0 ] || case "$seen" in standby|armed|stopped) weigh=1 ;; esac
+  if [ "$seen" = standby ] || [ "$seen" = armed ] || [ "$seen" = stopped ]; then
+    # Built only where it is used: when this call may arm, or armed.
+    [ "$sub" = 0 ] && { [ "$seen" = armed ] || [ "$completion" = 1 ] || [ "$weigh" = 1 ]; } && __cheap_obs
     [ "$sub" = 0 ] && [ "$seen" = armed ] && [ -n "$OBS" ] && [ "$OBS" != "$SC_cheap_obs" ] && changed=1
   fi
-  if [ "$completion" = 1 ] || [ "$changed" = 1 ]; then
+  if [ "$completion" = 1 ] || [ "$changed" = 1 ] || [ "$weigh" = 1 ]; then
     __get_cur
     acc=''
     [ -x "$__HELPER_PATH" ] && acc="$("$__HELPER_PATH" accounts 2>/dev/null)"
-    # no ledger, or its project is unknown: the cwd's
+    [ -n "$hist" ] || [ ! -r "$SC_progress" ] || hist="$(__hist_path)"
+    # no progress file, or its project is unknown: the cwd's
     case "$hist" in ''|/dev/null) hist="$(__hist_of "$CWD")" ;; esac
-    case "$CUR" in error:*|'') budget='unknown -' ;; *) budget="$(__budget_tasks "$hist" "$CUR" "$acc")" ;; esac
+    case "$CUR" in error:*|'') budget='unknown -' ;; *) budget="$(__budget_units "$hist" "$CUR" "$acc")" ;; esac
     n="${budget%% *}" bwin="${budget#* }"
     case "$n" in ''|*[!0-9]*) n='' ;; esac
     key='' r5='' r7=''
@@ -878,7 +1082,7 @@ __on_post_tool_use() {
     # Arming needs SMART_COMPACT_MIN_CONTEXT, asked before the lock (no transcript read under it) and only
     # when the budget would arm. A context that shrank does not cancel armed.
     ready=1
-    if [ "$seen" = standby ] && [ -n "$n" ] && [ "$n" -le "$SMART_COMPACT_ARM_TASKS" ] && [ -n "$backend" ]; then
+    if [ "$seen" = standby ] && [ -n "$n" ] && [ "$n" -le "$SMART_COMPACT_ARM_UNITS" ] && [ -n "$backend" ]; then
       __context_ready "$TPATH" || ready=0
     fi
     __lock "$LOCK" || return 0
@@ -889,7 +1093,7 @@ __on_post_tool_use() {
       if [ "$SC_suppress" = 1 ] && ! __stored_suppress_holds; then
         __suppress_clear
       fi
-      if [ "$SC_suppress" = 0 ] && [ "$SC_skip" = 0 ] && [ -n "$n" ] && [ "$n" -le "$SMART_COMPACT_ARM_TASKS" ] && [ -n "$backend" ] && [ "$ready" = 1 ]; then
+      if [ "$SC_suppress" = 0 ] && [ "$SC_skip" = 0 ] && [ -n "$n" ] && [ "$n" -le "$SMART_COMPACT_ARM_UNITS" ] && [ -n "$backend" ] && [ "$ready" = 1 ]; then
         __phase_set armed
         SC_armed_key="$key" SC_armed_win="$bwin"
         if [ "$bwin" = 7d ]; then SC_armed_resets="$r7"; else SC_armed_resets="$r5"; fi
@@ -898,27 +1102,40 @@ __on_post_tool_use() {
       fi
       [ "$sub" = 1 ] && [ -n "$kind" ] && SC_pending_inject="$kind"
       __state_write "$SDIR"
-    elif [ "$SC_phase" = armed ] && [ "$seen" = armed ] && __planned_owns; then
-      if [ -z "$backend" ] || { [ -n "$n" ] && [ "$n" -gt "$SMART_COMPACT_WARN_TASKS" ]; }; then
+    elif [[ "$seen:$SC_phase" =~ ^(armed:armed|stopped:stopped|stopped:armed)$ ]] && __planned_owns; then
+      # A turn that ends without the marker stays in armed, so the agent is told again to stop, but not in the turn of
+      # the user's `!` command: the marker it would then write brings a compact while they are there.
+      if [ "$SC_phase" = stopped ]; then
+        if __woken_turn; then again=1; fi
+        __phase_set armed
+      fi
+      if [ -z "$backend" ] || { [ -n "$n" ] && [ "$n" -gt "$SMART_COMPACT_CANCEL_UNITS" ]; }; then
         __phase_set standby
         kind=cancel
-      elif [ -n "$n" ] && [ "$n" -le "$SMART_COMPACT_ARM_TASKS" ]; then
-        # Still armed: follow the account and window the budget is now counted on.
-        SC_armed_key="$key" SC_armed_win="$bwin"
-        if [ "$bwin" = 7d ]; then SC_armed_resets="$r7"; else SC_armed_resets="$r5"; fi
-        [ "$completion" = 1 ] && kind=pause
+      else
+        if [ -n "$n" ] && [ "$n" -le "$SMART_COMPACT_ARM_UNITS" ]; then
+          # Still armed: follow the account and window the budget is now counted on.
+          SC_armed_key="$key" SC_armed_win="$bwin"
+          if [ "$bwin" = 7d ]; then SC_armed_resets="$r7"; else SC_armed_resets="$r5"; fi
+          [ "$completion" = 0 ] || again=1
+        fi
+        [ "$again" = 0 ] || kind=pause
       fi
       [ "$sub" = 0 ] && [ -n "$OBS" ] && SC_cheap_obs="$OBS"
       [ "$sub" = 1 ] && [ -n "$kind" ] && SC_pending_inject="$kind"
       __state_write "$SDIR"
     fi
+    if [ "$own" = 1 ] && [ "$SC_phase" = armed ] && __planned_owns; then tell=1; fi
     __unlock
   fi
-  [ "$sub" = 1 ] && return 0
+  if [ "$sub" = 1 ]; then
+    [ "$tell" = 0 ] || __emit_context PostToolUse "$SMART_COMPACT_SUBAGENT_PAUSE_TEXT"
+    return 0
+  fi
   case "$kind" in
     pause) text="$SMART_COMPACT_PAUSE_TEXT" ;;
     cancel) text="$SMART_COMPACT_CANCEL_TEXT" ;;
-    *) text="$pend" ;;
+    *) text="$PEND" ;;
   esac
   [ -n "$text" ] && __emit_context PostToolUse "$text"
   return 0
@@ -933,25 +1150,39 @@ __trim() {
   printf '%s' "${t%"${t##*[![:space:]]}"}"
 }
 
-# The agent stopped with the marker last and nothing in the background: armed -> stopped (or paused
-# with the pause flag). Anything else sends stopped back to armed. The forced flow's stop request asks
-# for no marker, and it has already made the phase its own.
+# The agent stopped with the marker last and nothing in the background: armed -> stopped (or paused with the pause
+# flag). From stopped, a turn that a message started needs no marker (a tool call that worked would have left stopped).
+# Any other stop that does not meet this takes stopped back to armed.
+# With the marker, a cancel not heard of yet sends the agent on in the same turn, whatever runs in the background. It is
+# taken off the state first, so this happens once (other plugins' Stop hooks set stop_hook_active too).
+# marker_up is when the agent last stopped as it was told, empty once a turn ends otherwise (__skip_at_work).
 __on_stop() {
-  local last quiet=0 ok=0
+  local last quiet=0 ok=0 told=0 up='' write=0
   last="$(__hook_field last_assistant_message | awk 'NF { l = $0 } END { print l }')"
   [ "$(__trim "$last")" = "$SMART_COMPACT_MARKER" ] || last=''
   [ "$(__trim "$(__hook_field background_tasks)")" = '[]' ] && [ "$(__trim "$(__hook_field session_crons)")" = '[]' ] && quiet=1
   [ -n "$last" ] && [ "$quiet" = 1 ] && ok=1
   __lock "$LOCK" || return 0
   __state_read "$SDIR"
+  if [ -n "$last" ] && [ "$SC_phase:$SC_pending_inject" = standby:cancel ]; then
+    SC_pending_inject=''
+    ! __state_write "$SDIR" || told=1
+    __unlock
+    [ "$told" = 0 ] || __emit_context Stop "$SMART_COMPACT_CANCEL_TEXT"
+    return 0
+  fi
+  if [ "$SC_phase:$quiet" = stopped:1 ] && __woken_turn; then ok=1; fi
   if __planned_owns; then
     case "$SC_phase:$ok" in
       armed:1|stopped:1)
         if [ "$SC_pause" = 1 ]; then __phase_set paused; else __phase_set stopped; fi
-        __state_write "$SDIR" ;;
-      stopped:0) __phase_set armed; __state_write "$SDIR" ;;
+        write=1 ;;
+      stopped:0) __phase_set armed; write=1 ;;
     esac
+    case "$SC_phase" in armed|stopped|paused) [ -z "$last" ] || up="$(__uptime)" ;; esac
   fi
+  if [ "$SC_marker_up" != "$up" ]; then SC_marker_up="$up" write=1; fi
+  [ "$write" = 0 ] || __state_write "$SDIR"
   __unlock
 }
 
@@ -1041,7 +1272,7 @@ __planned_idle_go() {
   n=''
   case "$CUR" in
     error:*|'') ;;
-    *) budget="$(__budget_tasks "$(__hist_path)" "$CUR" "$acc")"; n="${budget%% *}" ;;
+    *) budget="$(__budget_units "$(__hist_path)" "$CUR" "$acc")"; n="${budget%% *}" ;;
   esac
   case "$n" in ''|*[!0-9]*) n='' ;; esac
   box="$(__planned_look "$@")"
@@ -1051,7 +1282,7 @@ __planned_idle_go() {
     draft|queued) __planned_pause stopped || true; return 0 ;;
     *) __planned_takeover stopped 1 || true; return 0 ;;
   esac
-  if [ -n "$n" ] && [ "$n" -gt "$SMART_COMPACT_WARN_TASKS" ]; then
+  if [ -n "$n" ] && [ "$n" -gt "$SMART_COMPACT_CANCEL_UNITS" ]; then
     next=continuing text="$SMART_COMPACT_CONTINUE_TEXT"
   else
     next=to-compact text="/compact $SMART_COMPACT_PLANNED_COMPACT_TEXT"
@@ -1575,15 +1806,15 @@ SDIR="$(__session_dir "$TPATH" "$(__hook_field session_id)")"
 [ -n "$SDIR" ] || exit 0
 LOCK="$SDIR/smart-compact-state.lock"
 
-# Fast path, before any lock: an idle standby with nothing queued and no
-# ledger in sight is the common tool call and costs no helper, cswap or git.
+# Fast path, before any lock: an idle standby with nothing queued and no log.sh in
+# sight is the common tool call and costs no helper, cswap, awk or git.
 # standby has no timeout, so skipping __ttl_step is safe.
 TI=''
 if [ "$EVENT" = PostToolUse ]; then
   TI="$(__hook_field tool_input)"
   __state_read "$SDIR"
   if [ "$SC_phase" = standby ] && [ -z "$SC_pending_inject" ]; then
-    case "$TI" in *progress.md*|*task-done*) ;; *) exit 0 ;; esac
+    case "$TI" in *log.sh*) ;; *) exit 0 ;; esac
   fi
 fi
 

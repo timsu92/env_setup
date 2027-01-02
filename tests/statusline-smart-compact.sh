@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # Tests for statusline.sh's smart compact budget line (the third line).
 source "$(dirname "${BASH_SOURCE[0]}")/lib/isolation.sh"
+source "$TESTS_DIR/lib/progress.sh"
 FILES="$TESTS_DIR/../ansible/roles/claude_code/files"
 BASH_BIN="$(command -v bash)"
 T="$ISO/t"
-mkdir -p "$T/deploy" "$T/nolib" "$T/ledger" "$T/cfg"
+mkdir -p "$T/deploy" "$T/nolib" "$T/cfg"
 # A process whose environment holds no TMUX: the "claude" that __mux_backend inspects.
 env -i sleep 600 & BARE_PID=$!
 # The fake tmux reports this shell (BARE_PID's parent) as the pane pid, so a
@@ -35,19 +36,14 @@ done
 echo '{"oauthAccount":{"emailAddress":"ic-test@example.invalid"}}' > "$T/cfg/.claude.json"
 NOW="$(date +%s)"
 
-# Plan with 4 tasks, ledger with 2 done, plan-path next to it.
-PLAN="$T/ledger/plan.md"
-printf '### Task 1: a\n### Task 2: b\n### Task 3: c\n### Task 4: d\n' > "$PLAN"
-LEDGER="$T/ledger/progress.md"
-printf 'Task 1: complete\nTask 2: complete\n' > "$LEDGER"
-echo "$PLAN" > "$T/ledger/plan-path"
-OLD="$T/old"; mkdir -p "$OLD"
-printf 'Task 1: complete\nTask 2: complete\n' > "$OLD/progress.md"   # no plan-path, no header: plan unknown
+# Two of five units left: two are done and one is dropped.
+PRG="$T/group/.problem-router/progress/own.tsv"
+prog "$PRG" '#1.1=todo' '#1.2=todo' '#1.3=todo' '#1.4=todo' '#1.5=todo' '#1.1=done: ok' '#1.2=done: ok' '#1.3=dropped' 'decision=done'
 
 PROJ="$SC_TMP_BASE/-sl-proj"
-HIST="$PROJ/smart-compact-history"
-# hist <c5>: one history line for key k1 (fields: ts ledger done key p5 r5 p7 r7 dirty c5 c7 b5done b5pct b5r b7done b7pct b7r)
-hist() { mkdir -p "$PROJ"; printf '%s\t%s\t1\tk1\t0\t0\t0\t0\t0\t%s\t-\t-\t-\t-\t-\t-\t-\n' "$NOW" "$LEDGER" "$1" > "$HIST"; }
+HIST="$PROJ/smart-compact-unit-history"
+# hist <c5>: one history line for key k1 (fields: ts file done key p5 r5 p7 r7 dirty c5 c7 b5done b5pct b5r b7done b7pct b7r)
+hist() { mkdir -p "$PROJ"; printf '%s\t%s\t1\tk1\t0\t0\t0\t0\t0\t%s\t-\t-\t-\t-\t-\t-\t-\n' "$NOW" "$PRG" "$1" > "$HIST"; }
 
 fail=0; n=0
 check() { if [ "$2" = 1 ]; then echo "PASS $1"; else echo "FAIL $1 -> $3"; fail=1; fi; }
@@ -84,164 +80,204 @@ new_session; render
 [ "$(grep -c '^current$\|^accounts$' <<<"$CALLS")" = 0 ] && ok "no state: no current/accounts call" || bad "no state: helper calls" "$CALLS"
 BASE_RAW="$RAW"
 
-# 2. State without a ledger: only the phase part is printed, and only when it is not empty.
-new_session; state phase=armed ledger=
+# 2. State without a progress file: only the phase part is printed, and only when it is not empty.
+new_session; state phase=armed progress=
 render
-line3_is "no ledger: phase only" '[armed]'
-[ "$(grep -c '^current$\|^accounts$' <<<"$CALLS")" = 0 ] && ok "no ledger: no current/accounts call" || bad "no ledger: helper calls" "$CALLS"
-line3_lacks "no ledger: no budget text" '📋'
+line3_is "no progress file: phase only" '[armed]'
+[ "$(grep -c '^current$\|^accounts$' <<<"$CALLS")" = 0 ] && ok "no progress file: no current/accounts call" || bad "no progress file: helper calls" "$CALLS"
+line3_lacks "no progress file: no budget text" '📋'
 new_session; state phase=armed
-render; line3_is "no ledger field: phase only" '[armed]'
+render; line3_is "no progress field: phase only" '[armed]'
 new_session; state phase=compacting kind=forced "phase_at=$((NOW-5))"
-render; line3_is "no ledger: forced compacting" '[compacting]'
+render; line3_is "no progress file: forced compacting" '[compacting]'
 new_session; state phase=armed skip=1 suppress=1 inputbox_fail=1
-render; line3_is "no ledger: flags follow the phase" '[armed] skip suppressed · input box check failed'
+render; line3_is "no progress file: flags follow the phase" '[armed] skip suppressed · input box check failed'
 for ph in standby waiting; do
   new_session; state phase=$ph kind=forced "phase_at=$((NOW-5))" "pc_pid=$$"
   render
-  [ "$(printf '%s\n' "$TXT" | wc -l)" = 2 ] && ok "no ledger: $ph prints nothing" || bad "no ledger: $ph prints nothing" "$TXT"
-  [ "$(grep -c '^current$\|^accounts$' <<<"$CALLS")" = 0 ] && ok "no ledger: $ph, no helper call" || bad "no ledger: $ph, helper calls" "$CALLS"
+  [ "$(printf '%s\n' "$TXT" | wc -l)" = 2 ] && ok "no progress file: $ph prints nothing" || bad "no progress file: $ph prints nothing" "$TXT"
+  [ "$(grep -c '^current$\|^accounts$' <<<"$CALLS")" = 0 ] && ok "no progress file: $ph, no helper call" || bad "no progress file: $ph, helper calls" "$CALLS"
 done
 new_session; state phase=standby suppress=1 inputbox_fail=1
 render
-[ "$(printf '%s\n' "$TXT" | wc -l)" = 2 ] && ok "no ledger: standby with flags prints nothing" || bad "no ledger: standby with flags prints nothing" "$TXT"
-# the window's skip (/smart-compact-skip, #98) lives in standby: it is shown there, with the other flags
+[ "$(printf '%s\n' "$TXT" | wc -l)" = 2 ] && ok "no progress file: standby with flags prints nothing" || bad "no progress file: standby with flags prints nothing" "$TXT"
+# the window's skip (/smart-compact-skip, #98) is shown in standby too, with the other flags
 new_session; state phase=standby skip=1 suppress=1 inputbox_fail=1
-render; line3_is "no ledger: standby with a skip" 'skip suppressed · input box check failed'
+render; line3_is "no progress file: standby with a skip" 'skip suppressed · input box check failed'
 # only while it holds for the account the statusline reads and its usage hint (nothing known holds)
 SK_KEY=ic-test@example.invalid-personal SK_R5=$((NOW + 9000)) SK_R7=$((NOW + 90000))
 printf '50 %s 20 %s\n' $SK_R5 $SK_R7 > "$HWAP_HINT_DIR/usage-$SK_KEY"
 new_session; state phase=standby skip=1 skip_key=$SK_KEY skip_win=5h skip_resets=$SK_R5
 render; line3_is "skip for this window" 'skip'
-new_session; state phase=standby skip=1 skip_key=$SK_KEY skip_win=7d skip_resets=$SK_R7 "ledger=$LEDGER"; hist 3.3
-render; line3_is "skip for this 7d window, with a ledger" '📋 2 left · budget 9 skip'
+new_session; state phase=standby skip=1 skip_key=$SK_KEY skip_win=7d skip_resets=$SK_R7 "progress=$PRG"; hist 3.3
+render; line3_is "skip for this 7d window, with a progress file" '📋 2 left · budget 9 skip'
 new_session; state phase=standby skip=1 skip_key=$SK_KEY skip_win=5h skip_resets=$((SK_R5 - 18000))
 render
 [ "$(printf '%s\n' "$TXT" | wc -l)" = 2 ] && ok "skip for an older window: nothing" || bad "skip for an older window: nothing" "$TXT"
-new_session; state phase=standby skip=1 skip_key=other@x-personal skip_win=5h skip_resets=$SK_R5 "ledger=$LEDGER"; hist 3.3
+new_session; state phase=standby skip=1 skip_key=other@x-personal skip_win=5h skip_resets=$SK_R5 "progress=$PRG"; hist 3.3
 render; line3_is "skip for another account: not shown" '📋 2 left · budget 9'
 rm -f "$HWAP_HINT_DIR/usage-$SK_KEY"
 
-# 3. A ledger path that is not readable counts as no ledger.
-new_session; state phase=armed "ledger=$T/ledger/missing.md"
+# 3. A progress file that is not readable counts as none.
+new_session; state phase=armed "progress=$T/group/.problem-router/progress/missing.tsv"
 render
-line3_is "unreadable ledger: phase only" '[armed]'
-[ "$(grep -c '^current$\|^accounts$' <<<"$CALLS")" = 0 ] && ok "unreadable ledger: no helper call" || bad "unreadable ledger: helper calls" "$CALLS"
+line3_is "unreadable progress file: phase only" '[armed]'
+[ "$(grep -c '^current$\|^accounts$' <<<"$CALLS")" = 0 ] && ok "unreadable progress file: no helper call" || bad "unreadable progress file: helper calls" "$CALLS"
 
-# 4. 2 of 4 done, budget 4 (SMART_COMPACT_WARN_TASKS) -> warning colour; phase standby is not shown.
-new_session; state phase=standby "ledger=$LEDGER"; hist 7.0
+# 4. 2 units left, budget 4 -> no warning colour (above SMART_COMPACT_WARN_UNITS); phase standby is not shown.
+new_session; state phase=standby "progress=$PRG"; hist 7.0
 BACKEND_ENV="TMUX=$T/sock,1,0 TMUX_PANE=%1" render; BACKEND_ENV=''
 line3_is "budget 4: text" '📋 2 left · budget 4'
-has "$RAW" "$WARN_SGR" && ok "budget 4: warning colour" || bad "budget 4: warning colour" "no SGR 1;38;2;224;175;104"
-[ "$(grep -c '^current$' <<<"$CALLS")" = 1 ] && [ "$(grep -c '^accounts$' <<<"$CALLS")" = 1 ] && ok "ledger: one current and one accounts call" || bad "helper calls" "$CALLS"
+has "$RAW" "$WARN_SGR" && bad "budget 4: no warning colour" "SGR present" || ok "budget 4: no warning colour"
+[ "$(grep -c '^current$' <<<"$CALLS")" = 1 ] && [ "$(grep -c '^accounts$' <<<"$CALLS")" = 1 ] && ok "progress file: one current and one accounts call" || bad "helper calls" "$CALLS"
 
-# 5. Budget 5, just above the warning line, and budget 9: not the warning colour.
-new_session; state phase=standby "ledger=$LEDGER"; hist 5.5
+# 5. Budget 5 and budget 9: not the warning colour.
+new_session; state phase=standby "progress=$PRG"; hist 5.5
 render
 line3_is "budget 5: text" '📋 2 left · budget 5'
 has "$RAW" "$WARN_SGR" && bad "budget 5: no warning colour" "SGR present" || ok "budget 5: no warning colour"
-new_session; state phase=standby "ledger=$LEDGER"; hist 3.3
+new_session; state phase=standby "progress=$PRG"; hist 3.3
 render
 line3_is "budget 9: text" '📋 2 left · budget 9'
 has "$RAW" "$WARN_SGR" && bad "budget 9: no warning colour" "SGR present" || ok "budget 9: no warning colour"
 
-# 6. Old-style ledger: tasks left unknown.
-new_session; state phase=standby "ledger=$OLD/progress.md"; hist 5.5
-BACKEND_ENV="TMUX=$T/sock,1,0 TMUX_PANE=%1" render; BACKEND_ENV=''
-line3_is "old-style ledger: ? left" '📋 ? left · budget 5'
+# 5b. Warned at a budget of SMART_COMPACT_WARN_UNITS or less, whatever the units left. (67 % of the 95 are used,
+# so 28/(n + 0.5) % a unit makes a budget of <n>.)
+WORK="$T/group/.problem-router/progress/work.tsv"
+warned() {  # <left> <budget> <yes|no>
+  local rows=('#5.1=done') i sgr=no note=no
+  for ((i = 2; i <= $1 + 1; i++)); do rows+=("#5.$i=todo"); done
+  prog "$WORK" "${rows[@]}"
+  new_session; state phase=standby "progress=$WORK"; hist "$(awk -v n="$2" 'BEGIN { printf "%.3f", 28 / (n + 0.5) }')"
+  CURRENT='usage k1 67 0 20 0 95 98 120 3' render; CURRENT=''
+  ! has "$RAW" "$WARN_SGR" || sgr=yes
+  ! has "$LINE3" ' · no auto-compact: no tmux' || note=yes
+  [ "${LINE3%% · no auto*}|$sgr$note" = "📋 $1 left · budget $2|$3$3" ] && ok "$1 left, budget $2: warned $3" || bad "$1 left, budget $2: warned $3" "$LINE3|$sgr$note"
+}
+warned 6 6 no
+warned 6 7 no
+warned 12 9 no
+warned 0 4 no
+warned 0 5 no
+warned 0 1 yes
+warned 0 2 yes
+warned 0 3 no
+warned 8 2 yes
+warned 8 3 no
+
+# 6. The units left.
+left() {
+  local name="$1" want="$2"; shift 2
+  prog "$T/group/.problem-router/progress/left.tsv" "$@"
+  new_session; state phase=standby "progress=$T/group/.problem-router/progress/left.tsv"; hist 5.5
+  BACKEND_ENV="TMUX=$T/sock,1,0 TMUX_PANE=%1" render; BACKEND_ENV=''
+  line3_is "$name" "📋 $want left · budget 5"
+}
+left "no unit listed: ? left" '?' 'decision=done'
+left "all done: 0 left" 0 '#1.1=todo' '#1.2=todo' '#1.1=done' '#1.2=done'
+left "all dropped: 0 left" 0 '#1.1=todo' '#1.1=dropped'
+left "sent back: left again" 2 '#1.1=todo' '#1.2=todo' '#1.1=done' '#1.1=todo: review sent it back'
+new_session; state phase=standby "progress=$PRG"; hist 5.5; render; FIRST="$LINE3"
+new_session; state phase=standby "progress=$T/group/.problem-router/progress/third.tsv"; hist 5.5
+prog "$T/group/.problem-router/progress/third.tsv" '#2.1=todo' '#2.2=todo' '#2.3=todo'; render
+[ "$FIRST|$LINE3" = '📋 2 left · budget 5|📋 3 left · budget 5' ] && ok "two sessions: each its own units" || bad "two sessions: each its own units" "$FIRST|$LINE3"
 
 # 7. Empty history: budget unknown, no warning colour.
-new_session; state phase=standby "ledger=$LEDGER"
+new_session; state phase=standby "progress=$PRG"
 render
 line3_is "no history: budget ?" '📋 2 left · budget ?'
 has "$RAW" "$WARN_SGR" && bad "budget ?: no warning colour" "SGR present" || ok "budget ?: no warning colour"
 
 # 8. Phase, skip, suppressed.
-new_session; state phase=armed "ledger=$LEDGER"; hist 3.3
+new_session; state phase=armed "progress=$PRG"; hist 3.3
 render; line3_is "armed phase" '📋 2 left · budget 9 [armed]'
-new_session; state phase=armed skip=1 "ledger=$LEDGER"; hist 3.3
+new_session; state phase=armed skip=1 "progress=$PRG"; hist 3.3
 render; line3_is "skip" '📋 2 left · budget 9 [armed] skip'
-new_session; state phase=standby suppress=1 "ledger=$LEDGER"; hist 3.3
+new_session; state phase=standby suppress=1 "progress=$PRG"; hist 3.3
 render; line3_is "suppressed" '📋 2 left · budget 9 suppressed'
 
 # 8b. paused, and the pause flag that has not been used yet (/smart-compact-pause before the flow pauses)
 new_session; state phase=paused kind=planned "phase_at=$((NOW-86400))" pause=1
 render; line3_is "paused: label, never expires, no pause flag" '[paused]'
-new_session; state phase=paused kind=planned pause=1 "ledger=$LEDGER"; hist 3.3
-render; line3_is "paused with a ledger" '📋 2 left · budget 9 [paused]'
-new_session; state phase=armed pause=1 skip=1 "ledger=$LEDGER"; hist 3.3
+new_session; state phase=paused kind=planned pause=1 "progress=$PRG"; hist 3.3
+render; line3_is "paused with a progress file" '📋 2 left · budget 9 [paused]'
+new_session; state phase=armed pause=1 skip=1 "progress=$PRG"; hist 3.3
 render; line3_is "pause flag while armed" '📋 2 left · budget 9 [armed] pause skip'
-new_session; state phase=standby pause=1 "ledger=$LEDGER"; hist 3.3
+new_session; state phase=standby pause=1 "progress=$PRG"; hist 3.3
 render; line3_is "pause flag in standby" '📋 2 left · budget 9 pause'
 new_session; state phase=standby pause=1
-render; line3_is "pause flag in standby, no ledger" 'pause'
+render; line3_is "pause flag in standby, no progress file" 'pause'
 new_session; state phase=compacting kind=forced "phase_at=$((NOW-5))" pause=1
 render; line3_is "pause flag during a forced compact" '[compacting] pause'
-new_session; state phase=stopped kind=planned "phase_at=$((NOW-81))" "ledger=$LEDGER"; hist 3.3
+new_session; state phase=stopped kind=planned "phase_at=$((NOW-81))" "progress=$PRG"; hist 3.3
 render; line3_is "stopped expires after 80 s" '📋 2 left · budget 9'
 
 # 9. An expired to-compact shows no phase, and the state file is not touched.
-new_session; state phase=to-compact "phase_at=$((NOW-1000))" "ledger=$LEDGER"; hist 3.3
+new_session; state phase=to-compact "phase_at=$((NOW-1000))" "progress=$PRG"; hist 3.3
 BEFORE="$(cat "$SDIR/smart-compact-state")"; BEFORE_M="$(stat -c %Y.%y "$SDIR/smart-compact-state")"
 render
 line3_is "expired to-compact: no phase" '📋 2 left · budget 9'
 [ "$(cat "$SDIR/smart-compact-state")" = "$BEFORE" ] && [ "$(stat -c %Y.%y "$SDIR/smart-compact-state")" = "$BEFORE_M" ] \
   && ok "expired to-compact: state file unchanged" || bad "state file unchanged" "changed"
-new_session; state phase=to-compact "phase_at=$((NOW-5))" "ledger=$LEDGER"; hist 3.3
+new_session; state phase=to-compact "phase_at=$((NOW-5))" "progress=$PRG"; hist 3.3
 render; line3_is "fresh to-compact is shown" '📋 2 left · budget 9 [to-compact]'
 
 # 9b. The third line shows the forced flow's phase too, except waiting (the Paused line explains that one).
 for ph in queued stopping compacting; do
-  new_session; state phase=$ph kind=forced "phase_at=$((NOW-5))" "ledger=$LEDGER"; hist 3.3
+  new_session; state phase=$ph kind=forced "phase_at=$((NOW-5))" "progress=$PRG"; hist 3.3
   render; line3_is "forced $ph shown" "📋 2 left · budget 9 [$ph]"
 done
-new_session; state phase=queued kind=planned "phase_at=$((NOW-5))" "ledger=$LEDGER"; hist 3.3
+new_session; state phase=queued kind=planned "phase_at=$((NOW-5))" "progress=$PRG"; hist 3.3
 render; line3_is "planned queued is shown" '📋 2 left · budget 9 [queued]'
 for k in planned forced; do
-  new_session; state phase=waiting kind=$k "phase_at=$((NOW-5))" "pc_pid=$$" "ledger=$LEDGER"; hist 3.3
+  new_session; state phase=waiting kind=$k "phase_at=$((NOW-5))" "pc_pid=$$" "progress=$PRG"; hist 3.3
   render; line3_is "waiting has no label ($k)" '📋 2 left · budget 9'
 done
-new_session; state phase=compacting kind=forced "phase_at=$((NOW-1000))" "ledger=$LEDGER"; hist 3.3
+new_session; state phase=compacting kind=forced "phase_at=$((NOW-1000))" "progress=$PRG"; hist 3.3
 render; line3_is "forced compacting expired" '📋 2 left · budget 9'
-new_session; state phase=compacting kind=forced "phase_at=$((NOW-800))" "ledger=$LEDGER"; hist 3.3
+new_session; state phase=compacting kind=forced "phase_at=$((NOW-800))" "progress=$PRG"; hist 3.3
 render; line3_is "forced compacting past the planned TTL but not its own" '📋 2 left · budget 9 [compacting]'
-new_session; state phase=stopping kind=forced "phase_at=$((NOW-130))" "ledger=$LEDGER"; hist 3.3
+new_session; state phase=stopping kind=forced "phase_at=$((NOW-130))" "progress=$PRG"; hist 3.3
 render; line3_is "forced stopping expired" '📋 2 left · budget 9'
-new_session; state phase=compacting kind=planned "phase_at=$((NOW-1000))" "ledger=$LEDGER"; hist 3.3
+new_session; state phase=compacting kind=planned "phase_at=$((NOW-1000))" "progress=$PRG"; hist 3.3
 render; line3_is "planned compacting past the TTL: standby" '📋 2 left · budget 9'
-new_session; state phase=armed kind=forced "ledger=$LEDGER"; hist 3.3
+new_session; state phase=armed kind=forced "progress=$PRG"; hist 3.3
 render; line3_is "forced-kind with a planned phase" '📋 2 left · budget 9 [armed]'
-new_session; state phase=to-compact kind=forced "phase_at=$((NOW-1000))" "ledger=$LEDGER"; hist 3.3
+new_session; state phase=to-compact kind=forced "phase_at=$((NOW-1000))" "progress=$PRG"; hist 3.3
 render; line3_is "forced-kind with an expired planned phase" '📋 2 left · budget 9'
 
 # 9c. B3: files an older version left behind are not read.
-new_session; printf '%s\n' phase=armed "ledger=$LEDGER" > "$SDIR/ideal-compact-state"; hist 3.3
+new_session; printf '%s\n' phase=armed "progress=$PRG" > "$SDIR/ideal-compact-state"; hist 3.3
 render
 [ "$(printf '%s\n' "$TXT" | wc -l)" = 2 ] && ok "old ideal-compact-state: no budget line" || bad "old ideal-compact-state" "$TXT"
-new_session; state phase=armed "ledger=$LEDGER"
-mkdir -p "$PROJ"; printf '%s\t%s\t1\tk1\t0\t0\t0\t0\t0\t%s\t-\t-\t-\t-\t-\t-\t-\n' "$NOW" "$LEDGER" 3.3 > "$PROJ/ideal-compact-history"
+new_session; state phase=armed "progress=$PRG"
+mkdir -p "$PROJ"; printf '%s\t%s\t1\tk1\t0\t0\t0\t0\t0\t%s\t-\t-\t-\t-\t-\t-\t-\n' "$NOW" "$PRG" 3.3 > "$PROJ/ideal-compact-history"
 render; line3_is "old ideal-compact-history: budget unknown" '📋 2 left · budget ? [armed]'
 rm -f "$PROJ/ideal-compact-history"
 
-# 10. No backend: the text appears with budget <= 4 only.
-new_session; state phase=armed "ledger=$LEDGER"; hist 7.0
-render; line3_is "budget 4, no backend" '📋 2 left · budget 4 [armed] · no auto-compact: no tmux'
-new_session; state phase=armed "ledger=$LEDGER"; hist 5.5
+# 10. No backend: the text appears with budget <= 2 only (with the warning colour).
+new_session; state phase=armed "progress=$PRG"; hist 13.0
+render; line3_is "budget 2, no backend" '📋 2 left · budget 2 [armed] · no auto-compact: no tmux'
+new_session; state phase=armed "progress=$PRG"; hist 9.5
+render; line3_lacks "budget 3, no backend: no such text" 'no auto-compact'
+new_session; state phase=armed "progress=$PRG"; hist 7.0
+render; line3_lacks "budget 4, no backend: no such text" 'no auto-compact'
+new_session; state phase=armed "progress=$PRG"; hist 5.5
 render; line3_lacks "budget 5, no backend: no such text" 'no auto-compact'
-new_session; state phase=armed "ledger=$LEDGER"; hist 3.3
+new_session; state phase=armed "progress=$PRG"; hist 3.3
 render; line3_lacks "budget 9, no backend: no such text" 'no auto-compact'
-new_session; state phase=armed "ledger=$LEDGER"; hist 7.0
+new_session; state phase=armed "progress=$PRG"; hist 13.0
 BACKEND_ENV="TMUX=$T/sock,1,0 TMUX_PANE=%1" render; BACKEND_ENV=''
-line3_lacks "budget 4, tmux: no such text" 'no auto-compact'
-new_session; state phase=armed "ledger=$LEDGER"
+line3_is "budget 2, tmux: no such text" '📋 2 left · budget 2 [armed]'
+new_session; state phase=armed "progress=$PRG"
 render; line3_lacks "budget ?, no backend: no such text" 'no auto-compact'
 
 # 11. Input box check failed.
-new_session; state phase=armed inputbox_fail=1 "ledger=$LEDGER"; hist 3.3
+new_session; state phase=armed inputbox_fail=1 "progress=$PRG"; hist 3.3
 render; line3_is "inputbox_fail" '📋 2 left · budget 9 [armed] · input box check failed'
-# all three flags with a ledger: skip and suppressed after the label, the input box check last
-new_session; state phase=armed skip=1 suppress=1 inputbox_fail=1 "ledger=$LEDGER"; hist 3.3
-render; line3_is "all flags, ledger" '📋 2 left · budget 9 [armed] skip suppressed · input box check failed'
+# all three flags with a progress file: skip and suppressed after the label, the input box check last
+new_session; state phase=armed skip=1 suppress=1 inputbox_fail=1 "progress=$PRG"; hist 3.3
+render; line3_is "all flags, progress file" '📋 2 left · budget 9 [armed] skip suppressed · input box check failed'
 
 # 11b. (#143) A process waits for an input box it can read (box_wait_pid alive): a flag after the others,
 # gone once that process is
@@ -262,19 +298,19 @@ new_session; state phase=standby "$BW" "$BWS"
 render; line3_is "box wait: standby (繼續 follower)" 'waiting for a readable input box'
 new_session; state phase=continuing "phase_at=$((NOW-5))" "box_wait_pid=$BARE_PID" "box_wait_start=1"
 render; line3_is "box wait: a pid reused by another process shows nothing" '[continuing]'
-new_session; state phase=armed inputbox_fail=1 "$BW" "$BWS" "ledger=$LEDGER"; hist 3.3
-render; line3_is "box wait with a failed check, ledger" '📋 2 left · budget 9 [armed] · waiting for a readable input box · input box check failed'
+new_session; state phase=armed inputbox_fail=1 "$BW" "$BWS" "progress=$PRG"; hist 3.3
+render; line3_is "box wait with a failed check, progress file" '📋 2 left · budget 9 [armed] · waiting for a readable input box · input box check failed'
 
 # 12. A garbage state file renders and exits 0.
-new_session; printf '\377\000garbage\nphase=bogus\nledger\n=\n' > "$SDIR/smart-compact-state"
+new_session; printf '\377\000garbage\nphase=bogus\nprogress\n=\n' > "$SDIR/smart-compact-state"
 RAW="$(printf '{"session_id":"%s","transcript_path":"%s/%s.jsonl","model":{"display_name":"M"}}' "$SID" "$ISO/projects/-sl-proj" "$SID" |
   env STATUSLINE_COLS=200 CLAUDE_CONFIG_DIR="$T/cfg" SC_CLAUDE_PID="$BARE_PID" STUB_LOG="$T/log" STUB_DECISION=ok STUB_USAGE=none \
       STUB_CURRENT="usage k1 67 0 20 0 97 99 120 3" STUB_ACCOUNTS="" "$BASH_BIN" "$T/deploy/statusline.sh" 2>/dev/null)"; rc=$?
 [ "$rc" = 0 ] && has "$RAW" 'M' && ok "garbage state: renders, exit 0" || bad "garbage state" "rc=$rc"
 [ "$(printf '%s\n' "$RAW" | wc -l)" = 2 ] && ok "garbage state: no budget line" || bad "garbage state lines" "$RAW"
 
-# 13. Without the library the output is today's, even with a ledger in the state.
-new_session; state phase=armed "ledger=$LEDGER"; hist 5.5
+# 13. Without the library the output is today's, even with a progress file in the state.
+new_session; state phase=armed "progress=$PRG"; hist 5.5
 render nolib; NOLIB_TXT="$TXT"; NOLIB_SAME="$SAME"
 [ "$(printf '%s\n' "$NOLIB_TXT" | wc -l)" = 2 ] && ! has "$NOLIB_TXT" '📋' && ok "no library: two lines, no budget line" || bad "no library" "$NOLIB_TXT"
 new_session; render nolib
@@ -306,8 +342,8 @@ TB=$'\t'
 D_ALPHA="s-a${TB}alpha${TB}-${TB}busy${TB}-"
 D_BETA="s-b${TB}beta${TB}work${TB}waiting${TB}permission prompt"
 rreset() { rm -f "$SC_TMP_BASE"/smart-compact-round "$SC_TMP_BASE"/smart-compact-round-list.*; }
-# the phase=waiting states: planned with a ledger, and forced without one
-wstate() { state phase=waiting kind=planned "phase_at=$((NOW-5))" "pc_pid=$$" "ledger=$LEDGER"; hist 3.3; }
+# the phase=waiting states: planned with a progress file, and forced without one
+wstate() { state phase=waiting kind=planned "phase_at=$((NOW-5))" "pc_pid=$$" "progress=$PRG"; hist 3.3; }
 fstate() { state phase=waiting kind=forced "phase_at=$((NOW-5))" "pc_pid=$$" held=1; }
 line2_of() { printf '%s' "$TXT" | sed -n 2p; }
 PL='⏸  Paused: waiting for 2 sessions to compact: alpha, beta (work): permission prompt'
@@ -323,11 +359,11 @@ new_session; wstate; rboard; rlist 5 g1 "$D_ALPHA"; render
 line2_has "round-waiting-one" '⏸  Paused: waiting for 1 session to compact: alpha'
 line3_is "round-waiting-one: no list on line 3" '📋 2 left · budget 9'
 new_session; fstate; rboard; rlist 5 g1 "$D_ALPHA"; render
-line2_has "round-waiting-no-ledger" '⏸  Paused: waiting for 1 session to compact: alpha'
-[ "$(printf '%s\n' "$TXT" | wc -l)" = 2 ] && ok "round-waiting-no-ledger: no third line" || bad "round-waiting-no-ledger: no third line" "$TXT"
+line2_has "round-waiting-no-file" '⏸  Paused: waiting for 1 session to compact: alpha'
+[ "$(printf '%s\n' "$TXT" | wc -l)" = 2 ] && ok "round-waiting-no-file: no third line" || bad "round-waiting-no-file: no third line" "$TXT"
 new_session; state phase=waiting kind=forced "phase_at=$((NOW-5))" "pc_pid=$$" held=1 suppress=1; rboard; rlist 5 g1 "$D_ALPHA"; render
-line2_has "round-waiting-no-ledger-flags" '⏸  Paused: waiting for 1 session to compact: alpha'
-line3_is "round-waiting-no-ledger-flags: only the flags on line 3" 'suppressed'
+line2_has "round-waiting-no-file-flags" '⏸  Paused: waiting for 1 session to compact: alpha'
+line3_is "round-waiting-no-file-flags: only the flags on line 3" 'suppressed'
 new_session; fstate; rboard; rlist 5 g1 "$D_ALPHA" "$D_BETA" \
   "s-c${TB}gamma${TB}-${TB}compacting${TB}-" "s-d${TB}delta${TB}-${TB}busy${TB}-" "s-e${TB}eps${TB}-${TB}busy${TB}-"; render
 line2_has "round-waiting-many" '⏸  Paused: waiting for 5 sessions to compact: alpha, beta (work): permission prompt, gamma, +2 more'
@@ -339,10 +375,10 @@ line2_has "round-waiting-dead" '⏸  Paused: waiting for 1 session to compact: a
 new_session; fstate; rboard; rlist 5 g1 "s-b${TB}beta${TB}-${TB}waiting${TB}-"; render
 line2_has "round-waiting-no-reason" '⏸  Paused: waiting for 1 session to compact: beta'
 # the last line keeps its own phase label under the round's text (and under the red line, the board having failed accounts)
-new_session; state phase=armed "ledger=$LEDGER"; hist 3.3; rboard 2; rlist 5 g1 "$D_ALPHA" "$D_BETA"; render
+new_session; state phase=armed "progress=$PRG"; hist 3.3; rboard 2; rlist 5 g1 "$D_ALPHA" "$D_BETA"; render
 [ "$(printf '%s' "$TXT" | sed -n 4p)" = '📋 2 left · budget 9 [armed]' ] && ok "round-label-only-when-waiting" || bad "round-label-only-when-waiting" "$TXT"
-new_session; state phase=standby "ledger=$LEDGER"; hist 3.3; rboard 2; rlist 5 g1 "$D_ALPHA"; render
-[ "$(printf '%s' "$TXT" | sed -n 4p)" = '📋 2 left · budget 9' ] && ok "round-label-standby-ledger" || bad "round-label-standby-ledger" "$TXT"
+new_session; state phase=standby "progress=$PRG"; hist 3.3; rboard 2; rlist 5 g1 "$D_ALPHA"; render
+[ "$(printf '%s' "$TXT" | sed -n 4p)" = '📋 2 left · budget 9' ] && ok "round-label-standby-file" || bad "round-label-standby-file" "$TXT"
 # only a waiting status has a reason after it
 new_session; fstate; rboard; rlist 5 g1 "s-b${TB}beta${TB}-${TB}busy${TB}leftover"; render
 line2_has "round-waiting-reason-only-when-waiting" '⏸  Paused: waiting for 1 session to compact: beta'
@@ -366,7 +402,7 @@ line2_has "round-list-window-follows-poll" '⏸  Paused: waiting for 1 session t
 # a planned waiting whose PostCompact is gone (SIGKILL runs no trap) shows as standby: no waiting label, even with
 # the dead gate's list file still fresh. The statusline writes neither the state nor the board.
 pstart() { local s; s="$(cat "/proc/$1/stat" 2>/dev/null)" || return 0; s="${s##*) }"; set -- $s; echo "${20}"; }
-pcstate() { state phase=waiting kind=planned "phase_at=$((NOW-5))" "$@" "ledger=$LEDGER"; hist 3.3; }
+pcstate() { state phase=waiting kind=planned "phase_at=$((NOW-5))" "$@" "progress=$PRG"; hist 3.3; }
 new_session; pcstate "pc_pid=$BARE_PID" "pc_start=$(pstart "$BARE_PID")"; rboard; rlist 5 g1 "$D_ALPHA"; render
 has "$(line2_of)" 'Paused: waiting for 1 session to compact: alpha' && ok "ttl-waiting-alive" || bad "ttl-waiting-alive" "line2 '$(line2_of)'"
 sleep 0 & PC_DEAD=$!; wait "$PC_DEAD"
@@ -395,7 +431,7 @@ new_session; state phase=waiting kind=forced "phase_at=$((NOW-5))" "pc_pid=$PC_D
 line3_is "ttl-forced-waiting-gone" ''
 has "$(line2_of)" 'Paused' && bad "ttl-forced-waiting-gone-line2" "line2 '$(line2_of)' has a Paused text" || ok "ttl-forced-waiting-gone-line2"
 # a session that is not waiting itself still shows its gate's pause (the list file is its gate's)
-new_session; state phase=standby "ledger=$LEDGER"; hist 3.3; rboard; rlist 5 g1 "$D_ALPHA"; render
+new_session; state phase=standby "progress=$PRG"; hist 3.3; rboard; rlist 5 g1 "$D_ALPHA"; render
 has "$(line2_of)" 'Paused: waiting for 1 session to compact: alpha' && ok "ttl-standby-line2-paused" || bad "ttl-standby-line2-paused" "line2 '$(line2_of)'"
 
 # a session that is not waiting itself: the Paused line on line 2
@@ -459,20 +495,20 @@ new_session; state phase=standby; rboard 2; rlist 5 g1 "$D_ALPHA"; render
 line_is "failed-paused" 2 "Couldn't switch to sw-b@example.com"
 third_has "failed-paused: Paused below it" '⏸  Paused: waiting for 1 session to compact: alpha'
 [ "$(lines)" = 3 ] && ok "failed-paused: three lines" || bad "failed-paused: three lines" "$TXT"
-# waiting for an account: with and without a ledger, and with a stale list
+# waiting for an account: with and without a progress file, and with a stale list
 new_session; fstate; rboard 2; render
 line_is "failed-account-wait" 2 "Couldn't switch to sw-b@example.com"
 [ "$(lines)" = 3 ] && ! has "$TXT" "$OLD_TEXT" && ok "failed-account-wait: no label line" || bad "failed-account-wait: no label line" "$TXT"
 new_session; wstate; rboard 2; render
-line_is "failed-account-wait-ledger" 2 "Couldn't switch to sw-b@example.com"
-line_is "failed-account-wait-ledger: no label" 4 '📋 2 left · budget 9'
+line_is "failed-account-wait-file" 2 "Couldn't switch to sw-b@example.com"
+line_is "failed-account-wait-file: no label" 4 '📋 2 left · budget 9'
 new_session; fstate; rboard 2; rlist 40 g1 "$D_ALPHA"; render
 line_is "failed-stale-list" 2 "Couldn't switch to sw-b@example.com"
 # not waiting for the round or an account: nothing, and no extra cswap call
 new_session; state phase=standby; rboard 2; render
 ! has "$TXT" "Couldn't" && [ "$(lines)" = 2 ] && ok "failed-working: nothing" || bad "failed-working: nothing" "$TXT"
 [ "$(grep -c '^emails$' <<<"$CALLS")" = 0 ] && ok "failed-working: no emails call" || bad "failed-working: emails call" "$CALLS"
-new_session; state phase=armed "ledger=$LEDGER"; hist 3.3; rboard 2; render
+new_session; state phase=armed "progress=$PRG"; hist 3.3; rboard 2; render
 ! has "$TXT" "Couldn't" && ok "failed-armed: nothing" || bad "failed-armed: nothing" "$TXT"
 new_session; wstate; rboard; rlist 5 g1 "$D_ALPHA"; render
 ! has "$TXT" "Couldn't" && [ "$(grep -c '^emails$' <<<"$CALLS")" = 0 ] && ok "failed-none: no line, no emails call" || bad "failed-none" "$TXT / $CALLS"

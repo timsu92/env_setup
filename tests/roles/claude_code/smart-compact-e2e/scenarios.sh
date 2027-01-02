@@ -3,6 +3,9 @@
 # Rows are `PASS [scenario] what` / `FAIL [scenario] what -> got`, measurements `NOTE [scenario] …`.
 source /repo/tests/roles/claude_code/smart-compact-e2e/lib.sh
 source /repo/tests/roles/claude_code/smart-compact-e2e/pin-lib.sh
+# LOG_SH, the real log.sh that writes every progress file here
+TESTS_DIR=/repo/tests
+source "$TESTS_DIR/lib/progress.sh"
 SCEN="${1:-}"
 L_REPO=/repo/ansible/roles/claude_code/files
 
@@ -549,6 +552,34 @@ s_nudge_send_draft() {
   ok "no draft file is left for a comparison" bash -c '! ls /tmp/claude-$(id -u)/*/*/smart-compact-draft 2>/dev/null | grep -q .'
   eq "the user's own stash is still stashed" "STASH saved draft" "$(stash_peek)"
 }
+# a draft under the user's own stash that starts like a prompt Claude Code submits itself: sent, this session's hook would
+# let it through to the model, so the nudge presses nothing. Once a space comes before it the hook gets that space too
+# and blocks it, so the next nudge sends it like any draft
+s_nudge_send_handback_draft() {
+  local d='[Cross-session delivery notice] DRAFT why did I get this' b
+  e2e_setup; e2e_launch
+  big_context
+  stash_it
+  lit "$d"; wait_ui box_is "$d"
+  b="started $(date +%s)"
+  printf '%s\n' "$b" > "$(_board)"
+  _nudge
+  sleep 2
+  snap untouched
+  eq "nothing is on the board for this session" "$b" "$(cat "$(_board)")"
+  ok "the draft is in the box as typed" box_is "$d"
+  ok "nothing was submitted or compacted" test "$(events UserPromptSubmit .prompt | grep -c DRAFT)/$(compacts)" = 0/0
+  key C-a; lit " "; wait_ui box_is " $d"
+  _nudge
+  wait_event 60 PostCompact 1 || bad "$SCEN" "PostCompact" "none in 60 s"
+  _round_clear
+  e2e_wait 20 box_is " $d" || bad "$SCEN" "draft restore" "draft not visible"
+  e2e_wait 20 idle || bad "$SCEN" "idle" "box did not settle"
+  snap after
+  ok "with a space before it: compacted once, the draft is back in the box" test "$(compacts)/$(box)" = "1/ $d"
+  ok "the draft never reached the model" bash -c '! grep -qF "DRAFT " "$1"' _ "$E/requests.log"
+  eq "the user's own stash is still stashed" "STASH saved draft" "$(stash_peek)"
+}
 # (#146) text typed into the box while the compact runs keeps the stashed draft in the stash (spike 2026-12-23, the only
 # case seen to do that). It needs an idle compact (a /compact queued behind a turn brings the stash back at once), which
 # a nudge gives: the draft is stashed with Ctrl+S, /compact runs at once, the user types meanwhile. The follower presses
@@ -621,6 +652,488 @@ s_nudge_send_hold_prompt() {
   ok "the prompt reached the model once, as typed" test "$(turns | grep -c 'HOLD first line')" = 1
   ok "the stash never reached the model" bash -c '! grep -qF "STASH saved" "$1"' _ "$E/requests.log"
   ok "the draft never reached the model" bash -c '! grep -qF "DRAFT " "$1"' _ "$E/requests.log"
+}
+# an idle session gets a nudge's compact, then two reports from another real Claude Code session (SendMessage). The test
+# presses no key in it: a report has to start the turn by itself. The second one comes with the account over the
+# threshold, so it starts the forced flow, and still has to reach the model.
+# The peer runs without hooks: events.log then holds only this session's events, and past the threshold no gate
+# blocks the peer's own prompt.
+_report() {  # <name> <text> [<gate>]: the peer sends the text to the session of that name, once the gate file is there
+  ctl "$(jq -nc --arg to "$1" --arg m "$2" --arg g "${3:-}" '{input_tokens: 210000, tool_when: "SENDREPORT", tool_name: "SendMessage",
+    tool_input: {to: $to, summary: "owner report", message: $m}} + (if $g != "" then {tool_gate: $g} else {} end)')"
+  PANE=peer submit "SENDREPORT please"
+}
+# _got_report <text>: a request to the model held another session's message with this text
+_got_report() { grep -Eq "<cross-session-message [^>]*>.{1,4}$1" "$E/requests.log"; }
+_dirty() { state | sed -n 's/^dirty=//p'; }
+s_nudge_peer_report() {
+  local sid name d n
+  e2e_setup; e2e_launch
+  big_context
+  sid="$(events SessionStart .session_id | tail -n1 | tr -d '"')"
+  name="$(jq -r --arg s "$sid" 'select(.sessionId == $s) | .name' "$CL"/sessions/*.json)"
+  printf '{"disableAllHooks":true}\n' > "$E/peer-settings.json"
+  PANE=peer E2E_ARGS="--settings $E/peer-settings.json" e2e_launch || { bad "$SCEN" "peer" "did not start"; return; }
+  printf 'started %s\n' "$(date +%s)" > "$(_board)"
+  _nudge
+  wait_event 60 PostCompact 1 || bad "$SCEN" "PostCompact" "none in 60 s"
+  _round_clear
+  e2e_wait 20 idle || bad "$SCEN" "idle" "box did not settle"
+  e2e_wait 20 _state_has '^phase=standby$' || bad "$SCEN" "standby" "$(state | grep ^phase=)"
+  ok "the nudge compacted it once" test "$(compacts)" = 1
+  ok "the compact's instructions say why and what to keep" grep -Eq '這次 compact 是因為這台機器要切換帳號.*每個等使用者回的問題' <(grep 'TEXT ONLY' "$E/requests.log")
+  ok "the compact's instructions do not tell it to stop" bash -c '! grep "TEXT ONLY" "$1" | grep -Eq "不要開始|等使用者的下一個指令"' _ "$E/requests.log"
+  d="$(_dirty)" n="$(nevents Stop)"
+  _report "$name" "REPORT one is done"
+  ok "the report started a turn by itself" wait_event 20 Stop $((n + 1))
+  snap report-one
+  ok "the model got the report" _got_report "REPORT one is done"
+  ok "the hook got it with the tag first" test "$(events UserPromptSubmit .prompt | tail -n1 | cut -c1-24)" = '"<cross-session-message '
+  eq "the planned flow did not take it as the user speaking" "$d" "$(_dirty)"
+  e2e_wait 20 idle
+  threshold
+  _report "$name" "REPORT two is done"
+  wait_event 40 PostCompact 2 || bad "$SCEN" "second PostCompact" "none in 40 s"
+  ok "over the threshold the report still reached the model" _got_report "REPORT two is done"
+  ok "繼續 went out after the forced compact" e2e_wait 30 _cont_sent
+  e2e_wait 20 idle
+  snap after
+  ok "the forced flow compacted once more and switched once" test "$(compacts)/$(switched)" = 2/1
+}
+# _planned_peer: a session that has just ended a turn, and a peer that sends it a report once $E/report.go is there.
+# Sets f, the session's state file.
+_planned_peer() {
+  local sid name
+  e2e_setup
+  jq '.messageIdleNotifThresholdMs = 5000' "$HOME/.claude.json" > "$E/c.json" && mv "$E/c.json" "$HOME/.claude.json"
+  e2e_launch
+  turn "warm up"
+  sid="$(events SessionStart .session_id | tail -n1 | tr -d '"')"
+  name="$(jq -r --arg s "$sid" 'select(.sessionId == $s) | .name' "$CL"/sessions/*.json)"
+  f="$(ls /tmp/claude-"$(id -u)"/*/*/smart-compact-state)"
+  printf '{"disableAllHooks":true}\n' > "$E/peer-settings.json"
+  PANE=peer E2E_ARGS="--settings $E/peer-settings.json" e2e_launch || { bad "$SCEN" "peer" "did not start"; return 1; }
+  _report "$name" "REPORT one is done" report.go
+  e2e_wait 20 test -e "$E/report.go.waiting" || bad "$SCEN" "peer" "did not get to its SendMessage"
+  turn "second"
+  sleep 1   # (the Stop hook of that turn is over before the state is written)
+}
+# Another session's message wakes the agent while the planned flow is in stopped, and it answers in text without the
+# marker, which takes longer than stopped's timeout (5 + 20 s). The flow still compacts at the next idle_prompt.
+s_planned_peer_message() {
+  local f n at
+  _planned_peer || return
+  at="$(date +%s)"
+  { cat "$f"; printf '%s\n' phase=stopped kind=planned "phase_at=$at"; } > "$f.tmp" && mv "$f.tmp" "$f"
+  n="$(nevents Stop)"
+  ctl '{"delay": 27}'
+  touch "$E/report.go"
+  wait_event 50 Stop $((n + 1)) || bad "$SCEN" "Stop" "the message started no turn"
+  ctl '{}'
+  snap answered
+  ok "the message reached the model" _got_report "REPORT one is done"
+  ok "the answer took longer than stopped's timeout" test "$(_ms "$at" "$(_stop_ts)")" -gt 25000
+  ok "it had no marker and no tool call" test "$(events Stop .last_assistant_message | tail -n1)/$(nevents PostToolUse)" = '"ok"/0'
+  wait_event 40 PostCompact 1 || bad "$SCEN" "PostCompact" "none in 40 s"
+  ok "繼續 went out after the compact" e2e_wait 30 _cont_sent
+  e2e_wait 20 idle
+  snap after
+  ok "compacted once, no suppress" test "$(compacts) $(state | grep -c '^suppress=1$')" = "1 0"
+}
+# A `!` command starts a turn with no UserPromptSubmit, and the user is there: the next idle_prompt compacts nothing.
+s_planned_bang() {
+  local f n i
+  e2e_setup
+  jq '.messageIdleNotifThresholdMs = 5000' "$HOME/.claude.json" > "$E/c.json" && mv "$E/c.json" "$HOME/.claude.json"
+  e2e_launch
+  turn "warm up"
+  f="$(ls /tmp/claude-"$(id -u)"/*/*/smart-compact-state)"
+  sleep 1   # (the Stop hook of that turn is over before the state is written)
+  n="$(nevents Stop)" i="$(_idles)"
+  { cat "$f"; printf '%s\n' phase=stopped kind=planned "phase_at=$(date +%s)"; } > "$f.tmp" && mv "$f.tmp" "$f"
+  key '!'; sleep 0.3; lit "echo hello"; sleep 0.3; key Enter
+  wait_event 20 Stop $((n + 1)) || bad "$SCEN" "Stop" "the command started no turn"
+  ok "no UserPromptSubmit came with it" test "$(nevents UserPromptSubmit)" = 1
+  e2e_wait 20 _at_least_idles $((i + 1)) || bad "$SCEN" "idle_prompt" "none after the command"
+  sleep 3
+  snap after
+  ok "not compacted, waiting for the agent to stop again" test "$(compacts) $(nevents PreCompact) $(state | grep -cx phase=armed)" = "0 0 1"
+}
+# Esc runs no hook when it ends the turn a message started, and the user's `!` command after it is another turn: the
+# next idle_prompt compacts nothing.
+s_planned_esc_bang() {
+  local f n i
+  _planned_peer || return
+  { cat "$f"; printf '%s\n' phase=stopped kind=planned "phase_at=$(date +%s)"; } > "$f.tmp" && mv "$f.tmp" "$f"
+  n="$(nevents UserPromptSubmit)"
+  ctl '{"delay": 20}'
+  touch "$E/report.go"
+  wait_event 20 UserPromptSubmit $((n + 1)) || bad "$SCEN" "message" "did not start a turn"
+  sleep 2
+  n="$(nevents Stop)" i="$(_idles)"
+  key Escape
+  e2e_wait 10 idle || bad "$SCEN" "Esc" "the turn went on"
+  ctl '{}'
+  ok "Esc ran no Stop, and the flow is still in stopped" test "$(nevents Stop) $(state | grep -cx phase=stopped)" = "$n 1"
+  key '!'; sleep 0.3; lit "echo hello"; sleep 0.3; key Enter
+  wait_event 20 Stop $((n + 1)) || bad "$SCEN" "Stop" "the command started no turn"
+  e2e_wait 20 _at_least_idles $((i + 1)) || bad "$SCEN" "idle_prompt" "none after the command"
+  sleep 3
+  snap after
+  ok "not compacted, waiting for the agent to stop again" test "$(compacts) $(nevents PreCompact) $(state | grep -cx phase=armed)" = "0 0 1"
+}
+# _unit_cost <percent>: what one unit took of the 5-hour window, for the budget at the 10 % used. (An account without an
+# email has no key, and no budget.)
+_unit_cost() {
+  local key
+  jq '.accounts |= map(.email = "account\(.number)@example.com")' "$E/cswap.json" > "$E/c.json" && mv "$E/c.json" "$E/cswap.json"
+  key="$(source "$E/env.sh"; "$CL/hwap-helper.sh" current | cut -d' ' -f2)"
+  printf '1\tL\t1\t%s\t10\t0\t10\t0\t0\t%s\t-\t1\t10\t0\t1\t10\t0\n' "$key" "$1" > "$(dirname "$(dirname "$f")")/smart-compact-unit-history"
+}
+# _answers <seconds:marker|text:...|tool:...|bg:...|agent:...>...: the agent's answers from now on, the last one again and
+# again (a tool call, one in the background, a background subagent with that prompt); the answers of job_answers stay
+MARK='[[STOP_FOR_COMPACT]]'
+_answer_list() {
+  local a w
+  for a in "$@"; do
+    w="${a#*:}"
+    case "$w" in
+      marker) w="$(jq -nc --arg t "$MARK" '{text: $t}')" ;;
+      text:*) w="$(jq -nc --arg t "${w#text:}" '{text: $t}')" ;;
+      tool:*) w="$(jq -nc --arg t "${w#tool:}" '{tool_cmd: $t}')" ;;
+      bg:*) w="$(jq -nc --arg t "${w#bg:}" '{tool_name: "Bash", tool_input: {command: $t, description: "e2e", run_in_background: true}}')" ;;
+      agent:*) w="$(jq -nc --arg t "${w#agent:}" '{tool_name: "Agent", tool_input: {prompt: $t, description: "e2e", subagent_type: "general-purpose", run_in_background: true}}')" ;;
+    esac
+    jq -c --argjson d "${a%%:*}" '. + {delay: $d}' <<< "$w"
+  done | jq -sc .
+}
+_put_ctl() { jq -c --argjson a "$(_answer_list "${@:2}")" --argjson t "${TOKENS:-50}" "$1" "$E/ctl.json" > "$E/ctl.new" && mv "$E/ctl.new" "$E/ctl.json"; }
+_answers() { _put_ctl '{input_tokens: $t, answers: $a, job_answers: (.job_answers // {})}' "$@"; }
+_armed() { { cat "$f"; printf '%s\n' phase=armed kind=planned "phase_at=$(date +%s)" "$@"; } > "$f.tmp" && mv "$f.tmp" "$f"; }
+_told() { req_has "$(H SMART_COMPACT_CANCEL_TEXT)"; }
+_not_told() { ! _told; }
+_last_stop() { events Stop '[.last_assistant_message, .stop_hook_active] | map(tostring) | join(" ")' | tail -n1 | tr -d '"'; }
+_flow_over() { test "$(compacts) $(turns | grep -c '"繼續"') $(state | grep -cx -e phase=standby -e pending_inject= -e suppress=0)" = "0 0 3"; }
+# _sent_on <stops before the marker's>: the agent stopped as it was told, and is sent on in the same turn
+_sent_on() {
+  local n="$1" i
+  i="$(_idles)"
+  wait_event 50 Stop $((n + 2)) || bad "$SCEN" "Stop" "$(nevents Stop) stops: the turn did not go on"
+  eq "it stopped as it was told" "$MARK" "$(events Stop .last_assistant_message | sed -n "$((n + 1))p" | tr -d '"')"
+  ok "the model was told of the cancel" _told
+  ok "it went on in the same turn, with a tool call" test \
+    "$(jq -r 'select(.hook_event_name == "Stop" or .hook_event_name == "PostToolUse") | .prompt_id' "$E/events.log" | tail -n 3 | sort -u | wc -l)/$(events PostToolUse .tool_input.command | tail -n1)" = '1/"echo went on"'
+  eq "then it stopped as usual" "all done true" "$(_last_stop)"
+  snap sent-on
+  ok "the screen shows it as something the hook says, not as an error" screen_has "Stop hook says:"
+  e2e_wait 20 _at_least_idles $((i + 1)) || bad "$SCEN" "idle_prompt" "none after the turn"
+  sleep 2
+  snap after
+  ok "not compacted, no 繼續, the flow is over, no cancel left" _flow_over
+}
+_queue_cancel() { { grep -vx -e 'phase=.*' -e 'pending_inject=.*' "$f"; printf '%s\n' phase=standby kind= pending_inject=cancel; } > "$f.tmp" && mv "$f.tmp" "$f"; }
+# _stop_before_cancel: a cancel is queued while the agent answers the report, as a subagent's call does, and the agent
+# stops as it was told, with no tool call to bring it the cancel
+_stop_before_cancel() {
+  local n
+  n="$(nevents Stop)"
+  _answers 8:marker "0:tool:echo went on" "0:text:all done"
+  touch "$E/report.go"
+  e2e_wait 20 _got_report "REPORT one is done" || bad "$SCEN" "message" "did not reach the model"
+  _queue_cancel
+  ok "the agent had not stopped yet" test "$(nevents Stop)" = "$n"
+  _sent_on "$n"
+}
+# _came_with <text> <other>: the main agent has <text>, and every request of its that holds it holds <other> too, so
+# <other> did not come at a later hook
+_came_with() { local all; all="$(_heard main "$1")"; [ "$all" -ge 1 ] && [ "$(_heard main "$1" "$2")" = "$all" ]; }
+# _cancel_with_report: a cancel is queued when the report wakes the agent, which gets it with the report and goes on
+_cancel_with_report() {
+  local n i
+  ok "standby with the cancel queued" test "$(state | grep -cx -e phase=standby -e pending_inject=cancel)" = 2
+  n="$(nevents Stop)"; i="$(_idles)"
+  _answers "0:tool:echo went on" "0:text:all done"
+  touch "$E/report.go"
+  wait_event 50 Stop $((n + 1)) || bad "$SCEN" "Stop" "the message started no turn"
+  ok "the message reached the model" _got_report "REPORT one is done"
+  ok "the cancel came with it" _came_with '<cross-session-message ' "$(H SMART_COMPACT_CANCEL_TEXT)"
+  eq "it finished without being sent on again" "all done false" "$(_last_stop)"
+  e2e_wait 20 _at_least_idles $((i + 1)) || bad "$SCEN" "idle_prompt" "none after the turn"
+  sleep 2
+  snap after
+  ok "not compacted, no 繼續, the flow is over, no cancel left" _flow_over
+}
+# the budget rose while the agent waited: 17 units
+s_planned_cancel_queued() {
+  local f
+  _planned_peer || return
+  _unit_cost 5
+  _queue_cancel
+  _cancel_with_report
+}
+# the same, queued only once the agent is answering the report
+s_planned_cancel_queued_stop() {
+  local f
+  _planned_peer || return
+  _unit_cost 5
+  _stop_before_cancel
+}
+# _plugin <commands>: another plugin's Stop hook, which blocks the first stop it sees
+_plugin() {
+  local n
+  cat > "$E/plugin.sh" <<P
+#!/bin/bash
+${1:-}
+[ -e "\$0.once" ] || { : > "\$0.once"; echo '{"decision":"block","reason":"PLUGIN: run the linter"}'; }
+P
+  chmod +x "$E/plugin.sh"
+  n="$(_settings_read)"
+  bash "$SRC/install_hooks.bash" "$E/plugin.sh" Stop >/dev/null
+  e2e_wait 10 _settings_read_since "$n" || bad "$SCEN" "plugin" "the changed settings were not read"
+}
+_settings_read() { grep -c 'Settings changed from userSettings' "$E/debug.txt"; }
+_settings_read_since() { [ "$(_settings_read)" -gt "$1" ]; }
+s_planned_cancel_queued_plugin() {
+  local f
+  _planned_peer || return
+  _plugin
+  _stop_before_cancel
+  ok "the plugin's reason reached the model too" req_has "PLUGIN: run the linter"
+}
+# the user skipped while the agent waited: without the skip a budget of 1 would compact
+s_planned_skip_queued() {
+  local f
+  _planned_peer || return
+  _unit_cost 60
+  _armed
+  submit "/smart-compact-skip"
+  e2e_wait 10 _state_has '^skip=1$' || bad "$SCEN" "skip" "not taken"
+  _cancel_with_report
+  ok "the skip is still on" _state_has '^skip=1$'
+}
+# ---- /smart-compact-skip sent while a turn runs: Claude Code runs it only once the turn is over ----
+# _turn_session: a session told to stop (armed) whose idle_prompt comes 5 s after a turn; sets f, its state file
+_turn_session() {
+  e2e_setup
+  jq '.messageIdleNotifThresholdMs = 5000' "$HOME/.claude.json" > "$E/c.json" && mv "$E/c.json" "$HOME/.claude.json"
+  e2e_launch || return 1
+  ctl "{\"input_tokens\":${TOKENS:-50}}"
+  turn "warm up"
+  sleep 1   # (the Stop hook of that turn is over before the state is written)
+  f="$(ls /tmp/claude-"$(id -u)"/*/*/smart-compact-state)"
+  _armed
+}
+_queue() { sleep 1.5; for c in "$@"; do submit "$c"; sleep 0.5; done; }
+_last_prompt() { events UserPromptSubmit .prompt | tail -n1 | tr -d '"'; }
+_said_not_blocked() { screen_has "UserPromptSubmit says:" && ! screen_has "blocked by hook"; }
+# _goes_on <stops before the marker's>: the agent stopped as it was told, and the skip that waited starts a turn in which
+# it goes on
+_goes_on() {
+  local n="$1" i
+  i="$(_idles)"
+  wait_event 50 Stop $((n + 2)) || bad "$SCEN" "Stop" "$(nevents Stop) stops: the agent did not go on"
+  eq "it stopped as it was told" "$MARK" "$(events Stop .last_assistant_message | sed -n "$((n + 1))p" | tr -d '"')"
+  eq "then the command ran" "/smart-compact-skip" "$(_last_prompt)"
+  ok "the model was told of the cancel" _told
+  ok "it went on in that turn, with a tool call" test \
+    "$(jq -r 'select(.hook_event_name == "Stop" or .hook_event_name == "PostToolUse" or .hook_event_name == "UserPromptSubmit") | .prompt_id' "$E/events.log" | tail -n 3 | sort -u | wc -l)/$(events PostToolUse .tool_input.command | tail -n1)" = '1/"echo went on"'
+  eq "then it stopped as usual" "all done false" "$(_last_stop)"
+  snap goes-on
+  ok "the user sees what the skip did, not a blocked prompt" _said_not_blocked
+  e2e_wait 20 _at_least_idles $((i + 1)) || bad "$SCEN" "idle_prompt" "none after the turn"
+  sleep 2
+  snap after
+  ok "not compacted, no 繼續, the flow is over, no cancel left" _flow_over
+  ok "the skip is on" _state_has '^skip=1$'
+}
+s_planned_skip_midturn() {
+  local f n
+  _turn_session || return
+  n="$(nevents Stop)"
+  _answers 6:marker "3:tool:echo went on" "0:text:all done"
+  submit "work"; _queue "/smart-compact-skip"
+  ok "the command waits: no hook has seen it" test "$(state | grep -cx -e phase=armed -e skip=0)/$(_last_prompt)" = 2/work
+  wait_event 20 Stop $((n + 1)); sleep 1.5
+  ok "the statusline's stamps say that a turn runs" test "$(cat "$(dirname "$f")/turn_start")" -ge "$(cat "$(dirname "$f")/turn_stop")"
+  _goes_on "$n"
+}
+# (the prompts around the command go to the running turn at its tool call)
+s_planned_skip_midturn_tool() {
+  local f n
+  _turn_session || return
+  n="$(nevents Stop)"
+  _answers "0:tool:sleep 5" "3:marker" "0:tool:echo went on" "0:text:all done"
+  submit "work"; _queue "look at the docs" "/smart-compact-skip" "and at the tests"
+  _goes_on "$n"
+}
+s_planned_skip_midturn_woken() {
+  local f n
+  _planned_peer || return
+  { cat "$f"; printf '%s\n' phase=stopped kind=planned "phase_at=$(date +%s)"; } > "$f.tmp" && mv "$f.tmp" "$f"
+  n="$(nevents Stop)"
+  _answers 7:marker "0:tool:echo went on" "0:text:all done"
+  touch "$E/report.go"
+  e2e_wait 20 _state_has '^woken=.' || bad "$SCEN" "message" "did not wake the agent"
+  _queue "/smart-compact-skip"
+  _goes_on "$n"
+}
+# (the command runs only after the slowest Stop hook)
+s_planned_skip_midturn_plugin() {
+  local f n
+  _turn_session || return
+  _plugin "sleep 0.3"
+  n="$(nevents Stop)"
+  _answers 6:marker "0:tool:echo linted" 0:marker "0:tool:echo went on" "0:text:all done"
+  submit "work"; _queue "/smart-compact-skip"
+  wait_event 30 Stop $((n + 1))
+  _goes_on $((n + 1))
+  ok "the plugin's reason reached the model too" req_has "PLUGIN: run the linter"
+}
+# (longer than the entry waits for: the command counts as sent to an idle agent)
+s_planned_skip_midturn_slow_plugin() {
+  local f n i
+  _turn_session || return
+  _plugin "sleep 3"
+  n="$(nevents Stop)"; i="$(_idles)"
+  _answers 6:marker "0:tool:echo linted" 0:marker "0:text:all done"
+  submit "work"; _queue "/smart-compact-skip"
+  e2e_wait 40 _state_has '^skip=1$' || bad "$SCEN" "skip" "not taken"
+  e2e_wait 20 _at_least_idles $((i + 1)) || bad "$SCEN" "idle_prompt" "none after the command"
+  sleep 2
+  snap after
+  ok "the agent stays stopped" test "$(nevents Stop) $(_last_stop) $(_last_prompt)" = "$((n + 2)) $MARK true /smart-compact-skip"
+  ok "it was not told of a cancel" _not_told
+  ok "not compacted, no 繼續, the flow is over, no cancel left" _flow_over
+}
+# (two background shells end around the skip: Claude Code runs both notices first, as one turn)
+s_planned_skip_midturn_notices() {
+  local f n
+  _turn_session || return
+  n="$(nevents Stop)"
+  _answers "0:bg:sleep 2" "0:bg:sleep 7" "11:text:waiting for the shells" 4:marker "0:tool:echo went on" "0:text:all done"
+  submit "work"; sleep 3; _queue "/smart-compact-skip"
+  _goes_on $((n + 1))
+  eq "both notices came before the command" "work notice notice /smart-compact-skip" \
+    "$(events UserPromptSubmit .prompt | tail -n4 | sed 's/^"<task-notification>.*/notice/' | tr -d '"' | paste -sd' ')"
+}
+s_planned_skip_midturn_up() {
+  local f n
+  _turn_session || return
+  n="$(nevents Stop)"
+  _answers 6:marker "0:text:all done"
+  submit "work"; _queue "/smart-compact-skip"
+  key Up; wait_ui box_is "/smart-compact-skip"
+  wait_event 20 Stop $((n + 1)); sleep 2
+  snap stopped
+  ok "the agent stopped" test "$(nevents Stop) $(state | grep -cxE 'phase=(stopped|paused)')" = "$((n + 1)) 1"
+  sleep 5; key Enter
+  e2e_wait 10 _state_has '^skip=1$' || bad "$SCEN" "skip" "not taken"
+  sleep 2
+  snap after
+  ok "sent to the idle agent later, it starts no turn" test "$(nevents Stop) $(_last_prompt)" = "$((n + 1)) /smart-compact-skip"
+  ok "the agent was not told of a cancel" _not_told
+}
+s_planned_skip_midturn_resume() {
+  local f n TOKENS=210000
+  _turn_session || return
+  _unit_cost 60
+  n="$(nevents Stop)"
+  _answers 6:marker "0:tool:echo went on" "0:text:all done"
+  submit "work"; _queue "/smart-compact-skip" "/smart-compact-resume"
+  wait_event 40 PostCompact 1 || bad "$SCEN" "PostCompact" "none in 40 s"
+  ok "the agent went on first" test "$(_told && echo told) $(events PostToolUse .tool_input.command)" = 'told "echo went on"'
+  ok "繼續 went out after the compact" e2e_wait 30 _cont_sent
+}
+# (--resume does not restore a killed claude's queue)
+s_planned_skip_resumed() {
+  local f n sid pid
+  E2E_NO_EXEC=1 _turn_session || return
+  sid="$(events SessionStart .session_id | tail -n1 | tr -d '"')"
+  _answers 30:marker
+  submit "work"; _queue "/smart-compact-skip" "and the tests"
+  pid="$(jq -r --arg s "$sid" 'select(.sessionId == $s) | .pid' "$CL"/sessions/*.json)"
+  kill -KILL "$pid"; sleep 1; tmux kill-session -t "$PANE" 2>/dev/null; sleep 1
+  E2E_ARGS="--resume $sid" e2e_launch || return
+  wait_event 20 SessionStart 2 || bad "$SCEN" "SessionStart" "none after --resume"
+  sleep 2; _armed   # (the flow's own SessionStart hook, which resets the state, is over)
+  n="$(nevents Stop)"
+  _answers 5:marker "0:text:all done"
+  submit "work again"; _queue "and the docs"
+  wait_event 20 Stop $((n + 2)) || bad "$SCEN" "Stop" "the queued prompt had no turn"
+  ok "that skip is gone" test "$(_not_told && echo not told) $(state | grep -x skip=0)" = "not told skip=0"
+  n="$(nevents Stop)"
+  _armed
+  _answers 6:marker "0:tool:echo went on" "0:text:all done"
+  submit "once more"; _queue "/smart-compact-skip"
+  _goes_on "$n"
+}
+# (a subagent's own shell ends while it works: its notice waits in the queue, ahead of the user's prompts)
+s_planned_skip_done_then_resume() {
+  local f n
+  _turn_session || return
+  { cat "$f"; printf '%s\n' phase=standby kind=; } > "$f.tmp" && mv "$f.tmp" "$f"
+  _put_ctl '. + {job_answers: {JOBALPHA: $a}}' "0:bg:sleep 2" "14:tool:echo sub" "3:text:sub done"
+  _answers "0:agent:JOBALPHA one" 9:text:hello 0:text:ok
+  n="$(nevents Stop)"
+  submit "work"; sleep 3; _queue "do the docs too"
+  wait_event 40 Stop $((n + 3)) || bad "$SCEN" "Stop" "the subagent did not come back"
+  sleep 2; _armed
+  _answers "5:text:which one?"
+  n="$(nevents Stop)"
+  submit "more work"; _queue "/smart-compact-skip"
+  e2e_wait 20 _state_has '^skip=1$' || bad "$SCEN" "skip" "not taken"
+  submit "/smart-compact-resume"; e2e_wait 10 _state_has '^skip=0$' || bad "$SCEN" "resume" "not taken"
+  sleep 1; _armed pending_inject=
+  _answers 2:marker "0:text:hello again"
+  n="$(nevents Stop)"
+  submit "go on"; wait_event 20 Stop $((n + 1)); sleep 3
+  snap stopped
+  ok "the agent stopped as it was told" test "$(nevents Stop) $(_last_stop) $(state | grep -x -e phase=stopped)" = "$((n + 1)) $MARK false phase=stopped"
+  ok "nobody told it of a cancel" _not_told
+  eq "the subagent had its own answers" 'sleep 2,echo sub' "$(events PostToolUse 'select(.agent_id != null) | .tool_input.command' | tr -d '"' | paste -sd,)"
+}
+s_planned_skip_midturn_window() {
+  local f n was
+  _reset_in() { jq --arg r "$(date -u -d "$1" +%FT%TZ)" '.accounts[0].usage.fiveHour.resetsAt = $r' "$E/cswap.json" > "$E/c.json" && mv "$E/c.json" "$E/cswap.json"; }
+  _resets() { source "$E/env.sh"; "$CL/hwap-helper.sh" current | cut -d' ' -f4; }
+  _turn_session || return
+  _unit_cost 40; _reset_in '+3 hours'
+  was="$(_resets)"
+  n="$(nevents Stop)"
+  _answers 6:marker "4:tool:echo one" "3:tool:echo went on" "0:text:all done"
+  submit "work"; _queue "/smart-compact-skip"
+  wait_event 20 Stop $((n + 1)); e2e_wait 10 _state_has '^skip=1$' || bad "$SCEN" "skip" "not taken"
+  _reset_in '+8 hours'
+  ok "another window by now" test "$(_resets)" != "$was"
+  _goes_on "$n"
+  eq "the skip is for the window in which it was sent" "skip_resets=$was" "$(state | grep '^skip_resets=')"
+}
+s_planned_skip_midturn_forced() {
+  local f TOKENS=210000
+  _turn_session || return
+  _answers "0:tool:sleep 4" "0:tool:echo over the threshold" 3:marker "0:text:all done"
+  submit "work"; _queue "/smart-compact-skip"
+  threshold
+  wait_event 60 PostCompact 1 || bad "$SCEN" "PostCompact" "none in 60 s"
+  ok "繼續 went out after the compact" e2e_wait 30 _cont_sent
+  e2e_wait 20 idle
+  ok "compacted and switched once" test "$(compacts)/$(switched)" = 1/1
+  ok "the agent was not told of a cancel" _not_told
+}
+# the account runs out while the agent writes its last answer: the forced flow starts at the command's own prompt
+s_planned_skip_midturn_limit() {
+  local f TOKENS=210000
+  _turn_session || return
+  _answers 7:marker "0:text:up to here" "0:tool:echo went on" "0:text:all done"
+  submit "work"; _queue "/smart-compact-skip"
+  threshold
+  wait_event 60 PostCompact 1 || bad "$SCEN" "PostCompact" "none in 60 s"
+  ok "繼續 went out after the compact" e2e_wait 30 _cont_sent
+  e2e_wait 20 _at_least PostToolUse 1 || bad "$SCEN" "PostToolUse" "the agent did not go on"
+  e2e_wait 20 idle
+  ok "compacted and switched once" test "$(compacts)/$(switched)" = 1/1
+  ok "the agent was told to stop, not to go on" test "$(_not_told && req_has "$(H SMART_COMPACT_STOP_TEXT)" && echo yes)" = yes
+  ok "the skip is on" _state_has '^skip=1$'
 }
 # 繼續 after the compact past a draft in the box, the stash slot empty (#135): single line, paste, image
 s_continue_single_nostash() { _sd_setup busy d_single nostash; _sd_check nostash; }
@@ -1477,6 +1990,446 @@ s_compact_retry_succeeds() {
   ok "the first attempt did send a StopFailure" test "$(nevents StopFailure)" -ge 1
   ok "nothing was taken for a failed compact" bash -c '! grep -qF "compact 失敗了" "$1"' _ "$E/requests.log"
   eq "the account was switched once" 1 "$(switched)"
+}
+
+# ---- planned flow with subagents that do units ----
+# _progress <unit>...: a progress file that lists these units, written with pstack's log.sh. Sets PRG.
+_progress() {
+  local u
+  mkdir -p "$HOME/work/.problem-router/progress"
+  PRG="$HOME/work/.problem-router/progress/e2e.tsv"
+  for u in "$@"; do bash "$LOG_SH" "$PRG" "$u" listed why evidence todo; done
+}
+# one answer of the fake model each: _text <text> [<delay>], _cmd <command> [<delay>]; _done <unit> [<delay>]: the
+# command that marks the unit done; _starts <name> <prompt>: a background subagent; _sends <name> <message>
+_text() { jq -nc --arg t "$1" --argjson d "${2:-0}" '{delay: $d, text: $t}'; }
+_cmd() { jq -nc --arg c "$1" --argjson d "${2:-0}" '{delay: $d, tool_cmd: $c}'; }
+_done() { _cmd "bash $LOG_SH $PRG $1 did why evidence 'done: checked'" "${2:-0}"; }
+_starts() { jq -nc --arg n "$1" --arg p "$2" '{delay: 0, tool_name: "Agent", tool_input: {prompt: $p, description: $n, name: $n, subagent_type: "general-purpose", run_in_background: true}}'; }
+_sends() { jq -nc --arg n "$1" --arg m "$2" '{delay: 0, tool_name: "SendMessage", tool_input: {to: $n, summary: "go on", message: $m}}'; }
+_list() { printf '%s\n' "$@" | jq -sc .; }
+# _script <the main agent's answers> <{"<word of a subagent's prompt>": its answers}>, with a context large enough to arm
+_script() { ctl "$(jq -nc --argjson a "$1" --argjson j "$2" '{input_tokens: 210000, answers: $a, job_answers: $j}')"; }
+# _sub_session <unit>...: an idle session with these units listed. At the usage and unit cost set here a finished unit
+# leaves no budget on this account, and the idle one, which the planned query can switch to, has a budget of 2
+_sub_session() {
+  e2e_setup
+  [ -z "${SUB_STATUSLINE:-}" ] || _role_statusline
+  jq '.messageIdleNotifThresholdMs = 5000' "$HOME/.claude.json" > "$E/c.json" && mv "$E/c.json" "$HOME/.claude.json"
+  e2e_launch tmux "${SUB_WIDTH:-100}" "${SUB_HEIGHT:-30}" || return 1
+  big_context
+  f="$(ls /tmp/claude-"$(id -u)"/*/*/smart-compact-state)"
+  e2e_usage 60; _unit_cost 40
+  mkdir -p "$HOME/.local/share/claude-swap/configs"
+  local n
+  for n in 1 2; do
+    printf '{"oauthAccount":{"userRateLimitTier":"default_claude_max_5x"}}\n' > "$HOME/.local/share/claude-swap/configs/.claude-config-$n-e2e.json"
+  done
+  _progress "$@"
+}
+# _heard <who> <text>...: how many requests of one agent hold every <text>; <who> is the JOB... of a subagent's prompt,
+# or main
+_heard() {
+  python3 - "$E/requests.log" "$@" <<'PY'
+import json, re, sys
+n = 0
+for line in open(sys.argv[1], encoding="utf-8"):
+    b = json.loads(line).get("body")
+    if not isinstance(b, dict) or not b.get("tools"):
+        continue
+    msgs = b.get("messages") or []
+    job = re.search(r"JOB[A-Z]+", json.dumps(msgs[:1], ensure_ascii=False))
+    if (job.group(0) if job else "main") == sys.argv[2] and all(t in json.dumps(msgs, ensure_ascii=False) for t in sys.argv[3:]):
+        n += 1
+print(n)
+PY
+}
+_has_heard() { [ "$(_heard "$1" "$2")" -ge 1 ]; }
+# _times <who> <text>: how often <text> is in that agent's longest conversation
+_times() {
+  python3 - "$E/requests.log" "$1" "$2" <<'PY'
+import json, re, sys
+most = 0
+for line in open(sys.argv[1], encoding="utf-8"):
+    b = json.loads(line).get("body")
+    if not isinstance(b, dict) or not b.get("tools"):
+        continue
+    msgs = b.get("messages") or []
+    job = re.search(r"JOB[A-Z]+", json.dumps(msgs[:1], ensure_ascii=False))
+    if (job.group(0) if job else "main") == sys.argv[2]:
+        most = max(most, json.dumps(msgs, ensure_ascii=False).count(sys.argv[3]))
+print(most)
+PY
+}
+# _said <text>: a turn of the main agent ended with it
+_said() { events Stop .last_assistant_message | grep -qF "\"$1\""; }
+_main_tools() { events PostToolUse 'select(.agent_id == null) | .tool_name' | tr -d '"' | paste -sd' '; }
+_agent_of() { events PostToolUse "select((.tool_input.command // \"\") | contains(\"$1\")) | .agent_id" | tail -n1; }
+# _role_statusline: the role's statusline, as tasks/statusline.yml installs it, but refreshed every 3 s. Its lines take
+# room from the input box.
+_role_statusline() {
+  install -m 0755 "$SRC/statusline.sh" "$CL/statusline.sh"
+  CLAUDE_CONFIG_DIR="$CL" CLAUDE_STATUSLINE_PATH="$CL/statusline.sh" bash "$SRC/install_statusline_settings.bash" >/dev/null
+  # (a render that is still running at the next refresh is cancelled: on a slow machine the line would never be drawn)
+  jq '.statusLine.refreshInterval = 3' "$CL/settings.json" > "$E/s.json" && mv "$E/s.json" "$CL/settings.json"
+}
+# The /compact text has to fit the input box of an 80x24 window that also shows the role's statusline, with its line
+# for the units: Enter is pressed only once the box shows all of it.
+s_planned_small_window() {
+  local f PRG
+  SUB_STATUSLINE=1 SUB_WIDTH=80 SUB_HEIGHT=24 _sub_session 7.1 7.2 || return
+  _script "$(_list "$(_done 7.1 1)" "$(_text "$MARK")" "$(_text 'all done')")" '{}'
+  submit "start the work"
+  ok "the statusline shows the units left" e2e_wait 30 screen_has '📋'
+  ok "compacted" wait_event 90 PostCompact 1
+  ok "繼續 went out after the compact" e2e_wait 30 _cont_sent
+  eq "compacted once, switched once" "1 1" "$(compacts) $(switched)"
+}
+s_forced_small_window() {
+  local PRG
+  e2e_setup
+  _role_statusline
+  e2e_launch tmux 80 24 || return
+  _progress 7.1 7.2
+  big_context
+  _script "$(_list "$(_done 7.1)" "$(_text recorded)")" '{}'
+  turn "record a unit" >/dev/null || bad "$SCEN" "record a unit" "no Stop"
+  ok "the statusline shows the units left" e2e_wait 30 screen_has '📋'
+  e2e_wait 15 idle
+  ctl '{"input_tokens":210000,"tool_when":"RUNTOOL","tool_cmd":"sleep 2","tool_gate":"tool.go"}'
+  start_gated_turn
+  threshold; release_tool
+  ok "compacted" wait_event 40 PostCompact 1
+  ok "繼續 went out after the compact" e2e_wait 30 _cont_sent
+  eq "compacted once, switched once" "1 1" "$(compacts) $(switched)"
+}
+# The subagent is told to stop between two units; the main agent that only waits for it is told by the report that wakes
+# it, stops, is compacted, and sends the same subagent on.
+s_planned_sub_pause() {
+  local f PRG sub pause
+  _sub_session 7.1 7.2 || return
+  sub="$(H SMART_COMPACT_SUBAGENT_PAUSE_TEXT)" pause="$(H SMART_COMPACT_PAUSE_TEXT)"
+  _script "$(_list "$(_starts worker-a 'JOBALPHA: do the units 7.1 and 7.2')" "$(_text waiting)" \
+      "$(_text "$MARK")" "$(_sends worker-a 'RESUME do 7.2')" "$(_text sent)" "$(_text 'all done')")" \
+    "{\"JOBALPHA\": $(_list "$(_done 7.1 5)" "$(_text 'REPORT 7.1 done, 7.2 left, paused as the system asked' 2)" \
+      "$(_done 7.2)" "$(_text 'REPORT 7.2 done')")}"
+  submit "start the work"
+  ok "compacted" wait_event 90 PostCompact 1
+  ok "繼續 went out after the compact" e2e_wait 30 _cont_sent
+  ok "the main agent heard the second report" e2e_wait 40 _said 'all done'
+  e2e_wait 20 idle
+  snap after
+  ok "the subagent got the text after its unit" _has_heard JOBALPHA "$sub"
+  eq "the main agent never got the subagent's text" 0 "$(_heard main "$sub")"
+  ok "the main agent got the pause request with the report" _has_heard main "$pause"
+  eq "it made no tool call while it waited" "Agent SendMessage" "$(_main_tools)"
+  ok "the same subagent did the next unit" test -n "$(_agent_of ' 7.1 ')" -a "$(_agent_of ' 7.1 ')" = "$(_agent_of ' 7.2 ')"
+  ok "it did that in the transcript that was told to stop" test "$(_heard JOBALPHA "$sub" 'RESUME do 7.2')" -ge 1
+  eq "it was told once, not again after the switch" 1 "$(_times JOBALPHA "$sub")"
+  ok "the compact is told to keep the stopped subagent" grep -qF '待接續subagent(名稱/id' <(grep 'TEXT ONLY' "$E/requests.log")
+  eq "compacted once, switched once" "1 1" "$(compacts) $(switched)"
+}
+# The report comes while the main agent is still writing its answer.
+s_planned_sub_pause_busy_main() {
+  local f PRG sub pause
+  _sub_session 7.1 7.2 || return
+  sub="$(H SMART_COMPACT_SUBAGENT_PAUSE_TEXT)" pause="$(H SMART_COMPACT_PAUSE_TEXT)"
+  _script "$(_list "$(_starts worker-a 'JOBALPHA: do the units 7.1 and 7.2')" "$(_text waiting 8)" \
+      "$(_text "$MARK")" "$(_sends worker-a 'RESUME do 7.2')" "$(_text sent)" "$(_text 'all done')")" \
+    "{\"JOBALPHA\": $(_list "$(_done 7.1 1)" "$(_text 'REPORT 7.1 done, 7.2 left, paused as the system asked' 1)" \
+      "$(_done 7.2)" "$(_text 'REPORT 7.2 done')")}"
+  submit "start the work"
+  ok "compacted" wait_event 90 PostCompact 1
+  ok "the main agent heard the second report" e2e_wait 60 _said 'all done'
+  snap after
+  ok "the subagent got the text after its unit" _has_heard JOBALPHA "$sub"
+  ok "the main agent got the pause request" _has_heard main "$pause"
+  eq "compacted once, switched once" "1 1" "$(compacts) $(switched)"
+}
+# Two subagents finish a unit at about the same time and each is told; one that only reads the progress file is not.
+s_planned_sub_pause_two() {
+  local f PRG sub
+  _sub_session 7.1 7.2 8.1 8.2 || return
+  sub="$(H SMART_COMPACT_SUBAGENT_PAUSE_TEXT)"
+  _script "$(_list "$(_starts worker-a 'JOBALPHA: do the units 7.1 and 7.2')" \
+      "$(_starts worker-b 'JOBBETA: do the units 8.1 and 8.2')" \
+      "$(_starts reviewer 'JOBGAMMA: read the progress file')" "$(_text waiting)")" \
+    "{\"JOBALPHA\": $(_list "$(_done 7.1 6)" "$(_text 'REPORT alpha paused' 1)"),
+      \"JOBBETA\": $(_list "$(_done 8.1 6)" "$(_text 'REPORT beta paused' 1)"),
+      \"JOBGAMMA\": $(_list "$(_cmd "tail -n 2 $PRG; cat $LOG_SH" 9)" "$(_cmd 'echo still reading' 1)" "$(_text 'REPORT gamma read it')")}"
+  submit "start the work"
+  ok "all three reported" e2e_wait 60 _has_heard main 'REPORT gamma read it'
+  e2e_wait 20 _has_heard main 'REPORT alpha paused'
+  e2e_wait 20 _has_heard main 'REPORT beta paused'
+  sleep 2
+  snap after
+  ok "the first worker was told" _has_heard JOBALPHA "$sub"
+  ok "the second worker was told" _has_heard JOBBETA "$sub"
+  eq "the reader was told nothing" 0 "$(_heard JOBGAMMA "$sub")"
+  ok "the reader did use its tools after the flow armed" test "$(_agent_of 'still reading')" != ''
+  ok "the main agent got the pause request" _has_heard main "$(H SMART_COMPACT_PAUSE_TEXT)"
+  eq "no marker, so no compact" "0 0" "$(compacts) $(switched)"
+}
+# The user skips after the subagent was told: the main agent gets the cancel with the report and sends the same one on.
+s_planned_sub_skip() {
+  local f PRG sub cancel
+  _sub_session 7.1 7.2 || return
+  sub="$(H SMART_COMPACT_SUBAGENT_PAUSE_TEXT)" cancel="$(H SMART_COMPACT_CANCEL_TEXT)"
+  _script "$(_list "$(_starts worker-a 'JOBALPHA: do the units 7.1 and 7.2')" "$(_text waiting)" \
+      "$(_sends worker-a 'RESUME do 7.2')" "$(_text sent)" "$(_text 'all done')")" \
+    "{\"JOBALPHA\": $(_list "$(_done 7.1 5)" "$(_text 'REPORT 7.1 done, 7.2 left, paused as the system asked' 12)" \
+      "$(_done 7.2)" "$(_text 'REPORT 7.2 done')")}"
+  submit "start the work"
+  ok "the subagent got the text after its unit" e2e_wait 40 _has_heard JOBALPHA "$sub"
+  e2e_wait 10 idle
+  submit "/smart-compact-skip"
+  ok "the skip was taken while the subagent was still writing its report" e2e_wait 8 _state_has '^pending_inject=cancel$'
+  ok "the main agent heard the second report" e2e_wait 60 _said 'all done'
+  e2e_wait 20 idle
+  snap after
+  ok "the main agent got the cancel with the report" _has_heard main "$cancel"
+  eq "it never got a pause request" 0 "$(_heard main "$(H SMART_COMPACT_PAUSE_TEXT)")"
+  ok "the same subagent did the next unit" test -n "$(_agent_of ' 7.1 ')" -a "$(_agent_of ' 7.1 ')" = "$(_agent_of ' 7.2 ')"
+  eq "not told to stop again, not compacted, not switched" "1 0 0" "$(_times JOBALPHA "$sub") $(compacts) $(switched)"
+}
+# The account runs out while the main agent only waits: one subagent has stopped as it was told, and the other one's
+# next tool call starts the forced flow. The main agent hears no stop request, so 繼續 is what sends the stopped one on.
+s_planned_sub_forced() {
+  local f PRG
+  _sub_session 7.1 7.2 || return
+  # B's command goes on once the test has seen 7.2 done. Its own limit is over the 110 s the waits below add up to and
+  # under the Bash tool's 120 s.
+  _script "$(_list "$(_starts worker-a 'JOBALPHA: do the units 7.1 and 7.2')" "$(_starts worker-b 'JOBBETA: read the docs')" \
+      "$(_text waiting)" "$(_text 'still waiting for beta')" "$(_sends worker-a 'RESUME do 7.2')" "$(_text sent)" "$(_text 'all done')")" \
+    "{\"JOBALPHA\": $(_list "$(_done 7.1 5)" "$(_text 'REPORT 7.1 done, 7.2 left, paused as the system asked' 1)" \
+      "$(_done 7.2)" "$(_text 'REPORT 7.2 done')"),
+      \"JOBBETA\": $(_list "$(_cmd "end=\$((SECONDS + 115)); until [ -e $E/beta.release ] || [ \$SECONDS -ge \$end ]; do sleep 0.2; done; echo BETA-\$((40 + 2))" \
+        | jq -c '. + {gate: "beta.go"}')" "$(_text 'REPORT beta done')")}"
+  submit "start the work"
+  ok "the first subagent stopped and reported" e2e_wait 40 _has_heard main 'paused as the system asked'
+  ok "the main agent waits for the other one" e2e_wait 20 _said 'still waiting for beta'
+  ok "the planned flow still asks it to stop" _state_has '^phase=armed$'
+  threshold; touch "$E/beta.go"
+  ok "compacted" wait_event 40 PostCompact 1
+  ok "繼續 went out after the compact" e2e_wait 30 _cont_sent
+  ok "the stopped subagent did the next unit" e2e_wait 40 _has_heard main 'REPORT 7.2 done'
+  touch "$E/beta.release"
+  ok "the other subagent went on to its report" e2e_wait 40 _has_heard main 'REPORT beta done'
+  e2e_wait 20 idle
+  snap after
+  eq "it was sent on with SendMessage" "Agent Agent SendMessage" "$(_main_tools)"
+  ok "the same subagent did it" test -n "$(_agent_of ' 7.1 ')" -a "$(_agent_of ' 7.1 ')" = "$(_agent_of ' 7.2 ')"
+  eq "it did not wait for the other one: its unit was done first" "7.2 BETA" \
+    "$(events PostToolUse '.tool_input.command // "" | if contains(" 7.2 ") then "7.2" elif contains("BETA") then "BETA" else empty end' | tr -d '"' | paste -sd' ')"
+  eq "the other one's command ran through the compact" "PostCompact PostToolUse" \
+    "$(jq -r 'select(.hook_event_name == "PostCompact" or (.hook_event_name == "PostToolUse" and ((.tool_input.command // "") | contains("BETA")))) | .hook_event_name' "$E/events.log" | paste -sd' ')"
+  ok "and its output reached it" _has_heard JOBBETA 'BETA-42'
+  eq "the main agent got no stop request of the forced flow" 0 "$(_heard main "$(H SMART_COMPACT_STOP_TEXT)")"
+  eq "compacted once, switched once" "1 1" "$(compacts) $(switched)"
+}
+
+# ---- the planned switch from an empty session ----
+# Nothing here writes the state or the history: the fake model's log.sh calls and the hook build both, and the test only
+# plays the world outside (the model's answers, the usage cswap reports, the typing). A held answer keeps the flow still
+# while the statusline of that step is read.
+
+# _accounts: cswap's two max_5x accounts, account 1 active at 20 % of its 5-hour window. The reset times are written once:
+# one that moves would make every history entry a new baseline, and no unit would get a cost.
+_accounts() {
+  local r n
+  r="$(date -u -d '+3 hours' +%FT%TZ)"
+  jq -n --arg r "$r" '{accounts: [1, 2 | {number: ., email: "account\(.)@example.com", active: (. == 1), usageStatus: "ok",
+      disabled: false, usageAgeSeconds: 5,
+      usage: {fiveHour: {pct: (if . == 1 then 20 else 0 end), resetsAt: $r}, sevenDay: {pct: 10, resetsAt: $r}}}]}' > "$E/cswap.json"
+  mkdir -p "$HOME/.local/share/claude-swap/configs"
+  for n in 1 2; do
+    printf '{"oauthAccount":{"userRateLimitTier":"default_claude_max_5x"}}\n' > "$HOME/.local/share/claude-swap/configs/.claude-config-$n-e2e.json"
+  done
+}
+# _spend: a unit's work, 15 % more of the active account's 5-hour window
+_spend() { jq '(.accounts[] | select(.active)).usage.fiveHour.pct += 15' "$E/cswap.json" > "$E/spend.json" && mv "$E/spend.json" "$E/cswap.json"; }
+_active() { jq '.accounts[] | select(.active).number' "$E/cswap.json"; }
+# _gated <gate> <answer>: the answer is held until _go <gate>; _at <gate> <step>: waits until the fake API holds it
+_gated() { jq -c --arg g "$1" '. + {gate: $g}' <<< "$2"; }
+_at() { e2e_wait 60 test -e "$E/$1.waiting" && return 0; bad "$SCEN" "the flow got to: $2" "$(cap | tail -n 12 | tr '\n' '|')"; return 1; }
+_go() { touch "$E/$1"; }
+# _screen <name>: one look at the screen, kept with its colours (snap-<name>.ansi) and without (.txt)
+_screen() {
+  tmux capture-pane -e -p -t "$PANE" > "$E/snap-$1.ansi"
+  sed 's/\x1b\[[0-9;:]*m//g' "$E/snap-$1.ansi" > "$E/snap-$1.txt"
+}
+# the statusline's line of the flow in a screen, from its mark on
+_flow_line() { sed -n 's/^.*\(📋.*[^ ]\) *$/\1/p' | tail -n1; }
+# _screen_shows <name> <line>: a new _screen, and whether it has that line
+_screen_shows() { _screen "$1"; [ "$(_flow_line < "$E/snap-$1.txt")" = "$2" ]; }
+# whether that line of a screen with colours is drawn in the warning colour: bold, in the statusline's orange as Claude
+# Code draws it (its true colour, or colour 180 where it has 256)
+_colour() { if grep '📋' "$1" | tail -n1 | grep -qE $'\e\\[1m\e\\[38;(5;180|2;224;175;104)m📋'; then echo orange; else echo plain; fi; }
+# _step <name> <line> <orange|plain>: waits for a screen with the line, and checks the line and its colour in that very
+# screen, which is kept (the last one looked at when none has the line)
+_step() {
+  e2e_wait 20 _screen_shows "$1" "$2"
+  eq "$1: the statusline" "$2" "$(_flow_line < "$E/snap-$1.txt")"
+  eq "$1: its colour" "$3" "$(_colour "$E/snap-$1.ansi")"
+}
+# _writers <unit>...: who marked each one done
+_writers() {
+  local u
+  for u in "$@"; do
+    events PostToolUse "select((.tool_input.command // \"\") | contains(\" $u did \")) | if .agent_id then \"sub\" else \"main\" end" | tr -d '"'
+  done | paste -sd' '
+}
+# _order <subagent's stop text> <main agent's>: "ok" when every step of the planned switch happened, each after the one
+# before, by the times in the spy's, the fake cswap's and the fake API's logs; else the steps with their times
+_order() {
+  python3 - "$E" "$MARK" "$1" "$2" <<'PY'
+import json, re, sys
+e, mark, sub_text, main_text = sys.argv[1:]
+events = [json.loads(l) for l in open(e + "/events.log", encoding="utf-8")]
+requests = []
+for line in open(e + "/requests.log", encoding="utf-8"):
+    r = json.loads(line)
+    b = r.get("body")
+    if not isinstance(b, dict) or not b.get("tools"):
+        continue
+    msgs = b.get("messages") or []
+    job = re.search(r"JOB[A-Z]+", json.dumps(msgs[:1], ensure_ascii=False))
+    requests.append((r["ts"], job.group(0) if job else "main", json.dumps(msgs, ensure_ascii=False)))
+
+
+def event(name, want=lambda x: True):
+    return next((x["_ts"] for x in events if x["hook_event_name"] == name and want(x)), None)
+
+
+def call(words, sub):
+    def want(x):
+        command = x.get("tool_input", {}).get("command", "")
+        return bool(x.get("agent_id")) == sub and all(w in command for w in words)
+    return event("PostToolUse", want)
+
+
+def request(who, text):
+    return next((t for t, job, body in requests if job == who and text in body), None)
+
+
+switch = next((float(l.split()[0]) for l in open(e + "/cswap.log", encoding="utf-8") if l.split()[1:] == ["cswap", "switch", "2"]), None)
+steps = [
+    ("units listed", call([" 7.6 listed "], False)),
+    ("7.1 done", call([" 7.1 did "], False)),
+    ("7.2 done", call([" 7.2 did "], False)),
+    ("7.3 done by the subagent", call([" 7.3 did "], True)),
+    ("7.4 done by the subagent", call([" 7.4 did "], True)),
+    ("subagent told to stop", request("JOBALPHA", sub_text)),
+    ("report", event("UserPromptSubmit", lambda x: "REPORT 7.4 done" in x["prompt"])),
+    ("main agent told to stop", request("main", main_text)),
+    ("marker", event("Stop", lambda x: x.get("last_assistant_message", "").strip() == mark)),
+    ("PreCompact", event("PreCompact", lambda x: x.get("trigger") == "manual")),
+    ("PostCompact", event("PostCompact")),
+    ("switch", switch),
+    ("go on", event("UserPromptSubmit", lambda x: x["prompt"] == "繼續")),
+    ("progress file read", call(["cat ", "e2e.tsv"], False)),
+    ("subagent sent on", event("PostToolUse", lambda x: x.get("tool_name") == "SendMessage" and not x.get("agent_id"))),
+    ("7.5 done by the subagent", call([" 7.5 did "], True)),
+]
+times = [t for _, t in steps]
+if None not in times and all(a < b for a, b in zip(times, times[1:])):
+    print("ok")
+else:
+    start = min(t for t in times if t is not None) if any(times) else 0
+    print("; ".join(f"{n} {'-' if t is None else format(t - start, '.2f')}" for n, t in steps))
+PY
+}
+s_planned_from_empty() {
+  local PRG sub pause list
+  e2e_setup
+  _role_statusline
+  _accounts
+  # (the screen of stopped has to be read before idle_prompt moves the flow on)
+  jq '.messageIdleNotifThresholdMs = 10000' "$HOME/.claude.json" > "$E/c.json" && mv "$E/c.json" "$HOME/.claude.json"
+  e2e_launch tmux 100 40 || return
+  PRG="$HOME/work/.problem-router/progress/e2e.tsv"
+  sub="$(H SMART_COMPACT_SUBAGENT_PAUSE_TEXT)" pause="$(H SMART_COMPACT_PAUSE_TEXT)"
+  list="$(printf "bash $LOG_SH $PRG 7.%s listed why evidence todo; " 1 2 3 4 5 6)"
+  eq "it starts with no progress file and no history" 0 "$(ls "$PRG" /tmp/claude-"$(id -u)"/*/smart-compact-unit-history 2>/dev/null | wc -l)"
+  # (the marker's answer takes a second: the statusline counts a turn that starts and ends within the same second as still
+  # running, and the screens kept for stopped and compacting would show 0 % on line 2, which no row checks)
+  _script "$(_list "$(_cmd "$list")" \
+      "$(_gated listed "$(_done 7.1)")" \
+      "$(_gated one "$(_done 7.2)")" \
+      "$(_gated two "$(_starts worker-a 'JOBALPHA: do the units from 7.3 on')")" \
+      "$(_text waiting)" \
+      "$(_gated told "$(_text "$MARK" 1)")" \
+      "$(_gated switched "$(_cmd "cat $PRG")")" \
+      "$(_sends worker-a 'RESUME do 7.5')" "$(_text sent)" "$(_text 'all done')")" \
+    "{\"JOBALPHA\": $(_list "$(_done 7.3)" "$(_gated three "$(_done 7.4)")" \
+      "$(_gated four "$(_text 'REPORT 7.4 done, 7.5 and 7.6 left, paused as the system asked')")" \
+      "$(_gated resumed "$(_done 7.5)")" "$(_gated five "$(_text 'REPORT 7.5 done')")")}"
+  jq -c '. + {compact_gate: "compacting"}' "$E/ctl.json" > "$E/ctl.new" && mv "$E/ctl.new" "$E/ctl.json"
+  submit "start the work"
+
+  _at listed 'six units listed' || return
+  _step 01-listed '📋 6 left · budget ?' plain
+  _spend; _go listed
+  _at one '7.1 done' || return
+  _step 02-done-7.1 '📋 5 left · budget ?' plain
+  _spend; _go one
+  _at two '7.2 done' || return
+  _step 03-done-7.2 '📋 4 left · budget 3' plain
+  _spend; _go two
+  _at three '7.3 done' || return
+  _step 04-done-7.3 '📋 3 left · budget 2' orange
+  eq "with a budget of 2 or more nobody is told to stop" "0 0 0" "$(_heard main "$pause") $(_heard JOBALPHA "$sub") $(compacts)"
+  _spend; _go three
+
+  _at four '7.4 done' || return
+  _step 05-armed '📋 2 left · budget 1 [armed]' orange
+  ok "the subagent that finished the unit got the stop text" _has_heard JOBALPHA "$sub"
+  eq "the main agent has neither text yet" "0 0" "$(_heard main "$sub") $(_heard main "$pause")"
+  _go four
+  _at told 'the report at the main agent' || return
+  _screen 06-told
+  ok "the main agent got the pause request with the report" _came_with 'REPORT 7.4 done' "$pause"
+  _go told
+  _step 07-stopped '📋 2 left · budget 1 [stopped]' orange
+
+  # idle_prompt types the /compact, the test submits nothing here
+  _at compacting 'the /compact' || return
+  _step 08-compacting '📋 2 left · budget 1 [compacting]' orange
+  eq "not switched before the compact is over" "0 1" "$(switched) $(_active)"
+  ok "the compact is told to have the progress file read first" grep -qF 'compact後先讀進度檔再接著做' <(grep 'TEXT ONLY' "$E/requests.log")
+  _go compacting
+  _at switched '繼續 after the compact' || return
+  _step 09-continued '📋 2 left · budget 6' plain
+  # (the state file is read: a line drawn before the hook wrote its phase has no label either)
+  eq "繼續 ended the flow" 3 "$(state | grep -cx -e phase=standby -e pending_inject= -e suppress=0)"
+  eq "compacted once, switched once, to account 2" "1 1 2" "$(compacts) $(switched) $(_active)"
+  _go switched
+
+  _at resumed 'the subagent sent on' || return
+  _screen 10-sent-on
+  ok "the main agent read 7.4 as done in the progress file" _has_heard main '7.4\tdid'
+  _spend; _go resumed
+  _at five '7.5 done' || return
+  _step 11-done-7.5 '📋 1 left · budget 5' plain
+  _go five
+  ok "the main agent heard the second report" e2e_wait 40 _said 'all done'
+  e2e_wait 20 idle
+  _screen 12-end
+  eq "the flow did not start again" 3 "$(state | grep -cx -e phase=standby -e pending_inject= -e suppress=0)"
+
+  eq "every step, in this order" ok "$(_order "$sub" "$pause")"
+  eq "who marked the units done" "main main sub sub sub" "$(_writers 7.1 7.2 7.3 7.4 7.5)"
+  ok "the same subagent did the unit after the switch" test -n "$(_agent_of ' 7.4 did ')" -a "$(_agent_of ' 7.4 did ')" = "$(_agent_of ' 7.5 did ')"
+  eq "it was told to stop once, not again after the switch" 1 "$(_times JOBALPHA "$sub")"
+  # (the requests that hold 繼續 as a turn of its own are the ones after the switch)
+  eq "after the switch the main agent is told neither to stop nor that the stop is off" "0 0" \
+    "$(_heard main '"繼續"' "$pause") $(_heard main '"繼續"' "$(H SMART_COMPACT_CANCEL_TEXT)")"
+  eq "in all, compacted once, switched once and went on once" "1 1 1" \
+    "$(compacts) $(grep -c ' cswap switch ' "$E/cswap.log") $(turns | grep -c '"繼續"')"
+  # (units done, account and 5-hour cost of each line. An account's first line has no cost: nothing to compare it with)
+  local a1=account1@example.com-personal a2=account2@example.com-personal
+  eq "one line of history for each finished unit, with what it cost" "1:$a1:- 2:$a1:15 3:$a1:15 4:$a1:15 5:$a2:-" \
+    "$(awk -F'\t' '{print $3 ":" $4 ":" $10}' /tmp/claude-"$(id -u)"/*/smart-compact-unit-history | paste -sd' ')"
 }
 
 # ---- an account pinned: account 1 pinned, requests on account 2, real cswap ----

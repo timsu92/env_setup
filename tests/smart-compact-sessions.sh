@@ -261,7 +261,7 @@ D_EXEMPT='已豁免，這次切帳號前不會等它'
 D_SKIPPED='這次切帳號前不會等它'
 D_WAITING_ROUND='已 compact，等大家好了一起切帳號'
 D_WAITING='已 compact，等可以用的帳號'
-D_ARMED='這個 task 做完會 compact 並切帳號'
+D_ARMED='手上的工作做完後會 compact 並切帳號'
 D_STANDBY='正常運作'
 # srow <pid> <procStart> <status> <sessionId> <cwd> <name> <nameSource> [extra json members, leading comma]
 srow() {
@@ -524,6 +524,8 @@ one sidT20 busy; sstate sidT20
 expl status-standby standby "$D_STANDBY" "standby: green"
 one sidT21 busy; sstate sidT21 phase=armed kind=planned "phase_at=$NOWS" skip=1
 expl status-armed-skip 'armed +skip' "$D_SKIP" "armed with a skip: armed +skip"
+one sidT22 idle; sstate sidT22 phase=stopped kind=planned "phase_at=$NOWS" skip=1
+expl status-stopped-skip 'stopped +skip' "$D_STOPPED" "a phase of the flow that is on: blue beats gray"
 
 # priority: red > yellow > blue > gray > green, and the table's order within a color
 one sidP1 waiting ',"waitingFor":"permission prompt"'; sstate sidP1 phase=queued kind=forced "phase_at=$NOWS" "box_wait_pid=$BGP" box_wait_start=0
@@ -683,10 +685,10 @@ ck field-reads-key "waiting|4242" "$(ic __session_field sidF1 phase)|$(ic __sess
 ck field-default "standby|0" "$(ic __session_field sidF2 phase)|$(ic __session_field sidF2 pc_pid)" "a transcript but no state file: the defaults (standby, 0)"
 ck field-no-transcript "" "$(ic __session_field sidNone phase)" "a session with no transcript: nothing"
 ck field-empty-args "|" "$(ic __session_field '' phase)|$(ic __session_field sidF1 '')" "an empty sessionId or key: nothing"
-OWN="$(bash -c 'set -u; SMART_COMPACT_HELPERS="$1" . "$3"; SC_phase=armed; SC_pc_pid=7; SC_ledger=/l
+OWN="$(bash -c 'set -u; SMART_COMPACT_HELPERS="$1" . "$3"; SC_phase=armed; SC_pc_pid=7; SC_progress=/l
   __session_field sidF1 phase > "$2"
-  echo "$(cat "$2")|$SC_phase|$SC_pc_pid|$SC_ledger"' _ "$T/smart-compact-common.sh" "$T/field-out" "$SRC/smart-compact")"
-ck field-keeps-callers-state "waiting|armed|7|/l" "$OWN" "the caller's own SC_phase, SC_pc_pid and SC_ledger are unchanged after the call"
+  echo "$(cat "$2")|$SC_phase|$SC_pc_pid|$SC_progress"' _ "$T/smart-compact-common.sh" "$T/field-out" "$SRC/smart-compact")"
+ck field-keeps-callers-state "waiting|armed|7|/l" "$OWN" "the caller's own SC_phase, SC_pc_pid and SC_progress are unchanged after the call"
 
 # the command line
 fresh; live; P1=$LP; live; P2=$LP
@@ -1028,10 +1030,10 @@ ck mux-other-session "tmux /s %7" "$(ic __session_mux "$TP1" sidM1)" "the mux re
 ck mux-none-recorded "" "$(ic __session_mux "$T/projects/-x/sidM2.jsonl" sidM2)" "a session with no state file -> empty"
 ck mux-empty-transcript "" "$(ic __session_mux '' sidM1)" "an empty transcript path -> empty"
 ck mux-empty-session-id "" "$(ic __session_mux "$TP1" '')" "an empty sessionId -> empty"
-OWN="$(bash -c 'set -u; . "$1"; SC_phase=armed; SC_mux="screen mine"; SC_skip=1; SC_ledger=/l
+OWN="$(bash -c 'set -u; . "$1"; SC_phase=armed; SC_mux="screen mine"; SC_skip=1; SC_progress=/l
   __session_mux "$2" sidM1 > "$3"
-  echo "$(cat "$3")|$SC_phase|$SC_mux|$SC_skip|$SC_ledger"' _ "$T/smart-compact-common.sh" "$TP1" "$T/mux-out")"
-ck mux-keeps-callers-state "tmux /s %7|armed|screen mine|1|/l" "$OWN" "the caller's SC_phase, SC_mux, SC_skip and SC_ledger are unchanged after the call"
+  echo "$(cat "$3")|$SC_phase|$SC_mux|$SC_skip|$SC_progress"' _ "$T/smart-compact-common.sh" "$TP1" "$T/mux-out")"
+ck mux-keeps-callers-state "tmux /s %7|armed|screen mine|1|/l" "$OWN" "the caller's SC_phase, SC_mux, SC_skip and SC_progress are unchanged after the call"
 
 # __session_roll <pid> <sessionId> <status> <now>: transcript, context, hot_until, mux, need; tab separated, - for an empty one
 NOW2=$(date +%s)

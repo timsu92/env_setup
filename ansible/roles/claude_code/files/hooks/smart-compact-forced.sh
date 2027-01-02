@@ -30,7 +30,9 @@ SMART_COMPACT_PROMPT_HOOK_WAIT_SEC="${SMART_COMPACT_PROMPT_HOOK_WAIT_SEC:-10}"
 # No [[STOP_FOR_COMPACT]] marker on purpose: the forced flow's start already turned an armed or
 # stopped planned flow into its own queued phase, which a Stop without the marker leaves alone.
 SMART_COMPACT_STOP_TEXT='帳號用量已到上限，系統已排定在這個回合結束時壓縮對話並切換帳號。這個工具呼叫或這則訊息處理完就立刻停下，不要再呼叫任何工具，也不要開始新的工作，用一句話說明目前做到哪裡就結束這個回合。背景的 subagent 與 shell 可以繼續跑，不用等它們結束。compact 之後系統會叫你繼續。'
-SMART_COMPACT_FORCED_COMPACT_TEXT='這次 compact 是因為帳號用量到上限，工作被中途打斷。摘要請保留正在進行的工作做到哪一步、下一步要做什麼、還在背景執行的 subagent 與 shell，以及每一個還在等使用者回答的問題。compact 之後依摘要接著做。'
+# No space in it: the input box wraps at spaces only and moves a whole stretch between two to the next
+# row, so one space can make the box a row taller than a small window shows.
+SMART_COMPACT_FORCED_COMPACT_TEXT='用量到上限而中斷。摘要保留做到哪、下一步、等使用者回的問題、在跑的subagent/shell、待接續subagent(名稱/id、停在哪、剩哪些單位)。compact後接著做，要等使用者回答的先不要做，待接續的用SendMessage叫同一個。'
 SMART_COMPACT_BLOCK_REASON='帳號用量已到上限，系統先壓縮對話並切換帳號，完成後會自動送出這則 prompt。'
 
 __stamp_turn() {
@@ -245,7 +247,7 @@ __forced_start() {
   local kind="$1" backend tmp rc queued=0 unsure=0 fpid n_flags
   local BOX_QUEUED_OK=1
   local -a bw
-  local o_phase o_kind o_at o_sup o_skey o_swin o_sres o_pend o_sp o_int o_pc o_pause
+  local o_phase o_kind o_at o_sup o_skey o_swin o_sres o_pend o_woken o_sp o_int o_pc o_pause
   [ -n "$SDIR" ] || return 1
   __context_ready "$(__hook_field transcript_path)" || return 1
   backend="$(__mux_backend)"
@@ -272,7 +274,7 @@ __forced_start() {
   __state_read "$SDIR"
   if __forced_owns; then __unlock; return 2; fi
   case "$SC_phase" in standby|armed|stopped|paused) ;; *) __unlock; return 1 ;; esac
-  o_phase="$SC_phase" o_kind="$SC_kind" o_at="$SC_phase_at" o_pend="$SC_pending_inject"
+  o_phase="$SC_phase" o_kind="$SC_kind" o_at="$SC_phase_at" o_pend="$SC_pending_inject" o_woken="$SC_woken"
   o_pause="$SC_pause"
   o_sup="$SC_suppress" o_skey="$SC_suppress_key" o_swin="$SC_suppress_win" o_sres="$SC_suppress_resets"
   o_sp="$SC_stop_pending" o_int="$SC_interrupted" o_pc="$SC_pc_pid"
@@ -290,7 +292,12 @@ __forced_start() {
   esac
   case "$kind" in
     main|handback) SC_interrupted=1 ;;
-    sub) SC_stop_pending=1 ;;
+    sub)
+      SC_stop_pending=1
+      # armed or stopped: the planned flow asked the agents to stop, so a subagent may be waiting for the main agent. An
+      # idle main agent hears no stop request here, and without 繼續 stays idle until other work reports back. Not under
+      # the pause flag: the user asked to be waited for.
+      [ "$o_pause" = 1 ] || case "$o_phase" in armed|stopped) SC_interrupted=1 ;; esac ;;
     prompt)
       [ "$queued" = 0 ] && [ "$unsure" = 0 ] || SC_stop_pending=1
       tmp="$(mktemp "$PROMPT_FILE.XXXXXX" 2>/dev/null)" \
@@ -361,7 +368,7 @@ __forced_sent() {
 
 # __forced_undo [<box wait pid>|-]: puts back what __forced_start's write changed, only while the file still holds
 # that start (with -: queued or stopping, box_wait_pid 0 or this flow's own). The user's flags go back only while they are as that write left them: a pause or resume
-# since is the user's newer word. A paused whose flag the user cleared goes back as stopped.
+# since is the user's newer word. A paused whose flag a resume cleared goes back as stopped.
 # FORCED_UNDO_MARK records the state it wrote, for a later look that nothing has moved on since.
 FORCED_UNDO_MARK=''
 __forced_undo() {
@@ -371,7 +378,7 @@ __forced_undo() {
   if [ "$SC_kind" = forced ] && { { [ -z "${1:-}" ] && [ "$SC_phase" = queued ]; } \
       || { [ "${1:-}" = - ] && { [ "$SC_box_wait_pid" = 0 ] || [ "$SC_box_wait_pid" = $$ ]; } && { [ "$SC_phase" = queued ] || [ "$SC_phase" = stopping ]; }; } \
       || { [ -n "${1:-}" ] && [ "${1:-}" != - ] && [ "$SC_box_wait_pid" = "$1" ] && { [ "$SC_phase" = queued ] || [ "$SC_phase" = stopping ]; }; }; }; then
-    SC_phase="$o_phase" SC_kind="$o_kind" SC_phase_at="$o_at" SC_pending_inject="$o_pend"
+    SC_phase="$o_phase" SC_kind="$o_kind" SC_phase_at="$o_at" SC_pending_inject="$o_pend" SC_woken="$o_woken"
     if [ "$SC_pause|$SC_suppress|$SC_suppress_key|$SC_suppress_win|$SC_suppress_resets" = "$n_flags" ]; then
       SC_pause="$o_pause"
       SC_suppress="$o_sup" SC_suppress_key="$o_skey" SC_suppress_win="$o_swin" SC_suppress_resets="$o_sres"
@@ -379,6 +386,10 @@ __forced_undo() {
       SC_phase=stopped SC_phase_at="$(date +%s)"
     fi
     SC_stop_pending="$o_sp" SC_interrupted="$o_int" SC_pc_pid="$o_pc" SC_ahead=0 SC_box_wait_pid=0 SC_box_wait_start=0
+    # (a skip since ends the planned flow that comes back, as the command does)
+    if [ "$SC_skip" = 1 ]; then
+      case "$SC_phase" in armed) __phase_set standby; SC_pending_inject=cancel ;; stopped|paused) __phase_set standby ;; esac
+    fi
     __state_write "$SDIR" && rc=0 FORCED_UNDO_MARK="$SC_phase|$SC_kind|$SC_phase_at"
   fi
   __unlock
@@ -608,8 +619,12 @@ __on_prompt() {
   local kind=prompt
   __forced_step
   # A command the planned flow handles and blocks: no turn runs, and any output here would replace the
-  # planned flow's block.
-  [ -z "$(__sc_command "$(__hook_field prompt)")" ] || return 0
+  # planned flow's block. A skip that it lets through starts a turn, but is not kept and sent again after a compact as
+  # the user's prompts are: the agent would be idle then, and the skip blocked.
+  if [ -n "$(__sc_command "$(__hook_field prompt)")" ]; then
+    [ "${SMART_COMPACT_SKIP_AT_WORK:-0}" = 1 ] || return 0
+    kind=handback
+  fi
   case "$FORCED_phase" in
     queued|stopping|compacting)
       __forced_prompt_queued
@@ -1119,7 +1134,7 @@ __forced_continue_draft() {
   while :; do
     __proc_claude_alive || { __forced_cont_pause 0; __forced_note "claude is gone, nothing typed"; return 0; }
     # (a prompt of the user's bumps dirty over the last look: it went in while this looked again, so the session goes on
-    # without 繼續; a ledger record lowers it, which is no prompt)
+    # without 繼續; a recorded unit lowers it, which is no prompt)
     __state_read "$SDIR"
     if [ "${SC_dirty:-0}" -gt "${dirty:-0}" ] 2>/dev/null; then __forced_cont_pause 0; __forced_note "繼續 not sent (a prompt went in meanwhile)"; return 0; fi
     dirty="$SC_dirty"
@@ -1127,7 +1142,12 @@ __forced_continue_draft() {
     [ "$rc" = 0 ] && break
     if [ "$rc" = 1 ] && [ "$BOX_LOOK_WHY" != unsure ]; then
       __forced_cont_pause 0
-      __forced_note "繼續 not sent (input box: $([ "$BOX_LOOK_WHY" = slash ] && echo 'a draft that starts with /' || echo "$BOX_LOOK_WHY"))"
+      case "$BOX_LOOK_WHY" in
+        slash) f='a draft that starts with /' ;;
+        handback) f='a draft that starts like a prompt Claude Code submits itself' ;;
+        *) f="$BOX_LOOK_WHY" ;;
+      esac
+      __forced_note "繼續 not sent (input box: $f)"
       return 0
     fi
     if [ "$(date +%s)" -ge "$end" ] || ! __forced_cont_standby; then
@@ -1453,8 +1473,9 @@ __forced_spawn_after() {
 }
 
 # __forced_resume <backend words...>: after the switch. A stash goes to the follower; a blocked prompt is
-# handled here. 繼續 only when the main agent was interrupted (one only waiting for background work is
-# woken by their hand-back) into an empty box, or past a draft by a follower (__forced_continue_draft).
+# handled here. 繼續 only when it is owed (interrupted): the main agent was interrupted, or the planned flow had asked
+# the agents to stop (and the user had not paused it) when a subagent started this flow. Otherwise a main agent waiting for background work is woken
+# by their hand-back. It goes into an empty box, or past a draft by a follower (__forced_continue_draft).
 # The planned flow takes 繼續 as its own only in continuing, which it cannot be in after this flow's compact.
 __forced_resume() {
   local box
@@ -1562,7 +1583,7 @@ __forced_foreign_draft() {
 
 # __forced_foreign_after: what goes back into the box after a foreign compact: the nudge's stashed draft (checked
 # as the forced flow's stash is, a stale one too: the board is another round or it is COMPACT_TTL old) and a prompt blocked
-# while the hold waited (by the blocked prompt's rules). No 繼續: the agent was not interrupted.
+# while the hold waited (by the blocked prompt's rules). No 繼續: this flow did not stop the agent.
 __forced_foreign_after() {
   # shellcheck disable=SC2086  # the board fields, split on purpose (__RB_VARS)
   local backend $__RB_VARS

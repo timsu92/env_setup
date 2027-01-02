@@ -525,7 +525,7 @@ for arg in "" "x" "12a"; do
 done
 ck nearly-cold-pct 18 "$(icx 'printf %s "$SMART_COMPACT_NUDGE_SOON_PCT"')" "the threshold is 18 percent"
 
-ck nudge-text "這次 compact 是因為這台機器要切換帳號，趁這個 session 的 cache 還熱先壓縮，不是使用者要求的。摘要請保留目前做到哪裡、完成了什麼，以及每一個還在等使用者回答的問題。compact 之後不要開始新的工作，等使用者的下一個指令。" "$NTXT" "the text __round_nudge types is the one the ticket gives"
+ck nudge-text "這次 compact 是因為這台機器要切換帳號，不是使用者要求的。摘要保留做到哪裡、完成了什麼、每個等使用者回的問題。若有待接續 subagent，也保留名稱/id、停在哪、剩哪些單位。" "$NTXT" "the text __round_nudge types: why the compact happens and what the summary keeps, nothing that tells the session to stop afterwards"
 
 nfresh; board "started $NOW"
 nudge "$NOW"
@@ -556,6 +556,7 @@ ck nudge-small-context "0|started $NOW" "$(sent %5)|$(bd)" "sidB's context is 10
 # a draft in sidB's box (#100): the box model of tests/lib/cc-box.sh plays Claude Code in pane %5 (Ctrl+S stashes,
 # Ctrl+U clears, a CR submits); its hooks go only to the rows that call mnudge
 source "$TESTS_DIR/lib/cc-box.sh"
+source "$TESTS_DIR/lib/peer-prompts.sh"
 # (sidB's entry hook, for the rows whose box model runs it behind a submitted prompt)
 mkdir -p "$T/hooks"; cp "$SRC"/hooks/smart-compact*.sh "$T/hooks/"; chmod +x "$T"/hooks/*.sh
 export CC_PANE=%5
@@ -644,6 +645,16 @@ ck nudge-send-tall "session sidB sent <t>|$(printf '%s\n' "${NT[@]}")|mine|1|" "
 msend '/clear later'
 mnudge "$NOW"; nsend_done
 ck nudge-send-slash-draft "0|started $NOW|yes|/clear later" "$(k5 | grep -c '<CR>')|$(bd)|$(in_waiting "$NOW")|$(cc_rows)" "sidB's draft starts with /: no Enter, no claim, still waited for, the box as it was"
+for d in "${HANDBACK_DRAFTS[@]}"; do
+  msend "$d"
+  mnudge "$NOW"; nsend_done
+  ck "nudge-send-handback-draft [${d:0:14}]" "|started $NOW|yes|$d|mine|" "$(k5 | paste -sd'|')|$(bd)|$(in_waiting "$NOW")|$(cc_rows)|$(cc_stash)|$(cc_sent)" \
+    "sidB's draft starts like a hand-back, which sidB's hook would let through: no key, no claim, still waited for, the box as it was"
+done
+msend " ${HANDBACK_DRAFTS[0]}"
+mnudge "$NOW"; nsend_done; cc_settle
+ck nudge-send-handback-draft-after-space "session sidB sent <t>| ${HANDBACK_DRAFTS[0]}|mine|" "$(bsbt)|$(cc_rows)|$(cc_stash)|$(cc_sent)" \
+  "a space before the opening: sidB's hook blocks it, so it is sent like any draft and comes back"
 # the user types in sidB right after the draft went out while the stash hint is still there (the stash did not come back,
 # as while a turn runs): no Ctrl+S, which would stash the typing over the user's stash; the sender gives up after its own
 # short wait (SMART_COMPACT_NUDGE_SEND_WAIT_SEC, here 4), the draft comes back after the typing, nothing else goes in, and the
@@ -896,6 +907,16 @@ ck nudge-half-sent-resubmitted "0|1|1|session sidB sent $NOW" "$(sent %5)|$(crs)
 mdraft "/compact $NTXT but with something else after it"
 mnudge "$NOW"
 ck nudge-other-draft-stashed "C-s|/compact|<CR>|session sidB sent <t>" "$(k5 | tr '\n' '|')$(bsbt)" "a different draft in sidB's box (it only starts like the nudge): no lone CR, it is stashed like any other draft and the nudge goes in"
+for own in '/compact' '/compact 保留測試結果' '/compact 這次 compact 是因為這台機器要切換帳號'; do
+  mdraft "$own"
+  mnudge "$NOW"
+  ck "nudge-own-compact-stashed-${own#/compact}" "C-s|/compact|<CR>|session sidB sent <t>|/compact $NTXT|<CR>|$own" "$(k5 | tr '\n' '|')$(bsbt)|$(paste -sd'|' "$CC/submitted")|$(cc_stash)" \
+    "sidB's box holds the user's own '$own': stashed, never submitted, only the nudge's /compact goes out"
+  msend "$own"
+  mnudge "$NOW"; nsend_done
+  ck "nudge-own-compact-stash-taken-${own#/compact}" "|started $NOW|yes|$own|" "$(k5 | tr '\n' '|')|$(bd)|$(in_waiting "$NOW")|$(cc_rows)|$(cat "$CC/submitted" 2>/dev/null)" \
+    "the user's own '$own' under a stash hint: no key at all, no mark, the box as it was"
+done
 nfresh; board "started $NOW" "session sidB sent $((NOW - 30))"; half_sent "/compact $NTXT"
 nudge "$NOW"
 ck nudge-half-sent-fresh "0|session sidB sent $((NOW - 30))" "$(keys5)|$(bsb)" "the half-sent nudge is there but sent is 30 s old: no CR yet"
@@ -1149,21 +1170,30 @@ FAKE_ON_CAPTURE="$T/inject" nudge "$NOW"
 ck race-resume-paused-during-nudge "0|1|stopped|$(bash -c '. "$1"; printf %s "$SMART_COMPACT_RESUME_REPLY_STOPPED"' _ "$T/hooks/smart-compact-planned.sh")" "$(bcompacts)|$(sent %6)|$(bfield phase)|$(jq -r .reason "$T/o-resume" 2>&1)" "sidB resumes while the nudge decides (at sidC's box check): sidC is sent, sidB nothing"
 bsend Notification --arg notification_type idle_prompt
 ck race-resume-paused-during-nudge-idle "1|to-compact" "$(bcompacts)|$(bfield phase)" "then sidB's own idle_prompt types the one /compact"
-# standby -> stopped after the nudge picked sidB (sidB's real resume, at sidB's box check: budget 2 from
-# a `current` line and a history entry, a context of 300000, pane %5): the nudge's /compact goes out, and
-# sidB's PreCompact takes its stopped over (standby), so the idle_prompt that would follow the block
-# types nothing
-nfresh; board "started $NOW"
-R5B=$((NOW + 9000)) R7B=$((NOW + 90000))
-export STUB_CURRENT_LINE="usage KEY1 50 $R5B 20 $R7B 97 99 120 3"
-printf '1\tL\t1\tKEY1\t10\t%s\t10\t%s\t0\t20\t-\t1\t10\t%s\t1\t10\t%s\n' $R5B $R7B $R5B $R7B > "$SC_TMP_BASE/-x/smart-compact-history"
-once_inject "$RESUME_B"
-FAKE_ON_CAPTURE="$T/inject" nudge "$NOW"
-unset STUB_CURRENT_LINE
+# standby -> stopped after the nudge picked sidB (sidB's real resume, at sidB's box check, from a `current` line
+# and a history entry, a context of 300000, pane %5): the nudge's /compact goes out, and sidB's PreCompact takes
+# its stopped over (standby), so the idle_prompt that would follow the block types nothing
+# resume_during_nudge <percent used of the 5-hour window>: with the history's cost a unit, 70 is a budget of 1
+# and 50 a budget of 2
+resume_during_nudge() {
+  nfresh; board "started $NOW"
+  R5B=$((NOW + 9000)) R7B=$((NOW + 90000))
+  export STUB_CURRENT_LINE="usage KEY1 $1 $R5B 20 $R7B 97 99 120 3"
+  printf '1\tL\t1\tKEY1\t10\t%s\t10\t%s\t0\t20\t-\t1\t10\t%s\t1\t10\t%s\n' $R5B $R7B $R5B $R7B > "$SC_TMP_BASE/-x/smart-compact-unit-history"
+  once_inject "$RESUME_B"
+  FAKE_ON_CAPTURE="$T/inject" nudge "$NOW"
+  unset STUB_CURRENT_LINE
+}
+resume_during_nudge 70
 ck race-resume-standby-during-nudge "1|stopped|KEY1|$(bash -c '. "$1"; printf %s "$SMART_COMPACT_RESUME_REPLY_STOPPED"' _ "$T/hooks/smart-compact-planned.sh")" "$(bcompacts)|$(bfield phase)|$(bfield armed_key)|$(jq -r .reason "$T/o-resume" 2>&1)" "sidB's resume turns its standby into stopped after the nudge picked it: the nudge's /compact is sent"
 bsend PreCompact --arg trigger manual
 bsend Notification --arg notification_type idle_prompt
 ck race-resume-standby-during-nudge-idle "1|standby" "$(bcompacts)|$(bfield phase)" "sidB's PreCompact takes the stopped over and its idle_prompt sends nothing: one /compact in all"
+resume_during_nudge 50
+ck race-resume-standby-budget-2-during-nudge "1|standby||$(bash -c '. "$1"; printf %s "$SMART_COMPACT_RESUME_REPLY_STANDBY"' _ "$T/hooks/smart-compact-planned.sh")" "$(bcompacts)|$(bfield phase)|$(bfield armed_key)|$(jq -r .reason "$T/o-resume" 2>&1)" "a budget of 2 is not low enough to stop sidB: its resume only clears, and the nudge's /compact is sent"
+bsend PreCompact --arg trigger manual
+bsend Notification --arg notification_type idle_prompt
+ck race-resume-standby-budget-2-during-nudge-idle "1|standby" "$(bcompacts)|$(bfield phase)" "and its idle_prompt sends nothing: one /compact in all"
 
 # when to nudge (#94): an idle session whose cache is still well hot waits until every busy session on the list has
 # started compacting (or is done), so it does not stop for good while the others still work. sidC (pane %6) is busy.

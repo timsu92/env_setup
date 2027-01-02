@@ -771,6 +771,12 @@ else
     [[ "${__u_shown7:-}" =~ ^[0-9]+$ ]] && __age7="$__u_shown7"
     [ -n "$__age5" ] && [ "$__age5" -gt 180 ] && __stale5=1
     [ -n "$__age7" ] && [ "$__age7" -gt 180 ] && __stale7=1
+    # With neither window given, the 0% pair goes by cswap's fetch, said once after
+    # it: a bare 0% would look just read.
+    if [ -z "$__age5$__age7" ]; then
+      __age7="$__u_age"
+      [ "$__age7" -gt 180 ] && __stale5=1 __stale7=1
+    fi
     # "lastgood": cswap can't fetch this account right now (say its token
     # expired) and hands over its own last numbers instead. They are a rescue
     # value, so they always look old, however recent they are.

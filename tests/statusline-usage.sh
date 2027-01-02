@@ -527,6 +527,18 @@ EOF2
   ijson "{\"sevenDay\":$(iw 63 $E7)}" 30 token_expired; rm -rf "$HD"
   irow "idle hint: lastGoodUsage, 7-day only" "0%/63% (30s ago)"
   irow_dim "idle hint: lastGoodUsage dims the window it does not give too" "yes yes"
+
+  # neither window given (only a refusal on record): the 0% pair goes by cswap's fetch
+  rej="{\"rejected\":{\"resetsAt\":\"$(hts $E5)\"}}"
+  ijson "$rej" 14400
+  irow "no window given, old: said once after the pair" "0%/0% (4h ago)"
+  irow_dim "no window given, old: both dim" "yes yes"
+  ijson "$rej" 30
+  irow "no window given, young: no age" "0%/0%"
+  irow_dim "no window given, young: not dim" "no no"
+  ijson "$rej" 30 token_expired
+  irow "no window given, lastGoodUsage: age even when young" "0%/0% (30s ago)"
+  irow_dim "no window given, lastGoodUsage: both dim" "yes yes"
   rm -rf "$HD"
 done
 exit $fail

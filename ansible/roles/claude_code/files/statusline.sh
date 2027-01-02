@@ -515,9 +515,10 @@ __load_turn_stamps() {
   fi
 }
 
-# Writes the hint file the hook reads through hwap-helper.sh (see there for the
-# format and the matching rule): Claude Code's own numbers for the account in
-# use, one file per account (<key> from the helper's usage or lastgood line).
+# Writes the hint file that hwap-helper.sh reads for the hook and for an idle
+# screen (see there for the format and the matching rule): Claude Code's own
+# numbers for the account in use, one file per account (<key> from the helper's
+# usage or lastgood line).
 # Only a window whose flag (<m5>/<m7>) is 1 is written. The helper sets it when
 # the stdin reset equals cswap's for the active account; on a lastgood line it
 # compares with the lastGoodUsage reset instead, and only while that reset is
@@ -708,7 +709,7 @@ seven_day_pct="$(__field 'rate_limits.seven_day.used_percentage')"
 __five_resets="$(__field 'rate_limits.five_hour.resets_at')"
 __seven_resets="$(__field 'rate_limits.seven_day.resets_at')"
 # Claude Code's own numbers, kept before the source selection below may replace
-# them with cswap's: they are what the hint file gets.
+# them with the helper's: they are what the hint file gets.
 __stdin_p5="$five_hour_pct"; __stdin_p7="$seven_day_pct"
 __stdin_r5="$(__norm_int "$__five_resets")"; __stdin_r7="$(__norm_int "$__seven_resets")"
 # One hwap-helper.sh call per render: its first line is the pause/switch answer

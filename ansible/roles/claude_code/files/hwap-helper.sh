@@ -361,7 +361,8 @@ now="$(date +%s)"
 # slack for the truncated mtime). Else cswap knows better: a reset coupon, say,
 # zeroes the usage inside the same window, so the reset still matches and the
 # old high pct, which never lowers, would keep the gate shut until the window
-# rolls over. HWAP_HINT_DIR is only a test seam.
+# rolls over. The --with-usage line hands the same numbers to an idle screen.
+# HWAP_HINT_DIR is only a test seam.
 hint_dir="${HWAP_HINT_DIR:-/tmp/claude-$UID}"
 hints_json='{}'
 if [ -d "$hint_dir" ]; then
